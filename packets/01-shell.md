@@ -1,6 +1,38 @@
-# 01-shell
-Modify only `src/app.rs`. Read `src/navigation.rs` and the allowed file first. Existing project root is the working directory. eframe 0.33.3; use its App::update API. No dependencies, no edits to tests, other files or lockfile.
+﻿Modify only src/app.rs.
 
-Polish the shell. Keep ObservatoryApp::new, route, navigate, show and eframe::App implementation compatible with existing tests. Six primary workspace buttons, active workspace subnavigation (all pages from SECTIONS), breadcrumb, header and status footer. Workspace buttons select page 0. Use a graphite theme, teal accents, spacing and legible typography. Sidebar and page content scroll. All navigation clickable; no invented data or connections. Keep minimum window size usable. Repaint only on demand.
+Improve the existing working interface incrementally.
+Read app.rs and navigation.rs first.
 
-Run `cargo test --locked --offline` and `cargo build --locked --offline`. Fix failures in your allowed file only. Report PASS only if both exit zero. Otherwise report BLOCKED with error. Stop after two failed attempts. Do not run the GUI or leave background processes.
+Preserve:
+- ObservatoryApp::new, route, navigate and show.
+- Existing pages::render(ui, self.route()).
+- All routes and existing tests.
+- eframe 0.33.3 App::update.
+
+Implement:
+- Six primary workspace buttons.
+- Active workspace subnavigation.
+- Header and breadcrumb.
+- Graphite theme with teal accents.
+- Larger readable typography and spacing.
+- Scrollable sidebar and content.
+- Footer showing scaffold mode.
+
+Use existing working egui API patterns.
+Do not invent APIs or page helper functions.
+Consult installed egui 0.33.3 source when uncertain:
+C:/Users/samue/.cargo/registry/src/
+
+Use the installed Cargo executable:
+C:/Users/samue/.cargo/bin/cargo.exe
+
+Run cargo check during implementation.
+Then run cargo test --locked --offline.
+Then run cargo build --locked --offline.
+
+PASS only if tests and build exit zero.
+Otherwise report BLOCKED with actual errors.
+Maximum two failed repair attempts.
+
+No dependencies, new files, fake data, network
+requests, test modifications or GUI launches.
