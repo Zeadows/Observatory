@@ -1,37 +1,141 @@
-use eframe::egui;
+﻿use eframe::egui;
 use crate::{navigation::{Route, SECTIONS}, pages};
 
-pub struct ObservatoryApp { route: Route }
+pub struct ObservatoryApp {
+    route: Route,
+}
+
 impl ObservatoryApp {
     pub fn new(ctx: &egui::Context) -> Self {
-        ctx.set_visuals(egui::Visuals::dark());
-        Self { route: Route::default() }
+        let mut visuals = egui::Visuals::dark();
+
+        visuals.panel_fill = egui::Color32::from_rgb(18, 23, 30);
+        visuals.window_fill = egui::Color32::from_rgb(24, 31, 40);
+        visuals.selection.bg_fill = egui::Color32::from_rgb(35, 87, 84);
+        visuals.selection.stroke.color = egui::Color32::from_rgb(125, 220, 205);
+
+        ctx.set_visuals(visuals);
+
+        Self {
+            route: Route::default(),
+        }
     }
-    pub fn route(&self) -> Route { self.route }
+
+    pub fn route(&self) -> Route {
+        self.route
+    }
+
     pub fn navigate(&mut self, route: Route) -> bool {
-        if route.resolve().is_none() { return false; }
-        self.route = route; true
+        if route.resolve().is_none() {
+            return false;
+        }
+
+        self.route = route;
+        true
     }
+
     pub fn show(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
-            ui.heading("Observatory | Draft scaffold");
-        });
-        egui::SidePanel::left("navigation").default_width(210.0).show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for (s, section) in SECTIONS.iter().enumerate() {
-                    ui.heading(section.title);
-                    for (p, page) in section.pages.iter().enumerate() {
-                        let route = Route {section: s, page: p};
-                        if ui.selectable_label(self.route() == route, page.title).clicked() { self.navigate(route); }
-                    }
-                }
+            ui.add_space(10.0);
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("OBSERVATORY")
+                        .size(22.0)
+                        .strong()
+                        .color(egui::Color32::from_rgb(115, 205, 191))
+                );
+
+                ui.separator();
+
+                ui.label("AI Engineering Workstation");
             });
+
+            ui.add_space(10.0);
         });
+
+        egui::TopBottomPanel::bottom("footer").show(ctx, |ui| {
+            ui.add_space(5.0);
+
+            ui.horizontal(|ui| {
+                ui.label("v0.0.1");
+                ui.separator();
+                ui.label("Scaffold mode");
+                ui.separator();
+                ui.label("Integrations disabled");
+            });
+
+            ui.add_space(5.0);
+        });
+
+        egui::SidePanel::left("navigation")
+            .default_width(240.0)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_space(12.0);
+                    ui.heading("Workspaces");
+                    ui.add_space(8.0);
+
+                    for (s, section) in SECTIONS.iter().enumerate() {
+                        let active = self.route.section == s;
+
+                        if ui.selectable_label(
+                            active,
+                            egui::RichText::new(section.title).size(17.0)
+                        ).clicked() {
+                            self.navigate(Route { section: s, page: 0 });
+                        }
+
+                        ui.add_space(4.0);
+                    }
+
+                    ui.separator();
+                    ui.add_space(8.0);
+
+                    let s = self.route.section;
+                    let section = &SECTIONS[s];
+
+                    ui.heading(section.title);
+                    ui.add_space(8.0);
+
+                    for (p, page) in section.pages.iter().enumerate() {
+                        let route = Route { section: s, page: p };
+
+                        if ui.selectable_label(
+                            self.route() == route,
+                            egui::RichText::new(page.title).size(15.0)
+                        ).clicked() {
+                            self.navigate(route);
+                        }
+
+                        ui.add_space(4.0);
+                    }
+                });
+            });
+
         egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| pages::render(ui, self.route()));
+            ui.add_space(12.0);
+
+            if let Some(page) = self.route.resolve() {
+                ui.label(format!(
+                    "{} / {}",
+                    SECTIONS[self.route.section].title,
+                    page.title
+                ));
+            }
+
+            ui.separator();
+            ui.add_space(12.0);
+
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                pages::render(ui, self.route());
+            });
         });
     }
 }
+
 impl eframe::App for ObservatoryApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) { self.show(ctx); }
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.show(ctx);
+    }
 }
