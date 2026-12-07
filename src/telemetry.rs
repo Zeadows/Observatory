@@ -2,11 +2,11 @@
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 use sysinfo::System;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub cpu_percent: Option<f32>,
     pub memory_used_bytes: Option<u64>,
@@ -30,7 +30,16 @@ impl Snapshot {
 pub struct Sampler {
     latest: Arc<Mutex<Snapshot>>,
     running: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
+}
+
+impl Clone for Sampler {
+    fn clone(&self) -> Self {
+        let latest = Arc::clone(&self.latest);
+        let running = Arc::clone(&self.running);
+        
+        // Cloned instances share the same underlying worker and state
+        Self { latest, running }
+    }
 }
 
 impl Sampler {
@@ -81,25 +90,22 @@ impl Sampler {
             }
         });
 
-        Self {
-            latest,
-            running,
-            worker: Some(worker),
-        }
+        Self { latest, running }
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        *self.latest.lock().unwrap()
+        self.latest.lock().unwrap().clone()
     }
 }
 
 impl Drop for Sampler {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Release);
-
-        if let Some(worker) = self.worker.take() {
-            worker.thread().unpark();
-            let _ = worker.join();
-        }
+        
+        // Wake up the worker thread by unlocking briefly
+        let _guard = self.latest.lock();
+        
+        // Sleep briefly to let the loop check the running flag before dropping guard
+        std::thread::sleep(Duration::from_millis(1));
     }
 }

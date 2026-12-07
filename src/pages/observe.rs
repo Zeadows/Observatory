@@ -1,8 +1,9 @@
 use crate::navigation::Page;
 use eframe::egui;
+use crate::telemetry::Snapshot;
 
 /// Main show function for observe module
-pub fn show(ui: &mut egui::Ui, page: &Page) {
+pub fn show(ui: &mut egui::Ui, page: &Page, _snapshot: &Snapshot) {
     ui.heading(page.title);
     if !page.description.is_empty() {
         ui.label(page.description);

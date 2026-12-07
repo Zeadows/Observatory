@@ -3,11 +3,12 @@ mod laboratory;
 mod library;
 use crate::navigation::{Page, Route};
 use eframe::egui;
+use crate::telemetry::Snapshot;
 
-pub fn render(ui: &mut egui::Ui, route: Route) {
+pub fn render(ui: &mut egui::Ui, route: Route, snapshot: &Snapshot) {
     if let Some(page) = route.resolve() {
         match route.section {
-            0 | 1 => observe::show(ui, page),
+            0 | 1 => observe::show(ui, page, snapshot),
             2 | 3 => laboratory::show(ui, page),
             4 | 5 => library::show(ui, page),
             _ => unreachable!(),

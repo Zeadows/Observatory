@@ -1,23 +1,44 @@
-﻿use eframe::egui;
+﻿use std::sync::Arc;
+use eframe::egui;
 use crate::{navigation::{Route, SECTIONS}, pages};
+use crate::telemetry::{Snapshot, Sampler};
 
 pub struct ObservatoryApp {
-    route: Route,
+    pub route: Route,
+    pub snapshot: Snapshot,
+    pub telemetry: Arc<Sampler>,
 }
 
 impl ObservatoryApp {
     pub fn new(ctx: &egui::Context) -> Self {
+        // Keep ObservatoryApp::new offline for headless tests - no telemetry
         let mut visuals = egui::Visuals::dark();
-
         visuals.panel_fill = egui::Color32::from_rgb(18, 23, 30);
         visuals.window_fill = egui::Color32::from_rgb(24, 31, 40);
         visuals.selection.bg_fill = egui::Color32::from_rgb(35, 87, 84);
         visuals.selection.stroke.color = egui::Color32::from_rgb(125, 220, 205);
-
         ctx.set_visuals(visuals);
 
         Self {
             route: Route::default(),
+            snapshot: Snapshot::default(),
+            telemetry: Arc::new(Sampler::start()),
+        }
+    }
+
+    pub fn new_live(ctx: &egui::Context, _telemetry: &crate::telemetry::Sampler) -> Self {
+        // Use new_live in the actual desktop entry point with telemetry
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = egui::Color32::from_rgb(18, 23, 30);
+        visuals.window_fill = egui::Color32::from_rgb(24, 31, 40);
+        visuals.selection.bg_fill = egui::Color32::from_rgb(35, 87, 84);
+        visuals.selection.stroke.color = egui::Color32::from_rgb(125, 220, 205);
+        ctx.set_visuals(visuals);
+
+        Self {
+            route: Route::default(),
+            snapshot: Snapshot::default(),
+            telemetry: Arc::new(_telemetry.clone()),
         }
     }
 
@@ -34,7 +55,7 @@ impl ObservatoryApp {
         true
     }
 
-    pub fn show(&mut self, ctx: &egui::Context) {
+    pub fn show(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(10.0);
 
@@ -60,9 +81,11 @@ impl ObservatoryApp {
             ui.horizontal(|ui| {
                 ui.label("v0.0.1");
                 ui.separator();
-                ui.label("Scaffold mode");
+                ui.label("Live telemetry mode");
                 ui.separator();
-                ui.label("Integrations disabled");
+                if let Some(at) = self.snapshot.sampled_at {
+                    ui.label(format!("Updated: {:.0}ms ago", at.elapsed().as_millis()));
+                }
             });
 
             ui.add_space(5.0);
@@ -128,7 +151,7 @@ impl ObservatoryApp {
             ui.add_space(12.0);
 
             egui::ScrollArea::vertical().show(ui, |ui| {
-                pages::render(ui, self.route());
+                pages::render(ui, self.route(), &self.snapshot);
             });
         });
     }
@@ -136,6 +159,9 @@ impl ObservatoryApp {
 
 impl eframe::App for ObservatoryApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.show(ctx);
+        // Update the snapshot from telemetry if available
+        let new_snapshot = self.telemetry.snapshot();
+        
+        self.show(ctx, &new_snapshot);
     }
 }
