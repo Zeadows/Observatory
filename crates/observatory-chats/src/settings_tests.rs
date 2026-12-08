@@ -1,0 +1,275 @@
+//! Settings tests: LOCAL's `tests/storage.test.js` and `tests/settings.test.js` storage cases,
+//! plus the cleaning rules of `server/storage/settings.js`. Each test has its own folder.
+
+use super::*;
+use crate::chat::{AssistantReply, Message};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "observatory-settings-{name}-{}-{}-{:016x}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed),
+            crate::ids::random_u64()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// What LOCAL's `JSON.stringify(defaultSettings(), null, 2)` writes, by hand from settings.js.
+const DEFAULT_SETTINGS_FILE: &str = r#"{
+  "version": 1,
+  "theme": "system",
+  "systemPrompt": "",
+  "showReasoning": false,
+  "model": "gemma4-e4b-huihui-abliterated-q4_k_s:8k",
+  "perModel": {},
+  "mode": "chat",
+  "allowedFolders": [],
+  "maxLookups": 10,
+  "skills": {
+    "enabled": true,
+    "off": [],
+    "offGroups": []
+  }
+}"#;
+
+fn settings_from(text: &str) -> Settings {
+    Settings::clean(&JsonValue::parse(text).unwrap())
+}
+
+fn skills(s: &Settings) -> &JsonObject {
+    s.get("skills").unwrap().as_object().unwrap()
+}
+
+#[test]
+fn defaults_like_local() {
+    // LOCAL: settings.test.js "defaults" and storage.test.js "settings fall back to safe defaults".
+    let dir = TempDir::new("defaults");
+    let store = SettingsStore::open(dir.path()).unwrap();
+    let s = store.get().unwrap();
+    assert_eq!(s.model(), "gemma4-e4b-huihui-abliterated-q4_k_s:8k");
+    assert_eq!(s.theme(), "system");
+    assert!(!s.show_reasoning());
+    assert_eq!(s.per_model().get(DEFAULT_MODEL), None, "thinking off");
+    assert!(!store.file().exists(), "reading never writes");
+    let saved = store.update(|_| {}).unwrap();
+    assert_eq!(
+        fs::read_to_string(store.file()).unwrap(),
+        DEFAULT_SETTINGS_FILE
+    );
+    assert_eq!(saved, Settings::default());
+}
+
+#[test]
+fn invalid_values_fall_back_like_local() {
+    // LOCAL: storage.test.js writes { theme: 42, perModel: [] }.
+    let s = settings_from(r#"{"theme": 42, "perModel": []}"#);
+    assert_eq!(s.theme(), "system");
+    assert!(s.per_model().is_empty());
+    // A wrong `typeof` falls back; the same `typeof` is kept even when the value is odd,
+    // exactly as LOCAL's get() (it checks values only in its routes).
+    let s = settings_from(
+        r#"{"version": 3, "theme": "neon", "systemPrompt": 7, "showReasoning": "yes",
+            "model": "x", "perModel": null, "mode": "dev", "allowedFolders": {},
+            "maxLookups": 51, "skills": "on"}"#,
+    );
+    assert_eq!(s.get("version"), Some(&JsonValue::from(3u64)));
+    assert_eq!(s.theme(), "neon");
+    assert_eq!(s.system_prompt(), "");
+    assert!(!s.show_reasoning());
+    assert_eq!(s.model(), "x");
+    assert!(s.per_model().is_empty());
+    assert_eq!(s.mode(), "chat");
+    assert!(s.allowed_folders().is_empty());
+    assert_eq!(s.max_lookups(), 10);
+    assert_eq!(
+        s.get("skills").unwrap().to_pretty_string(),
+        "{\n  \"enabled\": true,\n  \"off\": [],\n  \"offGroups\": []\n}"
+    );
+    for (n, want) in [
+        ("0", 10),
+        ("1", 1),
+        ("50", 50),
+        ("2.5", 10),
+        ("12.0", 12),
+        ("-3", 10),
+    ] {
+        let s = settings_from(&format!(r#"{{"maxLookups": {n}}}"#));
+        assert_eq!(s.max_lookups(), want, "maxLookups {n}");
+    }
+    // Not an object at all (null, a list, text): LOCAL's `|| {}` and `in` give the defaults.
+    for text in ["null", "[1,2]", "\"x\"", "7"] {
+        assert_eq!(settings_from(text), Settings::default(), "{text}");
+    }
+}
+
+#[test]
+fn folders_and_skills_are_cleaned_like_local() {
+    let long = "f".repeat(1000);
+    let s = settings_from(&format!(
+        r#"{{"mode": "developer", "allowedFolders": ["C:\\a", 5, "{long}", "D:\\b"], "maxLookups": 25,
+            "skills": {{"enabled": 0, "off": ["python", "Python", "python", "a-b", "-x", 3], "offGroups": "coding", "extra": 1}}}}"#
+    ));
+    assert_eq!(s.mode(), "developer");
+    assert_eq!(s.allowed_folders(), ["C:\\a", "D:\\b"]);
+    assert_eq!(s.max_lookups(), 25);
+    let sk = skills(&s);
+    // `enabled !== false`: only a real false turns skills off; unknown keys inside are dropped.
+    assert_eq!(sk.get("enabled"), Some(&JsonValue::Bool(true)));
+    assert_eq!(
+        sk.get("off").unwrap().to_pretty_string(),
+        "[\n  \"python\",\n  \"a-b\"\n]"
+    );
+    assert_eq!(sk.get("offGroups"), Some(&JsonValue::Array(Vec::new())));
+    assert_eq!(sk.len(), 3);
+    let off = settings_from(r#"{"skills": {"enabled": false}}"#);
+    assert_eq!(skills(&off).get("enabled"), Some(&JsonValue::Bool(false)));
+    let many: Vec<String> = (0..600).map(|i| format!("\"s{i}\"")).collect();
+    let s = settings_from(&format!(r#"{{"skills": {{"off": [{}]}}}}"#, many.join(",")));
+    assert_eq!(
+        skills(&s).get("off").unwrap().as_array().unwrap().len(),
+        500
+    );
+    // A 41-character name is too long.
+    let s = settings_from(&format!(
+        r#"{{"skills": {{"off": ["{}"]}}}}"#,
+        "a".repeat(41)
+    ));
+    assert!(
+        skills(&s)
+            .get("off")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn model_prefs_read_like_resolve_model() {
+    let s = settings_from(
+        r#"{"perModel": {"a:1": {"think": true, "options": {"temperature": 0.5, "num_ctx": 4096}},
+            "b:1": {"think": "yes", "options": [1]}, "c:1": 5}}"#,
+    );
+    let a = s.model_prefs("a:1");
+    assert!(a.think);
+    assert_eq!(
+        JsonValue::Object(a.options).to_pretty_string(),
+        "{\n  \"temperature\": 0.5,\n  \"num_ctx\": 4096\n}"
+    );
+    assert_eq!(
+        s.model_prefs("b:1"),
+        ModelPrefs::default(),
+        "only true is on"
+    );
+    assert_eq!(s.model_prefs("c:1"), ModelPrefs::default());
+    assert_eq!(s.model_prefs("missing"), ModelPrefs::default());
+}
+
+#[test]
+fn unknown_keys_survive_a_save() {
+    let dir = TempDir::new("unknown");
+    let store = SettingsStore::open(dir.path()).unwrap();
+    fs::write(
+        store.file(),
+        r#"{"future": {"x": 1}, "theme": "dark", "perModel": {"m:1": {"think": true, "mine": 2}}}"#,
+    )
+    .unwrap();
+    let s = store.update(|s| s.set("showReasoning", true)).unwrap();
+    assert_eq!(s.theme(), "dark");
+    assert!(s.show_reasoning());
+    let text = fs::read_to_string(store.file()).unwrap();
+    let saved = JsonValue::parse(&text).unwrap();
+    let keys: Vec<&str> = saved.as_object().unwrap().iter().map(|(k, _)| k).collect();
+    let mut expected = SETTINGS_KEYS.to_vec();
+    expected.push("future");
+    assert_eq!(keys, expected, "LOCAL's keys in order, then unknown keys");
+    assert!(
+        text.contains("\"mine\": 2"),
+        "unknown keys inside a model's choices stay"
+    );
+    // The page sees LOCAL's shape only.
+    let public = s.public_value();
+    assert_eq!(public.as_object().unwrap().len(), 10);
+    assert!(public.as_object().unwrap().get("future").is_none());
+}
+
+#[test]
+fn a_damaged_file_reads_as_defaults_and_is_set_aside() {
+    let dir = TempDir::new("damaged");
+    let store = SettingsStore::open(dir.path()).unwrap();
+    fs::write(store.file(), "{ not json").unwrap();
+    assert_eq!(store.get().unwrap(), Settings::default());
+    store.update(|s| s.set("theme", "light")).unwrap();
+    assert_eq!(store.get().unwrap().theme(), "light");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("settings.damaged.json")).unwrap(),
+        "{ not json"
+    );
+}
+
+#[test]
+fn concurrent_updates_all_land() {
+    let dir = TempDir::new("concurrent");
+    let store = Arc::new(SettingsStore::open(dir.path()).unwrap());
+    let handles: Vec<_> = (0..8)
+        .map(|i| {
+            let store = Arc::clone(&store);
+            thread::spawn(move || {
+                store
+                    .update(|s| {
+                        s.per_model_mut()
+                            .insert(format!("m{i}:1"), JsonObject::new());
+                    })
+                    .unwrap();
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    assert_eq!(store.get().unwrap().per_model().len(), 8);
+}
+
+#[test]
+fn extra_stats_follow_locals_keys() {
+    let mut stats = JsonObject::new();
+    stats.insert("doneReason", "stop");
+    let mut extra = JsonObject::new();
+    extra.insert("timeToFirstTokenMs", 380u64);
+    extra.insert("loadMs", 12u64);
+    let m = Message::assistant(AssistantReply {
+        stats: Some(stats),
+        context_limit: Some(8192),
+        extra_stats: extra.clone(),
+        ..AssistantReply::default()
+    });
+    let names: Vec<&str> = m.stats().unwrap().iter().map(|(k, _)| k).collect();
+    assert_eq!(
+        names,
+        ["doneReason", "contextLimit", "timeToFirstTokenMs", "loadMs"]
+    );
+    let none = Message::assistant(AssistantReply {
+        extra_stats: extra,
+        ..AssistantReply::default()
+    });
+    assert!(none.stats().is_none(), "no stats, no extras");
+}

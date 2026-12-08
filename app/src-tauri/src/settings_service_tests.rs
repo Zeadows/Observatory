@@ -1,0 +1,427 @@
+//! `SettingsService` against a fake Ollama, ported from LOCAL's `tests/settings.test.js` and
+//! the settings parts of `tests/validation.test.js`. Never talks to the real Ollama, except
+//! the ignored read-only test at the end.
+
+use super::*;
+use crate::test_support::{FakeOllama, TempDir, json_reply};
+use observatory_chats::DEFAULT_MODEL;
+use std::net::SocketAddr;
+
+/// LOCAL's fake: the Gemma alias (Q4_K_S, 128K max, num_ctx 8192, vision + thinking, Gemma's
+/// sampling values and stop), `plain:latest` with nothing set, a cloud model, and a loaded list.
+fn fake() -> FakeOllama {
+    FakeOllama::start(|req, s| match req.path.as_str() {
+        "/api/show" => match req.body["model"].as_str().unwrap_or("") {
+            DEFAULT_MODEL => json_reply(
+                s,
+                200,
+                &json!({
+                    "details": {"family": "gemma4", "parameter_size": "8.0B", "quantization_level": "Q4_K_S", "format": "gguf"},
+                    "model_info": {"general.architecture": "gemma4", "gemma4.context_length": 131072},
+                    "parameters": "num_ctx 8192\ntemperature 1\ntop_k 64\ntop_p 0.95\nstop \"<turn|>\"",
+                    "capabilities": ["completion", "vision", "thinking"],
+                }),
+            ),
+            "plain:latest" => json_reply(s, 200, &json!({"capabilities": ["completion"]})),
+            "gpt-oss:120b-cloud" => {
+                json_reply(s, 200, &json!({"remote_host": "https://ollama.com"}))
+            }
+            _ => json_reply(s, 404, &json!({"error": "model 'x' not found"})),
+        },
+        "/api/ps" => json_reply(
+            s,
+            200,
+            &json!({"models": [{"name": DEFAULT_MODEL, "size": 6_000_000_000u64, "size_vram": 5_500_000_000u64,
+                "context_length": 8192, "expires_at": "2026-12-09T15:00:00Z"}]}),
+        ),
+        "/api/generate" => json_reply(s, 200, &json!({"done": true, "done_reason": "unload"})),
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    })
+}
+
+fn service(addr: SocketAddr, dir: &TempDir) -> SettingsService {
+    SettingsService::new(
+        Arc::new(SettingsStore::open(&dir.0).unwrap()),
+        OllamaClient::new(addr).unwrap(),
+    )
+}
+
+fn err(r: Result<Value, String>) -> String {
+    r.expect_err("expected a refusal")
+}
+
+#[test]
+fn defaults_are_locals() {
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let s = svc.get().unwrap();
+    assert_eq!(s["model"], DEFAULT_MODEL);
+    assert_eq!(s["theme"], "system");
+    assert_eq!(s["showReasoning"], false);
+    assert_eq!(s["perModel"], json!({}));
+    assert_eq!(s.as_object().unwrap().len(), 10);
+}
+
+#[test]
+fn theme_instructions_and_reasoning_are_saved() {
+    // LOCAL: settings.test.js "theme and custom instructions are saved".
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let s = svc
+        .save(&json!({"theme": "light", "systemPrompt": "Use British English."}))
+        .unwrap();
+    assert_eq!(s["theme"], "light");
+    assert_eq!(s["systemPrompt"], "Use British English.");
+    assert_eq!(svc.get().unwrap()["systemPrompt"], "Use British English.");
+    assert_eq!(
+        err(svc.save(&json!({"systemPrompt": "x".repeat(20_001)}))),
+        "Custom instructions is too long (max 20000 characters)"
+    );
+    // Length counts like JavaScript (UTF-16 units): 10,000 emoji are 20,000 units.
+    assert!(
+        svc.save(&json!({"systemPrompt": "😀".repeat(10_000)}))
+            .is_ok()
+    );
+    assert!(
+        svc.save(&json!({"systemPrompt": "😀".repeat(10_001)}))
+            .is_err()
+    );
+    assert_eq!(
+        svc.save(&json!({"systemPrompt": ""})).unwrap()["systemPrompt"],
+        ""
+    );
+    let s = svc
+        .save(&json!({"theme": "dark", "showReasoning": true}))
+        .unwrap();
+    assert_eq!(s["theme"], "dark");
+    assert_eq!(s["showReasoning"], true);
+    assert!(
+        fake.requests.lock().unwrap().is_empty(),
+        "no Ollama call for these"
+    );
+}
+
+#[test]
+fn settings_values_are_checked() {
+    // LOCAL: validation.test.js "settings values are checked" and "unknown fields are refused".
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    assert_eq!(
+        err(svc.save(&json!({"theme": "neon"}))),
+        "Theme must be one of: system, dark, light"
+    );
+    assert_eq!(
+        err(svc.save(&json!({"showReasoning": "yes"}))),
+        "Show reasoning must be true or false"
+    );
+    assert_eq!(
+        err(svc.save(&json!({"model": "no/such:model"}))),
+        "model 'x' not found"
+    );
+    assert_eq!(
+        err(svc.save(&json!({"model": "../../etc"}))),
+        "Invalid model name"
+    );
+    assert_eq!(err(svc.save(&json!({"model": 5}))), "Invalid model name");
+    assert_eq!(
+        err(svc.save(&json!({"model": "gpt-oss:120b-cloud"}))),
+        "Cloud models are not available in this app"
+    );
+    assert_eq!(
+        err(svc.save(&json!({"theme": "dark", "tools": ["shell"]}))),
+        "Unknown field: tools"
+    );
+    assert_eq!(
+        err(svc.save(&json!({"systemPrompt": 7}))),
+        "Custom instructions must be text"
+    );
+    assert_eq!(
+        err(svc.save(&json!({"mode": "root"}))),
+        "Mode must be one of: chat, developer"
+    );
+    assert_eq!(
+        err(svc.save(&json!({"maxLookups": 0}))),
+        "Lookups per reply must be between 1 and 50"
+    );
+    assert_eq!(
+        err(svc.save(&json!({"maxLookups": 2.5}))),
+        "Lookups per reply must be a whole number"
+    );
+    assert_eq!(err(svc.save(&json!([1, 2]))), "Body must be a JSON object");
+    // One bad field refuses the whole change: nothing was saved.
+    assert_eq!(
+        err(svc.save(&json!({"theme": "dark", "showReasoning": 1}))),
+        "Show reasoning must be true or false"
+    );
+    assert_eq!(svc.get().unwrap()["theme"], "system");
+    // Developer-mode keys are stored and checked, though nothing uses them yet.
+    let s = svc
+        .save(&json!({"mode": "developer", "maxLookups": 20}))
+        .unwrap();
+    assert_eq!(
+        (s["mode"].as_str(), s["maxLookups"].as_u64()),
+        (Some("developer"), Some(20))
+    );
+}
+
+#[test]
+fn switching_the_default_model_checks_it_exists() {
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let s = svc.save(&json!({"model": "plain:latest"})).unwrap();
+    assert_eq!(s["model"], "plain:latest");
+    assert_eq!(svc.get().unwrap()["model"], "plain:latest");
+    let calls = fake.requests.lock().unwrap().clone();
+    assert_eq!(
+        calls,
+        [("/api/show".to_owned(), json!({"model": "plain:latest"}))]
+    );
+}
+
+#[test]
+fn generation_options_are_range_checked() {
+    // LOCAL: validation.test.js "generation options are range-checked".
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let m = DEFAULT_MODEL;
+    for (options, message) in [
+        (
+            json!({"temperature": 5}),
+            "temperature must be between 0 and 2",
+        ),
+        (
+            json!({"num_ctx": 100}),
+            "num_ctx must be between 512 and 262144",
+        ),
+        (json!({"top_k": 1.5}), "top_k must be a whole number"),
+        (json!({"mirostat": 1}), "Unknown option: mirostat"),
+        (
+            json!({"temperature": "hot"}),
+            "temperature must be a number",
+        ),
+        (
+            json!({"presence_penalty": -2.5}),
+            "presence_penalty must be between -2 and 2",
+        ),
+        (
+            json!({"num_predict": -2}),
+            "num_predict must be between -1 and 131072",
+        ),
+    ] {
+        assert_eq!(
+            err(svc.save_model(&json!({"model": m, "options": options}))),
+            message
+        );
+    }
+    assert_eq!(
+        err(svc.save_model(&json!({"model": m, "options": [1]}))),
+        "options must be an object"
+    );
+    assert_eq!(
+        err(svc.save_model(&json!({"model": m, "think": "on"}))),
+        "Thinking must be true or false"
+    );
+    assert_eq!(
+        err(svc.save_model(&json!({"model": m, "reset": 1}))),
+        "reset must be true or false"
+    );
+    assert_eq!(
+        err(svc.save_model(&json!({"model": "../x"}))),
+        "Invalid model name"
+    );
+    assert_eq!(err(svc.save_model(&json!({}))), "Invalid model name");
+    assert_eq!(
+        err(svc.save_model(&json!({"model": m, "extra": 1}))),
+        "Unknown field: extra"
+    );
+    assert_eq!(svc.get().unwrap()["perModel"], json!({}), "nothing saved");
+
+    let ok = svc
+        .save_model(&json!({"model": m, "think": true, "options": {"temperature": 0.7}}))
+        .unwrap();
+    assert_eq!(
+        ok["perModel"][m],
+        json!({"think": true, "options": {"temperature": 0.7}})
+    );
+    let cleared = svc
+        .save_model(&json!({"model": m, "options": {"temperature": null}}))
+        .unwrap();
+    assert_eq!(cleared["perModel"][m]["options"], json!({}));
+    assert_eq!(cleared["perModel"][m]["think"], true, "thinking kept");
+    // Setting an option never needs Ollama (LOCAL does not check the model here).
+    assert!(fake.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn reset_clears_options_but_keeps_the_thinking_choice() {
+    // LOCAL: settings.test.js "reset to recommended clears options but keeps the thinking
+    // choice".
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let m = DEFAULT_MODEL;
+    svc.save_model(
+        &json!({"model": m, "think": true, "options": {"temperature": 0.3, "top_k": 10}}),
+    )
+    .unwrap();
+    let r = svc.save_model(&json!({"model": m, "reset": true})).unwrap();
+    assert_eq!(r["perModel"][m], json!({"think": true, "options": {}}));
+    // No thinking choice yet: reset leaves none.
+    let r = svc
+        .save_model(&json!({"model": "plain:latest", "reset": true}))
+        .unwrap();
+    assert_eq!(r["perModel"]["plain:latest"], json!({"options": {}}));
+}
+
+#[test]
+fn per_model_choices_are_written_in_locals_order() {
+    let fake = fake();
+    let dir = TempDir::new();
+    let store = Arc::new(SettingsStore::open(&dir.0).unwrap());
+    let svc = SettingsService::new(Arc::clone(&store), OllamaClient::new(fake.addr).unwrap());
+    svc.save_model(
+        &json!({"model": "a:1", "think": true, "options": {"num_ctx": 4096, "temperature": 0.5}}),
+    )
+    .unwrap();
+    // LOCAL assigns `options` before `think`, so a new entry lists options first.
+    let text = std::fs::read_to_string(store.file()).unwrap();
+    assert!(
+        text.contains(
+            "\"a:1\": {\n      \"options\": {\n        \"num_ctx\": 4096,\n        \"temperature\": 0.5\n      },\n      \"think\": true\n    }"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn model_details_show_what_the_model_tab_needs() {
+    // LOCAL: settings.test.js "model details show what the Model tab needs" and "unknown
+    // models have no recorded hash or budget".
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let model = svc.model_details(DEFAULT_MODEL).unwrap();
+    eprintln!("DETAILS {model}");
+    assert_eq!(model["quantization"], "Q4_K_S");
+    assert_eq!(model["maxContext"], 131_072);
+    assert_eq!(model["configuredContext"], 8192);
+    assert_eq!(model["vision"], true);
+    assert_eq!(model["tools"], false);
+    assert_eq!(model["thinking"], true);
+    assert_eq!(
+        model["knownSha256"],
+        "53d5a50624cd0b8a143fa77e6c71dda4ac3632b8ff18e78444d868e935cc8edc"
+    );
+    assert_eq!(model["contextBudget"], 15113);
+    assert_eq!(model["parameters"]["temperature"], 1.0);
+    assert_eq!(model["parameters"]["top_k"], 64.0);
+    assert_eq!(model["parameters"]["stop"], json!(["<turn|>"]));
+    assert_eq!(
+        model["cardDefaults"],
+        json!({}),
+        "the model sets all three itself"
+    );
+    assert!(model["note"].as_str().unwrap().contains("MODEL-PLAN.md"));
+
+    let plain = svc.model_details("plain:latest").unwrap();
+    assert_eq!(plain["knownSha256"], Value::Null);
+    assert_eq!(plain["contextBudget"], Value::Null);
+    assert_eq!(plain["configuredContext"], Value::Null);
+    assert_eq!(plain["cardDefaults"], json!({}));
+    assert_eq!(plain["thinking"], false);
+    assert_eq!(
+        svc.model_details("bad name"),
+        Err("Invalid model name".to_owned())
+    );
+    assert_eq!(
+        svc.model_details("gpt-oss:120b-cloud"),
+        Err("Cloud models are not available in this app".to_owned())
+    );
+}
+
+#[test]
+fn loaded_models_and_unload_one_model_only() {
+    // LOCAL: settings.test.js "unload sends keep_alive 0 for that one model only".
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let loaded = svc.loaded().unwrap();
+    assert_eq!(
+        loaded,
+        json!([{"name": DEFAULT_MODEL, "size": 6_000_000_000u64, "sizeVram": 5_500_000_000u64,
+            "contextLength": 8192, "expiresAt": "2026-12-09T15:00:00Z"}])
+    );
+    fake.requests.lock().unwrap().clear();
+    assert_eq!(svc.unload(DEFAULT_MODEL), Ok(true));
+    assert_eq!(
+        *fake.requests.lock().unwrap(),
+        [(
+            "/api/generate".to_owned(),
+            json!({"model": DEFAULT_MODEL, "keep_alive": 0})
+        )]
+    );
+    assert_eq!(svc.unload("../x"), Err("Invalid model name".to_owned()));
+}
+
+#[test]
+fn ollama_being_off_is_a_plain_error() {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 9)); // nothing listens on the discard port
+    let dir = TempDir::new();
+    let svc = service(addr, &dir);
+    let e = svc.loaded().unwrap_err();
+    eprintln!("OFF {e}");
+    assert!(!e.is_empty());
+    assert!(svc.model_details("plain:latest").is_err());
+    assert!(svc.save(&json!({"model": "plain:latest"})).is_err());
+    assert!(svc.get().is_ok(), "reading settings never needs Ollama");
+}
+
+#[test]
+fn card_defaults_fill_only_unset_values() {
+    let details = |params: Value| ModelDetails {
+        name: DEFAULT_MODEL.to_owned(),
+        family: None,
+        parameter_size: None,
+        quantization: None,
+        format: None,
+        max_context: None,
+        configured_context: Some(8192),
+        parameters: params.as_object().unwrap().clone(),
+        capabilities: Vec::new(),
+        vision: false,
+        tools: false,
+        thinking: true,
+    };
+    assert_eq!(
+        Value::Object(card_defaults(&details(json!({"num_ctx": 8192})))),
+        json!({"temperature": 1, "top_p": 0.95, "top_k": 64})
+    );
+    assert_eq!(
+        Value::Object(card_defaults(&details(
+            json!({"temperature": 0.6, "top_k": "x"})
+        ))),
+        json!({"top_p": 0.95, "top_k": 64})
+    );
+    let mut other = details(json!({}));
+    other.name = "plain:latest".to_owned();
+    assert!(card_defaults(&other).is_empty());
+}
+
+/// Read-only: details and loaded models of the real local Ollama. Never chats, loads or
+/// unloads anything.
+#[test]
+#[ignore = "talks to the real Ollama on 127.0.0.1:11434 (read-only)"]
+fn real_ollama_details_and_loaded() {
+    let dir = TempDir::new();
+    let svc = SettingsService::new(
+        Arc::new(SettingsStore::open(&dir.0).unwrap()),
+        OllamaClient::default_local(),
+    );
+    eprintln!("LOADED {:?}", svc.loaded());
+    eprintln!("DEFAULT {:?}", svc.model_details(DEFAULT_MODEL));
+}

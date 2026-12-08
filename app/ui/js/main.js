@@ -4,6 +4,8 @@
 import { startShell, registerPage, addActions } from './shell.js';
 import { startMonitor } from './pages/monitor.js';
 import { startChat } from './pages/chat.js';
+import { startSettings } from './pages/settings.js';
+import { settingsApi, createSettings, applyCachedTheme } from './settings/store.js';
 import { renderRoadmap } from './pages/roadmap.js';
 
 const tauri = window.__TAURI__;
@@ -15,20 +17,32 @@ function showError(message) {
 }
 
 async function start() {
+  applyCachedTheme(); // the last theme at once, before the settings arrive from the core
   renderRoadmap();
   startShell();
   if (!tauri?.core) {
     showError('Observatory core is not connected. Open this page through the Observatory app.');
     return;
   }
-  // Chat first: it needs no telemetry, so a Monitor failure must not take it down.
+  // Settings and Chat first: they need no telemetry, so a Monitor failure must not take them
+  // down. Loading the settings never throws (a failure is shown on the Settings page).
+  const settings = createSettings(settingsApi(tauri));
+  const loaded = settings.load();
   try {
-    const chat = startChat(tauri);
+    const chat = startChat(tauri, settings);
     registerPage('chat', chat);
     addActions(chat.actions);
   } catch (err) {
     showError(`The Chat page failed to start: ${err}`);
   }
+  try {
+    const page = startSettings(settings);
+    registerPage('settings', page);
+    addActions(page.actions);
+  } catch (err) {
+    showError(`The Settings page failed to start: ${err}`);
+  }
+  await loaded;
   const monitor = await startMonitor(tauri, { onError: showError });
   registerPage('monitor', monitor);
   addActions(monitor.actions);

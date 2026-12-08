@@ -25,6 +25,17 @@
 //   'delete'   open the delete confirmation for the newest chat
 //   'scroll'   with 'open': scroll up (shows "Latest")
 //   'palette'  open the Ctrl+K palette and type "chat" (any route)
+//   'meter'    the newest chat's last reply used 82 % of its context (amber meter, 75 % banner)
+//   'busy'     the newest chat has a reply still being written elsewhere (with 'open')
+//   'reasoning'  Settings has "Show reasoning" on (off by default, as in LOCAL)
+//   'thinkon'  thinking is switched on for qwen3:8b
+//   'linkmenu' with 'open': right-click the first link in a reply
+//
+// Settings (route "settings"; shapes from the 2d-1 section of the contract):
+//   'light' / 'dark'   the saved theme (default: system)
+//   'smodel' / 'sgen' / 'sui'   open the Model, Generation or Interface tab (default: General)
+//   'prompt'   custom instructions already saved
+//   'changed'  qwen3:8b has temperature 0.5 and num_ctx 16384 saved (changed dots, context warning)
 (() => {
   const [MODE, ...FLAGS] = (window.__MOCK_MODE__ || 'live').split('+');
   const has = (f) => FLAGS.includes(f);
@@ -62,16 +73,76 @@
   const chat = (title, ago, messages) => ({ id: chatId(), title, titleSetByUser: false, model: 'qwen3:8b',
     createdAt: iso(now - ago - 600e3), updatedAt: iso(now - ago), messages });
 
+  // ---- settings (settings_get / settings_save / settings_save_model) ----
+  try {
+    const tab = has('smodel') ? 'model' : has('sgen') ? 'generation' : has('sui') ? 'interface' : 'general';
+    localStorage.setItem('settings.tab', tab);
+    localStorage.removeItem('observatory.theme');
+  } catch { /* preview only */ }
+  const settings = {
+    theme: has('light') ? 'light' : has('dark') ? 'dark' : 'system',
+    systemPrompt: has('prompt') ? 'Answer in British English. Keep replies short unless I ask for detail.' : '',
+    showReasoning: has('reasoning'),
+    model: 'qwen3:8b',
+    mode: 'chat', allowedFolders: [], maxLookups: 10,
+    skills: { enabled: [], disabled: [], pinned: [] },
+    perModel: {
+      ...(has('thinkon') || has('changed') ? { 'qwen3:8b': {
+        ...(has('changed') ? { options: { temperature: 0.5, num_ctx: 16384 } } : {}),
+        think: has('thinkon') } } : {}),
+    },
+  };
+  const DETAILS = {
+    'qwen3:8b': { name: 'qwen3:8b', family: 'qwen3', parameterSize: '8.2B', quantization: 'Q4_K_M', format: 'gguf', maxContext: 40960,
+      configuredContext: 8192, parameters: { temperature: 0.6, top_p: 0.95, top_k: 20, repeat_penalty: 1 },
+      capabilities: ['completion', 'tools', 'thinking'], vision: false, tools: true, thinking: true, knownSha256: null,
+      contextBudget: 12288, cardDefaults: null, note: null },
+    'llama3.2:3b': { name: 'llama3.2:3b', family: 'llama', parameterSize: '3.2B', quantization: 'Q4_K_M', format: 'gguf', maxContext: 131072,
+      configuredContext: null, parameters: {}, capabilities: ['completion', 'tools'], vision: false, tools: true, thinking: false,
+      knownSha256: null, contextBudget: null, cardDefaults: null, note: null },
+    'gemma3:12b': { name: 'gemma3:12b', family: 'gemma3', parameterSize: '12.2B', quantization: 'Q4_K_M', format: 'gguf', maxContext: 131072,
+      configuredContext: null, parameters: {}, capabilities: ['completion', 'vision'], vision: true, tools: false, thinking: false,
+      knownSha256: null, contextBudget: null, cardDefaults: { temperature: 1, top_p: 0.95, top_k: 64 },
+      note: 'Gemma models follow the system prompt loosely; put key rules in your message too.' },
+  };
+  let loadedModels = MODE === 'offline' ? [] : [
+    { name: 'qwen3:8b', size: 6.1e9, sizeVram: 6.1e9, contextLength: 8192, expiresAt: iso(now + 4 * 60e3) },
+    { name: 'llama3.2:3b', size: 2.9e9, sizeVram: 2.9e9, contextLength: 4096, expiresAt: iso(now + 2 * 60e3) },
+  ];
+  const clone = () => structuredClone(settings);
+  function saveSettings(changes) {
+    for (const [k, v] of Object.entries(changes ?? {})) {
+      if (!['theme', 'systemPrompt', 'showReasoning', 'model', 'mode', 'maxLookups'].includes(k)) return reject(`Unknown field: ${k}`);
+      settings[k] = v;
+    }
+    return clone();
+  }
+  function saveModel({ model, think, options, reset }) {
+    const prefs = { ...(settings.perModel[model] ?? {}) };
+    if (reset) delete prefs.options;
+    if (options) {
+      const o = { ...(prefs.options ?? {}) };
+      for (const [k, v] of Object.entries(options)) { if (v === null) delete o[k]; else o[k] = v; }
+      prefs.options = o;
+      if (!Object.keys(o).length) delete prefs.options;
+    }
+    if (typeof think === 'boolean') prefs.think = think;
+    settings.perModel[model] = prefs;
+    return clone();
+  }
+
   const store = new Map();
   const add = (c) => store.set(c.id, c);
   if (MODE !== 'chatempty') {
     const t = now - 20 * 60e3;
+    const last = has('meter') ? { ...STATS(310, 4100), promptTokens: 6410 } : STATS(61, 1890);
     add(chat('Rust ownership, explained simply', 20 * 60e3, [
       user('Explain Rust ownership simply, with a tiny example.', t - 60e3),
       reply(ANSWER, t - 50e3, { thinking: THINKING, stats: { ...STATS(268, 6340), timeToFirstTokenMs: 380 } }),
       user('And what happens when I clone instead?', t - 30e3),
       reply('Then you get a **second, independent copy**. Both `s` and its clone stay usable, at the cost of copying the data:\n\n'
-        + '```rust\nlet s = String::from("hi");\nlet t = s.clone();\nprintln!("{s} {t}");\n```', t - 20e3, { stats: STATS(61, 1890) }),
+        + '```rust\nlet s = String::from("hi");\nlet t = s.clone();\nprintln!("{s} {t}");\n```', t - 20e3, { stats: last }),
+      ...(has('busy') ? [user('Now show me a borrow that fails to compile.', t - 5e3)] : []),
     ]));
     add(chat('Short friendly email to the landlord', 3 * HOUR, [
       user('Help me write a short, friendly email asking when the boiler will be fixed.', now - 3 * HOUR - 60e3),
@@ -170,7 +241,25 @@
           return [summary(c, m ? m.content.slice(Math.max(0, at - 40), at + q.length + 40) : null)];
         });
       }
-      case 'chat_get': return structuredClone(store.get(a.id) ?? null);
+      case 'chat_get': {
+        const c = store.get(a.id);
+        // 'busy': the newest chat stays busy (a reply started before a reload); the page polls.
+        const busy = Boolean(c) && (running.has(c.id) || (has('busy') && c === sorted()[0]));
+        return { chat: c ? structuredClone(c) : null, busy };
+      }
+      case 'settings_get': return clone();
+      case 'settings_save': return saveSettings(a.changes);
+      case 'settings_save_model': return saveModel(a.prefs ?? {});
+      case 'models_details':
+        if (MODE === 'offline') return reject("Couldn't reach Ollama. Start Ollama, then try again.");
+        return DETAILS[a.name] ? structuredClone(DETAILS[a.name]) : reject(`Model not found: ${a.name}`);
+      case 'models_loaded':
+        if (MODE === 'offline') return reject("Couldn't reach Ollama. Start Ollama, then try again.");
+        return structuredClone(loadedModels);
+      case 'models_unload':
+        loadedModels = loadedModels.filter((m) => m.name !== a.name);
+        return true;
+      case 'open_external': return null;
       case 'chat_rename': {
         const c = store.get(a.id);
         if (!c) return reject('That chat no longer exists.');
@@ -228,6 +317,14 @@
         input.dispatchEvent(new Event('input'));
       });
     }
+    if (has('open') && has('linkmenu')) {
+      later(140, () => {
+        const link = document.querySelector('.chat-scroll a.md-link');
+        if (!link) return;
+        const r = link.getBoundingClientRect();
+        link.dispatchEvent(new MouseEvent('contextmenu', { clientX: r.left + 10, clientY: r.bottom + 2, bubbles: true, cancelable: true }));
+      });
+    }
     if (has('rename')) later(60, () => document.querySelector('.chat-item .icon-btn')?.click());
     if (has('delete')) later(60, () => document.querySelector('.chat-item .icon-btn.danger')?.click());
     if (['send', 'mid', 'think', 'error', 'stop', 'reject'].some(has)) {
@@ -276,7 +373,7 @@
     core: {
       invoke: async (cmd, args) => cmd === 'telemetry_snapshot' ? sample()
         : cmd === 'telemetry_history' ? history(args?.windowSecs ?? 300)
-        : cmd.startsWith('chat') ? window.__CHAT_MOCK__.invoke(cmd, args) : null,
+        : window.__CHAT_MOCK__.invoke(cmd, args),
       Channel: window.__CHAT_MOCK__.Channel,
     },
     event: { listen: async () => () => {} },

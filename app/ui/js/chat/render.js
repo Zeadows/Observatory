@@ -3,8 +3,9 @@
 // model text never goes through an HTML-string API.
 //
 // Links carry no href, so nothing in a reply can navigate the app window. The URL sits in
-// `data-href` and the title; the page decides what a click does (2c: copy it; 2d: open it in
-// the system browser through the opener plugin). Images are never loaded.
+// `data-href` and the title; the page decides what a click does (since 2d-1: the core's
+// `open_external` checks it and opens it in the default browser; right-click offers to copy
+// it). Images are never loaded.
 
 import { parseMarkdown, safeHref } from './markdown.js';
 

@@ -238,8 +238,12 @@ impl Message {
         fields.insert("stopped", reply.stopped);
         fields.insert("error", reply.error);
         // The context window the reply ran in rides along inside the stats, when there are any.
+        // Observatory's own measurements follow LOCAL's keys (LOCAL ignores keys it does not know).
         let stats = reply.stats.map(|mut stats| {
             stats.insert("contextLimit", reply.context_limit);
+            for (key, value) in reply.extra_stats.iter() {
+                stats.insert(key, value.clone());
+            }
             stats
         });
         fields.insert("stats", stats);
@@ -387,6 +391,8 @@ pub struct AssistantReply {
     pub stats: Option<JsonObject>,
     /// Written as `stats.contextLimit` (`null` when unknown), only when there are stats.
     pub context_limit: Option<u64>,
+    /// Extra measurements written into `stats` after `contextLimit`, only when there are stats.
+    pub extra_stats: JsonObject,
     /// Writes `"mode": "developer"`.
     pub developer: bool,
     pub lookups: Vec<JsonValue>,

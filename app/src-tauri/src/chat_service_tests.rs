@@ -3,106 +3,12 @@
 //! model-list test at the end.
 
 use super::*;
+use crate::test_support::{FakeOllama, TempDir, json_reply};
 use observatory_ollama::RetryPolicy;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
-
-// ---- Fake Ollama -------------------------------------------------------------------------
-
-struct Request {
-    path: String,
-    body: Value,
-}
-
-type Handler = Arc<dyn Fn(&Request, &mut TcpStream) + Send + Sync>;
-
-/// Serves every connection on its own thread (a turn may hang while another request comes
-/// in), recording each request.
-struct FakeOllama {
-    addr: SocketAddr,
-    requests: Arc<Mutex<Vec<(String, Value)>>>,
-}
-
-impl FakeOllama {
-    fn start(handler: impl Fn(&Request, &mut TcpStream) + Send + Sync + 'static) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let requests: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
-        let handler: Handler = Arc::new(handler);
-        let log = Arc::clone(&requests);
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { return };
-                let handler = Arc::clone(&handler);
-                let log = Arc::clone(&log);
-                std::thread::spawn(move || {
-                    let request = read_request(&mut stream);
-                    log.lock()
-                        .unwrap()
-                        .push((request.path.clone(), request.body.clone()));
-                    handler(&request, &mut stream);
-                    let _ = stream.flush();
-                });
-            }
-        });
-        Self { addr, requests }
-    }
-
-    /// Bodies of the `/api/chat` requests received so far.
-    fn chat_bodies(&self) -> Vec<Value> {
-        self.requests
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(path, _)| path == "/api/chat")
-            .map(|(_, body)| body.clone())
-            .collect()
-    }
-}
-
-fn read_request(stream: &mut TcpStream) -> Request {
-    let mut data = Vec::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        let n = stream.read(&mut buf).unwrap();
-        data.extend_from_slice(&buf[..n]);
-        if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
-            let head = String::from_utf8_lossy(&data[..end]).into_owned();
-            let len = head
-                .to_ascii_lowercase()
-                .lines()
-                .find_map(|l| l.strip_prefix("content-length:").map(str::to_owned))
-                .map_or(0, |v| v.trim().parse::<usize>().unwrap());
-            while data.len() < end + 4 + len {
-                let n = stream.read(&mut buf).unwrap();
-                assert!(n > 0, "request body cut short");
-                data.extend_from_slice(&buf[..n]);
-            }
-            let path = head
-                .lines()
-                .next()
-                .and_then(|l| l.split(' ').nth(1))
-                .unwrap_or("")
-                .to_owned();
-            let body = serde_json::from_slice(&data[end + 4..end + 4 + len]).unwrap_or(Value::Null);
-            return Request { path, body };
-        }
-        assert!(n > 0, "connection closed before the request was complete");
-    }
-}
-
-fn json_reply(s: &mut TcpStream, status: u16, body: &Value) {
-    let body = body.to_string();
-    let _ = write!(
-        s,
-        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
-}
 
 fn stream_head(s: &mut TcpStream) {
     s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\n\r\n")
@@ -192,28 +98,6 @@ fn hanging_chat(s: &mut TcpStream) {
 
 // ---- Service and events ------------------------------------------------------------------
 
-/// A fresh chat folder, removed when the test ends.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> Self {
-        static N: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "observatory-chat-test-{}-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed),
-            now_iso().replace([':', '.'], "-")
-        ));
-        Self(dir)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn fast_config() -> StreamConfig {
     StreamConfig {
         first_byte_timeout: Duration::from_secs(5),
@@ -231,9 +115,17 @@ fn fast_config() -> StreamConfig {
 fn service(addr: SocketAddr, dir: &TempDir) -> Arc<ChatService> {
     Arc::new(ChatService::new(
         ChatStore::open(&dir.0).unwrap(),
+        Arc::new(SettingsStore::open(&dir.0).unwrap()),
         OllamaClient::new(addr).unwrap(),
         fast_config(),
     ))
+}
+
+/// The chat as `chat_get` returns it (without the busy flag).
+fn stored_chat(svc: &ChatService, id: &str) -> Value {
+    let reply = svc.get(id).unwrap();
+    assert_eq!(keys(&reply), ["busy", "chat"]);
+    reply["chat"].clone()
 }
 
 fn channel() -> (Sink, Receiver<Value>) {
@@ -387,11 +279,13 @@ fn send_creates_a_chat_titles_it_streams_and_saves_locals_shape() {
         message["stats"],
         json!({
             "doneReason": "stop", "promptTokens": 12, "outputTokens": 50,
-            "totalMs": 3000, "evalMs": 1000, "contextLimit": 8192
+            "totalMs": 3000, "evalMs": 1000, "contextLimit": 8192,
+            "timeToFirstTokenMs": message["stats"]["timeToFirstTokenMs"],
+            "decodeTokensPerSec": 50, "loadMs": 1000, "promptEvalMs": 200
         })
     );
     // The file on disk is the same message, in LOCAL's v1 chat format.
-    let stored = svc.get(&chat_id).unwrap();
+    let stored = stored_chat(&svc, &chat_id);
     assert_eq!(stored["version"], 1);
     assert_eq!(stored["title"], "Hello, how are you?");
     assert_eq!(stored["titleSetByUser"], false);
@@ -428,7 +322,11 @@ fn send_creates_a_chat_titles_it_streams_and_saves_locals_shape() {
             "outputTokens",
             "totalMs",
             "evalMs",
-            "contextLimit"
+            "contextLimit",
+            "timeToFirstTokenMs",
+            "decodeTokensPerSec",
+            "loadMs",
+            "promptEvalMs"
         ]
     );
 
@@ -495,6 +393,10 @@ fn stop_mid_stream_keeps_the_partial_reply() {
     let chat_id = start["chat"]["id"].as_str().unwrap().to_owned();
     let mut events = until_type(&rx, "text_delta");
 
+    // chat_get says a reply is still being written (LOCAL's `busy`).
+    let running = svc.get(&chat_id).unwrap();
+    assert_eq!(running["busy"], true);
+    assert_eq!(running["chat"]["messages"].as_array().unwrap().len(), 1);
     assert!(svc.stop(&chat_id), "a reply was running");
     events.extend(until_saved(&rx));
     show(&events);
@@ -514,9 +416,10 @@ fn stop_mid_stream_keeps_the_partial_reply() {
     assert_eq!(message["stopped"], true);
     assert_eq!(message["error"], Value::Null);
     assert_eq!(message["stats"], Value::Null);
-    let stored = svc.get(&chat_id).unwrap();
+    let stored = stored_chat(&svc, &chat_id);
     assert_eq!(stored["messages"][1], *message);
     assert!(!svc.stop(&chat_id), "nothing is running any more");
+    assert_eq!(svc.get(&chat_id).unwrap()["busy"], false);
 }
 
 #[test]
@@ -547,7 +450,7 @@ fn a_busy_chat_rejects_new_turns_but_other_chats_still_run() {
     );
     // The rejected turns saved nothing.
     assert_eq!(
-        svc.get(&chat_id).unwrap()["messages"]
+        stored_chat(&svc, &chat_id)["messages"]
             .as_array()
             .unwrap()
             .len(),
@@ -589,7 +492,7 @@ fn deleting_a_chat_stops_its_reply_first() {
     wait_until_free(&svc, &chat_id);
     // There is no chat left to save into, so no `saved` and no resurrected file.
     assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
-    assert_eq!(svc.get(&chat_id).unwrap(), Value::Null);
+    assert_eq!(stored_chat(&svc, &chat_id), Value::Null);
     assert_eq!(svc.delete(&chat_id), Ok(false));
 }
 
@@ -696,7 +599,7 @@ fn edit_works_only_on_the_last_user_message_and_drops_its_reply() {
         Err("Message is empty".to_owned())
     );
     assert_eq!(
-        svc.get(&id).unwrap()["messages"].as_array().unwrap().len(),
+        stored_chat(&svc, &id)["messages"].as_array().unwrap().len(),
         4
     );
 
@@ -715,7 +618,7 @@ fn edit_works_only_on_the_last_user_message_and_drops_its_reply() {
         "only a first message sets the title"
     );
 
-    let stored = svc.get(&id).unwrap();
+    let stored = stored_chat(&svc, &id);
     let messages = stored["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 4);
     assert_eq!(messages[0]["id"], u1.id());
@@ -771,7 +674,7 @@ fn regenerate_drops_the_trailing_reply_and_answers_again() {
     assert_eq!(start["userMessage"], Value::Null);
     assert_eq!(start["replacedId"], a1.id());
     assert_eq!(start["chat"]["message_count"], 1);
-    let stored = svc.get(chat.id()).unwrap();
+    let stored = stored_chat(&svc, chat.id());
     let messages = stored["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0]["id"], u1.id());
@@ -868,6 +771,183 @@ fn history_follows_locals_rules() {
     until_saved(&rx);
     let body = plain.chat_bodies().pop().unwrap();
     assert_eq!(keys(&body), ["messages", "model", "stream"]);
+}
+
+// ---- Settings in requests (LOCAL's resolveModel and makeRequest) -------------------------
+
+/// A fake whose `/api/show` answers per model: `qwen3:8b` thinks, `plain:latest` does not,
+/// the known Gemma alias has LOCAL's real parameters (num_ctx 8192, no sampling values).
+fn settings_ollama() -> FakeOllama {
+    FakeOllama::start(|req, s| match req.path.as_str() {
+        "/api/show" => match req.body["model"].as_str().unwrap_or("") {
+            "qwen3:8b" => json_reply(s, 200, &show_reply(true)),
+            "plain:latest" => json_reply(
+                s,
+                200,
+                &json!({"parameters": "", "capabilities": ["completion"]}),
+            ),
+            observatory_chats::DEFAULT_MODEL => json_reply(
+                s,
+                200,
+                &json!({"parameters": "num_ctx 8192\nstop \"<turn|>\"", "capabilities": ["completion", "vision", "thinking"]}),
+            ),
+            _ => json_reply(s, 404, &json!({"error": "model not found"})),
+        },
+        "/api/chat" => happy_chat(s),
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    })
+}
+
+fn settings_store(svc: &ChatService) -> &SettingsStore {
+    &svc.settings
+}
+
+fn set_prefs(svc: &ChatService, model: &str, prefs: Value) {
+    settings_store(svc)
+        .update(|s| {
+            s.per_model_mut().insert(model, JsonValue::from(prefs));
+        })
+        .unwrap();
+}
+
+#[test]
+fn requests_carry_the_system_prompt_thinking_and_options() {
+    // LOCAL: stream.test.js "think is not sent to models without thinking; options and system
+    // prompt are".
+    let fake = settings_ollama();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    settings_store(&svc)
+        .update(|s| s.set("systemPrompt", "  Be brief.  "))
+        .unwrap();
+    set_prefs(
+        &svc,
+        "qwen3:8b",
+        json!({"think": true, "options": {"temperature": 0.5, "num_ctx": 4096, "mirostat": 1, "top_k": 5000}}),
+    );
+    let (sink, rx) = channel();
+    svc.send(None, "a", "qwen3:8b", sink).unwrap();
+    let saved = until_saved(&rx).pop().unwrap();
+    let (sink, rx) = channel();
+    svc.send(None, "b", "plain:latest", sink).unwrap();
+    until_saved(&rx);
+
+    let bodies = fake.chat_bodies();
+    let (with_think, plain) = (&bodies[0], &bodies[1]);
+    eprintln!("REQUEST {with_think}");
+    assert_eq!(with_think["think"], true);
+    // Unknown and out-of-range options never reach Ollama (fail closed).
+    assert_eq!(
+        with_think["options"],
+        json!({"temperature": 0.5, "num_ctx": 4096})
+    );
+    assert_eq!(
+        with_think["messages"][0],
+        json!({"role": "system", "content": "Be brief."})
+    );
+    assert_eq!(
+        with_think["messages"][1],
+        json!({"role": "user", "content": "a"})
+    );
+    assert!(
+        plain.get("think").is_none(),
+        "never sent to models that cannot think"
+    );
+    assert!(plain.get("options").is_none());
+    assert_eq!(plain["messages"][0]["role"], "system");
+
+    // The stored reply records the thinking used and the window it ran in (num_ctx sent).
+    assert_eq!(saved["message"]["think"], true);
+    assert_eq!(saved["message"]["stats"]["contextLimit"], 4096);
+}
+
+#[test]
+fn defaults_send_no_system_prompt_thinking_off_and_no_options() {
+    // LOCAL: stream.test.js "requests to Ollama: native /api/chat, thinking off, no tools".
+    let fake = settings_ollama();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let (sink, rx) = channel();
+    svc.send(None, "hello", "qwen3:8b", sink).unwrap();
+    let saved = until_saved(&rx).pop().unwrap();
+    let req = &fake.chat_bodies()[0];
+    assert_eq!(req["model"], "qwen3:8b");
+    assert_eq!(req["stream"], true);
+    assert_eq!(req["think"], false);
+    assert!(req.get("tools").is_none());
+    assert!(
+        req.get("options").is_none(),
+        "the model's own settings apply"
+    );
+    assert_eq!(
+        req["messages"],
+        json!([{"role": "user", "content": "hello"}])
+    );
+    assert_eq!(saved["message"]["think"], false);
+    assert_eq!(
+        saved["message"]["stats"]["contextLimit"], 8192,
+        "the model's own num_ctx"
+    );
+}
+
+#[test]
+fn an_empty_model_name_uses_the_default_model_from_settings() {
+    // LOCAL: settings.test.js "switching model is saved and used for the next message".
+    let fake = settings_ollama();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    settings_store(&svc)
+        .update(|s| s.set("model", "plain:latest"))
+        .unwrap();
+    let (sink, rx) = channel();
+    let start = svc.send(None, "hi", "", sink).unwrap();
+    let saved = until_saved(&rx).pop().unwrap();
+    assert_eq!(fake.chat_bodies()[0]["model"], "plain:latest");
+    assert_eq!(start["chat"]["model"], "plain:latest");
+    assert_eq!(saved["message"]["model"], "plain:latest");
+    assert_eq!(saved["message"]["think"], Value::Null, "cannot think");
+    assert_eq!(saved["message"]["stats"]["contextLimit"], Value::Null);
+    // A broken default is refused like any other bad name.
+    settings_store(&svc)
+        .update(|s| s.set("model", "../x"))
+        .unwrap();
+    let (sink, _rx) = channel();
+    assert_eq!(
+        svc.send(None, "hi", "", sink),
+        Err("Invalid model name".to_owned())
+    );
+}
+
+#[test]
+fn model_card_values_fill_only_what_the_model_leaves_unset() {
+    // LOCAL: stream.test.js "model-card values fill only what the model leaves unset; owner
+    // changes win".
+    let fake = settings_ollama();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let model = observatory_chats::DEFAULT_MODEL;
+    let (sink, rx) = channel();
+    svc.send(None, "a", model, sink).unwrap();
+    until_saved(&rx);
+    set_prefs(&svc, model, json!({"options": {"temperature": 0.4}}));
+    let (sink, rx) = channel();
+    svc.send(None, "b", model, sink).unwrap();
+    let saved = until_saved(&rx).pop().unwrap();
+    let bodies = fake.chat_bodies();
+    assert_eq!(
+        bodies[0]["options"],
+        json!({"temperature": 1, "top_p": 0.95, "top_k": 64})
+    );
+    assert_eq!(
+        bodies[1]["options"],
+        json!({"temperature": 0.4, "top_p": 0.95, "top_k": 64})
+    );
+    assert!(
+        bodies[1]["options"].get("num_ctx").is_none(),
+        "the model's own 8192 applies"
+    );
+    assert_eq!(bodies[1]["think"], false);
+    assert_eq!(saved["message"]["stats"]["contextLimit"], 8192);
 }
 
 // ---- Models and the list -----------------------------------------------------------------
@@ -981,11 +1061,11 @@ fn list_get_create_rename_and_delete() {
     );
 
     assert_eq!(svc.get("nope"), Err("Invalid chat id".to_owned()));
-    assert_eq!(svc.get("0123456789abcdef01234567").unwrap(), Value::Null);
+    assert_eq!(stored_chat(&svc, "0123456789abcdef01234567"), Value::Null);
 
     let renamed = svc.rename(&id, "Plans").unwrap();
     assert_eq!(renamed.title, "Plans");
-    assert_eq!(svc.get(&id).unwrap()["titleSetByUser"], true);
+    assert_eq!(stored_chat(&svc, &id)["titleSetByUser"], true);
     assert_eq!(svc.rename(&id, " "), Err("Title is empty".to_owned()));
     assert_eq!(
         svc.rename(&id, &"t".repeat(121)),
@@ -1008,6 +1088,7 @@ fn real_ollama_lists_models() {
     let dir = TempDir::new();
     let svc = ChatService::new(
         ChatStore::open(&dir.0).unwrap(),
+        Arc::new(SettingsStore::open(&dir.0).unwrap()),
         OllamaClient::default_local(),
         StreamConfig::default(),
     );

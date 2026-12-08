@@ -1,5 +1,6 @@
-// The Chat page's only door to the Rust core. Command names, argument names and shapes are
-// those of docs/architecture/2026-12-09-phase2c-chat-contract.md; change that file first.
+// The Chat page's door to the Rust core for chats (settings go through settings/store.js).
+// Command names, argument names and shapes are those of
+// docs/architecture/2026-12-09-phase2c-chat-contract.md; change that file first.
 // Rejections are plain-English strings from Rust (see chatfmt.errorText).
 
 /** Wraps `tauri.core.invoke` and `tauri.core.Channel` for the chat commands. */
@@ -16,7 +17,7 @@ export function chatApi(tauri) {
     models: () => invoke('chat_models'),
     /** ChatSummary[] newest first; with a query, search results with snippets. */
     list: (query) => invoke('chats_list', query ? { query } : {}),
-    /** Chat (LOCAL v1 format) or null. */
+    /** { chat: Chat (LOCAL v1 format) | null, busy: bool } — busy while a reply is written. */
     get: (id) => invoke('chat_get', { id }),
     rename: (id, title) => invoke('chat_rename', { id, title }),
     remove: (id) => invoke('chat_delete', { id }),
@@ -29,5 +30,7 @@ export function chatApi(tauri) {
       invoke('chat_regenerate', { chatId, model, onEvent: channel(onEvent) }),
     /** bool: whether a reply was running. */
     stop: (chatId) => invoke('chat_stop', { chatId }),
+    /** Opens an http(s) link in the default browser; the core checks it strictly first. */
+    openExternal: (url) => invoke('open_external', { url }),
   };
 }

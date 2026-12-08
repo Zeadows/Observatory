@@ -120,7 +120,9 @@ function setupPalette() {
     if (!item) return;
     dialog.close();
     if (item.kind === 'action') {
-      navigate(item.route, item.run);
+      // Page actions open their page first; app-wide ones (the theme) just run.
+      if (item.route) navigate(item.route, item.run);
+      else item.run?.();
     } else if (item.kind === 'planned') {
       const id = item.id.slice('planned:'.length);
       navigate('roadmap', () => highlight(id));

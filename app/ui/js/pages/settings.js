@@ -1,0 +1,748 @@
+// Settings page: LOCAL's Settings window (public/js/settings/{general,model,generation,ui}.js)
+// as an Observatory page with four tabs: General (custom instructions, reasoning), Model
+// (default model, what it is, what is loaded, unload), Generation (thinking and sampling per
+// model) and Interface (theme). Usage, Skills and Developer come in later steps.
+//
+// Live-view rule: every tab is built once; loading a model's details or a new settings object
+// only rewrites the text, values and states that changed.
+
+import { toast, confirmDialog } from '../chat/dialog.js';
+import { chatIcon } from '../chat/view.js';
+import { svgIcon } from '../icons.js';
+import { errorText, modelLabel } from '../chat/chatfmt.js';
+import {
+  THEMES, MAX_PROMPT, FIELDS, themeOf, thinkFor, optionsFor, recommended, recLine, formatOption,
+  inputBounds, cleanOptionInput, sameAsRecommended, contextNote, loadedText, aboutRows,
+} from '../settings/prefs.js';
+
+const TAB_KEY = 'settings.tab';
+const TABS = [
+  { id: 'general', label: 'General', icon: ['M4 7h9', 'M17 7h3', 'M4 17h3', 'M11 17h9', 'M15 5a2 2 0 1 1 0 4a2 2 0 1 1 0-4z', 'M9 15a2 2 0 1 1 0 4a2 2 0 1 1 0-4z'] },
+  { id: 'model', label: 'Model', icon: ['M8 8h8v8H8Z', 'M10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3'] },
+  { id: 'generation', label: 'Generation', icon: ['M4 17a8 8 0 1 1 16 0', 'M12 17l4-5', 'M12 17h.01'] },
+  { id: 'interface', label: 'Interface', icon: ['M3 5h18v12H3z', 'M8 21h8', 'M12 17v4'] },
+];
+const DEFAULT_TAB = 'general';
+const UNLOAD_MESSAGE = 'This frees its memory now. Ollama is shared, so if T3, OpenCode or another app is using this same '
+  + 'model, it will have to load it again (a few seconds). Ollama itself keeps running, and other models are not touched.';
+
+const $ = (sel) => document.querySelector(sel);
+
+function el(tag, className, text) {
+  const e = document.createElement(tag);
+  if (className) e.className = className;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function setHidden(node, hidden) {
+  if (node.hidden !== hidden) node.hidden = hidden;
+}
+
+function button(label, className = 'btn') {
+  const b = el('button', className, label);
+  b.type = 'button';
+  return b;
+}
+
+function savedTab() {
+  try {
+    const t = localStorage.getItem(TAB_KEY);
+    return TABS.some((x) => x.id === t) ? t : null;
+  } catch { return null; }
+}
+
+// ---- building blocks (LOCAL's settings/ui.js) -------------------------------------------
+
+function card(parent, title, description) {
+  const s = el('section', 'set-card');
+  if (title) s.append(el('h3', 'set-card-title', title));
+  if (description) s.append(el('p', 'set-desc', description));
+  parent.append(s);
+  return s;
+}
+
+function row(parent, label, help) {
+  const r = el('div', 'set-row');
+  const text = el('div', 'set-row-text');
+  const l = el('div', 'set-label', label);
+  text.append(l);
+  let helpEl = null;
+  if (help !== undefined) {
+    helpEl = el('div', 'set-help', help);
+    text.append(helpEl);
+  }
+  const control = el('div', 'set-control');
+  r.append(text, control);
+  parent.append(r);
+  return { row: r, text, control, label: l, help: helpEl };
+}
+
+function toggle(label, onChange) {
+  const lab = el('label', 'switch');
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.setAttribute('role', 'switch');
+  input.setAttribute('aria-label', label);
+  const slider = el('span', 'switch-slider');
+  slider.setAttribute('aria-hidden', 'true');
+  lab.append(input, slider);
+  input.addEventListener('change', () => onChange(input.checked, input));
+  return { el: lab, input };
+}
+
+/** A note line (info, warn or error) that starts hidden. */
+function note(parent) {
+  const p = el('p', 'set-note');
+  p.hidden = true;
+  parent.append(p);
+  return p;
+}
+
+function showNote(p, text, kind = 'info') {
+  setHidden(p, !text);
+  if (!text) return;
+  setText(p, text);
+  p.className = `set-note set-note-${kind}`;
+}
+
+/** Rebuilds a select's options only when the list of names changed. */
+function fillSelect(select, names, { label = (n) => n, missing = null, empty = 'No models installed' } = {}) {
+  const want = [...(missing && !names.includes(missing) ? [missing] : []), ...names];
+  const key = want.join('\n') + (missing ?? '');
+  if (select.dataset.key !== key) {
+    select.dataset.key = key;
+    const options = want.map((n) => new Option(n === missing && !names.includes(n) ? `${n} (not found in Ollama)` : label(n), n));
+    if (!options.length) options.push(new Option(empty, ''));
+    select.replaceChildren(...options);
+  }
+  select.disabled = !names.length;
+}
+
+/**
+ * Starts the Settings page. `settings` is the shared store (settings/store.js). Returns
+ * { setActive(bool), actions } for the shell.
+ */
+export function startSettings(settings) {
+  const api = settings.api;
+  const page = $('[data-page="settings"]');
+  const tabsEl = $('#settings-tabs');
+  const panelsEl = $('#settings-panels');
+
+  let active = false;
+  let tab = savedTab() ?? DEFAULT_TAB;
+  let models = { reachable: null, models: [], error: null };
+  let modelsLoading = false;
+  let genModel = null; // the model the Generation tab shows
+  const details = new Map(); // model → details, read fresh each time the page opens
+  const current = () => settings.current;
+
+  // ---- page-level problem: settings could not be read --------------------------------------
+  const problem = el('div', 'error-banner settings-problem');
+  problem.setAttribute('role', 'alert');
+  problem.hidden = true;
+  const problemText = el('span');
+  const problemRetry = button('Try again', 'btn btn-small');
+  problemRetry.addEventListener('click', () => settings.load());
+  problem.append(problemText, problemRetry);
+  panelsEl.append(problem);
+
+  // ---- tabs ----------------------------------------------------------------------------------
+  const tabButtons = new Map();
+  const panels = new Map();
+  for (const t of TABS) {
+    const b = button('', 'settings-tab');
+    b.id = `settings-tab-${t.id}`;
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-controls', `settings-panel-${t.id}`);
+    b.append(svgIcon(t.icon), el('span', '', t.label));
+    b.addEventListener('click', () => showTab(t.id, { focus: false }));
+    tabsEl.append(b);
+    tabButtons.set(t.id, b);
+    const panel = el('div', 'settings-panel');
+    panel.id = `settings-panel-${t.id}`;
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-labelledby', b.id);
+    panel.hidden = true;
+    panelsEl.append(panel);
+    panels.set(t.id, panel);
+  }
+  tabsEl.addEventListener('keydown', (e) => {
+    const keys = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 };
+    if (!(e.key in keys) && e.key !== 'Home' && e.key !== 'End') return;
+    e.preventDefault();
+    const i = TABS.findIndex((t) => t.id === tab);
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? TABS.length - 1 : (i + keys[e.key] + TABS.length) % TABS.length;
+    showTab(TABS[next].id, { focus: true });
+  });
+
+  function showTab(id, { focus = false } = {}) {
+    tab = TABS.some((t) => t.id === id) ? id : DEFAULT_TAB;
+    for (const [tid, b] of tabButtons) {
+      const on = tid === tab;
+      b.setAttribute('aria-selected', String(on));
+      b.tabIndex = on ? 0 : -1;
+      setHidden(panels.get(tid), !on);
+    }
+    if (focus) tabButtons.get(tab).focus();
+    try { localStorage.setItem(TAB_KEY, tab); } catch { /* preference only */ }
+    if (active) refreshTab();
+  }
+
+  // ---- General: custom instructions and reasoning ----------------------------------------
+  const general = panels.get('general');
+  const ci = card(general, 'Custom instructions',
+    'Sent to the model at the start of every chat as its system prompt. For example: "Answer in British English. Keep replies short."');
+  const promptEl = el('textarea', 'set-textarea');
+  promptEl.rows = 7;
+  promptEl.maxLength = MAX_PROMPT;
+  promptEl.placeholder = 'No custom instructions';
+  promptEl.spellcheck = true;
+  promptEl.setAttribute('aria-label', 'Custom instructions');
+  const promptBar = el('div', 'set-bar');
+  const promptCount = el('span', 'set-help num');
+  const promptRevert = button('Undo changes');
+  const promptSave = button('Saved', 'btn btn-primary');
+  promptBar.append(promptCount, promptRevert, promptSave);
+  ci.append(promptEl, promptBar);
+  let savedPrompt = '';
+  let promptSaving = false;
+
+  function syncPrompt() {
+    const n = promptEl.value.length;
+    setText(promptCount, `${n.toLocaleString('en-GB')} / ${MAX_PROMPT.toLocaleString('en-GB')} characters`);
+    const dirty = promptEl.value !== savedPrompt;
+    promptSave.disabled = !dirty || promptSaving || !current();
+    setText(promptSave, promptSaving ? 'Saving…' : dirty ? 'Save' : 'Saved');
+    setHidden(promptRevert, !dirty || promptSaving);
+  }
+
+  async function savePrompt() {
+    if (promptSave.disabled) return;
+    promptSaving = true;
+    syncPrompt();
+    const value = promptEl.value;
+    try {
+      await settings.save({ systemPrompt: value });
+      savedPrompt = value;
+      toast('Custom instructions saved. They apply from your next message.');
+    } catch (err) {
+      toast(errorText(err), { kind: 'error' });
+    }
+    promptSaving = false;
+    syncPrompt();
+  }
+  promptEl.addEventListener('input', syncPrompt);
+  promptEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      savePrompt();
+    }
+  });
+  promptSave.addEventListener('click', savePrompt);
+  promptRevert.addEventListener('click', () => {
+    promptEl.value = savedPrompt;
+    syncPrompt();
+    promptEl.focus();
+  });
+
+  const rs = card(general, 'Reasoning');
+  const reasonRow = row(rs, 'Show the model’s reasoning',
+    'Some models think before answering. When this is on, that thinking appears in a folded "Reasoning" box above the answer. Thinking itself is switched on or off per model in Generation.');
+  const reasonToggle = toggle('Show reasoning', async (v, input) => {
+    try {
+      await settings.save({ showReasoning: v });
+    } catch (err) {
+      input.checked = !v;
+      toast(errorText(err), { kind: 'error' });
+    }
+  });
+  reasonRow.control.append(reasonToggle.el);
+
+  // ---- Interface: theme ------------------------------------------------------------------
+  const ui = panels.get('interface');
+  const look = card(ui, 'Appearance');
+  const themeRow = row(look, 'Theme', 'System follows your Windows light or dark setting.');
+  const themeGroup = el('div', 'segmented');
+  themeGroup.setAttribute('role', 'radiogroup');
+  themeGroup.setAttribute('aria-label', 'Theme');
+  const themeButtons = THEMES.map(([value, text]) => {
+    const b = button(text, '');
+    b.setAttribute('role', 'radio');
+    b.dataset.value = value;
+    b.addEventListener('click', () => saveTheme(value));
+    themeGroup.append(b);
+    return b;
+  });
+  themeGroup.addEventListener('keydown', (e) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const i = THEMES.findIndex(([v]) => v === themeOf(current()));
+    const next = THEMES[(i + step + THEMES.length) % THEMES.length][0];
+    saveTheme(next).then(() => themeButtons.find((b) => b.dataset.value === next)?.focus());
+  });
+  themeRow.control.append(themeGroup);
+
+  async function saveTheme(value) {
+    if (themeOf(current()) === value) return;
+    try {
+      await settings.save({ theme: value });
+    } catch (err) {
+      toast(errorText(err), { kind: 'error' });
+    }
+  }
+
+  function syncTheme() {
+    const theme = themeOf(current());
+    for (const b of themeButtons) {
+      const on = b.dataset.value === theme;
+      b.setAttribute('aria-checked', String(on));
+      b.tabIndex = on ? 0 : -1;
+      b.disabled = !current();
+    }
+  }
+
+  // ---- Model: default model, about it, loaded models ------------------------------------------
+  const modelPanel = panels.get('model');
+  const pick = card(modelPanel, 'Model',
+    'Only models already on this PC are listed. Cloud models are never shown. Your choice applies from the next message.');
+  const pickRow = row(pick, 'Model for new messages', 'New chats start with it. A chat you open keeps the model it last used.');
+  pickRow.row.classList.add('set-row-wide');
+  const modelSelect = el('select', 'set-select');
+  modelSelect.setAttribute('aria-label', 'Model for new messages');
+  pickRow.control.append(modelSelect);
+  const pickNote = note(pick);
+  const pickRetryBar = el('div', 'set-bar');
+  const pickRetry = button('Try again');
+  pickRetry.addEventListener('click', () => refreshModels());
+  pickRetryBar.append(pickRetry);
+  pickRetryBar.hidden = true;
+  pick.append(pickRetryBar);
+
+  modelSelect.addEventListener('change', async () => {
+    const name = modelSelect.value;
+    if (!name || name === current()?.model) return;
+    modelSelect.disabled = true;
+    try {
+      await settings.save({ model: name });
+      toast(`New chats will use ${name}.`);
+    } catch (err) {
+      toast(errorText(err), { kind: 'error' });
+    }
+    modelSelect.disabled = !models.models.length;
+    syncModelPanel();
+  });
+
+  const about = card(modelPanel, 'About this model');
+  const aboutNote = note(about);
+  const aboutStatus = note(about);
+  const kv = el('dl', 'kv');
+  const kvRows = aboutRows('', null, null, null).map(([k]) => {
+    const dt = el('dt', '', k);
+    const dd = el('dd');
+    kv.append(dt, dd);
+    return dd;
+  });
+  kvRows[kvRows.length - 1].classList.add('mono');
+  about.append(kv);
+  let aboutFor = null;
+
+  const live = card(modelPanel, 'Loaded right now',
+    'Models Ollama is holding in memory now. Unloading frees that memory; a model loads again by itself when it is next used.');
+  const loadedList = el('div', 'loaded-list');
+  const loadedNote = note(live);
+  const loadedBar = el('div', 'set-bar');
+  const loadedChecked = el('span', 'set-help');
+  const loadedRefresh = button('');
+  loadedRefresh.append(chatIcon('refresh'), document.createTextNode('Refresh'));
+  loadedRefresh.addEventListener('click', () => refreshLoaded());
+  loadedBar.append(loadedChecked, loadedRefresh);
+  live.append(loadedList, loadedBar);
+  const loadedRows = new Map(); // name → { row, text, unload }
+  let loaded = [];
+  let loadedSeq = 0;
+
+  function loadedRow(name) {
+    const r = el('div', 'loaded-row');
+    const dot = el('span', 'dot dot-on');
+    dot.setAttribute('aria-hidden', 'true');
+    const body = el('div', 'loaded-body');
+    const title = el('div', 'loaded-name', name);
+    const text = el('div', 'set-help');
+    body.append(title, text);
+    const unload = button('Unload');
+    unload.addEventListener('click', () => unloadModel(name, unload));
+    r.append(dot, body, unload);
+    return { row: r, text, unload, title };
+  }
+
+  function renderLoaded() {
+    const names = loaded.map((m) => m.name);
+    for (const [name, r] of loadedRows) {
+      if (!names.includes(name)) {
+        r.row.remove();
+        loadedRows.delete(name);
+      }
+    }
+    loaded.forEach((m, i) => {
+      let r = loadedRows.get(m.name);
+      if (!r) {
+        r = loadedRow(m.name);
+        loadedRows.set(m.name, r);
+      }
+      if (loadedList.children[i] !== r.row) loadedList.insertBefore(r.row, loadedList.children[i] ?? null);
+      setText(r.text, loadedText(m));
+      r.row.classList.toggle('is-default', m.name === current()?.model);
+    });
+  }
+
+  async function refreshLoaded() {
+    const seq = ++loadedSeq;
+    loadedRefresh.disabled = true;
+    try {
+      const list = await api.loaded();
+      if (seq !== loadedSeq) return;
+      loaded = Array.isArray(list) ? list : [];
+      renderLoaded();
+      showNote(loadedNote, loaded.length ? null : 'Nothing is loaded. A model loads when you send it a message.');
+      setText(loadedChecked, `Checked at ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`);
+    } catch (err) {
+      if (seq !== loadedSeq) return;
+      loaded = [];
+      renderLoaded();
+      showNote(loadedNote, `Couldn't ask Ollama what is loaded: ${errorText(err)}`, 'error');
+      setText(loadedChecked, '');
+    }
+    loadedRefresh.disabled = false;
+  }
+
+  async function unloadModel(name, btn) {
+    const ok = await confirmDialog({ title: `Unload ${name}?`, message: UNLOAD_MESSAGE, confirmLabel: 'Unload' });
+    if (!ok) return;
+    btn.disabled = true;
+    setText(btn, 'Unloading…');
+    try {
+      await api.unload(name);
+      toast(`${name} unloaded.`);
+    } catch (err) {
+      toast(errorText(err), { kind: 'error' });
+    }
+    btn.disabled = false;
+    setText(btn, 'Unload');
+    refreshLoaded();
+  }
+
+  // ---- Generation: thinking and sampling for one model --------------------------------------
+  const gen = panels.get('generation');
+  const genPick = card(gen, null);
+  const genPickRow = row(genPick, 'Settings for', 'Thinking and generation settings are kept per model. Changes apply from your next message.');
+  genPickRow.row.classList.add('set-row-wide');
+  const genSelect = el('select', 'set-select');
+  genSelect.setAttribute('aria-label', 'Model these settings are for');
+  genPickRow.control.append(genSelect);
+  const genNote = note(genPick);
+  genSelect.addEventListener('change', () => {
+    genModel = genSelect.value || null;
+    syncGeneration({ fetch: true });
+  });
+
+  const th = card(gen, 'Thinking');
+  const thinkRow = row(th, 'Think before answering', '');
+  const thinkToggle = toggle('Think before answering', async (v, input) => {
+    if (!genModel) return;
+    try {
+      await settings.saveModel({ model: genModel, think: v });
+    } catch (err) {
+      input.checked = !v;
+      toast(errorText(err), { kind: 'error' });
+    }
+  });
+  thinkRow.control.append(thinkToggle.el);
+
+  const gs = card(gen, 'Generation settings');
+  const fieldRows = new Map(); // key → { row, rec, input, warn? }
+  for (const f of FIELDS) {
+    const r = row(gs, f.label, f.help);
+    r.row.classList.add('set-row-field');
+    const rec = el('div', 'set-rec num');
+    r.text.append(rec);
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.className = 'set-number num';
+    input.step = String(f.step);
+    input.setAttribute('aria-label', f.label);
+    r.control.append(input);
+    const entry = { row: r.row, rec, input, warn: null, last: null };
+    if (f.key === 'num_ctx') {
+      entry.warn = note(r.text);
+      input.addEventListener('input', () => syncContextNote(Number(input.value)));
+    }
+    input.addEventListener('change', () => saveOption(f, entry));
+    fieldRows.set(f.key, entry);
+  }
+  const genBar = el('div', 'set-bar');
+  const genHint = el('span', 'set-help', 'A dot marks values you have changed.');
+  const resetBtn = button('Reset to recommended');
+  resetBtn.addEventListener('click', resetOptions);
+  genBar.append(genHint, resetBtn);
+  gs.append(genBar);
+
+  function genDetails() {
+    return genModel ? details.get(genModel) ?? null : null;
+  }
+
+  function syncContextNote(value) {
+    const d = genDetails();
+    const w = fieldRows.get('num_ctx').warn;
+    const n = d && Number.isFinite(value) ? contextNote(value, d) : null;
+    showNote(w, n?.text ?? null, n?.warn ? 'warn' : 'info');
+  }
+
+  async function saveOption(f, entry) {
+    const d = genDetails();
+    if (!d || !genModel) return;
+    const { rec } = recommended(d);
+    const bounds = inputBounds(f, d);
+    const v = cleanOptionInput(f, entry.input.value, rec[f.key], bounds);
+    entry.input.value = formatOption(v);
+    const same = sameAsRecommended(v, rec[f.key]);
+    if (f.key === 'num_ctx') syncContextNote(v);
+    try {
+      await settings.saveModel({ model: genModel, options: { [f.key]: same ? null : v } });
+    } catch (err) {
+      toast(errorText(err), { kind: 'error' });
+      syncGeneration();
+    }
+  }
+
+  async function resetOptions() {
+    if (!genModel) return;
+    const name = genModel;
+    const ok = await confirmDialog({
+      title: 'Reset to recommended?',
+      message: `All generation settings for ${name} go back to the recommended values. The thinking switch is kept.`,
+      confirmLabel: 'Reset',
+    });
+    if (!ok) return;
+    try {
+      await settings.saveModel({ model: name, reset: true });
+      toast('Back to recommended values.');
+    } catch (err) {
+      toast(errorText(err), { kind: 'error' });
+    }
+  }
+
+  /** Writes the Generation tab for `genModel` from its details and the current settings. */
+  function syncGeneration({ fetch = false } = {}) {
+    const name = genModel;
+    const d = genDetails();
+    if (fetch && name && !details.has(name) && models.reachable) {
+      loadDetails(name).then(() => { if (genModel === name) syncGeneration(); });
+    }
+    const ready = Boolean(d && current());
+    const s = current();
+    // Thinking
+    thinkToggle.input.checked = Boolean(name && thinkFor(s, name));
+    thinkToggle.input.disabled = !ready || !d.thinking;
+    setText(thinkRow.help, !d ? 'Shown once the model’s details are read.'
+      : d.thinking
+        ? 'The model writes private notes before its answer. Off is faster; in testing on 8 Dec 2026 it was also as accurate for this model.'
+        : 'This model has no thinking mode, so this switch does nothing for it.');
+    thinkRow.row.classList.toggle('is-off', Boolean(d && !d.thinking));
+    // Sampling
+    const rec = d ? recommended(d) : null;
+    const opts = name ? optionsFor(s, name) : {};
+    for (const f of FIELDS) {
+      const entry = fieldRows.get(f.key);
+      entry.input.disabled = !ready;
+      if (!rec) {
+        setText(entry.rec, 'Recommended: …');
+        if (document.activeElement !== entry.input) entry.input.value = '';
+        entry.row.classList.remove('changed');
+        continue;
+      }
+      const bounds = inputBounds(f, d);
+      entry.input.min = String(bounds.min);
+      entry.input.max = String(bounds.max);
+      setText(entry.rec, recLine(f, rec.rec[f.key], rec.source[f.key]));
+      const stored = opts[f.key];
+      const changed = typeof stored === 'number';
+      entry.row.classList.toggle('changed', changed);
+      if (document.activeElement !== entry.input) entry.input.value = formatOption(changed ? stored : rec.rec[f.key]);
+    }
+    resetBtn.disabled = !ready || !Object.keys(opts).length;
+    syncContextNote(Number(fieldRows.get('num_ctx').input.value));
+  }
+
+  // ---- data ------------------------------------------------------------------------------
+
+  async function loadDetails(name) {
+    try {
+      const d = await api.details(name);
+      details.set(name, d);
+      return d;
+    } catch (err) {
+      details.delete(name);
+      throw err;
+    }
+  }
+
+  const modelNames = () => models.models.map((m) => m.name);
+
+  function ollamaProblem() {
+    if (models.reachable === false) return `Couldn't reach Ollama${models.error ? `: ${models.error}` : ''}. Start Ollama, then try again.`;
+    if (models.reachable && !models.models.length) return 'No local models are installed. Install one with "ollama pull llama3.2", then try again.';
+    return null;
+  }
+
+  function syncModelPanel() {
+    const s = current();
+    const names = modelNames();
+    const def = s?.model ?? null;
+    fillSelect(modelSelect, names, { missing: models.reachable ? def : null, label: (n) => modelLabel(models.models.find((m) => m.name === n) ?? { name: n }) });
+    if (def && [...modelSelect.options].some((o) => o.value === def)) modelSelect.value = def;
+    modelSelect.disabled = !names.length || !s;
+    const issue = ollamaProblem();
+    showNote(pickNote, issue ?? (models.reachable === null ? 'Asking Ollama for your models…' : null), issue ? 'error' : 'info');
+    setHidden(pickRetryBar, !issue);
+    pickRetry.disabled = modelsLoading;
+    setText(pickRetry, modelsLoading ? 'Checking…' : 'Try again');
+    renderLoaded();
+  }
+
+  async function syncAbout() {
+    const name = current()?.model;
+    if (!name || !models.reachable) {
+      kvRows.forEach((dd) => setText(dd, '—'));
+      showNote(aboutNote, null);
+      showNote(aboutStatus, models.reachable === false ? 'Details appear when Ollama is running.' : null);
+      return;
+    }
+    let d = details.get(name);
+    if (!d) {
+      if (aboutFor !== name) showNote(aboutStatus, 'Reading model details…');
+      try {
+        d = await loadDetails(name);
+      } catch (err) {
+        if (current()?.model !== name) return;
+        showNote(aboutStatus, `Couldn't read details for ${name}: ${errorText(err)}`, 'error');
+        kvRows.forEach((dd) => setText(dd, '—'));
+        return;
+      }
+      if (current()?.model !== name) return;
+    }
+    aboutFor = name;
+    showNote(aboutStatus, null);
+    showNote(aboutNote, d.note ?? null);
+    const size = models.models.find((m) => m.name === name)?.size_bytes;
+    aboutRows(name, d, size, current()?.model).forEach(([, text, muted], i) => {
+      setText(kvRows[i], text);
+      kvRows[i].classList.toggle('muted', Boolean(muted));
+    });
+  }
+
+  function syncGenPicker() {
+    const names = modelNames();
+    if (!genModel || !names.includes(genModel)) {
+      const def = current()?.model;
+      genModel = names.includes(def) ? def : names[0] ?? null;
+    }
+    fillSelect(genSelect, names, { label: (n) => modelLabel(models.models.find((m) => m.name === n) ?? { name: n }) });
+    if (genModel) genSelect.value = genModel;
+    showNote(genNote, ollamaProblem(), 'error');
+  }
+
+  async function refreshModels() {
+    if (modelsLoading) return;
+    modelsLoading = true;
+    syncModelPanel();
+    try {
+      const r = await api.models();
+      models = {
+        reachable: Boolean(r?.reachable),
+        models: Array.isArray(r?.models) ? r.models : [],
+        error: r?.error ?? null,
+      };
+    } catch (err) {
+      models = { reachable: false, models: [], error: errorText(err) };
+    }
+    modelsLoading = false;
+    syncModelPanel();
+    syncGenPicker();
+    refreshTab();
+  }
+
+  /** Loads what the visible tab needs. */
+  function refreshTab() {
+    if (tab === 'model') {
+      syncAbout();
+      if (models.reachable) refreshLoaded();
+    } else if (tab === 'generation') {
+      syncGeneration({ fetch: true });
+    }
+  }
+
+  // ---- settings changes (from here or from the Chat page) ---------------------------------
+  function syncAll(s) {
+    setHidden(problem, Boolean(s) || !settings.error);
+    setText(problemText, settings.error ? `Couldn't read your settings: ${settings.error}` : '');
+    if (s) {
+      if (promptEl.value === savedPrompt && document.activeElement !== promptEl) promptEl.value = s.systemPrompt ?? '';
+      savedPrompt = s.systemPrompt ?? '';
+      reasonToggle.input.checked = s.showReasoning === true;
+    }
+    reasonToggle.input.disabled = !s;
+    promptEl.disabled = !s;
+    syncPrompt();
+    syncTheme();
+    syncModelPanel();
+    if (active && tab === 'model' && aboutFor !== s?.model) syncAbout();
+    syncGeneration();
+  }
+  settings.onChange(syncAll);
+
+  showTab(tab);
+  syncAll(current());
+  page.dataset.ready = 'true';
+
+  const go = (id, then) => () => {
+    showTab(id);
+    then?.();
+  };
+  const setTheme = (value) => () => settings.save({ theme: value })
+    .then(() => toast(`Theme: ${THEMES.find(([v]) => v === value)[1]}.`))
+    .catch((err) => toast(errorText(err), { kind: 'error' }));
+
+  return {
+    setActive(on) {
+      if (on === active) return;
+      active = on;
+      if (on) {
+        details.clear();
+        aboutFor = null;
+        if (!current()) settings.load();
+        refreshModels();
+      }
+    },
+    actions: [
+      { id: 'settings:instructions', label: 'Settings: custom instructions', hint: 'The system prompt sent at the start of every chat',
+        route: 'settings', run: go('general', () => promptEl.focus()) },
+      { id: 'settings:reasoning', label: 'Settings: show or hide reasoning', hint: 'Whether replies show the model’s thinking',
+        route: 'settings', run: go('general', () => reasonToggle.input.focus()) },
+      { id: 'settings:model', label: 'Settings: default model', hint: 'The model new chats use, what it is and what is loaded',
+        route: 'settings', run: go('model', () => modelSelect.focus()) },
+      { id: 'settings:unload', label: 'Settings: unload a model', hint: 'Free the memory of a model Ollama has loaded',
+        route: 'settings', run: go('model', () => live.scrollIntoView({ block: 'nearest' })) },
+      { id: 'settings:generation', label: 'Settings: thinking and generation', hint: 'Thinking, temperature, context window and more, per model',
+        route: 'settings', run: go('generation', () => genSelect.focus()) },
+      { id: 'theme:system', label: 'Theme: follow Windows', hint: 'Light or dark, as Windows is set', run: setTheme('system') },
+      { id: 'theme:dark', label: 'Theme: dark', hint: 'Use the dark theme', run: setTheme('dark') },
+      { id: 'theme:light', label: 'Theme: light', hint: 'Use the light theme', run: setTheme('light') },
+    ],
+  };
+}

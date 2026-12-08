@@ -1,6 +1,7 @@
 //! Observatory desktop app: a Tauri 2 shell over `observatory-core`.
 //!
-//! The Rust side owns every privileged operation (native telemetry, chat storage and Ollama).
+//! The Rust side owns every privileged operation (native telemetry, chat and settings storage,
+//! Ollama, and opening checked web links in the default browser).
 //! The webview gets data only through the commands registered below, the `telemetry` event and
 //! the chat commands' event channels, all limited by `capabilities/default.json`. No shell,
 //! filesystem or HTTP plugin is enabled.
@@ -14,8 +15,14 @@
 
 mod chat_bridge;
 mod chat_service;
+mod external;
+mod settings_bridge;
+mod settings_service;
 mod telemetry_bridge;
+#[cfg(test)]
+mod test_support;
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::Manager;
 
@@ -41,14 +48,26 @@ fn main() {
             chat_bridge::chat_edit,
             chat_bridge::chat_regenerate,
             chat_bridge::chat_stop,
+            settings_bridge::settings_get,
+            settings_bridge::settings_save,
+            settings_bridge::settings_save_model,
+            settings_bridge::models_details,
+            settings_bridge::models_loaded,
+            settings_bridge::models_unload,
+            settings_bridge::open_external,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
             let bridge = telemetry_bridge::TelemetryBridge::start(handle.clone())?;
             app.manage(bridge);
-            // Chats live in Observatory's own data folder, never in LOCAL's.
+            // Chats and settings live in Observatory's own data folder, never in LOCAL's.
             let data_dir = app.path().app_data_dir()?;
-            app.manage(chat_bridge::ChatState::open(&data_dir)?);
+            let settings = Arc::new(observatory_chats::SettingsStore::open(&data_dir)?);
+            app.manage(chat_bridge::ChatState::open(
+                &data_dir,
+                Arc::clone(&settings),
+            )?);
+            app.manage(settings_bridge::SettingsState::new(settings));
             app.manage(telemetry_bridge::SelfTest {
                 out: selftest_out.clone().map(Into::into),
                 started,
