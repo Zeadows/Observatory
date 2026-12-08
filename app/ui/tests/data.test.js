@@ -20,7 +20,7 @@ test('long durations read as seconds, minutes or hours', () => {
 
 test('folders say how big they are, or that nothing is stored yet', () => {
   assert.equal(folderText({ exists: false, bytes: 0, files: 0 }), 'Not there (nothing stored yet)');
-  assert.equal(folderText({ exists: true, bytes: 2_500_000, files: 1 }), '3 MB · 1 file');
+  assert.equal(folderText({ exists: true, bytes: 2_500_000, files: 1 }), '2.4 MiB · 1 file');
   assert.equal(folderText({ exists: true, bytes: 512, files: 3 }), '512 bytes · 3 files');
   assert.equal(folderText(null), 'unknown');
 });

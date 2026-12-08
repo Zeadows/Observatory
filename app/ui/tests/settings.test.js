@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {
   themeOf, prefsFor, thinkFor, optionsFor, FIELDS, OLLAMA_DEFAULTS, recommended, recLine, formatOption,
   inputBounds, cleanOptionInput, sameAsRecommended, formatBytes, contextNote, loadedText, aboutRows,
+  thinkingHelp, vramPhrase,
 } from '../js/settings/prefs.js';
 import {
   contextUsage, contextLevel, shortTokens, meterText, meterLabel, bannerText, contextDetails, growthRows,
@@ -85,17 +86,45 @@ test('context warnings follow LOCAL (budget, configured context, reloads)', () =
 });
 
 test('model facts read plainly', () => {
-  assert.equal(formatBytes(5.2e9), '5.20 GB');
+  assert.equal(formatBytes(5.2e9), '4.8 GiB');
   assert.equal(formatBytes(null), 'unknown');
   const now = Date.parse('2026-12-09T12:00:00Z');
   assert.equal(
     loadedText({ sizeVram: 6.1e9, contextLength: 8192, expiresAt: '2026-12-09T12:04:00Z' }, now),
-    'Loaded · 6.10 GB on the graphics card (Ollama’s figure) · context 8,192 · unloads by itself in about 4 min',
+    'Loaded · 5.7 GiB on the graphics card (Ollama’s figure) · context 8,192 · unloads by itself in about 4 min',
   );
   const rows = aboutRows('qwen3:8b', { thinking: true, configuredContext: null }, 5.2e9, 'qwen3:8b');
   assert.equal(rows[0][1], 'qwen3:8b (default for new chats)');
   assert.equal(rows.find(([k]) => k === 'Context set for this name')[1], 'none (Ollama’s default applies)');
-  assert.equal(rows.at(-1)[2], true, 'an unrecorded hash is shown muted');
+  assert.equal(rows.at(-1)[3], true, 'an unrecorded hash is not shown at all');
+  assert.equal(rows.find(([k]) => k === 'Can use tools')[1], 'No');
+  assert.equal(aboutRows('x', { tools: true }, 1, null).find(([k]) => k === 'Can use tools')[1], 'Yes, used in Developer mode');
+  const known = aboutRows('x', { knownSha256: 'abc' }, 1, null).at(-1);
+  assert.deepEqual([known[0], known[1], Boolean(known[3])], ['Published SHA-256', 'abc', false]);
+  for (const [label, text] of rows) {
+    assert.doesNotMatch(`${label} ${text}`, /MODEL-PLAN/, 'no internal file names on screen');
+  }
+});
+
+test('the thinking claim is only made for the model it was tested on', () => {
+  const thinks = { thinking: true };
+  assert.match(thinkingHelp('qwen3:8b', thinks), /in testing on 8 Dec 2026/);
+  assert.doesNotMatch(thinkingHelp('deepseek-r1:8b', thinks), /testing/);
+  assert.match(thinkingHelp('llama3.2:3b', { thinking: false }), /no thinking mode/);
+  assert.match(thinkingHelp('qwen3:8b', null), /once the model’s details are read/);
+});
+
+test('the context warning reads the real graphics card when it can, and says so when not', () => {
+  const tenGiB = 10 * 1024 ** 3;
+  const free = contextNote(16384, { configuredContext: 8192 }, tenGiB).text;
+  assert.match(free, /your graphics card’s 10\.0 GiB \(as the Monitor reads it\)/);
+  assert.doesNotMatch(free, /8 GB/);
+  const unknown = contextNote(16384, { configuredContext: 8192 }, null).text;
+  assert.match(unknown, /8 GB of graphics memory LOCAL’s model plan sets aside for AI \(this PC’s card could not be read\)/);
+  const budget = contextNote(16384, { contextBudget: 12288, configuredContext: 8192 }, tenGiB).text;
+  assert.match(budget, /planned for 8 GB of graphics memory for AI; this PC’s card has 10\.0 GiB/);
+  for (const t of [free, unknown, budget]) assert.doesNotMatch(t, /MODEL-PLAN/);
+  assert.equal(vramPhrase(0), vramPhrase(null), 'a zero total is treated as unknown');
 });
 
 const reply = (promptTokens, outputTokens, contextLimit) => ({ role: 'assistant', stats: { promptTokens, outputTokens, contextLimit } });

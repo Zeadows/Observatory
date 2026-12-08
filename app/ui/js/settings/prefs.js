@@ -3,6 +3,8 @@
 // `node --test` with no browser or Tauri. The settings object is LOCAL's (camelCase), as
 // `settings_get` returns it (docs/architecture/2026-12-09-phase2c-chat-contract.md, 2d-1).
 
+import { bytesText } from '../format.js';
+
 export const THEMES = [
   ['system', 'System'],
   ['dark', 'Dark'],
@@ -166,27 +168,39 @@ export function sameAsRecommended(v, rec) {
 
 export const formatInt = (n) => (typeof n === 'number' ? n.toLocaleString('en-GB') : 'unknown');
 
+/** A size in binary units (format.js's bytesText), "unknown" when missing. */
 export function formatBytes(n) {
-  if (!finite(n)) return 'unknown';
-  if (n >= 1e9) return `${(n / 1e9).toFixed(2)} GB`;
-  if (n >= 1e6) return `${(n / 1e6).toFixed(0)} MB`;
-  if (n >= 1e3) return `${(n / 1e3).toFixed(0)} KB`;
-  return `${n} bytes`;
+  return bytesText(n, 'unknown');
+}
+
+const hasVram = (bytes) => finite(bytes) && bytes > 0;
+
+/**
+ * The graphics memory the context warning compares against: this PC's card as the Monitor
+ * reads it (`gpu.memory_total_bytes` of a telemetry sample), else the 8 GB LOCAL's model plan
+ * sets aside for AI, saying so.
+ */
+export function vramPhrase(vramTotalBytes) {
+  return hasVram(vramTotalBytes)
+    ? `your graphics card’s ${bytesText(vramTotalBytes)} (as the Monitor reads it)`
+    : 'the 8 GB of graphics memory LOCAL’s model plan sets aside for AI (this PC’s card could not be read)';
 }
 
 /**
- * LOCAL's context warning for a num_ctx value: past the memory budget MODEL-PLAN.md records,
- * past the context the model was set up with, or different from it (Ollama then reloads).
+ * LOCAL's context warning for a num_ctx value: past the memory budget LOCAL's model plan
+ * records, past the context the model was set up with, or different from it (Ollama then
+ * reloads). `vramTotalBytes`: the graphics card's memory when the telemetry has it.
  * Returns { text, warn } or null.
  */
-export function contextNote(value, details) {
+export function contextNote(value, details, vramTotalBytes = null) {
   const msgs = [];
   const budget = details?.contextBudget;
   const configured = details?.configuredContext;
   if (budget && value > budget) {
-    msgs.push(`Past your memory budget: MODEL-PLAN.md puts the safe ceiling for this model at about ${formatInt(budget)} tokens (8 GB of graphics memory for AI). Above that it may spill into normal RAM and slow right down.`);
+    const card = hasVram(vramTotalBytes) ? `; this PC’s card has ${bytesText(vramTotalBytes)}` : '';
+    msgs.push(`Past your memory budget: LOCAL’s model plan puts the safe ceiling for this model at about ${formatInt(budget)} tokens (planned for 8 GB of graphics memory for AI${card}). Above that it may spill into normal RAM and slow right down.`);
   } else if (!budget && configured && value > configured) {
-    msgs.push(`MODEL-PLAN.md has no memory budget for this model. Going above the ${formatInt(configured)} tokens it was set up with may not fit in your 8 GB graphics-memory budget.`);
+    msgs.push(`There is no memory budget on record for this model. Going above the ${formatInt(configured)} tokens it was set up with may not fit in ${vramPhrase(vramTotalBytes)}.`);
   }
   if (configured && value !== configured) {
     msgs.push('Using a different context than other apps makes Ollama reload the model (a few seconds) when you and they take turns.');
@@ -194,6 +208,18 @@ export function contextNote(value, details) {
   if (!msgs.length) return null;
   const warn = Boolean(budget ? value > budget : configured && value > configured);
   return { text: msgs.join(' '), warn };
+}
+
+/** Models whose thinking switch was tried both ways (8 Dec 2026): off was as accurate. */
+export const THINKING_TESTED = new Set(['qwen3:8b']);
+
+/** The help line under "Think before answering" for one model's details. */
+export function thinkingHelp(name, details) {
+  if (!details) return 'Shown once the model’s details are read.';
+  if (!details.thinking) return 'This model has no thinking mode, so this switch does nothing for it.';
+  return THINKING_TESTED.has(name)
+    ? 'The model writes private notes before its answer. Off is faster; in testing on 8 Dec 2026 it was also as accurate for this model.'
+    : 'The model writes private notes before its answer. Off is faster; on may help with harder questions.';
 }
 
 /** LOCAL's "Loaded right now" line for one entry of `models_loaded`. */
@@ -211,7 +237,10 @@ export function loadedText(entry, now = Date.now()) {
   return parts.join(' · ');
 }
 
-/** Rows for "About this model" (LOCAL's Model tab): [label, text, muted?]. */
+/**
+ * Rows for "About this model" (LOCAL's Model tab): [label, text, muted?, hidden?]. The hash
+ * row shows only when LOCAL's model plan records the model's published SHA-256.
+ */
 export function aboutRows(name, details, sizeBytes, defaultModel) {
   const yesNo = (v) => (v ? 'Yes' : 'No');
   const d = details ?? {};
@@ -223,8 +252,8 @@ export function aboutRows(name, details, sizeBytes, defaultModel) {
     ['Max context (model)', d.maxContext ? `${formatInt(d.maxContext)} tokens` : 'unknown'],
     ['Context set for this name', d.configuredContext ? `${formatInt(d.configuredContext)} tokens` : 'none (Ollama’s default applies)'],
     ['Can see images', yesNo(d.vision)],
-    ['Can use tools', d.tools ? 'Yes, but this chat never gives it any' : 'No'],
+    ['Can use tools', d.tools ? 'Yes, used in Developer mode' : 'No'],
     ['Can think before answering', d.thinking ? 'Yes (switch it in Generation)' : 'No'],
-    ['SHA-256 (MODEL-PLAN.md)', d.knownSha256 || 'Not recorded in MODEL-PLAN.md', !d.knownSha256],
+    ['Published SHA-256', d.knownSha256 || '', false, !d.knownSha256],
   ];
 }

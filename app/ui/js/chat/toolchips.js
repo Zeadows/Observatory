@@ -4,7 +4,7 @@
 
 import { svgIcon } from '../icons.js';
 import {
-  lookupChipText, lookupTitle, argsText, skillChipText, skillChipTitle, skillHow, costText,
+  lookupChipText, lookupChipDetail, lookupTitle, argsText, skillChipText, skillChipTitle, skillHow, costText,
 } from './toolfmt.js';
 
 /** Outline icons (24 × 24) for skills and Developer mode. */
@@ -110,7 +110,7 @@ export function lookupChip(l) {
   b.append(toolIcon(LOOKUP_ICON[l.tool] || 'alert'), el('span', 'tool-chip-text', lookupChipText(l)));
   if (running) b.disabled = true;
   else {
-    b.title = 'See exactly what the model read';
+    b.title = lookupChipDetail(l);
     b.addEventListener('click', () => lookupDialog(l));
   }
   return b;

@@ -19,6 +19,35 @@ export function addActions(list) {
   actions = actions.concat(list);
 }
 
+let chatSource = () => [];
+/** Where the palette gets chats to find by title (the Chat page's newest chats). */
+export function setChatSource(fn) {
+  chatSource = fn;
+}
+
+// ---- Topbar status: each page says what its own dot means ---------------------------------
+// Monitor shows telemetry freshness, Chat shows Ollama; Settings and the Roadmap have no live
+// source, so they show nothing rather than a green dot that would read as "connected".
+const statuses = new Map(); // page id → { state, text, title? }
+
+/** Sets the topbar status for `pageId` ({ state, text, title } or null). Writes only changes. */
+export function setStatus(pageId, status) {
+  statuses.set(pageId, status);
+  if (pageId === current) renderStatus();
+}
+
+function renderStatus() {
+  const box = document.querySelector('#status');
+  const s = statuses.get(current) ?? null;
+  if (box.hidden !== !s) box.hidden = !s;
+  if (!s) return;
+  if (box.dataset.state !== s.state) box.dataset.state = s.state;
+  const text = document.querySelector('#status-text');
+  if (text.textContent !== s.text) text.textContent = s.text;
+  const title = s.title ?? '';
+  if (box.title !== title) box.title = title;
+}
+
 export function navigate(id, then) {
   if (then) afterNavigate.set(id, then);
   const hash = `#/${id}`;
@@ -58,6 +87,7 @@ function show(id) {
     const content = document.querySelector('.content');
     content.dataset.page = page.id; // full-bleed layouts (Chat) key their CSS on this
     content.scrollTop = 0;
+    renderStatus();
     handlers.get(page.id)?.setActive?.(true);
   }
   const then = afterNavigate.get(page.id);
@@ -75,7 +105,7 @@ function setupPalette() {
   let selected = 0;
 
   function render() {
-    items = paletteItems(input.value, actions);
+    items = paletteItems(input.value, actions, input.value.trim() ? chatSource() : []);
     selected = Math.min(selected, Math.max(0, items.length - 1));
     if (!items.length) {
       const empty = document.createElement('li');
@@ -91,13 +121,30 @@ function setupPalette() {
       li.setAttribute('role', 'option');
       li.setAttribute('aria-selected', String(i === selected));
       li.className = `palette-item ${item.kind}`;
+      const icon = document.createElement('span');
+      icon.className = 'palette-icon';
+      icon.append(svgIcon(item.icon ?? []));
+      const text = document.createElement('span');
+      text.className = 'palette-text';
       const label = document.createElement('span');
       label.className = 'palette-label';
       label.textContent = item.label;
       const hint = document.createElement('span');
       hint.className = 'palette-hint';
       hint.textContent = item.hint ?? '';
-      li.append(label, hint);
+      text.append(label, hint);
+      // The shortcut, right-aligned as key caps ("Ctrl+Shift+O" → Ctrl Shift O).
+      const keys = document.createElement('span');
+      keys.className = 'palette-keys';
+      if (item.keys) {
+        keys.setAttribute('aria-label', `Shortcut ${item.keys}`);
+        for (const k of item.keys.split('+')) {
+          const kbd = document.createElement('kbd');
+          kbd.textContent = k;
+          keys.append(kbd);
+        }
+      }
+      li.append(icon, text, keys);
       li.addEventListener('mousemove', () => select(i));
       li.addEventListener('click', () => run(i));
       return li;
@@ -119,7 +166,7 @@ function setupPalette() {
     const item = items[i];
     if (!item) return;
     dialog.close();
-    if (item.kind === 'action') {
+    if (item.kind === 'action' || item.kind === 'chat') {
       // Page actions open their page first; app-wide ones (the theme) just run.
       if (item.route) navigate(item.route, item.run);
       else item.run?.();
@@ -158,6 +205,8 @@ function setupPalette() {
 }
 
 export function startShell() {
+  // Until the Monitor starts, its status says so (the page starts after the settings load).
+  if (!statuses.has('monitor')) statuses.set('monitor', { state: 'none', text: 'Waiting for the first measurement' });
   document.querySelector('#rail-areas').replaceChildren(...railAreas().map(railButton));
   document.querySelector('#rail-bottom').replaceChildren(railButton(ROADMAP));
   setupPalette();

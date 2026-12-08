@@ -23,6 +23,37 @@ export function button(label, className = 'btn') {
   return b;
 }
 
+const RESET_ICON = ['M4 12a8 8 0 1 0 2.3-5.7', 'M4 4v5h5'];
+
+/**
+ * The one reset control every settings tab uses: a small "↺ Reset" button that is only there
+ * while the value differs from its default. Returns { el, show(changed, title?) }.
+ */
+export function resetButton(label, onClick) {
+  const b = el('button', 'btn btn-small btn-reset');
+  b.type = 'button';
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'icon');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of RESET_ICON) {
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    p.setAttribute('d', d);
+    svg.append(p);
+  }
+  b.append(svg, el('span', '', label));
+  b.hidden = true;
+  b.addEventListener('click', () => onClick(b));
+  return {
+    el: b,
+    show(changed, title = null) {
+      setHidden(b, !changed);
+      const t = title ?? label;
+      if (b.title !== t) b.title = t;
+    },
+  };
+}
+
 export function card(parent, title, description) {
   const s = el('section', 'set-card');
   if (title) s.append(el('h3', 'set-card-title', title));

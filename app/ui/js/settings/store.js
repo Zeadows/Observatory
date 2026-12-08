@@ -24,6 +24,10 @@ export function settingsApi(tauri) {
     unload: (name) => invoke('models_unload', { name }),
     /** { version, log_dir }: the app's version and the folder holding its log files. */
     appInfo: () => invoke('app_info'),
+    /** Shows one of Observatory's own folders (or the measured models folder) in Explorer. */
+    openFolder: (path) => invoke('open_folder', { path }),
+    /** The newest telemetry sample (the Settings page reads the graphics card's memory). */
+    telemetry: () => invoke('telemetry_snapshot'),
     // ---- Usage and Data (2d-5) ----
     /** Disk space and per-model totals; `fresh` measures now, `modelsDir` null = Ollama's default. */
     usage: (fresh, modelsDir) => invoke('usage_get', { fresh, modelsDir }),

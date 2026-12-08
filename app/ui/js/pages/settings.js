@@ -15,8 +15,10 @@ import { startDataTab } from '../settings/data.js';
 import { errorText, modelLabel } from '../chat/chatfmt.js';
 import {
   THEMES, MAX_PROMPT, FIELDS, themeOf, thinkFor, optionsFor, recommended, recLine, formatOption,
-  inputBounds, cleanOptionInput, sameAsRecommended, contextNote, loadedText, aboutRows,
+  inputBounds, cleanOptionInput, sameAsRecommended, contextNote, loadedText, aboutRows, thinkingHelp,
 } from '../settings/prefs.js';
+import { resetButton } from '../settings/ui.js';
+import { pathButtons, openFolder } from '../settings/paths.js';
 import { buildSkillsTab } from '../settings/skillstab.js';
 import { buildDevTab } from '../settings/devtab.js';
 
@@ -200,8 +202,14 @@ export function startSettings(settings) {
       setHidden(panels.get(tid), !on);
     }
     if (focus) tabButtons.get(tab).focus();
+    revealTab();
     try { localStorage.setItem(TAB_KEY, tab); } catch { /* preference only */ }
     if (active) refreshTab();
+  }
+
+  // When the tabs are one scrolling row (a narrow window), keep the open one in view.
+  function revealTab() {
+    requestAnimationFrame(() => tabButtons.get(tab)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
   }
 
   // ---- Skills and Developer (their own modules) --------------------------------------------
@@ -223,8 +231,10 @@ export function startSettings(settings) {
   const promptBar = el('div', 'set-bar');
   const promptCount = el('span', 'set-help num');
   const promptRevert = button('Undo changes');
-  const promptSave = button('Saved', 'btn btn-primary');
-  promptBar.append(promptCount, promptRevert, promptSave);
+  const promptSave = button('Save', 'btn btn-primary');
+  // Saved shows as plain text, not as a button that looks clickable.
+  const promptSaved = el('span', 'set-help set-saved', 'Saved');
+  promptBar.append(promptCount, promptSaved, promptRevert, promptSave);
   ci.append(promptEl, promptBar);
   let savedPrompt = '';
   let promptSaving = false;
@@ -234,7 +244,9 @@ export function startSettings(settings) {
     setText(promptCount, `${n.toLocaleString('en-GB')} / ${MAX_PROMPT.toLocaleString('en-GB')} characters`);
     const dirty = promptEl.value !== savedPrompt;
     promptSave.disabled = !dirty || promptSaving || !current();
-    setText(promptSave, promptSaving ? 'Saving…' : dirty ? 'Save' : 'Saved');
+    setText(promptSave, promptSaving ? 'Saving…' : 'Save');
+    setHidden(promptSave, !dirty && !promptSaving);
+    setHidden(promptSaved, dirty || promptSaving || !current());
     setHidden(promptRevert, !dirty || promptSaving);
   }
 
@@ -280,19 +292,26 @@ export function startSettings(settings) {
   });
   reasonRow.control.append(reasonToggle.el);
 
-  // About: where the log lives. Shown as text only; nothing here opens or launches anything.
+  // About: where the log lives, with Open folder (Explorer, through the core's folder check)
+  // and Copy path.
   const aboutApp = card(general, 'About Observatory');
   const logRow = row(aboutApp, 'Log folder',
     'Start-ups, errors and how long each chat reply took are written here. Your messages and replies never are. Each file is capped at 1 MiB; the two older ones are kept.');
   logRow.row.classList.add('set-row-wide');
   const logPath = el('div', 'set-path', 'Looking up…');
-  logRow.control.append(logPath);
+  const logButtons = pathButtons(api, { what: 'the log folder' });
+  const logLine = el('div', 'path-line');
+  logLine.append(logPath, logButtons.el);
+  logRow.control.append(logLine);
+  let logDir = null;
   const versionRow = row(aboutApp, 'Version');
   const versionText = el('div', 'set-help num', '');
   versionRow.control.append(versionText);
   api.appInfo().then((info) => {
     setText(logPath, info.log_dir);
     logPath.dataset.logDir = info.log_dir; // marks it as read (the self-test looks for it)
+    logDir = info.log_dir;
+    logButtons.set(info.log_dir);
     setText(versionText, info.version);
   }).catch(() => {
     setText(logPath, 'Not available');
@@ -377,13 +396,18 @@ export function startSettings(settings) {
   const aboutNote = note(about);
   const aboutStatus = note(about);
   const kv = el('dl', 'kv');
+  const kvTerms = [];
   const kvRows = aboutRows('', null, null, null).map(([k]) => {
     const dt = el('dt', '', k);
     const dd = el('dd');
     kv.append(dt, dd);
+    kvTerms.push(dt);
     return dd;
   });
   kvRows[kvRows.length - 1].classList.add('mono');
+  // The hash row shows only for models with a published hash on record.
+  setHidden(kvTerms[kvTerms.length - 1], true);
+  setHidden(kvRows[kvRows.length - 1], true);
   about.append(kv);
   let aboutFor = null;
 
@@ -511,8 +535,10 @@ export function startSettings(settings) {
     input.className = 'set-number num';
     input.step = String(f.step);
     input.setAttribute('aria-label', f.label);
-    r.control.append(input);
-    const entry = { row: r.row, rec, input, warn: null, last: null };
+    // Per-row reset, only while this value differs from the recommended one.
+    const reset = resetButton('Reset', () => resetOption(f));
+    r.control.append(reset.el, input);
+    const entry = { row: r.row, rec, input, reset, warn: null, last: null };
     if (f.key === 'num_ctx') {
       entry.warn = note(r.text);
       input.addEventListener('input', () => syncContextNote(Number(input.value)));
@@ -527,6 +553,19 @@ export function startSettings(settings) {
   genBar.append(genHint, resetBtn);
   gs.append(genBar);
 
+  // The graphics card's memory as the Monitor reads it, for the context warning (null when
+  // there is no NVIDIA reading; the warning then says it falls back to LOCAL's 8 GB plan).
+  let vramTotal = null;
+  async function readVram() {
+    try {
+      const sample = await api.telemetry();
+      vramTotal = sample?.gpu?.state === 'running' ? sample.gpu.memory_total_bytes ?? null : null;
+    } catch {
+      vramTotal = null;
+    }
+    syncContextNote(Number(fieldRows.get('num_ctx').input.value));
+  }
+
   function genDetails() {
     return genModel ? details.get(genModel) ?? null : null;
   }
@@ -534,7 +573,7 @@ export function startSettings(settings) {
   function syncContextNote(value) {
     const d = genDetails();
     const w = fieldRows.get('num_ctx').warn;
-    const n = d && Number.isFinite(value) ? contextNote(value, d) : null;
+    const n = d && Number.isFinite(value) ? contextNote(value, d, vramTotal) : null;
     showNote(w, n?.text ?? null, n?.warn ? 'warn' : 'info');
   }
 
@@ -552,6 +591,16 @@ export function startSettings(settings) {
     } catch (err) {
       toast(errorText(err), { kind: 'error' });
       syncGeneration();
+    }
+  }
+
+  /** One setting back to its recommended value (no confirmation: one click undoes one change). */
+  async function resetOption(f) {
+    if (!genModel) return;
+    try {
+      await settings.saveModel({ model: genModel, options: { [f.key]: null } });
+    } catch (err) {
+      toast(errorText(err), { kind: 'error' });
     }
   }
 
@@ -584,10 +633,7 @@ export function startSettings(settings) {
     // Thinking
     thinkToggle.input.checked = Boolean(name && thinkFor(s, name));
     thinkToggle.input.disabled = !ready || !d.thinking;
-    setText(thinkRow.help, !d ? 'Shown once the model’s details are read.'
-      : d.thinking
-        ? 'The model writes private notes before its answer. Off is faster; in testing on 8 Dec 2026 it was also as accurate for this model.'
-        : 'This model has no thinking mode, so this switch does nothing for it.');
+    setText(thinkRow.help, thinkingHelp(name, d));
     thinkRow.row.classList.toggle('is-off', Boolean(d && !d.thinking));
     // Sampling
     const rec = d ? recommended(d) : null;
@@ -599,6 +645,7 @@ export function startSettings(settings) {
         setText(entry.rec, 'Recommended: …');
         if (document.activeElement !== entry.input) entry.input.value = '';
         entry.row.classList.remove('changed');
+        entry.reset.show(false);
         continue;
       }
       const bounds = inputBounds(f, d);
@@ -608,6 +655,7 @@ export function startSettings(settings) {
       const stored = opts[f.key];
       const changed = typeof stored === 'number';
       entry.row.classList.toggle('changed', changed);
+      entry.reset.show(changed && ready, `Back to ${formatOption(rec.rec[f.key])}, the recommended value`);
       if (document.activeElement !== entry.input) entry.input.value = formatOption(changed ? stored : rec.rec[f.key]);
     }
     resetBtn.disabled = !ready || !Object.keys(opts).length;
@@ -675,9 +723,11 @@ export function startSettings(settings) {
     showNote(aboutStatus, null);
     showNote(aboutNote, d.note ?? null);
     const size = models.models.find((m) => m.name === name)?.size_bytes;
-    aboutRows(name, d, size, current()?.model).forEach(([, text, muted], i) => {
+    aboutRows(name, d, size, current()?.model).forEach(([, text, muted, hidden], i) => {
       setText(kvRows[i], text);
       kvRows[i].classList.toggle('muted', Boolean(muted));
+      setHidden(kvTerms[i], Boolean(hidden));
+      setHidden(kvRows[i], Boolean(hidden));
     });
   }
 
@@ -731,6 +781,7 @@ export function startSettings(settings) {
       if (models.reachable) refreshLoaded();
     } else if (tab === 'generation') {
       syncGeneration({ fetch: true });
+      readVram();
     } else if (tab === 'skills') {
       skillsTab.refresh();
     } else if (tab === 'developer') {
@@ -782,6 +833,7 @@ export function startSettings(settings) {
         aboutFor = null;
         if (!current()) settings.load();
         refreshModels();
+        revealTab();
       }
     },
     actions: [
@@ -807,6 +859,9 @@ export function startSettings(settings) {
         route: 'settings', run: go('usage') },
       { id: 'settings:import', label: 'Settings: import from LOCAL', hint: 'Copy chats, attached files and settings from LOCAL',
         route: 'settings', run: go('data') },
+      { id: 'app:log-folder', label: 'Open log folder', hint: 'Show Observatory’s log files in Explorer',
+        icon: ['M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2h9A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5Z'],
+        run: () => openFolder(api, logDir) },
       { id: 'theme:system', label: 'Theme: follow Windows', hint: 'Light or dark, as Windows is set', run: setTheme('system') },
       { id: 'theme:dark', label: 'Theme: dark', hint: 'Use the dark theme', run: setTheme('dark') },
       { id: 'theme:light', label: 'Theme: light', hint: 'Use the light theme', run: setTheme('light') },

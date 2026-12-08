@@ -84,3 +84,14 @@ pub async fn import_run(
     })
     .await
 }
+
+/// Shows one of Observatory's own folders (or the measured models folder) in Explorer. Any
+/// other path is refused; see `folders.rs`.
+#[tauri::command]
+pub async fn open_folder(state: State<'_, DataState>, path: String) -> Result<(), String> {
+    let usage = Arc::clone(&state.usage);
+    blocking("open_folder", move || {
+        crate::folders::open_folder(&path, &usage.open_roots())
+    })
+    .await
+}

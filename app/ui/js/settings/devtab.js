@@ -5,7 +5,7 @@
 //
 // Live-view rule: built once; `sync()` rewrites only what changed.
 
-import { el, setText, setHidden, button, card, row, note, showNote } from './ui.js';
+import { el, setText, setHidden, button, card, row, note, showNote, resetButton } from './ui.js';
 import { DEFAULT_MAX_LOOKUPS, MAX_FOLDERS, lookupsValue, devState } from '../chat/toolfmt.js';
 import { addFolder, removeFolder } from '../chat/devbar.js';
 import { toast, confirmDialog } from '../chat/dialog.js';
@@ -72,9 +72,12 @@ export function buildDevTab(panel, settings, { details }) {
   limitInput.max = '50';
   limitInput.step = '1';
   limitInput.setAttribute('aria-label', 'Most lookups in one reply');
-  const limitReset = button(`Reset to ${DEFAULT_MAX_LOOKUPS}`, 'btn btn-small');
+  const limitReset = resetButton(`Reset to ${DEFAULT_MAX_LOOKUPS}`, () => {
+    showNote(limitNote, null);
+    save({ maxLookups: DEFAULT_MAX_LOOKUPS });
+  });
   limitRow.control.classList.add('set-buttons');
-  limitRow.control.append(limitInput, limitReset);
+  limitRow.control.append(limitInput, limitReset.el);
   const limitNote = note(limitCard);
   limitInput.addEventListener('change', () => {
     const n = lookupsValue(limitInput.value);
@@ -88,11 +91,6 @@ export function buildDevTab(panel, settings, { details }) {
   limitInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') limitInput.blur();
   });
-  limitReset.addEventListener('click', () => {
-    showNote(limitNote, null);
-    save({ maxLookups: DEFAULT_MAX_LOOKUPS });
-  });
-
   async function save(changes) {
     if (saving || !settings.current) return;
     saving = true;
@@ -139,7 +137,8 @@ export function buildDevTab(panel, settings, { details }) {
     if (document.activeElement !== limitInput) limitInput.value = String(max);
     limitInput.disabled = !s || saving;
     limitRow.row.classList.toggle('changed', max !== DEFAULT_MAX_LOOKUPS);
-    limitReset.disabled = !s || saving || max === DEFAULT_MAX_LOOKUPS;
+    limitReset.show(Boolean(s) && max !== DEFAULT_MAX_LOOKUPS);
+    limitReset.el.disabled = saving;
   }
 
   sync();

@@ -13,17 +13,21 @@
 import { chatApi } from '../chat/api.js';
 import {
   groupChats, resultsLabel, modelLabel, modelTitle, chooseModel, lastIndexOfRole, errorText, linkForBrowser,
+  ollamaStatus,
 } from '../chat/chatfmt.js';
+import { devSuggestions } from '../chat/toolfmt.js';
+import { toolIcon } from '../chat/toolchips.js';
 import {
   contextUsage, contextLevel, meterText, meterLabel, bannerText, contextDetails, growthRows,
 } from '../chat/context.js';
 import { thinkFor } from '../settings/prefs.js';
 import { newTurn, applyEvent, isLive, measuredFirstToken, liveMessage } from '../chat/stream.js';
 import { ChatView, chatIcon, iconButton } from '../chat/view.js';
+import { svgIcon } from '../icons.js';
 import { AttachmentTray, sentChip, previewAttachment } from '../chat/attachments.js';
 import { attachmentIds } from '../chat/attachfmt.js';
 import { confirmDialog, promptDialog, toast } from '../chat/dialog.js';
-import { navigate } from '../shell.js';
+import { navigate, setStatus } from '../shell.js';
 import { startSideChat } from '../chat/side.js';
 import { openPreview } from '../chat/preview.js';
 import { startDevBar } from '../chat/devbar.js';
@@ -32,6 +36,18 @@ const SEARCH_DEBOUNCE_MS = 180;
 const BUSY_POLL_MS = 1500; // re-check a chat whose reply this page did not start
 const SAVE_WAIT_MS = 15000; // after turn_finished; then the reply shows as interrupted
 const MAX_CACHED_VIEWS = 12;
+// The conversation's own width (not the window's: the chat list and the side chat take room):
+// below COMPACT_BELOW the header drops labels and the model picker shows names only; below
+// NARROW_BELOW the context meter hides its numbers too.
+const COMPACT_BELOW = 780;
+const NARROW_BELOW = 620;
+// below TIGHT_BELOW the header controls move to a second row under the title.
+const TIGHT_BELOW = 520;
+// Below this window width the chat list folds away behind its toggle (Ctrl+B); matches app.css.
+const FOLD_LIST_MEDIA = '(max-width: 960px)';
+const LIST_KEY = 'chat.listCollapsed';
+const NEEDS_MODEL = 'Install a model first (see the message above)';
+const NEEDS_OLLAMA = 'Ollama is not running, so nothing can be sent yet';
 const SUGGESTIONS = [
   'Explain how a rainbow forms, simply',
   'Help me write a short, friendly email',
@@ -79,7 +95,10 @@ export function startChat(tauri, settings) {
   let query = '';
   let models = { reachable: null, version: null, models: [], error: null };
   let modelsLoading = false;
+  let modelsCheckedAt = null;
   let selectedModel = null;
+  let compact = false; // the conversation is narrow (see COMPACT_BELOW)
+  let recentChats = []; // the newest chats (unfiltered list), for the Ctrl+K palette
   const views = new Map(); // chat id → ChatView (built once)
   const turns = new Map(); // ChatView → running turn controller
   const waiting = new Map(); // ChatView → { timer, stopping } for replies this page did not start
@@ -240,6 +259,7 @@ export function startChat(tauri, settings) {
       const result = await api.list(query || undefined);
       if (seq !== listSeq) return;
       summaries = Array.isArray(result) ? result : [];
+      if (!query) recentChats = summaries;
       listError = null;
     } catch (err) {
       if (seq !== listSeq) return;
@@ -332,7 +352,7 @@ export function startChat(tauri, settings) {
       options.push(new Option('No models installed', ''));
     } else {
       for (const m of list) {
-        const o = new Option(modelLabel(m), m.name);
+        const o = new Option(modelLabel(m, { compact }), m.name);
         o.title = modelTitle(m);
         options.push(o);
       }
@@ -348,7 +368,9 @@ export function startChat(tauri, settings) {
     if (selectedModel) modelEl.value = selectedModel;
     const info = list.find((m) => m.name === selectedModel);
     modelEl.title = info ? modelTitle(info) : 'Model for the next reply';
+    setStatus('chat', ollamaStatus(models, { checkedAt: modelsCheckedAt }));
     renderBanner();
+    syncEmpty();
     renderComposer();
     loadDetails(selectedModel);
     renderThink();
@@ -548,13 +570,15 @@ export function startChat(tauri, settings) {
   }
   meterEl.addEventListener('click', contextDialog);
 
+  const PULL_COMMAND = 'ollama pull llama3.2';
   function renderBanner() {
     let text = null;
+    const noModels = Boolean(models.reachable && !models.models?.length);
     if (models.reachable === false) {
       text = "Can't reach Ollama. Start Ollama, then try again.";
       if (models.error) text += ` (${models.error})`;
-    } else if (models.reachable && !models.models?.length) {
-      text = 'No local models are installed. Install one with "ollama pull llama3.2", then try again.';
+    } else if (noModels) {
+      text = 'No local models are installed. Install one in a terminal, then try again:';
     }
     bannerEl.hidden = !text;
     if (!text) {
@@ -563,6 +587,24 @@ export function startChat(tauri, settings) {
     }
     const span = document.createElement('span');
     span.textContent = text;
+    if (noModels) {
+      // The command on its own, with a Copy button, so it can go straight into a terminal.
+      const code = document.createElement('code');
+      code.className = 'banner-command';
+      code.textContent = PULL_COMMAND;
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'btn btn-small';
+      copy.textContent = 'Copy';
+      copy.title = `Copy "${PULL_COMMAND}"`;
+      copy.addEventListener('click', () => {
+        navigator.clipboard.writeText(PULL_COMMAND).then(
+          () => toast('Command copied. Paste it into a terminal.'),
+          () => toast('Could not copy. Select the command and press Ctrl+C instead.', { kind: 'error' }),
+        );
+      });
+      span.append(' ', code, ' ', copy);
+    }
     const retry = document.createElement('button');
     retry.type = 'button';
     retry.className = 'btn btn-small';
@@ -587,6 +629,7 @@ export function startChat(tauri, settings) {
     } catch (err) {
       models = { reachable: false, version: null, models: [], error: errorText(err) };
     }
+    modelsCheckedAt = Date.now();
     modelsLoading = false;
     renderModels();
   }
@@ -610,35 +653,77 @@ export function startChat(tauri, settings) {
 
   // ---- conversation ---------------------------------------------------------------------
 
+  // The empty state, built once. Chat mode and Developer mode each have their own icon, words
+  // and starter questions (Developer's are named after the allowed folders); the parts are
+  // rewritten only when the mode or the folders change.
   let emptyEl = null;
+  const emptyParts = { mark: null, h: null, p: null, chips: null, key: null };
+
+  function suggestionChip(text) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'suggestion';
+    b.textContent = text;
+    b.addEventListener('click', () => {
+      if (b.getAttribute('aria-disabled') === 'true') return;
+      inputEl.value = text;
+      autosize();
+      renderComposer();
+      inputEl.focus();
+    });
+    return b;
+  }
+
+  /** Why starter questions can't be used now (nothing could be sent), or null. */
+  function chipBlocker() {
+    if (models.reachable === false) return NEEDS_OLLAMA;
+    if (models.reachable && !models.models.length) return NEEDS_MODEL;
+    return null;
+  }
+
   function emptyState() {
-    if (emptyEl) return emptyEl;
-    emptyEl = document.createElement('div');
-    emptyEl.className = 'chat-empty';
-    const mark = document.createElement('div');
-    mark.className = 'chat-empty-mark';
-    mark.append(chatIcon('chat', 'lg'));
-    const h = document.createElement('h2');
-    h.textContent = 'What can I help with?';
-    const p = document.createElement('p');
-    p.textContent = 'Everything stays on this PC. No internet needed.';
-    const chips = document.createElement('div');
-    chips.className = 'suggestions';
-    for (const s of SUGGESTIONS) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'suggestion';
-      b.textContent = s;
-      b.addEventListener('click', () => {
-        inputEl.value = s;
-        autosize();
-        renderComposer();
-        inputEl.focus();
-      });
-      chips.append(b);
+    if (!emptyEl) {
+      emptyEl = document.createElement('div');
+      emptyEl.className = 'chat-empty';
+      emptyParts.mark = document.createElement('div');
+      emptyParts.mark.className = 'chat-empty-mark';
+      emptyParts.h = document.createElement('h2');
+      emptyParts.p = document.createElement('p');
+      emptyParts.chips = document.createElement('div');
+      emptyParts.chips.className = 'suggestions';
+      emptyEl.append(emptyParts.mark, emptyParts.h, emptyParts.p, emptyParts.chips);
     }
-    emptyEl.append(mark, h, p, chips);
+    syncEmpty();
     return emptyEl;
+  }
+
+  function syncEmpty() {
+    if (!emptyEl) return;
+    const s = settings.current;
+    const dev = s?.mode === 'developer';
+    const folders = dev && Array.isArray(s?.allowedFolders) ? s.allowedFolders : [];
+    const key = dev ? `dev\n${folders.join('\n')}` : 'chat';
+    if (emptyParts.key !== key) {
+      emptyParts.key = key;
+      emptyEl.classList.toggle('is-dev', dev);
+      emptyParts.mark.replaceChildren(dev ? toolIcon('code', 'lg') : chatIcon('chat', 'lg'));
+      emptyParts.h.textContent = dev ? 'What should I look up?' : 'What can I help with?';
+      const n = folders.length;
+      emptyParts.p.textContent = !dev
+        ? 'Everything stays on this PC. No internet needed.'
+        : n
+          ? `Developer mode: the model can read the ${n === 1 ? 'folder' : `${n} folders`} above the message box, read-only.`
+          : 'Developer mode: add a folder above the message box and the model can read it, read-only.';
+      emptyParts.chips.replaceChildren(...(dev ? devSuggestions(folders) : SUGGESTIONS).map(suggestionChip));
+    }
+    const blocker = chipBlocker();
+    for (const b of emptyParts.chips.children) {
+      // aria-disabled rather than disabled, so the tooltip with the reason still shows.
+      const off = String(Boolean(blocker));
+      if (b.getAttribute('aria-disabled') !== off) b.setAttribute('aria-disabled', off);
+      const title = blocker ?? 'Put this question in the message box';
+      if (b.title !== title) b.title = title;
+    }
   }
 
   /** Puts the current chat (or the empty state) in the scroller, without rebuilding it. */
@@ -1279,10 +1364,83 @@ export function startChat(tauri, settings) {
     scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: 'smooth' });
   });
 
+  // ---- the chat list: docked, or folded behind its toggle (Ctrl+B) ----------------------
+  // Wide windows: the toggle hides or shows the docked list (remembered). Narrow windows
+  // (FOLD_LIST_MEDIA): the list is folded away and the toggle shows it over the conversation;
+  // picking a chat, Esc or a click outside folds it again.
+  const listToggle = $('#chat-list-toggle');
+  const sideEl = $('.chat-side');
+  const narrowList = matchMedia(FOLD_LIST_MEDIA);
+  let listCollapsed = false;
+  try { listCollapsed = localStorage.getItem(LIST_KEY) === '1'; } catch { /* preference only */ }
+  let listOpen = false;
+  const listShown = () => (narrowList.matches ? listOpen : !listCollapsed);
+
+  function renderListFold() {
+    const narrow = narrowList.matches;
+    page.classList.toggle('list-collapsed', !narrow && listCollapsed);
+    page.classList.toggle('list-open', narrow && listOpen);
+    const shown = listShown();
+    listToggle.setAttribute('aria-expanded', String(shown));
+    const label = shown ? 'Hide the chat list' : 'Show the chat list';
+    listToggle.setAttribute('aria-label', label);
+    listToggle.title = `${label} (Ctrl+B)`;
+  }
+
+  function toggleList(show = !listShown()) {
+    if (narrowList.matches) {
+      listOpen = show;
+    } else {
+      listCollapsed = !show;
+      try { localStorage.setItem(LIST_KEY, listCollapsed ? '1' : '0'); } catch { /* preference only */ }
+    }
+    renderListFold();
+    if (show && narrowList.matches) searchEl.focus();
+  }
+
+  function foldListOverlay() {
+    if (!listOpen) return;
+    listOpen = false;
+    renderListFold();
+  }
+
+  listToggle.append(svgIcon(['M4 5h16v14H4Z', 'M10 5v14']));
+  listToggle.firstElementChild.classList.add('icon-sm');
+  listToggle.addEventListener('click', () => toggleList());
+  narrowList.addEventListener('change', () => { listOpen = false; renderListFold(); });
+  listEl.addEventListener('click', (e) => { if (e.target.closest('.chat-open')) foldListOverlay(); });
+  $('#chat-new').addEventListener('click', foldListOverlay);
+  mainEl.addEventListener('pointerdown', (e) => { if (listOpen && !sideEl.contains(e.target)) foldListOverlay(); });
+  document.addEventListener('keydown', (e) => {
+    if (!active || document.querySelector('dialog[open]')) return;
+    if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
+      e.preventDefault();
+      toggleList();
+    } else if (e.key === 'Escape' && listOpen && sideEl.contains(document.activeElement)) {
+      foldListOverlay();
+      inputEl.focus();
+    }
+  });
+  renderListFold();
+
+  // ---- a narrow conversation: fewer labels in the header and under the message box ----------
+  new ResizeObserver(() => {
+    const width = mainEl.clientWidth;
+    if (!width) return; // hidden page
+    const c = width < COMPACT_BELOW;
+    mainEl.classList.toggle('is-narrow', width < NARROW_BELOW);
+    mainEl.classList.toggle('is-tight', width < TIGHT_BELOW);
+    if (c === compact) return;
+    compact = c;
+    mainEl.classList.toggle('is-compact', c);
+    renderModels(); // names only in the model picker
+  }).observe(mainEl);
+
   // Settings changed (here or on the Settings page): reasoning, thinking, default model.
   function applySettings() {
     page.classList.toggle('hide-reasoning', !showReasoning());
     renderModels();
+    syncEmpty();
     devBar.render();
     for (const ctl of turns.values()) schedule(ctl);
   }
@@ -1317,17 +1475,26 @@ export function startChat(tauri, settings) {
     },
     actions: [
       {
-        id: 'chat:new', label: 'Chat: new chat', hint: 'Start a new conversation (Ctrl+Shift+O)',
+        id: 'chat:new', label: 'Chat: new chat', hint: 'Start a new conversation', keys: 'Ctrl+Shift+O',
         route: 'chat', run: newChat,
       },
       {
         id: 'chat:search', label: 'Chat: search chats', hint: 'Find a chat by its title or what was said',
-        route: 'chat', run: () => { searchEl.focus(); searchEl.select(); },
+        route: 'chat', run: () => { if (!listShown()) toggleList(true); searchEl.focus(); searchEl.select(); },
       },
       {
-        id: 'chat:side', label: 'Chat: side chat', hint: 'Open the side chat for quick questions (Ctrl+Shift+S)',
+        id: 'chat:side', label: 'Chat: side chat', hint: 'Open the side chat for quick questions', keys: 'Ctrl+Shift+S',
         route: 'chat', run: () => side.setOpen(true),
       },
+      {
+        id: 'chat:list', label: 'Chat: show or hide the chat list', hint: 'Fold the list of chats away, or bring it back', keys: 'Ctrl+B',
+        route: 'chat', run: () => toggleList(),
+      },
     ],
+    /** The newest chats, for the palette ("open a chat by its title"). */
+    recentChats: () => recentChats.map((c) => ({
+      id: c.id, title: c.title || 'New chat', updatedAt: c.updated_at ?? c.updatedAt ?? null,
+      open: () => openChat(c.id),
+    })),
   };
 }

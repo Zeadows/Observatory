@@ -9,7 +9,8 @@
 // the folders now). Built once; each refresh only rewrites text.
 
 import { formatBytes, formatInt } from './prefs.js';
-import { durationText, folderText, measuredText, modelRows, sinceText } from './datafmt.js';
+import { durationText, folderText, measuredText, modelRows, sinceText, parentFolder } from './datafmt.js';
+import { pathButtons } from './paths.js';
 import { chatIcon } from '../chat/view.js';
 import { errorText } from '../chat/chatfmt.js';
 
@@ -38,12 +39,20 @@ export function startUsageTab(panel, h, api) {
   const disk = card(panel, 'Disk space',
     'What each folder holds on this PC, measured when you open this tab.');
   const diskNote = note(disk);
+  // Each row: its size, and under the label the path (with Open folder and Copy path) and
+  // what it holds. Built once; show() only rewrites the text.
   const folderRow = (label) => {
     const r = row(disk, label, '');
     r.row.classList.add('usage-row');
     const size = el('span', 'usage-size num', '–');
     r.control.append(size);
-    return { r, size };
+    const line = el('span', 'path-line');
+    const code = el('code', 'usage-path', '');
+    const extra = el('span', 'usage-extra', '');
+    const buttons = pathButtons(api);
+    line.append(code, buttons.el);
+    r.help.replaceChildren(line, extra);
+    return { r, size, code, extra, buttons };
   };
   const rows = {
     chats: folderRow('Chats'),
@@ -167,19 +176,21 @@ export function startUsageTab(panel, h, api) {
   function show(u) {
     last = u;
     const f = u.folders;
-    const line = (r, text, path, extra) => {
+    // `folder`: what Open folder shows (null when it isn't there yet); `path` is what Copy copies.
+    const line = (r, text, path, extra, folder) => {
       setText(r.size, text);
-      const help = r.r.help;
-      const code = el('code', 'usage-path', path);
-      help.replaceChildren(code, ...(extra ? [document.createTextNode(` · ${extra}`)] : []));
+      setText(r.code, path);
+      setText(r.extra, extra ?? '');
+      r.buttons.set(path, folder);
     };
-    line(rows.chats, folderText(f.chats), f.chats.path, 'one file per chat');
-    line(rows.uploads, folderText(f.uploads), f.uploads.path, 'files attached to messages');
+    const opens = (folder) => (folder.exists ? folder.path : null);
+    line(rows.chats, folderText(f.chats), f.chats.path, 'one file per chat', opens(f.chats));
+    line(rows.uploads, folderText(f.uploads), f.uploads.path, 'files attached to messages', opens(f.uploads));
     line(rows.settings, u.settings_file.exists ? formatBytes(u.settings_file.bytes) : 'Not saved yet',
-      u.settings_file.path);
-    line(rows.logs, folderText(f.logs), f.logs.path);
+      u.settings_file.path, 'the settings file', parentFolder(u.settings_file.path));
+    line(rows.logs, folderText(f.logs), f.logs.path, null, opens(f.logs));
     line(rows.models, f.models.path ? folderText(f.models) : 'unknown', f.models.path || '(no folder)',
-      u.models_dir_source === 'chosen' ? 'the folder you chose' : 'Ollama’s default folder');
+      u.models_dir_source === 'chosen' ? 'the folder you chose' : 'Ollama’s default folder', f.models.path ? opens(f.models) : null);
     setText(measured, measuredText(u));
 
     const r = u.replies;

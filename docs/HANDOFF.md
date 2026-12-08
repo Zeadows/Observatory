@@ -274,6 +274,16 @@ Settings page (2d-1): route `settings`, flags `+smodel`, `+sgen`, `+sui` (tab), 
 banner), `+busy` (reply running elsewhere), `+reasoning`, `+linkmenu`. Example:
 `python -I app/preview/bundle.py app/ui app/preview/mock.js <scratch>/gen.html live+sgen+changed settings`.
 
+Final-review polish, section (b) (2026-12-09): one size formatter (`bytesText` in
+`js/format.js`, binary units everywhere, Rust messages say MiB); the header status is per
+page (`setStatus` in `shell.js`: Monitor shows telemetry age, Chat shows Ollama from
+`chat_models`, other pages nothing); `open_folder` (Rust `folders.rs`) opens only folders
+under the app data dir, the log dir or the measured models dir, used by the folder/copy
+buttons in Settings (`js/settings/paths.js`) and "Open log folder" in Ctrl+K; the palette
+lists chats by title once you type, with icons and right-aligned keys; the chat list folds
+(Ctrl+B) and the chat header drops labels as it narrows (`is-compact`/`is-narrow`/`is-tight`).
+New preview flags: `+longtitle`, `+palrust`, `+palempty`.
+
 ### Earlier history
 
 2026-12-08: Stages 4 and 5, `docs/VISION.md`, `docs/ROADMAP.md` and M1 (in-session history)

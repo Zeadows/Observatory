@@ -36,9 +36,12 @@ svg.icon { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-w
 .badge.unavailable { color: var(--muted); }
 .status { margin-left: auto; display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--t-sm); color: var(--text-2); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); transition: background var(--dur) var(--ease); }
-.status[data-state="fresh"] .dot { background: var(--ok); box-shadow: 0 0 0 3px rgb(87 214 141 / .15); }
-.status[data-state="stale"] .dot { background: var(--warn); }
+.status[data-state="fresh"] .dot, .status[data-state="ok"] .dot { background: var(--ok); box-shadow: 0 0 0 3px rgb(87 214 141 / .15); }
+.status[data-state="stale"] .dot, .status[data-state="warn"] .dot { background: var(--warn); }
 .status[data-state="stale"] { color: var(--warn); }
+.status[data-state="down"] .dot { background: var(--bad); }
+/* Pages without a live source show no status; the search button keeps to the right. */
+.status[hidden] + .palette-trigger { margin-left: auto; }
 
 .content { flex: 1; overflow: auto; padding: var(--s5); }
 .content > .error-banner { max-width: 1120px; margin: 0 auto var(--s4); }
@@ -80,6 +83,9 @@ svg.icon { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-w
 .chart .gridline { stroke: var(--grid); stroke-width: 1; }
 .chart .guide-label { fill: var(--muted); font: 500 10px var(--font-mono); paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; opacity: 0; transition: opacity var(--dur) var(--ease); pointer-events: none; }
 .tchart.hovering .guide-label, .tchart.focused .guide-label, .tchart.fit .guide-label { opacity: 1; }
+/* The scale's two ends stay readable at rest, faintly; hover and Fit bring the rest. */
+.chart .guide-label.edge { opacity: .75; }
+.tchart.hovering .guide-label.edge, .tchart.focused .guide-label.edge, .tchart.fit .guide-label.edge { opacity: 1; }
 .chart .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .chart .area { stroke: none; opacity: .09; }
 .chart .band { stroke: none; opacity: .16; }
@@ -157,10 +163,18 @@ kbd { font: 500 var(--t-xs) var(--font-mono); color: var(--text-2); background: 
   border-bottom: 1px solid var(--border); padding: var(--s4); outline: none; }
 .palette input::placeholder { color: var(--muted); }
 .palette ul { list-style: none; margin: 0; padding: var(--s2); max-height: 50vh; overflow: auto; }
-.palette-item { display: grid; gap: 1px; padding: var(--s2) var(--s3); border-radius: var(--r-sm); cursor: pointer; }
+/* A result: icon, label over hint, and its shortcut keys on the right. */
+.palette-item { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; column-gap: var(--s3);
+  padding: var(--s2) var(--s3); border-radius: var(--r-sm); cursor: pointer; }
+.palette-icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r-sm); background: var(--surface-3); color: var(--muted); }
+.palette-icon svg.icon { width: 16px; height: 16px; }
+.palette-text { display: grid; gap: 1px; min-width: 0; }
+.palette-keys { display: inline-flex; gap: 3px; white-space: nowrap; }
+.palette-keys:empty { display: none; }
 .palette-item[aria-selected="true"] { background: var(--accent-soft); }
 .palette-item[aria-selected="true"] .palette-label { color: var(--accent); }
-.palette-label { font-weight: 500; }
+.palette-item[aria-selected="true"] .palette-icon { color: var(--accent); background: var(--surface-2); }
+.palette-label { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .palette-item.planned .palette-label { color: var(--text-2); font-weight: 400; }
 .palette-hint { font-size: var(--t-sm); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .palette-empty { padding: var(--s4); color: var(--muted); text-align: center; }
@@ -194,6 +208,21 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .content[data-page="chat"] > .error-banner { margin: var(--s3) var(--s4) 0; max-width: none; }
 .chat-page { max-width: none; margin: 0; flex: 1; min-height: 0; display: grid; grid-template-columns: 264px minmax(0, 1fr); gap: 0; }
 @media (max-width: 1000px) { .chat-page { grid-template-columns: 228px minmax(0, 1fr); } }
+/* The chat list folds away: on request (Ctrl+B) in wide windows, and by default below 960 px,
+   where its toggle shows it over the conversation instead (pages/chat.js, FOLD_LIST_MEDIA). */
+.chat-page { position: relative; }
+.chat-page.list-collapsed { grid-template-columns: minmax(0, 1fr); }
+.chat-page.list-collapsed .chat-side { display: none; }
+.chat-page.list-collapsed.side-open { grid-template-columns: minmax(0, 1fr) 360px; }
+@media (max-width: 1200px) { .chat-page.list-collapsed.side-open { grid-template-columns: minmax(0, 1fr) 320px; } }
+.list-toggle { flex: none; }
+.list-toggle[aria-expanded="true"] { color: var(--text-2); }
+@media (max-width: 960px) {
+  .chat-page { grid-template-columns: minmax(0, 1fr); }
+  .chat-page .chat-side { display: none; }
+  .chat-page.list-open .chat-side { display: flex; position: absolute; z-index: 6; left: 0; top: 0; bottom: 0; width: min(280px, 85%);
+    box-shadow: 0 12px 40px rgb(0 0 0 / .35); }
+}
 
 /* Chat list */
 .chat-side { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); background: var(--bg-rail); }
@@ -229,9 +258,26 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 
 /* Conversation */
 .chat-main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.chat-head { flex: none; display: flex; align-items: center; gap: var(--s2); height: 48px; padding: 0 var(--s4) 0 var(--s5); border-bottom: 1px solid var(--border); }
-.chat-title { font: 600 var(--t-md) var(--font); margin: 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.chat-head-tools { margin-left: auto; display: flex; align-items: center; gap: var(--s2); min-width: 0; flex: 0 1 auto; max-width: 72%; }
+.chat-head { flex: none; display: flex; align-items: center; gap: var(--s2); height: 48px; padding: 0 var(--s4) 0 var(--s3); border-bottom: 1px solid var(--border); }
+/* The title takes what is left and gives way first; the controls keep their size. */
+.chat-title { flex: 1 1 auto; font: 600 var(--t-md) var(--font); margin: 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-head-tools { margin-left: auto; display: flex; align-items: center; gap: var(--s2); flex: none; }
+/* A narrow conversation (pages/chat.js sets these from its own width): fewer labels. The model
+   picker then lists names only; size and quantization stay in its tooltip. */
+.chat-main.is-compact .mode-switch .mode-label, .chat-main.is-compact .think-chip span { display: none; }
+.chat-main.is-compact .mode-switch button { padding: 3px 7px; }
+.chat-main.is-compact .think-chip { padding: 0 7px; }
+.chat-main.is-compact .model-picker select { min-width: 0; max-width: 190px; }
+.chat-main.is-compact .composer-keys { display: none; }
+.chat-main.is-narrow .context-meter .meter-text { display: none; }
+.chat-main.is-narrow .context-meter { padding: 0 8px; }
+.chat-main.is-narrow .model-picker select { max-width: 150px; }
+/* Too narrow for one row (a side chat beside a small window): the controls move under the title. */
+.chat-main.is-tight .chat-head { flex-wrap: wrap; height: auto; row-gap: 6px; padding-top: 7px; padding-bottom: 7px; }
+.chat-main.is-tight .chat-head-tools { flex: 1 0 100%; margin-left: 0; }
+.chat-main.is-tight .model-picker select { max-width: none; }
+.chat-page .chat-main.is-tight .context-meter .meter-text { display: inline; }
+.chat-page .chat-main.is-tight .context-meter { padding: 0 10px; }
 .model-picker { position: relative; display: inline-flex; align-items: center; color: var(--muted); flex: 0 1 auto; min-width: 0; }
 .model-picker svg.icon { position: absolute; left: 9px; pointer-events: none; }
 .model-picker select { appearance: none; font: inherit; font-size: var(--t-sm); color: var(--text); background-color: var(--surface);
@@ -249,6 +295,9 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
   color: var(--text); font-size: var(--t-sm); }
 .chat-banner svg.icon { color: var(--warn); flex: none; }
 .chat-banner span { flex: 1; }
+.banner-command { font: 500 var(--t-xs) var(--font-mono); padding: 1px 6px; border-radius: 4px; background: var(--surface-3); user-select: all; }
+/* The context banner sits just above the message box, in the flow, never over a reply. */
+.composer > .context-banner { width: 100%; margin: 0 0 var(--s2); }
 
 .chat-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s5) var(--s4) var(--s2); scrollbar-width: thin; }
 .chat-scroll.is-empty { display: flex; align-items: center; justify-content: center; }
@@ -263,7 +312,8 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .suggestion { font: inherit; font-size: var(--t-sm); color: var(--text-2); background: var(--surface); border: 1px solid var(--border);
   border-radius: 999px; padding: 6px 14px; cursor: pointer;
   transition: border-color var(--dur) var(--ease), color var(--dur) var(--ease), background var(--dur) var(--ease); }
-.suggestion:hover { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
+.suggestion:hover:not([aria-disabled="true"]) { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
+.suggestion[aria-disabled="true"] { opacity: .5; cursor: default; }
 
 /* Messages */
 .msg { display: flex; flex-direction: column; min-width: 0; }
@@ -415,7 +465,6 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 @media (max-width: 1000px) {
   .think-chip span { display: none; }
   .think-chip { padding: 0 7px; }
-  .chat-head-tools { max-width: 78%; }
   .model-picker select { min-width: 110px; max-width: 200px; }
   .context-meter { padding: 0 8px; }
   .context-meter .meter-bar { width: 28px; }
@@ -468,7 +517,10 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .settings-problem span { flex: 1; }
 @media (max-width: 900px) {
   .settings-page { grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
-  .settings-tabs { position: static; display: flex; flex-wrap: wrap; gap: var(--s1); border-bottom: 1px solid var(--border); padding-bottom: var(--s2); }
+  /* One row of tabs that scrolls sideways, never a second row with one tab on it. */
+  .settings-tabs { position: static; display: flex; flex-wrap: nowrap; gap: var(--s1); overflow-x: auto; scrollbar-width: thin;
+    overscroll-behavior-x: contain; border-bottom: 1px solid var(--border); padding-bottom: var(--s2); }
+  .settings-tab { flex: none; white-space: nowrap; }
 }
 
 .set-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); padding: var(--s4) var(--s5); display: grid; gap: var(--s3); }
@@ -484,6 +536,11 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .set-row-wide .set-control { flex: 0 1 340px; min-width: 0; }
 .set-row-wide .set-select { width: 100%; }
 .set-path { font-family: var(--font-mono); font-size: var(--t-xs); overflow-wrap: anywhere; user-select: text; }
+/* A path with Open folder and Copy path (settings/paths.js). */
+.path-line { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.path-line .set-path, .path-line .usage-path { flex: 0 1 auto; min-width: 0; }
+.path-actions { flex: none; display: inline-flex; gap: 2px; }
+.path-actions .icon-btn { width: 26px; height: 26px; }
 .set-row.is-off .set-label { color: var(--text-2); }
 .set-rec { font-size: var(--t-xs); color: var(--muted); }
 .set-row-field .set-label::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%;
@@ -491,6 +548,11 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .set-row-field.changed .set-label::after { opacity: 1; }
 .set-bar { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); }
 .set-bar > .set-help:first-child { margin-right: auto; }
+/* The one reset control (settings/ui.js resetButton): small, quiet, only there when a value changed. */
+.btn-reset { gap: 4px; color: var(--text-2); background: none; border-color: var(--border); }
+.btn-reset svg.icon { width: 13px; height: 13px; }
+.set-saved { color: var(--muted); }
+.usage-extra:empty { display: none; }
 .set-note { margin: 0; font-size: var(--t-sm); color: var(--text-2); padding: var(--s2) var(--s3); border-radius: var(--r-sm); background: var(--surface-2); }
 .set-note-warn { color: var(--text); background: rgb(242 184 75 / .1); border: 1px solid rgb(242 184 75 / .35); }
 .set-note-error { color: var(--bad); background: rgb(255 122 122 / .08); border: 1px solid rgb(255 122 122 / .3); }
@@ -563,7 +625,7 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .att-big .att-desc { color: var(--warn); }
 .att-error { border-color: color-mix(in srgb, var(--bad) 45%, transparent); background: color-mix(in srgb, var(--bad) 6%, var(--surface)); }
 .att-error .att-visual { color: var(--bad); background: color-mix(in srgb, var(--bad) 13%, var(--surface-2)); }
-.att-error .att-desc { color: var(--bad); white-space: normal; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.att-error .att-desc { color: var(--bad); }
 .att-remove.icon-btn { flex: none; align-self: flex-start; width: 22px; height: 22px; border-radius: 50%; }
 .att-remove svg.icon { width: 13px; height: 13px; }
 .att-note { display: flex; align-items: flex-start; gap: var(--s2); margin: 0; font-size: var(--t-xs); color: var(--text-2); }

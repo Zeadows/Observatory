@@ -2,7 +2,7 @@
 // `window.__TAURI__` commands and events allowed in capabilities/default.json.
 
 import './diag.js'; // first: listens for errors before any page code runs
-import { startShell, registerPage, addActions } from './shell.js';
+import { startShell, registerPage, addActions, setChatSource } from './shell.js';
 import { startMonitor } from './pages/monitor.js';
 import { startChat } from './pages/chat.js';
 import { startSettings } from './pages/settings.js';
@@ -34,6 +34,7 @@ async function start() {
     const chat = startChat(tauri, settings);
     registerPage('chat', chat);
     addActions(chat.actions);
+    setChatSource(chat.recentChats);
   } catch (err) {
     showError(`The Chat page failed to start: ${err}`);
   }

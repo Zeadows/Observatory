@@ -13,7 +13,7 @@
 import { chatIcon } from './view.js';
 import {
   MAX_FILE_BYTES, MAX_FILES, describe, isBig, fmtSize, detectFormat, fitImage, imageOutput, readingText,
-  progressPercent, visionNote,
+  progressPercent, visionNote, errorShort,
 } from './attachfmt.js';
 import { extractPdfText } from './pdftext.js';
 import { toast } from './dialog.js';
@@ -136,6 +136,13 @@ export function attachmentChip(api, { onOpen = null, onRemove = null } = {}) {
 
   function drawVisual(s) {
     const kind = s.meta?.kind || s.kind;
+    if (s.status === 'error') {
+      // A refused file shows the warning sign, whatever kind it would have been.
+      if (drawn === 'icon:alert') return;
+      drawn = 'icon:alert';
+      visual.replaceChildren(chatIcon('alert', 'md'));
+      return;
+    }
     if (kind === 'image' && s.thumb) {
       if (drawn === 'thumb') return;
       drawn = 'thumb';
@@ -180,10 +187,10 @@ export function attachmentChip(api, { onOpen = null, onRemove = null } = {}) {
     name.title = label;
     let d;
     if (status === 'reading') d = readingText(s);
-    else if (status === 'error') d = s.error;
+    else if (status === 'error') d = errorShort(label, s.error);
     else d = describe(s.meta);
     if (desc.textContent !== d) desc.textContent = d;
-    desc.title = status === 'error' ? d : '';
+    desc.title = status === 'error' ? String(s.error ?? '') : '';
     const pct = status === 'reading' ? progressPercent(s) : null;
     bar.hidden = pct === null;
     // Width through the CSSOM is allowed by the page's CSP (no inline style attribute).
@@ -196,7 +203,7 @@ export function attachmentChip(api, { onOpen = null, onRemove = null } = {}) {
     } else {
       chip.removeAttribute('tabindex');
       chip.removeAttribute('role');
-      chip.title = '';
+      chip.title = status === 'error' ? `${label}: ${s.error ?? ''}` : '';
     }
     chip.setAttribute('aria-busy', String(status === 'reading'));
     removeBtn?.setAttribute('aria-label', `Remove ${label}`);
@@ -346,7 +353,7 @@ export class AttachmentTray {
     this.#changed(item);
     try {
       if (file.size === 0) throw new Error('That file is empty.');
-      if (file.size > MAX_FILE_BYTES) throw new Error(`Too big (${fmtSize(file.size)}; the limit is 20 MB).`);
+      if (file.size > MAX_FILE_BYTES) throw new Error(`Too big (${fmtSize(file.size)}; the limit is 20 MiB).`);
       let blob = file;
       let pdf;
       if (isImage) {

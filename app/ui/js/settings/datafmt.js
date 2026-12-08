@@ -27,6 +27,18 @@ export function folderText(folder) {
   return `${formatBytes(folder.bytes)} · ${files}`;
 }
 
+/**
+ * The folder holding a file, for "Open folder" next to a file's path:
+ * "C:\data\settings.json" → "C:\data", "C:\settings.json" → "C:\". Null when there is none.
+ */
+export function parentFolder(path) {
+  const p = String(path ?? '').replace(/[\\/]+$/, '');
+  const at = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
+  if (at < 0) return null;
+  const parent = p.slice(0, at);
+  return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent || null;
+}
+
 /** When the numbers were measured, and whether they came from the one-minute cache. */
 export function measuredText(usage, now = Date.now()) {
   if (!usage?.measured_at) return '';
