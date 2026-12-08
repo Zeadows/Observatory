@@ -21,6 +21,11 @@ management; experiments, benchmarks, traces and diagnostics; model introspection
 activation visualisation where technically possible; and unified settings, permissions,
 storage and state.
 
+Direct conversational inference (local models now, optional cloud providers later) and
+external agent harnesses (OpenCode first, others later) are distinct but complementary
+capabilities. Both appear in one conversation history that Observatory owns. Observatory
+integrates agent harnesses; it does not become an agent framework itself.
+
 How it will be built is set out in
 `docs/architecture/2026-12-08-unified-architecture-review.md` (recommendation: one Tauri 2
 app with a Rust core, awaiting the owner's decision).

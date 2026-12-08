@@ -1,7 +1,8 @@
 # Unified architecture review: Observatory + LOCAL
 
 *2026-12-08 · branch `unified-architecture` · status: **recommendation awaiting the owner's
-decision**. Nothing in either project has been migrated, and no dependency or security
+decision**. Amended the same day by `2026-12-08-providers-and-harnesses.md` (interchangeable
+inference providers and agent harnesses); where they differ, the addendum wins. Nothing in either project has been migrated, and no dependency or security
 boundary has been added.*
 
 ## 1. Question
@@ -268,13 +269,14 @@ reusable as the shell's starting markup.
 |---|---|---|
 | **0. Spike** (isolated branch) | Approved one-time fetch of Tauri 2, then `cargo vendor`; minimal window running Observatory's sampler with a live CPU chart | Offline `--locked` build; **measured** idle and active RAM/CPU summed over all WebView2 processes vs the egui build; WebView2 preview-isolation test; CSP and capabilities enforced |
 | **1. Shell and design system** | Icon rail, routing, tokens, themes, command palette; Monitor area at parity with today's Hardware/History | Screens reviewed at both sizes; sampler lifecycle tests still pass; owner visual acceptance |
-| **2. Chat parity** | Rust Ollama client, storage (v1 format) and streaming via Channel; LOCAL chat UI, sidebar, settings, attachments; import existing chats | LOCAL's behavioural tests ported and passing; side-by-side manual check against LOCAL; owner accepts → LOCAL retired |
-| **3. Models** | Discovery, details, loaded/unload, per-model settings, `/api/ps` memory per model | Fake-Ollama tests plus a live read-only check |
-| **4. Tools, skills, permissions** | Unified permission system; developer file tools; skills | Ported policy tests (paths, symlinks, secret names) |
-| **5. Monitoring+** | Processes, ports/services, per-reply inference metrics, saved history | Storage decision made first |
-| **6. Agents, traces, experiments** | Agent sessions, tool-call traces, benchmark runner seeded from `Manifests/tests` | |
-| **7. Create** | ComfyUI queue and gallery (read-only, then actions), media playback | Action-level approvals (L3) |
-| **8. Introspection** | Research spike: what activations/logits can be obtained locally, and at what cost | Feasibility report before any build |
+| **2. Chat parity** | Rust Ollama client behind a one-implementation `ChatProvider` trait; Observatory-owned thread records carrying source, model and usage; the normalised turn/event vocabulary over a Tauri Channel (addendum D2, D3); storage in v1 format; LOCAL's chat UI, sidebar, settings and attachments; import of existing chats | LOCAL's behavioural tests ported and passing; side-by-side manual check against LOCAL; owner accepts, then LOCAL is retired |
+| **3. Models and inference telemetry** | Discovery, details, loaded/unload, per-model settings; capability records from `/api/show`; `/api/ps` memory per model; per-turn tokens, time to first token and tokens per second in Monitor | Fake-Ollama tests plus a live read-only check |
+| **4. Tools, skills, permissions** | Unified permission system able to present external approval requests later; developer file tools; skills | Ported policy tests (paths, symlinks, secret names) |
+| **5. OpenCode via ACP** (first harness) | `opencode acp` spawned and supervised by the Rust core (Windows Job Object); prompt, stream, cancel, approvals; threads badged by source; process visible in Monitor | Owner decisions first (ACP crate, OpenCode permission config, network opt-outs); cancel and kill-on-exit tests; Experimental until accepted |
+| **6. Monitoring+** | Processes, ports/services, saved history | Storage decision made first |
+| **7. Agents, traces, experiments** | Harness session lists, tool-call traces, benchmark runner seeded from `Manifests/tests`; further ACP harnesses | |
+| **8. Create** | ComfyUI queue and gallery (read-only, then actions), media playback | Action-level approvals (L3) |
+| **9. Introspection** | Research spike: what activations/logits can be obtained locally, and at what cost | Feasibility report before any build |
 
 ## 8. Decisions needed from the owner
 
@@ -293,7 +295,10 @@ reusable as the shell's starting markup.
 6. **GPU telemetry:** LOCAL already reads `nvidia-smi`. Lift the hold for that source?
 7. **Safety rules:** carry LOCAL's SAFETY-RULES.md approval process and its documented
    choices (abliterated default model, no voice) into the unified app, or revise them.
-8. **Location:** build the unified app in this repository (recommended; history and tests
+8. **Providers and harnesses (addendum §3):** confirm D1–D5. Providers and harnesses are
+   separate kinds; Observatory owns the thread record and event model; ACP v1 over stdio is
+   the external-harness boundary; no stored third-party credentials.
+9. **Location:** build the unified app in this repository (recommended; history and tests
    carry over) and keep `S:\AI\LOCAL` untouched until it is retired. LOCAL is not under git:
    consider taking a zip snapshot of `S:\AI\LOCAL\app` now.
 

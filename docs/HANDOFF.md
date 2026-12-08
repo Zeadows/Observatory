@@ -34,9 +34,12 @@ become one all-in-one AI workstation. The architecture review is written on bran
 `unified-architecture`: `docs/architecture/2026-12-08-unified-architecture-review.md`
 (recommends C: Tauri 2 + Rust core, LOCAL's frontend reused, Node server translated to Rust,
 no open port) with a migration inventory, design direction and 8 owner decisions (§8).
-Static shell mockup: `design/mockup-shell.html` (open in a browser; sample data).
+Providers/harnesses addendum: `docs/architecture/2026-12-08-providers-and-harnesses.md`
+(ACP v1 over stdio for external harnesses, OpenCode first after the foundation; normalised
+event model and Observatory-owned thread records designed into chat parity; explicit
+out-of-scope list). Static shell mockup: `design/mockup-shell.html` (open in a browser; sample data).
 **Stopped here for the owner's decision.** Do not fetch Tauri, migrate LOCAL, or add
-dependencies until the owner answers §8. Roadmap M2+ is paused.
+dependencies until the owner answers §8 of the review (now including the addendum's D1–D5). Roadmap M2+ is paused.
 
 Branches: `master` (original, untouched), `telemetry-stages-0-3` (stages 0–5 + M1, the
 preserved working egui version), `unified-architecture` (review docs + mockup; future

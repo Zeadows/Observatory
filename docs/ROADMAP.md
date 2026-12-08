@@ -8,9 +8,11 @@
 The owner decided Observatory will absorb the LOCAL web chat app and become one all-in-one
 workstation. The architecture review
 (`docs/architecture/2026-12-08-unified-architecture-review.md`) recommends a unified Tauri 2
-app with a Rust core, with its own phased plan (§7: Phase 0 spike → shell and design system →
-chat parity → models → tools/permissions → monitoring → agents/experiments → create →
-introspection). **Until the owner decides, M2 onwards below are paused.** Their content
+app with a Rust core, with its own phased plan. As amended by
+`docs/architecture/2026-12-08-providers-and-harnesses.md`, the sequence is: Phase 0 spike →
+1 shell and design system → 2 chat parity (on a normalised turn/event model) → 3 models and
+inference telemetry → 4 tools/skills/permissions → **5 OpenCode via ACP (first external
+harness)** → 6 monitoring+ → 7 agents/traces/experiments → 8 create → 9 introspection. **Until the owner decides, M2 onwards below are paused.** Their content
 (processes, service discovery, Ollama, saved history, agent activity, alerts) carries over
 into those phases whichever architecture is chosen; the Rust parts carry over unchanged.
 
@@ -99,3 +101,4 @@ catalogues. Then, much later and one at a time: L3 actions and the Laboratory.
 | 2026-12-08 | M0 | Stages 4 and 5 committed; 46 tests pass |
 | 2026-12-08 | M1 | Session history, Hardware trends, History page (Experimental); 54 tests |
 | 2026-12-08 | — | Architecture review and shell mockup; awaiting owner decision |
+| 2026-12-08 | — | Providers/harnesses addendum (T3 Code, OpenCode, ACP, Codex); awaiting owner review |
