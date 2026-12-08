@@ -4,6 +4,245 @@
 //   'fit'   zoom the CPU and Memory charts to their readings
 //   'hover' put the pointer on the CPU chart and focus nothing (shows the shared crosshair)
 // Keep the shapes identical to SampleDto / HistoryDto in app/src-tauri/src/telemetry_bridge.rs.
+//
+// Chat (route "chat"; shapes from docs/architecture/2026-12-09-phase2c-chat-contract.md).
+// Any mode shows sample chats spread over Today / Yesterday / Previous 7 and 30 days / older,
+// except these modes:
+//   'chatempty'  no chats at all (empty list and empty state)
+//   'offline'    Ollama unreachable (chat_models reachable: false)
+//   'nomodels'   Ollama running with nothing installed
+// and these flags:
+//   'open'     open the newest chat (finished replies with reasoning, Markdown and stats)
+//   'send'     send a question in a new chat and play the whole scripted stream
+//   'mid'      as 'send', but the stream halts mid-answer (a mid-stream screenshot)
+//   'think'    as 'send', but the stream halts while the model is still reasoning
+//   'error'    as 'send', but the reply ends with an error
+//   'stop'     as 'mid', then press Stop (the partial reply is kept as stopped)
+//   'reject'   as 'send', but chat_send refuses (the question goes back into the box)
+//   'edit'     with 'open': open the editor on the last question
+//   'search'   type "rust" into the chat search
+//   'rename'   open the rename dialog for the newest chat
+//   'delete'   open the delete confirmation for the newest chat
+//   'scroll'   with 'open': scroll up (shows "Latest")
+//   'palette'  open the Ctrl+K palette and type "chat" (any route)
+(() => {
+  const [MODE, ...FLAGS] = (window.__MOCK_MODE__ || 'live').split('+');
+  const has = (f) => FLAGS.includes(f);
+  const HOUR = 3600e3, DAY = 24 * HOUR;
+  const now = Date.now();
+  const iso = (ms) => new Date(ms).toISOString();
+  let seq = 0;
+  const hex = (n) => seq.toString(16).padStart(n, 'a');
+  const chatId = () => { seq += 1; return hex(24); };
+  const msgId = () => { seq += 1; return hex(16); };
+  const MODELS = [
+    { name: 'qwen3:8b', size_bytes: 5.2e9, family: 'qwen3', parameter_size: '8.2B', quantization: 'Q4_K_M' },
+    { name: 'llama3.2:3b', size_bytes: 2.0e9, family: 'llama', parameter_size: '3.2B', quantization: 'Q4_K_M' },
+    { name: 'gemma3:12b', size_bytes: 8.1e9, family: 'gemma3', parameter_size: '12.2B', quantization: 'Q4_K_M' },
+  ];
+  const ANSWER = [
+    '## Ownership in one picture\n\n',
+    'Every value in Rust has **one owner**. When the owner goes out of scope, the value is *dropped* and its memory is freed.\n\n',
+    '- Moving a value hands ownership over\n',
+    '- Borrowing with `&` lends it without giving it away\n',
+    '- `&mut` lends it for changing, one borrower at a time\n\n',
+    '```rust\nfn main() {\n    let s = String::from("hi");\n    let t = s;          // moved: s can no longer be used\n    println!("{t}");\n}\n```\n\n',
+    '| Kind | Who can read | Who can change |\n|---|---|---|\n| Owner | the owner | the owner |\n| `&T` | many borrowers | nobody |\n| `&mut T` | one borrower | that borrower |\n\n',
+    'More in [the Rust book](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html). ',
+    'A link like <javascript:alert(1)> or [this](javascript:alert(1)) stays plain text.',
+  ].join('');
+  const THINKING = 'The user wants ownership explained simply. Start with the one-owner rule, then moves, '
+    + 'then borrowing. A short code sample shows a move; a table compares owner, shared and mutable borrows. '
+    + 'Keep it short and link the book for the details.';
+  const STATS = (out, ms) => ({ doneReason: 'stop', promptTokens: 412, outputTokens: out, totalMs: ms, evalMs: Math.round(ms * 0.82),
+    loadMs: 210, promptEvalMs: 95, contextLimit: 8192 });
+  const user = (content, at) => ({ id: msgId(), role: 'user', content, createdAt: iso(at) });
+  const reply = (content, at, extra = {}) => ({ id: msgId(), role: 'assistant', content, thinking: '', model: 'qwen3:8b', think: true,
+    createdAt: iso(at), stopped: false, error: null, stats: STATS(Math.round(content.length / 4), 4200), ...extra });
+  const chat = (title, ago, messages) => ({ id: chatId(), title, titleSetByUser: false, model: 'qwen3:8b',
+    createdAt: iso(now - ago - 600e3), updatedAt: iso(now - ago), messages });
+
+  const store = new Map();
+  const add = (c) => store.set(c.id, c);
+  if (MODE !== 'chatempty') {
+    const t = now - 20 * 60e3;
+    add(chat('Rust ownership, explained simply', 20 * 60e3, [
+      user('Explain Rust ownership simply, with a tiny example.', t - 60e3),
+      reply(ANSWER, t - 50e3, { thinking: THINKING, stats: { ...STATS(268, 6340), timeToFirstTokenMs: 380 } }),
+      user('And what happens when I clone instead?', t - 30e3),
+      reply('Then you get a **second, independent copy**. Both `s` and its clone stay usable, at the cost of copying the data:\n\n'
+        + '```rust\nlet s = String::from("hi");\nlet t = s.clone();\nprintln!("{s} {t}");\n```', t - 20e3, { stats: STATS(61, 1890) }),
+    ]));
+    add(chat('Short friendly email to the landlord', 3 * HOUR, [
+      user('Help me write a short, friendly email asking when the boiler will be fixed.', now - 3 * HOUR - 60e3),
+      reply('Hi Sam,\n\nHope you are well. Could you let me know when the boiler repair is planned?', now - 3 * HOUR, { stopped: true, stats: null }),
+    ]));
+    add(chat('Weekend project ideas', DAY + 2 * HOUR, [user('Give me three ideas for a weekend project', now - DAY - 2 * HOUR)]));
+    add(chat('Why the sky is blue', 3 * DAY, [
+      user('Why is the sky blue?', now - 3 * DAY),
+      reply('', now - 3 * DAY + 2000, { error: "Ollama stopped responding. Check that it's running, then try again.", stats: null }),
+    ]));
+    add(chat('Sourdough starter schedule', 5 * DAY, [user('Plan a sourdough starter schedule', now - 5 * DAY)]));
+    add(chat('Rust lifetimes and the borrow checker, with a very long title that has to be cut', 12 * DAY, [user('Lifetimes?', now - 12 * DAY)]));
+    add(chat('Trip packing list', 45 * DAY, [user('Packing list for 4 days in Lisbon', now - 45 * DAY)]));
+    add(chat('Budget spreadsheet formulas', 80 * DAY, [user('SUMIFS help', now - 80 * DAY)]));
+  }
+
+  const summary = (c, snippet = null) => ({ id: c.id, title: c.title, model: c.model, updated_at: c.updatedAt, created_at: c.createdAt,
+    message_count: c.messages.length, snippet });
+  const sorted = () => [...store.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const running = new Map(); // chat id → { cancel() }
+
+  class Channel {
+    constructor() { this.onmessage = null; }
+  }
+
+  // Plays the scripted stream on `ch`: start, reasoning, Markdown text, turn_finished, saved.
+  function play(c, ch, { userMessage, replacedId }) {
+    const assistantId = msgId();
+    const events = [{ type: 'start', chat: summary(c), userMessage, replacedId, assistantId }, { type: 'turn_started' }];
+    for (const part of THINKING.match(/.{1,24}/gs)) events.push({ type: 'reasoning_delta', text: part });
+    const halt = has('think') ? events.length : null;
+    const chunks = ANSWER.match(/[\s\S]{1,18}/g);
+    chunks.forEach((text, i) => {
+      events.push({ type: 'text_delta', text });
+      if (i === Math.floor(chunks.length * 0.62)) events.push({ type: 'halt-mid' });
+    });
+    let i = 0;
+    let content = '';
+    let thinking = '';
+    let cancelled = false;
+    let timer = 0;
+    const finish = (reason, error = null) => {
+      running.delete(c.id);
+      const stats = { done_reason: reason === 'cancelled' ? null : 'stop', prompt_tokens: 412, output_tokens: Math.round(content.length / 4),
+        total_ms: 6340, load_ms: 210, prompt_eval_ms: 95, eval_ms: 5200, time_to_first_token_ms: 380,
+        decode_tokens_per_sec: content.length / 4 / 5.2 };
+      if (error) ch.onmessage({ type: 'error', message: error, retryable: false });
+      ch.onmessage({ type: 'turn_finished', reason, stats });
+      const message = { id: assistantId, role: 'assistant', content, thinking, model: c.model, think: true, createdAt: iso(Date.now()),
+        stopped: reason === 'cancelled', error, stats: reason === 'cancelled' ? null : { doneReason: 'stop', promptTokens: 412,
+          outputTokens: stats.output_tokens, totalMs: 6340, evalMs: 5200, contextLimit: 8192 } };
+      c.messages.push(message);
+      c.updatedAt = iso(Date.now());
+      setTimeout(() => ch.onmessage({ type: 'saved', message, chat: summary(c) }), 20);
+    };
+    // Several events per tick, so a screenshot taken soon after load already shows the state;
+    // streams that do not halt are delivered in one go.
+    const BURST = ['mid', 'think', 'stop'].some(has) ? 6 : 10000;
+    const step = (burst = BURST) => {
+      if (cancelled) return finish('cancelled');
+      if (i >= events.length) return finish(has('error') ? 'failed' : 'completed', has('error')
+        ? 'The model ran out of memory (CUDA error: out of memory). Close other GPU programs or pick a smaller model.' : null);
+      if (i === halt) return;
+      const ev = events[i++];
+      if (ev.type === 'halt-mid') {
+        if (has('mid') || has('stop')) {
+          if (has('stop')) setTimeout(() => document.querySelector('#chat-send')?.click(), 0);
+          return; // hangs here until stopped
+        }
+        return step(burst);
+      }
+      if (ev.type === 'text_delta') content += ev.text;
+      if (ev.type === 'reasoning_delta') thinking += ev.text;
+      ch.onmessage(ev);
+      if (burst > 1) return step(burst - 1);
+      timer = setTimeout(step, 1);
+    };
+    running.set(c.id, { cancel() { cancelled = true; clearTimeout(timer); step(); } });
+    setTimeout(step, 1);
+  }
+
+  const reject = (msg) => Promise.reject(msg);
+
+  async function invoke(cmd, a = {}) {
+    switch (cmd) {
+      case 'chat_models':
+        if (MODE === 'offline') return { reachable: false, version: null, models: [], error: 'Connection refused at http://127.0.0.1:11434' };
+        return { reachable: true, version: '0.12.3', models: MODE === 'nomodels' ? [] : MODELS, error: null };
+      case 'chats_list': {
+        const q = (a.query ?? '').trim().toLowerCase();
+        if (!q) return sorted().map((c) => summary(c));
+        return sorted().flatMap((c) => {
+          const m = c.messages.find((x) => x.content.toLowerCase().includes(q));
+          if (!c.title.toLowerCase().includes(q) && !m) return [];
+          const at = m ? m.content.toLowerCase().indexOf(q) : -1;
+          return [summary(c, m ? m.content.slice(Math.max(0, at - 40), at + q.length + 40) : null)];
+        });
+      }
+      case 'chat_get': return structuredClone(store.get(a.id) ?? null);
+      case 'chat_rename': {
+        const c = store.get(a.id);
+        if (!c) return reject('That chat no longer exists.');
+        c.title = a.title; c.titleSetByUser = true;
+        return summary(c);
+      }
+      case 'chat_delete': running.get(a.id)?.cancel(); return store.delete(a.id);
+      case 'chat_stop': { const r = running.get(a.chatId); r?.cancel(); return Boolean(r); }
+      case 'chat_send': case 'chat_edit': case 'chat_regenerate': {
+        if (has('reject')) return reject('No such model: qwen3:8b. Pick another model or install it with "ollama pull qwen3:8b".');
+        let c = a.chatId ? store.get(a.chatId) : null;
+        if (a.chatId && !c) return reject('That chat no longer exists.');
+        if (c && running.has(c.id)) return reject('A reply is already being written in this chat.');
+        if (!c) {
+          const title = a.content.replace(/\s+/g, ' ').trim();
+          c = chat(title.length > 60 ? `${title.slice(0, 57)}...` : title, 0, []);
+          add(c);
+        }
+        c.model = a.model;
+        let userMessage = null;
+        let replacedId = null;
+        if (cmd === 'chat_edit') {
+          const i = c.messages.findIndex((m) => m.id === a.messageId);
+          replacedId = c.messages[i + 1]?.id ?? null;
+          c.messages.splice(i);
+        }
+        if (cmd === 'chat_regenerate') {
+          if (c.messages.at(-1)?.role === 'assistant') c.messages.pop();
+        } else {
+          userMessage = user(a.content, Date.now());
+          c.messages.push(userMessage);
+        }
+        c.updatedAt = iso(Date.now());
+        play(c, a.onEvent, { userMessage, replacedId });
+        return null;
+      }
+      default: return null;
+    }
+  }
+
+  // Drives the page like a person would, after it has started.
+  function autoplay() {
+    const later = (ms, fn) => setTimeout(fn, ms);
+    const first = () => document.querySelector('.chat-item .chat-open');
+    if (has('open')) later(40, () => first()?.click());
+    if (has('open') && has('edit')) later(120, () => [...document.querySelectorAll('.msg-user .icon-btn[aria-label="Edit"]')].find((b) => !b.hidden)?.click());
+    if (has('open') && has('scroll')) later(160, () => { document.querySelector('#chat-scroll').scrollTop = 0; });
+    if (has('search')) later(40, () => { const s = document.querySelector('#chat-search'); s.value = 'rust';
+      s.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    if (has('palette')) {
+      later(40, () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+        const input = document.querySelector('#palette-input');
+        input.value = 'chat';
+        input.dispatchEvent(new Event('input'));
+      });
+    }
+    if (has('rename')) later(60, () => document.querySelector('.chat-item .icon-btn')?.click());
+    if (has('delete')) later(60, () => document.querySelector('.chat-item .icon-btn.danger')?.click());
+    if (['send', 'mid', 'think', 'error', 'stop', 'reject'].some(has)) {
+      later(25, () => {
+        const input = document.querySelector('#chat-input');
+        input.value = 'Explain Rust ownership simply, with a tiny example.';
+        input.dispatchEvent(new Event('input'));
+        document.querySelector('#chat-send').click();
+      });
+    }
+  }
+
+  window.__CHAT_MOCK__ = { invoke, Channel, autoplay };
+})();
+
 (() => {
   const [MODE, ...FLAGS] = (window.__MOCK_MODE__ || 'live').split('+');
   const GIB = 1024 ** 3, MIB = 1024 ** 2;
@@ -34,10 +273,15 @@
     gpu: MODE === 'nogpu' ? [] : pts(w, (a) => a < 90 ? 55 + 30 * Math.abs(Math.sin(a / 5)) + 8 * noise(a) : 3 + 2 * noise(a)),
     vram: MODE === 'nogpu' ? [] : pts(w, (a) => a < 95 ? 72.5 : 17.6) });
   window.__TAURI__ = {
-    core: { invoke: async (cmd, args) => cmd === 'telemetry_snapshot' ? sample()
-      : cmd === 'telemetry_history' ? history(args?.windowSecs ?? 300) : null },
+    core: {
+      invoke: async (cmd, args) => cmd === 'telemetry_snapshot' ? sample()
+        : cmd === 'telemetry_history' ? history(args?.windowSecs ?? 300)
+        : cmd.startsWith('chat') ? window.__CHAT_MOCK__.invoke(cmd, args) : null,
+      Channel: window.__CHAT_MOCK__.Channel,
+    },
     event: { listen: async () => () => {} },
   };
+  window.__CHAT_MOCK__.autoplay();
   if (FLAGS.includes('hover')) {
     // After the first history render, point at ~38 % across the CPU chart.
     setTimeout(() => {

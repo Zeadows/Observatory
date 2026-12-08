@@ -1,0 +1,145 @@
+// The reply being written, reduced from the `onEvent` channel of chat_send / chat_edit /
+// chat_regenerate (see docs/architecture/2026-12-09-phase2c-chat-contract.md, "The stream").
+// Pure: no DOM, no timers, so it runs under `node --test`.
+//
+// Phases: 'waiting' (sent, nothing back yet) → 'reasoning' (thinking text only) → 'writing'
+// (answer text) → 'finished' (turn_finished seen, waiting for the save) → 'saved' (the stored
+// message arrived and is the truth) or 'interrupted' (it never arrived).
+
+/** A fresh turn. `now` is a millisecond clock reading, used only for time to first token. */
+export function newTurn(now = 0) {
+  return {
+    phase: 'waiting',
+    chatId: null,
+    assistantId: null,
+    userMessage: null,
+    replacedId: null,
+    summary: null,
+    content: '',
+    thinking: '',
+    stats: null,
+    reason: null,
+    error: null,
+    notice: null,
+    startedAt: now,
+    firstTokenAt: null,
+    saved: null,
+  };
+}
+
+/**
+ * Applies one channel message to `turn` (mutated and returned as `changed`).
+ * Returns the parts the view must update: a Set of 'start' | 'text' | 'thinking' | 'status' |
+ * 'finished' | 'saved'. Unknown event types (e.g. tool_call in 2c) change nothing.
+ */
+export function applyEvent(turn, ev, now = 0) {
+  const changed = new Set();
+  if (!ev || typeof ev !== 'object') return changed;
+  const firstToken = () => {
+    if (turn.firstTokenAt === null) turn.firstTokenAt = now;
+  };
+  switch (ev.type) {
+    case 'start':
+      turn.chatId = ev.chat?.id ?? turn.chatId;
+      turn.summary = ev.chat ?? null;
+      turn.userMessage = ev.userMessage ?? null;
+      turn.replacedId = ev.replacedId ?? null;
+      turn.assistantId = ev.assistantId ?? null;
+      changed.add('start');
+      break;
+    case 'turn_started':
+      break;
+    case 'reasoning_delta':
+      if (!ev.text) break;
+      firstToken();
+      turn.thinking += ev.text;
+      if (turn.phase === 'waiting') {
+        turn.phase = 'reasoning';
+        changed.add('status');
+      }
+      if (turn.notice) {
+        turn.notice = null;
+        changed.add('status');
+      }
+      changed.add('thinking');
+      break;
+    case 'text_delta':
+      if (!ev.text) break;
+      firstToken();
+      turn.content += ev.text;
+      if (turn.phase === 'waiting' || turn.phase === 'reasoning') {
+        turn.phase = 'writing';
+        changed.add('status');
+      }
+      if (turn.notice) {
+        turn.notice = null;
+        changed.add('status');
+      }
+      changed.add('text');
+      break;
+    case 'usage':
+      turn.stats = ev.stats ?? turn.stats;
+      break;
+    case 'error':
+      // A retryable error is a pause (Ollama busy, retrying); anything else ends the reply.
+      if (ev.retryable) turn.notice = ev.message || 'Ollama is busy. Trying again…';
+      else turn.error = ev.message || 'The model stopped with an error.';
+      changed.add('status');
+      break;
+    case 'turn_finished':
+      turn.reason = ev.reason ?? 'completed';
+      turn.stats = ev.stats ?? turn.stats;
+      turn.notice = null;
+      if (turn.reason === 'failed' && !turn.error) turn.error = 'The reply failed.';
+      if (turn.phase !== 'saved') turn.phase = 'finished';
+      changed.add('status');
+      changed.add('finished');
+      break;
+    case 'saved':
+      turn.saved = ev.message ?? null;
+      turn.summary = ev.chat ?? turn.summary;
+      turn.phase = 'saved';
+      changed.add('saved');
+      break;
+    default:
+      break;
+  }
+  return changed;
+}
+
+/** True while the reply can still change (Stop applies). */
+export function isLive(turn) {
+  return turn.phase === 'waiting' || turn.phase === 'reasoning' || turn.phase === 'writing';
+}
+
+/** Milliseconds from sending to the first text or reasoning, measured in the UI, or null. */
+export function measuredFirstToken(turn) {
+  return turn.firstTokenAt === null ? null : Math.max(0, turn.firstTokenAt - turn.startedAt);
+}
+
+/**
+ * The reply as an AssistantMsg-shaped object while there is no stored one: during the stream,
+ * and when the save never arrives (`interrupted`).
+ */
+export function liveMessage(turn, { model = null, interrupted = false } = {}) {
+  return {
+    id: turn.assistantId,
+    role: 'assistant',
+    content: turn.content,
+    thinking: turn.thinking,
+    model,
+    stopped: turn.reason === 'cancelled',
+    error: turn.error,
+    stats: turn.stats,
+    interrupted,
+  };
+}
+
+/** One-line status under a reply that has no answer text yet. */
+export function liveStatusText(turn, { stopping = false } = {}) {
+  if (stopping) return 'Stopping…';
+  if (turn.notice) return turn.notice;
+  if (turn.phase === 'reasoning') return ''; // the reasoning block above says it already
+  if (turn.phase === 'waiting') return 'Waiting for the model';
+  return '';
+}

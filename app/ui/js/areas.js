@@ -11,8 +11,8 @@ export const STATUS_LABEL = {
 /** Status words match the badges: implemented | experimental | planned | unavailable. */
 export const AREAS = [
   {
-    id: 'chat', title: 'Chat', status: 'planned', phase: 2,
-    summary: 'Talk to local models through Ollama: threads, attachments, Markdown, stop and retry. Everything LOCAL does today.',
+    id: 'chat', title: 'Chat', status: 'experimental', phase: 2,
+    summary: 'Talk to local models through Ollama: chats, Markdown, reasoning, stop, edit and retry. Attachments and settings come next.',
     icon: ['M4 5h16v11H9l-5 4z'],
   },
   {
