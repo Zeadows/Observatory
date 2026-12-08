@@ -79,8 +79,18 @@ and waits only for the owner's visual acceptance:
   stored keys); `chat_get` has no `busy` flag, so a reply still running in a chat you left is
   only shown by the list's dot; thinking is sent as off (LOCAL's default) until settings
   exist; links copy instead of opening.
-- 2d: settings, attachments, skills,
-  developer tools, side chat, HTML preview.
+- **2d-1 built** (settings): LOCAL's `settings.json` in Rust
+  (`crates/observatory-chats/src/settings.rs`, stored at `%APPDATA%\local.observatory.app\settings.json`),
+  validation and model commands in `app/src-tauri/src/settings_service.rs` + `settings_bridge.rs`,
+  link opening in `external.rs`. Chat now sends the system prompt, per-model thinking and
+  options; stored stats gain `timeToFirstTokenMs`, `decodeTokensPerSec`, `loadMs`,
+  `promptEvalMs`; `chat_get` returns `{chat, busy}`. UI: `pages/settings.js`,
+  `settings/{prefs,store}.js`, `chat/context.js` (meter + 75 % banner), thinking chip, link
+  menu. Contract: the 2d-1 section of `docs/architecture/2026-12-09-phase2c-chat-contract.md`.
+  **Not yet tried against the real Ollama or in the real window** (tests use a fake Ollama;
+  renders are preview-mock only). Not ported: Usage, Skills and Developer tabs, "Delete all
+  chats".
+- 2d (rest): attachments, skills, developer tools, side chat, HTML preview.
 
 ### Branches and rollback points
 
@@ -145,8 +155,13 @@ and mode `chat` (sample chats), `chatempty`, `offline` or `nomodels`, plus flags
 `+delete`, `+palette` (the full list is at the top of `mock.js`). Example:
 `python -I app/preview/bundle.py app/ui app/preview/mock.js <scratch>/mid.html chat+mid chat`.
 The mock's chat shapes follow `docs/architecture/2026-12-09-phase2c-chat-contract.md`.
-Links in replies never navigate the window in 2c (a click copies the URL); 2d opens them in
-the system browser.
+Links in replies never navigate the window: since 2d-1 a click asks the core to open them in
+the default browser (`open_external`), and right-click offers Copy link.
+
+Settings page (2d-1): route `settings`, flags `+smodel`, `+sgen`, `+sui` (tab), `+light`/`+dark`
+(saved theme), `+prompt`, `+changed`, `+thinkon`; Chat additions: `+meter` (82 % context,
+banner), `+busy` (reply running elsewhere), `+reasoning`, `+linkmenu`. Example:
+`python -I app/preview/bundle.py app/ui app/preview/mock.js <scratch>/gen.html live+sgen+changed settings`.
 
 ### Earlier history
 

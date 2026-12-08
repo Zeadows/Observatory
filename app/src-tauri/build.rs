@@ -15,6 +15,13 @@ const COMMANDS: &[&str] = &[
     "chat_edit",
     "chat_regenerate",
     "chat_stop",
+    "settings_get",
+    "settings_save",
+    "settings_save_model",
+    "models_details",
+    "models_loaded",
+    "models_unload",
+    "open_external",
 ];
 
 fn main() {

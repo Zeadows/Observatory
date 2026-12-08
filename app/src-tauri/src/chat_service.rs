@@ -9,14 +9,19 @@
 //! A turn: the user message is saved, `start` is sent, the turn streams on its own thread
 //! (`stream_chat` blocks), the assistant message is saved (stopped and failed replies too) and
 //! `saved` is sent. One turn per chat at a time; each holds a [`CancelToken`] for `stop`.
+//!
+//! Since 2d-1 a turn uses the settings as LOCAL's `resolveModel` and `makeRequest` do: the
+//! default model when none is named, the system prompt, the model's thinking switch and its
+//! generation options (see [`crate::settings_service::resolve_setup`]).
 
+use crate::settings_service::{Setup, resolve_setup};
 use observatory_chats::{
     AssistantReply, Chat, ChatError, ChatStore, ChatSummary, JsonObject, JsonValue, Message,
-    default_title, is_valid_chat_id, is_valid_message_id, new_message_id, now_iso,
+    SettingsStore, default_title, is_valid_chat_id, is_valid_message_id, new_message_id, now_iso,
 };
 use observatory_ollama::{
-    CancelToken, ChatEvent, ChatRequestInput, FinishReason, HistoryMessage, ModelDetails,
-    OllamaClient, OllamaError, StreamConfig, TurnStats, build_chat_request,
+    CancelToken, ChatEvent, ChatRequestInput, FinishReason, HistoryMessage, OllamaClient,
+    OllamaError, StreamConfig, TurnStats, build_chat_request,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -111,7 +116,7 @@ impl Drop for TurnGuard {
 /// Everything a turn needs once its chat is ready (user message saved, or reply dropped).
 struct TurnPlan {
     chat: Chat,
-    details: ModelDetails,
+    setup: Setup,
     guard: TurnGuard,
     user_message: Option<Message>,
     replaced_id: Option<String>,
@@ -119,6 +124,7 @@ struct TurnPlan {
 
 pub struct ChatService {
     store: ChatStore,
+    settings: Arc<SettingsStore>,
     client: OllamaClient,
     config: StreamConfig,
     running: Running,
@@ -166,7 +172,7 @@ fn check_chat_id(id: &str) -> Result<(), String> {
 }
 
 /// LOCAL's model-name rule: `^[A-Za-z0-9][A-Za-z0-9._\-:/]{0,199}$` and no `..`.
-fn check_model_name(name: &str) -> Result<(), String> {
+pub fn check_model_name(name: &str) -> Result<(), String> {
     let mut chars = name.chars();
     let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric());
     let rest_ok = chars.all(|c| c.is_ascii_alphanumeric() || "._-:/".contains(c));
@@ -246,6 +252,29 @@ pub fn stats_object(stats: &TurnStats) -> JsonObject {
     o
 }
 
+/// Observatory's own measurements, stored after LOCAL's keys (and after `contextLimit`).
+/// Speed is rounded to 0.01 tokens per second.
+pub fn extra_stats_object(stats: &TurnStats) -> JsonObject {
+    let mut o = JsonObject::new();
+    o.insert("timeToFirstTokenMs", stats.time_to_first_token_ms);
+    // Written as JavaScript would: a whole number without a fraction, so the reply in the
+    // `saved` event and the one read back from disk are the same value.
+    let rate = stats
+        .decode_tokens_per_sec
+        .map(|r| (r * 100.0).round() / 100.0)
+        .map(|r| {
+            if r.fract() == 0.0 && r < 1e15 {
+                JsonValue::from(r as u64)
+            } else {
+                JsonValue::from(r)
+            }
+        });
+    o.insert("decodeTokensPerSec", rate);
+    o.insert("loadMs", stats.load_ms);
+    o.insert("promptEvalMs", stats.prompt_eval_ms);
+    o
+}
+
 /// `n.toLocaleString('en-GB')` for whole numbers: `8,192`.
 fn en_gb(n: u64) -> String {
     let digits = n.to_string();
@@ -286,9 +315,15 @@ fn message_json(m: &Message) -> Value {
 }
 
 impl ChatService {
-    pub fn new(store: ChatStore, client: OllamaClient, config: StreamConfig) -> Self {
+    pub fn new(
+        store: ChatStore,
+        settings: Arc<SettingsStore>,
+        client: OllamaClient,
+        config: StreamConfig,
+    ) -> Self {
         Self {
             store,
+            settings,
             client,
             config,
             running: Arc::default(),
@@ -349,14 +384,21 @@ impl ChatService {
         Ok(list.into_iter().map(Into::into).collect())
     }
 
-    /// The chat as stored, or `null`.
+    /// `{ chat, busy }`: the chat as stored (or `null`) and whether a reply is being written
+    /// in it right now (LOCAL's `GET /api/chats/:id`).
     pub fn get(&self, id: &str) -> Result<Value, String> {
         check_chat_id(id)?;
-        Ok(self
+        let chat = self
             .store
             .get(id)
             .map_err(store_error)?
-            .map_or(Value::Null, |c| c.to_value().to_serde_json()))
+            .map_or(Value::Null, |c| c.to_value().to_serde_json());
+        Ok(json!({ "chat": chat, "busy": self.is_busy(id) }))
+    }
+
+    /// Whether a reply is being written in this chat.
+    pub fn is_busy(&self, chat_id: &str) -> bool {
+        lock(&self.running).contains_key(chat_id)
     }
 
     /// A new empty chat. An empty model name is allowed (no model chosen yet).
@@ -411,10 +453,19 @@ impl ChatService {
         })
     }
 
-    /// LOCAL's `resolveModel`: the name must be valid and the model installed and local.
-    fn resolve_model(&self, model: &str) -> Result<ModelDetails, String> {
+    /// LOCAL's `resolveModel`: the named model (or the default one from the settings when the
+    /// name is empty) must be valid, installed and local; the settings decide the system
+    /// prompt, thinking and generation options.
+    fn resolve_model(&self, requested: &str) -> Result<Setup, String> {
+        let settings = self.settings.get().map_err(store_error)?;
+        let model = if requested.is_empty() {
+            settings.model()
+        } else {
+            requested
+        };
         check_model_name(model)?;
-        self.client.model_details(model).map_err(|e| e.message)
+        let details = self.client.model_details(model).map_err(|e| e.message)?;
+        Ok(resolve_setup(&settings, details))
     }
 
     /// Sends a message (creating the chat when `chat_id` is `None`) and starts the reply.
@@ -427,9 +478,12 @@ impl ChatService {
         sink: Sink,
     ) -> Result<Value, String> {
         check_message(content, false)?;
-        let details = self.resolve_model(model)?;
+        let setup = self.resolve_model(model)?;
         let chat = match chat_id {
-            None => self.store.create(&details.name).map_err(store_error)?,
+            None => self
+                .store
+                .create(&setup.details.name)
+                .map_err(store_error)?,
             Some(id) => {
                 check_chat_id(id)?;
                 self.store
@@ -456,7 +510,7 @@ impl ChatService {
         self.start_turn(
             TurnPlan {
                 chat,
-                details,
+                setup,
                 guard,
                 user_message: Some(message),
                 replaced_id: None,
@@ -478,7 +532,7 @@ impl ChatService {
         if !is_valid_message_id(message_id) {
             return Err("Invalid message id".to_owned());
         }
-        let details = self.resolve_model(model)?;
+        let setup = self.resolve_model(model)?;
         let guard = self.claim(chat_id)?;
         let mut problem: Option<String> = None;
         let mut new_message: Option<Message> = None;
@@ -513,7 +567,7 @@ impl ChatService {
         self.start_turn(
             TurnPlan {
                 chat,
-                details,
+                setup,
                 guard,
                 user_message: new_message,
                 replaced_id: Some(message_id.to_owned()),
@@ -530,7 +584,7 @@ impl ChatService {
         sink: Sink,
     ) -> Result<Value, String> {
         check_chat_id(chat_id)?;
-        let details = self.resolve_model(model)?;
+        let setup = self.resolve_model(model)?;
         if self.store.get(chat_id).map_err(store_error)?.is_none() {
             return Err(NOT_FOUND.to_owned());
         }
@@ -562,7 +616,7 @@ impl ChatService {
         self.start_turn(
             TurnPlan {
                 chat,
-                details,
+                setup,
                 guard,
                 user_message: None,
                 replaced_id: removed_id,
@@ -573,12 +627,14 @@ impl ChatService {
 
     /// Sends `start`, then streams and saves the reply on its own thread.
     fn start_turn(self: &Arc<Self>, plan: TurnPlan, mut sink: Sink) -> Result<Value, String> {
+        let setup = &plan.setup;
         let request = build_chat_request(&ChatRequestInput {
-            model: plan.details.name.clone(),
+            model: setup.details.name.clone(),
             history: history_of(&plan.chat),
-            // Off unless the owner turns it on (LOCAL's default); settings come in 2d.
-            think: false,
-            supports_thinking: plan.details.thinking,
+            system_prompt: Some(setup.system_prompt.clone()),
+            think: setup.think,
+            supports_thinking: setup.details.thinking,
+            options: setup.options.clone(),
             ..ChatRequestInput::default()
         });
         let assistant_id = new_message_id();
@@ -598,7 +654,7 @@ impl ChatService {
                 service.run_turn(
                     &chat_id,
                     &request,
-                    plan.details,
+                    plan.setup,
                     plan.guard,
                     assistant_id,
                     sink,
@@ -612,7 +668,7 @@ impl ChatService {
         &self,
         chat_id: &str,
         request: &Value,
-        details: ModelDetails,
+        setup: Setup,
         guard: TurnGuard,
         assistant_id: String,
         mut sink: Sink,
@@ -632,7 +688,8 @@ impl ChatService {
             });
 
         // As LOCAL: stats only when Ollama finished the reply; a stop keeps the partial text.
-        let context_limit = details.configured_context;
+        let context_limit = setup.context_limit;
+        let details = setup.details;
         let (stopped, error, stats) = match outcome.reason {
             FinishReason::Completed | FinishReason::MaxTokens => {
                 (false, None, Some(stats_object(&outcome.stats)))
@@ -650,7 +707,7 @@ impl ChatService {
             thinking,
             model: details.name.clone(),
             think: if details.thinking {
-                JsonValue::Bool(false)
+                JsonValue::Bool(setup.think)
             } else {
                 JsonValue::Null
             },
@@ -659,6 +716,7 @@ impl ChatService {
             error,
             stats,
             context_limit,
+            extra_stats: extra_stats_object(&outcome.stats),
             ..AssistantReply::default()
         });
         let to_save = message.clone();

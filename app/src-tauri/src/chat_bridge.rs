@@ -6,7 +6,7 @@
 //! The contract is `docs/architecture/2026-12-09-phase2c-chat-contract.md`.
 
 use crate::chat_service::{ChatService, ModelsReply, Sink, SummaryDto};
-use observatory_chats::ChatStore;
+use observatory_chats::{ChatStore, SettingsStore};
 use observatory_ollama::{OllamaClient, StreamConfig};
 use serde_json::Value;
 use std::path::Path;
@@ -19,10 +19,12 @@ pub struct ChatState(Arc<ChatService>);
 
 impl ChatState {
     /// Opens (creating if needed) `<data_dir>/chats` and talks to Ollama on 127.0.0.1:11434.
-    pub fn open(data_dir: &Path) -> Result<Self, String> {
+    /// Replies follow `settings` (shared with the Settings page).
+    pub fn open(data_dir: &Path, settings: Arc<SettingsStore>) -> Result<Self, String> {
         let store = ChatStore::open(data_dir).map_err(|e| e.to_string())?;
         Ok(Self(Arc::new(ChatService::new(
             store,
+            settings,
             OllamaClient::default_local(),
             StreamConfig::default(),
         ))))

@@ -12,7 +12,7 @@ export const STATUS_LABEL = {
 export const AREAS = [
   {
     id: 'chat', title: 'Chat', status: 'experimental', phase: 2,
-    summary: 'Talk to local models through Ollama: chats, Markdown, reasoning, stop, edit and retry. Attachments and settings come next.',
+    summary: 'Talk to local models through Ollama: chats, Markdown, reasoning, stop, edit and retry, with a context meter and per-model thinking. Attachments come next.',
     icon: ['M4 5h16v11H9l-5 4z'],
   },
   {
@@ -46,8 +46,8 @@ export const AREAS = [
     icon: ['M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z', 'M9 8a2 2 0 1 1 0 4a2 2 0 1 1 0-4z', 'M21 16l-5-5-9 9'],
   },
   {
-    id: 'settings', title: 'Settings', status: 'planned', phase: 2,
-    summary: 'One place for Ollama, generation defaults, appearance and privacy.',
+    id: 'settings', title: 'Settings', status: 'experimental', phase: 2,
+    summary: 'Custom instructions, reasoning, the default model, thinking and generation per model, loaded models and the theme.',
     icon: ['M12 9a3 3 0 1 1 0 6a3 3 0 1 1 0-6z', 'M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1'],
   },
 ];

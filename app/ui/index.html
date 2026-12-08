@@ -125,13 +125,24 @@
             <button class="icon-btn small" id="chat-rename" type="button" title="Rename" aria-label="Rename this chat" hidden>
               <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg>
             </button>
-            <label class="model-picker">
-              <span class="visually-hidden">Model</span>
-              <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h8v8H8Z"/><path d="M10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3"/></svg>
-              <select id="chat-model"></select>
-            </label>
+            <div class="chat-head-tools">
+              <button class="context-meter" id="chat-meter" type="button" hidden>
+                <span class="meter-bar" aria-hidden="true"><span class="meter-fill" id="chat-meter-fill"></span></span>
+                <span class="meter-text num" id="chat-meter-text"></span>
+              </button>
+              <button class="think-chip" id="chat-think" type="button" aria-pressed="false" hidden>
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v4"/><path d="M12 17v4"/><path d="M3 12h4"/><path d="M17 12h4"/><path d="M6 6l2.5 2.5"/><path d="M15.5 15.5 18 18"/><path d="M18 6l-2.5 2.5"/><path d="M8.5 15.5 6 18"/></svg>
+                <span id="chat-think-text">Thinking off</span>
+              </button>
+              <label class="model-picker">
+                <span class="visually-hidden">Model</span>
+                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h8v8H8Z"/><path d="M10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3"/></svg>
+                <select id="chat-model"></select>
+              </label>
+            </div>
           </header>
           <div class="chat-banner" id="chat-banner" role="status" hidden></div>
+          <div class="chat-banner context-banner" id="chat-context-banner" role="status" hidden></div>
           <div class="chat-scroll" id="chat-scroll"></div>
           <button class="chat-jump" id="chat-jump" type="button" title="Scroll to the latest message" hidden></button>
           <form class="composer" id="chat-composer" autocomplete="off">
@@ -142,6 +153,12 @@
             <p class="composer-note">Runs on this PC only. It can be confidently wrong, so check anything important.<span class="composer-keys"> <kbd>Enter</kbd> sends, <kbd>Shift</kbd>+<kbd>Enter</kbd> adds a line.</span></p>
           </form>
         </section>
+      </div>
+
+      <!-- Settings -->
+      <div class="page settings-page" data-page="settings" hidden>
+        <nav class="settings-tabs" id="settings-tabs" role="tablist" aria-label="Settings sections" aria-orientation="vertical"></nav>
+        <div class="settings-panels" id="settings-panels"></div>
       </div>
 
       <!-- Roadmap -->

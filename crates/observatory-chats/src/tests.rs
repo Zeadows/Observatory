@@ -181,6 +181,7 @@ fn local_messages_are_built_byte_exact() {
         error: None,
         stats: Some(stats),
         context_limit: Some(8192),
+        extra_stats: JsonObject::new(),
         developer: true,
         lookups: old[1].lookups().to_vec(),
         skills: old[1].skills().to_vec(),

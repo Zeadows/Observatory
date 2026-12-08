@@ -7,6 +7,8 @@
 //!   a LOCAL `chats` folder without touching it.
 //! - [`Chat`] and [`Message`]: typed accessors over the stored JSON. Fields this crate does not
 //!   know survive a load, change and save in their original places.
+//! - [`SettingsStore`] and [`Settings`]: `<data>/settings.json` in LOCAL's settings format
+//!   (`server/storage/settings.js`), cleaned on read as LOCAL does; see the `settings` module.
 //! - [`JsonValue`]: ordered JSON that writes exactly as `JSON.stringify(value, null, 2)`, so a
 //!   file LOCAL wrote is saved back byte for byte apart from what was changed.
 //!
@@ -21,6 +23,7 @@ mod chat;
 mod error;
 mod ids;
 mod json;
+mod settings;
 mod store;
 
 pub use chat::{AssistantReply, Chat, ChatSummary, Message};
@@ -30,6 +33,7 @@ pub use ids::{
     new_message_id, now_iso,
 };
 pub use json::{JsonObject, JsonValue};
+pub use settings::{DEFAULT_MODEL, ModelPrefs, SETTINGS_KEYS, Settings, SettingsStore};
 pub use store::{ChatStore, ImportReport, SkippedFile};
 
 #[cfg(test)]

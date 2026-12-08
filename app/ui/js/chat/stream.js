@@ -135,11 +135,17 @@ export function liveMessage(turn, { model = null, interrupted = false } = {}) {
   };
 }
 
-/** One-line status under a reply that has no answer text yet. */
-export function liveStatusText(turn, { stopping = false } = {}) {
+/**
+ * One-line status under a reply that has no answer text yet. With reasoning hidden (the
+ * "Show reasoning" setting, off by default as in LOCAL) the thinking phase says so instead.
+ */
+export function liveStatusText(turn, { stopping = false, showReasoning = true } = {}) {
   if (stopping) return 'Stopping…';
   if (turn.notice) return turn.notice;
-  if (turn.phase === 'reasoning') return ''; // the reasoning block above says it already
+  if (turn.phase === 'reasoning') {
+    // With reasoning shown, the reasoning block above says it already.
+    return showReasoning ? '' : 'Thinking (hidden; turn on "Show reasoning" in Settings to see it)';
+  }
   if (turn.phase === 'waiting') return 'Waiting for the model';
   return '';
 }

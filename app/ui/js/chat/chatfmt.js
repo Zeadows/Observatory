@@ -158,6 +158,14 @@ export function lastIndexOfRole(messages, role) {
   return -1;
 }
 
+/**
+ * A link as sent to `open_external`: the core refuses quotes, and `URL.href` keeps an
+ * apostrophe as typed, so it is sent percent-encoded (browsers treat both the same).
+ */
+export function linkForBrowser(href) {
+  return String(href ?? '').replaceAll("'", '%27');
+}
+
 /** A plain-English message from a rejected invoke (Tauri rejects with a string). */
 export function errorText(err) {
   if (typeof err === 'string') return err;

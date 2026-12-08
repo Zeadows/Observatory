@@ -24,6 +24,9 @@ export const CHAT_ICONS = {
   chat: ['M4 5h16v11H9l-5 4z'],
   arrowDown: ['M12 5v14', 'M6 13l6 6 6-6'],
   chevron: ['M9 6l6 6-6 6'],
+  close: ['M6 6l12 12', 'M18 6 6 18'],
+  gauge: ['M4 17a8 8 0 1 1 16 0', 'M12 17l4-5', 'M12 17h.01'],
+  external: ['M14 4h6v6', 'M20 4l-9 9', 'M18 14v5H5V6h5'],
 };
 
 /** An icon from CHAT_ICONS; `size` is a CSS class suffix (sm = 15 px, md = 18 px). */
@@ -106,7 +109,7 @@ export class LiveReply {
     if (id) this.el.dataset.id = id;
   }
 
-  render(turn, { stopping = false } = {}) {
+  render(turn, { stopping = false, showReasoning = true } = {}) {
     if (turn.thinking) {
       setHidden(this.reasoning.details, false);
       const body = this.reasoning.body;
@@ -121,7 +124,7 @@ export class LiveReply {
       this.reasoning.label.textContent = 'Reasoning';
     }
     this.md.update(turn.content);
-    const note = liveStatusText(turn, { stopping });
+    const note = liveStatusText(turn, { stopping, showReasoning });
     if (this.note.textContent !== note) this.note.textContent = note;
     // The dots stay while anything can still arrive, so a pause never looks like the end.
     setHidden(this.dots, stopping);
@@ -156,6 +159,7 @@ export class ChatView {
     this.retryRow.append(retryActions);
     this.retryRow.hidden = true;
     this.el.append(this.retryRow);
+    this.waitingRow = null; // "a reply is still being written" (one this page did not start)
     for (const msg of chat.messages ?? []) this.#push(msg);
     this.refresh();
   }
@@ -265,6 +269,28 @@ export class ChatView {
     this.busy = busy;
     if (busy) this.cancelEdit();
     this.refresh();
+  }
+
+  /**
+   * Shows that a reply is being written in this chat by a turn this page does not follow
+   * (started before the page was reloaded). `chat_get`'s `busy` flag drives it.
+   */
+  setWaiting(on, { stopping = false } = {}) {
+    if (on && !this.waitingRow) {
+      this.waitingRow = div('msg msg-assistant is-live msg-waiting');
+      const status = div('msg-status');
+      this.waitingNote = document.createElement('span');
+      this.waitingNote.className = 'msg-meta live-note';
+      status.append(typingDots(), this.waitingNote);
+      this.waitingRow.append(status);
+      this.el.insertBefore(this.waitingRow, this.retryRow);
+    }
+    if (this.waitingRow) {
+      this.waitingRow.hidden = !on;
+      const text = stopping ? 'Stopping…' : 'A reply is still being written in this chat. It appears here when it is finished.';
+      if (this.waitingNote.textContent !== text) this.waitingNote.textContent = text;
+    }
+    this.setBusy(on);
   }
 
   /** Adds a message at the end (before the live reply, if any). */

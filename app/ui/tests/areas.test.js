@@ -8,7 +8,7 @@ import { windowLabel } from '../js/format.js';
 
 test('planned areas never appear as navigation', () => {
   for (const area of railAreas()) assert.notEqual(area.status, 'planned', area.id);
-  assert.deepEqual(railAreas().map((a) => a.id), ['chat', 'monitor']);
+  assert.deepEqual(railAreas().map((a) => a.id), ['chat', 'monitor', 'settings']);
   assert.ok(plannedAreas().every((a) => a.status === 'planned'));
   assert.equal(railAreas().length + plannedAreas().length, AREAS.length, 'every area is somewhere');
 });
@@ -24,6 +24,7 @@ test('routes: known pages open, anything else falls back to Monitor', () => {
   assert.equal(parseRoute('#/roadmap'), 'roadmap');
   assert.equal(parseRoute('#/Roadmap?x=1'), 'roadmap');
   assert.equal(parseRoute('#/chat'), 'chat');
+  assert.equal(parseRoute('#/settings'), 'settings');
   assert.equal(parseRoute('#/models'), DEFAULT_ROUTE, 'planned areas are not routable');
   assert.equal(parseRoute('#/nope'), DEFAULT_ROUTE);
   assert.equal(parseRoute(''), DEFAULT_ROUTE);
@@ -41,9 +42,9 @@ test('palette matching: in-order letters, word starts rank first', () => {
 test('palette lists pages, page actions, then planned areas', () => {
   const actions = [{ id: 'monitor:window:60', label: 'Monitor: show last minute', route: 'monitor' }];
   const all = paletteItems('', actions);
-  assert.deepEqual(all.slice(0, 3).map((i) => i.id), ['go:chat', 'go:monitor', 'go:roadmap']);
-  assert.equal(all[3].kind, 'action');
-  assert.ok(all.slice(4).every((i) => i.kind === 'planned' && i.route === 'roadmap'));
+  assert.deepEqual(all.slice(0, 4).map((i) => i.id), ['go:chat', 'go:monitor', 'go:settings', 'go:roadmap']);
+  assert.equal(all[4].kind, 'action');
+  assert.ok(all.slice(5).every((i) => i.kind === 'planned' && i.route === 'roadmap'));
   assert.equal(paletteItems('chat', actions)[0].id, 'go:chat');
   assert.equal(paletteItems('models', actions)[0].id, 'planned:models');
   assert.equal(paletteItems('last minute', actions)[0].id, 'monitor:window:60');

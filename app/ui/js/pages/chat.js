@@ -1,7 +1,9 @@
-// Chat page: LOCAL's chat (public/js/chat.js and sidebar.js) as an Observatory page.
+// Chat page: LOCAL's chat (public/js/chat.js, sidebar.js and context.js) as an Observatory page.
 // Chat list with search, rename and delete; a conversation per chat, built once and patched;
 // streaming replies with reasoning, stop, edit the last message, regenerate and copy; a model
-// picker. Everything goes through chat/api.js (the Phase 2c contract).
+// picker with the model's thinking switch; the context meter and its "start a new chat"
+// banner. Chats go through chat/api.js, settings through settings/store.js (the contract in
+// docs/architecture/2026-12-09-phase2c-chat-contract.md).
 //
 // Live-view rule (as on the Monitor): stream events only update the turn's state; the reply is
 // drawn at most once per animation frame, and not at all while the page or the window is
@@ -9,15 +11,19 @@
 
 import { chatApi } from '../chat/api.js';
 import {
-  groupChats, resultsLabel, modelLabel, modelTitle, chooseModel, lastIndexOfRole, errorText,
+  groupChats, resultsLabel, modelLabel, modelTitle, chooseModel, lastIndexOfRole, errorText, linkForBrowser,
 } from '../chat/chatfmt.js';
+import {
+  contextUsage, contextLevel, meterText, meterLabel, bannerText, contextDetails, growthRows,
+} from '../chat/context.js';
+import { thinkFor } from '../settings/prefs.js';
 import { newTurn, applyEvent, isLive, measuredFirstToken, liveMessage } from '../chat/stream.js';
 import { ChatView, chatIcon, iconButton } from '../chat/view.js';
 import { confirmDialog, promptDialog, toast } from '../chat/dialog.js';
 import { navigate } from '../shell.js';
 
-const MODEL_KEY = 'chat.model';
 const SEARCH_DEBOUNCE_MS = 180;
+const BUSY_POLL_MS = 1500; // re-check a chat whose reply this page did not start
 const SAVE_WAIT_MS = 15000; // after turn_finished; then the reply shows as interrupted
 const MAX_CACHED_VIEWS = 12;
 const SUGGESTIONS = [
@@ -28,21 +34,14 @@ const SUGGESTIONS = [
 
 const $ = (sel) => document.querySelector(sel);
 
-function savedModel() {
-  try { return localStorage.getItem(MODEL_KEY); } catch { return null; }
-}
-
-function rememberModel(name) {
-  try { localStorage.setItem(MODEL_KEY, name); } catch { /* preference only */ }
-}
-
 const now = () => performance.now();
 
 /**
- * Starts the Chat page against the Tauri bridge. Returns { setActive(bool), actions } for the
- * shell. Never throws for "Ollama is off": that is a state the page shows.
+ * Starts the Chat page against the Tauri bridge and the shared settings (settings/store.js).
+ * Returns { setActive(bool), actions } for the shell. Never throws for "Ollama is off": that
+ * is a state the page shows.
  */
-export function startChat(tauri) {
+export function startChat(tauri, settings) {
   const api = chatApi(tauri);
   const page = $('[data-page="chat"]');
   const listEl = $('#chat-list');
@@ -56,6 +55,12 @@ export function startChat(tauri) {
   const formEl = $('#chat-composer');
   const inputEl = $('#chat-input');
   const sendEl = $('#chat-send');
+  const meterEl = $('#chat-meter');
+  const meterFill = $('#chat-meter-fill');
+  const meterTextEl = $('#chat-meter-text');
+  const thinkEl = $('#chat-think');
+  const thinkText = $('#chat-think-text');
+  const ctxBannerEl = $('#chat-context-banner');
 
   let active = false;
   let summaries = [];
@@ -67,6 +72,9 @@ export function startChat(tauri) {
   let selectedModel = null;
   const views = new Map(); // chat id → ChatView (built once)
   const turns = new Map(); // ChatView → running turn controller
+  const waiting = new Map(); // ChatView → { timer, stopping } for replies this page did not start
+  const details = new Map(); // model → its details (thinking, context) or null when unknown
+  const dismissed = new Set(); // chat ids whose context banner was closed (this session)
   let current = null; // the ChatView on screen (chat.id null = a new chat not sent yet)
   let openToken = 0;
   let pendingIds = 0;
@@ -100,8 +108,11 @@ export function startChat(tauri) {
   function busyIds() {
     const ids = new Set();
     for (const ctl of turns.values()) if (ctl.view.chat.id) ids.add(ctl.view.chat.id);
+    for (const view of waiting.keys()) ids.add(view.chat.id);
     return ids;
   }
+
+  const showReasoning = () => settings.current?.showReasoning === true;
 
   // ---- chat list ----------------------------------------------------------------------
 
@@ -261,6 +272,7 @@ export function startChat(tauri) {
       if (view) {
         const ctl = turns.get(view);
         if (ctl) endTurn(ctl, { deleted: true });
+        stopWatching(view);
         if (view === current) newChat();
       }
       await refreshList();
@@ -288,15 +300,213 @@ export function startChat(tauri) {
         options.push(o);
       }
     }
-    modelEl.replaceChildren(...options);
+    const key = options.map((o) => `${o.value}\t${o.textContent}`).join('\n');
+    if (modelEl.dataset.key !== key) {
+      modelEl.dataset.key = key;
+      modelEl.replaceChildren(...options);
+    }
     modelEl.disabled = !list.length || !models.reachable;
-    selectedModel = chooseModel(list, { chatModel: current?.model ?? current?.chat.model, saved: savedModel() });
+    // The open chat's model, else the default model from Settings, else the first installed.
+    selectedModel = chooseModel(list, { chatModel: current?.model ?? current?.chat.model, saved: settings.current?.model });
     if (selectedModel) modelEl.value = selectedModel;
     const info = list.find((m) => m.name === selectedModel);
     modelEl.title = info ? modelTitle(info) : 'Model for the next reply';
     renderBanner();
     renderComposer();
+    loadDetails(selectedModel);
+    renderThink();
+    renderMeter();
   }
+
+  // ---- the model's details, its thinking switch and the context meter -------------------
+
+  async function loadDetails(name) {
+    if (!name || details.has(name) || !models.reachable) return;
+    details.set(name, null); // asked; null until known
+    try {
+      details.set(name, await settings.api.details(name));
+    } catch {
+      details.delete(name); // ask again next time
+      return;
+    }
+    if (name === selectedModel) {
+      renderThink();
+      renderMeter();
+    }
+  }
+
+  function setHiddenEl(node, hidden) {
+    if (node.hidden !== hidden) node.hidden = hidden;
+  }
+
+  let thinkSaving = false;
+  /** LOCAL's "thinking on/off" chip, shown for models that can think; a click switches it. */
+  function renderThink() {
+    const d = selectedModel ? details.get(selectedModel) : null;
+    const show = Boolean(d?.thinking && settings.current);
+    setHiddenEl(thinkEl, !show);
+    if (!show) return;
+    const on = thinkFor(settings.current, selectedModel);
+    thinkEl.setAttribute('aria-pressed', String(on));
+    const text = on ? 'Thinking on' : 'Thinking off';
+    if (thinkText.textContent !== text) thinkText.textContent = text;
+    thinkEl.title = on
+      ? `${selectedModel} thinks before answering (slower). Click to switch it off from the next message.`
+      : `${selectedModel} answers straight away. Click to let it think first, from the next message.`;
+    thinkEl.disabled = thinkSaving;
+  }
+
+  thinkEl.addEventListener('click', async () => {
+    const name = selectedModel;
+    if (!name || thinkSaving) return;
+    thinkSaving = true;
+    renderThink();
+    try {
+      await settings.saveModel({ model: name, think: !thinkFor(settings.current, name) });
+    } catch (err) {
+      toast(errorText(err), { kind: 'error' });
+    }
+    thinkSaving = false;
+    renderThink();
+  });
+
+  /** The messages the meter counts: stored ones only (not the optimistic question). */
+  const countedMessages = () => (current?.chat.messages ?? []).filter((m) => !m.pending);
+
+  function usage() {
+    const fallback = selectedModel ? details.get(selectedModel)?.configuredContext ?? null : null;
+    return contextUsage(countedMessages(), fallback);
+  }
+
+  // The banner is built once; only its text changes.
+  const ctxBannerText = document.createElement('span');
+  const ctxBannerNew = document.createElement('button');
+  ctxBannerNew.type = 'button';
+  ctxBannerNew.className = 'btn btn-small';
+  ctxBannerNew.textContent = 'New chat';
+  ctxBannerNew.addEventListener('click', () => newChat());
+  const ctxBannerClose = iconButton('close', 'Hide this message', () => {
+    if (current?.chat.id) dismissed.add(current.chat.id);
+    renderMeter();
+  });
+  ctxBannerEl.append(chatIcon('gauge', 'md'), ctxBannerText, ctxBannerNew, ctxBannerClose);
+
+  /** LOCAL's context meter (top right) and its 75 % banner. */
+  function renderMeter() {
+    const u = usage();
+    const show = Boolean(current) && (Boolean(u.last) || Boolean(u.limit));
+    setHiddenEl(meterEl, !show);
+    if (show) {
+      const level = contextLevel(u.pct);
+      if (meterEl.dataset.level !== level) meterEl.dataset.level = level;
+      // Width through the CSSOM is allowed by the page's CSP (no inline style attribute).
+      const width = `${u.pct ?? 0}%`;
+      if (meterFill.style.width !== width) meterFill.style.width = width;
+      const text = meterText(u);
+      if (meterTextEl.textContent !== text) meterTextEl.textContent = text;
+      meterEl.setAttribute('aria-label', meterLabel(u));
+      meterEl.title = 'How much of the model’s memory this chat uses. Click for details.';
+    }
+    const id = current?.chat.id;
+    const banner = id && !dismissed.has(id) ? bannerText(u) : null;
+    setHiddenEl(ctxBannerEl, !banner);
+    if (banner && ctxBannerText.textContent !== banner) ctxBannerText.textContent = banner;
+  }
+
+  /** LOCAL's context details dialog. */
+  function contextDialog() {
+    const u = usage();
+    const info = contextDetails(u);
+    const dlg = document.createElement('dialog');
+    dlg.className = 'dialog context-dialog';
+    const box = document.createElement('div');
+    box.className = 'dialog-box';
+    const head = document.createElement('div');
+    head.className = 'context-head';
+    const titles = document.createElement('div');
+    const h = document.createElement('h2');
+    h.textContent = 'Context: the model’s memory for this chat';
+    const sub = document.createElement('p');
+    sub.className = 'dialog-message';
+    sub.textContent = 'Real counts from Ollama, updated after each reply.';
+    titles.append(h, sub);
+    const close = iconButton('close', 'Close', () => dlg.close());
+    head.append(titles, close);
+
+    const big = document.createElement('div');
+    big.className = 'context-big';
+    big.dataset.level = contextLevel(u.pct);
+    const bar = document.createElement('span');
+    bar.className = 'meter-bar wide';
+    const fill = document.createElement('span');
+    fill.className = 'meter-fill';
+    fill.style.width = `${u.pct ?? 0}%`;
+    bar.append(fill);
+    const nums = document.createElement('p');
+    nums.className = 'context-nums num';
+    nums.textContent = info.headline;
+    big.append(bar, nums);
+
+    const dl = document.createElement('dl');
+    dl.className = 'kv';
+    for (const [k, v] of info.rows) {
+      const dt = document.createElement('dt');
+      dt.textContent = k;
+      const dd = document.createElement('dd');
+      dd.textContent = v;
+      dl.append(dt, dd);
+    }
+    box.append(head, big, dl);
+
+    const rows = growthRows(countedMessages());
+    if (rows.length > 1) {
+      const h3 = document.createElement('h3');
+      h3.className = 'context-h3';
+      h3.textContent = 'How it grew (last replies)';
+      const table = document.createElement('table');
+      table.className = 'context-table num';
+      const tr = document.createElement('tr');
+      for (const c of ['Reply', 'Sent', 'Written', 'Total']) {
+        const th = document.createElement('th');
+        th.textContent = c;
+        tr.append(th);
+      }
+      table.append(tr);
+      for (const r of rows) {
+        const row = document.createElement('tr');
+        for (const v of r) {
+          const td = document.createElement('td');
+          td.textContent = v;
+          row.append(td);
+        }
+        table.append(row);
+      }
+      box.append(h3, table);
+    }
+    const explain = document.createElement('p');
+    explain.className = 'context-explain';
+    explain.textContent = 'Every message re-sends the whole chat to the model. When it no longer fits, Ollama drops the '
+      + 'oldest messages, so the model forgets how the chat began. A new chat starts from zero.';
+    const actions = document.createElement('div');
+    actions.className = 'dialog-actions';
+    const nc = document.createElement('button');
+    nc.type = 'button';
+    nc.className = 'btn btn-primary';
+    nc.textContent = 'Start a new chat';
+    nc.addEventListener('click', () => {
+      dlg.close();
+      newChat();
+    });
+    actions.append(nc);
+    box.append(explain, actions);
+    dlg.append(box);
+    dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg);
+    dlg.showModal();
+    nc.focus();
+  }
+  meterEl.addEventListener('click', contextDialog);
 
   function renderBanner() {
     let text = null;
@@ -344,10 +554,16 @@ export function startChat(tauri) {
   modelEl.addEventListener('change', () => {
     selectedModel = modelEl.value || null;
     if (!selectedModel) return;
-    rememberModel(selectedModel);
     if (current) current.model = selectedModel;
     const info = models.models.find((m) => m.name === selectedModel);
     modelEl.title = info ? modelTitle(info) : '';
+    loadDetails(selectedModel);
+    renderThink();
+    renderMeter();
+    // As in LOCAL, the model picked here is the default for new chats too.
+    if (settings.current && settings.current.model !== selectedModel) {
+      settings.save({ model: selectedModel }).catch((err) => toast(errorText(err), { kind: 'error' }));
+    }
   });
 
   // ---- conversation ---------------------------------------------------------------------
@@ -418,9 +634,10 @@ export function startChat(tauri) {
     markList();
     const ctl = turns.get(view);
     if (ctl) drawTurn(ctl);
-    if (view.scrollTop === null || ctl) scrollToBottom();
+    if (view.scrollTop === null || ctl || waiting.has(view)) scrollToBottom();
     else scrollEl.scrollTop = view.scrollTop;
     updateJump();
+    renderMeter();
     if (focus && active) inputEl.focus();
   }
 
@@ -436,7 +653,7 @@ export function startChat(tauri) {
     if (views.size <= MAX_CACHED_VIEWS) return;
     for (const [id, view] of views) {
       if (views.size <= MAX_CACHED_VIEWS) break;
-      if (view !== current && !turns.has(view)) views.delete(id);
+      if (view !== current && !turns.has(view) && !waiting.has(view)) views.delete(id);
     }
   }
 
@@ -449,7 +666,7 @@ export function startChat(tauri) {
     let view = views.get(id);
     if (!view) {
       try {
-        const chat = await api.get(id);
+        const { chat, busy } = (await api.get(id)) ?? {};
         if (token !== openToken) return;
         if (!chat) {
           toast('That chat no longer exists.', { kind: 'error' });
@@ -460,12 +677,67 @@ export function startChat(tauri) {
         view = new ChatView(chat, handlers);
         views.set(id, view);
         trimCache();
+        if (busy) watchBusy(view);
       } catch (err) {
         if (token === openToken) toast(`Could not open the chat. ${errorText(err)}`, { kind: 'error' });
         return;
       }
     }
     show(view);
+  }
+
+  // ---- a reply this page did not start (it was running before a reload) -----------------
+
+  /** Shows the chat as busy and re-reads it until the reply has been saved. */
+  function watchBusy(view) {
+    if (waiting.has(view)) return;
+    waiting.set(view, { timer: 0, stopping: false });
+    view.setWaiting(true);
+    pollBusy(view, BUSY_POLL_MS);
+    markList();
+  }
+
+  function stopWatching(view) {
+    const w = waiting.get(view);
+    if (!w) return;
+    clearTimeout(w.timer);
+    waiting.delete(view);
+  }
+
+  function pollBusy(view, delay) {
+    const w = waiting.get(view);
+    if (!w) return;
+    clearTimeout(w.timer);
+    w.timer = setTimeout(async () => {
+      if (!waiting.has(view)) return;
+      let reply = null;
+      try {
+        reply = await api.get(view.chat.id);
+      } catch {
+        pollBusy(view, BUSY_POLL_MS * 2); // try again a little later
+        return;
+      }
+      if (!waiting.has(view)) return;
+      if (reply?.busy) {
+        pollBusy(view, BUSY_POLL_MS);
+        return;
+      }
+      // Finished (or deleted): swap in the chat as stored.
+      stopWatching(view);
+      const id = view.chat.id;
+      if (!reply?.chat) {
+        views.delete(id);
+        if (view === current) newChat();
+      } else {
+        reply.chat.messages = Array.isArray(reply.chat.messages) ? reply.chat.messages : [];
+        const fresh = new ChatView(reply.chat, handlers);
+        views.set(id, fresh);
+        if (view === current) show(fresh, { focus: false });
+      }
+      markList();
+      renderComposer();
+      refreshList();
+    }, delay);
   }
 
   // ---- composer -------------------------------------------------------------------------
@@ -476,6 +748,7 @@ export function startChat(tauri) {
   }
 
   function sendBlocker() {
+    if (current && waiting.has(current)) return 'A reply is still being written in this chat';
     if (!models.reachable) return models.reachable === null ? 'Checking Ollama…' : 'Ollama is not running';
     if (!selectedModel) return 'Install a model first';
     if (!inputEl.value.trim()) return 'Type a message first';
@@ -484,7 +757,8 @@ export function startChat(tauri) {
 
   function renderComposer() {
     const ctl = current && turns.get(current);
-    const stopMode = Boolean(ctl);
+    const wait = current && waiting.get(current);
+    const stopMode = Boolean(ctl || wait);
     sendEl.classList.toggle('is-stop', stopMode);
     const icon = stopMode ? 'stop' : 'send';
     if (sendEl.dataset.icon !== icon) {
@@ -492,9 +766,10 @@ export function startChat(tauri) {
       sendEl.replaceChildren(chatIcon(icon, 'md'));
     }
     if (stopMode) {
-      sendEl.disabled = ctl.stopping;
+      const stopping = (ctl || wait).stopping;
+      sendEl.disabled = stopping;
       sendEl.setAttribute('aria-label', 'Stop');
-      sendEl.title = ctl.stopping ? 'Stopping…' : 'Stop (Esc)';
+      sendEl.title = stopping ? 'Stopping…' : 'Stop (Esc)';
     } else {
       const blocker = sendBlocker();
       sendEl.disabled = Boolean(blocker);
@@ -515,7 +790,7 @@ export function startChat(tauri) {
     }
     ctl.dirty = false;
     const stick = nearBottom();
-    ctl.live.render(ctl.turn, { stopping: ctl.stopping });
+    ctl.live.render(ctl.turn, { stopping: ctl.stopping, showReasoning: showReasoning() });
     if (stick) scrollToBottom();
     updateJump();
   }
@@ -561,6 +836,7 @@ export function startChat(tauri) {
     if (view === current) {
       renderHead();
       renderComposer();
+      renderMeter();
       if (stick) scrollToBottom();
       updateJump();
     } else if (message?.error) {
@@ -695,6 +971,22 @@ export function startChat(tauri) {
   }
 
   function stop(view = current) {
+    const wait = view && waiting.get(view);
+    if (wait) {
+      if (wait.stopping) return;
+      wait.stopping = true;
+      view.setWaiting(true, { stopping: true });
+      api.stop(view.chat.id)
+        .then(() => pollBusy(view, 200))
+        .catch((err) => {
+          wait.stopping = false;
+          view.setWaiting(true);
+          toast(errorText(err), { kind: 'error' });
+        })
+        .finally(() => { if (view === current) renderComposer(); });
+      if (view === current) renderComposer();
+      return;
+    }
     const ctl = view && turns.get(view);
     if (!ctl || ctl.stopping || !isLive(ctl.turn)) return;
     if (!ctl.turn.chatId) {
@@ -707,9 +999,10 @@ export function startChat(tauri) {
     if (view === current) renderComposer();
   }
 
+  const replyRunning = () => Boolean(current && (turns.has(current) || waiting.has(current)));
   formEl.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (current && turns.has(current)) stop();
+    if (replyRunning()) stop();
     else send();
   });
   inputEl.addEventListener('input', () => {
@@ -719,7 +1012,7 @@ export function startChat(tauri) {
   inputEl.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      if (!(current && turns.has(current))) send();
+      if (!replyRunning()) send();
     }
   });
   document.addEventListener('keydown', (e) => {
@@ -728,7 +1021,7 @@ export function startChat(tauri) {
       navigate('chat', newChat);
       return;
     }
-    if (e.key === 'Escape' && active && current && turns.has(current) && !document.querySelector('dialog[open]')) {
+    if (e.key === 'Escape' && active && replyRunning() && !document.querySelector('dialog[open]') && linkMenu.hidden) {
       stop();
     }
   });
@@ -739,13 +1032,96 @@ export function startChat(tauri) {
   });
 
   // Code-block Copy buttons and links inside replies (delegated: replies are built once).
+  // Links never navigate the app window: the core checks the address and opens it in the
+  // default browser. Right-click (or the context-menu key) offers Open and Copy link.
   function linkAction(link) {
-    // 2c: links never navigate the app window. 2d: open them in the system browser through the
-    // opener plugin. Until then, copy the address so it can be pasted into a browser.
-    copyText(link.dataset.href).then(() => {
-      toast('Link copied. Paste it into your browser. Opening links directly comes in a later phase.');
-    });
+    const href = link.dataset.href;
+    if (!href) return;
+    api.openExternal(linkForBrowser(href))
+      .catch((err) => toast(`Could not open the link. ${errorText(err)}`, { kind: 'error', timeout: 6000 }));
   }
+
+  // One small menu for every link, built once.
+  const linkMenu = document.createElement('div');
+  linkMenu.className = 'ctx-menu';
+  linkMenu.setAttribute('role', 'menu');
+  linkMenu.hidden = true;
+  let menuLink = null;
+  const menuItem = (label, icon, run) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('role', 'menuitem');
+    b.append(chatIcon(icon), document.createTextNode(label));
+    b.addEventListener('click', () => {
+      const link = menuLink;
+      closeLinkMenu();
+      if (link) run(link);
+    });
+    return b;
+  };
+  const menuHost = document.createElement('div');
+  menuHost.className = 'ctx-menu-host';
+  linkMenu.append(
+    menuHost,
+    menuItem('Open in browser', 'external', linkAction),
+    menuItem('Copy link', 'copy', (link) => {
+      navigator.clipboard.writeText(link.dataset.href).then(
+        () => toast('Link copied.'),
+        () => toast('Could not copy the link.', { kind: 'error' }),
+      );
+    }),
+  );
+  document.body.append(linkMenu);
+
+  function openLinkMenu(link, x, y) {
+    menuLink = link;
+    let host = link.dataset.href;
+    try { host = new URL(host).host; } catch { /* shown as is */ }
+    menuHost.textContent = host;
+    linkMenu.hidden = false;
+    // Kept inside the window; positioned through the CSSOM (allowed by the CSP).
+    const r = linkMenu.getBoundingClientRect();
+    linkMenu.style.left = `${Math.max(8, Math.min(x, innerWidth - r.width - 8))}px`;
+    linkMenu.style.top = `${Math.max(8, Math.min(y, innerHeight - r.height - 8))}px`;
+    linkMenu.querySelector('[role="menuitem"]').focus();
+  }
+
+  function closeLinkMenu() {
+    if (linkMenu.hidden) return;
+    const refocus = linkMenu.contains(document.activeElement);
+    linkMenu.hidden = true;
+    const link = menuLink;
+    menuLink = null;
+    if (refocus && link?.isConnected) link.focus();
+  }
+  document.addEventListener('pointerdown', (e) => { if (!linkMenu.contains(e.target)) closeLinkMenu(); });
+  document.addEventListener('keydown', (e) => {
+    if (linkMenu.hidden) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeLinkMenu();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const items = [...linkMenu.querySelectorAll('[role="menuitem"]')];
+      const i = items.indexOf(document.activeElement);
+      items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+    }
+  });
+  window.addEventListener('blur', closeLinkMenu);
+  scrollEl.addEventListener('scroll', closeLinkMenu, { passive: true });
+  scrollEl.addEventListener('contextmenu', (e) => {
+    const link = e.target.closest('a.md-link');
+    if (!link) return;
+    e.preventDefault();
+    if (e.clientX === 0 && e.clientY === 0) {
+      // From the keyboard (context-menu key): open below the link.
+      const r = link.getBoundingClientRect();
+      openLinkMenu(link, r.left, r.bottom + 4);
+    } else {
+      openLinkMenu(link, e.clientX, e.clientY);
+    }
+  });
+
   scrollEl.addEventListener('click', (e) => {
     const link = e.target.closest('a.md-link');
     if (link) {
@@ -782,6 +1158,14 @@ export function startChat(tauri) {
     scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: 'smooth' });
   });
 
+  // Settings changed (here or on the Settings page): reasoning, thinking, default model.
+  function applySettings() {
+    page.classList.toggle('hide-reasoning', !showReasoning());
+    renderModels();
+    for (const ctl of turns.values()) schedule(ctl);
+  }
+  settings.onChange(applySettings);
+
   function catchUp() {
     if (!visible()) return;
     const ctl = current && turns.get(current);
@@ -793,6 +1177,7 @@ export function startChat(tauri) {
   document.addEventListener('visibilitychange', catchUp);
 
   show(newDraft(), { focus: false });
+  page.classList.toggle('hide-reasoning', !showReasoning());
   renderList();
   refreshList();
   loadModels();
