@@ -20,6 +20,9 @@ export const MAX_SKILL_CHARS = 16000;
 export const MAX_CORE_CHARS = 4000;
 
 const fmt = (n) => (typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString('en-GB') : '?');
+/** A whole number for skill sizes ("12,400"; "?" when missing). Named apart from prefs.js formatInt,
+ * which says "unknown", because the preview bundle keeps one shared name space. */
+export const formatTokens = fmt;
 
 /** The same cautious estimate as the core: 3.5 characters per token. */
 export const estimateTokens = (text) => Math.ceil(String(text ?? '').length / 3.5);

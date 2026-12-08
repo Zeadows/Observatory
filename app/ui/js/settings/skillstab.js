@@ -10,7 +10,7 @@ import { el, setText, setHidden } from '../dom.js';
 import { button, card, row, toggle, note, showNote, resetButton } from './ui.js';
 import {
   groupSkills, skillsNotes, switchesChanged, auditLine, checkSkillForm, skillCountText, coreCountText,
-  formatInt, MAX_SKILL_CHARS, MAX_CORE_CHARS,
+  formatTokens, MAX_SKILL_CHARS, MAX_CORE_CHARS,
 } from '../chat/toolfmt.js';
 import { previewShell } from '../chat/toolchips.js';
 import { toast, confirmDialog } from '../chat/dialog.js';
@@ -191,7 +191,7 @@ export function buildSkillsTab(panel, settings) {
     const t = toggle(`Skill ${s.name}`, (on, i) => change({ skill: { name: s.name, on } }, i, !on));
     view.addEventListener('click', () => {
       const cur = data?.skills?.find((x) => x.name === s.name);
-      if (cur) textView(`Skill: ${cur.name}`, `${cur.description} About ${formatInt(cur.tokens)} tokens. This is exactly the text the model gets.`, cur.text);
+      if (cur) textView(`Skill: ${cur.name}`, `${cur.description} About ${formatTokens(cur.tokens)} tokens. This is exactly the text the model gets.`, cur.text);
     });
     edit.addEventListener('click', () => {
       const cur = data?.skills?.find((x) => x.name === s.name);
@@ -226,14 +226,14 @@ export function buildSkillsTab(panel, settings) {
       const r = groupRows.get(g.group);
       r.toggle.input.checked = g.on;
       r.toggle.input.disabled = saving || !enabled;
-      setText(r.help, `${g.skills.length} skill${g.skills.length === 1 ? '' : 's'} · about ${formatInt(g.tokens)} tokens if all loaded`);
+      setText(r.help, `${g.skills.length} skill${g.skills.length === 1 ? '' : 's'} · about ${formatTokens(g.tokens)} tokens if all loaded`);
       r.row.classList.toggle('is-off', !g.on || !enabled);
       for (const s of g.skills) {
         const sr = skillRows.get(s.name);
         const off = (data.prefs?.off ?? []).includes(s.name);
         sr.toggle.input.checked = !off;
         sr.toggle.input.disabled = saving || !enabled || !g.on;
-        setText(sr.desc, `${s.description} · about ${formatInt(s.tokens)} tokens`);
+        setText(sr.desc, `${s.description} · about ${formatTokens(s.tokens)} tokens`);
         sr.row.classList.toggle('is-off', !s.on);
       }
     }
