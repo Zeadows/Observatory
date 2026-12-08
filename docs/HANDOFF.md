@@ -24,7 +24,8 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 2026-12-08: owner approved Stages 4 and 5, a vision/roadmap document and continued
 read-only work; Stage 6 (licence) is deferred. Stages 4 and 5 are committed (46 tests pass).
-Next: vision and roadmap documents, then the first roadmap milestone.
+`docs/VISION.md` and `docs/ROADMAP.md` now hold direction and the milestone plan. Next:
+roadmap M1 (in-session history), then M2 (processes). M3–M6 need owner decisions.
 
 ## Not done yet (do not start without the owner's go-ahead)
 

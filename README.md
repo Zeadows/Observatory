@@ -5,7 +5,7 @@ telemetry is live** on Overview → Mission Control and Observe → Hardware. Ev
 shows an orange **Planned** notice and the capabilities it is intended to have; nothing on
 those pages is clickable. No network calls, credentials, agents, model operations or service
 controls exist in this build. GPU/VRAM telemetry is not implemented and is shown as
-"Not connected".
+"Not connected". Direction: `docs/VISION.md`; plan: `docs/ROADMAP.md`.
 
 ## Build, test, run
 
