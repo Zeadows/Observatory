@@ -64,6 +64,8 @@ export function chatApi(tauri) {
      * or 'markdown' (the page's text). { path, folder, name, bytes, text }.
      */
     exportChat: (id, format, text) => invoke('chat_export', text === undefined ? { id, format } : { id, format, text }),
+    /** Shows one of Observatory's own folders (here: the exports folder) in Explorer. */
+    openFolder: (path) => invoke('open_folder', { path }),
     /** The exact /api/chat bodies behind a reply, images as placeholders (see the contract). */
     requestBody: (chatId, messageId) => invoke('chat_request_body', { chatId, messageId }),
     /** Answers a paused lookup; false when nothing was waiting (already answered or timed out). */

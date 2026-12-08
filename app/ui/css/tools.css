@@ -71,6 +71,10 @@
   .chat-head-tools:has(.mode-switch) .model-picker select { max-width: 124px; }
 }
 
+/* ---- Chat header: the model picker showing a status line instead of models ---- */
+/* "No models installed" and the like are read in full: no width cap from the rules above or app.css. */
+.chat-head .chat-head-tools .model-picker select.is-status { max-width: none; }
+
 /* ---- Replies: chips for skills loaded or refused and lookups made ---- */
 .tool-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: var(--s2); }
 .tool-chips[hidden] { display: none; }

@@ -1177,6 +1177,15 @@ fn pin_export_and_delete_all() {
         std::fs::read_to_string(md["path"].as_str().unwrap()).unwrap(),
         "# Owls\n"
     );
+    // "Open folder" in the export dialog: the folder it reports is one `open_folder` accepts,
+    // because it sits inside the app data folder that Usage lists as a root.
+    let usage = crate::data::usage::UsageService::new(&dir.0, &dir.0.join("logs"), None);
+    let shown = crate::data::folders::allowed_folder(
+        json_export["folder"].as_str().unwrap(),
+        &usage.open_roots(),
+    )
+    .unwrap();
+    assert_eq!(shown, dir.0.join("exports").canonicalize().unwrap());
     for (format, text, message) in [
         ("markdown", None, "A Markdown export needs its text"),
         (

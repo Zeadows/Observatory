@@ -89,26 +89,75 @@ export function pageById(id) {
   return pages().find((p) => p.id === id) ?? pages().find((p) => p.id === DEFAULT_ROUTE);
 }
 
+// Where a word starts: the first character, or one after a character that is not a letter or digit.
+function wordStarts(t) {
+  const starts = [];
+  for (let i = 0; i < t.length; i++) {
+    if (/[\p{L}\p{N}]/u.test(t[i]) && (i === 0 || !/[\p{L}\p{N}]/u.test(t[i - 1]))) starts.push(i);
+  }
+  return starts;
+}
+
 /**
- * Subsequence match score: every query character must appear in order. Lower is better.
- * Gaps between matched letters and matches inside words cost points; where the match starts
- * only breaks ties. Returns null for no match.
+ * How well `query` matches `text`, lower is better; null for no match. Three tiers, and a
+ * better tier always wins over a worse one:
+ *   0.x  the query starts the text or one of its words ("mon" → "Go to Monitor",
+ *        "last minute" → "Monitor: show last minute");
+ *   1.x  each query word starts a word of the text, in order ("show min" → "show last minute");
+ *   2.x  word-anchored letters: the first letter starts a word, and every later letter either
+ *        follows within the same word or starts a later word ("rdm" → "Roadmap", "gtm" →
+ *        "Go to Monitor"). Letters scattered inside other words do not match, so "mon" does
+ *        not find "Lemonade" and "chat" does not find "Clear the attachments".
+ * Within a tier, an earlier word and fewer skipped letters rank first.
  */
 export function matchScore(query, text) {
-  const q = query.trim().toLowerCase();
-  const t = text.toLowerCase();
+  const q = String(query ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const t = String(text ?? '').toLowerCase();
   if (!q) return 0;
-  let score = 0;
-  let from = -1;
-  for (const ch of q) {
-    if (ch === ' ') continue;
-    const at = t.indexOf(ch, from + 1);
-    if (at < 0) return null;
-    const wordStart = at === 0 || /[\s:·(-]/.test(t[at - 1]);
-    score += (from < 0 ? at * 0.01 : at - from - 1) + (wordStart ? 0 : 1);
-    from = at;
+  const starts = wordStarts(t);
+  // Tier 0: a word (or the text) begins with the whole query.
+  for (let w = 0; w < starts.length; w++) {
+    if (t.startsWith(q, starts[w])) return w * 0.01;
   }
-  return score;
+  // Tier 1: every query word is the start of a text word, in order.
+  const words = starts.map((at) => t.slice(at).match(/^[\p{L}\p{N}]+/u)[0]);
+  const parts = q.split(' ').filter((x) => /[\p{L}\p{N}]/u.test(x));
+  if (parts.length > 1) {
+    let w = 0;
+    let first = -1;
+    let ok = true;
+    for (const part of parts) {
+      while (w < words.length && !words[w].startsWith(part.replace(/[^\p{L}\p{N}]/gu, ''))) w++;
+      if (w === words.length) { ok = false; break; }
+      if (first < 0) first = w;
+      w++;
+    }
+    if (ok) return 1 + Math.min(0.9, first * 0.01);
+  }
+  // Tier 2: word-anchored letters.
+  const letters = [...q].filter((ch) => /[\p{L}\p{N}]/u.test(ch));
+  if (!letters.length) return null;
+  for (let s0 = 0; s0 < starts.length; s0++) {
+    if (t[starts[s0]] !== letters[0]) continue;
+    let at = starts[s0];
+    let skipped = 0;
+    let ok = true;
+    for (const ch of letters.slice(1)) {
+      // Prefer the next letter in the same word; otherwise the start of a later word.
+      const inWord = t.indexOf(ch, at + 1);
+      if (inWord > 0 && !/[^\p{L}\p{N}]/u.test(t.slice(at + 1, inWord))) {
+        skipped += inWord - at - 1;
+        at = inWord;
+        continue;
+      }
+      const next = starts.find((x) => x > at && t[x] === ch);
+      if (next === undefined) { ok = false; break; }
+      skipped += 1;
+      at = next;
+    }
+    if (ok) return 2 + Math.min(0.9, skipped * 0.05 + s0 * 0.01);
+  }
+  return null;
 }
 
 /** Palette icons for entries that bring none of their own. */

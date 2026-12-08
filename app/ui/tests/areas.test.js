@@ -35,8 +35,47 @@ test('routes: known pages open, anything else falls back to Monitor', () => {
 test('palette matching: in-order letters, word starts rank first', () => {
   assert.equal(matchScore('', 'anything'), 0);
   assert.equal(matchScore('xyz', 'Go to Monitor'), null);
-  assert.ok(matchScore('mon', 'Go to Monitor') < matchScore('mon', 'Lemonade'));
+  assert.ok(matchScore('mon', 'Go to Monitor') !== null);
+  // Letters inside another word do not count: "mon" is not in "Lemonade" as far as the palette goes.
+  assert.equal(matchScore('mon', 'Lemonade'), null);
   assert.equal(matchScore('rdm', 'Go to Roadmap') !== null, true);
+});
+
+test('palette matching: word prefixes rank above word-anchored letters; scattered letters miss', () => {
+  // Tier 0: the query starts the text or one of its words.
+  assert.equal(matchScore('chat', 'Chat'), 0);
+  assert.ok(matchScore('last minute', 'Monitor: show last minute') < 1);
+  // Tier 1: every query word starts a later word, in order.
+  const t1 = matchScore('show min', 'Monitor: show last minute');
+  assert.ok(t1 >= 1 && t1 < 2, `tier 1, got ${t1}`);
+  assert.equal(matchScore('min show', 'Monitor: show last minute'), null, 'words must come in order');
+  // Tier 2: initials and letters that stay inside a word.
+  const t2 = matchScore('gtm', 'Go to Monitor');
+  assert.ok(t2 >= 2 && t2 < 3, `tier 2, got ${t2}`);
+  assert.ok(matchScore('rdm', 'Roadmap') >= 2);
+  // Too loose before: letters picked from the middle of unrelated words.
+  assert.equal(matchScore('chat', 'Clear the attachments'), null);
+  assert.equal(matchScore('set', 'Reset switches'), null);
+  assert.equal(matchScore('ab', 'Lab'), null);
+  // A prefix beats initials, an earlier word beats a later one, fewer skipped letters win.
+  assert.ok(matchScore('mo', 'Models') < matchScore('mo', 'Go to Monitor'));
+  assert.ok(matchScore('mo', 'Go to Monitor') < matchScore('mdl', 'Models'));
+  assert.ok(matchScore('rdmp', 'Roadmap') < matchScore('rmp', 'Roadmap'));
+  // Case, extra spaces and punctuation in the text do not matter.
+  assert.equal(matchScore('  GO   to ', 'Go to Chat'), 0);
+  assert.equal(matchScore('ownership', 'Rust ownership, explained simply'), 0.01);
+});
+
+test('palette drops scattered-letter hits and keeps word-anchored ones', () => {
+  const actions = [
+    { id: 'a:loose', label: 'Clear the attachments', route: 'chat' },
+    { id: 'a:initials', label: 'Copy whole answer text', route: 'chat' },
+    { id: 'a:also', label: 'Chat: copy whole answer', route: 'chat' },
+  ];
+  const ids = paletteItems('cwa', actions).map((i) => i.id);
+  assert.deepEqual(ids.filter((i) => i.startsWith('a:')), ['a:initials', 'a:also']);
+  assert.equal(paletteItems('copy whole', actions)[0].id, 'a:initials');
+  assert.ok(!paletteItems('chat', actions).some((i) => i.id === 'a:loose'));
 });
 
 test('palette lists pages, page actions, then planned areas', () => {

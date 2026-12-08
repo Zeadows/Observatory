@@ -44,6 +44,9 @@ export function startModelPicker(ctx) {
       modelEl.replaceChildren(...options);
     }
     modelEl.disabled = !list.length || !state.models.reachable;
+    // A status line instead of models ("No models installed") is short and must be read in full,
+    // so the width caps meant for long model names do not apply to it (tools.css).
+    modelEl.classList.toggle('is-status', !options.some((o) => o.value));
     // The open chat's model, else the default model from Settings, else the first installed.
     state.selectedModel = chooseModel(list, { chatModel: state.current?.model ?? state.current?.chat.model, saved: settings.current?.model });
     if (state.selectedModel) modelEl.value = state.selectedModel;
