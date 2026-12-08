@@ -1,5 +1,13 @@
-/* 2d-5: side chat, HTML preview, Settings > Usage and Settings > Data.
-   Kept apart from app.css so the parts other steps change stay small. Same tokens (tokens.css). */
+/* Chat tools, dialogs and Settings panels, grouped by component. Loaded after app.css and before
+   features.css; uses the tokens in tokens.css only. Rules that a section overrides from app.css
+   rely on this load order, so keep a rule in its section when moving it. */
+
+/* ---- Shared button variants ---- */
+.btn svg.icon { flex: none; }
+.btn-ghost { background: none; border-color: transparent; color: var(--text-2); flex: none; }
+.btn-ghost:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
+.btn-link { background: none; border-color: transparent; color: var(--accent); padding: 0 4px; }
+.btn-link:hover:not(:disabled) { background: none; text-decoration: underline; }
 
 /* ---- Side chat: a third column on the Chat page ---- */
 .chat-page.side-open { grid-template-columns: 264px minmax(0, 1fr) 360px; }
@@ -8,19 +16,8 @@
 @media (max-width: 960px) { .chat-page.side-open { grid-template-columns: minmax(0, 1fr) 300px; } .chat-page.side-open .chat-side { display: none; } }
 .side-toggle { flex: none; }
 .side-toggle.is-on { color: var(--accent); background: var(--accent-soft); }
-/* Narrower conversation: the head keeps every control visible, the title gives way first. */
-.chat-page.side-open .chat-head-tools { flex: none; max-width: none; }
-.chat-page.side-open .think-chip span { display: none; }
-.chat-page.side-open .think-chip { padding: 0 7px; }
-.chat-page.side-open .model-picker { min-width: 130px; }
-.chat-page.side-open .model-picker select { min-width: 130px; max-width: 200px; }
+/* The conversation head is narrowed by the width classes on .chat-main (app.css); here it only clips. */
 .chat-page.side-open .chat-head { min-width: 0; overflow: hidden; }
-@media (max-width: 1200px) {
-  .chat-page.side-open .context-meter .meter-text { display: none; }
-  .chat-page.side-open .context-meter { padding: 0 8px; }
-  .chat-page.side-open .model-picker, .chat-page.side-open .model-picker select { min-width: 110px; }
-  .chat-page.side-open .model-picker select { max-width: 140px; }
-}
 
 .side-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--border); background: var(--bg-rail); }
 .side-panel[hidden] { display: none; }
@@ -62,10 +59,61 @@
 .side-send { width: 30px; height: 30px; }
 .side-note { margin: 6px 0 0; color: var(--muted); font-size: var(--t-xs); text-align: center; }
 
+/* ---- Chat header: the Chat / Developer switch ---- */
+.mode-switch { flex: none; }
+.mode-switch button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; }
+.mode-switch button svg.icon { flex: none; }
+@media (max-width: 1000px) {
+  .mode-switch button { padding: 3px 7px; }
+  .mode-switch .mode-label { display: none; }
+  /* The switch needs room the chat title can give up (it already ends in "…"). */
+  .chat-head-tools:has(.mode-switch) { flex: none; max-width: none; }
+  .chat-head-tools:has(.mode-switch) .model-picker select { max-width: 124px; }
+}
+
+/* ---- Replies: chips for skills loaded or refused and lookups made ---- */
+.tool-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: var(--s2); }
+.tool-chips[hidden] { display: none; }
+.tool-chip { display: inline-flex; align-items: center; gap: 6px; max-width: min(100%, 360px); min-width: 0; padding: 3px 10px 3px 8px;
+  font: inherit; font-size: var(--t-xs); color: var(--text-2); background: var(--surface); border: 1px solid var(--border-strong);
+  border-radius: 999px; cursor: pointer; transition: border-color var(--dur) var(--ease), color var(--dur) var(--ease), background var(--dur) var(--ease); }
+.tool-chip svg.icon { flex: none; color: var(--muted); }
+.tool-chip-text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tool-chip:hover:not(:disabled) { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
+.tool-chip:focus-visible { outline: none; box-shadow: var(--focus); }
+.tool-chip.skill-chip svg.icon { color: var(--series-3); }
+.tool-chip.is-refused { border-style: dashed; color: var(--muted); }
+.tool-chip.is-refused svg.icon { color: var(--warn); }
+.tool-chip.is-running { cursor: default; color: var(--muted); }
+.tool-chip.is-running svg.icon { color: var(--accent); animation: chat-pulse 1.2s infinite ease-in-out; }
+.tool-cost { padding-top: var(--s2); border-top: 1px solid var(--border); }
+@media (prefers-reduced-motion: reduce) { .tool-chip.is-running svg.icon { animation: none; } }
+
 /* ---- Code blocks: Preview next to Copy ---- */
 .md-code-tools { display: inline-flex; align-items: center; gap: 2px; }
 .md-preview { color: var(--accent); }
 .md-preview:hover { color: var(--accent); background: var(--accent-soft); }
+
+/* ---- Composer: the folders bar above the message box (Developer mode) ---- */
+.dev-bar { display: grid; gap: 4px; margin-bottom: var(--s2); padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--r);
+  background: var(--surface); }
+.dev-bar[hidden] { display: none; }
+.dev-bar-row { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.dev-bar-label { flex: none; font-size: var(--t-xs); font-weight: 600; color: var(--accent); }
+.dev-folders { flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.dev-folder { display: inline-flex; align-items: center; gap: 4px; flex: none; max-width: 220px; padding: 1px 2px 1px 8px;
+  border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); font-size: var(--t-xs); color: var(--text-2); }
+.dev-folder svg.icon { flex: none; color: var(--muted); }
+.dev-folder-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dev-folder-x { display: inline-grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%;
+  background: none; color: var(--muted); cursor: pointer; }
+.dev-folder-x svg.icon { width: 11px; height: 11px; }
+.dev-folder-x:hover { background: var(--surface-3); color: var(--bad); }
+.dev-none { font-size: var(--t-xs); color: var(--muted); }
+.dev-bar-note { margin: 0; font-size: var(--t-xs); color: var(--muted); }
+.dev-bar-note.is-warn { color: var(--warn); }
+.dev-bar-note[hidden] { display: none; }
+@media (max-width: 900px) { .dev-bar-row .btn-ghost span { display: none; } }
 
 /* ---- HTML preview panel ---- */
 .dialog.preview-panel { width: min(1320px, calc(100vw - 32px)); height: calc(100vh - 48px); max-height: none; max-width: none;
@@ -88,133 +136,7 @@
 .preview-holder { position: relative; flex: none; overflow: hidden; border-radius: 4px; box-shadow: 0 0 0 1px var(--border-strong), 0 6px 24px rgb(0 0 0 / .25); }
 .preview-frame { display: block; border: 0; background: #fff; transform-origin: 0 0; }
 
-/* ---- Settings: text inputs, Usage and Data ---- */
-.set-input { width: 100%; font: inherit; font-size: var(--t-sm); font-family: var(--font-mono); color: var(--text); background: var(--bg);
-  border: 1px solid var(--border-strong); border-radius: var(--r-sm); padding: 6px 10px; outline: none;
-  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
-.set-input::placeholder { color: var(--muted); }
-.set-input:hover:not(:disabled) { border-color: var(--muted); }
-.set-input:focus { border-color: var(--accent); box-shadow: var(--focus); }
-.set-row-wide .set-input { min-width: 0; }
-@media (min-width: 901px) { .settings-panel .set-row-wide .set-control { flex: 0 1 420px; } }
-
-.usage-row .set-help { overflow-wrap: anywhere; }
-.usage-size { font-weight: 500; white-space: nowrap; }
-.usage-path { font-family: var(--font-mono); font-size: var(--t-xs); color: var(--text-2); overflow-wrap: anywhere; }
-.usage-measured { overflow-wrap: anywhere; }
-.set-bar .btn svg.icon { width: 14px; height: 14px; }
-
-.usage-table-wrap { overflow-x: auto; scrollbar-width: thin; }
-.usage-table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); }
-.usage-table th, .usage-table td { padding: 6px 0 6px var(--s4); border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
-.usage-table th:first-child, .usage-table td:first-child { padding-left: 0; text-align: left; }
-.usage-table th { font-weight: 500; font-size: var(--t-xs); color: var(--muted); }
-.usage-table td.usage-model { max-width: 220px; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-size: var(--t-xs); }
-.usage-table tfoot td { border-bottom: 0; font-weight: 600; }
-.usage-table tfoot td.usage-model { font-family: var(--font); font-size: var(--t-sm); }
-.usage-models { display: grid; gap: var(--s3); }
-.usage-more summary { cursor: pointer; color: var(--text-2); font-size: var(--t-sm); }
-.usage-more summary:hover { color: var(--text); }
-.usage-more[open] { display: grid; gap: var(--s3); }
-.usage-more[open] summary { margin-bottom: 0; }
-.usage-kv { display: grid; gap: 3px; padding: var(--s3); border-radius: var(--r-sm); background: var(--surface-2); border: 1px solid var(--border); }
-.usage-kv-title { margin: 0 0 var(--s1); font: 500 var(--t-sm) var(--font-mono); overflow-wrap: anywhere; }
-.usage-kv-row { display: flex; justify-content: space-between; gap: var(--s4); font-size: var(--t-sm); }
-.usage-kv-key { color: var(--muted); }
-.usage-kv-value { text-align: right; }
-.usage-kv .set-help { margin: var(--s1) 0 0; font-size: var(--t-xs); }
-
-.import-report { display: grid; gap: var(--s4); }
-.import-headline { margin: 0; font: 600 var(--t-lg) var(--font-display); }
-.import-headline.has-damage { color: var(--warn); }
-.import-report > .set-help { margin: -8px 0 0; }
-.import-part { display: grid; gap: var(--s2); padding-top: var(--s3); border-top: 1px solid var(--border); }
-.import-part-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px var(--s3); }
-.import-part-title { margin: 0; font: 600 var(--t-md) var(--font); }
-.import-part-summary { color: var(--text-2); font-size: var(--t-sm); }
-.import-files summary { cursor: pointer; color: var(--text-2); font-size: var(--t-sm); }
-.import-files summary:hover { color: var(--text); }
-.import-file-list, .import-settings { list-style: none; margin: var(--s2) 0 0; padding: 0; display: grid; gap: 1px; max-height: 320px; overflow-y: auto; scrollbar-width: thin; }
-.import-file { display: grid; grid-template-columns: 92px minmax(0, 1fr) minmax(0, 1.2fr); align-items: baseline; gap: var(--s3); padding: 4px 0; font-size: var(--t-xs);
-  border-bottom: 1px solid var(--border); }
-.import-file-name { font-family: var(--font-mono); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.import-file-reason { color: var(--muted); overflow-wrap: anywhere; }
-.import-badge { justify-self: start; padding: 0 7px; border-radius: 999px; font-size: 11px; line-height: 18px; white-space: nowrap; background: var(--surface-3); color: var(--text-2); }
-.import-badge.is-imported { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
-.import-badge.is-damaged { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
-.import-settings { max-height: none; gap: 0; }
-.import-setting { display: grid; gap: 1px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: var(--t-sm); }
-.import-setting-top { display: flex; justify-content: space-between; gap: var(--s3); }
-.import-setting-label { font-weight: 500; overflow-wrap: anywhere; }
-.import-setting-action { color: var(--text-2); white-space: nowrap; }
-.import-setting.is-import .import-setting-action, .import-setting.is-use-local .import-setting-action { color: var(--ok); }
-.import-setting.is-conflict .import-setting-label::after { content: "conflict"; margin-left: 8px; padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 400;
-  color: var(--warn); background: color-mix(in srgb, var(--warn) 15%, transparent); }
-.import-setting.is-skip .import-setting-action { color: var(--warn); }
-.import-setting-detail { color: var(--muted); font-size: var(--t-xs); overflow-wrap: anywhere; }
-@media (max-width: 700px) { .import-file { grid-template-columns: 84px minmax(0, 1fr); } .import-file-reason { grid-column: 2; } }
-
-/* The chat self-test's isolation probe (never shown: the window is hidden in self-test mode). */
-.selftest-holder { position: fixed; left: -10000px; top: 0; width: 40px; height: 40px; overflow: hidden; }
-
-/* 2d-3/4: skills, Developer mode and "What was sent". Kept apart from app.css so other work
-   on the shared stylesheet does not collide. Uses the tokens in tokens.css only. */
-
-/* Chips on replies: skills loaded or refused, lookups made */
-.tool-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: var(--s2); }
-.tool-chips[hidden] { display: none; }
-.tool-chip { display: inline-flex; align-items: center; gap: 6px; max-width: min(100%, 360px); min-width: 0; padding: 3px 10px 3px 8px;
-  font: inherit; font-size: var(--t-xs); color: var(--text-2); background: var(--surface); border: 1px solid var(--border-strong);
-  border-radius: 999px; cursor: pointer; transition: border-color var(--dur) var(--ease), color var(--dur) var(--ease), background var(--dur) var(--ease); }
-.tool-chip svg.icon { flex: none; color: var(--muted); }
-.tool-chip-text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.tool-chip:hover:not(:disabled) { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
-.tool-chip:focus-visible { outline: none; box-shadow: var(--focus); }
-.tool-chip.skill-chip svg.icon { color: var(--series-3); }
-.tool-chip.is-refused { border-style: dashed; color: var(--muted); }
-.tool-chip.is-refused svg.icon { color: var(--warn); }
-.tool-chip.is-running { cursor: default; color: var(--muted); }
-.tool-chip.is-running svg.icon { color: var(--accent); animation: chat-pulse 1.2s infinite ease-in-out; }
-.tool-cost { padding-top: var(--s2); border-top: 1px solid var(--border); }
-@media (prefers-reduced-motion: reduce) { .tool-chip.is-running svg.icon { animation: none; } }
-
-/* The Chat / Developer switch in the chat header */
-.mode-switch { flex: none; }
-.mode-switch button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; }
-.mode-switch button svg.icon { flex: none; }
-@media (max-width: 1000px) {
-  .mode-switch button { padding: 3px 7px; }
-  .mode-switch .mode-label { display: none; }
-  /* The switch needs room the chat title can give up (it already ends in "…"). */
-  .chat-head-tools:has(.mode-switch) { flex: none; max-width: none; }
-  .chat-head-tools:has(.mode-switch) .model-picker select { max-width: 124px; }
-}
-
-/* The folders bar above the message box (Developer mode) */
-.dev-bar { display: grid; gap: 4px; margin-bottom: var(--s2); padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--r);
-  background: var(--surface); }
-.dev-bar[hidden] { display: none; }
-.dev-bar-row { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
-.dev-bar-label { flex: none; font-size: var(--t-xs); font-weight: 600; color: var(--accent); }
-.dev-folders { flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
-.dev-folder { display: inline-flex; align-items: center; gap: 4px; flex: none; max-width: 220px; padding: 1px 2px 1px 8px;
-  border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); font-size: var(--t-xs); color: var(--text-2); }
-.dev-folder svg.icon { flex: none; color: var(--muted); }
-.dev-folder-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.dev-folder-x { display: inline-grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%;
-  background: none; color: var(--muted); cursor: pointer; }
-.dev-folder-x svg.icon { width: 11px; height: 11px; }
-.dev-folder-x:hover { background: var(--surface-3); color: var(--bad); }
-.dev-none { font-size: var(--t-xs); color: var(--muted); }
-.btn-ghost { background: none; border-color: transparent; color: var(--text-2); flex: none; }
-.btn-ghost:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
-.btn svg.icon { flex: none; }
-.dev-bar-note { margin: 0; font-size: var(--t-xs); color: var(--muted); }
-.dev-bar-note.is-warn { color: var(--warn); }
-.dev-bar-note[hidden] { display: none; }
-@media (max-width: 900px) { .dev-bar-row .btn-ghost span { display: none; } }
-
-/* Attach from folders */
+/* ---- Attach from folders dialog ---- */
 .browse-dialog .preview-body { grid-template-rows: auto auto minmax(0, 1fr); }
 .browse-bar { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
 .browse-where { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: var(--t-sm); }
@@ -230,7 +152,7 @@
 .browse-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .browse-size { flex: none; color: var(--muted); font-size: var(--t-xs); }
 
-/* "What was sent" */
+/* ---- "What was sent" dialog ---- */
 .sent-dialog { width: min(880px, calc(100vw - 48px)); }
 .sent-dialog .preview-body { display: block; overflow: auto; padding-right: 4px; scrollbar-width: thin; }
 .sent-dialog .preview-body > * + * { margin-top: var(--s4); }
@@ -263,14 +185,80 @@
 .sent-calls .sent-details { flex-basis: 100%; }
 .sent-call-name { font-weight: 500; }
 .sent-args { font: var(--t-xs) var(--font-mono); color: var(--text-2); overflow-wrap: anywhere; }
-.btn-link { background: none; border-color: transparent; color: var(--accent); padding: 0 4px; }
-.btn-link:hover:not(:disabled) { background: none; text-decoration: underline; }
 @media (max-width: 900px) {
   .sent-file, .sent-msg > .sent-details { padding-left: 0; }
   .sent-file-name { max-width: 60%; }
 }
 
-/* Settings › Skills and Developer */
+/* ---- Settings: text inputs ---- */
+.set-input { width: 100%; font: inherit; font-size: var(--t-sm); font-family: var(--font-mono); color: var(--text); background: var(--bg);
+  border: 1px solid var(--border-strong); border-radius: var(--r-sm); padding: 6px 10px; outline: none;
+  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
+.set-input::placeholder { color: var(--muted); }
+.set-input:hover:not(:disabled) { border-color: var(--muted); }
+.set-input:focus { border-color: var(--accent); box-shadow: var(--focus); }
+.set-row-wide .set-input { min-width: 0; }
+@media (min-width: 901px) { .settings-panel .set-row-wide .set-control { flex: 0 1 420px; } }
+
+/* ---- Settings: Usage ---- */
+.usage-row .set-help { overflow-wrap: anywhere; }
+.usage-size { font-weight: 500; white-space: nowrap; }
+.usage-path { font-family: var(--font-mono); font-size: var(--t-xs); color: var(--text-2); overflow-wrap: anywhere; }
+.usage-measured { overflow-wrap: anywhere; }
+.set-bar .btn svg.icon { width: 14px; height: 14px; }
+
+.usage-table-wrap { overflow-x: auto; scrollbar-width: thin; }
+.usage-table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); }
+.usage-table th, .usage-table td { padding: 6px 0 6px var(--s4); border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+.usage-table th:first-child, .usage-table td:first-child { padding-left: 0; text-align: left; }
+.usage-table th { font-weight: 500; font-size: var(--t-xs); color: var(--muted); }
+.usage-table td.usage-model { max-width: 220px; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-size: var(--t-xs); }
+.usage-table tfoot td { border-bottom: 0; font-weight: 600; }
+.usage-table tfoot td.usage-model { font-family: var(--font); font-size: var(--t-sm); }
+.usage-models { display: grid; gap: var(--s3); }
+.usage-more summary { cursor: pointer; color: var(--text-2); font-size: var(--t-sm); }
+.usage-more summary:hover { color: var(--text); }
+.usage-more[open] { display: grid; gap: var(--s3); }
+.usage-more[open] summary { margin-bottom: 0; }
+.usage-kv { display: grid; gap: 3px; padding: var(--s3); border-radius: var(--r-sm); background: var(--surface-2); border: 1px solid var(--border); }
+.usage-kv-title { margin: 0 0 var(--s1); font: 500 var(--t-sm) var(--font-mono); overflow-wrap: anywhere; }
+.usage-kv-row { display: flex; justify-content: space-between; gap: var(--s4); font-size: var(--t-sm); }
+.usage-kv-key { color: var(--muted); }
+.usage-kv-value { text-align: right; }
+.usage-kv .set-help { margin: var(--s1) 0 0; font-size: var(--t-xs); }
+
+/* ---- Settings: Data (import report) ---- */
+.import-report { display: grid; gap: var(--s4); }
+.import-headline { margin: 0; font: 600 var(--t-lg) var(--font-display); }
+.import-headline.has-damage { color: var(--warn); }
+.import-report > .set-help { margin: -8px 0 0; }
+.import-part { display: grid; gap: var(--s2); padding-top: var(--s3); border-top: 1px solid var(--border); }
+.import-part-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px var(--s3); }
+.import-part-title { margin: 0; font: 600 var(--t-md) var(--font); }
+.import-part-summary { color: var(--text-2); font-size: var(--t-sm); }
+.import-files summary { cursor: pointer; color: var(--text-2); font-size: var(--t-sm); }
+.import-files summary:hover { color: var(--text); }
+.import-file-list, .import-settings { list-style: none; margin: var(--s2) 0 0; padding: 0; display: grid; gap: 1px; max-height: 320px; overflow-y: auto; scrollbar-width: thin; }
+.import-file { display: grid; grid-template-columns: 92px minmax(0, 1fr) minmax(0, 1.2fr); align-items: baseline; gap: var(--s3); padding: 4px 0; font-size: var(--t-xs);
+  border-bottom: 1px solid var(--border); }
+.import-file-name { font-family: var(--font-mono); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.import-file-reason { color: var(--muted); overflow-wrap: anywhere; }
+.import-badge { justify-self: start; padding: 0 7px; border-radius: 999px; font-size: 11px; line-height: 18px; white-space: nowrap; background: var(--surface-3); color: var(--text-2); }
+.import-badge.is-imported { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+.import-badge.is-damaged { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+.import-settings { max-height: none; gap: 0; }
+.import-setting { display: grid; gap: 1px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: var(--t-sm); }
+.import-setting-top { display: flex; justify-content: space-between; gap: var(--s3); }
+.import-setting-label { font-weight: 500; overflow-wrap: anywhere; }
+.import-setting-action { color: var(--text-2); white-space: nowrap; }
+.import-setting.is-import .import-setting-action, .import-setting.is-use-local .import-setting-action { color: var(--ok); }
+.import-setting.is-conflict .import-setting-label::after { content: "conflict"; margin-left: 8px; padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 400;
+  color: var(--warn); background: color-mix(in srgb, var(--warn) 15%, transparent); }
+.import-setting.is-skip .import-setting-action { color: var(--warn); }
+.import-setting-detail { color: var(--muted); font-size: var(--t-xs); overflow-wrap: anywhere; }
+@media (max-width: 700px) { .import-file { grid-template-columns: 84px minmax(0, 1fr); } .import-file-reason { grid-column: 2; } }
+
+/* ---- Settings: Skills, Developer and the form dialog ---- */
 .set-buttons { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
 .skill-groups { display: grid; gap: var(--s3); }
 .skill-groups[hidden] { display: none; }
@@ -301,3 +289,6 @@
   .skill-row .set-control { flex-basis: 100%; justify-content: flex-start; }
   .skill-group-skills { padding-left: var(--s2); }
 }
+
+/* ---- Chat self-test isolation probe (never shown: the window is hidden in self-test mode) ---- */
+.selftest-holder { position: fixed; left: -10000px; top: 0; width: 40px; height: 40px; overflow: hidden; }
