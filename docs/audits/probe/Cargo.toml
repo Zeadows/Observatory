@@ -1,0 +1,10 @@
+[package]
+name = "observatory"
+version = "0.0.1"
+edition = "2024"
+publish = false
+[lib]
+path = "src/lib.rs"
+[dependencies]
+eframe = "=0.33.3"
+sysinfo = { version = "=0.37.2", default-features = false, features = ["system"] }
