@@ -6,6 +6,8 @@
 //!
 //! GPU readings come from a supervised `nvidia-smi` loop ([`GpuMonitor`]), also owned here.
 
+use crate::applog;
+use crate::selftest::{self, ChatSelfTest};
 use observatory_core::gpu::{GPU_SOURCE, GpuMonitor, GpuReader, GpuState};
 use observatory_core::history::History;
 use observatory_core::telemetry::{
@@ -13,7 +15,7 @@ use observatory_core::telemetry::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 
@@ -127,15 +129,31 @@ impl TelemetryBridge {
         let collector = SystemCollector::new().with_gpu(gpu.reader());
         let reader_slot: Arc<OnceLock<SnapshotReader>> = Arc::new(OnceLock::new());
         let slot = Arc::clone(&reader_slot);
+        let last_gpu_state: Mutex<Option<String>> = Mutex::new(None);
         let sampler = Sampler::start_with(collector, SAMPLE_INTERVAL, move || {
             if let Some(reader) = slot.get() {
                 let dto = SampleDto::from_snapshot(&reader.snapshot(), &gpu_reader, Instant::now());
+                log_gpu_state(&last_gpu_state, &dto.gpu);
                 // A closed window is not an error worth stopping the sampler for.
                 let _ = app.emit("telemetry", dto);
             }
         })?;
         let _ = reader_slot.set(sampler.reader());
         Ok(Self { sampler, gpu })
+    }
+}
+
+/// Writes one log line when the GPU monitor's state changes (starting, running, unavailable
+/// and why), never one per sample.
+fn log_gpu_state(last: &Mutex<Option<String>>, gpu: &GpuDto) {
+    let now = match &gpu.reason {
+        Some(reason) => format!("{} ({reason})", gpu.state),
+        None => gpu.state.to_owned(),
+    };
+    let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
+    if last.as_deref() != Some(now.as_str()) {
+        applog::info(&format!("nvidia-smi monitor: {now}"));
+        *last = Some(now);
     }
 }
 
@@ -160,6 +178,29 @@ pub struct SelfTest {
     pub started: Instant,
     /// Seconds to keep running after the page reports, to measure idle CPU (0 = skip).
     pub idle_secs: u64,
+    /// The end-to-end chat self-test (`OBSERVATORY_SELFTEST_CHAT`), when it is on.
+    pub chat: Option<Arc<ChatSelfTest>>,
+}
+
+/// What the page is told at start-up: whether it runs in self-test mode and, for the chat
+/// self-test, what to type and which model to pick.
+#[derive(Serialize)]
+pub struct SelfTestMode {
+    enabled: bool,
+    chat: bool,
+    prompt: Option<&'static str>,
+    model: Option<&'static str>,
+}
+
+#[tauri::command]
+pub fn selftest_mode(selftest: State<'_, SelfTest>) -> SelfTestMode {
+    let chat = selftest.out.is_some() && selftest.chat.is_some();
+    SelfTestMode {
+        enabled: selftest.out.is_some(),
+        chat,
+        prompt: chat.then_some(selftest::PROMPT),
+        model: chat.then_some(selftest::MODEL),
+    }
 }
 
 /// What the page observed, sent once in self-test mode.
@@ -173,6 +214,21 @@ pub struct PageReport {
     #[serde(default)]
     pub vram_text: String,
     pub chart_points: u32,
+    // Only the chat self-test sends these (see `js/selftest.js`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_reply_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_saved: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_list_titles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_rendered: Option<bool>,
+    /// Errors the page caught (`window.onerror`, unhandled rejections).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub js_errors: Option<Vec<String>>,
+    /// Why the page gave up on the chat steps, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -182,6 +238,17 @@ struct SelfTestReport<'a> {
     process_tree: ProcessTreeMemory,
     /// CPU used by the whole process tree while idling on the Monitor page.
     idle: Option<IdleCpu>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_verification: Option<Verification>,
+}
+
+/// The chat self-test's verdict: what the page reported checked against the files the app wrote.
+#[derive(Serialize)]
+struct Verification {
+    ok: bool,
+    problems: Vec<String>,
+    /// The log the run wrote (it lives in a temporary folder that is deleted at exit).
+    log_lines: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -275,6 +342,7 @@ pub fn selftest_report(app: AppHandle, selftest: State<'_, SelfTest>, report: Pa
     let seconds_to_report = selftest.started.elapsed().as_secs_f64();
     let process_tree = process_tree_memory();
     let (out, idle_secs) = (out.clone(), selftest.idle_secs);
+    let chat = selftest.chat.clone();
     // Measure idle CPU off the IPC thread, then write the report and exit.
     std::thread::spawn(move || {
         let idle = (idle_secs > 0).then(|| {
@@ -299,17 +367,38 @@ pub fn selftest_report(app: AppHandle, selftest: State<'_, SelfTest>, report: Pa
                 by_process,
             }
         });
+        let chat_verification = chat.map(|chat| {
+            let (problems, log_lines) = chat.verify(&report);
+            Verification {
+                ok: problems.is_empty(),
+                problems,
+                log_lines,
+            }
+        });
+        let failed = chat_verification.as_ref().is_some_and(|v| !v.ok);
+        if let Some(v) = &chat_verification {
+            applog::info(&format!(
+                "self-test chat verification: {}",
+                if v.ok { "ok" } else { "FAILED" }
+            ));
+            for problem in &v.problems {
+                eprintln!("self-test FAILED: {problem}");
+            }
+        }
         let full = SelfTestReport {
             page: &report,
             seconds_to_report,
             process_tree,
             idle,
+            chat_verification,
         };
         let json = serde_json::to_string_pretty(&full).unwrap_or_default();
-        let code = if std::fs::write(&out, json).is_ok() {
-            0
-        } else {
+        let code = if std::fs::write(&out, json).is_err() {
             3
+        } else if failed {
+            4
+        } else {
+            0
         };
         app.exit(code);
     });

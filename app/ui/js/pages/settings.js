@@ -263,6 +263,24 @@ export function startSettings(settings) {
   });
   reasonRow.control.append(reasonToggle.el);
 
+  // About: where the log lives. Shown as text only; nothing here opens or launches anything.
+  const aboutApp = card(general, 'About Observatory');
+  const logRow = row(aboutApp, 'Log folder',
+    'Start-ups, errors and how long each chat reply took are written here. Your messages and replies never are. Each file is capped at 1 MiB; the two older ones are kept.');
+  logRow.row.classList.add('set-row-wide');
+  const logPath = el('div', 'set-path', 'Looking up…');
+  logRow.control.append(logPath);
+  const versionRow = row(aboutApp, 'Version');
+  const versionText = el('div', 'set-help num', '');
+  versionRow.control.append(versionText);
+  api.appInfo().then((info) => {
+    setText(logPath, info.log_dir);
+    logPath.dataset.logDir = info.log_dir; // marks it as read (the self-test looks for it)
+    setText(versionText, info.version);
+  }).catch(() => {
+    setText(logPath, 'Not available');
+  });
+
   // ---- Interface: theme ------------------------------------------------------------------
   const ui = panels.get('interface');
   const look = card(ui, 'Appearance');

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-selftest-mode"
+description = "Enables the selftest_mode command without any pre-configured scope."
+commands.allow = ["selftest_mode"]
+
+[[permission]]
+identifier = "deny-selftest-mode"
+description = "Denies the selftest_mode command without any pre-configured scope."
+commands.deny = ["selftest_mode"]

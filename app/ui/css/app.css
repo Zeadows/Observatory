@@ -483,6 +483,7 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .set-control { flex: none; display: flex; align-items: center; gap: var(--s2); }
 .set-row-wide .set-control { flex: 0 1 340px; min-width: 0; }
 .set-row-wide .set-select { width: 100%; }
+.set-path { font-family: var(--font-mono); font-size: var(--t-xs); overflow-wrap: anywhere; user-select: text; }
 .set-row.is-off .set-label { color: var(--text-2); }
 .set-rec { font-size: var(--t-xs); color: var(--muted); }
 .set-row-field .set-label::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%;

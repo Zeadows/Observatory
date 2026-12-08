@@ -1,0 +1,91 @@
+// The app's end-to-end chat self-test, page side. Only runs when the core says the chat
+// self-test is on (OBSERVATORY_SELFTEST_CHAT, with a fake Ollama and a temporary data folder).
+//
+// It drives the real UI as a person would: opens Chat, picks the model, types into the
+// composer and presses Send, waits for the saved reply to render, then opens Settings. What it
+// saw goes to the core in one `selftest_report`, which checks it against the files it wrote.
+// Every wait has a limit; a step that fails is reported as `chat_error`, never left hanging.
+
+import { navigate } from './shell.js';
+import { caught } from './diag.js';
+
+const STEP_MS = 8000;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const $ = (sel) => document.querySelector(sel);
+
+async function waitFor(label, test, ms = STEP_MS) {
+  const end = performance.now() + ms;
+  for (;;) {
+    const value = test();
+    if (value) return value;
+    if (performance.now() > end) throw new Error(`timed out waiting for ${label}`);
+    await sleep(50);
+  }
+}
+
+/** Opens a page by its route, as the rail does, and waits until it is shown. */
+async function open(route) {
+  navigate(route);
+  try {
+    await waitFor(`the ${route} page`, () => $(`.page[data-page="${route}"]`)?.hidden === false);
+  } catch (err) {
+    const pages = [...document.querySelectorAll('.page[data-page]')].map((p) => `${p.dataset.page}:${p.hidden ? 'hidden' : 'shown'}`);
+    throw new Error(`${err.message} (hash ${location.hash}, pages ${pages.join(' ')})`);
+  }
+}
+
+/**
+ * Runs the chat steps and reports. `monitor.selftest` supplies the Monitor part of the report
+ * (see pages/monitor.js); `mode` is the core's `selftest_mode` answer.
+ */
+export async function runChatSelftest({ tauri, mode, monitor }) {
+  const out = {};
+  let fields = null;
+  try {
+    fields = await waitFor('live Monitor data', () => monitor.selftest.ready() && monitor.selftest.fields(), 15000);
+
+    // 1. Chat, with the model picked from the list.
+    await open('chat');
+    const modelEl = $('#chat-model');
+    await waitFor(`the model ${mode.model}`, () => [...modelEl.options].some((o) => o.value === mode.model));
+    modelEl.value = mode.model;
+    modelEl.dispatchEvent(new Event('change', { bubbles: true }));
+
+    // 2. Type and send, through the composer's own events.
+    const input = $('#chat-input');
+    const send = $('#chat-send');
+    input.focus();
+    input.value = mode.prompt;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await waitFor('the Send button to be ready', () => !send.disabled);
+    send.click();
+
+    // 3. The `saved` event renders the stored reply in place of the live one. Stored messages
+    // carry `data-stored`; the live reply and an interrupted one do not.
+    const reply = await waitFor('the saved reply', () => {
+      const rows = [...document.querySelectorAll('#chat-scroll .msg-assistant[data-stored="true"]')];
+      return rows.find((r) => !r.classList.contains('is-live') && r.querySelector('.msg-body')?.textContent);
+    });
+    out.chat_reply_text = reply.querySelector('.msg-body').textContent;
+    out.chat_saved = true;
+    await waitFor('the composer to be free', () => !send.classList.contains('is-stop'));
+    await waitFor('the chat in the list', () => $('#chat-list .chat-item-title'));
+    out.chat_list_titles = [...document.querySelectorAll('#chat-list .chat-item-title')].map((n) => n.textContent);
+
+    // 4. Settings, with the log folder row that the About card shows.
+    await open('settings');
+    await waitFor('the Settings page to render', () => {
+      const page = $('.page[data-page="settings"]');
+      return page.querySelector('.settings-panel:not([hidden]) .set-card') && page.querySelector('[data-log-dir]')?.dataset.logDir;
+    });
+    out.settings_rendered = true;
+  } catch (err) {
+    out.chat_error = String(err?.message ?? err);
+  }
+  out.chat_saved ??= false;
+  out.settings_rendered ??= false;
+  await sleep(300); // let a late error surface
+  out.js_errors = caught.slice();
+  const base = fields ?? { samples_received: 0, cpu_text: '', ram_text: '', gpu_text: '', vram_text: '', chart_points: 0 };
+  await tauri.core.invoke('selftest_report', { report: { ...base, ...out } }).catch(() => {});
+}

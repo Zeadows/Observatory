@@ -209,6 +209,9 @@ export class ChatView {
     const el = document.createElement('article');
     el.className = 'msg msg-assistant';
     if (msg.id) el.dataset.id = msg.id;
+    // Only a message read back from the core carries `createdAt`: one the page assembled from
+    // the live stream (an interrupted reply) does not. The self-test looks for this.
+    if (msg.createdAt) el.dataset.stored = 'true';
     if (msg.thinking) {
       const r = reasoningBlock(false);
       r.body.append(renderMarkdown(msg.thinking));

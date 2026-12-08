@@ -14,6 +14,7 @@
 //! default model when none is named, the system prompt, the model's thinking switch and its
 //! generation options (see [`crate::settings_service::resolve_setup`]).
 
+use crate::applog::Logger;
 use crate::settings_service::{Setup, resolve_setup};
 use observatory_chats::{
     AssistantReply, Chat, ChatError, ChatStore, ChatSummary, JsonObject, JsonValue, Message,
@@ -27,6 +28,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
 /// LOCAL's `MAX_MESSAGE_CHARS`.
 pub const MAX_MESSAGE_CHARS: usize = 200_000;
@@ -128,6 +130,8 @@ pub struct ChatService {
     client: OllamaClient,
     config: StreamConfig,
     running: Running,
+    /// Where turns are logged (ids, model, timings, counts; never any text).
+    log: Option<Arc<Logger>>,
 }
 
 fn store_error(e: ChatError) -> String {
@@ -327,7 +331,14 @@ impl ChatService {
             client,
             config,
             running: Arc::default(),
+            log: None,
         }
+    }
+
+    /// Logs every finished turn to `log`.
+    pub fn with_logger(mut self, log: Arc<Logger>) -> Self {
+        self.log = Some(log);
+        self
     }
 
     #[cfg(test)]
@@ -664,6 +675,44 @@ impl ChatService {
         Ok(start)
     }
 
+    /// One log line per turn: ids, how it ended, timings and token counts. Never the text of
+    /// the message or the reply, and for a failure only its kind.
+    fn log_turn(
+        &self,
+        chat_id: &str,
+        model: &str,
+        wall_ms: u128,
+        outcome: &observatory_ollama::TurnOutcome,
+    ) {
+        let Some(log) = &self.log else { return };
+        let s = &outcome.stats;
+        let n = |v: Option<u64>| v.map_or_else(|| "-".to_owned(), |v| v.to_string());
+        let rate = s
+            .decode_tokens_per_sec
+            .map_or_else(|| "-".to_owned(), |r| format!("{r:.1}"));
+        let failure = outcome
+            .error
+            .as_ref()
+            .map(|e| format!(" error_kind={:?}", e.kind))
+            .unwrap_or_default();
+        let line = format!(
+            "chat turn: chat={chat_id} model={model} finish={:?} wall_ms={wall_ms} ttft_ms={} total_ms={} load_ms={} prompt_eval_ms={} eval_ms={} prompt_tokens={} output_tokens={} tokens_per_sec={rate}{failure}",
+            outcome.reason,
+            n(s.time_to_first_token_ms),
+            n(s.total_ms),
+            n(s.load_ms),
+            n(s.prompt_eval_ms),
+            n(s.eval_ms),
+            n(s.prompt_tokens),
+            n(s.output_tokens),
+        );
+        if outcome.reason == FinishReason::Failed {
+            log.warn(&line);
+        } else {
+            log.info(&line);
+        }
+    }
+
     fn run_turn(
         &self,
         chat_id: &str,
@@ -674,6 +723,7 @@ impl ChatService {
         mut sink: Sink,
     ) {
         let started_at = now_iso();
+        let started = Instant::now();
         let mut content = String::new();
         let mut thinking = String::new();
         let outcome = self
@@ -686,6 +736,13 @@ impl ChatService {
                 }
                 sink(serde_json::to_value(&event).unwrap_or(Value::Null));
             });
+
+        self.log_turn(
+            chat_id,
+            &setup.details.name,
+            started.elapsed().as_millis(),
+            &outcome,
+        );
 
         // As LOCAL: stats only when Ollama finished the reply; a stop keeps the partial text.
         let context_limit = setup.context_limit;
@@ -735,7 +792,13 @@ impl ChatService {
             })),
             // Deleted while the reply was being written: there is nothing to save it into.
             Ok(None) => {}
-            Err(e) => eprintln!("Could not save the reply in chat {chat_id}: {e}"),
+            Err(e) => {
+                let text = format!("Could not save the reply in chat {chat_id}: {e}");
+                eprintln!("{text}");
+                if let Some(log) = &self.log {
+                    log.error(&text);
+                }
+            }
         }
     }
 }
