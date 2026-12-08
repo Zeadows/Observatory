@@ -43,7 +43,7 @@ and waits only for the owner's visual acceptance:
 - **2a done** (tag `milestone/phase2a-ollama`): `crates/observatory-ollama`, a loopback-only
   Ollama client (discovery, unload, streaming `/api/chat` as normalised `ChatEvent`s, cancel,
   first-byte/stall timeouts, busy-retry). Not yet wired into the app.
-- **2b next: chat storage in LOCAL's v1 format**, in Rust. From `S:\AI\LOCALpp\server\storage\chats.js`:
+- **2b next: chat storage in LOCAL's v1 format**, in Rust. From `S:\AI\LOCAL\app\server\storage\chats.js`:
   one `<id>.json` per chat in `<data>/chats`, ids `^[a-f0-9]{24}$` (message ids 16 hex),
   `{version:1, id, title, titleSetByUser, model, createdAt, updatedAt, messages:[]}`,
   pretty-printed, written atomically (temp file + rename, retry on Windows EPERM/EBUSY), one
@@ -53,7 +53,7 @@ and waits only for the owner's visual acceptance:
   stopped/error state (see `routes/chat-stream.js` ~line 250). Keep unknown fields when
   rewriting a file (lossless import). Never write to LOCAL's own data folder; import by copy.
 - 2c: wire chat into the app (Tauri commands + a `Channel` for `ChatEvent`s) and port LOCAL's
-  chat UI (`S:\AI\LOCALpp\public`) into a Chat page. 2d: settings, attachments, skills,
+  chat UI (`S:\AI\LOCAL\app\public`) into a Chat page. 2d: settings, attachments, skills,
   developer tools, side chat, HTML preview.
 
 ### Branches and rollback points
