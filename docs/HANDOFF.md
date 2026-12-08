@@ -80,7 +80,22 @@ and waits only for the owner's visual acceptance:
   only shown by the list's dot; thinking is sent as off (LOCAL's default) until settings
   exist; links copy instead of opening.
 - 2d: settings, attachments, skills,
-  developer tools, side chat, HTML preview.
+  developer tools, side chat, HTML preview. Split into 2d-1 settings (+ 2c follow-ups),
+  2d-2 attachments, 2d-3 skills, 2d-4 developer mode, 2d-5 side chat / HTML preview / usage /
+  import from LOCAL.
+- **PDF decision (owner, 2026-12-09, verified):** bundle pdf.js (`pdfjs-dist` 6.5.438,
+  Apache-2.0, the copy LOCAL already uses; copy it from `S:\AI\LOCAL\app\node_modules\pdfjs-dist`,
+  only the files needed for text extraction, plus its LICENSE). Why: battle-tested, same results
+  as LOCAL, no Rust crate. Rust options were weaker: lopdf has no text extraction, pdf-extract
+  misses complex layouts, pdf_oxide is pre-1.0 and its quality figures are its own.
+  Security conditions, all required:
+  - 6.5.438 is past both known "malicious PDF runs JavaScript" fixes: CVE-2024-4367, fixed in
+    4.2.67, and CVE-2026-16633, fixed in 6.2.108.
+  - Text extraction only, never rendering.
+  - `isEvalSupported: false` and `disableFontFace: true`, as LOCAL does.
+  - Parsing runs in pdf.js's Web Worker, which has no access to Tauri commands.
+  - Keep the CSP change to `worker-src 'self'` only; no `unsafe-eval`.
+  - Check pdf.js advisories before any version change.
 
 ### Branches and rollback points
 
