@@ -69,8 +69,17 @@ and waits only for the owner's visual acceptance:
   assistant adds `thinking`, `stats` (+`contextLimit`), `lookups`, `skills`, `skillCost`,
   stopped/error state (see `routes/chat-stream.js` ~line 250). Keep unknown fields when
   rewriting a file (lossless import). Never write to LOCAL's own data folder; import by copy.
-- 2c: wire chat into the app (Tauri commands + a `Channel` for `ChatEvent`s) and port LOCAL's
-  chat UI (`S:\AI\LOCAL\app\public`) into a Chat page. 2d: settings, attachments, skills,
+- **2c built** (tag `milestone/phase2c-chat`), contract in
+  `docs/architecture/2026-12-09-phase2c-chat-contract.md`. Rust: `app/src-tauri/src/chat_service.rs`
+  (logic, tested against a fake Ollama) + `chat_bridge.rs` (thin commands). Chats live in
+  `%APPDATA%\local.observatory.app\chats`. UI: `app/ui/js/chat/*` + `pages/chat.js`, ported
+  from `S:\AI\LOCAL\app\public`. **Not yet tried against the real Ollama** (tests never chat
+  with it): the owner does the first real conversation. Known follow-ups: stored stats only
+  have LOCAL's keys, so time to first token and tokens/s show only live (add them as extra
+  stored keys); `chat_get` has no `busy` flag, so a reply still running in a chat you left is
+  only shown by the list's dot; thinking is sent as off (LOCAL's default) until settings
+  exist; links copy instead of opening.
+- 2d: settings, attachments, skills,
   developer tools, side chat, HTML preview.
 
 ### Branches and rollback points
