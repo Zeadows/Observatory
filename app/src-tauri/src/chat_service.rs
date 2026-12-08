@@ -13,15 +13,22 @@
 //! Since 2d-1 a turn uses the settings as LOCAL's `resolveModel` and `makeRequest` do: the
 //! default model when none is named, the system prompt, the model's thinking switch and its
 //! generation options (see [`crate::settings_service::resolve_setup`]).
+//!
+//! Since 2d-2 a message may carry attachments (upload ids, LOCAL's `resolveNewAttachments`
+//! and `markSent`); the history sent to Ollama includes their text and images
+//! ([`crate::upload_service::expand_history`]). Uploads live beside the chats, in
+//! `<data>/uploads`.
 
 use crate::settings_service::{Setup, resolve_setup};
+use crate::upload_service::{self, ALREADY_SENT, MISSING};
 use observatory_chats::{
     AssistantReply, Chat, ChatError, ChatStore, ChatSummary, JsonObject, JsonValue, Message,
-    SettingsStore, default_title, is_valid_chat_id, is_valid_message_id, new_message_id, now_iso,
+    SentMark, SettingsStore, UploadStore, default_title, is_valid_chat_id, is_valid_message_id,
+    new_message_id, now_iso,
 };
 use observatory_ollama::{
-    CancelToken, ChatEvent, ChatRequestInput, FinishReason, HistoryMessage, OllamaClient,
-    OllamaError, StreamConfig, TurnStats, build_chat_request,
+    CancelToken, ChatEvent, ChatRequestInput, FinishReason, OllamaClient, OllamaError,
+    StreamConfig, TurnStats, build_chat_request,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -124,6 +131,7 @@ struct TurnPlan {
 
 pub struct ChatService {
     store: ChatStore,
+    uploads: UploadStore,
     settings: Arc<SettingsStore>,
     client: OllamaClient,
     config: StreamConfig,
@@ -135,17 +143,22 @@ fn store_error(e: ChatError) -> String {
 }
 
 /// JavaScript's `String.length`: UTF-16 units.
-fn js_len(s: &str) -> usize {
+pub(crate) fn js_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
-fn js_is_blank(s: &str) -> bool {
+pub(crate) fn js_is_blank(s: &str) -> bool {
     s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
         .is_empty()
 }
 
 /// LOCAL's `v.text`: too long, then empty (unless allowed).
-fn check_text(value: &str, name: &str, max: usize, allow_empty: bool) -> Result<(), String> {
+pub(crate) fn check_text(
+    value: &str,
+    name: &str,
+    max: usize,
+    allow_empty: bool,
+) -> Result<(), String> {
     if js_len(value) > max {
         return Err(format!("{name} is too long (max {max} characters)"));
     }
@@ -202,42 +215,6 @@ fn title_source(content: &str, attachments: &[JsonValue]) -> String {
     } else {
         content.to_owned()
     }
-}
-
-/// The conversation as sent to Ollama (LOCAL's `expandHistory` without uploads): every message
-/// in order; `build_chat_request` keeps user turns and non-empty assistant turns only and never
-/// re-sends reasoning. Attachments are not available in this app yet, so each one is named in
-/// a note instead of its contents.
-pub fn history_of(chat: &Chat) -> Vec<HistoryMessage> {
-    chat.messages()
-        .iter()
-        .map(|m| {
-            let mut content = m.content().to_owned();
-            if m.role() == "user" && !m.attachments().is_empty() {
-                let mut parts: Vec<String> = m
-                    .attachments()
-                    .iter()
-                    .map(|a| {
-                        format!(
-                            "[The user attached a file, \"{}\", but it is not available in this app.]",
-                            attachment_name(a).replace('"', "'")
-                        )
-                    })
-                    .collect();
-                parts.push(content);
-                content = parts
-                    .into_iter()
-                    .filter(|s| !js_is_blank(s))
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-            }
-            HistoryMessage {
-                role: m.role().to_owned(),
-                content,
-                images: Vec::new(),
-            }
-        })
-        .collect()
 }
 
 /// LOCAL's stored stats: its `streamChat` keys, in its order (`contextLimit` is added when the
@@ -321,8 +298,11 @@ impl ChatService {
         client: OllamaClient,
         config: StreamConfig,
     ) -> Self {
+        // `<data>/chats` → `<data>/uploads`, as LOCAL keeps them.
+        let uploads = UploadStore::new(store.dir().parent().unwrap_or(store.dir()));
         Self {
             store,
+            uploads,
             settings,
             client,
             config,
@@ -333,6 +313,11 @@ impl ChatService {
     #[cfg(test)]
     pub fn store(&self) -> &ChatStore {
         &self.store
+    }
+
+    /// Attached files (the upload commands use the same store).
+    pub fn uploads(&self) -> &UploadStore {
+        &self.uploads
     }
 
     // ---- Models and the chat list -------------------------------------------------------
@@ -419,10 +404,14 @@ impl ChatService {
     }
 
     /// Deletes a chat, stopping its reply first if one is running. `false` if it did not exist.
+    /// Its attached files go with it (LOCAL's `deleteForChat`).
     pub fn delete(&self, id: &str) -> Result<bool, String> {
         check_chat_id(id)?;
         self.stop(id);
-        self.store.delete(id).map_err(store_error)
+        let deleted = self.store.delete(id).map_err(store_error)?;
+        // The chat is gone either way; a file that could not be removed is only disk space.
+        let _ = self.uploads.delete_for_chat(id);
+        Ok(deleted)
     }
 
     /// Stops the chat's running reply. `true` if one was running.
@@ -468,8 +457,10 @@ impl ChatService {
         Ok(resolve_setup(&settings, details))
     }
 
-    /// Sends a message (creating the chat when `chat_id` is `None`) and starts the reply.
-    /// Returns the `start` event once it has been sent.
+    /// Sends a message without files (creating the chat when `chat_id` is `None`) and starts
+    /// the reply. Returns the `start` event once it has been sent. The app itself calls
+    /// [`Self::send_with_files`].
+    #[cfg(test)]
     pub fn send(
         self: &Arc<Self>,
         chat_id: Option<&str>,
@@ -477,7 +468,22 @@ impl ChatService {
         model: &str,
         sink: Sink,
     ) -> Result<Value, String> {
-        check_message(content, false)?;
+        self.send_with_files(chat_id, content, model, &[], sink)
+    }
+
+    /// [`Self::send`] with attachments (upload ids), as LOCAL's send route: the files are
+    /// checked first, the message may then be empty, the files are marked sent in this chat
+    /// and the message stores their public descriptions.
+    pub fn send_with_files(
+        self: &Arc<Self>,
+        chat_id: Option<&str>,
+        content: &str,
+        model: &str,
+        attachments: &[String],
+        sink: Sink,
+    ) -> Result<Value, String> {
+        let files = upload_service::resolve_new(&self.uploads, attachments)?;
+        check_message(content, !files.is_empty())?;
         let setup = self.resolve_model(model)?;
         let chat = match chat_id {
             None => self
@@ -493,7 +499,20 @@ impl ChatService {
             }
         };
         let guard = self.claim(chat.id())?;
-        let message = Message::user(content, Vec::new());
+        let mut metas = Vec::with_capacity(files.len());
+        for file in &files {
+            match self
+                .uploads
+                .mark_sent(file.id(), chat.id())
+                .map_err(store_error)?
+            {
+                SentMark::Marked(upload) => metas.push(JsonValue::Object(upload.public_meta())),
+                SentMark::Missing => return Err(MISSING.to_owned()),
+                SentMark::AlreadySent => return Err(ALREADY_SENT.to_owned()),
+            }
+        }
+        let title = default_title(&title_source(content, &metas));
+        let message = Message::user(content, metas);
         let saved = message.clone();
         let chat = self
             .store
@@ -501,7 +520,7 @@ impl ChatService {
                 c.messages_mut().push(saved);
                 let users = c.messages().iter().filter(|m| m.role() == "user").count();
                 if !c.title_set_by_user() && users == 1 {
-                    c.set_title(&default_title(content));
+                    c.set_title(&title);
                 }
                 true
             })
@@ -630,7 +649,11 @@ impl ChatService {
         let setup = &plan.setup;
         let request = build_chat_request(&ChatRequestInput {
             model: setup.details.name.clone(),
-            history: history_of(&plan.chat),
+            history: upload_service::expand_history(
+                &self.uploads,
+                &plan.chat,
+                setup.details.vision,
+            ),
             system_prompt: Some(setup.system_prompt.clone()),
             think: setup.think,
             supports_thinking: setup.details.thinking,

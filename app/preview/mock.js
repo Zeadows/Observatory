@@ -31,6 +31,15 @@
 //   'thinkon'  thinking is switched on for qwen3:8b
 //   'linkmenu' with 'open': right-click the first link in a reply
 //
+// Attachments (2d-2; shapes from the 2d-2 section of the contract):
+//   'files'    the newest chat has a question with an image, a PDF and a text file attached
+//              (use with 'open'; click a chip for the preview)
+//   'attach'   drop four files on the chat: an image, a PDF (read by the page's real extraction
+//              code against a stand-in for pdf.js), a Rust file and a .zip (refused)
+//   'pdfhalt'  with 'attach': the PDF stops at page 10 of 24 (the "reading PDF" state)
+//   'drop'     a file is being dragged over the chat (the drop zone)
+//   'preview'  with 'files' + 'open': open the PDF chip's preview
+//
 // Settings (route "settings"; shapes from the 2d-1 section of the contract):
 //   'light' / 'dark'   the saved theme (default: system)
 //   'smodel' / 'sgen' / 'sui'   open the Model, Generation or Interface tab (default: General)
@@ -131,6 +140,90 @@
     return clone();
   }
 
+  // ---- attachments (upload_add / upload_text / upload_image / upload_delete) ----
+  const uploads = new Map(); // id → { meta, text, bytes }
+  const uploadId = () => { seq += 1; return seq.toString(16).padStart(24, 'c'); };
+  const PDF_PAGE = (n) => [{ str: `Q3 report, page ${n}`, hasEOL: true },
+    { str: 'Revenue grew 12% on the quarter; ', hasEOL: false }, { str: 'costs stayed flat.', hasEOL: true }];
+  // A stand-in for pdf.js (bundle.py points the page's import at it): 24 pages, read slowly.
+  window.__MOCK_PDFJS__ = {
+    GlobalWorkerOptions: {},
+    PDFWorker: class { destroy() {} },
+    worker: () => ({ addEventListener() {}, terminate() {} }),
+    getDocument() {
+      const doc = {
+        numPages: 24,
+        getPage: (n) => new Promise((resolve) => {
+          if (has('pdfhalt') && n === 10) return; // stays "reading" for the screenshot
+          setTimeout(() => resolve({ getTextContent: async () => ({ items: PDF_PAGE(n) }), cleanup() {} }), 4);
+        }),
+      };
+      return { promise: Promise.resolve(doc), destroy: async () => {} };
+    },
+  };
+  /** A whiteboard photo, drawn here: PNG bytes. */
+  async function sampleImage(w = 960, h = 640) {
+    const c = new OffscreenCanvas(w, h);
+    const g = c.getContext('2d');
+    const bg = g.createLinearGradient(0, 0, w, h);
+    bg.addColorStop(0, '#f4f1ea'); bg.addColorStop(1, '#dcd6ca');
+    g.fillStyle = bg; g.fillRect(0, 0, w, h);
+    const notes = [['#ffd84d', 90, 120], ['#ff9ec4', 330, 90], ['#8fd6ff', 580, 150], ['#a8e6a1', 200, 360], ['#ffd84d', 520, 380]];
+    for (const [col, x, y] of notes) {
+      g.fillStyle = 'rgb(0 0 0 / .12)'; g.fillRect(x + 6, y + 8, 170, 150);
+      g.fillStyle = col; g.fillRect(x, y, 170, 150);
+      g.fillStyle = 'rgb(40 40 60 / .55)';
+      for (let i = 0; i < 4; i++) g.fillRect(x + 18, y + 30 + i * 26, 110 - i * 14, 7);
+    }
+    g.strokeStyle = '#2b5fd9'; g.lineWidth = 6; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(260, 200); g.lineTo(330, 170); g.moveTo(500, 170); g.lineTo(580, 220); g.stroke();
+    const blob = await c.convertToBlob({ type: 'image/png' });
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+  const b64bytes = (data) => Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0));
+  const sniff = (b) => {
+    const head = String.fromCharCode(...b.slice(0, 1029));
+    if (head.indexOf('%PDF-') !== -1 && head.indexOf('%PDF-') < 1024) return 'pdf';
+    if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'png';
+    if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpeg';
+    return null;
+  };
+  function keepUpload({ name, bytes, kind, mime, text = '', truncated = false, pages = null, width = null, height = null }) {
+    const id = uploadId();
+    const meta = { id, name, kind, mime, size: bytes.length, pages, chars: text.length, truncated, width, height };
+    uploads.set(id, { meta, text, bytes, sent: false });
+    return meta;
+  }
+  async function addUpload({ name, data, pdf }) {
+    const bytes = b64bytes(data);
+    if (!bytes.length) return reject('That file is empty.');
+    const fmt = sniff(bytes);
+    if (fmt === 'pdf') {
+      if (!pdf) return reject('This PDF could not be read.');
+      if (!pdf.text.trim()) return reject('This PDF has no text to read. It is probably scanned pages (pictures of text). Try a screenshot of the page instead.');
+      return { attachment: keepUpload({ name, bytes, kind: 'pdf', mime: 'application/pdf', text: pdf.text, truncated: pdf.truncated, pages: pdf.pages }) };
+    }
+    if (fmt) {
+      const dv = new DataView(bytes.buffer);
+      const size = fmt === 'png' && bytes.length > 24 ? [dv.getUint32(16), dv.getUint32(20)] : [null, null];
+      return { attachment: keepUpload({ name, bytes, kind: 'image', mime: `image/${fmt}`, width: size[0], height: size[1] }) };
+    }
+    let text;
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { text = null; }
+    if (text === null || text.includes('\0')) return reject("This kind of file can't be read here. PDFs, images, and text or code files work.");
+    if (!text.trim()) return reject('That file has no text in it.');
+    return { attachment: keepUpload({ name, bytes, kind: 'text', mime: 'text/plain', text: text.replace(/\r\n?/g, '\n') }) };
+  }
+  const sampleFiles = has('files') ? (async () => {
+    const img = keepUpload({ name: 'whiteboard.png', bytes: await sampleImage(), kind: 'image', mime: 'image/png', width: 960, height: 640 });
+    const pdfText = Array.from({ length: 24 }, (_, i) => `--- Page ${i + 1} ---\nQ3 report, page ${i + 1}\nRevenue grew 12% on the quarter; costs stayed flat.`).join('\n\n');
+    const pdf = keepUpload({ name: 'Q3 report (final).pdf', bytes: new Uint8Array(842000), kind: 'pdf', mime: 'application/pdf', text: pdfText, pages: 24 });
+    const code = 'fn main() {\n    let total: u32 = [12, 30].iter().sum();\n    println!("{total}");\n}\n';
+    const txt = keepUpload({ name: 'totals.rs', bytes: new TextEncoder().encode(code), kind: 'text', mime: 'text/plain', text: code });
+    for (const m of [img, pdf, txt]) uploads.get(m.id).sent = true;
+    return [img, pdf, txt];
+  })() : null;
+
   const store = new Map();
   const add = (c) => store.set(c.id, c);
   if (MODE !== 'chatempty') {
@@ -158,6 +251,16 @@
     add(chat('Trip packing list', 45 * DAY, [user('Packing list for 4 days in Lisbon', now - 45 * DAY)]));
     add(chat('Budget spreadsheet formulas', 80 * DAY, [user('SUMIFS help', now - 80 * DAY)]));
   }
+  const filesChat = has('files') ? sampleFiles.then((metas) => {
+    const t = now - 2 * 60e3;
+    const c = chat('Whiteboard photo and the Q3 report', 2 * 60e3, [
+      { ...user('What does the whiteboard say, and does it match the Q3 report?', t - 30e3), attachments: metas },
+      reply('The whiteboard lists **five goals**. Two match the report: revenue up 12 % and flat costs. '
+        + 'The other three (hiring, the new office, the launch date) are not in it.', t - 20e3, { model: 'gemma3:12b' }),
+    ]);
+    add(c);
+    return c;
+  }) : Promise.resolve(null);
 
   const summary = (c, snippet = null) => ({ id: c.id, title: c.title, model: c.model, updated_at: c.updatedAt, created_at: c.createdAt,
     message_count: c.messages.length, snippet });
@@ -232,6 +335,7 @@
         if (MODE === 'offline') return { reachable: false, version: null, models: [], error: 'Connection refused at http://127.0.0.1:11434' };
         return { reachable: true, version: '0.12.3', models: MODE === 'nomodels' ? [] : MODELS, error: null };
       case 'chats_list': {
+        await filesChat;
         const q = (a.query ?? '').trim().toLowerCase();
         if (!q) return sorted().map((c) => summary(c));
         return sorted().flatMap((c) => {
@@ -260,6 +364,22 @@
         loadedModels = loadedModels.filter((m) => m.name !== a.name);
         return true;
       case 'open_external': return null;
+      case 'upload_add': return addUpload(a);
+      case 'upload_text': {
+        const u = uploads.get(a.id);
+        return u ? { attachment: u.meta, text: u.text } : reject('Attachment not found');
+      }
+      case 'upload_image': {
+        const u = uploads.get(a.id);
+        if (!u) return reject('Attachment not found');
+        return u.meta.kind === 'image' ? u.bytes.slice().buffer : reject('Only images can be shown');
+      }
+      case 'upload_delete': {
+        const u = uploads.get(a.id);
+        if (!u) return reject('Attachment not found');
+        if (u.sent) return reject('This file is part of a sent message. Delete the chat to remove it.');
+        return uploads.delete(a.id);
+      }
       case 'chat_rename': {
         const c = store.get(a.id);
         if (!c) return reject('That chat no longer exists.');
@@ -290,6 +410,8 @@
           if (c.messages.at(-1)?.role === 'assistant') c.messages.pop();
         } else {
           userMessage = user(a.content, Date.now());
+          const files = (a.attachments ?? []).map((id) => uploads.get(id)).filter(Boolean);
+          if (files.length) userMessage.attachments = files.map((u) => { u.sent = true; return u.meta; });
           c.messages.push(userMessage);
         }
         c.updatedAt = iso(Date.now());
@@ -304,7 +426,9 @@
   function autoplay() {
     const later = (ms, fn) => setTimeout(fn, ms);
     const first = () => document.querySelector('.chat-item .chat-open');
-    if (has('open')) later(40, () => first()?.click());
+    // The list may wait for the sample files ('files'): click once it is there.
+    const openFirst = (tries = 40) => (first() ? first().click() : tries > 0 && later(10, () => openFirst(tries - 1)));
+    if (has('open')) later(40, () => openFirst());
     if (has('open') && has('edit')) later(120, () => [...document.querySelectorAll('.msg-user .icon-btn[aria-label="Edit"]')].find((b) => !b.hidden)?.click());
     if (has('open') && has('scroll')) later(160, () => { document.querySelector('#chat-scroll').scrollTop = 0; });
     if (has('search')) later(40, () => { const s = document.querySelector('#chat-search'); s.value = 'rust';
@@ -323,6 +447,26 @@
         if (!link) return;
         const r = link.getBoundingClientRect();
         link.dispatchEvent(new MouseEvent('contextmenu', { clientX: r.left + 10, clientY: r.bottom + 2, bubbles: true, cancelable: true }));
+      });
+    }
+    const pdfChip = () => document.querySelector('.msg-attachments .att-chip[data-kind="pdf"]');
+    const openPreview = (tries = 60) => (pdfChip() ? pdfChip().click() : tries > 0 && later(5, () => openPreview(tries - 1)));
+    if (has('open') && has('preview')) later(40, () => openPreview());
+    const dropFiles = (type, files) => {
+      const dt = new DataTransfer();
+      for (const f of files) dt.items.add(f);
+      document.querySelector('.chat-main').dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
+    };
+    if (has('drop')) later(60, () => dropFiles('dragenter', [new File(['x'], 'notes.txt', { type: 'text/plain' })]));
+    if (has('attach')) {
+      const png = sampleImage(1280, 860); // drawn while the page starts
+      later(30, async () => {
+        dropFiles('drop', [
+          new File([await png], 'whiteboard.png', { type: 'image/png' }),
+          new File(['%PDF-1.7\n% stand-in bytes\n'], 'Q3 report (final).pdf', { type: 'application/pdf' }),
+          new File(['fn main() {\n    println!("hello");\n}\n'], 'main.rs', { type: '' }),
+          new File([new Uint8Array([0x50, 0x4b, 3, 4, 0, 0, 0xff, 0xfe])], 'holiday photos.zip', { type: 'application/zip' }),
+        ]);
       });
     }
     if (has('rename')) later(60, () => document.querySelector('.chat-item .icon-btn')?.click());

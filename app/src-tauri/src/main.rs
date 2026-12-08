@@ -21,6 +21,8 @@ mod settings_service;
 mod telemetry_bridge;
 #[cfg(test)]
 mod test_support;
+mod upload_bridge;
+mod upload_service;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -55,6 +57,10 @@ fn main() {
             settings_bridge::models_loaded,
             settings_bridge::models_unload,
             settings_bridge::open_external,
+            upload_bridge::upload_add,
+            upload_bridge::upload_text,
+            upload_bridge::upload_image,
+            upload_bridge::upload_delete,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

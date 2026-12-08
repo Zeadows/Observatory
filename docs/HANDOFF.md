@@ -90,6 +90,17 @@ and waits only for the owner's visual acceptance:
   **Not yet tried against the real Ollama or in the real window** (tests use a fake Ollama;
   renders are preview-mock only). Not ported: Usage, Skills and Developer tabs, "Delete all
   chats".
+- **2d-2 built** (attachments): LOCAL's uploads in Rust (`crates/observatory-chats/src/uploads.rs`
+  + `base64.rs`, stored at `%APPDATA%\local.observatory.app\uploads` in LOCAL's layout),
+  `app/src-tauri/src/upload_service.rs` + `upload_bridge.rs` (`upload_add/text/image/delete`,
+  `chat_send` gains `attachments`), model input as LOCAL's `expandHistory`. UI:
+  `chat/attachfmt.js` (pure, tested), `chat/pdftext.js` (pdf.js in its own worker, vendored in
+  `app/ui/vendor/pdfjs`), `chat/attachments.js` (tray, chips, preview). CSP gains
+  `worker-src 'self'` only; the window has `dragDropEnabled: false` for HTML5 drops. Contract: the
+  2d-2 section of the chat contract. **Not yet tried in the real window**: real pdf.js
+  extraction, CJK character-map fetching from the worker, drag and drop and paste were checked
+  only in the preview with a pdf.js stand-in. Preview flags: `+files` (with `+open`, `+preview`),
+  `+attach`, `+pdfhalt`, `+drop`.
 - 2d: settings, attachments, skills,
   developer tools, side chat, HTML preview. Split into 2d-1 settings (+ 2c follow-ups),
   2d-2 attachments, 2d-3 skills, 2d-4 developer mode, 2d-5 side chat / HTML preview / usage /

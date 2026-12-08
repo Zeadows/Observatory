@@ -2,7 +2,8 @@
 // Chat list with search, rename and delete; a conversation per chat, built once and patched;
 // streaming replies with reasoning, stop, edit the last message, regenerate and copy; a model
 // picker with the model's thinking switch; the context meter and its "start a new chat"
-// banner. Chats go through chat/api.js, settings through settings/store.js (the contract in
+// banner; attachments (chat/attachments.js: attach button, paste, drag and drop, chips and
+// their preview). Chats go through chat/api.js, settings through settings/store.js (the contract in
 // docs/architecture/2026-12-09-phase2c-chat-contract.md).
 //
 // Live-view rule (as on the Monitor): stream events only update the turn's state; the reply is
@@ -19,6 +20,8 @@ import {
 import { thinkFor } from '../settings/prefs.js';
 import { newTurn, applyEvent, isLive, measuredFirstToken, liveMessage } from '../chat/stream.js';
 import { ChatView, chatIcon, iconButton } from '../chat/view.js';
+import { AttachmentTray, sentChip, previewAttachment } from '../chat/attachments.js';
+import { attachmentIds } from '../chat/attachfmt.js';
 import { confirmDialog, promptDialog, toast } from '../chat/dialog.js';
 import { navigate } from '../shell.js';
 
@@ -61,6 +64,10 @@ export function startChat(tauri, settings) {
   const thinkEl = $('#chat-think');
   const thinkText = $('#chat-think-text');
   const ctxBannerEl = $('#chat-context-banner');
+  const mainEl = $('.chat-main');
+  const attachBtn = $('#chat-attach');
+  const fileInput = $('#chat-file');
+  const dropEl = $('#chat-drop');
 
   let active = false;
   let summaries = [];
@@ -78,6 +85,21 @@ export function startChat(tauri, settings) {
   let current = null; // the ChatView on screen (chat.id null = a new chat not sent yet)
   let openToken = 0;
   let pendingIds = 0;
+
+  /** Whether the model picked now can see images (null until its details are known). */
+  const modelVision = () => {
+    const d = selectedModel ? details.get(selectedModel) : null;
+    return d ? Boolean(d.vision) : null;
+  };
+  const openAttachment = (meta) => previewAttachment(api, meta, { vision: modelVision() });
+  const tray = new AttachmentTray({
+    api,
+    el: $('#chat-tray'),
+    onChange: () => renderComposer(),
+    vision: modelVision,
+    model: () => selectedModel,
+    onOpen: openAttachment,
+  });
 
   const visible = () => active && !document.hidden;
   const shown = (view) => visible() && view === current;
@@ -316,6 +338,7 @@ export function startChat(tauri, settings) {
     loadDetails(selectedModel);
     renderThink();
     renderMeter();
+    tray.refresh();
   }
 
   // ---- the model's details, its thinking switch and the context meter -------------------
@@ -332,6 +355,7 @@ export function startChat(tauri, settings) {
     if (name === selectedModel) {
       renderThink();
       renderMeter();
+      tray.refresh();
     }
   }
 
@@ -560,6 +584,7 @@ export function startChat(tauri, settings) {
     loadDetails(selectedModel);
     renderThink();
     renderMeter();
+    tray.refresh();
     // As in LOCAL, the model picked here is the default for new chats too.
     if (settings.current && settings.current.model !== selectedModel) {
       settings.save({ model: selectedModel }).catch((err) => toast(errorText(err), { kind: 'error' }));
@@ -618,6 +643,7 @@ export function startChat(tauri, settings) {
     edit: (view, msg, text) => editLast(view, msg, text),
     regenerate: (view) => regenerate(view),
     retry: (view) => regenerate(view),
+    fileChip: (meta) => sentChip(api, meta, openAttachment),
   };
 
   function newDraft() {
@@ -751,7 +777,8 @@ export function startChat(tauri, settings) {
     if (current && waiting.has(current)) return 'A reply is still being written in this chat';
     if (!models.reachable) return models.reachable === null ? 'Checking Ollama…' : 'Ollama is not running';
     if (!selectedModel) return 'Install a model first';
-    if (!inputEl.value.trim()) return 'Type a message first';
+    if (tray.reading) return 'Wait until the attached files have been read';
+    if (!inputEl.value.trim() && !tray.ready().length) return 'Type a message first';
     return null;
   }
 
@@ -911,19 +938,24 @@ export function startChat(tauri, settings) {
   function send() {
     const view = current;
     if (!view || turns.has(view) || sendBlocker()) return;
-    const text = inputEl.value;
+    // With files attached the text may be empty, as in LOCAL.
+    const text = inputEl.value.trim() ? inputEl.value : '';
+    const files = tray.takeReady();
     inputEl.value = '';
     autosize();
     const pendingId = `pending-${++pendingIds}`;
-    view.append({ id: pendingId, role: 'user', content: text, createdAt: new Date().toISOString(), pending: true });
+    const optimistic = { id: pendingId, role: 'user', content: text, createdAt: new Date().toISOString(), pending: true };
+    if (files.length) optimistic.attachments = files;
+    view.append(optimistic);
     const chatId = view.chat.id;
     const model = selectedModel;
     runTurn(view, {
       pendingId,
-      call: (onEv) => api.send({ chatId, content: text, model }, onEv),
+      call: (onEv) => api.send({ chatId, content: text, model, attachments: attachmentIds(files) }, onEv),
       undo: () => {
         const i = view.rows.findIndex((r) => r.msg.id === pendingId);
         if (i >= 0) view.truncate(i);
+        tray.restore(files); // not used: they can be sent again
         // Give the words back, as LOCAL does, unless something new was typed meanwhile.
         if (view === current && !inputEl.value) {
           inputEl.value = text;
@@ -1025,6 +1057,55 @@ export function startChat(tauri, settings) {
       stop();
     }
   });
+
+  // ---- attaching files: the button, paste and drag and drop (LOCAL's wiring) ----------------
+
+  attachBtn.append(chatIcon('clip', 'md'));
+  attachBtn.addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', () => {
+    tray.addFiles(Array.from(fileInput.files || []));
+    fileInput.value = '';
+    inputEl.focus();
+  });
+  // Paste: files (screenshots, copied files) are attached; plain text pastes as normal.
+  inputEl.addEventListener('paste', (e) => {
+    const files = Array.from(e.clipboardData?.files || []);
+    if (!files.length) return;
+    e.preventDefault();
+    tray.addFiles(files);
+  });
+  const dragHasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
+  let dragDepth = 0;
+  const showDrop = (on) => {
+    if (dropEl.hidden !== !on) dropEl.hidden = !on;
+  };
+  mainEl.addEventListener('dragenter', (e) => {
+    if (!dragHasFiles(e)) return;
+    e.preventDefault();
+    dragDepth += 1;
+    showDrop(true);
+  });
+  mainEl.addEventListener('dragover', (e) => {
+    if (!dragHasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  mainEl.addEventListener('dragleave', (e) => {
+    if (!dragHasFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) showDrop(false);
+  });
+  mainEl.addEventListener('drop', (e) => {
+    if (!dragHasFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    showDrop(false);
+    tray.addFiles(Array.from(e.dataTransfer.files || []));
+    inputEl.focus();
+  });
+  // A file dropped anywhere else must never open in the window (it would replace the app).
+  window.addEventListener('dragover', (e) => { if (dragHasFiles(e)) e.preventDefault(); });
+  window.addEventListener('drop', (e) => { if (dragHasFiles(e)) e.preventDefault(); });
 
   $('#chat-new').addEventListener('click', newChat);
   renameBtn.addEventListener('click', () => {

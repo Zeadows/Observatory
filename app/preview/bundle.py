@@ -14,7 +14,8 @@ route = sys.argv[5] if len(sys.argv) > 5 else ''
 ORDER = ['js/format.js', 'js/chartmath.js', 'js/chart.js', 'js/areas.js', 'js/icons.js', 'js/pages/roadmap.js',
          'js/shell.js', 'js/pages/monitor.js',
          'js/chat/markdown.js', 'js/chat/chatfmt.js', 'js/chat/context.js', 'js/settings/prefs.js', 'js/settings/store.js', 'js/chat/stream.js', 'js/chat/api.js', 'js/chat/render.js',
-         'js/chat/dialog.js', 'js/chat/view.js', 'js/pages/chat.js', 'js/pages/settings.js', 'js/main.js']
+         'js/chat/dialog.js', 'js/chat/view.js', 'js/chat/attachfmt.js', 'js/chat/pdftext.js', 'js/chat/attachments.js',
+         'js/pages/chat.js', 'js/pages/settings.js', 'js/main.js']
 h = open(f'{ui}/index.html', encoding='utf-8').read()
 h = re.sub(r'<link rel="stylesheet" href="([^"]+)">',
            lambda m: '<style>' + open(f'{ui}/{m.group(1)}', encoding='utf-8').read().replace('100vh', '820px') + '</style>', h)
@@ -25,6 +26,10 @@ for f in ORDER:
     names = re.findall(r'^export\s+(?:async\s+)?(?:function|const|let|class)\s+([A-Za-z_$][\w$]*)', s, flags=re.M)
     s = re.sub(r'^export\s+', '', s, flags=re.M)
     s = s.replace('show(parseRoute(location.hash));', 'show(parseRoute(window.__MOCK_HASH__ ?? location.hash));')
+    # pdf.js cannot run in the preview: mock.js stands in for the module and its worker, and the
+    # page's own extraction code (page loop, limits, progress) runs against it.
+    s = s.replace('import(PDFJS_SRC)', 'Promise.resolve(window.__MOCK_PDFJS__)')
+    s = s.replace("new Worker(WORKER_SRC, { type: 'module' })", 'window.__MOCK_PDFJS__.worker()')
     parts.append(f'// {f}\n(() => {{\n{s}\nObject.assign(M, {{ {", ".join(names)} }});\n}})();')
 js = 'const M = {};\n' + '\n'.join(parts)
 h = h.replace('<script type="module" src="js/main.js"></script>', '')

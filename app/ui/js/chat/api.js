@@ -21,9 +21,12 @@ export function chatApi(tauri) {
     get: (id) => invoke('chat_get', { id }),
     rename: (id, title) => invoke('chat_rename', { id, title }),
     remove: (id) => invoke('chat_delete', { id }),
-    /** Resolves when the turn has started; the reply arrives on `onEvent`. chatId null = new chat. */
-    send: ({ chatId, content, model }, onEvent) =>
-      invoke('chat_send', { chatId, content, model, onEvent: channel(onEvent) }),
+    /**
+     * Resolves when the turn has started; the reply arrives on `onEvent`. chatId null = new chat.
+     * `attachments`: upload ids (2d-2); the message may then be empty.
+     */
+    send: ({ chatId, content, model, attachments = [] }, onEvent) =>
+      invoke('chat_send', { chatId, content, model, attachments, onEvent: channel(onEvent) }),
     edit: ({ chatId, messageId, content, model }, onEvent) =>
       invoke('chat_edit', { chatId, messageId, content, model, onEvent: channel(onEvent) }),
     regenerate: ({ chatId, model }, onEvent) =>
@@ -32,5 +35,14 @@ export function chatApi(tauri) {
     stop: (chatId) => invoke('chat_stop', { chatId }),
     /** Opens an http(s) link in the default browser; the core checks it strictly first. */
     openExternal: (url) => invoke('open_external', { url }),
+    // ---- attachments (2d-2) ----
+    /** { attachment } for a file (base64 `data`); `pdf`: { text, pages, truncated } read here. */
+    uploadAdd: (name, data, pdf) => invoke('upload_add', pdf ? { name, data, pdf } : { name, data }),
+    /** { attachment, text }: exactly the text the model is given. */
+    uploadText: (id) => invoke('upload_text', { id }),
+    /** An attached image's bytes (ArrayBuffer), for thumbnails drawn on a canvas. */
+    uploadImage: (id) => invoke('upload_image', { id }),
+    /** Removes an attachment that has not been sent. */
+    uploadDelete: (id) => invoke('upload_delete', { id }),
   };
 }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-upload-add"
+description = "Enables the upload_add command without any pre-configured scope."
+commands.allow = ["upload_add"]
+
+[[permission]]
+identifier = "deny-upload-add"
+description = "Denies the upload_add command without any pre-configured scope."
+commands.deny = ["upload_add"]

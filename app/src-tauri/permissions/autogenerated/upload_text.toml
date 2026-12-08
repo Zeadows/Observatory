@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-upload-text"
+description = "Enables the upload_text command without any pre-configured scope."
+commands.allow = ["upload_text"]
+
+[[permission]]
+identifier = "deny-upload-text"
+description = "Denies the upload_text command without any pre-configured scope."
+commands.deny = ["upload_text"]
