@@ -245,7 +245,7 @@ pub static SECTIONS: &[Section] = &[
             },
             Page {
                 id: PageId::History,
-                status: Status::Planned,
+                status: Status::Experimental,
                 title: "History",
                 description: "Historical telemetry and recordings",
                 tools: &["Metric query", "Time range", "Export"],

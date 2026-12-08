@@ -3,10 +3,11 @@
 //! # Ownership model
 //! - [`Sampler`] owns the worker thread. It is deliberately **not** `Clone`: dropping it
 //!   stops the worker and joins it before `drop` returns.
-//! - [`SnapshotReader`] is a cheap, cloneable, read-only handle to the latest [`Snapshot`].
-//!   Readers can never stop sampling, and they keep the last value after the sampler is gone.
-//! - The worker holds the shared lock only to copy a finished [`Snapshot`] in, so reads
-//!   never wait for a hardware query.
+//! - [`SnapshotReader`] is a cheap, cloneable, read-only handle to the latest [`Snapshot`]
+//!   and the in-session [`History`]. Readers can never stop sampling, and they keep the last
+//!   values after the sampler is gone.
+//! - The worker holds the shared lock only to copy a finished [`Snapshot`] in and append it
+//!   to the history, so reads never wait for a hardware query.
 //!
 //! # Adding a metric source
 //! Implement [`Collector`] and start it with [`Sampler::start_with`]. Collectors run on the
@@ -20,6 +21,7 @@
 //! - `memory_*_bytes`: bytes. "Used" is total minus available (`GlobalMemoryStatusEx` on
 //!   Windows), close to Task Manager's "In use"; standby cache counts as available.
 
+use crate::history::History;
 use std::io;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -136,22 +138,35 @@ impl Collector for SystemCollector {
     }
 }
 
-/// Cloneable read-only access to the latest [`Snapshot`]. Never blocks on hardware.
+/// What the worker publishes: the newest snapshot and every snapshot of this session.
+#[derive(Default)]
+struct Published {
+    latest: Snapshot,
+    history: History,
+}
+
+/// Cloneable read-only access to the latest [`Snapshot`] and the in-session [`History`].
+/// Never blocks on hardware.
 #[derive(Clone, Default)]
 pub struct SnapshotReader {
-    latest: Arc<Mutex<Snapshot>>,
+    shared: Arc<Mutex<Published>>,
 }
 
 impl SnapshotReader {
     /// A copy of the most recently published snapshot.
     pub fn snapshot(&self) -> Snapshot {
-        *lock(&self.latest)
+        lock(&self.shared).latest
+    }
+
+    /// A copy of this session's history (bounded; see [`crate::history::HISTORY_CAPACITY`]).
+    pub fn history(&self) -> History {
+        lock(&self.shared).history.clone()
     }
 }
 
-/// Locks even if a panicking thread poisoned the mutex; a `Snapshot` is always valid data.
-fn lock(latest: &Mutex<Snapshot>) -> MutexGuard<'_, Snapshot> {
-    latest
+/// Locks even if a panicking thread poisoned the mutex; the data is always valid.
+fn lock(shared: &Mutex<Published>) -> MutexGuard<'_, Published> {
+    shared
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -191,7 +206,7 @@ impl Sampler {
         on_sample: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
         let reader = SnapshotReader::default();
-        let shared = Arc::clone(&reader.latest);
+        let shared = Arc::clone(&reader.shared);
         let (stop, stop_rx) = mpsc::channel();
 
         let worker = thread::Builder::new()
@@ -201,7 +216,11 @@ impl Sampler {
                 while wait_or_stop(&stop_rx, interval) {
                     let mut snapshot = collector.collect();
                     snapshot.sampled_at = Some(Instant::now());
-                    *lock(&shared) = snapshot;
+                    {
+                        let mut published = lock(&shared);
+                        published.latest = snapshot;
+                        published.history.push(snapshot);
+                    }
                     on_sample();
                 }
             })?;
@@ -216,6 +235,11 @@ impl Sampler {
     /// A copy of the most recently published snapshot. Never blocks on hardware.
     pub fn snapshot(&self) -> Snapshot {
         self.reader.snapshot()
+    }
+
+    /// A copy of this session's history. Never blocks on hardware.
+    pub fn history(&self) -> History {
+        self.reader.history()
     }
 
     /// A read-only handle that stays valid after the sampler is dropped.

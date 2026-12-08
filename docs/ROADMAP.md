@@ -19,7 +19,7 @@ Audit stages 0–5: owned background sampler, live CPU/RAM with stale marking, h
 placeholders, typed page ids with Implemented/Experimental/Planned/Unavailable status,
 headless render and accessibility tests.
 
-### M1 — In-session metric history · *next, no decision needed*
+### M1 — In-session metric history · *done*
 - A bounded ring buffer recorded by the sampler thread (about 15 minutes at 2 Hz, ~60 KB).
 - A lightweight line-chart widget drawn with egui's painter (no new dependency): gaps for
   missing data, fixed 0–100 % scale, hover read-out.
@@ -86,3 +86,4 @@ catalogues. Then, much later and one at a time: L3 actions and the Laboratory.
 | Date | Milestone | Result |
 |---|---|---|
 | 2026-12-08 | M0 | Stages 4 and 5 committed; 46 tests pass |
+| 2026-12-08 | M1 | Session history, Hardware trends, History page (Experimental); 54 tests |

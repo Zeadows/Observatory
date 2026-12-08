@@ -8,11 +8,13 @@
 //! - [`pages`]: central page content; unimplemented pages share one "Planned" layout.
 //! - [`telemetry`]: native CPU/RAM sampling on a background thread.
 //! - [`readings`]: pure display rules for telemetry (freshness, units).
+//! - [`history`]: in-session ring buffer of samples and pure chart/summary helpers.
 //!
 //! `main.rs` only calls [`run`]; everything else lives in this library so integration
 //! tests in `tests/` can exercise the real code.
 
 pub mod app;
+pub mod history;
 pub mod navigation;
 pub mod pages;
 pub mod readings;

@@ -48,13 +48,20 @@ fn telemetry_pages_fit_the_minimum_window_width() {
             overflow.is_empty(),
             "{id:?} text beyond 800 px: {overflow:?}"
         );
-        if id == PageId::MissionControl {
-            for title in ["CPU", "RAM", "GPU", "VRAM"] {
-                assert!(
-                    extents.iter().any(|(t, _)| t == title),
-                    "card {title} missing"
-                );
-            }
+        // egui skips drawing text that is entirely off-screen, so also require that every
+        // expected element was drawn at all.
+        let expected: &[(&str, usize)] = match id {
+            PageId::MissionControl => &[("CPU", 1), ("RAM", 1), ("GPU", 1), ("VRAM", 1)],
+            // Both trend charts end with a "now" axis caption.
+            PageId::Hardware => &[("now", 2)],
+            _ => &[],
+        };
+        for (text, count) in expected {
+            let drawn = extents.iter().filter(|(t, _)| t == text).count();
+            assert_eq!(
+                drawn, *count,
+                "{id:?}: '{text}' drawn {drawn}x, want {count}"
+            );
         }
     }
 }

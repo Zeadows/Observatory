@@ -34,7 +34,7 @@ cargo run --release --locked --offline    # optimised build
 ## Code map
 
 `src/lib.rs` (module map) · `src/telemetry.rs` (sampler, collectors) · `src/readings.rs`
-(pure formatting/freshness rules) · `src/pages/widgets.rs` (cards, rows) ·
+(pure formatting/freshness rules) · `src/history.rs` (in-session ring buffer) · `src/pages/widgets.rs` (cards, rows) ·
 `src/pages/observe.rs` (Mission Control, Hardware) · `src/app.rs` (shell, live/offline
 modes) · `src/navigation.rs` (protected 49-page catalogue with typed `PageId` and `Status`). Tests live in `tests/`;
 current status and next steps are in `docs/HANDOFF.md`.
@@ -51,8 +51,11 @@ current status and next steps are in `docs/HANDOFF.md`.
    visible to Windows (e.g. 31.9 GiB), the gap being hardware-reserved memory. CPU should
    follow the same trend as Task Manager (see the note above on Utility vs Time).
 5. Start a heavy job (e.g. a build): CPU card and Hardware bar rise within about a second.
-6. Observe → Hardware: table of CPU usage, RAM used (with %), RAM total; Sources listed
-   below; hovering a metric name shows its source.
+6. Observe → Hardware: table of CPU usage, RAM used (with %), RAM total; CPU and RAM
+   charts for the last 5 minutes that fill in from the right (hover a chart to read a
+   value); Sources listed below; hovering a metric name shows its source.
+   Observe → History (Experimental): this session's CPU and RAM with min / average / max
+   over up to 15 minutes; it says nothing is saved.
 7. Resize to the 800×500 minimum: cards wrap to a second row; nothing is clipped.
 8. Click every workspace and a sample of subpages: all 49 routes still open. Each page shows
    its title with a status badge (teal **Implemented** on Mission Control and Hardware,

@@ -24,8 +24,16 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 2026-12-08: owner approved Stages 4 and 5, a vision/roadmap document and continued
 read-only work; Stage 6 (licence) is deferred. Stages 4 and 5 are committed (46 tests pass).
-`docs/VISION.md` and `docs/ROADMAP.md` now hold direction and the milestone plan. Next:
-roadmap M1 (in-session history), then M2 (processes). M3–M6 need owner decisions.
+`docs/VISION.md` and `docs/ROADMAP.md` hold direction and the milestone plan. Roadmap M1
+(in-session history: Hardware trend charts, History page Experimental) is committed; 54
+tests pass.
+
+**Direction change (owner, 2026-12-08):** Observatory is to absorb the owner's separate web
+chat dashboard at `S:\AI\LOCAL` (Node + plain JS, not under git: treat as read-only) and
+become one all-in-one AI workstation. An architecture review comparing native egui, egui +
+embedded web views, and a unified Tauri app is in progress on branch `unified-architecture`.
+The owner must see the recommendation and evidence before any migration, new dependency or
+new security boundary. The owner also asked for deliberate visual design (research it).
 
 ## Not done yet (do not start without the owner's go-ahead)
 

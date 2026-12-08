@@ -7,11 +7,12 @@
 mod observe;
 mod systems;
 pub mod widgets;
+use crate::history::History;
 use crate::navigation::{Page, PageId, Route};
 use crate::telemetry::Snapshot;
 use eframe::egui;
 
-pub fn render(ui: &mut egui::Ui, route: Route, snapshot: &Snapshot) {
+pub fn render(ui: &mut egui::Ui, route: Route, snapshot: &Snapshot, history: &History) {
     let Some(page) = route.resolve() else {
         return;
     };
@@ -19,7 +20,8 @@ pub fn render(ui: &mut egui::Ui, route: Route, snapshot: &Snapshot) {
     // Dispatch on the typed id: renaming or reordering pages cannot change what is drawn.
     match page.id {
         PageId::MissionControl => observe::mission_control(ui, snapshot),
-        PageId::Hardware => observe::hardware(ui, snapshot),
+        PageId::Hardware => observe::hardware(ui, snapshot, history),
+        PageId::History => observe::history(ui, history),
         PageId::Integrations => systems::integrations(ui),
         _ => planned(ui, page),
     }

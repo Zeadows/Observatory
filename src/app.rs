@@ -6,6 +6,8 @@
 //! - **Live** ([`ObservatoryApp::new_live`]): owns a [`Sampler`]. Its worker asks egui to
 //!   repaint after every sample, so values update without any mouse or keyboard input.
 
+use crate::history::History;
+use crate::navigation::PageId;
 use crate::readings::Freshness;
 use crate::telemetry::{Collector, SAMPLE_INTERVAL, Sampler, Snapshot, SystemCollector};
 use crate::{
@@ -81,6 +83,22 @@ impl ObservatoryApp {
             .unwrap_or_default()
     }
 
+    /// A copy of this session's samples, or an empty history when offline.
+    pub fn history(&self) -> History {
+        self.telemetry
+            .as_ref()
+            .map(Sampler::history)
+            .unwrap_or_else(|| History::with_capacity(0))
+    }
+
+    /// Whether the current page draws history (only then is it copied each frame).
+    fn page_uses_history(&self) -> bool {
+        matches!(
+            self.route.page_id(),
+            Some(PageId::Hardware | PageId::History)
+        )
+    }
+
     pub fn route(&self) -> Route {
         self.route
     }
@@ -94,9 +112,20 @@ impl ObservatoryApp {
         true
     }
 
-    /// Draws one frame showing `snapshot`. `update` passes the sampler's latest value;
-    /// tests call this directly to inject measurements.
+    /// Draws one frame showing `snapshot` and no history. Tests call this directly to
+    /// inject measurements.
     pub fn show(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
+        self.show_with_history(ctx, snapshot, &History::with_capacity(0));
+    }
+
+    /// Draws one frame showing `snapshot` and `history`. `update` passes the sampler's
+    /// latest values.
+    pub fn show_with_history(
+        &mut self,
+        ctx: &egui::Context,
+        snapshot: &Snapshot,
+        history: &History,
+    ) {
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(10.0);
 
@@ -202,7 +231,7 @@ impl ObservatoryApp {
             ui.add_space(12.0);
 
             egui::ScrollArea::vertical().show(ui, |ui| {
-                pages::render(ui, self.route(), snapshot);
+                pages::render(ui, self.route(), snapshot, history);
             });
         });
     }
@@ -212,7 +241,12 @@ impl eframe::App for ObservatoryApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Reading never blocks: the sampler thread does all hardware work.
         let snapshot = self.latest_snapshot();
-        self.show(ctx, &snapshot);
+        let history = if self.page_uses_history() {
+            self.history()
+        } else {
+            History::with_capacity(0)
+        };
+        self.show_with_history(ctx, &snapshot, &history);
         if self.is_live() {
             ctx.request_repaint_after(LIVE_REDRAW_FALLBACK);
         }
