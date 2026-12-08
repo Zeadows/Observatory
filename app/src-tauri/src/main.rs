@@ -29,6 +29,7 @@ mod dev_tools;
 mod diag_bridge;
 mod external;
 mod fake_ollama;
+mod folders;
 mod import_service;
 mod preview_bridge;
 mod preview_check;
@@ -136,6 +137,7 @@ fn main() {
             data_bridge::import_default_path,
             data_bridge::import_preview,
             data_bridge::import_run,
+            data_bridge::open_folder,
             skills_bridge::skills_list,
             skills_bridge::skills_audit,
             skills_bridge::skills_switch,

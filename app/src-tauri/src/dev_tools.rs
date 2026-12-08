@@ -95,12 +95,12 @@ pub fn js_slice(s: &str, max: usize) -> String {
     s.to_owned()
 }
 
-/// LOCAL's `fmtSize`.
+/// LOCAL's `fmtSize`, with binary unit names (1 KiB = 1,024 bytes), as everywhere in the UI.
 pub fn fmt_size(n: u64) -> String {
     if n >= 1024 * 1024 {
-        format!("{:.1} MB", n as f64 / 1024.0 / 1024.0)
+        format!("{:.1} MiB", n as f64 / 1024.0 / 1024.0)
     } else if n >= 1024 {
-        format!("{} KB", (n as f64 / 1024.0).round() as u64)
+        format!("{} KiB", (n as f64 / 1024.0).round() as u64)
     } else {
         format!("{n} B")
     }
@@ -395,7 +395,7 @@ fn read_file(folders: &[String], args: &serde_json::Map<String, Value>) -> ToolR
     }
     if st.len() > READ_MAX_BYTES {
         return Err(refused(format!(
-            "{} is too big to read ({}; the limit is 5 MB).",
+            "{} is too big to read ({}; the limit is 5 MiB).",
             abs.display(),
             fmt_size(st.len())
         )));

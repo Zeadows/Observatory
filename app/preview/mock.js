@@ -24,7 +24,9 @@
 //   'rename'   open the rename dialog for the newest chat
 //   'delete'   open the delete confirmation for the newest chat
 //   'scroll'   with 'open': scroll up (shows "Latest")
-//   'palette'  open the Ctrl+K palette and type "chat" (any route)
+//   'palette'  open the Ctrl+K palette and type "chat" (any route; with 'palrust' it types "rust",
+//              with 'palempty' nothing)
+//   'longtitle'  the newest chat has a very long title (the chat header at its fullest)
 //   'meter'    the newest chat's last reply used 82 % of its context (amber meter, 75 % banner)
 //   'busy'     the newest chat has a reply still being written elsewhere (with 'open')
 //   'reasoning'  Settings has "Show reasoning" on (off by default, as in LOCAL)
@@ -52,7 +54,7 @@
 //   'htmlprev'  the newest chat's reply has an HTML block; with 'open', press its Preview button
 //   'susage' / 'sdata'   open the Usage or Data tab
 //   'nochats'   with 'susage': nothing saved yet (empty states)
-//   'dryrun'    with 'sdata': press "Check what would be imported"
+//   'dryrun'    with 'sdata': press "Check first"
 //   'imported'  with 'sdata': check, then import (the confirmation is accepted)
 // Skills and Developer mode (2d-3/4; shapes from the 2d-3/4 section of the contract):
 //   'sskills' / 'sdev'  open the Skills or Developer tab
@@ -117,7 +119,7 @@
     const ROOT = 'C:\\Users\\sam\\projects\\observatory';
     const lookups = [
       { id: 'lk1', tool: 'list_folder', args: { path: '.' }, ok: true, path: ROOT, summary: 'observatory (6 items)',
-        output: 'app/\ncrates/\ndocs/\nCargo.toml (1.8 KB)\nREADME.md (6.1 KB)\ndesign notes.pdf (277 KB)', status: 'done' },
+        output: 'app/\ncrates/\ndocs/\nCargo.toml (1.8 KiB)\nREADME.md (6.1 KiB)\ndesign notes.pdf (277 KiB)', status: 'done' },
       { id: 'lk2', tool: 'read_file', args: { path: 'crates/core/src/own.rs' }, ok: true, path: `${ROOT}\\crates\\core\\src\\own.rs`, summary: 'own.rs (3 lines)',
         output: 'pub fn take(s: String) -> usize {\n    s.len()\n}\n', status: 'done' },
       { id: 'lk3', tool: 'read_file', args: { path: '.env' }, ok: false, path: '.env', summary: 'Refused: .env looks like a private file (keys or passwords), so it is never read.',
@@ -376,7 +378,7 @@
   if (MODE !== 'chatempty') {
     const t = now - 20 * 60e3;
     const last = has('meter') ? { ...STATS(310, 4100), promptTokens: 6410 } : STATS(61, 1890);
-    add(chat('Rust ownership, explained simply', 20 * 60e3, [
+    add(chat(has('longtitle') ? 'Explain Rust ownership simply, with a tiny example, and then compare it with garbage collection in Go and Java' : 'Rust ownership, explained simply', 20 * 60e3, [
       user('Explain Rust ownership simply, with a tiny example.', t - 60e3),
       reply(ANSWER, t - 50e3, { thinking: THINKING, stats: { ...STATS(268, 6340), timeToFirstTokenMs: 380 } }),
       user('And what happens when I clone instead?', t - 30e3),
@@ -517,6 +519,7 @@
         loadedModels = loadedModels.filter((m) => m.name !== a.name);
         return true;
       case 'open_external': return null;
+      case 'open_folder': return null; // the core opens Explorer; nothing to show in the preview
       case 'selftest_mode': return { enabled: false, chat: false, prompt: null, model: null };
       case 'app_info': return { version: '0.0.1', log_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\logs' };
       case 'log_ui_error': return null;
@@ -719,7 +722,7 @@
       later(40, () => {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
         const input = document.querySelector('#palette-input');
-        input.value = 'chat';
+        input.value = has('palrust') ? 'rust' : has('palempty') ? '' : 'chat';
         input.dispatchEvent(new Event('input'));
       });
     }

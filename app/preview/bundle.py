@@ -17,7 +17,7 @@ ORDER = ['js/diag.js', 'js/format.js', 'js/chartmath.js', 'js/chart.js', 'js/are
          'js/chat/dialog.js', 'js/chat/toolfmt.js', 'js/chat/sentfmt.js', 'js/chat/toolchips.js', 'js/chat/sentview.js',
          'js/chat/view.js', 'js/chat/attachfmt.js', 'js/chat/pdftext.js', 'js/chat/attachments.js', 'js/chat/devbar.js',
          'js/chat/preview-allowlist.js', 'js/chat/preview-sanitize.js', 'js/chat/preview.js', 'js/chat/sidefmt.js', 'js/chat/side.js',
-         'js/settings/datafmt.js', 'js/settings/usage.js', 'js/settings/data.js',
+         'js/settings/datafmt.js', 'js/settings/paths.js', 'js/settings/usage.js', 'js/settings/data.js',
          'js/pages/chat.js', 'js/settings/ui.js', 'js/settings/skillstab.js', 'js/settings/devtab.js', 'js/pages/settings.js',
          'js/selftest-preview.js', 'js/selftest.js', 'js/main.js']
 h = open(f'{ui}/index.html', encoding='utf-8').read()

@@ -1,13 +1,14 @@
 // Monitor page. Live values arrive as `telemetry` events from the Rust core; the history
 // charts are refreshed once a second with the `telemetry_history` command. Nothing is drawn
 // while the page is not shown or the window is hidden; it catches up when it becomes visible.
-// The topbar status dot is updated on every page, since it is the app's heartbeat.
+// The topbar status (shell.setStatus) shows how fresh the readings are, on this page only.
 
 import {
   DASH, percentValue, gibValue, memoryPercent, fill, freshness, stats, gpuView, vramPercent,
   windowLabel,
 } from '../format.js';
 import { TimeChart } from '../chart.js';
+import { setStatus } from '../shell.js';
 
 const MAX_GAP_SECS = 2; // 4 × the 500 ms sample interval
 const HISTORY_REFRESH_MS = 1000;
@@ -108,9 +109,7 @@ export async function startMonitor(tauri, { onError, autoReport = true }) {
 
   function renderStatus(sample) {
     const fresh = freshness(sample);
-    const status = $('#status');
-    if (status.dataset.state !== fresh.state) status.dataset.state = fresh.state;
-    setText($('#status-text'), fresh.text);
+    setStatus('monitor', { ...fresh, title: 'How old the newest CPU, memory and GPU reading is' });
     return fresh;
   }
 

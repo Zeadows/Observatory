@@ -296,6 +296,21 @@ impl UsageService {
         self
     }
 
+    /// The folders "Open folder" may show (see `folders.rs`): the data folder, the log
+    /// folder, Ollama's default models folder and the models folder last measured here.
+    pub fn open_roots(&self) -> Vec<PathBuf> {
+        let mut roots = vec![self.data_dir.clone(), self.log_dir.clone()];
+        roots.extend(self.default_models_dir.clone());
+        let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(c) = cache
+            .as_ref()
+            .filter(|c| !c.models_dir.as_os_str().is_empty())
+        {
+            roots.push(c.models_dir.clone());
+        }
+        roots
+    }
+
     fn measure_all(&self, models_dir: &Path, chosen: bool) -> Value {
         let settings = self.data_dir.join("settings.json");
         let settings_size = fs::metadata(&settings).ok().filter(fs::Metadata::is_file);

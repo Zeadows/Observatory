@@ -8,11 +8,12 @@
 // - Hover or keyboard scrub: a hairline snaps to the nearest moment and reports its age through
 //   `onHover`, so a page can show the same moment on several charts. The chart under the
 //   pointer shows a tooltip; the others show a small value next to their dot.
-// - Guide labels (scale) appear while hovering, focused, or zoomed ("Fit"), so the resting
+// - The scale's two ends ("100%", "0%", or the fitted range) are always labelled, faintly;
+//   the guide labels in between appear while hovering, focused, or zoomed ("Fit"), so the resting
 //   chart stays clean but a zoomed scale is never unlabelled.
 
 import {
-  bucketize, runsOf, yDomain, nearestEntry, formatAgo, tickLabel,
+  bucketize, runsOf, yDomain, nearestEntry, formatAgo, guideLabels,
 } from './chartmath.js';
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -322,12 +323,12 @@ export class TimeChart {
       const gy = Math.round(y(v)) + 0.5;
       nodes.push(el('line', { class: 'gridline', x1: PAD.left, x2: this.width - PAD.right, y1: gy, y2: gy }));
     }
-    for (const v of domain.ticks) {
-      const gy = y(v);
+    for (const { value, text, edge } of guideLabels(domain)) {
+      const gy = y(value);
       // Labels sit just above their line; the top one sits below it so it is not cut off.
-      const ty = v === domain.hi ? gy + 11 : gy - 3;
-      const label = el('text', { class: 'guide-label', x: 4, y: Math.round(ty) });
-      label.textContent = tickLabel(v);
+      const ty = value === domain.hi ? gy + 11 : gy - 3;
+      const label = el('text', { class: edge ? 'guide-label edge' : 'guide-label', x: 4, y: Math.round(ty) });
+      label.textContent = text;
       nodes.push(label);
     }
     this.grid.replaceChildren(...nodes);

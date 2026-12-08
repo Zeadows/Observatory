@@ -12,7 +12,7 @@ export const STATUS_LABEL = {
 export const AREAS = [
   {
     id: 'chat', title: 'Chat', status: 'experimental', phase: 2,
-    summary: 'Talk to local models through Ollama: chats, Markdown, reasoning, stop, edit and retry, with a context meter and per-model thinking. Attachments come next.',
+    summary: 'Talk to local models through Ollama: chats, Markdown, reasoning, stop, edit and retry, a context meter, per-model thinking, attached files, a side chat, and Developer mode lookups in folders you allow.',
     icon: ['M4 5h16v11H9l-5 4z'],
   },
   {
@@ -32,7 +32,7 @@ export const AREAS = [
   },
   {
     id: 'library', title: 'Library', status: 'planned', phase: 4,
-    summary: 'Skills, prompts and tools in one place, with permissions that fail closed.',
+    summary: 'Prompts and tools in one place, with permissions that fail closed. Skills already work: see Settings › Skills.',
     icon: ['M5 4h4v16H5zM10 4h4v16h-4zM15 5l3.5-1 3 15.5-3.5 1z'],
   },
   {
@@ -47,7 +47,7 @@ export const AREAS = [
   },
   {
     id: 'settings', title: 'Settings', status: 'experimental', phase: 2,
-    summary: 'Custom instructions, reasoning, the default model, thinking and generation per model, loaded models and the theme.',
+    summary: 'Custom instructions, reasoning, the default model, thinking and generation per model, loaded models, the theme, skills, Developer mode, usage and importing from LOCAL.',
     icon: ['M12 9a3 3 0 1 1 0 6a3 3 0 1 1 0-6z', 'M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1'],
   },
 ];
@@ -56,7 +56,8 @@ export const AREAS = [
 export const ROADMAP = {
   id: 'roadmap', title: 'Roadmap', status: 'implemented',
   summary: 'What is built, what comes next, and in which phase.',
-  icon: ['M4 6h11M4 12h16M4 18h7', 'M18 4l2 2-2 2'],
+  // A folded map: it shows where the app is going (the old lines-and-arrow read as a menu).
+  icon: ['M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2Z', 'M9 4v14', 'M15 6v14'],
 };
 
 export const DEFAULT_ROUTE = 'monitor';
@@ -110,26 +111,55 @@ export function matchScore(query, text) {
   return score;
 }
 
+/** Palette icons for entries that bring none of their own. */
+export const PALETTE_ICONS = {
+  command: ['M9 6l6 6-6 6'],
+  theme: ['M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18z', 'M12 3v18'],
+  chat: ['M4 5h16v11H9l-5 4z'],
+};
+/** At most this many chats are listed for one query; the search box finds the rest. */
+export const PALETTE_MAX_CHATS = 6;
+// A chat ranks just behind a page or command that matches equally well ("chat" → Go to Chat).
+const CHAT_PENALTY = 0.5;
+
+function actionIcon(a) {
+  if (a.icon) return a.icon;
+  if (a.route) return pages().find((p) => p.id === a.route)?.icon ?? PALETTE_ICONS.command;
+  return String(a.id).startsWith('theme:') ? PALETTE_ICONS.theme : PALETTE_ICONS.command;
+}
+
 /**
  * Command palette entries for `query`, best first. Each entry is
- * { id, label, match?, hint, kind: 'go' | 'action' | 'planned', route?, run? }.
- * `actions` are extra { id, label, hint } entries supplied by pages.
+ * { id, label, match?, hint, icon, keys?, kind: 'go' | 'action' | 'chat' | 'planned', route?, run? }.
+ * `actions` are extra { id, label, hint, keys?, icon?, route?, run } entries supplied by pages
+ * (`keys`: a shortcut such as "Ctrl+Shift+O", shown right-aligned). `chats` are the newest
+ * chats ({ id, title, open }); they are listed only once something is typed, by title.
  */
-export function paletteItems(query, actions = []) {
+export function paletteItems(query, actions = [], chats = []) {
+  const typed = String(query ?? '').trim() !== '';
   const entries = [
     ...pages().map((p) => ({
-      id: `go:${p.id}`, label: `Go to ${p.title}`, match: p.title, hint: p.summary, kind: 'go', route: p.id,
+      id: `go:${p.id}`, label: `Go to ${p.title}`, match: p.title, hint: p.summary, kind: 'go', route: p.id, icon: p.icon,
     })),
-    ...actions.map((a) => ({ ...a, kind: 'action' })),
+    ...actions.map((a) => ({ ...a, kind: 'action', icon: actionIcon(a) })),
     ...plannedAreas().map((a) => ({
       id: `planned:${a.id}`, label: `${a.title} (planned, phase ${a.phase})`, match: a.title, hint: a.summary,
-      kind: 'planned', route: 'roadmap',
+      kind: 'planned', route: 'roadmap', icon: a.icon,
     })),
   ];
-  return entries
+  const chatEntries = typed ? chats.map((c) => ({
+    id: `chat:open:${c.id}`, label: c.title || 'New chat', match: c.title || 'New chat', hint: 'Open this chat',
+    kind: 'chat', route: 'chat', run: c.open, icon: PALETTE_ICONS.chat,
+  })) : [];
+  const ranked = (list, penalty, offset) => list
     // Pages and planned areas match on their name, so "Go to" never costs them points.
-    .map((e, order) => ({ e, order, score: matchScore(query, e.match ?? e.label) }))
+    .map((e, i) => ({ e, order: offset + i, score: matchScore(query, e.match ?? e.label) }))
     .filter((x) => x.score !== null)
+    .map((x) => ({ ...x, score: x.score + penalty }));
+  const chatHits = ranked(chatEntries, CHAT_PENALTY, entries.length)
+    .sort((a, b) => a.score - b.score || a.order - b.order)
+    .slice(0, PALETTE_MAX_CHATS);
+  return [...ranked(entries, 0, 0), ...chatHits]
     .sort((a, b) => a.score - b.score || a.order - b.order)
     .map((x) => x.e);
 }

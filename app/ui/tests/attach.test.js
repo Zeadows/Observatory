@@ -14,8 +14,8 @@ const bytes = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
 
 test('sizes and descriptions read as in LOCAL', () => {
   assert.equal(fmtSize(512), '512 bytes');
-  assert.equal(fmtSize(14 * 1024 + 100), '14 KB');
-  assert.equal(fmtSize(2621440), '2.5 MB');
+  assert.equal(fmtSize(14 * 1024 + 100), '14 KiB');
+  assert.equal(fmtSize(2621440), '2.5 MiB');
   assert.equal(describe({ kind: 'image', width: 800, height: 600 }), 'Image · 800×600');
   assert.equal(describe({ kind: 'image', width: null }), 'Image');
   assert.equal(describe({ kind: 'pdf', pages: 1, chars: 4000 }), 'PDF · 1 page · ≈1,000 tokens');

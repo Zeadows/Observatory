@@ -41,7 +41,7 @@ pub const ALREADY_SENT: &str = "That file was already sent. Attach it again to s
 /// LOCAL's 413 wording.
 pub fn too_big() -> String {
     format!(
-        "That file is too big (the limit is {} MB).",
+        "That file is too big (the limit is {} MiB).",
         MAX_UPLOAD_BYTES / 1024 / 1024
     )
 }

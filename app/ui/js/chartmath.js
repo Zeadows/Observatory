@@ -140,3 +140,16 @@ export function formatAgo(secs) {
 export function tickLabel(v) {
   return `${Number.isInteger(v) ? v : v.toFixed(1)}%`;
 }
+
+/**
+ * The scale's labels for a domain: [{ value, text, edge }]. The two ends (`edge`: "100%" at
+ * the top and "0%" at the bottom, or the fitted range) are shown even at rest; the ones in
+ * between only while hovering, focused or zoomed.
+ */
+export function guideLabels(domain) {
+  return domain.ticks.map((value) => ({
+    value,
+    text: tickLabel(value),
+    edge: value === domain.lo || value === domain.hi,
+  }));
+}

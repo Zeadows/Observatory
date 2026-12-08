@@ -1,6 +1,8 @@
 // Words for skills and Developer mode, ported from LOCAL's public/js/skills.js, developer.js
 // and settings/{skills,developer}.js. Pure: no DOM, so it runs under `node --test`.
 
+import { bytesText } from '../format.js';
+
 export const TOOL_LABEL = {
   list_folder: 'List folder',
   read_file: 'Read file',
@@ -26,12 +28,9 @@ export const estimateTokens = (text) => Math.ceil(String(text ?? '').length / 3.
 /** The last part of a Windows or POSIX path. */
 export const baseName = (p) => String(p ?? '').split(/[\\/]/).filter(Boolean).pop() || String(p ?? '');
 
-/** A file size for the browse list ('' when unknown). */
+/** A file size for the browse list ('' when unknown), through the app's one size formatter. */
 export function sizeText(n) {
-  if (typeof n !== 'number' || !Number.isFinite(n)) return '';
-  if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
-  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
-  return `${n} B`;
+  return bytesText(n, '');
 }
 
 // ---- lookups --------------------------------------------------------------------------------
@@ -43,7 +42,43 @@ export function lookupChipText(l) {
     const what = l.args?.path || l.args?.query || l.args?.pattern || '';
     return `${label}${what ? `: ${baseName(what)}` : ''}…`;
   }
+  if (l?.ok === false) return refusedChipText(l);
   return l?.summary || label;
+}
+
+// Short causes for a refused lookup's chip, matched against the core's full sentence (which
+// stays in the chip's tooltip and its dialog). First match wins.
+const REFUSED_CAUSES = [
+  [/private file/i, 'private file'],
+  [/outside the allowed folders/i, 'outside your folders'],
+  [/hard link|is a link|junction/i, 'a link'],
+  [/hidden/i, 'hidden'],
+  [/too big/i, 'too big'],
+  [/is a PDF/i, 'PDF'],
+  [/is an image/i, 'image'],
+  [/not a text file/i, 'not text'],
+  [/is a folder/i, 'a folder'],
+  [/is a file, not a folder/i, 'a file'],
+  [/network paths/i, 'network path'],
+  [/no folders are allowed/i, 'no folders'],
+];
+
+/**
+ * A refused lookup's chip, short enough never to be cut: "Refused .env (private file)". The
+ * whole reason is in `lookupChipDetail` (the tooltip) and the chip's dialog.
+ */
+export function refusedChipText(l) {
+  const target = l?.args?.path || l?.args?.query || l?.args?.pattern || '';
+  const name = target ? baseName(target) : (TOOL_LABEL[l?.tool] || 'lookup').toLowerCase();
+  const short = name.length > 32 ? `${name.slice(0, 31)}…` : name;
+  const cause = REFUSED_CAUSES.find(([re]) => re.test(l?.summary ?? ''))?.[1];
+  return `Refused ${short}${cause ? ` (${cause})` : ''}`;
+}
+
+/** The chip's tooltip: the core's full summary for a refusal, otherwise what a click shows. */
+export function lookupChipDetail(l) {
+  if (l?.ok === false) return `${l.summary || 'Refused'} Click for details.`;
+  return 'See exactly what the model read';
 }
 
 export function lookupTitle(l) {
@@ -193,6 +228,21 @@ export function refusedFoldersText(refused) {
   const one = list.length === 1;
   const items = list.map((r) => `${r.path} (${String(r.reason ?? 'refused').replace(/[.。]+$/, '')})`);
   return `${one ? 'This folder is' : 'These folders are'} ignored, so the model never reads ${one ? 'it' : 'them'}: ${items.join('; ')}. Remove ${one ? 'it' : 'them'} from the list.`;
+}
+
+/**
+ * Starter questions for an empty chat in Developer mode, named after the allowed folders
+ * ("Summarise the README in recipes"). None until a folder is allowed.
+ */
+export function devSuggestions(folders) {
+  const names = (Array.isArray(folders) ? folders : []).map(baseName).filter(Boolean);
+  if (!names.length) return [];
+  const [first, second] = names;
+  return [
+    `Summarise the README in ${first}`,
+    `Where is the main entry point in ${first}?`,
+    second ? `What is in ${second}?` : `Find the TODO comments in ${first}`,
+  ];
 }
 
 export function folderChipsTitle(settings) {

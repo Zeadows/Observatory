@@ -21,6 +21,32 @@ export function gibValue(bytes) {
   return finite(bytes) ? (bytes / BYTES_PER_GIB).toFixed(1) : DASH;
 }
 
+const SIZE_UNITS = ['KiB', 'MiB', 'GiB', 'TiB'];
+
+// KiB as whole numbers; MiB and up with one decimal below 100 ("4.8 GiB", "39.1 MiB", "120 GiB").
+const sizeNumber = (unit, v) => (unit === 0 || v >= 99.95 ? String(Math.round(v)) : v.toFixed(1));
+
+/**
+ * The one size formatter: every size the app shows (models, files, folders, VRAM) goes through
+ * here, in binary units like the Monitor (1 KiB = 1,024 bytes; 1 GiB = 1,024³).
+ * 512 → "512 bytes", 14_436 → "14 KiB", 5.2e9 → "4.8 GiB". Missing or negative → `missing`.
+ */
+export function bytesText(bytes, missing = DASH) {
+  if (!finite(bytes) || bytes < 0) return missing;
+  if (bytes < 1024) {
+    const n = Math.round(bytes);
+    return `${n} ${n === 1 ? 'byte' : 'bytes'}`;
+  }
+  let v = bytes / 1024;
+  let unit = 0;
+  // Step up when the rounded number would read 1024 or more ("1.0 MiB", never "1024 KiB").
+  while (unit < SIZE_UNITS.length - 1 && Number(sizeNumber(unit, v)) >= 1024) {
+    v /= 1024;
+    unit += 1;
+  }
+  return `${sizeNumber(unit, v)} ${SIZE_UNITS[unit]}`;
+}
+
 /** RAM used as a percentage of total, or null if either is missing or invalid. */
 export function memoryPercent(sample) {
   const used = sample?.memory_used_bytes;

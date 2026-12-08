@@ -123,9 +123,14 @@ pub fn open_external(url: &str) -> Result<(), String> {
     launch(&explorer_argument(&checked))
 }
 
-#[cfg(windows)]
 fn launch(arg: &str) -> Result<(), String> {
-    // The Windows folder's own explorer.exe, never one found beside the app or on PATH.
+    launch_explorer(arg).map_err(|e| format!("Could not open the browser: {e}"))
+}
+
+/// Starts the Windows folder's own `explorer.exe` (never one found beside the app or on PATH)
+/// with `arg` as its one argument, without a shell. Also used by `folders.rs`.
+#[cfg(windows)]
+pub fn launch_explorer(arg: &str) -> std::io::Result<()> {
     let windows = std::env::var_os("SystemRoot")
         .map(std::path::PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -134,12 +139,11 @@ fn launch(arg: &str) -> Result<(), String> {
         .arg(arg)
         .spawn()
         .map(drop)
-        .map_err(|e| format!("Could not open the browser: {e}"))
 }
 
 #[cfg(not(windows))]
-fn launch(_arg: &str) -> Result<(), String> {
-    Err("Opening links is only available on Windows".to_owned())
+pub fn launch_explorer(_arg: &str) -> std::io::Result<()> {
+    Err(std::io::Error::other("only available on Windows"))
 }
 
 #[cfg(test)]

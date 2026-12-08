@@ -36,6 +36,7 @@ const COMMANDS: &[&str] = &[
     "import_default_path",
     "import_preview",
     "import_run",
+    "open_folder",
     // 2d-3/4: skills and Developer mode
     "skills_list",
     "skills_audit",

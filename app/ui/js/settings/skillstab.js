@@ -6,7 +6,7 @@
 // Live-view rule: the tab is built once. A reload rewrites text and switch states in place;
 // the skill list is rebuilt only when the set of skills or groups changes.
 
-import { el, setText, setHidden, button, card, row, toggle, note, showNote } from './ui.js';
+import { el, setText, setHidden, button, card, row, toggle, note, showNote, resetButton } from './ui.js';
 import {
   groupSkills, skillsNotes, switchesChanged, auditLine, checkSkillForm, skillCountText, coreCountText,
   formatInt, MAX_SKILL_CHARS, MAX_CORE_CHARS,
@@ -101,10 +101,7 @@ export function buildSkillsTab(panel, settings) {
   const problemNote = note(top);
   const resetBar = el('div', 'set-bar');
   const resetHelp = el('span', 'set-help', 'Default: skills on, and every skill and group on.');
-  const resetBtn = button('Reset switches', 'btn btn-small');
-  resetBar.append(resetHelp, resetBtn);
-  top.append(resetBar);
-  resetBtn.addEventListener('click', async () => {
+  const resetBtn = resetButton('Reset switches', async () => {
     const ok = await confirmDialog({
       title: 'Reset the skill switches?',
       message: 'Skills, every group and every skill are switched back on. No skill files change.',
@@ -112,6 +109,8 @@ export function buildSkillsTab(panel, settings) {
     });
     if (ok) change({ reset: true }, null, null, 'Skill switches reset: everything is on.');
   });
+  resetBar.append(resetHelp, resetBtn.el);
+  top.append(resetBar);
 
   // ---- CORE.md ----------------------------------------------------------------------------
   const coreCard = card(panel, 'CORE.md',
@@ -262,7 +261,8 @@ export function buildSkillsTab(panel, settings) {
       showNote(howNote, null);
       showNote(problemNote, null);
     }
-    resetBtn.disabled = !data || saving || !switchesChanged(data.prefs);
+    resetBtn.show(Boolean(data) && switchesChanged(data.prefs));
+    resetBtn.el.disabled = saving;
     setText(resetHelp, switchesChanged(data?.prefs)
       ? 'Some switches differ from the default (skills on, every skill and group on).'
       : 'Default: skills on, and every skill and group on. Nothing to reset.');

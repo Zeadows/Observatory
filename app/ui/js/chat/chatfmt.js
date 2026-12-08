@@ -1,6 +1,8 @@
 // Display rules for the Chat page: chat-list grouping, reply stats, model labels.
 // Pure functions only, so they run under `node --test` with no browser or Tauri.
 
+import { bytesText } from '../format.js';
+
 const DAY_MS = 86400000;
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 
@@ -122,22 +124,47 @@ export function statsLine(msg, extra = null) {
   return { text: parts.join(' · '), title: details.join('\n') };
 }
 
-/** Bytes → "4.9 GB" (decimal, as Ollama reports model sizes). */
+/** Bytes → "4.8 GiB" (the app's one size formatter), null when unknown. */
 export function sizeLabel(bytes) {
   if (!finite(bytes) || bytes <= 0) return null;
-  const gb = bytes / 1e9;
-  return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
+  return bytesText(bytes);
 }
 
-/** Text for a model option: "qwen3:8b  ·  8.2B · Q4_K_M". */
-export function modelLabel(info) {
-  const extras = [info?.parameter_size, info?.quantization].filter(Boolean);
+/**
+ * The topbar status on the Chat page: whether Ollama answers and how many models it has, from
+ * the page's last `chat_models` reply. `{ reachable: null }` while the first check runs.
+ * Returns { state: 'none' | 'ok' | 'warn' | 'down', text, title }.
+ */
+export function ollamaStatus(models, { checkedAt = null } = {}) {
+  const at = checkedAt ? ` Checked at ${new Date(checkedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}.` : '';
+  if (models?.reachable == null) return { state: 'none', text: 'Checking Ollama…', title: 'Asking Ollama which models are installed' };
+  if (!models.reachable) {
+    return { state: 'down', text: 'Ollama not running', title: `Ollama did not answer at 127.0.0.1:11434.${models.error ? ` ${String(models.error).replace(/\.$/, '')}.` : ''}${at}` };
+  }
+  const n = Array.isArray(models.models) ? models.models.length : 0;
+  const version = models.version ? ` ${models.version}` : '';
+  if (!n) return { state: 'warn', text: 'Ollama · no models', title: `Ollama${version} is running with no models installed.${at}` };
+  return {
+    state: 'ok',
+    text: `Ollama · ${n} ${n === 1 ? 'model' : 'models'}`,
+    title: `Ollama${version} is running with ${n} ${n === 1 ? 'model' : 'models'} installed.${at}`,
+  };
+}
+
+/**
+ * Text for a model option: "qwen3:8b  ·  8.2B · Q4_K_M", or just the name when `compact`
+ * (a narrow chat header; the tooltip still has the rest).
+ */
+export function modelLabel(info, { compact = false } = {}) {
+  const extras = compact ? [] : [info?.parameter_size, info?.quantization].filter(Boolean);
   return extras.length ? `${info.name}  ·  ${extras.join(' · ')}` : String(info?.name ?? '');
 }
 
-/** Tooltip for a model: family, size on disk. */
+/** Tooltip for a model: family, size and quantization, size on disk. */
 export function modelTitle(info) {
-  return [info?.name, info?.family && `Family: ${info.family}`, sizeLabel(info?.size_bytes) && `Size: ${sizeLabel(info.size_bytes)}`]
+  const shape = [info?.parameter_size, info?.quantization].filter(Boolean).join(' · ');
+  return [info?.name, info?.family && `Family: ${info.family}`, shape && `Parameters: ${shape}`,
+    sizeLabel(info?.size_bytes) && `Size: ${sizeLabel(info.size_bytes)}`]
     .filter(Boolean).join('\n');
 }
 

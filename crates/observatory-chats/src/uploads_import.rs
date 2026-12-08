@@ -80,7 +80,7 @@ fn check_one(source: &Path, id: &str) -> std::result::Result<Found, String> {
         return Err(format!("{data_name} is not a file"));
     }
     if data.len() > super::MAX_UPLOAD_BYTES as u64 {
-        return Err(format!("{data_name} is over the 20 MB limit"));
+        return Err(format!("{data_name} is over the 20 MiB limit"));
     }
     if let Some(size) = upload.fields().get("size").and_then(JsonValue::as_u64)
         && size != data.len()

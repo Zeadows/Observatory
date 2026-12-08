@@ -213,3 +213,31 @@ fn a_chosen_models_folder_is_measured_instead_and_bad_paths_are_refused() {
     assert_eq!(u["replies"]["chat_files"], 0);
     assert_eq!(u["replies"]["models"], json!([]));
 }
+
+#[test]
+fn open_roots_are_the_app_folders_and_the_measured_models_folder() {
+    let dir = TempDir::new();
+    fixture(&dir);
+    let data = dir.0.join("data");
+    let home = dir.0.join("home");
+    fs::create_dir_all(&data).unwrap();
+    let svc = UsageService::new(&data, &data.join("logs"), Some(home.clone()));
+    let default_models = home.join(".ollama").join("models");
+    assert_eq!(
+        svc.open_roots(),
+        vec![data.clone(), data.join("logs"), default_models]
+    );
+    // A models folder the owner typed in Usage becomes openable once it has been measured.
+    let chosen = dir.0.join("D-drive").join("models");
+    fs::create_dir_all(&chosen).unwrap();
+    let text = chosen.display().to_string();
+    assert!(crate::folders::allowed_folder(&text, &svc.open_roots()).is_err());
+    svc.usage(true, Some(&text)).unwrap();
+    assert_eq!(svc.open_roots().last(), Some(&chosen));
+    assert!(crate::folders::allowed_folder(&text, &svc.open_roots()).is_ok());
+    // Anything else in the profile stays closed.
+    let documents = home.join("Documents");
+    fs::create_dir_all(&documents).unwrap();
+    let documents = documents.display().to_string();
+    assert!(crate::folders::allowed_folder(&documents, &svc.open_roots()).is_err());
+}

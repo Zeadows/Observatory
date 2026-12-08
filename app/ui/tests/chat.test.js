@@ -155,8 +155,8 @@ test('model picker: the chat\'s model if installed, else the saved one, else the
   assert.equal(chooseModel([], { saved: 'a' }), null);
   assert.equal(modelLabel({ name: 'qwen3:8b', parameter_size: '8.2B', quantization: 'Q4_K_M' }), 'qwen3:8b  ·  8.2B · Q4_K_M');
   assert.equal(modelLabel({ name: 'x', parameter_size: null, quantization: null }), 'x');
-  assert.equal(sizeLabel(5.2e9), '5.2 GB');
-  assert.equal(sizeLabel(400e6), '400 MB');
+  assert.equal(sizeLabel(5.2e9), '4.8 GiB');
+  assert.equal(sizeLabel(400e6), '381 MiB');
   assert.equal(sizeLabel(null), null);
 });
 

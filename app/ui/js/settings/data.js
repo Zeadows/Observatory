@@ -2,7 +2,7 @@
 // (app/src-tauri/src/import_service.rs): it only ever reads LOCAL's folder, copies nothing that
 // is already here (so a second import does nothing), and reports what happened to every file.
 //
-// Nothing in LOCAL's folder is read until the owner presses "Check what would be imported" (a
+// Nothing in LOCAL's folder is read until the owner presses "Check first" (a
 // dry run that writes nothing). Opening this tab only asks the core whether LOCAL's default
 // folder exists, to fill in the path. "Import" runs the same steps for real, and the report
 // then lists every chat, file and setting with what happened to it.
@@ -81,7 +81,8 @@ export function startDataTab(panel, h, api, { onImported } = {}) {
 
   const actions = el('div', 'set-bar');
   const actionsHelp = el('span', 'set-help');
-  const checkBtn = button('Check what would be imported', 'btn');
+  const checkBtn = button('Check first', 'btn');
+  checkBtn.title = 'Check what would be imported. Nothing is written.';
   const importBtn = button('Import', 'btn btn-primary');
   actions.append(actionsHelp, checkBtn, importBtn);
   c.append(actions);
@@ -109,7 +110,7 @@ export function startDataTab(panel, h, api, { onImported } = {}) {
     const fresh = checked && checked.path === typedPath() && checked.winner === winner;
     const dry = fresh && checked.report.dry_run;
     importBtn.disabled = !ready || !dry || !hasWork(checked.report);
-    let help = 'Check first: nothing is read until you do, and the check writes nothing.';
+    let help = 'Nothing is read until you check, and the check writes nothing.';
     if (busy) help = 'Working…';
     else if (fresh && !dry) help = 'Imported. Check again to confirm nothing is left to copy.';
     else if (dry) help = hasWork(checked.report) ? 'Ready. Import copies what the check below lists.' : 'Nothing to import: everything is already here.';
