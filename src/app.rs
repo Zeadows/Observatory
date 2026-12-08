@@ -128,13 +128,7 @@ impl ObservatoryApp {
                     "Telemetry off"
                 });
                 ui.separator();
-                let freshness = Freshness::of(snapshot, Instant::now());
-                let status = egui::RichText::new(freshness.describe());
-                ui.label(if freshness.is_stale() {
-                    status.color(ui.visuals().warn_fg_color)
-                } else {
-                    status
-                });
+                pages::widgets::freshness_label(ui, Freshness::of(snapshot, Instant::now()));
             });
 
             ui.add_space(5.0);

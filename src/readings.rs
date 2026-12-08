@@ -51,3 +51,47 @@ impl Freshness {
         matches!(self, Self::Stale(_))
     }
 }
+
+/// Shown wherever a value is unavailable. Never show `0` for missing data.
+pub const DASH: &str = "—";
+
+/// Bytes in one GiB (binary, 1024³). Labels must say "GiB", not "GB".
+pub const BYTES_PER_GIB: u64 = 1024 * 1024 * 1024;
+
+/// `42.5 %`, or [`DASH`] when unavailable.
+pub fn format_percent(percent: Option<f64>) -> String {
+    match percent {
+        Some(p) if p.is_finite() => format!("{p:.1} %"),
+        _ => DASH.to_owned(),
+    }
+}
+
+/// `16.0 GiB`, or [`DASH`] when unavailable.
+pub fn format_gib(bytes: Option<u64>) -> String {
+    match bytes {
+        Some(b) => format!("{:.1} GiB", b as f64 / BYTES_PER_GIB as f64),
+        None => DASH.to_owned(),
+    }
+}
+
+/// `16.0 GiB of 64.0 GiB`, or [`DASH`] when either value is unavailable.
+pub fn format_memory_usage(snapshot: &Snapshot) -> String {
+    match (snapshot.memory_used_bytes, snapshot.memory_total_bytes) {
+        (Some(used), Some(total)) => {
+            format!("{} of {}", format_gib(Some(used)), format_gib(Some(total)))
+        }
+        _ => DASH.to_owned(),
+    }
+}
+
+/// CPU usage as a percentage, widened for display.
+pub fn cpu_percent(snapshot: &Snapshot) -> Option<f64> {
+    snapshot.cpu_percent.map(f64::from)
+}
+
+/// A 0–1 progress-bar fill for a percentage, or `None` when unavailable.
+pub fn fill_fraction(percent: Option<f64>) -> Option<f32> {
+    percent
+        .filter(|p| p.is_finite())
+        .map(|p| (p / 100.0).clamp(0.0, 1.0) as f32)
+}

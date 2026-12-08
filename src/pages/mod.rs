@@ -1,6 +1,7 @@
 mod laboratory;
 mod library;
 mod observe;
+pub mod widgets;
 use crate::navigation::{Page, Route};
 use crate::telemetry::Snapshot;
 use eframe::egui;

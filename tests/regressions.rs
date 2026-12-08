@@ -131,7 +131,6 @@ fn f4_offline_constructor_never_samples() {
 
 /// F4: injected CPU/RAM values must be drawn on Mission Control and Hardware, in GiB.
 #[test]
-#[ignore = "audit F4/F12: fixed in stage 3"]
 fn f4_injected_measurements_appear_on_mission_control_and_hardware() {
     let ctx = egui::Context::default();
     let mut app = ObservatoryApp::new(&ctx);
@@ -168,7 +167,6 @@ fn f4_injected_measurements_appear_on_mission_control_and_hardware() {
 
 /// F4: unavailable measurements render as a dash, never as zero.
 #[test]
-#[ignore = "audit F4: fixed in stage 3"]
 fn f4_unavailable_values_render_as_dash() {
     let ctx = egui::Context::default();
     let mut app = ObservatoryApp::new(&ctx);
@@ -197,7 +195,6 @@ fn f4_unavailable_values_render_as_dash() {
 
 /// F4: data older than 3 s is marked stale; fresh data is not.
 #[test]
-#[ignore = "audit F4: fixed in stage 3"]
 fn f4_stale_measurements_are_marked_stale() {
     let ctx = egui::Context::default();
     let mut app = ObservatoryApp::new(&ctx);

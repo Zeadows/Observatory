@@ -51,3 +51,57 @@ fn freshness_descriptions() {
         "Stale: last update 5.2 s ago"
     );
 }
+
+use observatory::readings::{
+    BYTES_PER_GIB, DASH, cpu_percent, fill_fraction, format_gib, format_memory_usage,
+    format_percent,
+};
+
+#[test]
+fn percent_formatting() {
+    assert_eq!(format_percent(Some(42.5)), "42.5 %");
+    assert_eq!(format_percent(Some(0.0)), "0.0 %");
+    assert_eq!(format_percent(Some(99.96)), "100.0 %");
+    assert_eq!(format_percent(None), DASH);
+    assert_eq!(format_percent(Some(f64::NAN)), DASH);
+}
+
+#[test]
+fn gib_uses_binary_units() {
+    assert_eq!(BYTES_PER_GIB, 1_073_741_824);
+    assert_eq!(format_gib(Some(16 * BYTES_PER_GIB)), "16.0 GiB");
+    // 1 GB (decimal) is only 0.93 GiB: a GB/GiB mix-up would show 1.0 here.
+    assert_eq!(format_gib(Some(1_000_000_000)), "0.9 GiB");
+    // This workstation's reported total: 34 249 510 912 bytes.
+    assert_eq!(format_gib(Some(34_249_510_912)), "31.9 GiB");
+    assert_eq!(format_gib(Some(0)), "0.0 GiB");
+    assert_eq!(format_gib(None), DASH);
+}
+
+#[test]
+fn memory_usage_and_cpu_helpers() {
+    let s = Snapshot {
+        cpu_percent: Some(42.5),
+        memory_used_bytes: Some(16 * BYTES_PER_GIB),
+        memory_total_bytes: Some(64 * BYTES_PER_GIB),
+        sampled_at: None,
+    };
+    assert_eq!(format_memory_usage(&s), "16.0 GiB of 64.0 GiB");
+    assert_eq!(format_percent(s.memory_percent()), "25.0 %");
+    assert_eq!(cpu_percent(&s), Some(42.5));
+    let missing_total = Snapshot {
+        memory_total_bytes: None,
+        ..s
+    };
+    assert_eq!(format_memory_usage(&missing_total), DASH);
+    assert_eq!(cpu_percent(&Snapshot::default()), None);
+}
+
+#[test]
+fn progress_fill_is_clamped_and_optional() {
+    assert_eq!(fill_fraction(Some(25.0)), Some(0.25));
+    assert_eq!(fill_fraction(Some(150.0)), Some(1.0));
+    assert_eq!(fill_fraction(Some(-5.0)), Some(0.0));
+    assert_eq!(fill_fraction(None), None);
+    assert_eq!(fill_fraction(Some(f64::NAN)), None);
+}
