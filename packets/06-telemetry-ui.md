@@ -1,4 +1,4 @@
-﻿Connect the existing telemetry sampler to Observatory.
+Connect the existing telemetry sampler to Observatory.
 
 Allowed files:
 src/main.rs

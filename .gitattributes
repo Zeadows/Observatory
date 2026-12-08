@@ -1,0 +1,5 @@
+# Keep every text file LF in the repository and the working tree, on every OS.
+# Windows tools (PowerShell Set-Content, some editors) otherwise introduce CRLF or mixed endings.
+* text=auto eol=lf
+*.png binary
+*.ico binary

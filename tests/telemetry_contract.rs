@@ -1,7 +1,4 @@
-﻿#[path = "../src/telemetry.rs"]
-mod telemetry;
-
-use telemetry::{Sampler, Snapshot};
+use observatory::telemetry::{Sampler, Snapshot};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -51,7 +48,7 @@ fn native_sampler_produces_fresh_measurements() {
             s.cpu_percent,
             s.memory_used_bytes,
             s.memory_total_bytes,
-            s.sampled_at
+            s.sampled_at,
         ) {
             assert!(cpu.is_finite());
             assert!((0.0..=100.0).contains(&cpu));
@@ -68,8 +65,10 @@ fn native_sampler_produces_fresh_measurements() {
             }
         }
 
-        assert!(Instant::now() < deadline,
-            "Sampler did not produce successive valid measurements");
+        assert!(
+            Instant::now() < deadline,
+            "Sampler did not produce successive valid measurements"
+        );
 
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -87,10 +86,7 @@ fn native_memory_uses_correct_units() {
         if let Some(total) = sampler.snapshot().memory_total_bytes {
             assert_eq!(total, reference.total_memory());
 
-            println!(
-                "Detected RAM: {:.2} GiB",
-                total as f64 / 1073741824.0
-            );
+            println!("Detected RAM: {:.2} GiB", total as f64 / 1073741824.0);
 
             return;
         }

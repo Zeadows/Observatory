@@ -1,4 +1,4 @@
-﻿use std::sync::{
+use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
@@ -36,7 +36,7 @@ impl Clone for Sampler {
     fn clone(&self) -> Self {
         let latest = Arc::clone(&self.latest);
         let running = Arc::clone(&self.running);
-        
+
         // Cloned instances share the same underlying worker and state
         Self { latest, running }
     }
@@ -53,8 +53,7 @@ impl Sampler {
         let worker = thread::spawn(move || {
             let mut system = System::new();
 
-            let interval = Duration::from_millis(500)
-                .max(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+            let interval = Duration::from_millis(500).max(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
 
             system.refresh_cpu_usage();
 
@@ -68,9 +67,8 @@ impl Sampler {
                 let used = system.used_memory();
                 let total = system.total_memory();
 
-                let valid_cpu = !system.cpus().is_empty()
-                    && cpu.is_finite()
-                    && (0.0..=100.0).contains(&cpu);
+                let valid_cpu =
+                    !system.cpus().is_empty() && cpu.is_finite() && (0.0..=100.0).contains(&cpu);
 
                 let valid_memory = total > 0 && used <= total;
 
@@ -101,10 +99,10 @@ impl Sampler {
 impl Drop for Sampler {
     fn drop(&mut self) {
         self.running.store(false, Ordering::Release);
-        
+
         // Wake up the worker thread by unlocking briefly
         let _guard = self.latest.lock();
-        
+
         // Sleep briefly to let the loop check the running flag before dropping guard
         std::thread::sleep(Duration::from_millis(1));
     }

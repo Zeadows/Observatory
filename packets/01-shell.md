@@ -1,4 +1,4 @@
-﻿Modify only src/app.rs.
+Modify only src/app.rs.
 
 Improve the existing working interface incrementally.
 Read app.rs and navigation.rs first.

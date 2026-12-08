@@ -1,9 +1,9 @@
-mod observe;
 mod laboratory;
 mod library;
+mod observe;
 use crate::navigation::{Page, Route};
-use eframe::egui;
 use crate::telemetry::Snapshot;
+use eframe::egui;
 
 pub fn render(ui: &mut egui::Ui, route: Route, snapshot: &Snapshot) {
     if let Some(page) = route.resolve() {
@@ -20,5 +20,7 @@ pub fn placeholder(ui: &mut egui::Ui, page: &Page) {
     ui.heading(page.title);
     ui.label(page.description);
     ui.label("PLANNED - no live data or actions");
-    for tool in page.tools { ui.add_enabled(false, egui::Button::new(*tool)); }
+    for tool in page.tools {
+        ui.add_enabled(false, egui::Button::new(*tool));
+    }
 }

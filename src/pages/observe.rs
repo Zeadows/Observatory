@@ -1,6 +1,6 @@
 use crate::navigation::Page;
-use eframe::egui;
 use crate::telemetry::Snapshot;
+use eframe::egui;
 
 /// Main show function for observe module
 pub fn show(ui: &mut egui::Ui, page: &Page, _snapshot: &Snapshot) {
@@ -54,7 +54,7 @@ pub fn show(ui: &mut egui::Ui, page: &Page, _snapshot: &Snapshot) {
                 ui.label("");
                 ui.label("---");
             });
-        },
+        }
 
         "Alerts" => {
             // Evidence-backed diagnostics and warnings
@@ -118,7 +118,9 @@ pub fn show(ui: &mut egui::Ui, page: &Page, _snapshot: &Snapshot) {
             ui.separator();
 
             // Hardware metrics layout using proper grid
-            let grid = egui::Grid::new("hardware_grid").num_columns(2).spacing((10.0, 5.0));
+            let grid = egui::Grid::new("hardware_grid")
+                .num_columns(2)
+                .spacing((10.0, 5.0));
             grid.show(ui, |ui| {
                 ui.label("CPU Cores");
                 ui.label("N/A");
@@ -287,7 +289,7 @@ pub fn show(ui: &mut egui::Ui, page: &Page, _snapshot: &Snapshot) {
         _ => {
             // Default fallback for unknown pages
             ui.horizontal_wrapped(|ui| {
-                ui.label(&format!("{}", page.title));
+                ui.label(page.title);
 
                 // Tool buttons - disabled initially
                 for tool in page.tools.iter() {

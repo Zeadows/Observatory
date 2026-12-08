@@ -25,14 +25,20 @@ pub fn show(ui: &mut egui::Ui, page: &Page) {
                 let available_width = ui.available_width();
                 let card_spacing: f32 = 10.0;
                 let num_columns = 4;
-                let column_width = (available_width - card_spacing * ((num_columns as f32) - 1.0)) / (num_columns as f32);
+                let column_width = (available_width - card_spacing * ((num_columns as f32) - 1.0))
+                    / (num_columns as f32);
 
                 for (idx, &(adapter_name, adapter_status)) in adapters.iter().enumerate() {
                     ui.vertical(|ui| {
                         ui.label(egui::RichText::new(adapter_name).strong());
-                        
+
                         if adapter_status.contains("Not") {
-                            ui.label(egui::RichText::new(adapter_status).small(). italics(). color(egui::Color32::GRAY));
+                            ui.label(
+                                egui::RichText::new(adapter_status)
+                                    .small()
+                                    .italics()
+                                    .color(egui::Color32::GRAY),
+                            );
                         } else {
                             ui.label(egui::RichText::new(adapter_status).small());
                         }

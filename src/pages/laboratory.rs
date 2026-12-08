@@ -37,13 +37,8 @@ pub fn show(ui: &mut egui::Ui, page: &Page) {
                 }
             });
         }
-        "Inference Lab" |
-        "Model Lab" |
-        "Agent Lab" |
-        "Harness Lab" |
-        "Prompt Lab" |
-        "Creative Lab" |
-        "Software Lab" => {
+        "Inference Lab" | "Model Lab" | "Agent Lab" | "Harness Lab" | "Prompt Lab"
+        | "Creative Lab" | "Software Lab" => {
             // Generic lab layout: inputs, trial and result areas
             ui.horizontal(|ui| {
                 ui.label("Inputs");

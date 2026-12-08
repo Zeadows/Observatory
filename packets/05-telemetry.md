@@ -1,4 +1,4 @@
-﻿Create only src/telemetry.rs.
+Create only src/telemetry.rs.
 
 Implement a native CPU/RAM sampler using sysinfo 0.37.2.
 No egui, network, external processes or new dependencies.

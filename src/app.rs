@@ -1,7 +1,10 @@
-﻿use std::sync::Arc;
+use crate::telemetry::{Sampler, Snapshot};
+use crate::{
+    navigation::{Route, SECTIONS},
+    pages,
+};
 use eframe::egui;
-use crate::{navigation::{Route, SECTIONS}, pages};
-use crate::telemetry::{Snapshot, Sampler};
+use std::sync::Arc;
 
 pub struct ObservatoryApp {
     pub route: Route,
@@ -9,15 +12,20 @@ pub struct ObservatoryApp {
     pub telemetry: Arc<Sampler>,
 }
 
+/// Graphite theme with teal accents, shared by every constructor.
+fn apply_theme(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = egui::Color32::from_rgb(18, 23, 30);
+    visuals.window_fill = egui::Color32::from_rgb(24, 31, 40);
+    visuals.selection.bg_fill = egui::Color32::from_rgb(35, 87, 84);
+    visuals.selection.stroke.color = egui::Color32::from_rgb(125, 220, 205);
+    ctx.set_visuals(visuals);
+}
+
 impl ObservatoryApp {
     pub fn new(ctx: &egui::Context) -> Self {
         // Keep ObservatoryApp::new offline for headless tests - no telemetry
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = egui::Color32::from_rgb(18, 23, 30);
-        visuals.window_fill = egui::Color32::from_rgb(24, 31, 40);
-        visuals.selection.bg_fill = egui::Color32::from_rgb(35, 87, 84);
-        visuals.selection.stroke.color = egui::Color32::from_rgb(125, 220, 205);
-        ctx.set_visuals(visuals);
+        apply_theme(ctx);
 
         Self {
             route: Route::default(),
@@ -26,20 +34,25 @@ impl ObservatoryApp {
         }
     }
 
-    pub fn new_live(ctx: &egui::Context, _telemetry: &crate::telemetry::Sampler) -> Self {
+    pub fn new_live(ctx: &egui::Context, telemetry: &Sampler) -> Self {
         // Use new_live in the actual desktop entry point with telemetry
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = egui::Color32::from_rgb(18, 23, 30);
-        visuals.window_fill = egui::Color32::from_rgb(24, 31, 40);
-        visuals.selection.bg_fill = egui::Color32::from_rgb(35, 87, 84);
-        visuals.selection.stroke.color = egui::Color32::from_rgb(125, 220, 205);
-        ctx.set_visuals(visuals);
+        apply_theme(ctx);
 
         Self {
             route: Route::default(),
             snapshot: Snapshot::default(),
-            telemetry: Arc::new(_telemetry.clone()),
+            telemetry: Arc::new(telemetry.clone()),
         }
+    }
+
+    /// Whether this app owns a telemetry sampler.
+    pub fn is_live(&self) -> bool {
+        true
+    }
+
+    /// The newest measurement held by this app's telemetry, or an empty snapshot.
+    pub fn latest_snapshot(&self) -> Snapshot {
+        self.telemetry.snapshot()
     }
 
     pub fn route(&self) -> Route {
@@ -64,7 +77,7 @@ impl ObservatoryApp {
                     egui::RichText::new("OBSERVATORY")
                         .size(22.0)
                         .strong()
-                        .color(egui::Color32::from_rgb(115, 205, 191))
+                        .color(egui::Color32::from_rgb(115, 205, 191)),
                 );
 
                 ui.separator();
@@ -102,11 +115,14 @@ impl ObservatoryApp {
                     for (s, section) in SECTIONS.iter().enumerate() {
                         let active = self.route.section == s;
 
-                        if ui.selectable_label(
-                            active,
-                            egui::RichText::new(section.title).size(17.0)
-                        ).clicked() {
-                            self.navigate(Route { section: s, page: 0 });
+                        if ui
+                            .selectable_label(active, egui::RichText::new(section.title).size(17.0))
+                            .clicked()
+                        {
+                            self.navigate(Route {
+                                section: s,
+                                page: 0,
+                            });
                         }
 
                         ui.add_space(4.0);
@@ -122,12 +138,18 @@ impl ObservatoryApp {
                     ui.add_space(8.0);
 
                     for (p, page) in section.pages.iter().enumerate() {
-                        let route = Route { section: s, page: p };
+                        let route = Route {
+                            section: s,
+                            page: p,
+                        };
 
-                        if ui.selectable_label(
-                            self.route() == route,
-                            egui::RichText::new(page.title).size(15.0)
-                        ).clicked() {
+                        if ui
+                            .selectable_label(
+                                self.route() == route,
+                                egui::RichText::new(page.title).size(15.0),
+                            )
+                            .clicked()
+                        {
                             self.navigate(route);
                         }
 
@@ -142,8 +164,7 @@ impl ObservatoryApp {
             if let Some(page) = self.route.resolve() {
                 ui.label(format!(
                     "{} / {}",
-                    SECTIONS[self.route.section].title,
-                    page.title
+                    SECTIONS[self.route.section].title, page.title
                 ));
             }
 
@@ -161,7 +182,7 @@ impl eframe::App for ObservatoryApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Update the snapshot from telemetry if available
         let new_snapshot = self.telemetry.snapshot();
-        
+
         self.show(ctx, &new_snapshot);
     }
 }
