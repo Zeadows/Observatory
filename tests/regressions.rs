@@ -32,11 +32,11 @@ fn footer_age_seconds(text: &str) -> Option<f64> {
 /// F1 + F2 + F3: the real desktop startup path must keep producing measurements, show them,
 /// and ask egui to repaint from the sampler thread, with no pointer or keyboard input.
 ///
-/// The test behaves like eframe's event loop when the user does nothing: it only runs a
-/// frame when a repaint is requested. Only requests made from a background thread count,
-/// so the app's own repaint scheduling inside `update` cannot satisfy the test.
+/// The loop mimics eframe's event loop when the user does nothing: it runs another frame
+/// immediately only if the previous frame asked for one with zero delay (egui's own
+/// settling passes); otherwise it waits for a repaint request. Only requests made from a
+/// background thread wake it, so the app's 1 s fallback redraw cannot satisfy the test.
 #[test]
-#[ignore = "audit F1/F2/F3: fixed in stage 2"]
 fn f1_f2_f3_live_app_updates_without_input() {
     let ctx = egui::Context::default();
     let ui_thread = thread::current().id();
@@ -52,31 +52,48 @@ fn f1_f2_f3_live_app_updates_without_input() {
     let mut app =
         creator(&eframe::CreationContext::_new_kittest(ctx.clone())).expect("app creator failed");
     let mut frame = eframe::Frame::_new_kittest();
-    let _ = ctx.run(screen_input(), |ctx| app.update(ctx, &mut frame));
+    let mut out = ctx.run(screen_input(), |ctx| app.update(ctx, &mut frame));
 
     let started = Instant::now();
-    let mut fresh_frames = 0;
+    let (mut frames, mut woken_by_sampler, mut fresh_frames) = (0, 0, 0);
     let mut last_text = String::new();
     while started.elapsed() < Duration::from_secs(4) {
-        repaint_rx.recv_timeout(Duration::from_secs(2)).expect(
-            "no repaint was requested by the telemetry thread within 2 s (F1 sampler stopped / F3 no repaint)",
-        );
-        while repaint_rx.try_recv().is_ok() {}
-        let out = ctx.run(screen_input(), |ctx| app.update(ctx, &mut frame));
+        let immediate = out
+            .viewport_output
+            .values()
+            .any(|v| v.repaint_delay.is_zero());
+        if !immediate {
+            repaint_rx.recv_timeout(Duration::from_secs(2)).expect(
+                "no repaint was requested by the telemetry thread within 2 s (F1 sampler stopped / F3 no repaint)",
+            );
+            while repaint_rx.try_recv().is_ok() {}
+            woken_by_sampler += 1;
+        }
+        out = ctx.run(screen_input(), |ctx| app.update(ctx, &mut frame));
+        frames += 1;
         last_text = common::drawn_text(&out);
         if footer_age_seconds(&last_text).is_some_and(|age| age < 1.5) {
             fresh_frames += 1;
         }
     }
+    println!("4 s: {frames} frames, {woken_by_sampler} woken by the sampler, {fresh_frames} fresh");
+    assert!(
+        woken_by_sampler >= 5,
+        "only {woken_by_sampler} sampler-driven repaints in 4 s"
+    );
     assert!(
         fresh_frames >= 5,
-        "expected >= 5 input-free frames showing a sample younger than 1.5 s, got {fresh_frames}. Last frame text: {last_text}"
+        "expected >= 5 frames showing a sample younger than 1.5 s, got {fresh_frames}. Last frame text: {last_text}"
+    );
+    // 2 samples/s with egui's settling pass is ~16 frames; far more means a busy redraw loop.
+    assert!(
+        frames <= 40,
+        "{frames} frames in 4 s: the app is redrawing continuously"
     );
 }
 
 /// F2: whatever snapshot `show` is given must be what the window draws.
 #[test]
-#[ignore = "audit F2: fixed in stage 2"]
 fn f2_footer_reflects_the_snapshot_passed_to_show() {
     let ctx = egui::Context::default();
     let mut app = ObservatoryApp::new(&ctx);
@@ -93,7 +110,6 @@ fn f2_footer_reflects_the_snapshot_passed_to_show() {
 
 /// F4/F5 (packet 06): the offline constructor must not start telemetry or claim to be live.
 #[test]
-#[ignore = "audit F4/F5: fixed in stage 2"]
 fn f4_offline_constructor_never_samples() {
     let ctx = egui::Context::default();
     let mut app = ObservatoryApp::new(&ctx);

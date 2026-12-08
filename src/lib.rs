@@ -5,6 +5,7 @@
 //! - [`app`]: [`app::ObservatoryApp`], the eframe application shell (header, sidebar, footer).
 //! - [`pages`]: one module per workspace pair that draws the central page content.
 //! - [`telemetry`]: native CPU/RAM sampling on a background thread.
+//! - [`readings`]: pure display rules for telemetry (freshness, units).
 //!
 //! `main.rs` only calls [`run`]; everything else lives in this library so integration
 //! tests in `tests/` can exercise the real code.
@@ -12,9 +13,8 @@
 pub mod app;
 pub mod navigation;
 pub mod pages;
+pub mod readings;
 pub mod telemetry;
-
-use telemetry::Sampler;
 
 /// Native window title.
 pub const WINDOW_TITLE: &str = "Observatory - Scaffold v0.0.1";
@@ -31,15 +31,10 @@ pub fn native_options() -> eframe::NativeOptions {
 
 /// Builds the app creator handed to eframe by the desktop entry point.
 ///
-/// The sampler is started *inside* the creator and moved into the app. eframe drops the
+/// The sampler is started *inside* the creator and owned by the app. eframe drops the
 /// creator after calling it once, so nothing the creator captures may own the sampler.
 pub fn app_creator() -> eframe::AppCreator<'static> {
-    Box::new(|cc| {
-        Ok(Box::new(app::ObservatoryApp::new_live(
-            &cc.egui_ctx,
-            Sampler::start(),
-        )))
-    })
+    Box::new(|cc| Ok(Box::new(app::ObservatoryApp::new_live(&cc.egui_ctx)?)))
 }
 
 /// Opens the desktop window and blocks until it is closed.

@@ -1,14 +1,29 @@
-use crate::telemetry::{Sampler, Snapshot};
+//! The eframe application shell: header, workspace sidebar, footer and central page area.
+//!
+//! Telemetry modes:
+//! - **Offline** ([`ObservatoryApp::new`]): no sampler thread, no hardware access. Used by
+//!   headless tests and previews; pages show dashes.
+//! - **Live** ([`ObservatoryApp::new_live`]): owns a [`Sampler`]. Its worker asks egui to
+//!   repaint after every sample, so values update without any mouse or keyboard input.
+
+use crate::readings::Freshness;
+use crate::telemetry::{Collector, SAMPLE_INTERVAL, Sampler, Snapshot, SystemCollector};
 use crate::{
     navigation::{Route, SECTIONS},
     pages,
 };
 use eframe::egui;
+use std::io;
+use std::time::{Duration, Instant};
+
+/// Even without new samples, redraw this often in live mode so a stalled sampler is
+/// shown as stale instead of silently freezing on old values.
+const LIVE_REDRAW_FALLBACK: Duration = Duration::from_secs(1);
 
 pub struct ObservatoryApp {
-    pub route: Route,
-    pub snapshot: Snapshot,
-    pub telemetry: Sampler,
+    route: Route,
+    /// `None` in offline mode. Owns (and on drop, stops and joins) the sampler thread.
+    telemetry: Option<Sampler>,
 }
 
 /// Graphite theme with teal accents, shared by every constructor.
@@ -22,37 +37,48 @@ fn apply_theme(ctx: &egui::Context) {
 }
 
 impl ObservatoryApp {
+    /// Offline app: no background thread and no hardware access.
     pub fn new(ctx: &egui::Context) -> Self {
-        // Keep ObservatoryApp::new offline for headless tests - no telemetry
         apply_theme(ctx);
-
         Self {
             route: Route::default(),
-            snapshot: Snapshot::default(),
-            telemetry: Sampler::start(),
+            telemetry: None,
         }
     }
 
-    /// Desktop constructor. Takes ownership of `telemetry`, so it lives exactly as long as the app.
-    pub fn new_live(ctx: &egui::Context, telemetry: Sampler) -> Self {
-        // Use new_live in the actual desktop entry point with telemetry
-        apply_theme(ctx);
-
-        Self {
-            route: Route::default(),
-            snapshot: Snapshot::default(),
-            telemetry,
-        }
+    /// Live desktop app sampling native CPU/RAM every [`SAMPLE_INTERVAL`].
+    pub fn new_live(ctx: &egui::Context) -> io::Result<Self> {
+        Self::with_collector(ctx, SystemCollector::new(), SAMPLE_INTERVAL)
     }
 
-    /// Whether this app owns a telemetry sampler.
+    /// Live app fed by any [`Collector`]; each published sample requests a repaint of `ctx`.
+    /// Tests use this to drive the real GUI with scripted measurements.
+    pub fn with_collector(
+        ctx: &egui::Context,
+        collector: impl Collector,
+        interval: Duration,
+    ) -> io::Result<Self> {
+        let repaint = ctx.clone();
+        let sampler = Sampler::start_with(collector, interval, move || repaint.request_repaint())?;
+        apply_theme(ctx);
+        Ok(Self {
+            route: Route::default(),
+            telemetry: Some(sampler),
+        })
+    }
+
+    /// Whether this app owns a running telemetry sampler.
     pub fn is_live(&self) -> bool {
-        true
+        self.telemetry.is_some()
     }
 
-    /// The newest measurement held by this app's telemetry, or an empty snapshot.
+    /// The newest published measurement, or an empty snapshot when offline.
+    /// Copies a few bytes under a lock that is never held during a hardware query.
     pub fn latest_snapshot(&self) -> Snapshot {
-        self.telemetry.snapshot()
+        self.telemetry
+            .as_ref()
+            .map(Sampler::snapshot)
+            .unwrap_or_default()
     }
 
     pub fn route(&self) -> Route {
@@ -68,6 +94,8 @@ impl ObservatoryApp {
         true
     }
 
+    /// Draws one frame showing `snapshot`. `update` passes the sampler's latest value;
+    /// tests call this directly to inject measurements.
     pub fn show(&mut self, ctx: &egui::Context, snapshot: &Snapshot) {
         egui::TopBottomPanel::top("header").show(ctx, |ui| {
             ui.add_space(10.0);
@@ -94,11 +122,19 @@ impl ObservatoryApp {
             ui.horizontal(|ui| {
                 ui.label("v0.0.1");
                 ui.separator();
-                ui.label("Live telemetry mode");
+                ui.label(if self.is_live() {
+                    "Live telemetry"
+                } else {
+                    "Telemetry off"
+                });
                 ui.separator();
-                if let Some(at) = self.snapshot.sampled_at {
-                    ui.label(format!("Updated: {:.0}ms ago", at.elapsed().as_millis()));
-                }
+                let freshness = Freshness::of(snapshot, Instant::now());
+                let status = egui::RichText::new(freshness.describe());
+                ui.label(if freshness.is_stale() {
+                    status.color(ui.visuals().warn_fg_color)
+                } else {
+                    status
+                });
             });
 
             ui.add_space(5.0);
@@ -172,7 +208,7 @@ impl ObservatoryApp {
             ui.add_space(12.0);
 
             egui::ScrollArea::vertical().show(ui, |ui| {
-                pages::render(ui, self.route(), &self.snapshot);
+                pages::render(ui, self.route(), snapshot);
             });
         });
     }
@@ -180,9 +216,11 @@ impl ObservatoryApp {
 
 impl eframe::App for ObservatoryApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Update the snapshot from telemetry if available
-        let new_snapshot = self.telemetry.snapshot();
-
-        self.show(ctx, &new_snapshot);
+        // Reading never blocks: the sampler thread does all hardware work.
+        let snapshot = self.latest_snapshot();
+        self.show(ctx, &snapshot);
+        if self.is_live() {
+            ctx.request_repaint_after(LIVE_REDRAW_FALLBACK);
+        }
     }
 }
