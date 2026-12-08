@@ -1,0 +1,456 @@
+//! Streaming chat over Ollama's native `/api/chat`, reported as normalised turn events.
+//!
+//! Every turn emits `TurnStarted` first and `TurnFinished` exactly once last, whatever
+//! happens (architecture decision D3). In between: text and reasoning deltas, tool calls, the
+//! final usage, and an `Error` before a failed finish.
+//!
+//! Timeouts (patterns from goose, see the Phase 0 decision record):
+//! - *first byte*: generous (default 120 s), because Ollama may be loading the model;
+//! - *stall*: armed only after the first streamed byte, so model loading is never a stall;
+//! - *retry*: only when Ollama says it is busy (HTTP 429, 500 or 503) **before** anything was
+//!   streamed; never after content, and never when nothing is listening.
+
+use crate::client::OllamaClient;
+use crate::error::{ErrorKind, OllamaError, Result};
+use crate::http::{CancelToken, Conn, MAX_BODY_BYTES, error_from_body};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::time::{Duration, Instant};
+
+/// Generation options the app may send, with their allowed ranges: (name, min, max, integer).
+/// Anything else is dropped (fail closed). Same table as LOCAL's OPTION_LIMITS.
+pub const OPTION_LIMITS: &[(&str, f64, f64, bool)] = &[
+    ("num_predict", -1.0, 131_072.0, true),
+    ("num_ctx", 512.0, 262_144.0, true),
+    ("temperature", 0.0, 2.0, false),
+    ("top_p", 0.0, 1.0, false),
+    ("top_k", 0.0, 1000.0, true),
+    ("min_p", 0.0, 1.0, false),
+    ("repeat_penalty", 0.0, 2.0, false),
+    ("presence_penalty", -2.0, 2.0, false),
+];
+
+/// One earlier message of the conversation.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct HistoryMessage {
+    pub role: String,
+    pub content: String,
+    /// Base64 images, sent only on user turns.
+    #[serde(default)]
+    pub images: Vec<String>,
+}
+
+/// Everything needed to build one `/api/chat` request.
+#[derive(Clone, Debug, Default)]
+pub struct ChatRequestInput {
+    pub model: String,
+    /// User and assistant turns, oldest first. Other roles are ignored.
+    pub history: Vec<HistoryMessage>,
+    pub system_prompt: Option<String>,
+    /// The owner's choice; only sent when the model supports thinking.
+    pub think: bool,
+    pub supports_thinking: bool,
+    /// Only the values the owner changed.
+    pub options: Map<String, Value>,
+    pub tools: Vec<Value>,
+    /// This reply's own tool calls and results so far (later phases).
+    pub extra_messages: Vec<Value>,
+}
+
+/// Keeps only known options with finite, in-range values (and whole numbers where required).
+pub fn filter_options(options: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (key, value) in options {
+        let Some(&(_, min, max, integer)) = OPTION_LIMITS.iter().find(|(k, ..)| k == key) else {
+            continue;
+        };
+        let Some(n) = value.as_f64().filter(|n| n.is_finite()) else {
+            continue;
+        };
+        if n < min || n > max || (integer && n.fract() != 0.0) {
+            continue;
+        }
+        out.insert(key.clone(), value.clone());
+    }
+    out
+}
+
+/// Builds the `/api/chat` request body (port of LOCAL's `buildChatRequest`).
+pub fn build_chat_request(input: &ChatRequestInput) -> Value {
+    let mut messages = Vec::new();
+    if let Some(system) = input
+        .system_prompt
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        messages.push(json!({ "role": "system", "content": system }));
+    }
+    for m in &input.history {
+        match m.role.as_str() {
+            "user" => {
+                let mut out = json!({ "role": "user", "content": m.content });
+                if !m.images.is_empty() {
+                    out["images"] = json!(m.images);
+                }
+                messages.push(out);
+            }
+            // An empty assistant turn is a reply that was stopped before any text. Earlier
+            // reasoning is never re-sent.
+            "assistant" if !m.content.is_empty() => {
+                messages.push(json!({ "role": "assistant", "content": m.content }));
+            }
+            _ => {}
+        }
+    }
+    messages.extend(input.extra_messages.iter().cloned());
+    let mut request = json!({ "model": input.model, "messages": messages, "stream": true });
+    if !input.tools.is_empty() {
+        request["tools"] = json!(input.tools);
+    }
+    if input.supports_thinking {
+        request["think"] = json!(input.think);
+    }
+    let options = filter_options(&input.options);
+    if !options.is_empty() {
+        request["options"] = Value::Object(options);
+    }
+    request
+}
+
+/// How a turn ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FinishReason {
+    Completed,
+    MaxTokens,
+    Cancelled,
+    Failed,
+}
+
+/// Measurements of one turn. Every field is `None` when unknown, never 0.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct TurnStats {
+    pub done_reason: Option<String>,
+    pub prompt_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub total_ms: Option<u64>,
+    pub load_ms: Option<u64>,
+    pub prompt_eval_ms: Option<u64>,
+    pub eval_ms: Option<u64>,
+    /// Measured here: from sending the request to the first text or reasoning.
+    pub time_to_first_token_ms: Option<u64>,
+    /// `output_tokens / eval time`: decode speed, excluding prompt processing and loading.
+    pub decode_tokens_per_sec: Option<f64>,
+}
+
+impl TurnStats {
+    fn from_final(line: &Value) -> Self {
+        let ns = |k: &str| line.get(k).and_then(Value::as_u64).filter(|n| *n > 0);
+        let ms = |k: &str| ns(k).map(|n| (n + 500_000) / 1_000_000);
+        let output_tokens = line.get("eval_count").and_then(Value::as_u64);
+        let decode_tokens_per_sec = match (output_tokens, ns("eval_duration")) {
+            (Some(tokens), Some(eval_ns)) if tokens > 0 => {
+                Some(tokens as f64 / (eval_ns as f64 / 1e9))
+            }
+            _ => None,
+        };
+        Self {
+            done_reason: line
+                .get("done_reason")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            prompt_tokens: line.get("prompt_eval_count").and_then(Value::as_u64),
+            output_tokens,
+            total_ms: ms("total_duration"),
+            load_ms: ms("load_duration"),
+            prompt_eval_ms: ms("prompt_eval_duration"),
+            eval_ms: ms("eval_duration"),
+            time_to_first_token_ms: None,
+            decode_tokens_per_sec,
+        }
+    }
+}
+
+/// The normalised turn vocabulary (architecture decision D3).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ChatEvent {
+    TurnStarted,
+    TextDelta {
+        text: String,
+    },
+    ReasoningDelta {
+        text: String,
+    },
+    ToolCall {
+        name: String,
+        arguments: Value,
+    },
+    Usage {
+        stats: TurnStats,
+    },
+    Error {
+        message: String,
+        retryable: bool,
+    },
+    TurnFinished {
+        reason: FinishReason,
+        stats: TurnStats,
+    },
+}
+
+/// Retry policy for "Ollama is busy" replies (goose's load-aware retry).
+#[derive(Clone, Debug)]
+pub struct RetryPolicy {
+    pub max_attempts: u32,
+    pub initial_delay: Duration,
+    pub multiplier: f64,
+    pub max_delay: Duration,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_attempts: 10,
+            initial_delay: Duration::from_secs(2),
+            multiplier: 1.5,
+            max_delay: Duration::from_secs(15),
+        }
+    }
+}
+
+impl RetryPolicy {
+    /// The wait before attempt `n + 1` (n counts from 1).
+    pub fn delay_after(&self, attempt: u32) -> Duration {
+        let factor = self.multiplier.powi(attempt.saturating_sub(1) as i32);
+        self.initial_delay.mul_f64(factor).min(self.max_delay)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct StreamConfig {
+    /// Longest wait for the reply to start (covers model loading).
+    pub first_byte_timeout: Duration,
+    /// Longest silence once the reply has started.
+    pub stall_timeout: Duration,
+    pub retry: RetryPolicy,
+    /// Longest single NDJSON line.
+    pub max_line_bytes: usize,
+}
+
+impl Default for StreamConfig {
+    fn default() -> Self {
+        Self {
+            first_byte_timeout: Duration::from_secs(120),
+            stall_timeout: Duration::from_secs(60),
+            retry: RetryPolicy::default(),
+            max_line_bytes: 16 * 1024 * 1024,
+        }
+    }
+}
+
+/// The result of a turn, matching its `TurnFinished` event.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnOutcome {
+    pub reason: FinishReason,
+    pub stats: TurnStats,
+    /// Why the turn failed, when it did.
+    pub error: Option<OllamaError>,
+}
+
+/// Splits a byte stream into newline-delimited JSON values, across arbitrary piece boundaries
+/// (including inside a multi-byte UTF-8 character).
+struct LineSplitter {
+    pending: Vec<u8>,
+    max: usize,
+}
+
+impl LineSplitter {
+    fn push(&mut self, piece: &[u8], mut on_line: impl FnMut(Value) -> Result<()>) -> Result<()> {
+        self.pending.extend_from_slice(piece);
+        while let Some(nl) = self.pending.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.pending.drain(..=nl).collect();
+            Self::parse(&line, &mut on_line)?;
+        }
+        if self.pending.len() > self.max {
+            return Err(OllamaError::protocol(
+                "Ollama sent an over-long stream line",
+            ));
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, mut on_line: impl FnMut(Value) -> Result<()>) -> Result<()> {
+        let rest = std::mem::take(&mut self.pending);
+        Self::parse(&rest, &mut on_line)
+    }
+
+    fn parse(line: &[u8], on_line: &mut impl FnMut(Value) -> Result<()>) -> Result<()> {
+        let trimmed = line.trim_ascii();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let value = serde_json::from_slice(trimmed)
+            .map_err(|_| OllamaError::protocol("Ollama sent a stream line that is not JSON"))?;
+        on_line(value)
+    }
+}
+
+/// Sleeps for `d` unless cancelled first. Returns false if cancelled.
+fn wait_unless_cancelled(d: Duration, cancel: &CancelToken) -> bool {
+    let until = Instant::now() + d;
+    while Instant::now() < until {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20).min(until - Instant::now()));
+    }
+    !cancel.is_cancelled()
+}
+
+impl OllamaClient {
+    /// Streams one chat turn. Events go to `on_event` on the calling thread, as they arrive.
+    pub fn stream_chat(
+        &self,
+        request: &Value,
+        cancel: &CancelToken,
+        config: &StreamConfig,
+        mut on_event: impl FnMut(ChatEvent),
+    ) -> TurnOutcome {
+        on_event(ChatEvent::TurnStarted);
+        let started = Instant::now();
+        let mut stats = TurnStats::default();
+        let result = self.run_turn(request, cancel, config, started, &mut stats, &mut on_event);
+        let (reason, error) = match result {
+            Ok(reason) => (reason, None),
+            Err(e) if e.kind == ErrorKind::Cancelled => (FinishReason::Cancelled, None),
+            Err(e) => {
+                on_event(ChatEvent::Error {
+                    message: e.message.clone(),
+                    retryable: e.retryable(),
+                });
+                (FinishReason::Failed, Some(e))
+            }
+        };
+        on_event(ChatEvent::TurnFinished {
+            reason,
+            stats: stats.clone(),
+        });
+        TurnOutcome {
+            reason,
+            stats,
+            error,
+        }
+    }
+
+    fn run_turn(
+        &self,
+        request: &Value,
+        cancel: &CancelToken,
+        config: &StreamConfig,
+        started: Instant,
+        stats: &mut TurnStats,
+        on_event: &mut impl FnMut(ChatEvent),
+    ) -> Result<FinishReason> {
+        let body = serde_json::to_vec(request).expect("JSON values always serialise");
+        let mut attempt = 1;
+        let mut conn = loop {
+            let mut conn = Conn::send(
+                self.addr,
+                "POST",
+                "/api/chat",
+                Some(&body),
+                cancel,
+                config.first_byte_timeout,
+            )?;
+            let head = conn.read_head()?;
+            if (200..300).contains(&head.status) {
+                break conn;
+            }
+            let error = error_from_body(
+                head.status,
+                &conn.read_body(MAX_BODY_BYTES).unwrap_or_default(),
+            );
+            let busy = matches!(head.status, 429 | 500 | 503);
+            if !busy || attempt >= config.retry.max_attempts {
+                return Err(error);
+            }
+            if !wait_unless_cancelled(config.retry.delay_after(attempt), cancel) {
+                return Err(OllamaError::cancelled());
+            }
+            attempt += 1;
+        };
+
+        let mut splitter = LineSplitter {
+            pending: Vec::new(),
+            max: config.max_line_bytes,
+        };
+        let mut finished: Option<FinishReason> = None;
+        let mut handle = |line: Value| -> Result<()> {
+            if finished.is_some() {
+                return Ok(()); // nothing is expected after the final line
+            }
+            if let Some(err) = line.get("error") {
+                let message = err.as_str().map_or_else(|| err.to_string(), str::to_owned);
+                return Err(OllamaError::new(ErrorKind::Http(500), message));
+            }
+            let message = line.get("message").unwrap_or(&Value::Null);
+            let text_of = |key: &str| {
+                message
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_owned)
+            };
+            let thinking = text_of("thinking");
+            let content = text_of("content");
+            if (thinking.is_some() || content.is_some()) && stats.time_to_first_token_ms.is_none() {
+                stats.time_to_first_token_ms = Some(started.elapsed().as_millis() as u64);
+            }
+            if let Some(text) = thinking {
+                on_event(ChatEvent::ReasoningDelta { text });
+            }
+            if let Some(text) = content {
+                on_event(ChatEvent::TextDelta { text });
+            }
+            for call in message
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let function = call.get("function").unwrap_or(call);
+                if let Some(name) = function.get("name").and_then(Value::as_str) {
+                    on_event(ChatEvent::ToolCall {
+                        name: name.to_owned(),
+                        arguments: function.get("arguments").cloned().unwrap_or(Value::Null),
+                    });
+                }
+            }
+            if line.get("done").and_then(Value::as_bool) == Some(true) {
+                let ttft = stats.time_to_first_token_ms;
+                *stats = TurnStats::from_final(&line);
+                stats.time_to_first_token_ms = ttft;
+                on_event(ChatEvent::Usage {
+                    stats: stats.clone(),
+                });
+                finished = Some(match stats.done_reason.as_deref() {
+                    Some("length") => FinishReason::MaxTokens,
+                    _ => FinishReason::Completed,
+                });
+            }
+            Ok(())
+        };
+
+        let mut first_piece = true;
+        while let Some(piece) = conn.next_body_piece()? {
+            if first_piece {
+                conn.set_idle_limit(config.stall_timeout);
+                first_piece = false;
+            }
+            splitter.push(&piece, &mut handle)?;
+        }
+        splitter.finish(&mut handle)?;
+        finished.ok_or_else(|| OllamaError::protocol("Ollama ended the reply before finishing it"))
+    }
+}
