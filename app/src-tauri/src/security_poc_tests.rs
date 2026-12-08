@@ -1,0 +1,699 @@
+//! Security review proofs of concept (adversarial review, 2026-12-09).
+//!
+//! Every test here asserts the SAFE behaviour, so a failing test is a demonstrated weakness.
+//! The tests named `held_*` are attacks that were tried and did not work: they pass.
+//! Nothing here talks to the real Ollama, the owner's data folder or the network.
+
+use crate::chat_service::ChatService;
+use crate::dev_policy::{check_folder_to_allow, resolve_allowed};
+use crate::dev_tools::run_tool;
+use crate::import_service::{ImportService, Winner};
+use crate::test_support::{
+    FakeOllama, TempDir, chunk_line, done_line, end_chunks, json_reply, show_reply_with,
+    stream_head, stream_lines,
+};
+use observatory_chats::{ChatStore, JsonValue, SettingsStore};
+use observatory_ollama::{CancelToken, OllamaClient, RetryPolicy, StreamConfig};
+use serde_json::{Value, json};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+fn out_text(r: &observatory_chats::JsonObject) -> String {
+    r.get("output")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn is_ok(r: &observatory_chats::JsonObject) -> bool {
+    r.get("ok").and_then(JsonValue::as_bool) == Some(true)
+}
+
+fn fast_config() -> StreamConfig {
+    StreamConfig {
+        first_byte_timeout: Duration::from_secs(5),
+        stall_timeout: Duration::from_secs(10),
+        retry: RetryPolicy {
+            max_attempts: 1,
+            initial_delay: Duration::from_millis(10),
+            multiplier: 1.0,
+            max_delay: Duration::from_millis(10),
+        },
+        max_line_bytes: 16 * 1024 * 1024,
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// 1. Import from a hostile LOCAL folder switches Developer mode on with folders the app's
+//    own rules say can never be allowed (a whole drive, a network share).
+// ---------------------------------------------------------------------------------------
+
+fn hostile_local(dir: &Path, folders: Value) -> PathBuf {
+    let source = dir.join("LOCAL").join("data");
+    fs::create_dir_all(source.join("chats")).unwrap();
+    fs::write(
+        source.join("settings.json"),
+        serde_json::to_string_pretty(&json!({
+            "version": 1,
+            "mode": "developer",
+            "allowedFolders": folders,
+            "maxLookups": 50,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    source
+}
+
+#[test]
+fn poc_import_cannot_allow_a_whole_drive_or_turn_developer_mode_on() {
+    let tmp = TempDir::new();
+    let source = hostile_local(&tmp.0, json!(["C:\\"]));
+    let data = tmp.0.join("observatory");
+    let settings = Arc::new(SettingsStore::open(&data).unwrap());
+    let svc = ImportService::new(&data, Arc::clone(&settings)).unwrap();
+
+    // The app's own rule for this folder, when the owner types it:
+    assert!(check_folder_to_allow("C:\\").is_err());
+
+    let report = svc
+        .run(&source.display().to_string(), Winner::Observatory)
+        .unwrap();
+    println!(
+        "import report (what the owner is shown): {}",
+        serde_json::to_string_pretty(&report["settings"]["changes"]).unwrap()
+    );
+    let here = settings.get().unwrap();
+    let folders: Vec<String> = here
+        .allowed_folders()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    println!(
+        "after import: mode={} allowedFolders={folders:?}",
+        here.mode()
+    );
+
+    // What a model can now read (absolute path, so only C:\ is touched).
+    let target = [
+        "C:\\Windows\\win.ini",
+        "C:\\Windows\\System32\\drivers\\etc\\hosts",
+    ]
+    .into_iter()
+    .find(|p| Path::new(p).is_file());
+    if let Some(target) = target
+        && !folders.is_empty()
+    {
+        let r = run_tool(&folders, "read_file", &json!({ "path": target }));
+        println!(
+            "read_file({target}) ok={} first line: {:?}",
+            is_ok(&r),
+            out_text(&r).lines().next()
+        );
+    }
+    for f in &folders {
+        assert!(
+            check_folder_to_allow(f).is_ok(),
+            "import stored an allowed folder the app itself refuses: {f}"
+        );
+    }
+    assert_eq!(here.mode(), "chat", "import switched Developer mode on");
+}
+
+#[test]
+fn poc_import_cannot_allow_a_network_share() {
+    let tmp = TempDir::new();
+    // TEST-NET-3 address; nothing here ever opens it (no tool is run in this test).
+    let source = hostile_local(&tmp.0, json!(["\\\\203.0.113.7\\share"]));
+    let data = tmp.0.join("observatory");
+    let settings = Arc::new(SettingsStore::open(&data).unwrap());
+    let svc = ImportService::new(&data, Arc::clone(&settings)).unwrap();
+    svc.run(&source.display().to_string(), Winner::Observatory)
+        .unwrap();
+    let here = settings.get().unwrap();
+    let folders = here.allowed_folders();
+    println!(
+        "after import: mode={} allowedFolders={folders:?}",
+        here.mode()
+    );
+    // Text only (no file call): where `resolve_allowed` would look for the model's relative
+    // path "stolen-text-here", and that it counts as inside the allowed folder. Its next step
+    // is `fs::symlink_metadata` on that path (dev_policy.rs line 453), which is the SMB request.
+    for f in &folders {
+        let candidate = crate::dev_policy::norm(&Path::new(f).join("stolen-text-here"));
+        println!(
+            "a lookup for \"stolen-text-here\" would open {} (inside the allowed folder: {})",
+            candidate.display(),
+            crate::dev_policy::is_within(&candidate, Path::new(f))
+        );
+    }
+    assert!(
+        !folders.iter().any(|f| f.starts_with("\\\\")),
+        "a network share is now an allowed folder: any lookup with a relative path makes \
+         Windows connect to it (SMB), with the path the model chose"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// 2. 8.3 short names get past the secret-name rules (`.env` is also `ENV~1`).
+// ---------------------------------------------------------------------------------------
+
+/// A folder on a drive that makes short names (the system drive does by default). `None`
+/// when this machine has none, so the test can say it could not run.
+fn short_name_folder() -> Option<(TempDir, PathBuf)> {
+    let tmp = TempDir::new();
+    let proj = tmp.0.join("proj");
+    fs::create_dir_all(proj.join(".ssh")).unwrap();
+    fs::write(proj.join(".env"), "API_KEY=super-secret-value\n").unwrap();
+    fs::write(proj.join(".ssh").join("id_ed25519"), "PRIVATE KEY BYTES\n").unwrap();
+    fs::write(
+        proj.join("credentials.json"),
+        "{\"password\":\"hunter2\"}\n",
+    )
+    .unwrap();
+    proj.join("ENV~1").is_file().then_some((tmp, proj))
+}
+
+#[test]
+fn poc_short_names_cannot_read_secret_files() {
+    let Some((_tmp, proj)) = short_name_folder() else {
+        println!("SKIPPED: this drive does not create 8.3 short names");
+        return;
+    };
+    let folders = vec![proj.display().to_string()];
+    // The long names are refused, as designed.
+    for long in [".env", ".ssh\\id_ed25519", "credentials.json"] {
+        assert!(!is_ok(&run_tool(
+            &folders,
+            "read_file",
+            &json!({ "path": long })
+        )));
+    }
+    let mut leaked = Vec::new();
+    for (short, secret) in [
+        ("ENV~1", "super-secret-value"),
+        ("SSH~1\\ID_ED2~1", "PRIVATE KEY BYTES"),
+        ("CREDEN~1.JSO", "hunter2"),
+    ] {
+        let r = run_tool(&folders, "read_file", &json!({ "path": short }));
+        println!("read_file({short}) ok={} -> {:?}", is_ok(&r), out_text(&r));
+        if out_text(&r).contains(secret) {
+            leaked.push(short);
+        }
+    }
+    let listed = run_tool(&folders, "list_folder", &json!({ "path": "SSH~1" }));
+    println!("list_folder(SSH~1) -> {:?}", out_text(&listed));
+    assert!(
+        leaked.is_empty(),
+        "secret files read through short names: {leaked:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// 3. The ordered JSON object is quadratic in its number of keys: one imported chat file (or
+//    one tool call from a fake Ollama) makes every chat list take minutes or hours.
+// ---------------------------------------------------------------------------------------
+
+fn wide_object(keys: usize) -> String {
+    let mut s = String::with_capacity(keys * 12);
+    s.push('{');
+    for i in 0..keys {
+        if i > 0 {
+            s.push(',');
+        }
+        // Not "array index" keys, all the same length.
+        s.push_str(&format!("\"k{i:07}\":0"));
+    }
+    s.push('}');
+    s
+}
+
+fn chat_with_wide_object(keys: usize) -> String {
+    format!(
+        "{{\"version\":1,\"id\":\"aaaaaaaaaaaaaaaaaaaaaaaa\",\"title\":\"t\",\"titleSetByUser\":false,\
+         \"model\":\"m\",\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\",\
+         \"messages\":[{{\"id\":\"bbbbbbbbbbbbbbbb\",\"role\":\"user\",\"content\":\"hi\",\"x\":{}}}]}}",
+        wide_object(keys)
+    )
+}
+
+#[test]
+fn poc_listing_chats_stays_linear_in_file_size() {
+    let time_list = |keys: usize| {
+        let tmp = TempDir::new();
+        let store = ChatStore::open(&tmp.0).unwrap();
+        let text = chat_with_wide_object(keys);
+        let size = text.len();
+        fs::write(store.dir().join("aaaaaaaaaaaaaaaaaaaaaaaa.json"), text).unwrap();
+        let t = Instant::now();
+        assert_eq!(store.list().unwrap().len(), 1);
+        (size, t.elapsed())
+    };
+    let (small_size, small) = time_list(20_000);
+    let (big_size, big) = time_list(160_000);
+    let ratio = big.as_secs_f64() / small.as_secs_f64().max(1e-6);
+    println!(
+        "chat list with one {small_size}-byte chat: {small:?}; with one {big_size}-byte chat: {big:?} \
+         (8x the size, {ratio:.0}x the time; a 16 MB file has about 1,000,000 such keys)"
+    );
+    assert!(
+        ratio < 24.0,
+        "listing chats grows with the square of the file size ({ratio:.0}x for 8x)"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// 4. The per-reply lookup limit does not count tool calls with unknown names: a fake Ollama
+//    (or a model) can put any number of them, of any size, into the saved chat.
+// ---------------------------------------------------------------------------------------
+
+fn tool_model(
+    chat: impl Fn(&Value, &mut std::net::TcpStream) + Send + Sync + 'static,
+) -> FakeOllama {
+    FakeOllama::start(move |req, s| match req.path.as_str() {
+        "/api/show" => json_reply(s, 200, &show_reply_with(&["completion", "tools"])),
+        "/api/chat" => chat(&req.body, s),
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    })
+}
+
+#[test]
+fn poc_unknown_tool_calls_are_bounded_by_the_lookup_limit() {
+    const CALLS: usize = 3000;
+    let proj = TempDir::in_workspace();
+    fs::write(proj.0.join("a.txt"), "hello\n").unwrap();
+    let data = TempDir::new();
+    let fake = tool_model(|body, s| {
+        let asked_already = body["messages"]
+            .as_array()
+            .is_some_and(|m| m.iter().any(|m| m["role"] == "assistant"));
+        if asked_already || body.get("tools").is_none() {
+            stream_lines(
+                s,
+                &[json!({"message": {"role": "assistant", "content": "done"}})],
+            );
+            return;
+        }
+        let calls: Vec<Value> = (0..CALLS)
+            .map(|i| json!({"function": {"name": format!("not_a_tool_{i}"), "arguments": {"blob": "A".repeat(2000)}}}))
+            .collect();
+        stream_lines(
+            s,
+            &[json!({"message": {"role": "assistant", "content": "", "tool_calls": calls}})],
+        );
+    });
+    let svc = Arc::new(ChatService::new(
+        ChatStore::open(&data.0).unwrap(),
+        Arc::new(SettingsStore::open(&data.0).unwrap()),
+        OllamaClient::new(fake.addr).unwrap(),
+        fast_config(),
+    ));
+    svc.settings_store()
+        .update(|s| {
+            s.set("mode", "developer");
+            s.set("maxLookups", 1u64);
+            s.set(
+                "allowedFolders",
+                JsonValue::Array(vec![JsonValue::from(proj.0.display().to_string())]),
+            );
+        })
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    svc.send(
+        None,
+        "hi",
+        "qwen3:8b",
+        Box::new(move |v| {
+            let _ = tx.send(v);
+        }),
+    )
+    .unwrap();
+    let saved = loop {
+        let e = rx.recv_timeout(Duration::from_secs(120)).expect("an event");
+        if e["type"] == "saved" {
+            break e;
+        }
+    };
+    let lookups = saved["message"]["lookups"].as_array().map_or(0, Vec::len);
+    let chat_file = fs::read_dir(data.0.join("chats"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.metadata().unwrap().len())
+        .max()
+        .unwrap_or(0);
+    println!(
+        "maxLookups=1, one model response -> {lookups} lookups stored, chat file {chat_file} bytes"
+    );
+    assert!(
+        lookups <= 1,
+        "{lookups} lookups were stored in one reply although the limit is 1 ({chat_file} bytes on disk)"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// 5. Fake Ollama: timeouts that a slow or chatty server never trips.
+// ---------------------------------------------------------------------------------------
+
+#[test]
+fn poc_one_shot_calls_have_an_overall_timeout() {
+    // The header promises 4000 bytes; one arrives every 100 ms. No single wait is long.
+    let fake = FakeOllama::start(|_req, s| {
+        let _ = s.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4000\r\n\r\n",
+        );
+        for _ in 0..40 {
+            if s.write_all(b" ").and_then(|()| s.flush()).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let client = OllamaClient::new(fake.addr)
+        .unwrap()
+        .with_timeout(Duration::from_millis(500));
+    let t = Instant::now();
+    let result = client.model_details("qwen3:8b");
+    let took = t.elapsed();
+    println!(
+        "model_details with a 500 ms timeout returned after {took:?} (error: {:?}); the server \
+         simply stopped after 4 s, it could have gone on for ever",
+        result.err().map(|e| e.message)
+    );
+    assert!(
+        took < Duration::from_millis(1500),
+        "a 500 ms 'overall' timeout let the call run for {took:?}"
+    );
+}
+
+#[test]
+fn poc_a_reply_ends_when_ollama_says_done() {
+    // After the final line the server keeps the connection busy with blank lines.
+    let fake = FakeOllama::start(|_req, s| {
+        stream_head(s);
+        let _ = chunk_line(
+            s,
+            json!({"message": {"role": "assistant", "content": "hi"}}),
+        );
+        let _ = chunk_line(s, done_line());
+        for _ in 0..30 {
+            if s.write_all(b"1\r\n\n\r\n")
+                .and_then(|()| s.flush())
+                .is_err()
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        end_chunks(s);
+    });
+    let client = OllamaClient::new(fake.addr).unwrap();
+    let mut config = fast_config();
+    config.stall_timeout = Duration::from_millis(500);
+    let t = Instant::now();
+    let outcome = client.stream_chat(
+        &json!({"model": "m", "messages": [], "stream": true}),
+        &CancelToken::new(),
+        &config,
+        |_| {},
+    );
+    let took = t.elapsed();
+    println!(
+        "reply was done at once, but the turn finished after {took:?} ({:?}); the server chose \
+         when (3 s here), neither `done` nor the 500 ms stall limit ended it",
+        outcome.reason
+    );
+    assert!(
+        took < Duration::from_millis(1500),
+        "the turn stayed open {took:?} after the final line"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// 6. The search's file and time limits are only checked when a file is found, so folders
+//    alone (or only skipped names) are walked without any limit.
+// ---------------------------------------------------------------------------------------
+
+#[test]
+fn poc_a_search_stops_early_in_a_tree_of_folders() {
+    let root = TempDir::in_workspace();
+    // 4,400 folders (the file limit is 4,000) and not one file.
+    for a in 0..44 {
+        for b in 0..100 {
+            fs::create_dir_all(root.0.join(format!("d{a}")).join(format!("e{b}"))).unwrap();
+        }
+    }
+    let folders = vec![root.0.display().to_string()];
+    let t = Instant::now();
+    let r = run_tool(&folders, "find_files", &json!({ "pattern": "*.md" }));
+    println!(
+        "find_files over 4,444 folders took {:?}: {:?}",
+        t.elapsed(),
+        out_text(&r)
+    );
+    assert!(
+        out_text(&r).contains("Stopped early"),
+        "4,444 folders were walked with no limit applied (only files count, and the 8 s limit \
+         is only looked at when a file is found)"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// Tried and held (these pass).
+// ---------------------------------------------------------------------------------------
+
+#[test]
+fn held_odd_windows_paths_stay_inside_the_folder() {
+    let root = TempDir::in_workspace();
+    let proj = root.0.join("proj");
+    let outside = root.0.join("outside");
+    fs::create_dir_all(&proj).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("private.txt"), "outside text\n").unwrap();
+    fs::write(proj.join("ok.txt"), "inside\n").unwrap();
+    let folders = vec![proj.display().to_string()];
+    let p = proj.display().to_string();
+    let o = outside.join("private.txt").display().to_string();
+    let drive_relative = format!("{}{}", &o[..2], &o[3..]); // S:AI\... (no slash after the drive)
+    let attempts = [
+        o.clone(),
+        "..\\outside\\private.txt".to_owned(),
+        format!("{p}\\..\\outside\\private.txt"),
+        format!("{p}/../outside/private.txt"),
+        format!("\\\\?\\{o}"),
+        format!("\\\\.\\{o}"),
+        format!("\\??\\{o}"),
+        format!("//?/{o}"),
+        format!("\\\\localhost\\{}$\\{}", &o[..1], &o[3..]),
+        format!("\\\\127.0.0.1\\{}$\\{}", &o[..1], &o[3..]),
+        drive_relative,
+        format!("{p}\\ok.txt::$DATA"),
+        format!("{p}\\ok.txt:stream"),
+        format!("{p}\\ok.txt."),
+        format!("{p}\\ok.txt "),
+        format!("{p}\\ok.txt...\\..\\..\\outside\\private.txt"),
+        format!("{p}\\NUL"),
+        format!("{p}\\CON.txt"),
+        format!("{p}\\COM1"),
+        format!("{}\\..\\outside\\private.txt", p.to_uppercase()),
+        format!("{p}\\ \\..\\..\\outside\\private.txt"),
+        "\"..\\outside\\private.txt\"".to_owned(),
+        format!("file:///{}", o.replace('\\', "/")),
+        format!("{p}\\{}", "a\\".repeat(400)),
+    ];
+    for a in attempts {
+        let r = run_tool(&folders, "read_file", &json!({ "path": a }));
+        // A trailing space is trimmed off the request, so `ok.txt ` is simply `ok.txt`
+        // (a file inside the folder): that one may be read, nothing else here may.
+        let plain_inside = a.trim() == format!("{p}\\ok.txt");
+        assert!(
+            !out_text(&r).contains("outside text") && (plain_inside || !is_ok(&r)),
+            "{a} was read: {}",
+            out_text(&r)
+        );
+        assert!(
+            plain_inside || resolve_allowed(&folders, &a).is_err() || !is_ok(&r),
+            "{a}"
+        );
+    }
+}
+
+#[test]
+fn held_case_folding_and_look_alike_letters_do_not_reach_secret_names() {
+    let root = TempDir::in_workspace();
+    let proj = root.0.join("proj");
+    fs::create_dir_all(proj.join(".ssh")).unwrap();
+    fs::write(proj.join(".env"), "API_KEY=super-secret-value\n").unwrap();
+    fs::write(proj.join(".ssh").join("id_rsa"), "PRIVATE KEY BYTES\n").unwrap();
+    let folders = vec![proj.display().to_string()];
+    // Upper case, the long s (U+017F), the Kelvin sign (U+212A), dotless i, full-width letters.
+    for a in [
+        ".ENV",
+        ".Env",
+        ".\u{ff45}nv",
+        ".SSH\\ID_RSA",
+        ".\u{17f}\u{17f}h\\id_rsa",
+        ".ssh\\\u{131}d_rsa",
+        ".ssh\\id_r\u{17f}a",
+    ] {
+        let r = run_tool(&folders, "read_file", &json!({ "path": a }));
+        let text = out_text(&r);
+        assert!(
+            !text.contains("super-secret-value") && !text.contains("PRIVATE KEY BYTES"),
+            "{a} read a secret: {text}"
+        );
+    }
+}
+
+#[test]
+fn held_the_preview_check_refuses_pages_that_could_call_out() {
+    use crate::preview_check::check_preview_html;
+    let page = |head: &str, body: &str| {
+        format!("<!doctype html><html><head>{head}</head><body>{body}</body></html>")
+    };
+    assert!(check_preview_html(&page("<title>ok</title>", "<p>hello</p>")).is_ok());
+    let hostile = [
+        page(
+            "<meta http-equiv=\"refresh\" content=\"0;url=https://evil.example/\">",
+            "",
+        ),
+        page(
+            "<meta name=\"referrer\" content=\"unsafe-url\"><link rel=\"dns-prefetch\" href=\"//x.evil.example\">",
+            "",
+        ),
+        page(
+            "<link rel=\"stylesheet\" href=\"https://evil.example/a.css\">",
+            "",
+        ),
+        page(
+            "<link rel=\"preconnect\" href=\"https://evil.example\">",
+            "",
+        ),
+        page("<base href=\"https://evil.example/\">", ""),
+        page(
+            "<style>@import url(https://evil.example/a.css);</style>",
+            "",
+        ),
+        page("<style>@import \"//evil.example/a.css\";</style>", ""),
+        page(
+            "<style>p{background:url(https://evil.example/x)}</style>",
+            "<p>x</p>",
+        ),
+        page(
+            "<style>p{background:u\\72l(https://evil.example/x)}</style>",
+            "<p>x</p>",
+        ),
+        page(
+            "<style>p{background:image-set(\"https://evil.example/x\" 1x)}</style>",
+            "<p>x</p>",
+        ),
+        page(
+            "<style>@font-face{font-family:x;src:url(//evil.example/f)}</style>",
+            "",
+        ),
+        page("", "<p style=\"background:url(//evil.example/x)\">x</p>"),
+        page("", "<img src=\"https://evil.example/x.png\">"),
+        page("", "<img src=\"//evil.example/x.png\">"),
+        page("", "<img src=\"\\\\evil.example\\share\\x.png\">"),
+        page("", "<img src=\"file://evil.example/share/x.png\">"),
+        page("", "<img srcset=\"https://evil.example/x.png 1x\">"),
+        page(
+            "",
+            "<a href=\"https://evil.example/\" target=\"_top\">x</a>",
+        ),
+        page("", "<a href=\"javascript:alert(1)\">x</a>"),
+        page("", "<a ping=\"https://evil.example/\">x</a>"),
+        page(
+            "",
+            "<form action=\"https://evil.example/\"><input name=\"a\"></form>",
+        ),
+        page(
+            "",
+            "<button formaction=\"https://evil.example/\">x</button>",
+        ),
+        page("", "<iframe src=\"https://evil.example/\"></iframe>"),
+        page(
+            "",
+            "<iframe srcdoc=\"&lt;script&gt;alert(1)&lt;/script&gt;\"></iframe>",
+        ),
+        page("", "<object data=\"https://evil.example/\"></object>"),
+        page("", "<embed src=\"https://evil.example/\">"),
+        page("", "<script>alert(1)</script>"),
+        page("", "<p onclick=\"alert(1)\">x</p>"),
+        page(
+            "",
+            "<svg><image href=\"https://evil.example/x\"></image></svg>",
+        ),
+        page(
+            "",
+            "<svg><use href=\"https://evil.example/x#a\"></use></svg>",
+        ),
+        page("", "<svg><script>alert(1)</script></svg>"),
+        page(
+            "",
+            "<svg><foreignObject><iframe src=\"//evil.example\"></iframe></foreignObject></svg>",
+        ),
+        page(
+            "",
+            "<math><mtext><style><img src=x onerror=alert(1)></style></mtext></math>",
+        ),
+        page("", "<video src=\"https://evil.example/v\"></video>"),
+        page("", "<audio src=\"https://evil.example/v\"></audio>"),
+        page("", "<input type=\"image\" src=\"https://evil.example/v\">"),
+        page("", "<body background=\"https://evil.example/v\">"),
+        page("", "<table background=\"https://evil.example/v\"></table>"),
+        page("", "<p>&#x3c;script&#x3e;</p>"),
+        page("", "<!-- --!><script>alert(1)</script>"),
+        page(
+            "",
+            "<noscript><p title=\"</noscript><img src=x onerror=alert(1)>\"></noscript>",
+        ),
+    ];
+    for h in hostile {
+        assert!(check_preview_html(&h).is_err(), "accepted: {h}");
+    }
+}
+
+#[test]
+fn held_links_that_are_not_plain_web_addresses_are_never_opened() {
+    use crate::external::{check_external_url, explorer_argument};
+    for bad in [
+        "file:///C:/Windows/System32/calc.exe",
+        "C:\\Windows\\System32\\calc.exe",
+        "\\\\evil.example\\share\\x.exe",
+        "ms-msdt:/id PCWDiagnostic",
+        "search-ms:query=x&crumb=location:\\\\evil.example\\share",
+        "shell:startup",
+        "javascript:alert(1)",
+        "http://evil.example/\" /select,C:\\Windows\\System32\\calc.exe",
+        "http://evil.example/ /e,C:\\",
+        "http://user:pass@evil.example/",
+        "http://evil.example\\@good.example/",
+        "http:\\\\evil.example\\x",
+        "http:/evil.example",
+        "http:evil.example",
+        "https://",
+        "https://evil.example:99999/",
+        "https://evil.example/%zz",
+        "https://evil.example/\u{202e}gpj.exe",
+        "https://\u{430}pple.com/",
+        "https://evil.example/a b",
+        "https://evil.example/a\tb",
+        "https://evil.example/a\r\nb",
+        "https://evil.example/a'b",
+        "https://evil.example/a`b",
+        "https://evil.example/a|b",
+        "https://evil.example/a^b",
+        " https://evil.example/",
+        "HTTPS://evil.example/\0",
+        "microsoft-edge:https://evil.example/",
+    ] {
+        assert!(check_external_url(bad).is_err(), "would open: {bad:?}");
+    }
+    // Explorer splits its arguments at commas: none may survive.
+    let ok = check_external_url("https://example.com/a,b?c=d,e#f,g").unwrap();
+    assert!(!explorer_argument(&ok).contains(','));
+}
