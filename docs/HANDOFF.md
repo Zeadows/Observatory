@@ -147,15 +147,46 @@ and waits only for the owner's visual acceptance:
 ```
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-cargo test --workspace --locked --offline          # 112 Rust tests
+cargo test --workspace --locked --offline          # 165 Rust tests
 cargo test -p observatory-ollama --locked --offline -- --ignored live --nocapture   # read-only check of the real Ollama
-node --test "app/ui/tests/*.test.js"               # 26 UI tests; a directory arg fails on Node 24
+node --test "app/ui/tests/*.test.js"               # 55 UI tests; a directory arg fails on Node 24
 cargo build -p observatory-app --release --locked --offline
 OBSERVATORY_SELFTEST_OUT=<scratch>/st.json OBSERVATORY_SELFTEST_IDLE_SECS=30 target/release/observatory-app.exe
 ```
 
 The self-test keeps the window hidden, exits 0 after the page reports real values, and
 writes page text (including the GPU card), time to data, per-process memory and idle CPU.
+
+**Chat self-test** (the real app, real WebView, a real chat turn, no real Ollama and none of the
+owner's data). Same command plus `OBSERVATORY_SELFTEST_CHAT=1`; it is only honoured together with
+`OBSERVATORY_SELFTEST_OUT`:
+
+```
+OBSERVATORY_SELFTEST_OUT=<scratch>/chat.json OBSERVATORY_SELFTEST_CHAT=1 target/release/observatory-app.exe
+```
+
+The app uses a fresh folder under the system temp dir (chats, settings, log and the WebView's own
+profile; deleted at exit) and an in-process fake Ollama on `127.0.0.1:0` (`fake_ollama.rs`, the
+one the tests use, compiled into the binary; it serves one model, `selftest:1b`, and a streamed
+reply with reasoning and a code block). There is no address override anywhere else: normal runs
+and the plain self-test always use `127.0.0.1:11434`. `js/selftest.js` opens Chat, picks the
+model, types into the composer, presses Send, waits for the `saved` reply to render, then opens
+Settings, and reports `chat_reply_text`, `chat_saved`, `chat_list_titles`, `settings_rendered`
+and caught JS errors (`js_errors`). `selftest.rs` checks that against the chat file in the
+temporary store (user and assistant message, reasoning, stats) and against the log (a completed
+turn is logged and no message text is). The JSON gains `chat_verification`
+(`ok`, `problems`, `log_lines`). Exit 0 = every check passed, 4 = a check failed (the problems are
+in the JSON and on stderr, which the release build does not show), 2 = the page never reported.
+The plain self-test (without the variable) is unchanged; its log also goes to a temporary folder.
+
+**Log file:** `<app data dir>/logs/observatory.log` (`%APPDATA%\local.observatory.app\logs`), rotated
+at 1 MiB into `observatory.1.log` and `observatory.2.log` (`applog.rs`). Lines are
+`<UTC ISO time> <LEVEL> <message>`. It records start-up (version, data dir), shutdown, every command
+error returned to the page (command name and text), one line per chat turn (chat id, model, how it
+ended, timings, token counts), nvidia-smi state changes, panics, and page errors sent through
+`log_ui_error` (20 a minute, 300 characters). It never records message text, prompts, system
+prompts, file contents or any setting except model names (a test checks this). Settings, General,
+shows the log folder path (text only). Add any new log call with the same rule in mind.
 Current baseline (Phase 1, GPU on): data in 2.4 s, ~224 MiB private (nvidia-smi 22 MiB),
 6.8–7.9 % of one core idle (7.4 % after the chart redesign).
 Preview the UI without the app: `python -I app/preview/bundle.py app/ui app/preview/mock.js

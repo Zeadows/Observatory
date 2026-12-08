@@ -260,6 +260,9 @@
         loadedModels = loadedModels.filter((m) => m.name !== a.name);
         return true;
       case 'open_external': return null;
+      case 'selftest_mode': return { enabled: false, chat: false, prompt: null, model: null };
+      case 'app_info': return { version: '0.0.1', log_dir: 'C:\Users\you\AppData\Roaming\local.observatory.app\logs' };
+      case 'log_ui_error': return null;
       case 'chat_rename': {
         const c = store.get(a.id);
         if (!c) return reject('That chat no longer exists.');

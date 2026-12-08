@@ -5,6 +5,7 @@
 //! through the `onEvent` channel passed to `chat_send`, `chat_edit` and `chat_regenerate`.
 //! The contract is `docs/architecture/2026-12-09-phase2c-chat-contract.md`.
 
+use crate::applog::{self, Logger};
 use crate::chat_service::{ChatService, ModelsReply, Sink, SummaryDto};
 use observatory_chats::{ChatStore, SettingsStore};
 use observatory_ollama::{OllamaClient, StreamConfig};
@@ -18,28 +19,35 @@ use tauri::ipc::Channel;
 pub struct ChatState(Arc<ChatService>);
 
 impl ChatState {
-    /// Opens (creating if needed) `<data_dir>/chats` and talks to Ollama on 127.0.0.1:11434.
-    /// Replies follow `settings` (shared with the Settings page).
-    pub fn open(data_dir: &Path, settings: Arc<SettingsStore>) -> Result<Self, String> {
+    /// Opens (creating if needed) `<data_dir>/chats` and talks to Ollama through `client`
+    /// (the app passes the one for 127.0.0.1:11434). Replies follow `settings` (shared with the
+    /// Settings page); turns are logged to `log`.
+    pub fn open(
+        data_dir: &Path,
+        settings: Arc<SettingsStore>,
+        client: OllamaClient,
+        log: Arc<Logger>,
+    ) -> Result<Self, String> {
         let store = ChatStore::open(data_dir).map_err(|e| e.to_string())?;
-        Ok(Self(Arc::new(ChatService::new(
-            store,
-            settings,
-            OllamaClient::default_local(),
-            StreamConfig::default(),
-        ))))
+        Ok(Self(Arc::new(
+            ChatService::new(store, settings, client, StreamConfig::default()).with_logger(log),
+        )))
     }
 }
 
-/// Runs `f` on a blocking thread so a slow disk or Ollama never stalls the window.
+/// Runs `f` on a blocking thread so a slow disk or Ollama never stalls the window. An error
+/// is logged (with the command's name) before it goes back to the page.
 async fn off_main<T: Send + 'static>(
     state: &State<'_, ChatState>,
+    command: &'static str,
     f: impl FnOnce(Arc<ChatService>) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     let service = Arc::clone(&state.0);
-    tauri::async_runtime::spawn_blocking(move || f(service))
+    let result = tauri::async_runtime::spawn_blocking(move || f(service))
         .await
-        .map_err(|e| format!("The chat task failed: {e}"))?
+        .map_err(|e| format!("The chat task failed: {e}"))
+        .and_then(|r| r);
+    applog::logged(command, result)
 }
 
 fn sink(channel: Channel<Value>) -> Sink {
@@ -51,7 +59,7 @@ fn sink(channel: Channel<Value>) -> Sink {
 
 #[tauri::command]
 pub async fn chat_models(state: State<'_, ChatState>) -> Result<ModelsReply, String> {
-    off_main(&state, |s| Ok(s.models())).await
+    off_main(&state, "chat_models", |s| Ok(s.models())).await
 }
 
 #[tauri::command]
@@ -59,17 +67,17 @@ pub async fn chats_list(
     state: State<'_, ChatState>,
     query: Option<String>,
 ) -> Result<Vec<SummaryDto>, String> {
-    off_main(&state, move |s| s.list(query.as_deref())).await
+    off_main(&state, "chats_list", move |s| s.list(query.as_deref())).await
 }
 
 #[tauri::command]
 pub async fn chat_get(state: State<'_, ChatState>, id: String) -> Result<Value, String> {
-    off_main(&state, move |s| s.get(&id)).await
+    off_main(&state, "chat_get", move |s| s.get(&id)).await
 }
 
 #[tauri::command]
 pub async fn chat_create(state: State<'_, ChatState>, model: String) -> Result<Value, String> {
-    off_main(&state, move |s| s.create(&model)).await
+    off_main(&state, "chat_create", move |s| s.create(&model)).await
 }
 
 #[tauri::command]
@@ -78,12 +86,12 @@ pub async fn chat_rename(
     id: String,
     title: String,
 ) -> Result<SummaryDto, String> {
-    off_main(&state, move |s| s.rename(&id, &title)).await
+    off_main(&state, "chat_rename", move |s| s.rename(&id, &title)).await
 }
 
 #[tauri::command]
 pub async fn chat_delete(state: State<'_, ChatState>, id: String) -> Result<bool, String> {
-    off_main(&state, move |s| s.delete(&id)).await
+    off_main(&state, "chat_delete", move |s| s.delete(&id)).await
 }
 
 #[tauri::command]
@@ -94,7 +102,7 @@ pub async fn chat_send(
     model: String,
     on_event: Channel<Value>,
 ) -> Result<Value, String> {
-    off_main(&state, move |s| {
+    off_main(&state, "chat_send", move |s| {
         s.send(chat_id.as_deref(), &content, &model, sink(on_event))
     })
     .await
@@ -109,7 +117,7 @@ pub async fn chat_edit(
     model: String,
     on_event: Channel<Value>,
 ) -> Result<Value, String> {
-    off_main(&state, move |s| {
+    off_main(&state, "chat_edit", move |s| {
         s.edit(&chat_id, &message_id, &content, &model, sink(on_event))
     })
     .await
@@ -122,7 +130,7 @@ pub async fn chat_regenerate(
     model: String,
     on_event: Channel<Value>,
 ) -> Result<Value, String> {
-    off_main(&state, move |s| {
+    off_main(&state, "chat_regenerate", move |s| {
         s.regenerate(&chat_id, &model, sink(on_event))
     })
     .await
@@ -130,5 +138,5 @@ pub async fn chat_regenerate(
 
 #[tauri::command]
 pub async fn chat_stop(state: State<'_, ChatState>, chat_id: String) -> Result<bool, String> {
-    off_main(&state, move |s| Ok(s.stop(&chat_id))).await
+    off_main(&state, "chat_stop", move |s| Ok(s.stop(&chat_id))).await
 }

@@ -60,7 +60,7 @@ function savedWindow() {
  * Starts the Monitor page against the Tauri bridge. Returns
  * { setActive(bool), setWindow(secs), actions, selfTest } for the shell.
  */
-export async function startMonitor(tauri, { onError }) {
+export async function startMonitor(tauri, { onError, autoReport = true }) {
   const page = $('[data-page="monitor"]');
   let active = false;
   let windowSecs = savedWindow();
@@ -193,22 +193,30 @@ export async function startMonitor(tauri, { onError }) {
     refreshHistory();
   }
 
+  /** Whether the page has rendered enough live data for the headless self-test to report. */
+  function reportReady() {
+    if (samplesReceived < 3 || chartPoints < 2) return false;
+    // Give nvidia-smi a moment so the report shows the GPU result, not "Starting…".
+    return !(lastSample?.gpu?.state === 'starting' && samplesReceived < 10);
+  }
+
+  /** What the Monitor shows, as the self-test report carries it. */
+  function reportFields() {
+    return {
+      samples_received: samplesReceived,
+      cpu_text: $('#card-cpu [data-value]').textContent,
+      ram_text: $('#card-ram [data-detail]').textContent,
+      gpu_text: `${$('#card-gpu [data-value]').textContent} · ${$('#card-gpu [data-detail]').textContent}`,
+      vram_text: $('#card-vram [data-detail]').textContent,
+      chart_points: chartPoints,
+    };
+  }
+
   /** Reports what the page rendered; only acted on in the app's headless self-test mode. */
   function maybeReport() {
-    if (reported || samplesReceived < 3 || chartPoints < 2) return;
-    // Give nvidia-smi a moment so the report shows the GPU result, not "Starting…".
-    if (lastSample?.gpu?.state === 'starting' && samplesReceived < 10) return;
+    if (!autoReport || reported || !reportReady()) return;
     reported = true;
-    tauri.core.invoke('selftest_report', {
-      report: {
-        samples_received: samplesReceived,
-        cpu_text: $('#card-cpu [data-value]').textContent,
-        ram_text: $('#card-ram [data-detail]').textContent,
-        gpu_text: `${$('#card-gpu [data-value]').textContent} · ${$('#card-gpu [data-detail]').textContent}`,
-        vram_text: $('#card-vram [data-detail]').textContent,
-        chart_points: chartPoints,
-      },
-    }).catch(() => {});
+    tauri.core.invoke('selftest_report', { report: reportFields() }).catch(() => {});
   }
 
   page.querySelector('#window-picker').addEventListener('click', (event) => {
@@ -243,6 +251,8 @@ export async function startMonitor(tauri, { onError }) {
   document.addEventListener('visibilitychange', catchUp);
 
   return {
+    /** For the chat self-test (js/selftest.js), which reports once, after its own steps. */
+    selftest: { ready: reportReady, fields: reportFields },
     setActive(on) {
       active = on;
       catchUp();

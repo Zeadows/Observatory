@@ -22,6 +22,8 @@ export function settingsApi(tauri) {
     /** [{ name, size, sizeVram, contextLength, expiresAt }]. */
     loaded: () => invoke('models_loaded'),
     unload: (name) => invoke('models_unload', { name }),
+    /** { version, log_dir }: the app's version and the folder holding its log files. */
+    appInfo: () => invoke('app_info'),
   };
 }
 

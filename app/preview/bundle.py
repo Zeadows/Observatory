@@ -11,16 +11,17 @@
 import re, sys
 ui, mock, out, mode = sys.argv[1:5]
 route = sys.argv[5] if len(sys.argv) > 5 else ''
-ORDER = ['js/format.js', 'js/chartmath.js', 'js/chart.js', 'js/areas.js', 'js/icons.js', 'js/pages/roadmap.js',
+ORDER = ['js/diag.js', 'js/format.js', 'js/chartmath.js', 'js/chart.js', 'js/areas.js', 'js/icons.js', 'js/pages/roadmap.js',
          'js/shell.js', 'js/pages/monitor.js',
          'js/chat/markdown.js', 'js/chat/chatfmt.js', 'js/chat/context.js', 'js/settings/prefs.js', 'js/settings/store.js', 'js/chat/stream.js', 'js/chat/api.js', 'js/chat/render.js',
-         'js/chat/dialog.js', 'js/chat/view.js', 'js/pages/chat.js', 'js/pages/settings.js', 'js/main.js']
+         'js/chat/dialog.js', 'js/chat/view.js', 'js/pages/chat.js', 'js/pages/settings.js', 'js/selftest.js', 'js/main.js']
 h = open(f'{ui}/index.html', encoding='utf-8').read()
 h = re.sub(r'<link rel="stylesheet" href="([^"]+)">',
            lambda m: '<style>' + open(f'{ui}/{m.group(1)}', encoding='utf-8').read().replace('100vh', '820px') + '</style>', h)
 parts = []
 for f in ORDER:
     s = open(f'{ui}/{f}', encoding='utf-8').read()
+    s = re.sub(r'^import\s+[\'"][^\'"]+[\'"];.*$', '', s, flags=re.M)  # side-effect imports
     s = re.sub(r'^import\s*\{([\s\S]*?)\}\s*from\s*[\'"][^\'"]+[\'"];', lambda m: 'const {' + m.group(1) + '} = M;', s, flags=re.M)
     names = re.findall(r'^export\s+(?:async\s+)?(?:function|const|let|class)\s+([A-Za-z_$][\w$]*)', s, flags=re.M)
     s = re.sub(r'^export\s+', '', s, flags=re.M)

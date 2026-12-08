@@ -1,12 +1,14 @@
 // Entry point: starts the shell, then each page. Pages talk to the Rust core only through
 // `window.__TAURI__` commands and events allowed in capabilities/default.json.
 
+import './diag.js'; // first: listens for errors before any page code runs
 import { startShell, registerPage, addActions } from './shell.js';
 import { startMonitor } from './pages/monitor.js';
 import { startChat } from './pages/chat.js';
 import { startSettings } from './pages/settings.js';
 import { settingsApi, createSettings, applyCachedTheme } from './settings/store.js';
 import { renderRoadmap } from './pages/roadmap.js';
+import { runChatSelftest } from './selftest.js';
 
 const tauri = window.__TAURI__;
 
@@ -43,9 +45,12 @@ async function start() {
     showError(`The Settings page failed to start: ${err}`);
   }
   await loaded;
-  const monitor = await startMonitor(tauri, { onError: showError });
+  // Asked once: the core says whether this is a self-test run (never true for the owner).
+  const mode = (await tauri.core.invoke('selftest_mode').catch(() => null)) ?? { chat: false };
+  const monitor = await startMonitor(tauri, { onError: showError, autoReport: !mode.chat });
   registerPage('monitor', monitor);
   addActions(monitor.actions);
+  if (mode.chat) runChatSelftest({ tauri, mode, monitor });
 }
 
 start().catch((err) => showError(`Startup failed: ${err}`));

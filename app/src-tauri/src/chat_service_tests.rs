@@ -3,53 +3,13 @@
 //! model-list test at the end.
 
 use super::*;
-use crate::test_support::{FakeOllama, TempDir, json_reply};
+use crate::test_support::{
+    FakeOllama, TempDir, chunk_line, done_line, end_chunks, json_reply, show_reply, stream_head,
+};
 use observatory_ollama::RetryPolicy;
-use std::io::Write;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
-
-fn stream_head(s: &mut TcpStream) {
-    s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\n\r\n")
-        .unwrap();
-}
-
-fn chunk_line(s: &mut TcpStream, v: Value) -> std::io::Result<()> {
-    let mut data = v.to_string().into_bytes();
-    data.push(b'\n');
-    write!(s, "{:x}\r\n", data.len())?;
-    s.write_all(&data)?;
-    s.write_all(b"\r\n")?;
-    s.flush()
-}
-
-fn end_chunks(s: &mut TcpStream) {
-    let _ = s.write_all(b"0\r\n\r\n");
-}
-
-fn done_line() -> Value {
-    json!({
-        "done": true, "done_reason": "stop",
-        "prompt_eval_count": 12, "eval_count": 50,
-        "total_duration": 3_000_000_000u64, "load_duration": 1_000_000_000u64,
-        "prompt_eval_duration": 200_000_000u64, "eval_duration": 1_000_000_000u64,
-    })
-}
-
-/// `/api/show` for a model that can think and has `num_ctx 8192` set.
-fn show_reply(thinking: bool) -> Value {
-    let mut capabilities = vec!["completion"];
-    if thinking {
-        capabilities.push("thinking");
-    }
-    json!({
-        "details": {"family": "qwen3", "parameter_size": "8B", "quantization_level": "Q4_K_M"},
-        "model_info": {"general.architecture": "qwen3", "qwen3.context_length": 40960},
-        "parameters": "num_ctx 8192\nstop \"<|im_end|>\"",
-        "capabilities": capabilities,
-    })
-}
 
 /// A fake that knows the model and answers chats with `chat`.
 fn ollama(thinking: bool, chat: impl Fn(&mut TcpStream) + Send + Sync + 'static) -> FakeOllama {
@@ -221,6 +181,82 @@ fn wait_until_free(svc: &ChatService, chat_id: &str) {
 }
 
 // ---- Send --------------------------------------------------------------------------------
+
+#[test]
+fn a_turn_is_logged_with_ids_timings_and_counts_but_never_with_any_text() {
+    let fake = ollama(true, happy_chat);
+    let dir = TempDir::new();
+    let log_dir = TempDir::new();
+    let log = crate::applog::Logger::open(&log_dir.0).unwrap();
+    let svc = Arc::new(
+        ChatService::new(
+            ChatStore::open(&dir.0).unwrap(),
+            Arc::new(SettingsStore::open(&dir.0).unwrap()),
+            OllamaClient::new(fake.addr).unwrap(),
+            fast_config(),
+        )
+        .with_logger(Arc::clone(&log)),
+    );
+    let (sink, rx) = channel();
+    let secret = "my-secret-question-about-tax-returns";
+
+    let start = svc.send(None, secret, "qwen3:8b", sink).unwrap();
+    let chat_id = start["chat"]["id"].as_str().unwrap().to_owned();
+    until_saved(&rx);
+
+    let text = std::fs::read_to_string(log.file(0)).unwrap();
+    let turns: Vec<&str> = text.lines().filter(|l| l.contains("chat turn:")).collect();
+    assert_eq!(turns.len(), 1, "{text}");
+    let line = turns[0];
+    for want in [
+        format!("chat={chat_id}"),
+        "model=qwen3:8b".to_owned(),
+        "finish=Completed".to_owned(),
+        "prompt_tokens=12".to_owned(),
+        "output_tokens=50".to_owned(),
+        "total_ms=3000".to_owned(),
+        "load_ms=1000".to_owned(),
+        "ttft_ms=".to_owned(),
+    ] {
+        assert!(line.contains(&want), "{want} missing from {line}");
+    }
+    // Nothing anyone typed or the model said is in the log: not the question, the title made
+    // from it, the reply or the reasoning.
+    for private in [secret, "tax returns", "Hello there!", "Let me think."] {
+        assert!(
+            !text.contains(private),
+            "{private:?} leaked into the log:
+{text}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_turn_logs_its_kind_but_not_its_message() {
+    let fake = ollama(true, |s| {
+        json_reply(s, 500, &json!({"error": "boom about my-private-prompt!!"}));
+    });
+    let dir = TempDir::new();
+    let log_dir = TempDir::new();
+    let log = crate::applog::Logger::open(&log_dir.0).unwrap();
+    let svc = Arc::new(
+        ChatService::new(
+            ChatStore::open(&dir.0).unwrap(),
+            Arc::new(SettingsStore::open(&dir.0).unwrap()),
+            OllamaClient::new(fake.addr).unwrap(),
+            fast_config(),
+        )
+        .with_logger(log.clone()),
+    );
+    let (sink, rx) = channel();
+    svc.send(None, "hello", "qwen3:8b", sink).unwrap();
+    until_saved(&rx);
+    let text = std::fs::read_to_string(log.file(0)).unwrap();
+    assert!(text.contains("WARN chat turn:"), "{text}");
+    assert!(text.contains("finish=Failed"), "{text}");
+    assert!(text.contains("error_kind="), "{text}");
+    assert!(!text.contains("my-private-prompt"), "{text}");
+}
 
 #[test]
 fn send_creates_a_chat_titles_it_streams_and_saves_locals_shape() {
