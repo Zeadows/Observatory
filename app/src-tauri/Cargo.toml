@@ -2,6 +2,8 @@
 name = "observatory-app"
 version = "0.0.1"
 edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["zead"]
 publish = false
 description = "Observatory unified desktop app: Tauri 2 shell over the Rust core."
 

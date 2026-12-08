@@ -94,3 +94,9 @@ current status and next steps are in `docs/HANDOFF.md`.
 Headless tests verify routes, rendered text, repaint scheduling, the sampler lifecycle and
 (via egui's accessibility tree) that no enabled button lacks a handler.
 They do not prove click behaviour, visual quality or GPU rendering cost.
+
+## Licence
+
+Copyright (c) 2026 zead. Licensed under either of [MIT](LICENSE-MIT) or
+[Apache-2.0](LICENSE-APACHE), at your option. Third-party components keep their own licences:
+see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

@@ -171,8 +171,12 @@ the review and addendum on `unified-architecture` were approved on 2026-12-09.
 
 ## Not done yet
 
-- **Stage 6:** project LICENSE and third-party notices (F20), deferred by the owner. The
-  Tauri graph adds five unmodified MPL-2.0 crates to list.
+- **Stage 6 done 2026-12-09:** MIT OR Apache-2.0, copyright "zead" (the owner wants all
+  and only credits to "zead"; the repo stays private for now). `THIRD-PARTY-NOTICES.md` lists
+  the shipped crates (generated from `cargo metadata --filter-platform x86_64-pc-windows-msvc`,
+  normal deps of observatory-app) and pdf.js; regenerate it when dependencies change. The
+  installer (later) must ship the full licence texts. Remote: private
+  https://github.com/Zeadows/Observatory (default branch `phase0-tauri-spike`).
 - **Phase 5 decisions** (ACP crate, OpenCode permission config and network opt-outs).
 
 ## Conventions for the next agent

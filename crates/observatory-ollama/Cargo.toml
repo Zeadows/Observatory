@@ -2,6 +2,8 @@
 name = "observatory-ollama"
 version = "0.0.1"
 edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["zead"]
 publish = false
 description = "Loopback-only Ollama client: model discovery and streaming chat with normalised turn events."
 

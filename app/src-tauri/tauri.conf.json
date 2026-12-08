@@ -26,6 +26,11 @@
   },
   "bundle": {
     "active": false,
-    "icon": ["icons/icon.ico"]
+    "icon": [
+      "icons/icon.ico"
+    ],
+    "publisher": "zead",
+    "copyright": "Copyright (c) 2026 zead",
+    "license": "MIT OR Apache-2.0"
   }
 }

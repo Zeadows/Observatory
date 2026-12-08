@@ -2,6 +2,8 @@
 name = "observatory-chats"
 version = "0.0.1"
 edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["zead"]
 publish = false
 description = "Chat storage on disk in LOCAL's v1 JSON format: one file per chat, atomic writes, lossless import."
 
