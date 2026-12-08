@@ -24,6 +24,8 @@ import { AttachmentTray, sentChip, previewAttachment } from '../chat/attachments
 import { attachmentIds } from '../chat/attachfmt.js';
 import { confirmDialog, promptDialog, toast } from '../chat/dialog.js';
 import { navigate } from '../shell.js';
+import { startSideChat } from '../chat/side.js';
+import { openPreview } from '../chat/preview.js';
 
 const SEARCH_DEBOUNCE_MS = 180;
 const BUSY_POLL_MS = 1500; // re-check a chat whose reply this page did not start
@@ -85,6 +87,7 @@ export function startChat(tauri, settings) {
   let current = null; // the ChatView on screen (chat.id null = a new chat not sent yet)
   let openToken = 0;
   let pendingIds = 0;
+  let side = null; // the side chat panel (chat/side.js), started further down
 
   /** Whether the model picked now can see images (null until its details are known). */
   const modelVision = () => {
@@ -307,6 +310,7 @@ export function startChat(tauri, settings) {
   // ---- models and Ollama --------------------------------------------------------------
 
   function renderModels() {
+    side?.sync();
     const list = models.models ?? [];
     const options = [];
     if (modelsLoading && models.reachable === null) {
@@ -636,6 +640,7 @@ export function startChat(tauri, settings) {
     if (titleEl.textContent !== title) titleEl.textContent = title;
     titleEl.title = title;
     renameBtn.hidden = !current?.chat.id;
+    side?.sync();
   }
 
   const handlers = {
@@ -1210,14 +1215,36 @@ export function startChat(tauri, settings) {
       linkAction(link);
       return;
     }
+    const code = () => e.target.closest('.md-code')?.querySelector('pre')?.textContent ?? '';
     const copy = e.target.closest('[data-copy="code"]');
-    if (copy) copyText(copy.closest('.md-code')?.querySelector('pre')?.textContent ?? '', copy);
+    if (copy) copyText(code(), copy);
+    else if (e.target.closest('[data-preview="code"]')) preview(code());
   });
   scrollEl.addEventListener('keydown', (e) => {
     const link = e.target.closest?.('a.md-link');
     if (link && e.key === 'Enter') {
       e.preventDefault();
       linkAction(link);
+    }
+  });
+
+  // ---- side chat and HTML preview (2d-5: chat/side.js, chat/preview.js) ------------------
+  function preview(code) {
+    openPreview(code, api.previewCreate);
+  }
+  side = startSideChat({
+    api,
+    mainChatId: () => current?.chat.id ?? null,
+    reachable: () => models.reachable,
+    isVisible: () => active,
+    onCopy: copyText,
+    onLink: linkAction,
+    onPreview: preview,
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 's' && active && !document.querySelector('dialog[open]')) {
+      e.preventDefault();
+      side.toggle();
     }
   });
 
@@ -1251,11 +1278,13 @@ export function startChat(tauri, settings) {
     if (!visible()) return;
     const ctl = current && turns.get(current);
     if (ctl?.dirty) drawTurn(ctl);
+    side?.catchUp();
     updateJump();
     // Ollama may have been started meanwhile (LOCAL re-checks when the tab comes back).
     if (models.reachable === false || (models.reachable && !models.models.length)) loadModels();
   }
   document.addEventListener('visibilitychange', catchUp);
+  window.addEventListener('observatory:chats-changed', () => refreshList()); // after an import
 
   show(newDraft(), { focus: false });
   page.classList.toggle('hide-reasoning', !showReasoning());
@@ -1280,6 +1309,10 @@ export function startChat(tauri, settings) {
       {
         id: 'chat:search', label: 'Chat: search chats', hint: 'Find a chat by its title or what was said',
         route: 'chat', run: () => { searchEl.focus(); searchEl.select(); },
+      },
+      {
+        id: 'chat:side', label: 'Chat: side chat', hint: 'Open the side chat for quick questions (Ctrl+Shift+S)',
+        route: 'chat', run: () => side.setOpen(true),
       },
     ],
   };

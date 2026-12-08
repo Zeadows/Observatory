@@ -1,7 +1,8 @@
 // Settings page: LOCAL's Settings window (public/js/settings/{general,model,generation,ui}.js)
 // as an Observatory page with four tabs: General (custom instructions, reasoning), Model
 // (default model, what it is, what is loaded, unload), Generation (thinking and sampling per
-// model) and Interface (theme). Usage, Skills and Developer come in later steps.
+// model), Interface (theme), Usage (disk space and totals) and Data (import from LOCAL).
+// Skills and Developer come in later steps.
 //
 // Live-view rule: every tab is built once; loading a model's details or a new settings object
 // only rewrites the text, values and states that changed.
@@ -9,6 +10,8 @@
 import { toast, confirmDialog } from '../chat/dialog.js';
 import { chatIcon } from '../chat/view.js';
 import { svgIcon } from '../icons.js';
+import { startUsageTab } from '../settings/usage.js';
+import { startDataTab } from '../settings/data.js';
 import { errorText, modelLabel } from '../chat/chatfmt.js';
 import {
   THEMES, MAX_PROMPT, FIELDS, themeOf, thinkFor, optionsFor, recommended, recLine, formatOption,
@@ -21,6 +24,9 @@ const TABS = [
   { id: 'model', label: 'Model', icon: ['M8 8h8v8H8Z', 'M10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3'] },
   { id: 'generation', label: 'Generation', icon: ['M4 17a8 8 0 1 1 16 0', 'M12 17l4-5', 'M12 17h.01'] },
   { id: 'interface', label: 'Interface', icon: ['M3 5h18v12H3z', 'M8 21h8', 'M12 17v4'] },
+  // 2d-5 (settings/usage.js, settings/data.js)
+  { id: 'usage', label: 'Usage', icon: ['M4 20V10', 'M10 20V4', 'M16 20v-7', 'M22 20H2'] },
+  { id: 'data', label: 'Data', icon: ['M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3Z', 'M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6', 'M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3'] },
 ];
 const DEFAULT_TAB = 'general';
 const UNLOAD_MESSAGE = 'This frees its memory now. Ollama is shared, so if T3, OpenCode or another app is using this same '
@@ -695,9 +701,21 @@ export function startSettings(settings) {
     refreshTab();
   }
 
+  // ---- Usage and Data (2d-5): built by their own modules from the same building blocks ------
+  const blocks = { el, card, row, button, note, showNote, setText, setHidden };
+  const usageTab = startUsageTab(panels.get('usage'), blocks, api);
+  const dataTab = startDataTab(panels.get('data'), blocks, api, {
+    onImported: () => {
+      settings.load();
+      window.dispatchEvent(new Event('observatory:chats-changed'));
+    },
+  });
+
   /** Loads what the visible tab needs. */
   function refreshTab() {
-    if (tab === 'model') {
+    if (tab === 'usage') usageTab.refresh();
+    else if (tab === 'data') dataTab.refresh();
+    else if (tab === 'model') {
       syncAbout();
       if (models.reachable) refreshLoaded();
     } else if (tab === 'generation') {
@@ -758,6 +776,10 @@ export function startSettings(settings) {
         route: 'settings', run: go('model', () => live.scrollIntoView({ block: 'nearest' })) },
       { id: 'settings:generation', label: 'Settings: thinking and generation', hint: 'Thinking, temperature, context window and more, per model',
         route: 'settings', run: go('generation', () => genSelect.focus()) },
+      { id: 'settings:usage', label: 'Settings: usage', hint: 'Disk space, and tokens and time per model',
+        route: 'settings', run: go('usage') },
+      { id: 'settings:import', label: 'Settings: import from LOCAL', hint: 'Copy chats, attached files and settings from LOCAL',
+        route: 'settings', run: go('data') },
       { id: 'theme:system', label: 'Theme: follow Windows', hint: 'Light or dark, as Windows is set', run: setTheme('system') },
       { id: 'theme:dark', label: 'Theme: dark', hint: 'Use the dark theme', run: setTheme('dark') },
       { id: 'theme:light', label: 'Theme: light', hint: 'Use the light theme', run: setTheme('light') },

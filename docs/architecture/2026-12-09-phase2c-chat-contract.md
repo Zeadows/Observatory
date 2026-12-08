@@ -247,3 +247,45 @@ error (unchanged since 2c).
 - Thumbnails (tray, messages, preview) are drawn on a `<canvas>` from `upload_image` bytes;
   nothing is loaded from a URL, and nothing in model text can load an image.
 - Preview: `upload_text` for text and PDFs, the image itself for images, in LOCAL's wording.
+
+## Phase 2d-5: side chat, HTML preview, Usage, import from LOCAL (added 2026-12-09)
+
+New commands (in `build.rs` and `capabilities/default.json`; errors go through `applog::logged`,
+which logs the command name and the error, never content).
+
+| Command | Args | Returns | Errors |
+|---|---|---|---|
+| `side_chat_send` | `{ messages: [{ role, content }], mainChatId: string \| null, onEvent: Channel }` | the `start` event | "messages must be a list of 1 to 60", "Each message needs role user or assistant", "Message must be text", "The last message must be your question", "Unknown field: X", "Invalid chat id", "Main chat not found", "A side reply is already being written. Stop it or wait for it to finish.", plus the model and Ollama errors of `chat_send` |
+| `side_chat_stop` | none | `bool` (whether a side reply was running) | none |
+| `preview_create` | `{ html }` (the sanitiser's output only) | `{ id: 32 hex, url: "http://preview.localhost/<id>" }` | "Nothing to preview", "This page is too big to preview (max 512 KB)", "This page wasn't prepared for a safe preview (reason).", "Too many previews in a minute. Wait a moment and try again." |
+| `usage_get` | `{ fresh: bool, modelsDir: string \| null }` | see below | "Type a folder path", "That folder path is not valid", "Use a full folder path, such as D:\Ollama\models" |
+| `import_default_path` | none | `{ path, exists }` (LOCAL's default data folder; nothing inside it is read) | none |
+| `import_preview` | `{ path, winner: "observatory" \| "local" }` | an import report with `dry_run: true`; writes nothing | the folder errors above with LOCAL's folder as the example, "That folder does not exist", "That is a file, not a folder", "That is Observatory's own data folder. Choose LOCAL's data folder.", "No LOCAL data in that folder: …", "An import is already running" |
+| `import_run` | as `import_preview` | the same report with `dry_run: false` | as `import_preview` |
+
+**Side chat stream** (`onEvent`): `{ type: "start", model, sawMainChat: { included, total } | null }`,
+then the main chat's turn events (`text_delta`, `reasoning_delta`, `usage`, …), then always
+`{ type: "done", message: { role: "assistant", content, thinking, model, stats | null, sawMainChat, stopped, error } }`.
+Nothing is saved. With `mainChatId`, a read-only copy of that chat goes in front (attachments
+named, never included), trimmed to the newest messages that fit in about half the model's context.
+
+**Usage** (`usage_get`, snake_case): `{ folders: { chats, uploads, logs, models: { path, exists, bytes, files } },
+models_dir_source: "default" | "chosen", models_dir_default, settings_file: { path, exists, bytes },
+replies: { folder, chat_files, damaged_files, models: ModelUsage[], totals: ModelUsage },
+measured_at, from_cache, age_seconds, cache_seconds, side: { since, models: [{ model, replies, prompt_tokens, output_tokens, eval_ms }] } }`.
+`ModelUsage` is `{ model, replies, counted, stopped, failed, chats, prompt_tokens, output_tokens,
+eval_ms, total_ms, load_ms, prompt_eval_ms, tokens_per_sec, first_at, last_at }`. Folders are
+measured off the UI thread and kept for 60 s; `fresh` measures at once. Side counts are live.
+
+**Import report**: `{ source, dry_run, winner, chats: { folder, found, error, imported: [file], existing: [file], damaged: [{ file, reason }], ignored: [name] },
+uploads: { …same, imported/existing/unsent: [id], bytes },
+settings: { file, found, error, changes: [{ key, label, action, detail }], written },
+totals: { imported, existing, damaged } }`. Setting actions: `same`; `import` (still at its
+default here); `keep` or `use-local` (a conflict, decided by `winner`); `skip` (a value this app
+would not accept). Only keys LOCAL's file has are considered, and `perModel` is merged per model.
+
+**Preview scheme**: `http://preview.localhost/<id>` serves a stored page with its own CSP
+(`sandbox; default-src 'none'; script-src 'none'; …; frame-ancestors http://tauri.localhost tauri://localhost`).
+It answers GET only, only to a frame (`Sec-Fetch-Dest: iframe`), and gives 404 after 30 minutes.
+The design is in `app/src-tauri/src/preview_service.rs`. The app's CSP gains only
+`frame-src http://preview.localhost`.

@@ -1,0 +1,168 @@
+//! Copying attached files in from a LOCAL `uploads` folder (LOCAL's own layout, which this
+//! store shares): `<id>.json` and `<id>.<pdf|png|jpg|txt>`, both copied byte for byte.
+//!
+//! The source is only ever read (`fs::read` opens files read-only); nothing in it is changed,
+//! renamed or deleted. An upload already here is left alone, so a second import copies nothing.
+//! Files never sent in a chat (`chatId: null`) are not copied: LOCAL itself removes them after
+//! a day, and here they would belong to no message.
+
+use super::{Format, UploadStore, is_upload_id};
+use crate::error::{ChatError, Result};
+use crate::json::JsonValue;
+use crate::store::{SkippedFile, write_atomic};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+/// What [`UploadStore::import_from`] did (or, in a dry run, would do), file by file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UploadImportReport {
+    /// Upload ids copied (description and file).
+    pub imported: Vec<String>,
+    /// Upload ids already here, left as they were.
+    pub skipped_existing: Vec<String>,
+    /// Upload ids never sent in a chat, not copied.
+    pub skipped_unsent: Vec<String>,
+    /// Descriptions that could not be read, or whose file is missing, too big or does not
+    /// match them.
+    pub skipped_damaged: Vec<SkippedFile>,
+    /// Files that are not part of an upload (other names, temporary files).
+    pub ignored: Vec<String>,
+    /// Bytes of the files copied (or that would be copied), descriptions not counted.
+    pub bytes: u64,
+}
+
+/// One upload found in the source, checked.
+struct Found {
+    id: String,
+    meta: Vec<u8>,
+    data_name: String,
+    size: u64,
+    unsent: bool,
+}
+
+/// Reads and checks one `<id>.json` and its file. `Err` carries the plain-English reason.
+fn check_one(source: &Path, id: &str) -> std::result::Result<Found, String> {
+    let meta = fs::read(source.join(format!("{id}.json")))
+        .map_err(|e| format!("could not be read ({e})"))?;
+    let value = JsonValue::parse(&String::from_utf8_lossy(&meta))
+        .map_err(|e| format!("not valid JSON ({e})"))?;
+    let upload = super::Upload::from_value(value)?;
+    if upload.id() != id {
+        return Err("the id inside does not match the file name".to_owned());
+    }
+    let format: Format = upload
+        .format()
+        .ok_or_else(|| "its description names no known file type".to_owned())?;
+    let data_name = format!("{id}.{}", format.ext());
+    let data = fs::metadata(source.join(&data_name))
+        .map_err(|_| format!("its file {data_name} is missing"))?;
+    if !data.is_file() {
+        return Err(format!("{data_name} is not a file"));
+    }
+    if data.len() > super::MAX_UPLOAD_BYTES as u64 {
+        return Err(format!("{data_name} is over the 20 MB limit"));
+    }
+    if let Some(size) = upload.fields().get("size").and_then(JsonValue::as_u64)
+        && size != data.len()
+    {
+        return Err(format!(
+            "{data_name} is {} bytes but its description says {size}",
+            data.len()
+        ));
+    }
+    Ok(Found {
+        id: id.to_owned(),
+        meta,
+        data_name,
+        size: data.len(),
+        unsent: upload.chat_id().is_none(),
+    })
+}
+
+impl UploadStore {
+    /// Copies uploads from `source_dir` (a LOCAL `uploads` folder) into this store.
+    pub fn import_from(&self, source_dir: impl AsRef<Path>) -> Result<UploadImportReport> {
+        self.import_with(source_dir.as_ref(), false)
+    }
+
+    /// What [`Self::import_from`] would do, without writing anything.
+    pub fn import_dry_run(&self, source_dir: impl AsRef<Path>) -> Result<UploadImportReport> {
+        self.import_with(source_dir.as_ref(), true)
+    }
+
+    fn import_with(&self, source: &Path, dry_run: bool) -> Result<UploadImportReport> {
+        let entries = fs::read_dir(source)
+            .map_err(|e| ChatError::io("read the folder to import from", source, e))?;
+        let mut names = BTreeSet::new();
+        let mut report = UploadImportReport::default();
+        for entry in entries {
+            let entry =
+                entry.map_err(|e| ChatError::io("read the folder to import from", source, e))?;
+            match entry.file_name().into_string() {
+                Ok(name) => {
+                    names.insert(name);
+                }
+                Err(name) => report.ignored.push(name.to_string_lossy().into_owned()),
+            }
+        }
+        let ids: Vec<String> = names
+            .iter()
+            .filter_map(|n| n.strip_suffix(".json"))
+            .filter(|id| is_upload_id(id))
+            .map(str::to_owned)
+            .collect();
+        // Every file that belongs to an upload description (whatever its state).
+        let mut claimed: BTreeSet<String> = BTreeSet::new();
+        if !dry_run {
+            fs::create_dir_all(&self.dir)
+                .map_err(|e| ChatError::io("create the uploads folder", &self.dir, e))?;
+        }
+        let _guard = self.guard();
+        for id in ids {
+            claimed.insert(format!("{id}.json"));
+            for ext in ["pdf", "png", "jpg", "txt"] {
+                let name = format!("{id}.{ext}");
+                if names.contains(&name) {
+                    claimed.insert(name);
+                }
+            }
+            let found = match check_one(source, &id) {
+                Ok(found) => found,
+                Err(reason) => {
+                    report.skipped_damaged.push(SkippedFile {
+                        file: format!("{id}.json"),
+                        reason,
+                    });
+                    continue;
+                }
+            };
+            if found.unsent {
+                report.skipped_unsent.push(found.id);
+                continue;
+            }
+            let meta_target = self.meta_file(&found.id)?;
+            let data_target = self.dir.join(&found.data_name);
+            if meta_target.exists() || data_target.exists() {
+                report.skipped_existing.push(found.id);
+                continue;
+            }
+            if !dry_run {
+                let data_path = source.join(&found.data_name);
+                let data =
+                    fs::read(&data_path).map_err(|e| ChatError::io("read", &data_path, e))?;
+                write_atomic(&data_target, &data)?;
+                if let Err(e) = write_atomic(&meta_target, &found.meta) {
+                    let _ = fs::remove_file(&data_target);
+                    return Err(e);
+                }
+            }
+            report.bytes += found.size;
+            report.imported.push(found.id);
+        }
+        report
+            .ignored
+            .extend(names.into_iter().filter(|n| !claimed.contains(n)));
+        Ok(report)
+    }
+}

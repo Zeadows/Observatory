@@ -22,17 +22,26 @@
 mod applog;
 mod chat_bridge;
 mod chat_service;
+mod data_bridge;
 mod diag_bridge;
 mod external;
 mod fake_ollama;
+mod import_service;
+mod preview_bridge;
+mod preview_check;
+mod preview_service;
 mod selftest;
+mod selftest_preview;
 mod settings_bridge;
 mod settings_service;
+mod side_chat;
+mod side_chat_bridge;
 mod telemetry_bridge;
 #[cfg(test)]
 mod test_support;
 mod upload_bridge;
 mod upload_service;
+mod usage_service;
 
 use observatory_ollama::OllamaClient;
 use std::path::PathBuf;
@@ -107,7 +116,16 @@ fn main() {
             upload_bridge::upload_text,
             upload_bridge::upload_image,
             upload_bridge::upload_delete,
+            // 2d-5: side chat, HTML preview, Usage, import from LOCAL.
+            side_chat_bridge::side_chat_send,
+            side_chat_bridge::side_chat_stop,
+            preview_bridge::preview_create,
+            data_bridge::usage_get,
+            data_bridge::import_default_path,
+            data_bridge::import_preview,
+            data_bridge::import_run,
         ])
+        .register_uri_scheme_protocol(preview_bridge::scheme(), preview_bridge::protocol)
         .setup(move |app| {
             let handle = app.handle().clone();
             // Chats, settings and the log live in Observatory's own data folder, never in
@@ -151,7 +169,31 @@ fn main() {
                 client.clone(),
                 Arc::clone(&logger),
             )?);
-            app.manage(settings_bridge::SettingsState::new(settings, client));
+            app.manage(settings_bridge::SettingsState::new(
+                Arc::clone(&settings),
+                client.clone(),
+            ));
+            // 2d-5: side chat, HTML preview (the chat self-test adds its isolation probe),
+            // Settings > Usage and Settings > Data.
+            let side = side_chat_bridge::SideChatState::open(
+                &data_dir,
+                Arc::clone(&settings),
+                client,
+                Arc::clone(&logger),
+            )?;
+            let usage = usage_service::UsageService::new(
+                &data_dir,
+                logger.dir(),
+                app.path().home_dir().ok(),
+            )
+            .with_side(side.service());
+            let import = import_service::ImportService::new(&data_dir, settings)?
+                .with_logger(Arc::clone(&logger));
+            app.manage(side);
+            app.manage(data_bridge::DataState::new(usage, import));
+            app.manage(preview_bridge::PreviewState::new(
+                setup_chat.as_ref().map(|c| c.canary.probe_page()),
+            ));
             app.manage(telemetry_bridge::SelfTest {
                 out: selftest_out.clone().map(Into::into),
                 started,

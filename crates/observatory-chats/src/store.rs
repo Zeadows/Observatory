@@ -238,7 +238,16 @@ impl ChatStore {
     /// store, byte for byte. Never changes the source. Chats already here are left alone, and
     /// damaged files are skipped; the report lists both.
     pub fn import_from(&self, source_dir: impl AsRef<Path>) -> Result<ImportReport> {
-        let source_dir = source_dir.as_ref();
+        self.import_with(source_dir.as_ref(), false)
+    }
+
+    /// What [`Self::import_from`] would do, without writing anything: the same checks and the
+    /// same report, file by file. The source is only read.
+    pub fn import_dry_run(&self, source_dir: impl AsRef<Path>) -> Result<ImportReport> {
+        self.import_with(source_dir.as_ref(), true)
+    }
+
+    fn import_with(&self, source_dir: &Path, dry_run: bool) -> Result<ImportReport> {
         let entries = fs::read_dir(source_dir)
             .map_err(|e| ChatError::io("read the folder to import from", source_dir, e))?;
         let mut names: Vec<String> = Vec::new();
@@ -290,7 +299,9 @@ impl ChatStore {
                 report.skipped_existing.push(id.to_owned());
                 continue;
             }
-            write_atomic(&target, &bytes)?;
+            if !dry_run {
+                write_atomic(&target, &bytes)?;
+            }
             report.imported.push(id.to_owned());
         }
         Ok(report)
@@ -300,7 +311,7 @@ impl ChatStore {
 /// What [`ChatStore::import_from`] did, file by file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportReport {
-    /// Ids copied into the store.
+    /// Ids copied into the store (in a dry run: the ids that would be copied).
     pub imported: Vec<String>,
     /// Ids already in the store, left as they were.
     pub skipped_existing: Vec<String>,

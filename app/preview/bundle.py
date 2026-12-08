@@ -15,7 +15,9 @@ ORDER = ['js/diag.js', 'js/format.js', 'js/chartmath.js', 'js/chart.js', 'js/are
          'js/shell.js', 'js/pages/monitor.js',
          'js/chat/markdown.js', 'js/chat/chatfmt.js', 'js/chat/context.js', 'js/settings/prefs.js', 'js/settings/store.js', 'js/chat/stream.js', 'js/chat/api.js', 'js/chat/render.js',
          'js/chat/dialog.js', 'js/chat/view.js', 'js/chat/attachfmt.js', 'js/chat/pdftext.js', 'js/chat/attachments.js',
-         'js/pages/chat.js', 'js/pages/settings.js', 'js/selftest.js', 'js/main.js']
+         'js/chat/preview-allowlist.js', 'js/chat/preview-sanitize.js', 'js/chat/preview.js', 'js/chat/sidefmt.js', 'js/chat/side.js',
+         'js/settings/datafmt.js', 'js/settings/usage.js', 'js/settings/data.js',
+         'js/pages/chat.js', 'js/pages/settings.js', 'js/selftest-preview.js', 'js/selftest.js', 'js/main.js']
 h = open(f'{ui}/index.html', encoding='utf-8').read()
 h = re.sub(r'<link rel="stylesheet" href="([^"]+)">',
            lambda m: '<style>' + open(f'{ui}/{m.group(1)}', encoding='utf-8').read().replace('100vh', '820px') + '</style>', h)
@@ -35,6 +37,9 @@ for f in ORDER:
 js = 'const M = {};\n' + '\n'.join(parts)
 h = h.replace('<script type="module" src="js/main.js"></script>', '')
 pre = f'<script>window.__MOCK_MODE__={mode!r};' + (f'window.__MOCK_HASH__={route!r};' if route else '') + '</script>'
-h = h.replace('</body>', pre + f'<script>{open(mock, encoding="utf-8").read()}</script><script>{js}</script></body>')
+# A "</script" inside a string (sample pages, the self-test's corpus) would end the inline script.
+def safe(code):
+    return re.sub(r"</(script)", lambda m: r"<\/" + m.group(1), code, flags=re.I)
+h = h.replace('</body>', pre + f'<script>{safe(open(mock, encoding="utf-8").read())}</script><script>{safe(js)}</script></body>')
 h = re.sub(r'(\d+(?:\.\d+)?)vh', lambda m: f'{round(float(m.group(1)) * 8.2)}px', h)  # preview tool rejects vh
 open(out, 'w', encoding='utf-8').write(h)

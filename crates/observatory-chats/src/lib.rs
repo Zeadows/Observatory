@@ -11,7 +11,8 @@
 //!   (`server/storage/settings.js`), cleaned on read as LOCAL does; see the `settings` module.
 //! - [`UploadStore`]: attached files in `<data>/uploads` in LOCAL's layout (`uploads.js`), with
 //!   LOCAL's file reading rules ([`detect_format`], [`image_size`], [`decode_text`],
-//!   [`limit_text`]) and limits; [`base64`] encodes and decodes their bytes.
+//!   [`limit_text`]) and limits; [`base64`] encodes and decodes their bytes;
+//!   [`UploadStore::import_from`] copies them in from a LOCAL `uploads` folder.
 //! - [`JsonValue`]: ordered JSON that writes exactly as `JSON.stringify(value, null, 2)`, so a
 //!   file LOCAL wrote is saved back byte for byte apart from what was changed.
 //!
@@ -42,8 +43,9 @@ pub use settings::{DEFAULT_MODEL, ModelPrefs, SETTINGS_KEYS, Settings, SettingsS
 pub use store::{ChatStore, ImportReport, SkippedFile};
 pub use uploads::{
     Format, MAX_ATTACHMENT_TEXT_CHARS, MAX_ATTACHMENTS_PER_MESSAGE, MAX_PDF_PAGES,
-    MAX_UPLOAD_BYTES, NewUpload, PDF_TIMEOUT_MS, SentMark, UNSENT_MAX_AGE_MS, Upload, UploadStore,
-    decode_text, detect_format, image_size, is_upload_id, limit_text,
+    MAX_UPLOAD_BYTES, NewUpload, PDF_TIMEOUT_MS, SentMark, UNSENT_MAX_AGE_MS, Upload,
+    UploadImportReport, UploadStore, decode_text, detect_format, image_size, is_upload_id,
+    limit_text,
 };
 
 #[cfg(test)]

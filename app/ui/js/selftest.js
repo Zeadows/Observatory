@@ -8,6 +8,7 @@
 
 import { navigate } from './shell.js';
 import { caught } from './diag.js';
+import { runPreviewSelftest } from './selftest-preview.js';
 
 const STEP_MS = 8000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -79,6 +80,9 @@ export async function runChatSelftest({ tauri, mode, monitor }) {
       return page.querySelector('.settings-panel:not([hidden]) .set-card') && page.querySelector('[data-log-dir]')?.dataset.logDir;
     });
     out.settings_rendered = true;
+
+    // 5. Side chat and the HTML preview's isolation (2d-5, js/selftest-preview.js).
+    Object.assign(out, await runPreviewSelftest({ tauri, mode, waitFor, open }));
   } catch (err) {
     out.chat_error = String(err?.message ?? err);
   }

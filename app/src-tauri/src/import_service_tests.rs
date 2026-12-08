@@ -1,0 +1,353 @@
+//! Import from a fixture LOCAL data folder (never LOCAL's real one): copy, skip existing,
+//! damaged files, settings merge rules, idempotence, and that the source is never touched.
+
+use super::*;
+use crate::test_support::TempDir;
+use std::time::SystemTime;
+
+const CHAT_A: &str = "a1a1a1a1a1a1a1a1a1a1a1a1";
+const CHAT_B: &str = "b2b2b2b2b2b2b2b2b2b2b2b2";
+const CHAT_HERE: &str = "c3c3c3c3c3c3c3c3c3c3c3c3";
+const UP_SENT: &str = "d4d4d4d4d4d4d4d4d4d4d4d4";
+const UP_DRAFT: &str = "e5e5e5e5e5e5e5e5e5e5e5e5";
+
+fn chat_text(id: &str, title: &str) -> String {
+    format!(
+        "{{\n  \"version\": 1,\n  \"id\": \"{id}\",\n  \"title\": \"{title}\",\n  \"titleSetByUser\": false,\n  \
+         \"model\": \"qwen3:8b\",\n  \"createdAt\": \"2026-02-01T00:00:00.000Z\",\n  \
+         \"updatedAt\": \"2026-02-01T00:00:00.000Z\",\n  \"messages\": []\n}}"
+    )
+}
+
+fn upload_meta(id: &str, chat: &str) -> String {
+    format!(
+        "{{\n  \"version\": 1,\n  \"id\": \"{id}\",\n  \"name\": \"notes.txt\",\n  \"kind\": \"text\",\n  \
+         \"format\": \"text\",\n  \"mime\": \"text/plain\",\n  \"size\": 5,\n  \"text\": \"hello\",\n  \
+         \"truncated\": false,\n  \"pages\": null,\n  \"width\": null,\n  \"height\": null,\n  \
+         \"createdAt\": \"2026-02-01T00:00:00.000Z\",\n  \"chatId\": {chat}\n}}"
+    )
+}
+
+/// A LOCAL data folder: two chats, one already here, a damaged one; a sent upload, an unsent
+/// one and a damaged one; and LOCAL's settings.
+fn local_fixture(root: &Path) -> PathBuf {
+    let src = root.join("LOCAL").join("app").join("data");
+    let chats = src.join("chats");
+    let uploads = src.join("uploads");
+    fs::create_dir_all(&chats).unwrap();
+    fs::create_dir_all(&uploads).unwrap();
+    fs::write(
+        chats.join(format!("{CHAT_A}.json")),
+        chat_text(CHAT_A, "From LOCAL A"),
+    )
+    .unwrap();
+    fs::write(
+        chats.join(format!("{CHAT_B}.json")),
+        chat_text(CHAT_B, "From LOCAL B"),
+    )
+    .unwrap();
+    fs::write(
+        chats.join(format!("{CHAT_HERE}.json")),
+        chat_text(CHAT_HERE, "LOCAL copy"),
+    )
+    .unwrap();
+    fs::write(chats.join("ffffffffffffffffffffffff.json"), "{broken").unwrap();
+    fs::write(uploads.join(format!("{UP_SENT}.txt")), "hello").unwrap();
+    fs::write(
+        uploads.join(format!("{UP_SENT}.json")),
+        upload_meta(UP_SENT, &format!("\"{CHAT_A}\"")),
+    )
+    .unwrap();
+    fs::write(uploads.join(format!("{UP_DRAFT}.txt")), "hello").unwrap();
+    fs::write(
+        uploads.join(format!("{UP_DRAFT}.json")),
+        upload_meta(UP_DRAFT, "null"),
+    )
+    .unwrap();
+    fs::write(uploads.join("999999999999999999999999.json"), "{nope").unwrap();
+    fs::write(
+        src.join("settings.json"),
+        r#"{
+  "version": 1,
+  "theme": "dark",
+  "systemPrompt": "Be brief. SECRET-PROMPT",
+  "showReasoning": true,
+  "model": "qwen3:8b",
+  "perModel": {
+    "qwen3:8b": { "think": true, "options": { "temperature": 0.5, "bogus": 3 } },
+    "llama3.2:3b": { "options": { "num_ctx": 4096 } },
+    "../bad": { "think": true }
+  },
+  "maxLookups": "ten",
+  "localOnlyKey": 1
+}"#,
+    )
+    .unwrap();
+    src
+}
+
+/// Every file under `dir` with its bytes and modification time.
+fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>, SystemTime)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_owned()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).unwrap() {
+            let e = e.unwrap();
+            let meta = e.metadata().unwrap();
+            if meta.is_dir() {
+                stack.push(e.path());
+            } else {
+                out.push((
+                    e.path().display().to_string(),
+                    fs::read(e.path()).unwrap(),
+                    meta.modified().unwrap(),
+                ));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+struct Setup {
+    _tmp: TempDir,
+    data: PathBuf,
+    source: PathBuf,
+    settings: Arc<SettingsStore>,
+    svc: ImportService,
+}
+
+fn setup() -> Setup {
+    let tmp = TempDir::new();
+    let source = local_fixture(&tmp.0);
+    let data = tmp.0.join("observatory");
+    let settings = Arc::new(SettingsStore::open(&data).unwrap());
+    // Observatory already has one of the chats, and its own theme and instructions.
+    let chats = data.join("chats");
+    fs::create_dir_all(&chats).unwrap();
+    fs::write(
+        chats.join(format!("{CHAT_HERE}.json")),
+        chat_text(CHAT_HERE, "Mine"),
+    )
+    .unwrap();
+    settings
+        .update(|s| {
+            s.set("theme", "light");
+            s.set("systemPrompt", "My own words");
+        })
+        .unwrap();
+    let svc = ImportService::new(&data, Arc::clone(&settings)).unwrap();
+    Setup {
+        _tmp: tmp,
+        data,
+        source,
+        settings,
+        svc,
+    }
+}
+
+fn path(p: &Path) -> String {
+    p.display().to_string()
+}
+
+fn action_of<'a>(report: &'a Value, key: &str) -> &'a str {
+    report["settings"]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["key"] == key)
+        .unwrap_or_else(|| panic!("no change for {key}"))["action"]
+        .as_str()
+        .unwrap()
+}
+
+#[test]
+fn a_dry_run_reports_counts_and_conflicts_and_writes_nothing() {
+    let s = setup();
+    let before_source = snapshot(&s.source);
+    let before_here = snapshot(&s.data);
+    let r = s
+        .svc
+        .preview(&path(&s.source), Winner::Observatory)
+        .unwrap();
+    assert_eq!(r["dry_run"], true);
+    assert_eq!(
+        r["chats"]["imported"],
+        json!([format!("{CHAT_A}.json"), format!("{CHAT_B}.json")])
+    );
+    assert_eq!(r["chats"]["existing"], json!([format!("{CHAT_HERE}.json")]));
+    assert_eq!(
+        r["chats"]["damaged"][0]["file"],
+        "ffffffffffffffffffffffff.json"
+    );
+    assert_eq!(r["uploads"]["imported"], json!([UP_SENT]));
+    assert_eq!(r["uploads"]["unsent"], json!([UP_DRAFT]));
+    assert_eq!(r["uploads"]["damaged"].as_array().unwrap().len(), 1);
+    assert_eq!(r["uploads"]["bytes"], 5);
+    // Settings: theme and instructions changed in both apps are conflicts kept here; the rest
+    // is still at its default here and comes from LOCAL.
+    assert_eq!(action_of(&r, "theme"), "keep");
+    assert_eq!(action_of(&r, "systemPrompt"), "keep");
+    assert_eq!(action_of(&r, "showReasoning"), "import");
+    assert_eq!(action_of(&r, "model"), "import");
+    assert_eq!(action_of(&r, "perModel.qwen3:8b"), "import");
+    assert_eq!(action_of(&r, "perModel.llama3.2:3b"), "import");
+    assert_eq!(action_of(&r, "perModel.../bad"), "skip");
+    assert_eq!(action_of(&r, "maxLookups"), "skip");
+    let theme = &r["settings"]["changes"].as_array().unwrap()[0];
+    assert_eq!(theme["detail"], "LOCAL: dark · here: light");
+    // The prompt is described by its length, never shown.
+    assert!(!r.to_string().contains("SECRET-PROMPT"));
+    assert_eq!(r["totals"]["imported"], 2 + 1 + 4);
+    assert_eq!(r["settings"]["written"], false);
+    assert_eq!(snapshot(&s.source), before_source);
+    assert_eq!(
+        snapshot(&s.data),
+        before_here,
+        "a dry run writes nothing here"
+    );
+}
+
+#[test]
+fn import_copies_merges_is_idempotent_and_never_touches_the_source() {
+    let s = setup();
+    let log_dir = TempDir::new();
+    let log = crate::applog::Logger::open(&log_dir.0).unwrap();
+    let svc = ImportService::new(&s.data, Arc::clone(&s.settings))
+        .unwrap()
+        .with_logger(Arc::clone(&log));
+    let before_source = snapshot(&s.source);
+
+    let r = svc.run(&path(&s.source), Winner::Observatory).unwrap();
+    assert_eq!(r["dry_run"], false);
+    assert_eq!(r["chats"]["imported"].as_array().unwrap().len(), 2);
+    assert_eq!(r["uploads"]["imported"], json!([UP_SENT]));
+    assert_eq!(r["settings"]["written"], true);
+    // Chats and uploads are byte-for-byte copies; the chat that was here is kept.
+    for name in [
+        format!("chats/{CHAT_A}.json"),
+        format!("uploads/{UP_SENT}.json"),
+        format!("uploads/{UP_SENT}.txt"),
+    ] {
+        assert_eq!(
+            fs::read(s.data.join(&name)).unwrap(),
+            fs::read(s.source.join(&name)).unwrap(),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(s.data.join("chats").join(format!("{CHAT_HERE}.json"))).unwrap(),
+        chat_text(CHAT_HERE, "Mine")
+    );
+    assert!(
+        !s.data
+            .join("uploads")
+            .join(format!("{UP_DRAFT}.json"))
+            .exists()
+    );
+    // Settings: conflicts kept, defaults filled from LOCAL, unknown option dropped.
+    let here = s.settings.get().unwrap();
+    assert_eq!(here.theme(), "light");
+    assert_eq!(here.system_prompt(), "My own words");
+    assert!(here.show_reasoning());
+    assert_eq!(here.model(), "qwen3:8b");
+    let qwen = here.model_prefs("qwen3:8b");
+    assert!(qwen.think);
+    assert_eq!(qwen.options.get("temperature"), Some(&JsonValue::from(0.5)));
+    assert_eq!(qwen.options.get("bogus"), None);
+    assert!(here.per_model().get("../bad").is_none());
+    assert_eq!(here.max_lookups(), 10);
+    assert_eq!(
+        here.get("localOnlyKey"),
+        None,
+        "only LOCAL's own keys are read"
+    );
+    assert_eq!(
+        snapshot(&s.source),
+        before_source,
+        "LOCAL's folder is unchanged"
+    );
+
+    // Idempotent: a second run imports nothing and does not even rewrite the settings.
+    let after_first = snapshot(&s.data);
+    let again = svc.run(&path(&s.source), Winner::Observatory).unwrap();
+    assert_eq!(again["totals"]["imported"], 0);
+    assert_eq!(again["chats"]["imported"], json!([]));
+    assert_eq!(again["chats"]["existing"].as_array().unwrap().len(), 3);
+    assert_eq!(again["uploads"]["existing"], json!([UP_SENT]));
+    assert_eq!(again["settings"]["written"], false);
+    assert_eq!(action_of(&again, "showReasoning"), "same");
+    assert_eq!(action_of(&again, "theme"), "keep");
+    assert_eq!(snapshot(&s.data), after_first, "nothing here changed");
+    assert_eq!(snapshot(&s.source), before_source);
+
+    // The log has counts and the folder, never content.
+    let text = fs::read_to_string(log.file(0)).unwrap();
+    assert!(text.contains("import from LOCAL (run): source="));
+    assert!(text.contains("chats imported=2 existing=1 damaged=1"));
+    assert!(text.contains("chats imported=0 existing=3 damaged=1"));
+    assert!(!text.contains("SECRET-PROMPT") && !text.contains("From LOCAL A"));
+}
+
+#[test]
+fn use_locals_takes_locals_value_for_conflicts() {
+    let s = setup();
+    let r = s.svc.run(&path(&s.source), Winner::Local).unwrap();
+    assert_eq!(action_of(&r, "theme"), "use-local");
+    let here = s.settings.get().unwrap();
+    assert_eq!(here.theme(), "dark");
+    assert_eq!(here.system_prompt(), "Be brief. SECRET-PROMPT");
+    // Then everything is the same: nothing more to do.
+    let again = s.svc.run(&path(&s.source), Winner::Local).unwrap();
+    assert_eq!(again["totals"]["imported"], 0);
+    assert_eq!(action_of(&again, "theme"), "same");
+}
+
+#[test]
+fn damaged_or_missing_parts_are_reported_and_the_rest_still_imports() {
+    let s = setup();
+    fs::write(s.source.join("settings.json"), "{ not json").unwrap();
+    fs::remove_dir_all(s.source.join("uploads")).unwrap();
+    let r = s.svc.run(&path(&s.source), Winner::Observatory).unwrap();
+    assert!(
+        r["settings"]["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("damaged: not valid JSON")
+    );
+    assert_eq!(r["settings"]["changes"], json!([]));
+    assert_eq!(r["uploads"]["found"], false);
+    assert_eq!(r["chats"]["imported"].as_array().unwrap().len(), 2);
+    assert_eq!(s.settings.get().unwrap().theme(), "light");
+}
+
+#[test]
+fn only_a_real_local_folder_is_accepted() {
+    let s = setup();
+    let err = |p: &str| s.svc.preview(p, Winner::Observatory).unwrap_err();
+    assert_eq!(err(""), "Type a folder path");
+    assert_eq!(
+        err("data"),
+        format!("Use a full folder path, such as {LOCAL_DEFAULT_DATA_DIR}")
+    );
+    assert_eq!(
+        err(&path(&s.source.join("nowhere"))),
+        "That folder does not exist"
+    );
+    assert_eq!(
+        err(&path(&s.source.join("settings.json"))),
+        "That is a file, not a folder"
+    );
+    assert_eq!(
+        err(&path(&s.data)),
+        "That is Observatory's own data folder. Choose LOCAL's data folder."
+    );
+    let empty = s.source.join("chats").join("..").join("..");
+    assert!(err(&path(&empty)).starts_with("No LOCAL data in that folder"));
+    assert_eq!(
+        Winner::parse("both").unwrap_err(),
+        "Choose which settings win: observatory or local"
+    );
+    // `default_path` is not called here: tests never look at LOCAL's real folder, not even
+    // whether it exists.
+}

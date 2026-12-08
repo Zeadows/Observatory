@@ -74,15 +74,36 @@ function inline(parent, nodes) {
   }
 }
 
+/**
+ * Whether a code block can be previewed (LOCAL render.js `isPreviewable`): a finished block
+ * marked html/htm/xhtml, or unmarked but starting like a whole page.
+ */
+export function isPreviewable(block) {
+  if (block.open || !block.text?.trim()) return false;
+  const lang = String(block.lang || '').trim().toLowerCase();
+  if (lang === 'html' || lang === 'htm' || lang === 'xhtml') return true;
+  return !lang && /^\s*(<!doctype html|<html[\s>])/i.test(block.text);
+}
+
 function codeBlock(block) {
   const wrap = el('div', 'md-code');
   const head = el('div', 'md-code-head');
   head.append(el('span', 'md-code-lang', block.lang || 'text'));
+  const tools = el('span', 'md-code-tools');
+  // The page opens the preview panel (chat/preview.js); nothing runs from here.
+  if (isPreviewable(block)) {
+    const preview = el('button', 'md-copy md-preview', 'Preview');
+    preview.type = 'button';
+    preview.setAttribute('aria-label', 'Preview this page (offline, JavaScript off)');
+    preview.dataset.preview = 'code';
+    tools.append(preview);
+  }
   const btn = el('button', 'md-copy', 'Copy');
   btn.type = 'button';
   btn.setAttribute('aria-label', 'Copy code');
   btn.dataset.copy = 'code';
-  head.append(btn);
+  tools.append(btn);
+  head.append(tools);
   const pre = el('pre');
   pre.append(el('code', null, block.text));
   wrap.append(head, pre);

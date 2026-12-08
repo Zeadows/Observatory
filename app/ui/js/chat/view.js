@@ -31,6 +31,8 @@ export const CHAT_ICONS = {
   file: ['M14 3H6v18h12V7Z', 'M14 3v4h4', 'M9 13h6', 'M9 17h4'],
   image: ['M4 5h16v14H4Z', 'M4 16l5-5 4 4 2.5-2.5L20 17', 'M15.5 9h.01'],
   upload: ['M12 15V4', 'M7 9l5-5 5 5', 'M5 15v4h14v-4'],
+  panel: ['M4 5h16v14H4Z', 'M14 5v14', 'M16.5 9h1.5', 'M16.5 12h1.5'],
+  eye: ['M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z', 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z'],
 };
 
 /** An icon from CHAT_ICONS; `size` is a CSS class suffix (sm = 15 px, md = 18 px). */

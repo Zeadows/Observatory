@@ -31,6 +31,13 @@
     "allow-upload-add",
     "allow-upload-text",
     "allow-upload-image",
-    "allow-upload-delete"
+    "allow-upload-delete",
+    "allow-side-chat-send",
+    "allow-side-chat-stop",
+    "allow-preview-create",
+    "allow-usage-get",
+    "allow-import-default-path",
+    "allow-import-preview",
+    "allow-import-run"
   ]
 }

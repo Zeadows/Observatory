@@ -322,3 +322,154 @@ fn a_store_that_was_never_opened_creates_its_folder_on_first_save() {
     assert!(store.get(up.id()).unwrap().is_some());
     assert!(store.total_bytes() > 3);
 }
+
+// ---- import from a LOCAL uploads folder ------------------------------------------------------
+
+/// Every file in `dir` with its bytes and modification time (to prove a folder is untouched).
+fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>, SystemTime)> {
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            let meta = e.metadata().unwrap();
+            (
+                e.file_name().into_string().unwrap(),
+                fs::read(e.path()).unwrap(),
+                meta.modified().unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// A LOCAL-style description, written as LOCAL writes it (plus a field this app does not know).
+fn local_meta(id: &str, format: &str, size: usize, chat: Option<&str>) -> String {
+    let chat = chat.map_or("null".to_owned(), |c| format!("\"{c}\""));
+    format!(
+        "{{\n  \"version\": 1,\n  \"id\": \"{id}\",\n  \"name\": \"notes.txt\",\n  \"kind\": \"text\",\n  \
+         \"format\": \"{format}\",\n  \"mime\": \"text/plain\",\n  \"size\": {size},\n  \"text\": \"hi\",\n  \
+         \"truncated\": false,\n  \"pages\": null,\n  \"width\": null,\n  \"height\": null,\n  \
+         \"createdAt\": \"2026-01-01T00:00:00.000Z\",\n  \"chatId\": {chat},\n  \"fromLocal\": true\n}}"
+    )
+}
+
+#[test]
+fn import_copies_sent_uploads_byte_for_byte_and_never_touches_the_source() {
+    let tmp = TempDir::new();
+    let source = tmp.0.join("local-uploads");
+    fs::create_dir_all(&source).unwrap();
+    let chat = "c0c0c0c0c0c0c0c0c0c0c0c0";
+    let put = |id: &str, ext: &str, data: &[u8], meta: &str| {
+        fs::write(source.join(format!("{id}.{ext}")), data).unwrap();
+        fs::write(source.join(format!("{id}.json")), meta).unwrap();
+    };
+    // Sent text file and image: copied.
+    let a = "aaaaaaaaaaaaaaaaaaaaaaaa";
+    put(a, "txt", b"hello", &local_meta(a, "text", 5, Some(chat)));
+    let b = "bbbbbbbbbbbbbbbbbbbbbbbb";
+    let img = png(3, 2);
+    put(b, "png", &img, &local_meta(b, "png", img.len(), Some(chat)));
+    // Never sent: not copied.
+    let c = "cccccccccccccccccccccccc";
+    put(c, "txt", b"draft", &local_meta(c, "text", 5, None));
+    // Damaged: broken description, missing file, wrong size, id mismatch, unknown format.
+    let d = "dddddddddddddddddddddddd";
+    fs::write(source.join(format!("{d}.json")), "{not json").unwrap();
+    let e = "eeeeeeeeeeeeeeeeeeeeeeee";
+    fs::write(
+        source.join(format!("{e}.json")),
+        local_meta(e, "text", 5, Some(chat)),
+    )
+    .unwrap();
+    let f = "ffffffffffffffffffffffff";
+    put(f, "txt", b"four", &local_meta(f, "text", 99, Some(chat)));
+    let g = "111111111111111111111111";
+    put(
+        g,
+        "txt",
+        b"x",
+        &local_meta("222222222222222222222222", "text", 1, Some(chat)),
+    );
+    let h = "333333333333333333333333";
+    put(h, "txt", b"x", &local_meta(h, "exe", 1, Some(chat)));
+    // Already here from an earlier import: left alone even though the source differs.
+    let existing = "444444444444444444444444";
+    put(
+        existing,
+        "txt",
+        b"new",
+        &local_meta(existing, "text", 3, Some(chat)),
+    );
+    // Not uploads at all.
+    fs::write(source.join("readme.md"), "x").unwrap();
+    fs::write(source.join(format!("{a}.json.1a2b3c4d.tmp")), "half").unwrap();
+    let before = snapshot(&source);
+
+    let store = UploadStore::new(tmp.0.join("observatory"));
+    fs::create_dir_all(store.dir()).unwrap();
+    fs::write(store.dir().join(format!("{existing}.json")), "mine").unwrap();
+
+    // A dry run says exactly what will happen and writes nothing.
+    let dry = store.import_dry_run(&source).unwrap();
+    assert_eq!(dry.imported, [a, b]);
+    assert_eq!(fs::read_dir(store.dir()).unwrap().count(), 1);
+
+    let report = store.import_from(&source).unwrap();
+    assert_eq!(report, dry);
+    assert_eq!(report.skipped_existing, [existing]);
+    assert_eq!(report.skipped_unsent, [c]);
+    assert_eq!(report.bytes, 5 + img.len() as u64);
+    let damaged: Vec<(&str, &str)> = report
+        .skipped_damaged
+        .iter()
+        .map(|s| (s.file.as_str(), s.reason.as_str()))
+        .collect();
+    assert_eq!(damaged.len(), 5, "{damaged:?}");
+    let reason = |id: &str| damaged.iter().find(|(f, _)| f.starts_with(id)).unwrap().1;
+    assert!(reason(g).contains("does not match"));
+    assert!(reason(h).contains("no known file type"));
+    assert!(reason(d).contains("not valid JSON"));
+    assert!(reason(e).contains("missing"));
+    assert!(reason(f).contains("description says 99"));
+    assert_eq!(
+        report.ignored,
+        [format!("{a}.json.1a2b3c4d.tmp"), "readme.md".to_owned()]
+    );
+
+    // Byte for byte, unknown fields included; the store reads them back.
+    for (id, ext) in [(a, "txt"), (b, "png")] {
+        for name in [format!("{id}.json"), format!("{id}.{ext}")] {
+            assert_eq!(
+                fs::read(store.dir().join(&name)).unwrap(),
+                fs::read(source.join(&name)).unwrap(),
+                "{name}"
+            );
+        }
+    }
+    assert_eq!(store.get(a).unwrap().unwrap().chat_id(), Some(chat));
+    assert_eq!(
+        fs::read(store.dir().join(format!("{existing}.json"))).unwrap(),
+        b"mine"
+    );
+    assert!(!store.dir().join(format!("{c}.json")).exists());
+    assert_eq!(
+        snapshot(&source),
+        before,
+        "the source folder must be unchanged"
+    );
+
+    // Idempotent: a second import copies nothing.
+    let again = store.import_from(&source).unwrap();
+    assert!(again.imported.is_empty());
+    assert_eq!(again.bytes, 0);
+    assert_eq!(again.skipped_existing, [existing, a, b]);
+    assert_eq!(snapshot(&source), before);
+
+    let missing = store.import_from(tmp.0.join("nowhere")).unwrap_err();
+    assert!(
+        missing
+            .to_string()
+            .starts_with("Could not read the folder to import from")
+    );
+}

@@ -15,6 +15,7 @@
 use crate::fake_ollama::{
     FakeOllama, chunk_line, done_line, end_chunks, json_reply, show_reply, stream_head,
 };
+use crate::selftest_preview::{self, Canary};
 use crate::telemetry_bridge::PageReport;
 use observatory_chats::{ChatStore, default_title};
 use observatory_ollama::OllamaClient;
@@ -89,6 +90,8 @@ pub struct ChatSelfTest {
     pub root: PathBuf,
     pub data_dir: PathBuf,
     pub client: OllamaClient,
+    /// Counts any network request a preview manages to make (see `selftest_preview.rs`).
+    pub canary: Canary,
     _fake: FakeOllama,
 }
 
@@ -105,6 +108,7 @@ impl ChatSelfTest {
             root,
             data_dir,
             client,
+            canary: Canary::start()?,
             _fake: fake,
         })
     }
@@ -143,6 +147,7 @@ impl ChatSelfTest {
         for error in report.js_errors.as_deref().unwrap_or_default() {
             problems.push(format!("JavaScript error in the page: {error}"));
         }
+        selftest_preview::verify(report, &self.canary, &mut problems);
         self.verify_store(&mut problems);
         let log_lines = self.verify_log(&mut problems);
         (problems, log_lines)
@@ -210,6 +215,7 @@ impl ChatSelfTest {
         if !has("chat turn:") || !has(&format!("model={MODEL} finish=Completed")) {
             problems.push("the log has no completed chat turn".to_owned());
         }
+        selftest_preview::verify_log(&text, problems);
         for secret in [PROMPT, THINKING, "Hello from the self-test", "fn main"] {
             if text.contains(secret) {
                 problems.push(format!("the log contains message text: {secret:?}"));

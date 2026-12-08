@@ -190,6 +190,9 @@ pub struct SelfTestMode {
     chat: bool,
     prompt: Option<&'static str>,
     model: Option<&'static str>,
+    /// 2d-5: what to ask the side chat, and the canary port previews must never reach.
+    side_prompt: Option<&'static str>,
+    canary_port: Option<u16>,
 }
 
 #[tauri::command]
@@ -200,6 +203,8 @@ pub fn selftest_mode(selftest: State<'_, SelfTest>) -> SelfTestMode {
         chat,
         prompt: chat.then_some(selftest::PROMPT),
         model: chat.then_some(selftest::MODEL),
+        side_prompt: chat.then_some(crate::selftest_preview::SIDE_PROMPT),
+        canary_port: selftest.chat.as_ref().map(|c| c.canary.port),
     }
 }
 
@@ -229,6 +234,11 @@ pub struct PageReport {
     /// Why the page gave up on the chat steps, when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_error: Option<String>,
+    /// 2d-5 (see `selftest_preview.rs`): the preview isolation and side chat steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat: Option<serde_json::Value>,
 }
 
 #[derive(Serialize)]

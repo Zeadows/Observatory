@@ -6,6 +6,7 @@
 <title>Observatory</title>
 <link rel="stylesheet" href="css/tokens.css">
 <link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/tools.css">
 <script type="module" src="js/main.js"></script>
 </head>
 <body>
@@ -139,6 +140,7 @@
                 <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h8v8H8Z"/><path d="M10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3"/></svg>
                 <select id="chat-model"></select>
               </label>
+              <button class="icon-btn small side-toggle" id="side-toggle" type="button" title="Side chat (Ctrl+Shift+S)" aria-label="Side chat" aria-expanded="false" aria-controls="side-panel" aria-keyshortcuts="Control+Shift+S"></button>
             </div>
           </header>
           <div class="chat-banner" id="chat-banner" role="status" hidden></div>
@@ -163,6 +165,26 @@
             <p class="composer-note">Runs on this PC only. It can be confidently wrong, so check anything important.<span class="composer-keys"> <kbd>Enter</kbd> sends, <kbd>Shift</kbd>+<kbd>Enter</kbd> adds a line.</span></p>
           </form>
         </section>
+        <!-- Side chat (2d-5): quick questions, never saved -->
+        <aside class="side-panel" id="side-panel" aria-label="Side chat" hidden>
+          <header class="side-head">
+            <h2 class="side-title">Side chat</h2>
+            <label class="side-see" id="side-see-label">
+              <input type="checkbox" id="side-see">
+              <span>Can see main chat</span>
+            </label>
+            <button class="icon-btn small" id="side-clear" type="button" title="Clear the side chat" aria-label="Clear the side chat"></button>
+            <button class="icon-btn small" id="side-close" type="button" title="Close (Ctrl+Shift+S)" aria-label="Close the side chat"></button>
+          </header>
+          <div class="side-messages" id="side-messages"></div>
+          <form class="side-composer" id="side-composer" autocomplete="off">
+            <div class="composer-box side-box">
+              <textarea id="side-input" rows="1" placeholder="Ask on the side" aria-label="Side question" spellcheck="true"></textarea>
+              <button class="send-btn side-send" id="side-send" type="submit" aria-label="Send" disabled></button>
+            </div>
+            <p class="side-note">Not saved. Gone when you clear it or close Observatory.</p>
+          </form>
+        </aside>
       </div>
 
       <!-- Settings -->

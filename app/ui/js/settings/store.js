@@ -24,6 +24,15 @@ export function settingsApi(tauri) {
     unload: (name) => invoke('models_unload', { name }),
     /** { version, log_dir }: the app's version and the folder holding its log files. */
     appInfo: () => invoke('app_info'),
+    // ---- Usage and Data (2d-5) ----
+    /** Disk space and per-model totals; `fresh` measures now, `modelsDir` null = Ollama's default. */
+    usage: (fresh, modelsDir) => invoke('usage_get', { fresh, modelsDir }),
+    /** { path, exists }: LOCAL's default data folder. Nothing inside it is read. */
+    importDefaultPath: () => invoke('import_default_path'),
+    /** A dry run: what an import would do, file by file. `winner`: 'observatory' | 'local'. */
+    importPreview: (path, winner) => invoke('import_preview', { path, winner }),
+    /** Imports for real; resolves the same report. */
+    importRun: (path, winner) => invoke('import_run', { path, winner }),
   };
 }
 

@@ -101,6 +101,27 @@ and waits only for the owner's visual acceptance:
   extraction, CJK character-map fetching from the worker, drag and drop and paste were checked
   only in the preview with a pdf.js stand-in. Preview flags: `+files` (with `+open`, `+preview`),
   `+attach`, `+pdfhalt`, `+drop`.
+- **2d-5 built** (side chat, HTML preview, usage, import from LOCAL). Contract: the 2d-5 section
+  of the chat contract.
+  - **Side chat:** `side_chat.rs` + `side_chat_bridge.rs` (`side_chat_send/stop`), not saved,
+    streamed over a Channel, seeded from the main chat by a switch. UI is `chat/side.js` and
+    `chat/sidefmt.js`; toggle with Ctrl+Shift+S.
+  - **HTML preview:** `preview_check.rs` is LOCAL's check.js in Rust. `preview_service.rs` and
+    `preview_bridge.rs` serve `http://preview.localhost/<32hex>` from a custom scheme, with its
+    own strict CSP. The frame is `sandbox=""`. UI is `chat/preview*.js`. The only app CSP
+    change is `frame-src http://preview.localhost`.
+  - **WebView2 finding:** Tauri's init scripts are injected into every frame, so a
+    script-enabled frame sees `__TAURI__`/`ipc`. The chat self-test proves those objects are
+    unusable from the sandboxed origin (invoke gets no answer, raw posts never reach the log,
+    the canary sees 0 connections). Real previews run no script.
+  - **Usage:** `usage_service.rs` covers disk use plus per-model totals from stored stats. It
+    runs off the UI thread and is cached with a "fresh" option. UI: `settings/usage.js`.
+  - **Import:** `import_service.rs` + `data_bridge.rs` handle dry run, run and the per-file
+    report. LOCAL's folder is only read, never written, and only after a button press. The
+    import is idempotent. UI: `settings/data.js` and `settings/datafmt.js`.
+  - **Testing limits:** not yet tried in the real window by the owner. Import was tested on
+    fixtures only, never on LOCAL's real data. Preview flags: `+side`, `+sideask`, `+sidemid`,
+    `+htmlprev`, `+susage`, `+sdata`, `+dryrun`, `+imported`, `+nochats`.
 - 2d: settings, attachments, skills,
   developer tools, side chat, HTML preview. Split into 2d-1 settings (+ 2c follow-ups),
   2d-2 attachments, 2d-3 skills, 2d-4 developer mode, 2d-5 side chat / HTML preview / usage /

@@ -45,6 +45,15 @@
 //   'smodel' / 'sgen' / 'sui'   open the Model, Generation or Interface tab (default: General)
 //   'prompt'   custom instructions already saved
 //   'changed'  qwen3:8b has temperature 0.5 and num_ctx 16384 saved (changed dots, context warning)
+//
+// 2d-5 (side chat, HTML preview, Usage, Data):
+//   'side'      the side chat panel is open (with 'open': it can see the main chat)
+//   'sideask'   with 'side': ask a side question and play the reply ('sidemid' halts mid-reply)
+//   'htmlprev'  the newest chat's reply has an HTML block; with 'open', press its Preview button
+//   'susage' / 'sdata'   open the Usage or Data tab
+//   'nochats'   with 'susage': nothing saved yet (empty states)
+//   'dryrun'    with 'sdata': press "Check what would be imported"
+//   'imported'  with 'sdata': check, then import (the confirmation is accepted)
 (() => {
   const [MODE, ...FLAGS] = (window.__MOCK_MODE__ || 'live').split('+');
   const has = (f) => FLAGS.includes(f);
@@ -71,6 +80,22 @@
     'More in [the Rust book](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html). ',
     'A link like <javascript:alert(1)> or [this](javascript:alert(1)) stays plain text.',
   ].join('');
+  const HTML_PAGE = [
+    '<!doctype html>', '<html lang="en">', '<head>', '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    '<title>Crumb & Co.</title>', '<link rel="stylesheet" href="https://fonts.example.com/bakery.css">', '<style>',
+    ':root{--ink:#3b2a1a;--cream:#fff8ee;--crust:#b8661f}',
+    'body{margin:0;font-family:Georgia,serif;color:var(--ink);background:var(--cream)}',
+    '.hero{padding:72px 24px;text-align:center;background:linear-gradient(160deg,#f6d9b0,#f1b979)}',
+    '.hero h1{font-size:3rem;margin:0 0 8px}.hero p{font-size:1.2rem;margin:0 0 24px}',
+    '.btn{display:inline-block;padding:12px 22px;border-radius:999px;background:var(--crust);color:#fff;text-decoration:none}',
+    '.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px;max-width:900px;margin:40px auto;padding:0 24px}',
+    '.card{background:#fff;border-radius:12px;padding:20px;box-shadow:0 2px 10px rgb(0 0 0/.08)}', '</style>', '</head>', '<body>',
+    '<header class="hero"><h1>Crumb &amp; Co.</h1><p>Sourdough, baked before sunrise.</p><a class="btn" href="#menu">See the menu</a></header>',
+    '<main id="menu" class="grid">', '<section class="card"><h2>Country loaf</h2><p>Slow-fermented for 36 hours.</p></section>',
+    '<section class="card"><h2>Cardamom buns</h2><p>Every Saturday, while they last.</p></section>',
+    '<section class="card"><h2>Rye</h2><p>Dark, dense and seeded.</p></section>', '</main>',
+    '<script>document.querySelector(".btn").onclick = () => alert("hi")</script>', '</body>', '</html>',
+  ].join('\n');
   const THINKING = 'The user wants ownership explained simply. Start with the one-owner rule, then moves, '
     + 'then borrowing. A short code sample shows a move; a table compares owner, shared and mutable borrows. '
     + 'Keep it short and link the book for the details.';
@@ -84,7 +109,12 @@
 
   // ---- settings (settings_get / settings_save / settings_save_model) ----
   try {
-    const tab = has('smodel') ? 'model' : has('sgen') ? 'generation' : has('sui') ? 'interface' : 'general';
+    const tab = has('smodel') ? 'model' : has('sgen') ? 'generation' : has('sui') ? 'interface'
+      : has('susage') ? 'usage' : has('sdata') ? 'data' : 'general';
+    localStorage.setItem('observatory.side.open', has('side') ? '1' : '0');
+    localStorage.setItem('observatory.side.seeMain', has('side') ? '1' : '0');
+    localStorage.removeItem('observatory.usage.modelsDir');
+    localStorage.removeItem('observatory.import.path');
     localStorage.setItem('settings.tab', tab);
     localStorage.removeItem('observatory.theme');
   } catch { /* preview only */ }
@@ -248,6 +278,12 @@
     ]));
     add(chat('Sourdough starter schedule', 5 * DAY, [user('Plan a sourdough starter schedule', now - 5 * DAY)]));
     add(chat('Rust lifetimes and the borrow checker, with a very long title that has to be cut', 12 * DAY, [user('Lifetimes?', now - 12 * DAY)]));
+    if (has('htmlprev')) {
+      add(chat('A landing page for the bakery', 5 * 60e3, [
+        user('Make a simple landing page for a bakery called Crumb & Co.', now - 6 * 60e3),
+        reply(`Here is a single-file page:\n\n\`\`\`html\n${HTML_PAGE}\n\`\`\`\n\nOpen **Preview** to see it.`, now - 5 * 60e3),
+      ]));
+    }
     add(chat('Trip packing list', 45 * DAY, [user('Packing list for 4 days in Lisbon', now - 45 * DAY)]));
     add(chat('Budget spreadsheet formulas', 80 * DAY, [user('SUMIFS help', now - 80 * DAY)]));
   }
@@ -421,9 +457,98 @@
         play(c, a.onEvent, { userMessage, replacedId });
         return null;
       }
+      default: return tools(cmd, a);
+    }
+  }
+
+  // ---- 2d-5: side chat, preview, usage, import --------------------------------------------
+  const SIDE_ANSWER = 'A **borrow** lends a value without moving it: `&s` reads, `&mut s` changes. '
+    + 'In your main chat, `t = s` *moved* the string, so `s` was gone; `t = &s` would have kept both usable.';
+  let sideRun = null;
+  const usageData = () => {
+    const none = has('nochats');
+    const m = (model, replies, chats, pt, ot, ev, tot) => ({ model, replies, counted: replies - (model === 'qwen3:8b' ? 2 : 0),
+      stopped: model === 'qwen3:8b' ? 1 : 0, failed: model === 'qwen3:8b' ? 1 : 0, chats, prompt_tokens: pt, output_tokens: ot, eval_ms: ev,
+      total_ms: tot, load_ms: 1200, prompt_eval_ms: 900, tokens_per_sec: Math.round((ot / (ev / 1000)) * 10) / 10,
+      first_at: iso(now - 40 * DAY), last_at: iso(now - 20 * 60e3) });
+    const models = none ? [] : [m('qwen3:8b', 48, 17, 182_400, 41_230, 1_012_000, 1_388_000), m('llama3.2:3b', 12, 5, 21_300, 6_120, 74_000, 98_000)];
+    const sum = (k) => models.reduce((n, x) => n + x[k], 0);
+    const base = 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory';
+    const isModels = (path) => path.endsWith('models');
+    const f = (path, bytes, files) => ({ path, exists: !none || isModels(path), bytes: none && !isModels(path) ? 0 : bytes, files: none && !isModels(path) ? 0 : files });
+    return {
+      folders: { chats: f(`${base}\\chats`, 3_480_000, 22), uploads: f(`${base}\\uploads`, 41_200_000, 36),
+        logs: f(`${base}\\logs`, 182_000, 3), models: f('C:\\Users\\you\\.ollama\\models', 15_300_000_000, 41) },
+      models_dir_source: 'default', models_dir_default: 'C:\\Users\\you\\.ollama\\models',
+      settings_file: { path: `${base}\\settings.json`, exists: true, bytes: 1_204 },
+      replies: { folder: `${base}\\chats`, chat_files: none ? 0 : 22, damaged_files: none ? 0 : 1, models,
+        totals: { model: '', replies: sum('replies'), counted: sum('counted'), stopped: sum('stopped'), failed: sum('failed'), chats: 22,
+          prompt_tokens: sum('prompt_tokens'), output_tokens: sum('output_tokens'), eval_ms: sum('eval_ms'), total_ms: sum('total_ms'),
+          tokens_per_sec: 43.3 } },
+      measured_at: iso(Date.now() - 18e3), from_cache: true, age_seconds: 18, cache_seconds: 60,
+      side: { since: iso(now - 2 * HOUR), models: none ? [] : [{ model: 'qwen3:8b', replies: 3, prompt_tokens: 5_210, output_tokens: 402, eval_ms: 9_300 }] },
+    };
+  };
+  const importReport = (dry) => {
+    const ids = ['3f2a9c1d0b7e4a5f6c8d9e01', '5b8e7d6c4a3f2e1d0c9b8a72', '8c1d2e3f4a5b6c7d8e9f0a13', 'a1b2c3d4e5f6a7b8c9d0e1f2', 'c9d8e7f6a5b4c3d2e1f0a9b8'];
+    const up = ['7e3a1c9b2d4f6e8a0b1c3d5e', '9a8b7c6d5e4f3a2b1c0d9e8f'];
+    const S = 'S:\\AI\\LOCAL\\app\\data';
+    const settings = [
+      { key: 'systemPrompt', label: 'Custom instructions', action: 'import', detail: 'LOCAL: 214 characters · here: none' },
+      { key: 'theme', label: 'Theme', action: 'keep', detail: 'LOCAL: dark · here: light' },
+      { key: 'model', label: 'Default model', action: 'same', detail: 'LOCAL: qwen3:8b · here: qwen3:8b' },
+      { key: 'showReasoning', label: 'Show reasoning', action: 'import', detail: 'LOCAL: on · here: off' },
+      { key: 'perModel', label: 'Settings for qwen3:8b', action: 'import', detail: 'LOCAL: thinking on, 2 options · here: not set' },
+      { key: 'perModel', label: 'Settings for gemma3:12b', action: 'skip', detail: 'LOCAL: num_ctx 900000 is not a value this app accepts' },
+    ];
+    return {
+      source: S, dry_run: dry, winner: 'observatory',
+      chats: { folder: `${S}\\chats`, found: true, error: null, imported: ids.slice(0, 4).map((i) => `${i}.json`), existing: [`${ids[4]}.json`],
+        damaged: [{ file: 'b0b0b0b0b0b0b0b0b0b0b0b0.json', reason: 'not valid JSON (line 1, column 1)' }], ignored: ['notes.txt'] },
+      uploads: { folder: `${S}\\uploads`, found: true, error: null, imported: up, existing: [], unsent: ['1c2d3e4f5a6b7c8d9e0f1a2b'],
+        damaged: [], ignored: [], bytes: 2_840_000 },
+      settings: { file: `${S}\\settings.json`, found: true, error: null, changes: settings, written: !dry },
+      totals: { imported: 4 + 2 + 3, existing: 1, damaged: 1 },
+    };
+  };
+  async function tools(cmd, a) {
+    switch (cmd) {
+      case 'side_chat_send': {
+        const ch = a.onEvent;
+        const saw = a.mainChatId ? { included: 4, total: 4 } : null;
+        const start = { type: 'start', model: 'qwen3:8b', sawMainChat: saw };
+        let content = '';
+        let stopped = false;
+        const chunks = SIDE_ANSWER.match(/[\s\S]{1,14}/g);
+        let i = 0;
+        const done = () => {
+          sideRun = null;
+          ch.onmessage({ type: 'done', message: { role: 'assistant', content, thinking: '', model: 'qwen3:8b', stopped, error: null,
+            sawMainChat: saw, stats: stopped ? null : { promptTokens: 1210, outputTokens: 62, evalMs: 1400, totalMs: 1900 } } });
+        };
+        const step = () => {
+          if (stopped || i >= chunks.length) return done();
+          if (has('sidemid') && i === Math.floor(chunks.length * 0.55)) return;
+          content += chunks[i];
+          ch.onmessage({ type: 'text_delta', text: chunks[i++] });
+          setTimeout(step, 1);
+        };
+        sideRun = { stop() { stopped = true; step(); } };
+        setTimeout(() => { ch.onmessage(start); step(); }, 1);
+        return start;
+      }
+      case 'side_chat_stop': { const r = sideRun; r?.stop(); return Boolean(r); }
+      case 'preview_create':
+        // Stand-in for the core's http://preview.localhost/<id>: the same sanitised page.
+        return { id: 'f'.repeat(32), url: `data:text/html;charset=utf-8,${encodeURIComponent(a.html)}` };
+      case 'usage_get': return usageData();
+      case 'import_default_path': return { path: 'S:\\AI\\LOCAL\\app\\data', exists: true };
+      case 'import_preview': return importReport(true);
+      case 'import_run': return importReport(false);
       default: return null;
     }
   }
+
 
   // Drives the page like a person would, after it has started.
   function autoplay() {
@@ -471,6 +596,37 @@
           new File([new Uint8Array([0x50, 0x4b, 3, 4, 0, 0, 0xff, 0xfe])], 'holiday photos.zip', { type: 'application/zip' }),
         ]);
       });
+    }
+    if (has('side') && has('sideask')) {
+      later(70, () => {
+        const input = document.querySelector('#side-input');
+        input.value = 'What is a borrow, in one line?';
+        input.dispatchEvent(new Event('input'));
+        document.querySelector('#side-send').click();
+      });
+    }
+    if (has('open') && has('htmlprev')) {
+      const btn = () => document.querySelector('.chat-scroll .md-preview');
+      const press = (tries = 60) => (btn() ? btn().click() : tries > 0 && later(10, () => press(tries - 1)));
+      later(60, () => press());
+    }
+    if (has('sdata') && (has('dryrun') || has('imported'))) {
+      const go = (tries = 60) => {
+        const b = [...document.querySelectorAll('#settings-panel-data .btn')].find((x) => x.textContent.startsWith('Check'));
+        if (!b || b.disabled) return tries > 0 && later(10, () => go(tries - 1));
+        b.click();
+        if (has('imported')) {
+          later(10, () => {
+            document.querySelector('#settings-panel-data .btn-primary')?.click();
+            later(10, () => {
+              document.querySelector('dialog[open] .btn-primary')?.click();
+              later(15, () => { const d = document.querySelector('#settings-panel-data .import-files'); if (d) d.open = true; });
+            });
+          });
+        }
+        return true;
+      };
+      later(30, () => go());
     }
     if (has('rename')) later(60, () => document.querySelector('.chat-item .icon-btn')?.click());
     if (has('delete')) later(60, () => document.querySelector('.chat-item .icon-btn.danger')?.click());

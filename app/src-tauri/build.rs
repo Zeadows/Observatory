@@ -29,6 +29,13 @@ const COMMANDS: &[&str] = &[
     "upload_text",
     "upload_image",
     "upload_delete",
+    "side_chat_send",
+    "side_chat_stop",
+    "preview_create",
+    "usage_get",
+    "import_default_path",
+    "import_preview",
+    "import_run",
 ];
 
 fn main() {

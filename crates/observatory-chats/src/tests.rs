@@ -648,6 +648,29 @@ fn import_copies_skips_existing_and_damaged_and_leaves_source_alone() {
 }
 
 #[test]
+fn import_dry_run_reports_without_writing() {
+    let tmp = TempDir::new("import-dry");
+    let source = tmp.path().join("local-chats");
+    fs::create_dir_all(&source).unwrap();
+    let a = chat_text("222222222222222222222222", "2026-02-01T00:00:00.000Z", "A");
+    put(&source, "222222222222222222222222", &a);
+    put(&source, "ffffffffffffffffffffffff", "{broken");
+    let before = snapshot(&source);
+    let store = ChatStore::open(tmp.path().join("observatory")).unwrap();
+
+    let dry = store.import_dry_run(&source).unwrap();
+    assert_eq!(dry.imported, ["222222222222222222222222"]);
+    assert_eq!(dry.skipped_damaged.len(), 1);
+    assert!(store.list().unwrap().is_empty(), "a dry run writes nothing");
+    assert_eq!(fs::read_dir(store.dir()).unwrap().count(), 0);
+
+    // The real import then does exactly what the dry run said.
+    let real = store.import_from(&source).unwrap();
+    assert_eq!(real, dry);
+    assert_eq!(snapshot(&source), before);
+}
+
+#[test]
 fn default_title_matches_local() {
     assert_eq!(default_title("  hello\n\nworld  "), "hello world");
     assert_eq!(
