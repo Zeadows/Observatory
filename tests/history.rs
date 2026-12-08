@@ -16,6 +16,7 @@ fn at(base: Instant, secs_after: f64, cpu: Option<f32>) -> Snapshot {
         memory_used_bytes: Some(16 * GIB),
         memory_total_bytes: Some(64 * GIB),
         sampled_at: Some(base + Duration::from_secs_f64(secs_after)),
+        gpu: None,
     }
 }
 

@@ -66,10 +66,13 @@ function build(host, series, label) {
 const charts = new WeakMap();
 
 /**
- * Draws `points` into `host`. `series` (1 or 2) selects the colour class; colours come from CSS
- * so the CSP needs no inline styles. Returns the number of points drawn.
+ * Draws `points` into `host`. `series` (1–4) selects the colour class; colours come from CSS
+ * so the CSP needs no inline styles. `emptyText` is shown when nothing can be drawn.
+ * Returns the number of points drawn.
  */
-export function drawPercentChart(host, points, { windowSecs, maxGapSecs, series, label }) {
+export function drawPercentChart(host, points, {
+  windowSecs, maxGapSecs, series, label, emptyText = 'Collecting samples…',
+}) {
   let chart = charts.get(host);
   if (!chart) {
     chart = build(host, series, label);
@@ -79,5 +82,6 @@ export function drawPercentChart(host, points, { windowSecs, maxGapSecs, series,
   if (p.line !== chart.d.line) chart.line.setAttribute('d', (chart.d.line = p.line));
   if (p.area !== chart.d.area) chart.area.setAttribute('d', (chart.d.area = p.area));
   chart.empty.hidden = p.drawn > 0;
+  if (chart.empty.textContent !== emptyText) chart.empty.textContent = emptyText;
   return p.drawn;
 }

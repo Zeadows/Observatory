@@ -53,6 +53,7 @@ impl Collector for Scripted {
             memory_used_bytes: Some(1),
             memory_total_bytes: Some(2),
             sampled_at: None, // the sampler stamps the time itself
+            gpu: None,
         }
     }
 }

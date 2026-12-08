@@ -41,19 +41,25 @@ svg.icon { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-w
 .section-title { font: 600 var(--t-xs) var(--font); letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin: 0 0 var(--s3); }
 
 /* Metric cards */
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--s4); }
+/* Four metric cards: one row when there is room, otherwise a balanced 2 × 2. */
+.cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s4); }
+@media (max-width: 1080px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); padding: var(--s4); min-height: 132px; display: flex; flex-direction: column; gap: var(--s2); }
 .card-head { display: flex; align-items: center; justify-content: space-between; color: var(--text-2); font-size: var(--t-md); }
 .value { font: 600 var(--t-2xl)/1.1 var(--font-display); font-variant-numeric: tabular-nums; transition: opacity var(--dur) var(--ease); }
 .value .unit { font-size: var(--t-lg); font-weight: 400; color: var(--muted); margin-left: 3px; }
 .card.stale .value { opacity: .55; }
 .card.na .value { color: var(--muted); font-size: var(--t-xl); font-weight: 500; }
+.card.na .unit, .card.na .bar { visibility: hidden; }
+.detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card.na .detail { white-space: normal; }
 .bar { height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
 .bar > i { display: block; height: 100%; border-radius: 3px; transform: scaleX(0); transform-origin: left; transition: transform var(--dur) var(--ease); }
 .detail { font-size: var(--t-sm); color: var(--muted); margin-top: auto; }
 
 /* Charts */
-.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--s4); }
+.charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); }
+@media (max-width: 760px) { .charts { grid-template-columns: minmax(0, 1fr); } }
 .chart-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); padding: var(--s4); }
 .chart-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: var(--s2); }
 .chart-head strong { font-weight: 600; }
@@ -64,10 +70,16 @@ svg.icon { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-w
 .chart .area { stroke: none; opacity: .12; }
 .bar > i.series-1 { background: var(--series-1); }
 .bar > i.series-2 { background: var(--series-2); }
+.bar > i.series-3 { background: var(--series-3); }
+.bar > i.series-4 { background: var(--series-4); }
 .chart .s1 { stroke: var(--series-1); }
 .chart .s2 { stroke: var(--series-2); }
+.chart .s3 { stroke: var(--series-3); }
+.chart .s4 { stroke: var(--series-4); }
 .chart .area.s1 { fill: var(--series-1); }
 .chart .area.s2 { fill: var(--series-2); }
+.chart .area.s3 { fill: var(--series-3); }
+.chart .area.s4 { fill: var(--series-4); }
 .chart-axis { display: flex; justify-content: space-between; font-size: var(--t-xs); color: var(--muted); margin-top: var(--s1); }
 .empty { color: var(--muted); font-size: var(--t-sm); padding: var(--s5) 0; text-align: center; }
 [data-chart] { position: relative; }

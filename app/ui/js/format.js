@@ -75,3 +75,48 @@ export function stats(points) {
   const sum = values.reduce((a, b) => a + b, 0);
   return { min: Math.min(...values), mean: sum / values.length, max: Math.max(...values), samples: values.length };
 }
+
+/** "NVIDIA GeForce RTX 3080" → "RTX 3080"; keeps other names as they are. */
+export function shortGpuName(name) {
+  if (typeof name !== 'string' || !name.trim()) return null;
+  return name.replace(/^NVIDIA\s+/i, '').replace(/^GeForce\s+/i, '').trim();
+}
+
+/** VRAM used as a percentage of total, or null (same rule as gpu::GpuReading::memory_percent). */
+export function vramPercent(gpu) {
+  return memoryPercent({ memory_used_bytes: gpu?.memory_used_bytes, memory_total_bytes: gpu?.memory_total_bytes });
+}
+
+/**
+ * What the GPU and VRAM cards show for a `gpu` object from the core (see SampleDto.gpu).
+ * Returns { available, gpuValue, gpuDetail, vramValue, vramDetail, title }.
+ */
+export function gpuView(gpu) {
+  const state = gpu?.state ?? 'starting';
+  if (state !== 'running') {
+    const starting = state === 'starting';
+    return {
+      available: false,
+      gpuValue: starting ? 'Starting…' : 'Unavailable',
+      gpuDetail: starting ? 'Looking for an NVIDIA GPU' : (gpu?.reason || 'No GPU readings'),
+      vramValue: DASH,
+      vramDetail: DASH,
+      title: gpu?.reason ?? '',
+    };
+  }
+  const name = shortGpuName(gpu.name) ?? 'GPU';
+  const extras = [];
+  if (finite(gpu.temperature_c)) extras.push(`${Math.round(gpu.temperature_c)} °C`);
+  if (finite(gpu.power_watts)) extras.push(`${Math.round(gpu.power_watts)} W`);
+  const others = gpu.count > 1 ? ` (1 of ${gpu.count})` : '';
+  return {
+    available: true,
+    gpuValue: percentValue(gpu.utilization_percent),
+    gpuDetail: [name + others, ...extras].join(' · '),
+    vramValue: percentValue(vramPercent(gpu)),
+    vramDetail: finite(gpu.memory_used_bytes) && finite(gpu.memory_total_bytes)
+      ? `${gibValue(gpu.memory_used_bytes)} of ${gibValue(gpu.memory_total_bytes)} GiB`
+      : DASH,
+    title: gpu.name ?? '',
+  };
+}

@@ -20,7 +20,11 @@
 //!   frequency boost and often reads higher.
 //! - `memory_*_bytes`: bytes. "Used" is total minus available (`GlobalMemoryStatusEx` on
 //!   Windows), close to Task Manager's "In use"; standby cache counts as available.
+//! - `gpu`: the latest reading from [`crate::gpu`], copied in at each sample when the collector
+//!   was given a GPU reader (see [`SystemCollector::with_gpu`]). `None` when there is no GPU
+//!   reader or its reading is stale.
 
+use crate::gpu::{GpuReader, GpuReading};
 use crate::history::History;
 use std::io;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -61,6 +65,8 @@ pub struct Snapshot {
     pub memory_total_bytes: Option<u64>,
     /// When the sampler published this snapshot. `None` until the first sample.
     pub sampled_at: Option<Instant>,
+    /// First GPU's reading, if GPU telemetry is enabled and fresh.
+    pub gpu: Option<GpuReading>,
 }
 
 impl Snapshot {
@@ -88,6 +94,7 @@ pub fn validated(cpu_percent: f32, cpu_count: usize, used: u64, total: u64) -> S
         memory_used_bytes: memory_valid.then_some(used),
         memory_total_bytes: memory_valid.then_some(total),
         sampled_at: None,
+        gpu: None,
     }
 }
 
@@ -101,9 +108,11 @@ pub trait Collector: Send + 'static {
     fn collect(&mut self) -> Snapshot;
 }
 
-/// Native CPU and RAM collector backed by one long-lived [`sysinfo::System`].
+/// Native CPU and RAM collector backed by one long-lived [`sysinfo::System`], optionally
+/// adding the latest GPU reading.
 pub struct SystemCollector {
     system: System,
+    gpu: Option<GpuReader>,
 }
 
 impl SystemCollector {
@@ -111,7 +120,14 @@ impl SystemCollector {
     pub fn new() -> Self {
         Self {
             system: System::new(),
+            gpu: None,
         }
+    }
+
+    /// Also copies the latest reading from `gpu` into every snapshot. Never blocks on the GPU.
+    pub fn with_gpu(mut self, gpu: GpuReader) -> Self {
+        self.gpu = Some(gpu);
+        self
     }
 }
 
@@ -129,12 +145,14 @@ impl Collector for SystemCollector {
     fn collect(&mut self) -> Snapshot {
         self.system.refresh_cpu_usage();
         self.system.refresh_memory();
-        validated(
+        let mut snapshot = validated(
             self.system.global_cpu_usage(),
             self.system.cpus().len(),
             self.system.used_memory(),
             self.system.total_memory(),
-        )
+        );
+        snapshot.gpu = self.gpu.as_ref().and_then(|g| g.latest(Instant::now()));
+        snapshot
     }
 }
 

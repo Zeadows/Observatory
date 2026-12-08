@@ -85,6 +85,7 @@ fn memory_usage_and_cpu_helpers() {
         memory_used_bytes: Some(16 * BYTES_PER_GIB),
         memory_total_bytes: Some(64 * BYTES_PER_GIB),
         sampled_at: None,
+        gpu: None,
     };
     assert_eq!(format_memory_usage(&s), "16.0 GiB of 64.0 GiB");
     assert_eq!(format_percent(s.memory_percent()), "25.0 %");

@@ -3,7 +3,10 @@
 //! The sampler thread is owned by [`TelemetryBridge`] (managed Tauri state), so it stops and
 //! joins when the app exits. After each sample the worker emits a `telemetry` event carrying a
 //! serialisable [`SampleDto`]; the page never polls for live values.
+//!
+//! GPU readings come from a supervised `nvidia-smi` loop ([`GpuMonitor`]), also owned here.
 
+use observatory_core::gpu::{GPU_SOURCE, GpuMonitor, GpuReader, GpuState};
 use observatory_core::history::History;
 use observatory_core::telemetry::{
     CPU_SOURCE, MEMORY_SOURCE, SAMPLE_INTERVAL, Sampler, Snapshot, SnapshotReader, SystemCollector,
@@ -24,10 +27,54 @@ pub struct SampleDto {
     pub age_ms: Option<u64>,
     pub cpu_source: &'static str,
     pub memory_source: &'static str,
+    pub gpu: GpuDto,
+}
+
+/// GPU status and the first GPU's latest reading. Readings are `None` unless `state` is
+/// `"running"`.
+#[derive(Clone, Debug, Serialize)]
+pub struct GpuDto {
+    /// `"starting"`, `"running"` or `"unavailable"`.
+    pub state: &'static str,
+    /// Plain-words reason when unavailable.
+    pub reason: Option<String>,
+    pub name: Option<String>,
+    pub count: usize,
+    pub utilization_percent: Option<f32>,
+    pub memory_used_bytes: Option<u64>,
+    pub memory_total_bytes: Option<u64>,
+    pub temperature_c: Option<f32>,
+    pub power_watts: Option<f32>,
+    pub source: &'static str,
+}
+
+impl GpuDto {
+    fn new(s: &Snapshot, gpu: &GpuReader) -> Self {
+        let info = gpu.info();
+        let (state, reason) = match info.state {
+            GpuState::Starting => ("starting", None),
+            GpuState::Running if s.gpu.is_some() => ("running", None),
+            GpuState::Running => ("unavailable", Some("No recent GPU reading".to_string())),
+            GpuState::Unavailable(reason) => ("unavailable", Some(reason)),
+        };
+        let r = if state == "running" { s.gpu } else { None }.unwrap_or_default();
+        Self {
+            state,
+            reason,
+            name: info.name,
+            count: info.count,
+            utilization_percent: r.utilization_percent,
+            memory_used_bytes: r.memory_used_bytes,
+            memory_total_bytes: r.memory_total_bytes,
+            temperature_c: r.temperature_c,
+            power_watts: r.power_watts,
+            source: GPU_SOURCE,
+        }
+    }
 }
 
 impl SampleDto {
-    fn from_snapshot(s: &Snapshot, now: Instant) -> Self {
+    fn from_snapshot(s: &Snapshot, gpu: &GpuReader, now: Instant) -> Self {
         Self {
             cpu_percent: s.cpu_percent,
             memory_used_bytes: s.memory_used_bytes,
@@ -37,16 +84,20 @@ impl SampleDto {
                 .map(|at| now.saturating_duration_since(at).as_millis() as u64),
             cpu_source: CPU_SOURCE,
             memory_source: MEMORY_SOURCE,
+            gpu: GpuDto::new(s, gpu),
         }
     }
 }
 
-/// CPU and RAM percentages over a window, oldest first, as `[age_secs, value | null]` pairs.
+/// CPU, RAM, GPU and VRAM percentages over a window, oldest first, as
+/// `[age_secs, value | null]` pairs.
 #[derive(Clone, Debug, Serialize)]
 pub struct HistoryDto {
     pub window_secs: u64,
     pub cpu: Vec<(f64, Option<f64>)>,
     pub ram: Vec<(f64, Option<f64>)>,
+    pub gpu: Vec<(f64, Option<f64>)>,
+    pub vram: Vec<(f64, Option<f64>)>,
 }
 
 fn series(history: &History, now: Instant, window: Duration) -> HistoryDto {
@@ -57,33 +108,44 @@ fn series(history: &History, now: Instant, window: Duration) -> HistoryDto {
         window_secs: window.as_secs(),
         cpu: pairs(history.series(now, window, |s| s.cpu_percent.map(f64::from))),
         ram: pairs(history.series(now, window, Snapshot::memory_percent)),
+        gpu: pairs(history.series(now, window, |s| s.gpu?.utilization_percent.map(f64::from))),
+        vram: pairs(history.series(now, window, |s| s.gpu?.memory_percent())),
     }
 }
 
-/// Owns the sampler for the lifetime of the app.
+/// Owns the sampler and the GPU monitor for the lifetime of the app. Fields drop in order:
+/// the sampler stops first, then nvidia-smi is killed.
 pub struct TelemetryBridge {
     sampler: Sampler,
+    gpu: GpuMonitor,
 }
 
 impl TelemetryBridge {
     pub fn start(app: AppHandle) -> std::io::Result<Self> {
+        let gpu = GpuMonitor::start();
+        let gpu_reader = gpu.reader();
+        let collector = SystemCollector::new().with_gpu(gpu.reader());
         let reader_slot: Arc<OnceLock<SnapshotReader>> = Arc::new(OnceLock::new());
         let slot = Arc::clone(&reader_slot);
-        let sampler = Sampler::start_with(SystemCollector::new(), SAMPLE_INTERVAL, move || {
+        let sampler = Sampler::start_with(collector, SAMPLE_INTERVAL, move || {
             if let Some(reader) = slot.get() {
-                let dto = SampleDto::from_snapshot(&reader.snapshot(), Instant::now());
+                let dto = SampleDto::from_snapshot(&reader.snapshot(), &gpu_reader, Instant::now());
                 // A closed window is not an error worth stopping the sampler for.
                 let _ = app.emit("telemetry", dto);
             }
         })?;
         let _ = reader_slot.set(sampler.reader());
-        Ok(Self { sampler })
+        Ok(Self { sampler, gpu })
     }
 }
 
 #[tauri::command]
 pub fn telemetry_snapshot(bridge: State<'_, TelemetryBridge>) -> SampleDto {
-    SampleDto::from_snapshot(&bridge.sampler.snapshot(), Instant::now())
+    SampleDto::from_snapshot(
+        &bridge.sampler.snapshot(),
+        &bridge.gpu.reader(),
+        Instant::now(),
+    )
 }
 
 #[tauri::command]
@@ -106,6 +168,10 @@ pub struct PageReport {
     pub samples_received: u32,
     pub cpu_text: String,
     pub ram_text: String,
+    #[serde(default)]
+    pub gpu_text: String,
+    #[serde(default)]
+    pub vram_text: String,
     pub chart_points: u32,
 }
 

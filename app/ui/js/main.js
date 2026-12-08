@@ -1,8 +1,9 @@
 // Monitor page. Live values arrive as `telemetry` events from the Rust core; the history
-// chart is refreshed once a second with the `telemetry_history` command.
+// charts are refreshed once a second with the `telemetry_history` command. While the window
+// is hidden or minimised nothing is drawn; the page catches up as soon as it is visible.
 
 import {
-  DASH, percentValue, gibValue, memoryPercent, fill, freshness, stats,
+  DASH, percentValue, gibValue, memoryPercent, fill, freshness, stats, gpuView, vramPercent,
 } from './format.js';
 import { drawPercentChart } from './chart.js';
 
@@ -18,8 +19,8 @@ function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
-function setCard(card, percent) {
-  setText($('[data-value]', card), percentValue(percent));
+function setCard(card, percent, text = percentValue(percent)) {
+  setText($('[data-value]', card), text);
   const f = fill(percent);
   // A transform animates on the compositor; animating width forced layout on every frame.
   const transform = `scaleX(${f === null ? 0 : f.toFixed(3)})`;
@@ -47,16 +48,35 @@ function renderSample(sample) {
     sample.memory_used_bytes != null && sample.memory_total_bytes != null
       ? `${gibValue(sample.memory_used_bytes)} of ${gibValue(sample.memory_total_bytes)} GiB`
       : DASH);
-  for (const card of [cpu, ram]) card.classList.toggle('stale', fresh.state === 'stale');
+  const gpuCard = $('#card-gpu');
+  const vramCard = $('#card-vram');
+  const g = gpuView(sample.gpu);
+  setCard(gpuCard, g.available ? sample.gpu.utilization_percent : null, g.gpuValue);
+  setCard(vramCard, g.available ? vramPercent(sample.gpu) : null, g.vramValue);
+  setText($('[data-detail]', gpuCard), g.gpuDetail);
+  setText($('[data-detail]', vramCard), g.vramDetail);
+  for (const card of [gpuCard, vramCard]) {
+    card.classList.toggle('na', !g.available);
+    if (card.title !== g.title) card.title = g.title;
+  }
+
+  for (const card of [cpu, ram, gpuCard, vramCard]) {
+    card.classList.toggle('stale', fresh.state === 'stale');
+  }
   setText($('#src-cpu'), sample.cpu_source);
   setText($('#src-ram'), sample.memory_source);
+  setText($('#src-gpu'), sample.gpu?.source ?? DASH);
 }
 
 function renderHistory(history) {
   chartPoints = 0;
-  for (const [id, points, series, name] of [
+  const gpuMissing = lastSample?.gpu?.state === 'unavailable';
+  const gpuEmpty = gpuMissing ? 'No GPU readings' : undefined;
+  for (const [id, points, series, name, emptyText] of [
     ['#chart-cpu', history.cpu, 1, 'CPU usage, last 5 minutes'],
     ['#chart-ram', history.ram, 2, 'Memory usage, last 5 minutes'],
+    ['#chart-gpu', history.gpu, 3, 'GPU usage, last 5 minutes', gpuEmpty],
+    ['#chart-vram', history.vram, 4, 'VRAM usage, last 5 minutes', gpuEmpty],
   ]) {
     const card = $(id);
     chartPoints += drawPercentChart($('[data-chart]', card), points, {
@@ -64,6 +84,7 @@ function renderHistory(history) {
       maxGapSecs: MAX_GAP_SECS,
       series,
       label: name,
+      emptyText,
     });
     const s = stats(points);
     setText($('[data-stats]', card), s
@@ -89,12 +110,16 @@ async function refreshHistory() {
 /** Reports what the page rendered; only acted on in the app's headless self-test mode. */
 function maybeReport() {
   if (reported || samplesReceived < 3 || chartPoints < 2) return;
+  // Give nvidia-smi a moment so the report shows the GPU result, not "Starting…".
+  if (lastSample?.gpu?.state === 'starting' && samplesReceived < 10) return;
   reported = true;
   tauri.core.invoke('selftest_report', {
     report: {
       samples_received: samplesReceived,
       cpu_text: $('#card-cpu [data-value]').textContent,
       ram_text: $('#card-ram [data-detail]').textContent,
+      gpu_text: `${$('#card-gpu [data-value]').textContent} · ${$('#card-gpu [data-detail]').textContent}`,
+      vram_text: $('#card-vram [data-detail]').textContent,
       chart_points: chartPoints,
     },
   }).catch(() => {});
@@ -108,16 +133,24 @@ async function start() {
   renderSample(await tauri.core.invoke('telemetry_snapshot'));
   await tauri.event.listen('telemetry', (event) => {
     samplesReceived += 1;
+    lastSample = event.payload;
+    if (document.hidden) return;
     renderSample(event.payload);
     maybeReport();
   });
   await refreshHistory();
   setInterval(async () => {
+    if (document.hidden) return;
     await refreshHistory();
     // Age keeps growing between samples; re-render so a stalled sampler shows as stale.
     if (lastSample) renderSample({ ...lastSample, age_ms: (lastSample.age_ms ?? 0) + HISTORY_REFRESH_MS });
     maybeReport();
   }, HISTORY_REFRESH_MS);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (lastSample) renderSample(lastSample);
+    refreshHistory();
+  });
 }
 
 start().catch((err) => showError(`Startup failed: ${err}`));

@@ -46,9 +46,16 @@
               <div class="detail num" data-detail>—</div>
             </article>
             <article class="card na" id="card-gpu">
-              <div class="card-head"><span>GPU / VRAM</span><span class="badge planned">Planned</span></div>
-              <div class="value">Not connected</div>
-              <div class="detail">Read-only GPU telemetry is approved and comes next.</div>
+              <div class="card-head"><span>GPU</span></div>
+              <div class="value"><span data-value>Starting…</span><span class="unit">%</span></div>
+              <div class="bar"><i data-bar class="series-3"></i></div>
+              <div class="detail num" data-detail>Looking for an NVIDIA GPU</div>
+            </article>
+            <article class="card na" id="card-vram">
+              <div class="card-head"><span>VRAM</span></div>
+              <div class="value"><span data-value>—</span><span class="unit">%</span></div>
+              <div class="bar"><i data-bar class="series-4"></i></div>
+              <div class="detail num" data-detail>—</div>
             </article>
           </div>
         </section>
@@ -66,12 +73,23 @@
               <div data-chart></div>
               <div class="chart-axis"><span>−5 min</span><span>now</span></div>
             </article>
+            <article class="chart-card" id="chart-gpu">
+              <div class="chart-head"><strong>GPU</strong><span class="chart-stats num" data-stats></span></div>
+              <div data-chart></div>
+              <div class="chart-axis"><span>−5 min</span><span>now</span></div>
+            </article>
+            <article class="chart-card" id="chart-vram">
+              <div class="chart-head"><strong>VRAM</strong><span class="chart-stats num" data-stats></span></div>
+              <div data-chart></div>
+              <div class="chart-axis"><span>−5 min</span><span>now</span></div>
+            </article>
           </div>
         </section>
 
         <section class="sources" aria-label="Sources">
           <span><b>CPU</b> · <span id="src-cpu">—</span></span>
           <span><b>Memory</b> · <span id="src-ram">—</span></span>
+          <span><b>GPU</b> · <span id="src-gpu">—</span></span>
         </section>
       </div>
     </div>

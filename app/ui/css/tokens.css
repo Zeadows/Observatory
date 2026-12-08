@@ -37,6 +37,8 @@
   --info: #8ea2ff;
   --series-1: #5fd1bf;
   --series-2: #8ea2ff;
+  --series-3: #d59cf0;
+  --series-4: #f2a46b;
   --grid: rgb(255 255 255 / 0.06);
   --focus: 0 0 0 3px rgb(95 209 191 / 0.35);
   color-scheme: dark;
@@ -63,6 +65,8 @@
     --info: #4a5ae8;
     --series-1: #0f8f7f;
     --series-2: #4a5ae8;
+    --series-3: #9a46c4;
+    --series-4: #c0621f;
     --grid: rgb(0 0 0 / 0.07);
     --focus: 0 0 0 3px rgb(15 143 127 / 0.28);
     color-scheme: light;

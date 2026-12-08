@@ -175,6 +175,7 @@ fn f4_unavailable_values_render_as_dash() {
         memory_used_bytes: None,
         memory_total_bytes: None,
         sampled_at: Some(Instant::now()),
+        gpu: None,
     };
     for route in [MISSION_CONTROL, HARDWARE] {
         assert!(app.navigate(route));
