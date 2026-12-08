@@ -1,0 +1,36 @@
+//! Chat storage on disk, in exactly the format of the owner's LOCAL app
+//! (`server/storage/chats.js`, format version 1), so both apps can read each other's chats.
+//!
+//! - [`ChatStore`]: one `<data>/chats/<id>.json` file per chat; create, get, list (newest
+//!   first, damaged files skipped), search (title or message text, with a snippet), rename,
+//!   delete, append and change messages, and [`ChatStore::import_from`] to copy chats in from
+//!   a LOCAL `chats` folder without touching it.
+//! - [`Chat`] and [`Message`]: typed accessors over the stored JSON. Fields this crate does not
+//!   know survive a load, change and save in their original places.
+//! - [`JsonValue`]: ordered JSON that writes exactly as `JSON.stringify(value, null, 2)`, so a
+//!   file LOCAL wrote is saved back byte for byte apart from what was changed.
+//!
+//! # Safety on disk
+//! Chat ids must match `^[a-f0-9]{24}$` before any path is built, so a file name can never
+//! leave the folder. Every save writes a temporary file and renames it over the chat
+//! (retrying briefly when Windows has the file locked), and writes to one chat are serialised.
+//!
+//! Depends only on `serde` and `serde_json`.
+
+mod chat;
+mod error;
+mod ids;
+mod json;
+mod store;
+
+pub use chat::{AssistantReply, Chat, ChatSummary, Message};
+pub use error::{ChatError, Result};
+pub use ids::{
+    default_title, is_valid_chat_id, is_valid_message_id, iso_timestamp, new_chat_id,
+    new_message_id, now_iso,
+};
+pub use json::{JsonObject, JsonValue};
+pub use store::{ChatStore, ImportReport, SkippedFile};
+
+#[cfg(test)]
+mod tests;

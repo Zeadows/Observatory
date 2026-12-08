@@ -3567,6 +3567,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "observatory-chats"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "observatory-core"
 version = "0.0.1"
 dependencies = [
