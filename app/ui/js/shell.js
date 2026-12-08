@@ -55,7 +55,9 @@ function show(id) {
     // The Roadmap is a reference view, not a feature, so it carries no status badge.
     badge.hidden = page.id === ROADMAP.id;
     document.title = `${page.title} · Observatory`;
-    document.querySelector('.content').scrollTop = 0;
+    const content = document.querySelector('.content');
+    content.dataset.page = page.id; // full-bleed layouts (Chat) key their CSS on this
+    content.scrollTop = 0;
     handlers.get(page.id)?.setActive?.(true);
   }
   const then = afterNavigate.get(page.id);

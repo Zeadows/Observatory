@@ -130,6 +130,15 @@ preview tool in both themes and at 800 and 1280 px. Keep the mock's data shapes 
 `telemetry_bridge.rs`, and add new JS modules to the bundler's `ORDER`. Use a new output file
 name per render, because the previewer may cache by path.
 
+Chat page (2c UI, `app/ui/js/chat/*`, `app/ui/js/pages/chat.js`): preview with route `chat`
+and mode `chat` (sample chats), `chatempty`, `offline` or `nomodels`, plus flags such as
+`+open`, `+send`, `+mid`, `+think`, `+error`, `+stop`, `+reject`, `+search`, `+rename`,
+`+delete`, `+palette` (the full list is at the top of `mock.js`). Example:
+`python -I app/preview/bundle.py app/ui app/preview/mock.js <scratch>/mid.html chat+mid chat`.
+The mock's chat shapes follow `docs/architecture/2026-12-09-phase2c-chat-contract.md`.
+Links in replies never navigate the window in 2c (a click copies the URL); 2d opens them in
+the system browser.
+
 ### Earlier history
 
 2026-12-08: Stages 4 and 5, `docs/VISION.md`, `docs/ROADMAP.md` and M1 (in-session history)

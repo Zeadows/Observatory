@@ -1,0 +1,389 @@
+// One chat's messages as DOM, ported from LOCAL's chat.js message elements. A ChatView is built
+// once per chat and then patched: messages are appended, replaced or cut from the end, and the
+// buttons that depend on position (Edit on the last question, Regenerate on the last reply) are
+// toggled, never rebuilt. The reply being written is a LiveReply that follows the stream.
+
+import { svgIcon } from '../icons.js';
+import { renderMarkdown, LiveMarkdown } from './render.js';
+import { statsLine, lastIndexOfRole } from './chatfmt.js';
+import { liveStatusText } from './stream.js';
+
+/** Outline icons for the chat page (24 × 24 paths, LOCAL's set). */
+export const CHAT_ICONS = {
+  newChat: ['M12 20h9', 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z'],
+  search: ['M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z', 'M20 20l-4-4'],
+  trash: ['M4 7h16', 'M10 11v6', 'M14 11v6', 'M6 7l1 13h10l1-13', 'M9 7V4h6v3'],
+  pencil: ['M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z'],
+  copy: ['M9 9h11v11H9Z', 'M5 15H4V4h11v1'],
+  check: ['M5 12l5 5L20 7'],
+  refresh: ['M20 11a8 8 0 1 0-2.3 5.7', 'M20 4v7h-7'],
+  stop: ['M7 7h10v10H7Z'],
+  send: ['M12 19V5', 'M6 11l6-6 6 6'],
+  alert: ['M12 8v5', 'M12 16.5v.5', 'M10.3 3.9 2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z'],
+  spark: ['M12 3v4', 'M12 17v4', 'M3 12h4', 'M17 12h4', 'M6 6l2.5 2.5', 'M15.5 15.5 18 18', 'M18 6l-2.5 2.5', 'M8.5 15.5 6 18'],
+  chat: ['M4 5h16v11H9l-5 4z'],
+  arrowDown: ['M12 5v14', 'M6 13l6 6 6-6'],
+  chevron: ['M9 6l6 6-6 6'],
+};
+
+/** An icon from CHAT_ICONS; `size` is a CSS class suffix (sm = 15 px, md = 18 px). */
+export function chatIcon(name, size = 'sm') {
+  const svg = svgIcon(CHAT_ICONS[name] ?? []);
+  svg.classList.add(`icon-${size}`);
+  return svg;
+}
+
+/** A small icon button with an accessible name. */
+export function iconButton(name, label, onClick, className = '') {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = `icon-btn small ${className}`.trim();
+  b.title = label;
+  b.setAttribute('aria-label', label);
+  b.append(chatIcon(name));
+  b.addEventListener('click', (e) => onClick(e.currentTarget));
+  return b;
+}
+
+function div(className, text) {
+  const d = document.createElement('div');
+  d.className = className;
+  if (text !== undefined) d.textContent = text;
+  return d;
+}
+
+function setHidden(node, hidden) {
+  if (node && node.hidden !== hidden) node.hidden = hidden;
+}
+
+function reasoningBlock(live) {
+  const details = document.createElement('details');
+  details.className = 'reasoning';
+  if (live) details.open = true;
+  const summary = document.createElement('summary');
+  summary.append(chatIcon('chevron'));
+  const label = document.createElement('span');
+  label.textContent = live ? 'Thinking…' : 'Reasoning';
+  summary.append(label);
+  const body = div('reasoning-body');
+  details.append(summary, body);
+  return { details, body, label };
+}
+
+function typingDots() {
+  const dots = document.createElement('span');
+  dots.className = 'typing';
+  dots.setAttribute('aria-hidden', 'true');
+  for (let i = 0; i < 3; i++) dots.append(document.createElement('i'));
+  return dots;
+}
+
+/**
+ * The reply being written. `render(turn)` writes only what changed since the last call, and
+ * is called at most once per animation frame by the page.
+ */
+export class LiveReply {
+  constructor() {
+    this.el = document.createElement('article');
+    this.el.className = 'msg msg-assistant is-live';
+    this.reasoning = reasoningBlock(true);
+    this.reasoning.details.hidden = true;
+    this.thinkingMd = new LiveMarkdown();
+    this.reasoning.body.append(this.thinkingMd.el);
+    this.body = div('msg-body');
+    this.md = new LiveMarkdown();
+    this.body.append(this.md.el);
+    this.status = div('msg-status');
+    this.dots = typingDots();
+    this.note = document.createElement('span');
+    this.note.className = 'msg-meta live-note';
+    this.status.append(this.dots, this.note);
+    this.el.append(this.reasoning.details, this.body, this.status);
+    this.collapsed = false;
+  }
+
+  setId(id) {
+    if (id) this.el.dataset.id = id;
+  }
+
+  render(turn, { stopping = false } = {}) {
+    if (turn.thinking) {
+      setHidden(this.reasoning.details, false);
+      const body = this.reasoning.body;
+      const stick = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
+      this.thinkingMd.update(turn.thinking);
+      if (stick) body.scrollTop = body.scrollHeight;
+    }
+    // Once the answer starts, the reasoning folds away, as in LOCAL.
+    if (turn.content && !this.collapsed) {
+      this.collapsed = true;
+      this.reasoning.details.open = false;
+      this.reasoning.label.textContent = 'Reasoning';
+    }
+    this.md.update(turn.content);
+    const note = liveStatusText(turn, { stopping });
+    if (this.note.textContent !== note) this.note.textContent = note;
+    // The dots stay while anything can still arrive, so a pause never looks like the end.
+    setHidden(this.dots, stopping);
+    this.el.classList.toggle('has-notice', Boolean(turn.notice));
+  }
+}
+
+/**
+ * A chat's messages. `handlers`: { copy(text, button), edit(view, msg), regenerate(view),
+ * retry(view) }. `chat` is the stored Chat (LOCAL v1); this view keeps chat.messages in step
+ * with what it shows.
+ */
+export class ChatView {
+  constructor(chat, handlers) {
+    this.chat = chat;
+    this.handlers = handlers;
+    this.el = div('chat-column');
+    this.rows = []; // { msg, el, edit?, regen? } in chat.messages order
+    this.extra = new Map(); // message id → measured stats the stored message lacks (this session)
+    this.busy = false;
+    this.editing = null;
+    this.scrollTop = null; // restored when the chat is shown again
+    this.model = null; // the model picked while this chat was shown
+    this.retryRow = div('msg msg-assistant msg-retry');
+    const retryActions = div('msg-actions');
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'btn';
+    retry.append(chatIcon('refresh'), document.createTextNode('Get a reply'));
+    retry.addEventListener('click', () => this.handlers.retry(this));
+    retryActions.append(retry);
+    this.retryRow.append(retryActions);
+    this.retryRow.hidden = true;
+    this.el.append(this.retryRow);
+    for (const msg of chat.messages ?? []) this.#push(msg);
+    this.refresh();
+  }
+
+  get isEmpty() {
+    return this.rows.length === 0 && !this.live;
+  }
+
+  #rowFor(msg) {
+    return msg.role === 'user' ? this.#userRow(msg) : this.#assistantRow(msg);
+  }
+
+  #push(msg) {
+    const row = this.#rowFor(msg);
+    this.rows.push(row);
+    this.el.insertBefore(row.el, this.liveEl ?? this.retryRow);
+    return row;
+  }
+
+  #userRow(msg) {
+    const el = document.createElement('article');
+    el.className = 'msg msg-user';
+    if (msg.id) el.dataset.id = msg.id;
+    if (msg.attachments?.length) {
+      // Attachments arrive in 2d; a chat from LOCAL may already have some. Named, not opened.
+      const files = div('msg-attachments');
+      for (const a of msg.attachments) {
+        const chip = document.createElement('span');
+        chip.className = 'tag';
+        chip.textContent = a?.name ?? 'Attachment';
+        files.append(chip);
+      }
+      el.append(files);
+    }
+    const bubble = div('bubble', msg.content ?? ''); // shown exactly as typed
+    const actions = div('msg-actions');
+    actions.append(iconButton('copy', 'Copy', (b) => this.handlers.copy(msg.content ?? '', b)));
+    const edit = iconButton('pencil', 'Edit', () => this.startEdit(row));
+    actions.append(edit);
+    if (msg.content) el.append(bubble);
+    el.append(actions);
+    const row = { msg, el, edit };
+    return row;
+  }
+
+  #assistantRow(msg) {
+    const el = document.createElement('article');
+    el.className = 'msg msg-assistant';
+    if (msg.id) el.dataset.id = msg.id;
+    if (msg.thinking) {
+      const r = reasoningBlock(false);
+      r.body.append(renderMarkdown(msg.thinking));
+      el.append(r.details);
+    }
+    const body = div('msg-body');
+    if (msg.content) body.append(renderMarkdown(msg.content));
+    el.append(body);
+
+    const status = div('msg-status');
+    if (msg.interrupted) {
+      status.append(div('tag', 'Interrupted: this reply may not have been saved'));
+    } else if (msg.stopped) {
+      status.append(div('tag', msg.content ? 'Stopped' : 'Stopped before it answered'));
+    }
+    if (msg.error) {
+      const err = div('msg-error');
+      err.setAttribute('role', 'alert');
+      const t = document.createElement('span');
+      t.textContent = msg.error;
+      err.append(chatIcon('alert', 'md'), t);
+      status.append(err);
+    }
+    if (status.childElementCount) el.append(status);
+
+    const actions = div('msg-actions');
+    if (msg.content) actions.append(iconButton('copy', 'Copy', (b) => this.handlers.copy(msg.content, b)));
+    const regen = iconButton('refresh', 'Regenerate', () => this.handlers.regenerate(this));
+    actions.append(regen);
+    const { text, title } = statsLine(msg, this.extra.get(msg.id));
+    if (text) {
+      const meta = document.createElement('span');
+      meta.className = 'msg-meta num';
+      meta.textContent = text;
+      if (title) meta.title = title;
+      actions.append(meta);
+    }
+    el.append(actions);
+    return { msg, el, regen };
+  }
+
+  /** Shows Edit / Regenerate / Get a reply only where LOCAL allows them. */
+  refresh() {
+    const msgs = this.rows.map((r) => r.msg);
+    const lastUser = lastIndexOfRole(msgs, 'user');
+    const lastIdx = msgs.length - 1;
+    const idle = !this.busy;
+    this.rows.forEach((row, i) => {
+      // Edit needs a stored id (not the optimistic copy) and the last question.
+      setHidden(row.edit, !(idle && i === lastUser && !row.msg.pending));
+      setHidden(row.regen, !(idle && i === lastIdx && this.chat.id));
+      row.el.classList.toggle('is-last', i === lastIdx);
+    });
+    setHidden(this.retryRow, !(idle && msgs[lastIdx]?.role === 'user' && !msgs[lastIdx].pending && this.chat.id));
+  }
+
+  setBusy(busy) {
+    this.busy = busy;
+    if (busy) this.cancelEdit();
+    this.refresh();
+  }
+
+  /** Adds a message at the end (before the live reply, if any). */
+  append(msg) {
+    this.chat.messages.push(msg);
+    this.#push(msg);
+    this.refresh();
+  }
+
+  /** Replaces the message with `id` (e.g. the optimistic question with the stored one). */
+  replace(id, msg) {
+    const i = this.rows.findIndex((r) => r.msg.id === id);
+    if (i < 0) return;
+    const row = this.#rowFor(msg);
+    this.rows[i].el.replaceWith(row.el);
+    this.rows[i] = row;
+    this.chat.messages[i] = msg;
+    this.refresh();
+  }
+
+  /** Removes messages from index `i` to the end. */
+  truncate(i) {
+    for (const row of this.rows.splice(i)) row.el.remove();
+    this.chat.messages.splice(i);
+    this.refresh();
+  }
+
+  /** Rebuilds from a list of messages (only after a refused edit or regenerate). */
+  restore(messages) {
+    this.truncate(0);
+    for (const msg of messages) this.append(msg);
+  }
+
+  startLive() {
+    this.live = new LiveReply();
+    this.liveEl = this.live.el;
+    this.el.insertBefore(this.liveEl, this.retryRow);
+    return this.live;
+  }
+
+  /** Drops the live reply without a message (the turn was refused before it started). */
+  dropLive() {
+    this.liveEl?.remove();
+    this.live = null;
+    this.liveEl = null;
+  }
+
+  /** Swaps the live reply for the stored message. `extra`: measured stats to show with it. */
+  finishLive(msg, extra) {
+    if (extra && msg.id) this.extra.set(msg.id, extra);
+    const row = this.#assistantRow(msg);
+    if (this.liveEl) this.liveEl.replaceWith(row.el);
+    else this.el.insertBefore(row.el, this.retryRow);
+    this.live = null;
+    this.liveEl = null;
+    this.rows.push(row);
+    this.chat.messages.push(msg);
+    this.refresh();
+  }
+
+  // ---- editing the last question (LOCAL: only the last user message) ----
+
+  startEdit(row) {
+    if (this.busy || this.editing) return;
+    const msg = row.msg;
+    const box = div('edit-box');
+    const ta = document.createElement('textarea');
+    ta.value = msg.content ?? '';
+    ta.rows = Math.min(12, Math.max(2, ta.value.split('\n').length));
+    ta.setAttribute('aria-label', 'Edit your message');
+    const actions = div('edit-actions');
+    const hint = document.createElement('span');
+    hint.className = 'edit-hint';
+    hint.textContent = 'Enter to send · Esc to cancel';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'btn';
+    cancel.textContent = 'Cancel';
+    const save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'btn btn-primary';
+    save.textContent = 'Send edited message';
+    actions.append(hint, cancel, save);
+    box.append(ta, actions);
+    const parts = [...row.el.children];
+    row.el.replaceChildren(box);
+    row.el.classList.add('is-editing');
+    this.editing = { row, parts };
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    const sync = () => { save.disabled = !ta.value.trim(); };
+    ta.addEventListener('input', sync);
+    sync();
+
+    const submit = () => {
+      const text = ta.value;
+      if (!text.trim()) return;
+      this.cancelEdit();
+      this.handlers.edit(this, msg, text);
+    };
+    cancel.addEventListener('click', () => this.cancelEdit());
+    save.addEventListener('click', submit);
+    ta.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        submit();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.cancelEdit();
+      }
+    });
+  }
+
+  cancelEdit() {
+    if (!this.editing) return;
+    const { row, parts } = this.editing;
+    this.editing = null;
+    row.el.classList.remove('is-editing');
+    row.el.replaceChildren(...parts);
+  }
+}
