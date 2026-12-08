@@ -164,6 +164,7 @@ impl ChatSelfTest {
         for error in report.js_errors.as_deref().unwrap_or_default() {
             problems.push(format!("JavaScript error in the page: {error}"));
         }
+        verify_request_body(report.request_body.as_ref(), &mut problems);
         selftest_preview::verify(report, &self.canary, &mut problems);
         self.verify_store(&mut problems);
         let log_lines = self.verify_log(&mut problems);
@@ -265,6 +266,60 @@ impl ChatSelfTest {
         }
         lines
     }
+}
+
+/// "What was sent" › Copy request (JSON): the rebuilt body must be the JSON that went to the
+/// fake Ollama (model and question) and must hold no long base64 run (images are placeholders).
+fn verify_request_body(answer: Option<&serde_json::Value>, problems: &mut Vec<String>) {
+    let Some(answer) = answer else {
+        return problems.push("the page did not ask for the request body".to_owned());
+    };
+    if let Some(error) = answer.get("error") {
+        return problems.push(format!("chat_request_body failed: {error}"));
+    }
+    let rounds = answer["rounds"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if rounds.is_empty() {
+        return problems.push("the request body has no rounds".to_owned());
+    }
+    for round in rounds {
+        let text = round["json"].as_str().unwrap_or_default();
+        let Ok(body) = serde_json::from_str::<serde_json::Value>(text) else {
+            return problems.push("a request body is not valid JSON".to_owned());
+        };
+        if body["model"] != MODEL {
+            problems.push(format!("the request body names {:?}", body["model"]));
+        }
+        let asked = body["messages"].as_array().and_then(|m| {
+            m.iter()
+                .rev()
+                .find(|x| x["role"] == "user")
+                .and_then(|x| x["content"].as_str())
+        });
+        if asked != Some(PROMPT) {
+            problems.push(format!("the request body's question is {asked:?}"));
+        }
+        if longest_base64_run(text) >= 200 {
+            problems.push("the request body holds a long base64 run".to_owned());
+        }
+    }
+}
+
+/// The longest run of base64 characters (letters, digits, `+`, `/`, `=`) in `text`.
+fn longest_base64_run(text: &str) -> usize {
+    let mut best = 0;
+    let mut run = 0;
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=') {
+            run += 1;
+            best = best.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    best
 }
 
 /// Deletes the temporary folder, retrying briefly because the WebView may still hold files.

@@ -28,7 +28,9 @@ pub use chat::{
 pub use client::{DEFAULT_ADDR, OllamaClient};
 pub use error::{ErrorKind, OllamaError, Result};
 pub use http::CancelToken;
-pub use models::{LoadedModel, ModelDetails, ModelSummary, is_cloud_model, parse_parameters};
+pub use models::{
+    LoadedModel, ModelDetails, ModelShape, ModelSummary, is_cloud_model, parse_parameters,
+};
 
 #[cfg(test)]
 mod tests;

@@ -26,10 +26,44 @@ const FINISH = {
   failed: 'failed',
 };
 
-/** Option values as the model got them ("temperature 0.7"). Empty: the model's own settings. */
+/** Plain names for Ollama's option keys ("context" for num_ctx). Unknown keys show as they are. */
+export const OPTION_NAMES = {
+  num_ctx: 'context',
+  num_predict: 'max reply length',
+  temperature: 'temperature',
+  top_p: 'top P',
+  top_k: 'top K',
+  min_p: 'min P',
+  repeat_penalty: 'repetition penalty',
+  presence_penalty: 'presence penalty',
+};
+
+const optionValue = (k, v) => {
+  if (k === 'num_predict' && v === -1) return 'no limit';
+  return typeof v === 'number' ? v.toLocaleString('en-GB', { maximumFractionDigits: 6 }) : String(v);
+};
+
+/** Option values as the model got them ("context 8,192"). Empty: the model's own settings. */
 export function optionsLines(options) {
   if (!options || typeof options !== 'object') return [];
-  return Object.entries(options).map(([k, v]) => `${k} ${typeof v === 'number' ? v.toLocaleString('en-GB', { maximumFractionDigits: 6 }) : String(v)}`);
+  return Object.entries(options).map(([k, v]) => `${OPTION_NAMES[k] || k} ${optionValue(k, v)}`);
+}
+
+const DONE_REASON = { stop: 'finished normally', length: 'hit the length limit', load: 'only loaded the model', unload: 'unloaded the model' };
+
+/** What came back for one request round: [label, value] pairs (empty when nothing was recorded). */
+export function cameBackRows(r) {
+  const rows = [];
+  if (r.doneReason) rows.push(['Done reason', `${DONE_REASON[r.doneReason] || r.doneReason} (${r.doneReason})`]);
+  if (typeof r.promptTokens === 'number') rows.push(['Prompt tokens', fmt(r.promptTokens)]);
+  if (typeof r.outputTokens === 'number') rows.push(['Output tokens', fmt(r.outputTokens)]);
+  if (typeof r.promptEvalMs === 'number') rows.push(['Reading the prompt', msText(r.promptEvalMs)]);
+  if (typeof r.evalMs === 'number') rows.push(['Writing the reply', msText(r.evalMs)]);
+  if (typeof r.loadMs === 'number' && r.loadMs > 0) rows.push(['Loading the model', msText(r.loadMs)]);
+  if (typeof r.ollamaTotalMs === 'number') rows.push(['Ollama’s total', msText(r.ollamaTotalMs)]);
+  if (typeof r.ms === 'number') rows.push(['Round trip', msText(r.ms)]);
+  if (typeof r.firstTokenMs === 'number') rows.push(['First word after', msText(r.firstTokenMs)]);
+  return rows;
 }
 
 /** The header facts: [label, value] pairs. */
@@ -107,6 +141,7 @@ export function roundView(r, i, total) {
     finish: r.finish === 'completed' && calls.length ? 'asked for tools' : FINISH[r.finish] || r.finish || '',
     lines,
     timing: timing.join(' · '),
+    cameBack: cameBackRows(r),
     calls,
     results,
   };

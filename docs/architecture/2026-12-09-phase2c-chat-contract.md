@@ -382,3 +382,74 @@ on), then Observatory's `request` (below). LOCAL ignores keys it does not know.
   tool call arguments, then a summary only; `trimmed` says what was cut.
 - The page shows it from the reply's eye button ("What was sent"); replies without it say the
   reply predates the record.
+
+## Final-review items: pin, export, delete all, exact request, ask before each lookup, Interface, fit check (added 2026-12-09)
+
+**Scope:** items 16, 17, 19, 20, 22, 23 and 26 of the final product review. Code:
+`app/src-tauri/src/{chat_extras,chat_ask,request_body}.rs`, `request_record.rs`,
+`settings_service.rs`, `crates/observatory-chats/src/{settings,store,chat}.rs`,
+`crates/observatory-ollama/src/models.rs`. Page: `app/ui/js/chat/{find,findfmt,fit,fitpicker,
+exportfmt,exportdialog,askcard,askfmt}.js`, `app/ui/js/settings/{interface,interfacefmt,uitab,
+resetrow,askcard,chatdata}.js`, `app/ui/js/pages/{loadedcard,loadedfmt}.js`, `app/ui/js/shortcuts.js`,
+`app/ui/css/features.css`.
+
+### Commands (added)
+
+| Command | Args | Returns |
+|---|---|---|
+| `chat_pin` | `{ id, pinned }` | `ChatSummary`. Pinning writes Observatory's `pinned: true` into the chat file; unpinning removes the key (the file's bytes are as before). `updatedAt` never changes |
+| `chat_export` | `{ id, format: "markdown"\|"json", text? }` | `{ path, folder, name, bytes, text }`. Written to `<app data dir>/exports/` only, under a name the core makes (`<title slug, ASCII, ≤ 40>-YYYY-MM-DD-HHMMSS.<md\|json>`, `-2`, `-3`… rather than overwrite). JSON is the chat file byte for byte (`text` must be absent; it comes back in `text`). Markdown is the page's text (`chat/exportfmt.js`, ≤ 20 MB; `text` comes back `null`). No save dialog |
+| `chats_delete_all` | `{ confirm }` (must be `"DELETE ALL"`, LOCAL's text) | `{ deleted }`. Deletes every chat and every sent upload; refused with "Stop the running reply first" while a reply runs |
+| `chat_request_body` | `{ chatId, messageId }` | `{ messageId, exact, notes, stored, rebuilt, imagesHidden, rounds: [{ round, chars, json }] }`: the exact `/api/chat` body of each request round, pretty JSON. Images are `"<image: name, N KiB>"`, never data. `exact` is false (with `notes`) when the rebuilt conversation does not match the record's per-message lengths or the record predates `toolDefs`/`extra`. Errors: no record ("This reply was written before…"), a summary-only record, an unknown reply |
+| `chat_lookup_answer` | `{ chatId, lookupId, allow }` | `bool`: false when nothing with that id is waiting (answered, timed out or stopped) |
+
+`chats_list` summaries gain `pinned: bool`. `chat_get` returns `{ chat, busy, asking }`, where
+`asking` is the lookup waiting for Allow / Deny in that chat (`null` when none), so a reloaded
+page can show the card again.
+
+### What is stored and what is rebuilt ("Copy request (JSON)")
+
+- **Stored** in `request` (added keys, all bounded): `vision` (whether images went as pictures),
+  `slash` (the `/name` removed from the message, or null), `toolDefs` (each tool definition
+  offered, once, by name), `extra` (the tool-call and tool-result messages sent back between
+  rounds; dropped first, with a `trimmed` note, if the record would pass 256 KB), and per round
+  `doneReason`, `promptEvalMs`, `evalMs`, `ollamaTotalMs`.
+- **Rebuilt** on request: the conversation, from the chat file and its uploads, exactly as
+  `expandHistory` made it (truncated to before the reply, `/name` stripped), then checked against
+  the record. Rebuilding keeps the record small; tests compare the rebuilt bodies with what the
+  fake Ollama received, including tool rounds and images.
+
+### Settings (Observatory's own keys, kept apart from LOCAL's ten)
+
+- `askBeforeLookup: bool` (default `false`).
+- `interface: { textSize: "small"|"default"|"large"|"larger", density: "comfortable"|"compact",
+  sendKey: "enter"|"ctrl-enter", composerHint: bool }` (defaults `default`, `comfortable`,
+  `enter`, `true`). `settings_save` takes a partial `interface` and merges it.
+- Both are returned by `settings_get` and every save. An import from LOCAL never touches them.
+
+### Ask before each lookup (stream, added)
+
+With `askBeforeLookup` on, before a known file tool runs the core sends
+`{ type: "lookup", lookup: { id, tool, args, status: "asking", askedAt, timeoutSecs } }` and
+waits for `chat_lookup_answer`. Allow runs it as usual (`running`, then `done`). Deny, no answer
+within 5 minutes, or Stop end it with `{ id, tool, args, ok: false, path: null, summary,
+output, status: "done" }`, and the model gets the refusal as the tool output ("Refused: the user
+did not allow this lookup, so it was not run. Answer with what you have, or ask the user.").
+Stop also ends the reply.
+
+### `models_details` (added)
+
+`shape: { layers, heads, kvHeads, embedding, keyLength, valueLength }` from Ollama's
+`model_info` (`<arch>.block_count`, `.attention.head_count`, `.attention.head_count_kv`,
+`.embedding_length`, `.attention.key_length`, `.attention.value_length`); null when unknown.
+The model picker's fit check uses it for the KV-cache estimate.
+
+### UI rules (added)
+
+- Text size and density are `data-text-size` / `data-density` on `<html>`; `tokens.css` scales
+  the type tokens (`--t-scale`) and spacing tokens from them. No inline styles.
+- Find in this chat uses the CSS Custom Highlight API; the messages' DOM is never changed.
+- The fit check reads `telemetry_snapshot`, `models_loaded` and `models_details` only. It never
+  loads a model.
+- The Monitor's "Loaded models" card calls `models_loaded` every 5 s, only while the Monitor is
+  shown and the window is visible.

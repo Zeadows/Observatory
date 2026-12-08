@@ -534,7 +534,10 @@ fn model_details_read_capabilities_context_and_parameters() {
         200,
         &json!({
             "details": {"family": "gemma3", "parameter_size": "4.3B", "quantization_level": "Q4_K_M", "format": "gguf"},
-            "model_info": {"general.architecture": "gemma3", "gemma3.context_length": 131072},
+            "model_info": {"general.architecture": "gemma3", "gemma3.context_length": 131072,
+                "gemma3.block_count": 34, "gemma3.attention.head_count": 8,
+                "gemma3.attention.head_count_kv": [4, 4, 2], "gemma3.embedding_length": 2560,
+                "gemma3.attention.key_length": 256},
             "capabilities": ["completion", "vision", "thinking"],
             "parameters": "num_ctx 8192\nstop \"<end_of_turn>\"\nstop \"<eos>\"\ntemperature 1\ntop_k 64",
         }),
@@ -548,6 +551,18 @@ fn model_details_read_capabilities_context_and_parameters() {
     assert!(d.vision && d.thinking && !d.tools);
     assert_eq!(d.parameters["stop"], json!(["<end_of_turn>", "<eos>"]));
     assert_eq!(d.parameters["top_k"], json!(64.0));
+    // The attention shape (a per-layer list counts as its largest value).
+    assert_eq!(
+        d.shape,
+        crate::ModelShape {
+            layers: Some(34),
+            heads: Some(8),
+            kv_heads: Some(4),
+            embedding: Some(2560),
+            key_length: Some(256),
+            value_length: None,
+        }
+    );
     let request = &server.join().unwrap()[0];
     assert!(request.ends_with(r#"{"model":"gemma3:4b"}"#), "{request}");
 }

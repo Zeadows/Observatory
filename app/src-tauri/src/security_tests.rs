@@ -479,6 +479,7 @@ fn tool_details(name: &str) -> observatory_ollama::ModelDetails {
         vision: false,
         tools: true,
         thinking: false,
+        shape: Default::default(),
     }
 }
 

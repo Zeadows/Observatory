@@ -1,0 +1,76 @@
+// Interface settings (Settings › Interface): text size, density, send key and the key hint.
+// They live in settings.json under Observatory's own `interface` key (Rust checks them: see
+// INTERFACE_CHOICES in crates/observatory-chats/src/settings.rs). Pure: runs under `node --test`.
+
+export const TEXT_SIZES = [
+  ['small', 'Small'],
+  ['default', 'Default'],
+  ['large', 'Large'],
+  ['larger', 'Larger'],
+];
+export const DENSITIES = [
+  ['comfortable', 'Comfortable'],
+  ['compact', 'Compact'],
+];
+export const SEND_KEYS = [
+  ['enter', 'Enter sends, Shift+Enter starts a new line'],
+  ['ctrl-enter', 'Ctrl+Enter sends, Enter starts a new line'],
+];
+
+export const INTERFACE_DEFAULTS = { textSize: 'default', density: 'comfortable', sendKey: 'enter', composerHint: true };
+
+const pick = (v, choices, fallback) => (choices.some(([k]) => k === v) ? v : fallback);
+
+/** The interface settings with defaults filled in and odd values ignored. */
+export function interfaceOf(settings) {
+  const i = settings?.interface && typeof settings.interface === 'object' ? settings.interface : {};
+  return {
+    textSize: pick(i.textSize, TEXT_SIZES, INTERFACE_DEFAULTS.textSize),
+    density: pick(i.density, DENSITIES, INTERFACE_DEFAULTS.density),
+    sendKey: pick(i.sendKey, SEND_KEYS, INTERFACE_DEFAULTS.sendKey),
+    composerHint: typeof i.composerHint === 'boolean' ? i.composerHint : INTERFACE_DEFAULTS.composerHint,
+  };
+}
+
+/** Does this key press send the message? (Never while an input method is composing text.) */
+export function isSendKey(e, mode) {
+  if (e.key !== 'Enter' || e.isComposing || e.altKey) return false;
+  if (mode === 'ctrl-enter') return Boolean(e.ctrlKey || e.metaKey) && !e.shiftKey;
+  return !e.shiftKey && !e.ctrlKey && !e.metaKey;
+}
+
+/** The hint under the composer for this send key: [[keys, words], ...]. */
+export function composerHint(mode) {
+  return mode === 'ctrl-enter'
+    ? [['Ctrl+Enter', 'to send'], ['Enter', 'for a new line']]
+    : [['Enter', 'to send'], ['Shift+Enter', 'for a new line']];
+}
+
+/** Label for a choice key ("default" → "Default"). */
+export function choiceLabel(choices, key) {
+  return choices.find(([k]) => k === key)?.[1] ?? key;
+}
+
+/** The keyboard shortcuts, as shown in Settings › Interface and the shortcuts dialog. */
+export function shortcutList(sendKey = 'enter') {
+  const send = sendKey === 'ctrl-enter' ? 'Ctrl+Enter' : 'Enter';
+  const line = sendKey === 'ctrl-enter' ? 'Enter' : 'Shift+Enter';
+  return [
+    ['Everywhere', [
+      ['Ctrl+K', 'Open the command palette (every setting is there as “Settings: …”)'],
+      ['Ctrl+Shift+O', 'New chat'],
+      ['Ctrl+Shift+F', 'Search all chats'],
+      ['Esc', 'Close a dialog, the palette or the find bar'],
+    ]],
+    ['In a chat', [
+      [send, 'Send the message'],
+      [line, 'Start a new line'],
+      ['↑', 'Edit your last message (when the message box is empty)'],
+      ['Ctrl+F', 'Find in this chat'],
+      ['Enter / Shift+Enter', 'Next / previous match (in the find bar)'],
+      ['Ctrl+B', 'Show or hide the chat list'],
+      ['Ctrl+Shift+S', 'Open or close the side chat'],
+      ['Esc', 'Stop the reply being written'],
+    ]],
+  ];
+}

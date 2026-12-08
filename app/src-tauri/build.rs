@@ -18,6 +18,12 @@ const COMMANDS: &[&str] = &[
     "chat_edit",
     "chat_regenerate",
     "chat_stop",
+    // Pin, export, delete all, "Copy request (JSON)", "Ask before each lookup"
+    "chat_pin",
+    "chat_export",
+    "chats_delete_all",
+    "chat_request_body",
+    "chat_lookup_answer",
     "settings_get",
     "settings_save",
     "settings_save_model",

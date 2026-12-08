@@ -70,6 +70,8 @@ pub struct SummaryDto {
     pub created_at: String,
     pub message_count: usize,
     pub snippet: Option<String>,
+    /// Observatory's own: pinned to the top of the list (`pinned: true` in the chat file).
+    pub pinned: bool,
 }
 
 impl From<ChatSummary> for SummaryDto {
@@ -82,6 +84,7 @@ impl From<ChatSummary> for SummaryDto {
             created_at: s.created_at,
             message_count: s.message_count,
             snippet: s.snippet,
+            pinned: s.pinned,
         }
     }
 }
@@ -154,6 +157,10 @@ pub struct ChatService {
     skills: Arc<SkillStore>,
     /// `<data>/skills-audit.jsonl`.
     audit: Arc<SkillAudit>,
+    /// Lookups waiting for the owner's Allow or Deny, by chat id ("Ask before each lookup").
+    asks: ask::Asks,
+    /// How long a lookup waits for an answer before it counts as denied.
+    ask_timeout: std::time::Duration,
 }
 
 fn store_error(e: ChatError) -> String {
@@ -324,6 +331,8 @@ impl ChatService {
             uploads,
             skills: Arc::new(SkillStore::new(data_dir.join("skills"))),
             audit: Arc::new(SkillAudit::new(&data_dir)),
+            asks: Arc::default(),
+            ask_timeout: ask::ASK_TIMEOUT,
             settings,
             client,
             config,
@@ -420,7 +429,7 @@ impl ChatService {
             .get(id)
             .map_err(store_error)?
             .map_or(Value::Null, |c| c.to_value().to_serde_json());
-        Ok(json!({ "chat": chat, "busy": self.is_busy(id) }))
+        Ok(json!({ "chat": chat, "busy": self.is_busy(id), "asking": self.asking(id) }))
     }
 
     /// Whether a reply is being written in this chat.
@@ -825,6 +834,8 @@ impl ChatService {
                 setup.details.vision,
             ),
             context_limit: setup.context_limit,
+            vision: setup.details.vision,
+            slash: skills.slash.as_ref().map(|s| s.name.clone()),
             ..RequestRecord::default()
         };
         let dev = setup.developer;
@@ -843,6 +854,7 @@ impl ChatService {
         };
         // Built up front so a refused request fails before streaming.
         run.request = Self::make_request(&run, &[], dev, skill_tool)?;
+        run.record.note_tools(&run.request);
 
         let start = json!({
             "type": "start",
@@ -1071,6 +1083,21 @@ impl ChatService {
                         &text,
                     ));
                     text
+                } else if let Some(refusal) = (is_known && run.setup.ask_lookups)
+                    .then(|| self.ask_lookup(&run.chat_id, &id, name, args, &cancel, &mut sink))
+                    .flatten()
+                {
+                    // "Ask before each lookup": not allowed, no answer in time, or stopped.
+                    let lookup = ask::refused_lookup(&id, name, args, &refusal);
+                    sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
+                    round.results.push(request_record::result_value(
+                        name,
+                        ("lookupId", &id),
+                        "refused",
+                        refusal.output,
+                    ));
+                    lookups.push(JsonValue::Object(lookup));
+                    refusal.output.to_owned()
                 } else {
                     if is_known {
                         let mut running = JsonObject::new();
@@ -1132,7 +1159,10 @@ impl ChatService {
             let dev_next = run.setup.developer && known_count > 0 && lookups.len() < max_lookups;
             let skill_next = known_count > 0 && run.skills.can_offer_tool();
             match Self::make_request(&run, &extra, dev_next, skill_next) {
-                Ok(next) => current = next,
+                Ok(next) => {
+                    run.record.note_tools(&next);
+                    current = next;
+                }
                 Err(e) => {
                     error = Some(e);
                     final_reason = FinishReason::Failed;
@@ -1152,6 +1182,7 @@ impl ChatService {
             .unwrap_or(Value::Null),
         );
         run.record.total_ms = millis(started);
+        run.record.extra = extra;
 
         // As LOCAL: the last successful request's stats (they stay after a later stop or
         // failure); a stop keeps the partial text.
@@ -1368,6 +1399,13 @@ pub fn compose_system_prompt(setup: &Setup, skill_block: &str) -> String {
     }
     parts.join("\n\n")
 }
+
+/// "Ask before each lookup" (Developer mode): the wait for Allow or Deny.
+#[path = "chat_ask.rs"]
+mod ask;
+/// Pin, export, delete all, and a reply's request bodies for "What was sent".
+#[path = "chat_extras.rs"]
+mod extras;
 
 #[cfg(test)]
 #[path = "chat_service_tests.rs"]

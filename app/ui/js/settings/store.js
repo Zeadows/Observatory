@@ -60,6 +60,8 @@ export function settingsApi(tauri) {
     devAttach: (file) => invoke('dev_attach', { file }),
     /** A PDF's bytes (ArrayBuffer), for the page to read its text. */
     devPdfBytes: (path) => invoke('dev_pdf_bytes', { path }),
+    /** Deletes every chat; `confirm` must be "DELETE ALL". { deleted }. */
+    chatsDeleteAll: (confirm) => invoke('chats_delete_all', { confirm }),
   };
 }
 

@@ -28,10 +28,19 @@ export function groupLabel(iso, now = new Date()) {
   return d.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
 }
 
-/** Summaries (newest first) → [{ label, chats }] in the same order. */
+/** Pinned chats apart from the rest, each keeping its order. */
+export function splitPinned(summaries) {
+  const pinned = [];
+  const rest = [];
+  for (const s of summaries ?? []) (s?.pinned === true ? pinned : rest).push(s);
+  return { pinned, rest };
+}
+
+/** Summaries (newest first) → [{ label, chats }] in the same order, pinned chats first. */
 export function groupChats(summaries, now = new Date()) {
-  const groups = [];
-  for (const chat of summaries ?? []) {
+  const { pinned, rest } = splitPinned(summaries);
+  const groups = pinned.length ? [{ label: 'Pinned', chats: pinned }] : [];
+  for (const chat of rest) {
     const label = groupLabel(summaryTime(chat), now);
     const last = groups[groups.length - 1];
     if (last && last.label === label) last.chats.push(chat);

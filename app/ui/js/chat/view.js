@@ -7,8 +7,10 @@ import { svgIcon } from '../icons.js';
 import { renderMarkdown, LiveMarkdown } from './render.js';
 import { statsLine, lastIndexOfRole } from './chatfmt.js';
 import { liveStatusText } from './stream.js';
-import { chipsRow, LiveChips } from './toolchips.js';
+import { chipsRow, LiveChips, lookupChip } from './toolchips.js';
 import { openSentView } from './sentview.js';
+import { isSendKey } from '../settings/interfacefmt.js';
+import { sendKeyNow } from '../settings/interface.js';
 
 /** Outline icons for the chat page (24 × 24 paths, LOCAL's set). */
 export const CHAT_ICONS = {
@@ -35,6 +37,9 @@ export const CHAT_ICONS = {
   upload: ['M12 15V4', 'M7 9l5-5 5 5', 'M5 15v4h14v-4'],
   panel: ['M4 5h16v14H4Z', 'M14 5v14', 'M16.5 9h1.5', 'M16.5 12h1.5'],
   eye: ['M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z', 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z'],
+  up: ['M12 19V5', 'M6 11l6-6 6 6'],
+  pin: ['M9 4h6', 'M10 4v5l-3 4h10l-3-4V4', 'M12 13v7'],
+  download: ['M12 4v11', 'M7 10l5 5 5-5', 'M5 20h14'],
 };
 
 /** An icon from CHAT_ICONS; `size` is a CSS class suffix (sm = 15 px, md = 18 px). */
@@ -252,7 +257,11 @@ export class ChatView {
     const regen = iconButton('refresh', 'Regenerate', () => this.handlers.regenerate(this));
     actions.append(regen);
     // Principle 9: exactly what this reply sent to the model.
-    if (msg.request) actions.append(iconButton('eye', 'What was sent', () => openSentView(msg)));
+    if (msg.request) {
+      actions.append(iconButton('eye', 'What was sent', () => openSentView(msg, {
+        requestBody: this.chat.id && msg.id ? () => this.handlers.requestBody?.(this.chat.id, msg.id) : null,
+      })));
+    }
     const { text, title } = statsLine(msg, this.extra.get(msg.id));
     if (text) {
       const meta = document.createElement('span');
@@ -305,6 +314,7 @@ export class ChatView {
       const text = stopping ? 'Stopping…' : 'A reply is still being written in this chat. It appears here when it is finished.';
       if (this.waitingNote.textContent !== text) this.waitingNote.textContent = text;
     }
+    if (!on) this.setAsking(null);
     this.setBusy(on);
   }
 
@@ -366,7 +376,30 @@ export class ChatView {
     this.refresh();
   }
 
+  /**
+   * "Ask before each lookup" for a reply this page does not follow (after a reload): shows
+   * the Allow / Deny card under the waiting note, or removes it (`null`).
+   */
+  setAsking(lookup) {
+    const id = lookup?.id ?? null;
+    if ((this.askingId ?? null) === id) return;
+    this.askingId = id;
+    this.askingEl?.remove();
+    this.askingEl = null;
+    if (!lookup || !this.waitingRow) return;
+    this.askingEl = lookupChip(lookup);
+    this.waitingRow.append(this.askingEl);
+  }
+
   // ---- editing the last question (LOCAL: only the last user message) ----
+
+  /** Up arrow in an empty message box: edit the last question when Edit is offered. */
+  editLast() {
+    const row = [...this.rows].reverse().find((r) => r.edit);
+    if (!row || row.edit.hidden) return false;
+    this.startEdit(row);
+    return true;
+  }
 
   startEdit(row) {
     if (this.busy || this.editing) return;
@@ -379,7 +412,7 @@ export class ChatView {
     const actions = div('edit-actions');
     const hint = document.createElement('span');
     hint.className = 'edit-hint';
-    hint.textContent = 'Enter to send · Esc to cancel';
+    hint.textContent = `${sendKeyNow() === 'ctrl-enter' ? 'Ctrl+Enter' : 'Enter'} to send · Esc to cancel`;
     const cancel = document.createElement('button');
     cancel.type = 'button';
     cancel.className = 'btn';
@@ -411,7 +444,7 @@ export class ChatView {
     cancel.addEventListener('click', () => this.cancelEdit());
     save.addEventListener('click', submit);
     ta.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      if (isSendKey(e, sendKeyNow())) {
         e.preventDefault();
         submit();
       } else if (e.key === 'Escape') {

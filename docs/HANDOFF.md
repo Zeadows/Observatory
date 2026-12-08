@@ -143,6 +143,32 @@ and waits only for the owner's visual acceptance:
   The symbolic-link test skips without the privilege to create links (junction and hard-link
   cases run). Preview flags: `+sskills`, `+sdev`, `+dev`, `+tools` (with `+open`), `+sent`,
   `+browse`, `+skilloff`, `+skilledit`.
+- **Final-review items 16, 17, 19, 20, 22, 23, 26 built** (branch
+  `worktree-agent-ad5552e3854929545`, not yet merged; items 1–15, 18 and 21 were another
+  agent's). Contract: the "Final-review items" section of the chat contract.
+  - 16 "What was sent": per-request "Copy request (JSON)" (`chat_request_body`: the exact
+    `/api/chat` body, rebuilt from the chat plus the record; images as `<image: name, N KiB>`
+    placeholders), "What came back" rows, plain option names ("context 8,192").
+  - 17 Settings › Interface (`settings/uitab.js`): theme, text size, density, send key, mode,
+    show reasoning (moved from General), key hint, shortcuts. Each row has "Default: X · Reset"
+    (`settings/resetrow.js`, a stand-in until item 18's component lands). Saved under
+    Observatory's own `interface` key.
+  - 19 Ctrl+F find in chat (`chat/find.js`, CSS Custom Highlight API), Ctrl+Shift+F search all
+    chats, Up in an empty box edits the last message, "Keyboard shortcuts" in the palette.
+  - 20 Monitor "Loaded models" card (`pages/loadedcard.js`, every 5 s while shown) with a link
+    from Settings › Model.
+  - 22 pin (`pinned: true` in the chat file), "Export chat…" (Markdown or JSON into
+    `<app data>/exports/`; "Copy path" because no open-folder command exists on this branch),
+    Settings › Data › "Delete all chats" (typed DELETE ALL).
+  - 23 model picker fit labels (`chat/fit.js`, `chat/fitpicker.js`): Fits / Tight / Won't fit
+    with the sums in the tooltip, from `models_details.shape`.
+  - 26 Developer › "Ask before each lookup" (`askBeforeLookup`, off by default): Allow / Deny
+    card in the chat, deny or 5 minutes or Stop → LOCAL-style refusal as the tool output;
+    survives reload through `chat_get.asking`.
+  Preview flags: `+pinned`, `+export`/`+exported`, `+findbar`, `+ask`/`+allow`, `+askwait`,
+  `+sentcopy`, `+askon`, `+large`/`+compact`/`+ctrlenter`/`+nohint`, `+deleteall`,
+  `+shortcuts`, `+unload`. The chat self-test now also checks `chat_request_body`.
+  **Not tried in the real window**; renders are preview-mock only.
 - 2d: settings, attachments, skills,
   developer tools, side chat, HTML preview. Split into 2d-1 settings (+ 2c follow-ups),
   2d-2 attachments, 2d-3 skills, 2d-4 developer mode, 2d-5 side chat / HTML preview / usage /

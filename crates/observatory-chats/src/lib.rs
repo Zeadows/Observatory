@@ -39,7 +39,10 @@ pub use ids::{
     new_message_id, now_iso, parse_iso_ms,
 };
 pub use json::{JsonObject, JsonValue};
-pub use settings::{DEFAULT_MODEL, ModelPrefs, SETTINGS_KEYS, Settings, SettingsStore};
+pub use settings::{
+    ASK_BEFORE_LOOKUP, DEFAULT_MODEL, INTERFACE, INTERFACE_CHOICES, ModelPrefs, SETTINGS_KEYS,
+    Settings, SettingsStore,
+};
 pub use store::{ChatStore, ImportReport, MAX_CHAT_FILE_BYTES, SkippedFile, write_atomic};
 pub use uploads::{
     Format, MAX_ATTACHMENT_TEXT_CHARS, MAX_ATTACHMENTS_PER_MESSAGE, MAX_PDF_PAGES,

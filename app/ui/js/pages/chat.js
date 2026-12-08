@@ -31,6 +31,12 @@ import { navigate, setStatus } from '../shell.js';
 import { startSideChat } from '../chat/side.js';
 import { openPreview } from '../chat/preview.js';
 import { startDevBar } from '../chat/devbar.js';
+import { openExportDialog } from '../chat/exportdialog.js';
+import { startFind } from '../chat/find.js';
+import { startFitCheck } from '../chat/fitpicker.js';
+import { isSendKey } from '../settings/interfacefmt.js';
+import { sendKeyNow } from '../settings/interface.js';
+import { openShortcuts } from '../shortcuts.js';
 
 const SEARCH_DEBOUNCE_MS = 180;
 const BUSY_POLL_MS = 1500; // re-check a chat whose reply this page did not start
@@ -108,6 +114,7 @@ export function startChat(tauri, settings) {
   let openToken = 0;
   let pendingIds = 0;
   let side = null; // the side chat panel (chat/side.js), started further down
+  let find = null; // find in this chat (chat/find.js), started further down
 
   /** Whether the model picked now can see images (null until its details are known). */
   const modelVision = () => {
@@ -132,6 +139,14 @@ export function startChat(tauri, settings) {
     tray,
     details: () => (selectedModel ? details.get(selectedModel) ?? null : null),
     busy: () => turns.size > 0,
+  });
+
+  // The fit labels in the model picker (chat/fitpicker.js): reads only, never loads a model.
+  const fit = startFitCheck({
+    invoke: (cmd, args) => tauri.core.invoke(cmd, args),
+    api: settings.api,
+    details,
+    onChange: () => renderModels(),
   });
 
   const visible = () => active && !document.hidden;
@@ -191,11 +206,18 @@ export function startChat(tauri, settings) {
     open.addEventListener('click', () => openChat(chat.id));
     const actions = document.createElement('div');
     actions.className = 'chat-item-actions';
+    const pinned = chat.pinned === true;
+    if (pinned) row.classList.add('is-pinned');
+    const pin = iconButton('pin', `${pinned ? 'Unpin' : 'Pin'} "${chat.title}"`, () => pinChat(chat.id, !pinned));
+    pin.title = pinned ? 'Unpin' : 'Pin to the top';
+    pin.setAttribute('aria-pressed', String(pinned));
+    const exp = iconButton('download', `Export "${chat.title}"`, () => openExportDialog(api, chat.id, chat.title));
+    exp.title = 'Export…';
     const rename = iconButton('pencil', `Rename "${chat.title}"`, () => renameChat(chat.id, chat.title));
     const del = iconButton('trash', `Delete "${chat.title}"`, () => deleteChat(chat.id, chat.title), 'danger');
     rename.title = 'Rename';
     del.title = 'Delete';
-    actions.append(rename, del);
+    actions.append(pin, exp, rename, del);
     row.append(open, actions);
     return row;
   }
@@ -311,6 +333,15 @@ export function startChat(tauri, settings) {
     }
   }
 
+  async function pinChat(id, pinned) {
+    try {
+      await api.pin(id, pinned);
+      await refreshList();
+    } catch (err) {
+      toast(errorText(err), { kind: 'error' });
+    }
+  }
+
   async function deleteChat(id, title) {
     const running = busyIds().has(id);
     const ok = await confirmDialog({
@@ -351,13 +382,17 @@ export function startChat(tauri, settings) {
     } else if (!list.length) {
       options.push(new Option('No models installed', ''));
     } else {
+      fit.refresh(list);
       for (const m of list) {
-        const o = new Option(modelLabel(m, { compact }), m.name);
-        o.title = modelTitle(m);
+        // Will it fit on the graphics card? An estimate, with the sums in the tooltip.
+        const f = fit.fitFor(m, settings.current);
+        const o = new Option(f ? `${modelLabel(m, { compact })}  ·  ${f.label}` : modelLabel(m, { compact }), m.name);
+        o.title = f ? `${modelTitle(m)}\n\n${f.tooltip}` : modelTitle(m);
+        if (f) o.dataset.fit = f.level;
         options.push(o);
       }
     }
-    const key = options.map((o) => `${o.value}\t${o.textContent}`).join('\n');
+    const key = options.map((o) => `${o.value}\t${o.textContent}\t${o.title}`).join('\n');
     if (modelEl.dataset.key !== key) {
       modelEl.dataset.key = key;
       modelEl.replaceChildren(...options);
@@ -367,7 +402,8 @@ export function startChat(tauri, settings) {
     selectedModel = chooseModel(list, { chatModel: current?.model ?? current?.chat.model, saved: settings.current?.model });
     if (selectedModel) modelEl.value = selectedModel;
     const info = list.find((m) => m.name === selectedModel);
-    modelEl.title = info ? modelTitle(info) : 'Model for the next reply';
+    const infoFit = info ? fit.fitFor(info, settings.current) : null;
+    modelEl.title = info ? (infoFit ? `${modelTitle(info)}\n\n${infoFit.tooltip}` : modelTitle(info)) : 'Model for the next reply';
     setStatus('chat', ollamaStatus(models, { checkedAt: modelsCheckedAt }));
     renderBanner();
     syncEmpty();
@@ -747,7 +783,21 @@ export function startChat(tauri, settings) {
     regenerate: (view) => regenerate(view),
     retry: (view) => regenerate(view),
     fileChip: (meta) => sentChip(api, meta, openAttachment),
+    requestBody: (chatId, messageId) => api.requestBody(chatId, messageId),
   };
+
+  // "Ask before each lookup": the Allow / Deny card (chat/askcard.js) answers for the chat on screen.
+  scrollEl.addEventListener('observatory:lookup-answer', async (e) => {
+    const { lookupId, allow, stale, failed } = e.detail ?? {};
+    const chatId = current?.chat.id;
+    if (!chatId || !lookupId) return;
+    try {
+      const waited = await api.lookupAnswer(chatId, lookupId, allow);
+      if (!waited) stale?.();
+    } catch (err) {
+      failed?.(errorText(err));
+    }
+  });
 
   function newDraft() {
     return new ChatView({ id: null, title: 'New chat', messages: [] }, handlers);
@@ -767,7 +817,8 @@ export function startChat(tauri, settings) {
     else scrollEl.scrollTop = view.scrollTop;
     updateJump();
     renderMeter();
-    if (focus && active) inputEl.focus();
+    find?.refresh();
+    if (focus && active && !find?.isOpen) inputEl.focus();
   }
 
   function newChat() {
@@ -795,7 +846,7 @@ export function startChat(tauri, settings) {
     let view = views.get(id);
     if (!view) {
       try {
-        const { chat, busy } = (await api.get(id)) ?? {};
+        const { chat, busy, asking } = (await api.get(id)) ?? {};
         if (token !== openToken) return;
         if (!chat) {
           toast('That chat no longer exists.', { kind: 'error' });
@@ -806,7 +857,10 @@ export function startChat(tauri, settings) {
         view = new ChatView(chat, handlers);
         views.set(id, view);
         trimCache();
-        if (busy) watchBusy(view);
+        if (busy) {
+          watchBusy(view);
+          view.setAsking(asking ?? null); // a lookup waiting for Allow / Deny since before a reload
+        }
       } catch (err) {
         if (token === openToken) toast(`Could not open the chat. ${errorText(err)}`, { kind: 'error' });
         return;
@@ -848,6 +902,7 @@ export function startChat(tauri, settings) {
       }
       if (!waiting.has(view)) return;
       if (reply?.busy) {
+        view.setAsking(reply.asking ?? null);
         pollBusy(view, BUSY_POLL_MS);
         return;
       }
@@ -1145,9 +1200,16 @@ export function startChat(tauri, settings) {
     renderComposer();
   });
   inputEl.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    if (isSendKey(e, sendKeyNow())) {
       e.preventDefault();
       if (!replyRunning()) send();
+    } else if (e.key === 'Enter' && e.ctrlKey && !e.isComposing) {
+      // Ctrl+Enter while Enter sends: a new line, as Shift+Enter (a textarea ignores Ctrl+Enter).
+      e.preventDefault();
+      inputEl.setRangeText('\n', inputEl.selectionStart, inputEl.selectionEnd, 'end');
+      inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+    } else if (e.key === 'ArrowUp' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !inputEl.value && current?.editLast()) {
+      e.preventDefault(); // Up in an empty box: edit your last message
     }
   });
   document.addEventListener('keydown', (e) => {
@@ -1348,6 +1410,25 @@ export function startChat(tauri, settings) {
     }
   });
 
+  // ---- find in this chat (Ctrl+F) and search all chats (Ctrl+Shift+F): chat/find.js ------
+  find = startFind({ host: mainEl, root: () => (current && !current.isEmpty ? current.el : null), scroller: scrollEl });
+  const searchAll = () => {
+    navigate('chat', () => {
+      searchEl.focus();
+      searchEl.select();
+    });
+  };
+  document.addEventListener('keydown', (e) => {
+    if (!e.ctrlKey || e.altKey || e.key.toLowerCase() !== 'f' || document.querySelector('dialog[open]')) return;
+    if (e.shiftKey) {
+      e.preventDefault();
+      searchAll();
+    } else if (active) {
+      e.preventDefault();
+      find.open();
+    }
+  });
+
   // "Jump to latest" when scrolled up from the end of a long chat.
   let jumpFrame = 0;
   function updateJump() {
@@ -1459,6 +1540,13 @@ export function startChat(tauri, settings) {
   }
   document.addEventListener('visibilitychange', catchUp);
   window.addEventListener('observatory:chats-changed', () => refreshList()); // after an import
+  // Settings › Data › Delete all chats: forget every open chat and start afresh.
+  window.addEventListener('observatory:chats-deleted', () => {
+    for (const view of [...waiting.keys()]) stopWatching(view);
+    views.clear();
+    show(newDraft(), { focus: false });
+    refreshList();
+  });
 
   show(newDraft(), { focus: false });
   page.classList.toggle('hide-reasoning', !showReasoning());
@@ -1491,6 +1579,36 @@ export function startChat(tauri, settings) {
       {
         id: 'chat:list', label: 'Chat: show or hide the chat list', hint: 'Fold the list of chats away, or bring it back', keys: 'Ctrl+B',
         route: 'chat', run: () => toggleList(),
+      },
+      {
+        id: 'chat:find', label: 'Chat: find in this chat', hint: 'Highlight words in the open chat (Ctrl+F)',
+        route: 'chat', run: () => find.open(),
+      },
+      {
+        id: 'chat:search-all', label: 'Chat: search all chats', hint: 'Search every chat for words (Ctrl+Shift+F)',
+        route: 'chat', run: searchAll,
+      },
+      {
+        id: 'chat:export', label: 'Chat: export this chat…', hint: 'Save the open chat as Markdown or JSON',
+        route: 'chat',
+        run: () => {
+          if (current?.chat.id) openExportDialog(api, current.chat.id, current.chat.title);
+          else toast('Open a saved chat first: this one has no messages yet.');
+        },
+      },
+      {
+        id: 'chat:pin', label: 'Chat: pin or unpin this chat', hint: 'Keep the open chat at the top of the list',
+        route: 'chat',
+        run: () => {
+          const id = current?.chat.id;
+          if (!id) return toast('Open a saved chat first: this one has no messages yet.');
+          const s = summaries.find((x) => x.id === id);
+          return pinChat(id, !(s?.pinned === true));
+        },
+      },
+      {
+        id: 'help:shortcuts', label: 'Keyboard shortcuts', hint: 'Every keyboard shortcut in Observatory',
+        run: openShortcuts,
       },
     ],
     /** The newest chats, for the palette ("open a chat by its title"). */

@@ -60,7 +60,68 @@ fn defaults_are_locals() {
     assert_eq!(s["theme"], "system");
     assert_eq!(s["showReasoning"], false);
     assert_eq!(s["perModel"], json!({}));
-    assert_eq!(s.as_object().unwrap().len(), 10);
+    // LOCAL's ten keys, then Observatory's two.
+    assert_eq!(s.as_object().unwrap().len(), 12);
+    assert_eq!(s["askBeforeLookup"], false);
+    assert_eq!(
+        s["interface"],
+        json!({"textSize": "default", "density": "comfortable", "sendKey": "enter", "composerHint": true})
+    );
+}
+
+#[test]
+fn interface_choices_and_ask_before_lookup_are_checked_and_merged() {
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let s = svc
+        .save(&json!({"interface": {"textSize": "large"}, "askBeforeLookup": true}))
+        .unwrap();
+    assert_eq!(s["interface"]["textSize"], "large");
+    assert_eq!(
+        s["interface"]["sendKey"], "enter",
+        "other keys keep their values"
+    );
+    assert_eq!(s["askBeforeLookup"], true);
+    let s = svc
+        .save(&json!({"interface": {"sendKey": "ctrl-enter", "composerHint": false, "density": "compact"}}))
+        .unwrap();
+    assert_eq!(
+        s["interface"],
+        json!({"textSize": "large", "density": "compact", "sendKey": "ctrl-enter", "composerHint": false})
+    );
+    for (body, message) in [
+        (
+            json!({"interface": {"textSize": "huge"}}),
+            "Text size must be one of: small, default, large, larger",
+        ),
+        (
+            json!({"interface": {"sendKey": "shift"}}),
+            "Send key must be one of: enter, ctrl-enter",
+        ),
+        (
+            json!({"interface": {"composerHint": "no"}}),
+            "Show the key hint must be true or false",
+        ),
+        (
+            json!({"interface": {"zoom": 2}}),
+            "Unknown interface setting: zoom",
+        ),
+        (json!({"interface": "big"}), "interface must be an object"),
+        (
+            json!({"askBeforeLookup": 1}),
+            "Ask before each lookup must be true or false",
+        ),
+    ] {
+        assert_eq!(err(svc.save(&body)), message);
+    }
+    // Nothing refused was saved; LOCAL's keys are untouched.
+    let s = svc.get().unwrap();
+    assert_eq!(s["interface"]["textSize"], "large");
+    assert_eq!(s["theme"], "system");
+    // On disk the file stays LOCAL's ten keys first, then these.
+    let text = std::fs::read_to_string(dir.0.join("settings.json")).unwrap();
+    assert!(text.find("\"skills\"").unwrap() < text.find("\"askBeforeLookup\"").unwrap());
 }
 
 #[test]
@@ -396,6 +457,7 @@ fn card_defaults_fill_only_unset_values() {
         vision: false,
         tools: false,
         thinking: true,
+        shape: observatory_ollama::ModelShape::default(),
     };
     assert_eq!(
         Value::Object(card_defaults(&details(json!({"num_ctx": 8192})))),

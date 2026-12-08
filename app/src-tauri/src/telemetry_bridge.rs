@@ -239,6 +239,10 @@ pub struct PageReport {
     pub preview: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_chat: Option<serde_json::Value>,
+    /// "What was sent" › Copy request (JSON): the core's `chat_request_body` answer for the
+    /// self-test's reply, as the page got it (or `{ "error": … }`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body: Option<serde_json::Value>,
 }
 
 #[derive(Serialize)]

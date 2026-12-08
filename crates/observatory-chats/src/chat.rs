@@ -186,7 +186,14 @@ impl Chat {
             created_at: self.created_at().to_owned(),
             message_count: self.messages.len(),
             snippet: None,
+            pinned: self.pinned(),
         }
+    }
+
+    /// Observatory's own `pinned: true` (LOCAL keeps keys it does not know, so a pinned chat
+    /// stays readable there).
+    pub fn pinned(&self) -> bool {
+        self.fields.get("pinned") == Some(&JsonValue::Bool(true))
     }
 }
 
@@ -412,4 +419,6 @@ pub struct ChatSummary {
     pub message_count: usize,
     /// For search results: the matching text with up to 40 characters either side.
     pub snippet: Option<String>,
+    /// Observatory's own: the chat is pinned to the top of the list.
+    pub pinned: bool,
 }

@@ -1,0 +1,56 @@
+// Find in the open chat (Ctrl+F): where a search term appears in a piece of text, and the
+// "3 of 12" counter. Pure: no DOM, so it runs under `node --test`. The DOM side is find.js.
+
+/** Up to this many matches are highlighted; past it the counter says "1,000+". */
+export const MAX_MATCHES = 1000;
+
+/**
+ * Every place `query` appears in `text`, ignoring case: [{ start, end }]. Matches do not
+ * overlap. An empty or blank query matches nothing.
+ */
+export function findMatches(text, query, limit = MAX_MATCHES) {
+  const out = [];
+  if (typeof text !== 'string' || typeof query !== 'string') return out;
+  const q = query.trim();
+  if (!q) return out;
+  const hay = text.toLocaleLowerCase();
+  const needle = q.toLocaleLowerCase();
+  // Lower-casing can change a string's length (rare letters like 'İ'); then fall back to a
+  // case-insensitive regular expression so the offsets stay true to the original text.
+  if (hay.length !== text.length || needle.length !== q.length) {
+    const re = new RegExp(escapeRegExp(q), 'giu');
+    let m;
+    while ((m = re.exec(text)) && out.length < limit) {
+      if (m[0].length === 0) break;
+      out.push({ start: m.index, end: m.index + m[0].length });
+    }
+    return out;
+  }
+  let from = 0;
+  while (out.length < limit) {
+    const at = hay.indexOf(needle, from);
+    if (at < 0) break;
+    out.push({ start: at, end: at + needle.length });
+    from = at + needle.length;
+  }
+  return out;
+}
+
+export function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** The next match to show, going forward (+1) or back (-1), wrapping round. -1 when none. */
+export function stepIndex(current, count, dir) {
+  if (!count) return -1;
+  if (current < 0 || current >= count) return dir < 0 ? count - 1 : 0;
+  return (current + (dir < 0 ? -1 : 1) + count) % count;
+}
+
+/** The counter beside the find box. */
+export function counterText(current, count, query, capped = false) {
+  if (!query || !query.trim()) return '';
+  if (!count) return 'No matches';
+  const total = `${count.toLocaleString('en-GB')}${capped ? '+' : ''}`;
+  return `${(current + 1).toLocaleString('en-GB')} of ${total}`;
+}

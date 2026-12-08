@@ -341,6 +341,53 @@ fn invalid_ids_never_reach_the_disk() {
 }
 
 #[test]
+fn pinning_adds_one_key_keeps_the_time_and_unpinning_restores_the_bytes() {
+    let tmp = TempDir::new("pin");
+    let store = ChatStore::open(tmp.path()).unwrap();
+    let id = "0123456789abcdef01234567";
+    put(store.dir(), id, NEW_CHAT_FIXTURE);
+    assert!(!store.list().unwrap()[0].pinned);
+    let chat = store.set_pinned(id, true).unwrap().unwrap();
+    assert!(chat.pinned());
+    let text = fs::read_to_string(chat_file(&store, id)).unwrap();
+    // Only the key is added (at the end); the time is not touched.
+    assert_eq!(
+        text,
+        NEW_CHAT_FIXTURE.replace(
+            "\"messages\": []\n}",
+            "\"messages\": [],\n  \"pinned\": true\n}"
+        )
+    );
+    let summary = &store.list().unwrap()[0];
+    assert!(summary.pinned);
+    assert_eq!(summary.updated_at, "2026-12-09T10:00:00.000Z");
+    // Pinning twice changes nothing; unpinning gives LOCAL's bytes back.
+    store.set_pinned(id, true).unwrap();
+    store.set_pinned(id, false).unwrap();
+    assert_eq!(
+        fs::read_to_string(chat_file(&store, id)).unwrap(),
+        NEW_CHAT_FIXTURE
+    );
+    assert_eq!(
+        store.raw_bytes(id).unwrap().unwrap(),
+        NEW_CHAT_FIXTURE.as_bytes()
+    );
+    assert!(
+        store
+            .set_pinned("ffffffffffffffffffffffff", true)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .raw_bytes("ffffffffffffffffffffffff")
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.set_pinned("../x", true).is_err());
+}
+
+#[test]
 fn list_skips_damaged_files_and_strangers() {
     let tmp = TempDir::new("damaged");
     let store = ChatStore::open(tmp.path()).unwrap();

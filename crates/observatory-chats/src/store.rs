@@ -83,6 +83,38 @@ impl ChatStore {
         Ok(Some(chat))
     }
 
+    /// Pins or unpins a chat (Observatory's own `pinned` key; unpinning removes it). Unlike
+    /// [`ChatStore::update`] this keeps `updatedAt`, so pinning never moves a chat in time.
+    /// `None` if there is no such chat.
+    pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<Option<Chat>> {
+        let file = self.file(id)?;
+        let _lock = self.locks.lock(id);
+        let Some(mut chat) = read_chat(&file)? else {
+            return Ok(None);
+        };
+        if chat.pinned() == pinned {
+            return Ok(Some(chat));
+        }
+        if pinned {
+            chat.set("pinned", true);
+        } else {
+            chat.remove("pinned");
+        }
+        write_atomic(&file, chat.to_json_string().as_bytes())?;
+        Ok(Some(chat))
+    }
+
+    /// The chat file's bytes exactly as stored (for an export). `None` if there is no such chat.
+    pub fn raw_bytes(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        let file = self.file(id)?;
+        let _lock = self.locks.lock(id);
+        match fs::read(&file) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(ChatError::io("read", &file, e)),
+        }
+    }
+
     /// Sets a title the user chose (trimmed); later messages will not replace it.
     pub fn rename(&self, id: &str, title: &str) -> Result<Option<Chat>> {
         self.update(id, |chat| {

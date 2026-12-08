@@ -1,0 +1,60 @@
+// Applies Settings › Interface to the page: text size and density become `data-*` attributes
+// on <html> (tokens.css scales the type and spacing tokens from them), the send key is read by
+// the composer, and the key hint under the composer follows the send key. The last choice is
+// cached so the next start looks right before the settings arrive from Rust.
+
+import { interfaceOf, composerHint, INTERFACE_DEFAULTS } from './interfacefmt.js';
+
+const CACHE_KEY = 'observatory.interface';
+
+function setData(root, key, value, defaultValue) {
+  if (value === defaultValue) {
+    if (key in root.dataset) delete root.dataset[key];
+  } else if (root.dataset[key] !== value) {
+    root.dataset[key] = value;
+  }
+}
+
+/** Writes the hint under the composer ("Enter to send · Shift+Enter for a new line"). */
+function renderHint(mode) {
+  const host = document.querySelector('.composer-keys');
+  if (!host || host.dataset.mode === mode) return;
+  host.dataset.mode = mode;
+  const parts = [document.createTextNode(' ')];
+  composerHint(mode).forEach(([keys, words], i) => {
+    if (i) parts.push(document.createTextNode(' · '));
+    const k = document.createElement('kbd');
+    k.textContent = keys;
+    parts.push(k, document.createTextNode(` ${words}`));
+  });
+  parts.push(document.createTextNode('.'));
+  host.replaceChildren(...parts);
+}
+
+function apply(ui) {
+  const root = document.documentElement;
+  setData(root, 'textSize', ui.textSize, INTERFACE_DEFAULTS.textSize);
+  setData(root, 'density', ui.density, INTERFACE_DEFAULTS.density);
+  setData(root, 'sendKey', ui.sendKey, INTERFACE_DEFAULTS.sendKey);
+  setData(root, 'composerHint', ui.composerHint ? 'on' : 'off', 'on');
+  renderHint(ui.sendKey);
+}
+
+/** Applies the interface settings from a settings object (or the defaults). */
+export function applyInterface(settings) {
+  const ui = interfaceOf(settings);
+  apply(ui);
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify(ui)); } catch { /* preference only */ }
+}
+
+/** Applies the choice saved last time at once, before the settings arrive. */
+export function applyCachedInterface() {
+  let cached = null;
+  try { cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); } catch { /* preference only */ }
+  apply(interfaceOf({ interface: cached }));
+}
+
+/** The send key in force now ('enter' | 'ctrl-enter'). */
+export function sendKeyNow() {
+  return document.documentElement.dataset.sendKey === 'ctrl-enter' ? 'ctrl-enter' : 'enter';
+}
