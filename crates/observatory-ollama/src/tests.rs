@@ -688,11 +688,17 @@ fn live_read_only_smoke() {
             let models = client.list_models().unwrap();
             println!("Ollama {version:?}: {} local models", models.len());
             for m in &models {
-                println!("  {} ({:?}, {:?})", m.name, m.parameter_size, m.quantization);
+                println!(
+                    "  {} ({:?}, {:?})",
+                    m.name, m.parameter_size, m.quantization
+                );
                 assert!(!is_cloud_model(&m.name, &Value::Null));
             }
             let loaded = client.loaded_models().unwrap();
-            println!("loaded now: {:?}", loaded.iter().map(|m| &m.name).collect::<Vec<_>>());
+            println!(
+                "loaded now: {:?}",
+                loaded.iter().map(|m| &m.name).collect::<Vec<_>>()
+            );
         }
         Err(e) => println!("Ollama not answering: {e} ({:?})", e.kind),
     }
