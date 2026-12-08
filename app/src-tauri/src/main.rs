@@ -1,8 +1,9 @@
 //! Observatory desktop app: a Tauri 2 shell over `observatory-core`.
 //!
-//! The Rust side owns every privileged operation (here: native telemetry). The webview gets
-//! data only through the commands registered below and the `telemetry` event, both limited by
-//! `capabilities/default.json`. No shell, filesystem or HTTP plugin is enabled.
+//! The Rust side owns every privileged operation (native telemetry, chat storage and Ollama).
+//! The webview gets data only through the commands registered below, the `telemetry` event and
+//! the chat commands' event channels, all limited by `capabilities/default.json`. No shell,
+//! filesystem or HTTP plugin is enabled.
 //!
 //! Self-test mode (`OBSERVATORY_SELFTEST_OUT=<file>`): the window stays hidden; once the page
 //! has rendered live samples it reports back, the app measures the memory of its whole process
@@ -11,6 +12,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chat_bridge;
+mod chat_service;
 mod telemetry_bridge;
 
 use std::time::{Duration, Instant};
@@ -28,11 +31,24 @@ fn main() {
             telemetry_bridge::telemetry_snapshot,
             telemetry_bridge::telemetry_history,
             telemetry_bridge::selftest_report,
+            chat_bridge::chat_models,
+            chat_bridge::chats_list,
+            chat_bridge::chat_get,
+            chat_bridge::chat_create,
+            chat_bridge::chat_rename,
+            chat_bridge::chat_delete,
+            chat_bridge::chat_send,
+            chat_bridge::chat_edit,
+            chat_bridge::chat_regenerate,
+            chat_bridge::chat_stop,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
             let bridge = telemetry_bridge::TelemetryBridge::start(handle.clone())?;
             app.manage(bridge);
+            // Chats live in Observatory's own data folder, never in LOCAL's.
+            let data_dir = app.path().app_data_dir()?;
+            app.manage(chat_bridge::ChatState::open(&data_dir)?);
             app.manage(telemetry_bridge::SelfTest {
                 out: selftest_out.clone().map(Into::into),
                 started,

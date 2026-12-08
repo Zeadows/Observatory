@@ -3558,7 +3558,9 @@ dependencies = [
 name = "observatory-app"
 version = "0.0.1"
 dependencies = [
+ "observatory-chats",
  "observatory-core",
+ "observatory-ollama",
  "serde",
  "serde_json",
  "sysinfo",

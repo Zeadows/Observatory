@@ -7,6 +7,8 @@ description = "Observatory unified desktop app: Tauri 2 shell over the Rust core
 
 [dependencies]
 observatory-core = { path = "../../crates/observatory-core" }
+observatory-ollama = { path = "../../crates/observatory-ollama" }
+observatory-chats = { path = "../../crates/observatory-chats" }
 tauri = { version = "=2.13.0", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

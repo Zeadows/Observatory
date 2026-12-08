@@ -1,0 +1,132 @@
+//! The Chat page's Tauri commands: thin wrappers over [`ChatService`].
+//!
+//! Every command runs off the main thread (they touch the disk or Ollama). Errors reach the
+//! page as a rejected promise carrying a plain-English string. Turn events go to the page
+//! through the `onEvent` channel passed to `chat_send`, `chat_edit` and `chat_regenerate`.
+//! The contract is `docs/architecture/2026-12-09-phase2c-chat-contract.md`.
+
+use crate::chat_service::{ChatService, ModelsReply, Sink, SummaryDto};
+use observatory_chats::ChatStore;
+use observatory_ollama::{OllamaClient, StreamConfig};
+use serde_json::Value;
+use std::path::Path;
+use std::sync::Arc;
+use tauri::State;
+use tauri::ipc::Channel;
+
+/// Managed state: the one chat service of the app.
+pub struct ChatState(Arc<ChatService>);
+
+impl ChatState {
+    /// Opens (creating if needed) `<data_dir>/chats` and talks to Ollama on 127.0.0.1:11434.
+    pub fn open(data_dir: &Path) -> Result<Self, String> {
+        let store = ChatStore::open(data_dir).map_err(|e| e.to_string())?;
+        Ok(Self(Arc::new(ChatService::new(
+            store,
+            OllamaClient::default_local(),
+            StreamConfig::default(),
+        ))))
+    }
+}
+
+/// Runs `f` on a blocking thread so a slow disk or Ollama never stalls the window.
+async fn off_main<T: Send + 'static>(
+    state: &State<'_, ChatState>,
+    f: impl FnOnce(Arc<ChatService>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let service = Arc::clone(&state.0);
+    tauri::async_runtime::spawn_blocking(move || f(service))
+        .await
+        .map_err(|e| format!("The chat task failed: {e}"))?
+}
+
+fn sink(channel: Channel<Value>) -> Sink {
+    // A closed page is not a reason to stop the reply: it is still saved.
+    Box::new(move |event| {
+        let _ = channel.send(event);
+    })
+}
+
+#[tauri::command]
+pub async fn chat_models(state: State<'_, ChatState>) -> Result<ModelsReply, String> {
+    off_main(&state, |s| Ok(s.models())).await
+}
+
+#[tauri::command]
+pub async fn chats_list(
+    state: State<'_, ChatState>,
+    query: Option<String>,
+) -> Result<Vec<SummaryDto>, String> {
+    off_main(&state, move |s| s.list(query.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn chat_get(state: State<'_, ChatState>, id: String) -> Result<Value, String> {
+    off_main(&state, move |s| s.get(&id)).await
+}
+
+#[tauri::command]
+pub async fn chat_create(state: State<'_, ChatState>, model: String) -> Result<Value, String> {
+    off_main(&state, move |s| s.create(&model)).await
+}
+
+#[tauri::command]
+pub async fn chat_rename(
+    state: State<'_, ChatState>,
+    id: String,
+    title: String,
+) -> Result<SummaryDto, String> {
+    off_main(&state, move |s| s.rename(&id, &title)).await
+}
+
+#[tauri::command]
+pub async fn chat_delete(state: State<'_, ChatState>, id: String) -> Result<bool, String> {
+    off_main(&state, move |s| s.delete(&id)).await
+}
+
+#[tauri::command]
+pub async fn chat_send(
+    state: State<'_, ChatState>,
+    chat_id: Option<String>,
+    content: String,
+    model: String,
+    on_event: Channel<Value>,
+) -> Result<Value, String> {
+    off_main(&state, move |s| {
+        s.send(chat_id.as_deref(), &content, &model, sink(on_event))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn chat_edit(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    message_id: String,
+    content: String,
+    model: String,
+    on_event: Channel<Value>,
+) -> Result<Value, String> {
+    off_main(&state, move |s| {
+        s.edit(&chat_id, &message_id, &content, &model, sink(on_event))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn chat_regenerate(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    model: String,
+    on_event: Channel<Value>,
+) -> Result<Value, String> {
+    off_main(&state, move |s| {
+        s.regenerate(&chat_id, &model, sink(on_event))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn chat_stop(state: State<'_, ChatState>, chat_id: String) -> Result<bool, String> {
+    off_main(&state, move |s| Ok(s.stop(&chat_id))).await
+}

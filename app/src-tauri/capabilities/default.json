@@ -1,12 +1,22 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: core events plus Observatory's own read-only commands. No shell, fs or http plugins.",
+  "description": "Main window: core events plus Observatory's own commands (telemetry, chat). No shell, fs or http plugins.",
   "windows": ["main"],
   "permissions": [
     "core:event:default",
     "allow-telemetry-snapshot",
     "allow-telemetry-history",
-    "allow-selftest-report"
+    "allow-selftest-report",
+    "allow-chat-models",
+    "allow-chats-list",
+    "allow-chat-get",
+    "allow-chat-create",
+    "allow-chat-rename",
+    "allow-chat-delete",
+    "allow-chat-send",
+    "allow-chat-edit",
+    "allow-chat-regenerate",
+    "allow-chat-stop"
   ]
 }
