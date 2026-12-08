@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-export"
+description = "Enables the chat_export command without any pre-configured scope."
+commands.allow = ["chat_export"]
+
+[[permission]]
+identifier = "deny-chat-export"
+description = "Denies the chat_export command without any pre-configured scope."
+commands.deny = ["chat_export"]

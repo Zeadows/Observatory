@@ -302,7 +302,67 @@ impl Settings {
         }
         JsonValue::Object(o)
     }
+
+    /// Observatory's own switch (not LOCAL's): pause before each Developer-mode lookup and ask.
+    /// Off unless saved as `true`.
+    pub fn ask_before_lookup(&self) -> bool {
+        self.fields.get(ASK_BEFORE_LOOKUP) == Some(&JsonValue::Bool(true))
+    }
+
+    /// Observatory's own interface choices (not LOCAL's), cleaned: every known key present,
+    /// a saved value kept only when it is one of the allowed ones.
+    pub fn interface(&self) -> JsonObject {
+        let empty = JsonObject::new();
+        let saved = self
+            .fields
+            .get(INTERFACE)
+            .and_then(JsonValue::as_object)
+            .unwrap_or(&empty);
+        let mut o = JsonObject::new();
+        for (key, allowed, default) in INTERFACE_CHOICES {
+            let value = saved
+                .get(key)
+                .and_then(JsonValue::as_str)
+                .filter(|v| allowed.contains(v))
+                .unwrap_or(default);
+            o.insert(key, value);
+        }
+        o.insert(
+            "composerHint",
+            saved.get("composerHint") != Some(&JsonValue::Bool(false)),
+        );
+        o
+    }
+
+    /// What the app's pages get: LOCAL's keys ([`Settings::public_value`]) followed by
+    /// Observatory's own (`askBeforeLookup`, `interface`), always present and cleaned. LOCAL
+    /// ignores keys it does not know, so the file stays LOCAL-compatible.
+    pub fn app_value(&self) -> JsonValue {
+        let mut o = match self.public_value() {
+            JsonValue::Object(o) => o,
+            _ => JsonObject::new(),
+        };
+        o.insert(ASK_BEFORE_LOOKUP, self.ask_before_lookup());
+        o.insert(INTERFACE, self.interface());
+        JsonValue::Object(o)
+    }
 }
+
+/// Observatory's own top-level key: ask before each lookup (Developer mode).
+pub const ASK_BEFORE_LOOKUP: &str = "askBeforeLookup";
+/// Observatory's own top-level key: the Interface tab's choices.
+pub const INTERFACE: &str = "interface";
+/// The Interface tab's text choices: `(key, allowed values, default)`. `composerHint` (a
+/// switch, default on) is the one other key.
+pub const INTERFACE_CHOICES: [(&str, &[&str], &str); 3] = [
+    (
+        "textSize",
+        &["small", "default", "large", "larger"],
+        "default",
+    ),
+    ("density", &["comfortable", "compact"], "comfortable"),
+    ("sendKey", &["enter", "ctrl-enter"], "enter"),
+];
 
 /// `<data>/settings.json`. Safe to share between threads; updates never overlap.
 #[derive(Debug)]

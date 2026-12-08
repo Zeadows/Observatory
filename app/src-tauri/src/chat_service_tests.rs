@@ -84,7 +84,7 @@ fn service(addr: SocketAddr, dir: &TempDir) -> Arc<ChatService> {
 /// The chat as `chat_get` returns it (without the busy flag).
 fn stored_chat(svc: &ChatService, id: &str) -> Value {
     let reply = svc.get(id).unwrap();
-    assert_eq!(keys(&reply), ["busy", "chat"]);
+    assert_eq!(keys(&reply), ["asking", "busy", "chat"]);
     reply["chat"].clone()
 }
 
@@ -1078,6 +1078,7 @@ fn list_get_create_rename_and_delete() {
             "id",
             "message_count",
             "model",
+            "pinned",
             "snippet",
             "title",
             "updated_at"
@@ -1117,6 +1118,209 @@ fn list_get_create_rename_and_delete() {
     assert_eq!(svc.delete(&id), Ok(true));
     assert_eq!(svc.delete(&id), Ok(false));
     assert_eq!(svc.list(None).unwrap().len(), 1);
+}
+
+// ---- Pin, export, delete all, request bodies -------------------------------------------------
+
+#[test]
+fn pin_export_and_delete_all() {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 9)); // never contacted
+    let dir = TempDir::new();
+    let svc = service(addr, &dir);
+    let a = seeded(&svc, vec![user("First chat")]);
+    let b = seeded(&svc, vec![user("Second chat")]);
+    let before = stored_chat(&svc, a.id())["updatedAt"].clone();
+
+    // Pin: the row says so, the time does not move, unknown ids are refused.
+    let row = svc.pin(a.id(), true).unwrap();
+    assert!(row.pinned);
+    assert_eq!(stored_chat(&svc, a.id())["pinned"], true);
+    assert_eq!(stored_chat(&svc, a.id())["updatedAt"], before);
+    let list = svc.list(None).unwrap();
+    assert!(list.iter().any(|r| r.id == a.id() && r.pinned));
+    assert!(list.iter().any(|r| r.id == b.id() && !r.pinned));
+    assert!(!svc.pin(a.id(), false).unwrap().pinned);
+    assert!(stored_chat(&svc, a.id()).get("pinned").is_none());
+    assert_eq!(
+        svc.pin("0123456789abcdef01234567", true),
+        Err(NOT_FOUND.to_owned())
+    );
+    assert_eq!(svc.pin("../../x", true), Err("Invalid chat id".to_owned()));
+
+    // Export: only into <data>/exports, under a generated name, never overwriting.
+    svc.store().rename(a.id(), "Owls: a study/../x").unwrap();
+    let json_export = svc.export(a.id(), "json", None).unwrap();
+    let path = std::path::PathBuf::from(json_export["path"].as_str().unwrap());
+    assert_eq!(path.parent().unwrap(), dir.0.join("exports"));
+    let name = json_export["name"].as_str().unwrap();
+    assert!(
+        name.starts_with("owls-a-study-x-") && name.ends_with(".json"),
+        "{name}"
+    );
+    let on_disk = std::fs::read(&path).unwrap();
+    assert_eq!(
+        on_disk,
+        std::fs::read(dir.0.join("chats").join(format!("{}.json", a.id()))).unwrap(),
+        "a JSON export is the chat file byte for byte"
+    );
+    assert_eq!(
+        json_export["text"].as_str().unwrap().as_bytes(),
+        &on_disk[..]
+    );
+    let again = svc.export(a.id(), "json", None).unwrap();
+    assert_ne!(again["path"], json_export["path"], "never overwrites");
+    let md = svc.export(a.id(), "markdown", Some("# Owls\n")).unwrap();
+    assert!(md["name"].as_str().unwrap().ends_with(".md"));
+    assert_eq!(md["text"], Value::Null);
+    assert_eq!(
+        std::fs::read_to_string(md["path"].as_str().unwrap()).unwrap(),
+        "# Owls\n"
+    );
+    for (format, text, message) in [
+        ("markdown", None, "A Markdown export needs its text"),
+        (
+            "json",
+            Some("x"),
+            "A JSON export is the chat file itself; send no text",
+        ),
+        ("html", None, "Format must be one of: markdown, json"),
+    ] {
+        assert_eq!(svc.export(a.id(), format, text), Err(message.to_owned()));
+    }
+    let big = "x".repeat(20 * 1024 * 1024 + 1);
+    assert_eq!(
+        svc.export(a.id(), "markdown", Some(&big)),
+        Err("That export is too big (max 20 MB)".to_owned())
+    );
+
+    // Delete all: LOCAL's confirmation text, then every chat goes.
+    assert_eq!(
+        svc.delete_all("delete all"),
+        Err("Confirmation text missing".to_owned())
+    );
+    assert_eq!(svc.list(None).unwrap().len(), 2);
+    assert_eq!(svc.delete_all("DELETE ALL").unwrap()["deleted"], 2);
+    assert!(svc.list(None).unwrap().is_empty());
+    // Exports are the owner's files: they stay.
+    assert!(path.exists());
+}
+
+#[test]
+fn delete_all_waits_for_a_running_reply() {
+    let fake = ollama(false, hanging_chat);
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let (sink, rx) = channel();
+    let start = svc.send(None, "Hello", "qwen3:8b", sink).unwrap();
+    until_type(&rx, "text_delta");
+    assert_eq!(
+        svc.delete_all("DELETE ALL"),
+        Err("Stop the running reply first".to_owned())
+    );
+    let id = start["chat"]["id"].as_str().unwrap().to_owned();
+    svc.stop(&id);
+    until_saved(&rx);
+    wait_until_free(&svc, &id);
+    assert_eq!(svc.delete_all("DELETE ALL").unwrap()["deleted"], 1);
+}
+
+/// Copy request (JSON): the rebuilt body is exactly what Ollama received, system prompt,
+/// thinking and options included, for a first reply and for one with history.
+#[test]
+fn request_bodies_are_rebuilt_exactly_as_sent() {
+    let fake = ollama(true, happy_chat);
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    settings_store(&svc)
+        .update(|s| s.set("systemPrompt", "Be brief."))
+        .unwrap();
+    set_prefs(
+        &svc,
+        "qwen3:8b",
+        json!({"think": true, "options": {"temperature": 0.5}}),
+    );
+    let (sink, rx) = channel();
+    svc.send(None, "Hello", "qwen3:8b", sink).unwrap();
+    let first = until_saved(&rx);
+    let chat_id = first[0]["chat"]["id"].as_str().unwrap().to_owned();
+    let (sink, rx) = channel();
+    svc.send(Some(&chat_id), "And again", "qwen3:8b", sink)
+        .unwrap();
+    let second = until_saved(&rx);
+    let bodies = fake.chat_bodies();
+    assert_eq!(bodies.len(), 2);
+    for (events, sent) in [(&first, &bodies[0]), (&second, &bodies[1])] {
+        let id = events.last().unwrap()["message"]["id"].as_str().unwrap();
+        let rebuilt = svc.request_body(&chat_id, id).unwrap();
+        assert_eq!(rebuilt["exact"], true, "{rebuilt}");
+        assert_eq!(rebuilt["notes"], json!([]));
+        let rounds = rebuilt["rounds"].as_array().unwrap();
+        assert_eq!(rounds.len(), 1);
+        let body: Value = serde_json::from_str(rounds[0]["json"].as_str().unwrap()).unwrap();
+        assert_eq!(&body, sent);
+    }
+    // What came back is recorded per request.
+    let round = &second.last().unwrap()["message"]["request"]["rounds"][0];
+    assert_eq!(round["doneReason"], "stop");
+    assert_eq!(round["promptTokens"], 12);
+    assert_eq!(round["outputTokens"], 50);
+    assert_eq!(round["evalMs"], 1000);
+    assert_eq!(round["promptEvalMs"], 200);
+    assert_eq!(round["ollamaTotalMs"], 3000);
+    // Refusals.
+    let user_id = second[0]["userMessage"]["id"].as_str().unwrap();
+    assert_eq!(
+        svc.request_body(&chat_id, user_id),
+        Err(crate::request_body::NO_RECORD.to_owned())
+    );
+    assert_eq!(
+        svc.request_body(&chat_id, "0123456789abcdef"),
+        Err("That reply is not in this chat".to_owned())
+    );
+    assert_eq!(
+        svc.request_body(&chat_id, "x"),
+        Err("Invalid message id".to_owned())
+    );
+}
+
+/// Images are never copied: the rebuilt body names each image and its size instead, and is
+/// otherwise exactly what was sent.
+#[test]
+fn request_bodies_show_images_as_placeholders_never_their_data() {
+    let fake = FakeOllama::start(|req, s| match req.path.as_str() {
+        "/api/show" => json_reply(
+            s,
+            200,
+            &crate::test_support::show_reply_with(&["completion", "vision"]),
+        ),
+        "/api/chat" => happy_chat(s),
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    });
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let mut png = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
+    png.extend_from_slice(b"IHDR");
+    png.extend_from_slice(&[0, 0, 0, 2, 0, 0, 0, 2, 8, 6, 0, 0, 0]);
+    png.extend(std::iter::repeat_n(7u8, 3000));
+    let data = observatory_chats::base64::encode(&png);
+    let added = crate::upload_service::add(svc.uploads(), "cat.png", &data, None).unwrap();
+    let upload_id = added["attachment"]["id"].as_str().unwrap().to_owned();
+    let (sink, rx) = channel();
+    svc.send_with_files(None, "What is this?", "qwen3:8b", &[upload_id], sink)
+        .unwrap();
+    let events = until_saved(&rx);
+    let chat_id = events[0]["chat"]["id"].as_str().unwrap();
+    let reply_id = events.last().unwrap()["message"]["id"].as_str().unwrap();
+    let rebuilt = svc.request_body(chat_id, reply_id).unwrap();
+    assert_eq!(rebuilt["exact"], true, "{rebuilt}");
+    assert_eq!(rebuilt["imagesHidden"], 1);
+    let text = rebuilt["rounds"][0]["json"].as_str().unwrap();
+    assert!(!text.contains(&data[..40]), "no image data in the copy");
+    let body: Value = serde_json::from_str(text).unwrap();
+    let mut sent = fake.chat_bodies()[0].clone();
+    assert_eq!(sent["messages"][0]["images"][0], data);
+    sent["messages"][0]["images"][0] = json!("<image: cat.png, 3 KiB>");
+    assert_eq!(body, sent);
 }
 
 /// Read-only: lists the models of the real local Ollama. Never chats, loads or unloads.

@@ -73,6 +73,15 @@ export async function runChatSelftest({ tauri, mode, monitor }) {
     await waitFor('the chat in the list', () => $('#chat-list .chat-item-title'));
     out.chat_list_titles = [...document.querySelectorAll('#chat-list .chat-item-title')].map((n) => n.textContent);
 
+    // 3b. "What was sent" › Copy request (JSON): the core rebuilds the exact body it sent.
+    const chatId = $('#chat-list .chat-item.active')?.dataset.id;
+    try {
+      if (!chatId || !reply.dataset.id) throw new Error('the reply or its chat has no id');
+      out.request_body = await tauri.core.invoke('chat_request_body', { chatId, messageId: reply.dataset.id });
+    } catch (err) {
+      out.request_body = { error: String(err?.message ?? err) };
+    }
+
     // 4. Settings, with the log folder row that the About card shows.
     await open('settings');
     await waitFor('the Settings page to render', () => {

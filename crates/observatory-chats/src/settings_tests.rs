@@ -273,3 +273,52 @@ fn extra_stats_follow_locals_keys() {
     });
     assert!(none.stats().is_none(), "no stats, no extras");
 }
+
+#[test]
+fn observatory_keys_are_cleaned_and_kept_out_of_locals_shape() {
+    // Defaults when nothing is saved.
+    let s = Settings::default();
+    assert!(!s.ask_before_lookup());
+    let ui = s.interface();
+    let pairs: Vec<(&str, String)> = ui.iter().map(|(k, v)| (k, v.to_pretty_string())).collect();
+    assert_eq!(
+        pairs,
+        [
+            ("textSize", "\"default\"".to_owned()),
+            ("density", "\"comfortable\"".to_owned()),
+            ("sendKey", "\"enter\"".to_owned()),
+            ("composerHint", "true".to_owned()),
+        ]
+    );
+    // Bad values fall back one by one; good ones are kept; unknown inner keys are dropped.
+    let saved = JsonValue::parse(
+        r#"{"askBeforeLookup": true, "interface": {"textSize": "huge", "density": "compact", "sendKey": "ctrl-enter", "composerHint": false, "other": 1}}"#,
+    )
+    .unwrap();
+    let s = Settings::clean(&saved);
+    assert!(s.ask_before_lookup());
+    let ui = s.interface();
+    let text = |k: &str| ui.get(k).and_then(JsonValue::as_str).map(str::to_owned);
+    assert_eq!(text("textSize").as_deref(), Some("default"));
+    assert_eq!(text("density").as_deref(), Some("compact"));
+    assert_eq!(text("sendKey").as_deref(), Some("ctrl-enter"));
+    assert_eq!(
+        ui.get("composerHint").and_then(JsonValue::as_bool),
+        Some(false)
+    );
+    assert!(ui.get("other").is_none());
+    // LOCAL's shape leaves them out; the app's shape has them after LOCAL's keys.
+    assert!(
+        s.public_value()
+            .as_object()
+            .unwrap()
+            .get("interface")
+            .is_none()
+    );
+    let app = s.app_value();
+    let keys: Vec<&str> = app.as_object().unwrap().iter().map(|(k, _)| k).collect();
+    assert_eq!(&keys[keys.len() - 2..], ["askBeforeLookup", "interface"]);
+    // A non-boolean ask switch is off.
+    let s = Settings::clean(&JsonValue::parse(r#"{"askBeforeLookup": "yes"}"#).unwrap());
+    assert!(!s.ask_before_lookup());
+}

@@ -151,7 +151,7 @@ export function liveMessage(turn, { model = null, interrupted = false } = {}) {
     stats: turn.stats,
     interrupted,
     ...(turn.skills.length ? { skills: turn.skills } : {}),
-    ...(turn.lookups.length ? { lookups: turn.lookups.filter((l) => l.status !== 'running') } : {}),
+    ...(turn.lookups.length ? { lookups: turn.lookups.filter((l) => l.status !== 'running' && l.status !== 'asking') } : {}),
   };
 }
 
@@ -162,6 +162,8 @@ export function liveMessage(turn, { model = null, interrupted = false } = {}) {
 export function liveStatusText(turn, { stopping = false, showReasoning = true } = {}) {
   if (stopping) return 'Stopping…';
   if (turn.notice) return turn.notice;
+  // "Ask before each lookup": the reply is paused on the Allow / Deny card above.
+  if (turn.lookups?.some((l) => l.status === 'asking')) return 'Paused: allow or deny the lookup above';
   if (turn.phase === 'reasoning') {
     // With reasoning shown, the reasoning block above says it already.
     return showReasoning ? '' : 'Thinking (hidden; turn on "Show reasoning" in Settings to see it)';

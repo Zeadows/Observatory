@@ -51,6 +51,11 @@ impl Round {
             "promptTokens": s.prompt_tokens,
             "outputTokens": s.output_tokens,
             "finish": self.finish.map(finish_text),
+            // What came back, as Ollama reported it.
+            "doneReason": s.done_reason,
+            "promptEvalMs": s.prompt_eval_ms,
+            "evalMs": s.eval_ms,
+            "ollamaTotalMs": s.total_ms,
         })
     }
 }
@@ -204,6 +209,15 @@ pub struct RequestRecord {
     pub rounds: Vec<Round>,
     pub total_ms: u64,
     pub context_limit: Option<u64>,
+    /// Whether the model could see images (decides how image attachments were sent).
+    pub vision: bool,
+    /// The skill named by `/name` (the model's copy of the last message had it replaced).
+    pub slash: Option<String>,
+    /// Every tool definition offered in any round, once each, as sent.
+    pub tool_defs: Vec<Value>,
+    /// The tool calls and results sent back, all rounds (round N sent the first
+    /// `extraMessages` of them).
+    pub extra: Vec<Value>,
 }
 
 impl RequestRecord {
@@ -225,7 +239,29 @@ impl RequestRecord {
             "messages": self.messages,
             "rounds": self.rounds.iter().map(Round::to_value).collect::<Vec<_>>(),
             "totalMs": self.total_ms,
+            // Enough to rebuild each request body exactly (see crate::request_body).
+            "vision": self.vision,
+            "slash": self.slash,
+            "toolDefs": self.tool_defs,
+            "extra": self.extra,
         })
+    }
+
+    /// Notes each tool definition of a request, the first time its name is seen.
+    pub fn note_tools(&mut self, request: &Value) {
+        let Some(tools) = request.get("tools").and_then(Value::as_array) else {
+            return;
+        };
+        for t in tools {
+            let name = t.pointer("/function/name").and_then(Value::as_str);
+            let known = self
+                .tool_defs
+                .iter()
+                .any(|d| d.pointer("/function/name").and_then(Value::as_str) == name);
+            if !known {
+                self.tool_defs.push(t.clone());
+            }
+        }
     }
 
     /// The record as stored, at most [`MAX_RECORD_BYTES`] long.
@@ -271,6 +307,15 @@ pub fn bounded(mut v: Value) -> Value {
         }
     }
     notes.push("the starts of files and tool results were left out");
+    // 1b. The tool results sent back (the reply's lookups and skills keep them).
+    if size(&v) > MAX_RECORD_BYTES
+        && v.get("extra")
+            .and_then(Value::as_array)
+            .is_some_and(|e| !e.is_empty())
+    {
+        v["extra"] = Value::Null;
+        notes.push("the tool results sent back are not kept here");
+    }
     // 2. The system prompt's text (its length and parts stay).
     if size(&v) > MAX_RECORD_BYTES
         && let Some(system) = v.get_mut("system").and_then(Value::as_object_mut)
@@ -326,6 +371,8 @@ pub fn bounded(mut v: Value) -> Value {
             "options",
             "contextLimit",
             "totalMs",
+            "vision",
+            "slash",
         ];
         let mut small = Map::new();
         for k in keep {

@@ -91,7 +91,7 @@ impl SkillsService {
     }
 
     fn public_settings(settings: &Settings) -> Value {
-        settings.public_value().to_serde_json()
+        settings.app_value().to_serde_json()
     }
 
     /// LOCAL's `GET /api/skills`: every skill with its switch and token cost, CORE.md, and what

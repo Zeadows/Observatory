@@ -33,8 +33,44 @@ function pre(text, className = 'preview-text sent-pre') {
   return p;
 }
 
-/** Opens the view for the stored reply `msg`. */
-export function openSentView(msg) {
+export const IMAGE_NOTE = 'Pictures appear as placeholders such as <image: photo.png, 120 KiB>: '
+  + 'their data was sent to the model but is never copied here.';
+
+/**
+ * "Copy request (JSON)" for one round: the exact body sent to Ollama's /api/chat, rebuilt by the
+ * core (`chat_request_body`). `load()` resolves that command's answer (fetched once per dialog).
+ */
+function copyRequestButton(load, roundIndex, onBody) {
+  const wrap = el('div', 'sent-copy');
+  const b = el('button', 'btn btn-small', 'Copy request (JSON)');
+  b.type = 'button';
+  b.title = 'The exact body sent to Ollama’s /api/chat for this request. ' + IMAGE_NOTE;
+  const status = el('span', 'sent-copy-status');
+  status.setAttribute('role', 'status');
+  b.addEventListener('click', async () => {
+    b.disabled = true;
+    status.textContent = 'Rebuilding…';
+    try {
+      const body = await load();
+      onBody(body);
+      const r = (body.rounds ?? []).find((x) => x.round === roundIndex + 1);
+      if (!r) throw new Error('That request is not in the record');
+      await navigator.clipboard.writeText(r.json);
+      status.textContent = `Copied · ${charsText(r.chars ?? r.json.length)}${body.exact ? '' : ' · may differ, see the note above'}`;
+    } catch (err) {
+      status.textContent = `Could not copy: ${typeof err === 'string' ? err : err?.message ?? err}`;
+    }
+    b.disabled = false;
+  });
+  wrap.append(b, status);
+  return wrap;
+}
+
+/**
+ * Opens the view for the stored reply `msg`. `requestBody()` (optional) asks the core for the
+ * exact request bodies; without it there is no copy button (a reply not saved yet).
+ */
+export function openSentView(msg, { requestBody = null } = {}) {
   const view = sentView(msg.request);
   const { dlg, body, close } = previewShell('What was sent', 'Exactly what this reply asked the model, as stored with the reply.', { className: 'sent-dialog' });
   if (!view) {
@@ -86,6 +122,31 @@ export function openSentView(msg) {
   ms.append(list);
 
   const rs = section(body, view.rounds.length > 1 ? 'Requests and tool rounds' : 'Request');
+  let loadBody = null;
+  if (requestBody) {
+    rs.append(el('p', 'sent-sub', `“Copy request (JSON)” copies the exact body sent to Ollama’s /api/chat. ${IMAGE_NOTE}`));
+    const how = el('p', 'sent-sub sent-how');
+    how.hidden = true;
+    const warn = el('p', 'set-note set-note-warn');
+    warn.hidden = true;
+    rs.append(how, warn);
+    let promise = null;
+    loadBody = () => {
+      promise ??= Promise.resolve(requestBody()).catch((err) => {
+        promise = null;
+        throw err;
+      });
+      return promise;
+    };
+    const showBody = (b) => {
+      how.textContent = `Stored with the reply: ${(b.stored ?? []).join('; ')}. Rebuilt now: ${(b.rebuilt ?? []).join('; ')}.`;
+      how.hidden = false;
+      const notes = Array.isArray(b.notes) ? b.notes : [];
+      warn.textContent = notes.length ? `This copy may not match exactly: ${notes.join(' ')}` : '';
+      warn.hidden = !notes.length;
+    };
+    view.rounds.forEach((_, i) => { view.rounds[i].copy = () => copyRequestButton(loadBody, i, showBody); });
+  }
   view.rounds.forEach((r, i) => {
     const box = el('div', 'sent-round');
     const head = el('div', 'sent-round-head');
@@ -93,7 +154,15 @@ export function openSentView(msg) {
     if (r.finish) head.append(el('span', 'tag', r.finish));
     box.append(head);
     for (const line of r.lines) box.append(el('p', 'sent-detail', line));
-    if (r.timing) box.append(el('p', 'sent-detail num', r.timing));
+    if (r.cameBack.length) {
+      const back = el('div', 'sent-back');
+      back.append(el('p', 'sent-back-title', 'What came back'));
+      facts(back, r.cameBack);
+      box.append(back);
+    } else if (r.timing) {
+      box.append(el('p', 'sent-detail num', r.timing));
+    }
+    if (r.copy) box.append(r.copy());
     if (r.calls.length) {
       const ul = el('ul', 'sent-calls');
       for (const c of r.calls) {

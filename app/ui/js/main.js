@@ -9,6 +9,8 @@ import { startSettings } from './pages/settings.js';
 import { settingsApi, createSettings, applyCachedTheme } from './settings/store.js';
 import { renderRoadmap } from './pages/roadmap.js';
 import { runChatSelftest } from './selftest.js';
+import { applyInterface, applyCachedInterface } from './settings/interface.js';
+import { startLoadedCard } from './pages/loadedcard.js';
 
 const tauri = window.__TAURI__;
 
@@ -20,6 +22,7 @@ function showError(message) {
 
 async function start() {
   applyCachedTheme(); // the last theme at once, before the settings arrive from the core
+  applyCachedInterface(); // text size, density and send key, likewise
   renderRoadmap();
   startShell();
   if (!tauri?.core) {
@@ -29,6 +32,7 @@ async function start() {
   // Settings and Chat first: they need no telemetry, so a Monitor failure must not take them
   // down. Loading the settings never throws (a failure is shown on the Settings page).
   const settings = createSettings(settingsApi(tauri));
+  settings.onChange((s) => { if (s) applyInterface(s); });
   const loaded = settings.load();
   try {
     const chat = startChat(tauri, settings);
@@ -48,7 +52,15 @@ async function start() {
   // Asked once: the core says whether this is a self-test run (never true for the owner).
   const mode = (await tauri.core.invoke('selftest_mode').catch(() => null)) ?? { chat: false };
   const monitor = await startMonitor(tauri, { onError: showError, autoReport: !mode.chat });
-  registerPage('monitor', monitor);
+  // The "Loaded models" card refreshes only while the Monitor is shown.
+  const loadedCard = startLoadedCard(settings.api);
+  registerPage('monitor', {
+    ...monitor,
+    setActive(on) {
+      monitor.setActive(on);
+      loadedCard.setActive(on);
+    },
+  });
   addActions(monitor.actions);
   if (mode.chat) runChatSelftest({ tauri, mode, monitor });
 }

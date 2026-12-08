@@ -42,7 +42,7 @@ fn io_text(e: &std::io::Error, path: &Path) -> String {
 }
 
 fn public(settings: &Settings) -> Value {
-    settings.public_value().to_serde_json()
+    settings.app_value().to_serde_json()
 }
 
 fn folders_value(list: &[String]) -> JsonValue {

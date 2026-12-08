@@ -62,6 +62,20 @@
 //   'browse'   with 'dev': open "Attach from folders" inside the first folder
 //   'skilloff' a skill and a group are switched off (the reset button is live)
 //   'skilledit'  with 'sskills': open the editor on the first skill
+// Final-review features (pin, export, find, Interface, ask before each lookup, fit check):
+//   'pinned'   two chats are pinned (the "Pinned" group at the top of the list)
+//   'export'   with 'open': open "Export chat…"; 'exported' also presses Export (Markdown)
+//   'findbar'  with 'open': press Ctrl+F and type "own" (matches highlighted, "1 of N")
+//   'ask'      as 'send' in Developer mode: the model wants to read a file and the reply pauses
+//              on the Allow / Deny card ('allow' then presses Allow)
+//   'askwait'  with 'busy' + 'open': the waiting reply (after a reload) is asking (chat_get asking)
+//   'sentcopy' with 'tools' + 'open' + 'sent': press the first "Copy request (JSON)"
+//   'askon'    Settings has "Ask before each lookup" on
+//   'large' / 'compact' / 'ctrlenter' / 'nohint'   Interface: text size large, compact density,
+//              Ctrl+Enter sends, the key hint is off
+//   'deleteall'  with 'sdata': open "Delete all chats" and type DELETE ALL
+//   'shortcuts'  open the palette, pick "Keyboard shortcuts"
+//   'unload'   on the Monitor: press Unload on the first loaded model (the confirmation)
 (() => {
   const [MODE, ...FLAGS] = (window.__MOCK_MODE__ || 'live').split('+');
   const has = (f) => FLAGS.includes(f);
@@ -171,14 +185,24 @@
     localStorage.removeItem('observatory.import.path');
     localStorage.setItem('settings.tab', tab);
     localStorage.removeItem('observatory.theme');
+    localStorage.removeItem('observatory.interface');
   } catch { /* preview only */ }
+  // The preview's clipboard may refuse; the app's never asks for permission.
+  try { if (navigator.clipboard) navigator.clipboard.writeText = async () => {}; } catch { /* preview only */ }
   const settings = {
     theme: has('light') ? 'light' : has('dark') ? 'dark' : 'system',
     systemPrompt: has('prompt') ? 'Answer in British English. Keep replies short unless I ask for detail.' : '',
     showReasoning: has('reasoning'),
     model: 'qwen3:8b',
-    mode: has('dev') ? 'developer' : 'chat',
-    allowedFolders: has('dev') || has('sdev') ? ['C:\\Users\\sam\\projects\\observatory', 'D:\\notes\\recipes'] : [],
+    mode: has('dev') || has('ask') ? 'developer' : 'chat',
+    askBeforeLookup: has('askon') || has('ask'),
+    interface: {
+      textSize: has('large') ? 'large' : 'default',
+      density: has('compact') ? 'compact' : 'comfortable',
+      sendKey: has('ctrlenter') ? 'ctrl-enter' : 'enter',
+      composerHint: !has('nohint'),
+    },
+    allowedFolders: has('dev') || has('sdev') || has('ask') ? ['C:\\Users\\sam\\projects\\observatory', 'D:\\notes\\recipes'] : [],
     maxLookups: has('sdev') ? 6 : 10,
     skills: { enabled: true, off: has('skilloff') ? ['sql'] : [], offGroups: has('skilloff') ? ['writing'] : [] },
     perModel: {
@@ -191,18 +215,22 @@
     'qwen3:8b': { name: 'qwen3:8b', family: 'qwen3', parameterSize: '8.2B', quantization: 'Q4_K_M', format: 'gguf', maxContext: 40960,
       configuredContext: 8192, parameters: { temperature: 0.6, top_p: 0.95, top_k: 20, repeat_penalty: 1 },
       capabilities: ['completion', 'tools', 'thinking'], vision: false, tools: true, thinking: true, knownSha256: null,
-      contextBudget: 12288, cardDefaults: null, note: null },
+      contextBudget: 12288, cardDefaults: null, note: null,
+      shape: { layers: 36, heads: 32, kvHeads: 8, embedding: 4096, keyLength: 128, valueLength: 128 } },
     'llama3.2:3b': { name: 'llama3.2:3b', family: 'llama', parameterSize: '3.2B', quantization: 'Q4_K_M', format: 'gguf', maxContext: 131072,
       configuredContext: null, parameters: {}, capabilities: ['completion', 'tools'], vision: false, tools: true, thinking: false,
       knownSha256: null, contextBudget: null, cardDefaults: null, note: null },
     'gemma3:12b': { name: 'gemma3:12b', family: 'gemma3', parameterSize: '12.2B', quantization: 'Q4_K_M', format: 'gguf', maxContext: 131072,
       configuredContext: null, parameters: {}, capabilities: ['completion', 'vision'], vision: true, tools: false, thinking: false,
       knownSha256: null, contextBudget: null, cardDefaults: { temperature: 1, top_p: 0.95, top_k: 64 },
-      note: 'Gemma models follow the system prompt loosely; put key rules in your message too.' },
+      note: 'Gemma models follow the system prompt loosely; put key rules in your message too.',
+      shape: { layers: 48, heads: 16, kvHeads: 8, embedding: 3840, keyLength: 256, valueLength: 256 } },
   };
+  // llama3.2:3b has no shape here, so its fit check uses the rough rule.
+  DETAILS['llama3.2:3b'].shape = { layers: null, heads: null, kvHeads: null, embedding: null, keyLength: null, valueLength: null };
   let loadedModels = MODE === 'offline' ? [] : [
     { name: 'qwen3:8b', size: 6.1e9, sizeVram: 6.1e9, contextLength: 8192, expiresAt: iso(now + 4 * 60e3) },
-    { name: 'llama3.2:3b', size: 2.9e9, sizeVram: 2.9e9, contextLength: 4096, expiresAt: iso(now + 2 * 60e3) },
+    { name: 'llama3.2:3b', size: 2.9e9, sizeVram: 2.2e9, contextLength: 4096, expiresAt: iso(now + 2 * 60e3 + 25e3) },
   ];
   // ---- skills and Developer mode (skills_* / dev_*) ----
   const CORE_TEXT = '# CORE\n\nWork carefully and say what you did not check.\nAnswer in plain words. Ask when a request is unclear.\nNever invent file contents: read them first.';
@@ -268,8 +296,9 @@
   const clone = () => structuredClone(settings);
   function saveSettings(changes) {
     for (const [k, v] of Object.entries(changes ?? {})) {
-      if (!['theme', 'systemPrompt', 'showReasoning', 'model', 'mode', 'maxLookups'].includes(k)) return reject(`Unknown field: ${k}`);
-      settings[k] = v;
+      if (!['theme', 'systemPrompt', 'showReasoning', 'model', 'mode', 'maxLookups', 'askBeforeLookup', 'interface'].includes(k)) return reject(`Unknown field: ${k}`);
+      if (k === 'interface') settings.interface = { ...settings.interface, ...v };
+      else settings[k] = v;
     }
     return clone();
   }
@@ -416,7 +445,11 @@
   }) : Promise.resolve(null);
 
   const summary = (c, snippet = null) => ({ id: c.id, title: c.title, model: c.model, updated_at: c.updatedAt, created_at: c.createdAt,
-    message_count: c.messages.length, snippet });
+    message_count: c.messages.length, snippet, pinned: c.pinned === true });
+  if (has('pinned')) {
+    for (const c of store.values()) if (['Sourdough starter schedule', 'Budget spreadsheet formulas'].includes(c.title)) c.pinned = true;
+  }
+  let askWaiting = null; // the paused lookup ('ask'): { chatId, id, answer(allow) }
   const sorted = () => [...store.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const running = new Map(); // chat id → { cancel() }
 
@@ -428,6 +461,11 @@
   function play(c, ch, { userMessage, replacedId }) {
     const assistantId = msgId();
     const events = [{ type: 'start', chat: summary(c), userMessage, replacedId, assistantId }, { type: 'turn_started' }];
+    if (has('ask')) {
+      const args = { path: 'crates/core/src/own.rs' };
+      events.push({ type: 'lookup', lookup: { id: 'lkask0000000001', tool: 'read_file', args, status: 'asking', askedAt: iso(Date.now() - 12e3), timeoutSecs: 300 } });
+      events.push({ type: 'halt-ask', args });
+    }
     for (const part of THINKING.match(/.{1,24}/gs)) events.push({ type: 'reasoning_delta', text: part });
     const halt = has('think') ? events.length : null;
     const chunks = ANSWER.match(/[\s\S]{1,18}/g);
@@ -463,6 +501,18 @@
         ? 'The model ran out of memory (CUDA error: out of memory). Close other GPU programs or pick a smaller model.' : null);
       if (i === halt) return;
       const ev = events[i++];
+      if (ev.type === 'halt-ask') {
+        // Waits for chat_lookup_answer, as the core does.
+        askWaiting = { chatId: c.id, id: 'lkask0000000001', answer(allow) {
+          askWaiting = null;
+          const base = { id: 'lkask0000000001', tool: 'read_file', args: ev.args, status: 'done' };
+          ch.onmessage({ type: 'lookup', lookup: allow
+            ? { ...base, ok: true, path: 'C:\\Users\\sam\\projects\\observatory\\crates\\core\\src\\own.rs', summary: 'own.rs (3 lines)', output: 'pub fn take(s: String) -> usize {\n    s.len()\n}\n' }
+            : { ...base, ok: false, path: null, summary: 'Not run: you chose Deny', output: 'Refused: the user did not allow this lookup, so it was not run. Answer with what you have, or ask the user.' } });
+          step();
+        } };
+        return;
+      }
       if (ev.type === 'halt-mid') {
         if (has('mid') || has('stop')) {
           if (has('stop')) setTimeout(() => document.querySelector('#chat-send')?.click(), 0);
@@ -502,7 +552,53 @@
         const c = store.get(a.id);
         // 'busy': the newest chat stays busy (a reply started before a reload); the page polls.
         const busy = Boolean(c) && (running.has(c.id) || (has('busy') && c === sorted()[0]));
-        return { chat: c ? structuredClone(c) : null, busy };
+        const asking = busy && has('askwait') ? { id: 'lkwait000000001', tool: 'search_text', args: { path: 'crates', query: 'fn borrow' },
+          status: 'asking', askedAt: iso(Date.now() - 95e3), timeoutSecs: 300 }
+          : askWaiting && c && askWaiting.chatId === c.id ? { id: askWaiting.id, tool: 'read_file', args: { path: 'crates/core/src/own.rs' }, status: 'asking', askedAt: iso(Date.now() - 12e3), timeoutSecs: 300 }
+            : null;
+        return { chat: c ? structuredClone(c) : null, busy, asking };
+      }
+      case 'chat_pin': {
+        const c = store.get(a.id);
+        if (!c) return reject('That chat no longer exists.');
+        if (a.pinned) c.pinned = true; else delete c.pinned;
+        return summary(c);
+      }
+      case 'chat_export': {
+        const c = store.get(a.id);
+        if (!c) return reject('That chat no longer exists.');
+        const slug = c.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'chat';
+        const ext = a.format === 'json' ? 'json' : 'md';
+        const name = `${slug}-2026-12-09-143205.${ext}`;
+        const folder = 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\exports';
+        const text = a.format === 'json' ? JSON.stringify(c, null, 2) : a.text;
+        return { path: `${folder}\\${name}`, folder, name, bytes: new TextEncoder().encode(text).length, text: a.format === 'json' ? text : null };
+      }
+      case 'chats_delete_all': {
+        if (a.confirm !== 'DELETE ALL') return reject('Confirmation text missing');
+        const n = store.size;
+        store.clear();
+        return { deleted: n };
+      }
+      case 'chat_request_body': {
+        const c = store.get(a.chatId);
+        const m = c?.messages.find((x) => x.id === a.messageId);
+        if (!m?.request) return reject('This reply was written before Observatory kept a record of what was sent, so its request can\'t be rebuilt.');
+        const rounds = m.request.rounds.map((r, i) => {
+          const body = { model: m.request.model, messages: [{ role: 'system', content: m.request.system.text }, { role: 'user', content: 'Explain Rust ownership simply, with a tiny example.' },
+            { role: 'user', content: 'And what happens when I clone instead?', images: ['<image: whiteboard.png, 412 KiB>'] }],
+          stream: true, think: m.request.think, options: m.request.options, ...(r.toolsOffered.length ? { tools: r.toolsOffered.map((name) => ({ type: 'function', function: { name } })) } : {}) };
+          const json = JSON.stringify(body, null, 2);
+          return { round: i + 1, chars: json.length, json };
+        });
+        return { messageId: m.id, exact: true, notes: [], imagesHidden: 1, rounds,
+          stored: ['the model, system prompt, options and thinking switch', 'the tools offered in each request', 'the tool calls and results sent back between requests'],
+          rebuilt: ['the conversation, from this chat and its attached files'] };
+      }
+      case 'chat_lookup_answer': {
+        if (!askWaiting || askWaiting.id !== a.lookupId) return false;
+        askWaiting.answer(a.allow);
+        return true;
       }
       case 'settings_get': return clone();
       case 'settings_save': return saveSettings(a.changes);
@@ -798,7 +894,61 @@
       const openEdit = (tries = 60) => (edit() ? edit().click() : tries > 0 && later(5, () => openEdit(tries - 1)));
       later(60, () => openEdit());
     }
-    if (has('rename')) later(60, () => document.querySelector('.chat-item .icon-btn')?.click());
+    const until = (find, act, tries = 80) => {
+      const t = find();
+      if (t) act(t);
+      else if (tries > 0) later(10, () => until(find, act, tries - 1));
+    };
+    if (has('open') && has('export')) {
+      later(120, () => {
+        const id = document.querySelector('.chat-item.active')?.dataset.id;
+        const b = document.querySelector(`.chat-item[data-id="${id}"] .icon-btn[aria-label^="Export"]`);
+        b?.click();
+        if (has('exported')) later(30, () => document.querySelector('.export-dialog .btn-primary')?.click());
+      });
+    }
+    if (has('open') && has('findbar')) {
+      later(150, () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }));
+        const input = document.querySelector('.find-input');
+        input.value = 'own';
+        input.dispatchEvent(new Event('input'));
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      });
+    }
+    if (has('ask')) {
+      later(25, () => {
+        const input = document.querySelector('#chat-input');
+        input.value = 'What does take() in own.rs do?';
+        input.dispatchEvent(new Event('input'));
+        document.querySelector('#chat-send').click();
+        if (has('allow')) until(() => document.querySelector('.ask-card .btn-primary'), (b) => b.click());
+      });
+    }
+    if (has('open') && has('tools') && has('sent') && has('sentcopy')) {
+      until(() => document.querySelector('.sent-copy .btn'), (b) => b.click());
+    }
+    if (has('sdata') && has('deleteall')) {
+      until(() => [...document.querySelectorAll('#settings-panel-data .btn-danger')].find((b) => b.textContent.startsWith('Delete all')), (b) => {
+        b.click();
+        later(20, () => {
+          const input = document.querySelector('dialog[open] input');
+          input.value = 'DELETE ALL';
+          input.dispatchEvent(new Event('input'));
+        });
+      });
+    }
+    if (has('shortcuts')) {
+      later(60, () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+        const input = document.querySelector('#palette-input');
+        input.value = 'keyboard shortcuts';
+        input.dispatchEvent(new Event('input'));
+        later(10, () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+      });
+    }
+    if (has('unload')) until(() => document.querySelector('#loaded-models .loaded-row .btn'), (b) => b.click());
+    if (has('rename')) later(60, () => document.querySelector('.chat-item .icon-btn[aria-label^="Rename"]')?.click());
     if (has('delete')) later(60, () => document.querySelector('.chat-item .icon-btn.danger')?.click());
     if (['send', 'mid', 'think', 'error', 'stop', 'reject'].some(has)) {
       later(25, () => {

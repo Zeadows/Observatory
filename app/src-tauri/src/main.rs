@@ -33,6 +33,7 @@ mod import_service;
 mod preview_bridge;
 mod preview_check;
 mod preview_service;
+mod request_body;
 mod request_record;
 mod selftest;
 mod selftest_preview;
@@ -115,6 +116,11 @@ fn main() {
             chat_bridge::chat_edit,
             chat_bridge::chat_regenerate,
             chat_bridge::chat_stop,
+            chat_bridge::chat_pin,
+            chat_bridge::chat_export,
+            chat_bridge::chats_delete_all,
+            chat_bridge::chat_request_body,
+            chat_bridge::chat_lookup_answer,
             settings_bridge::settings_get,
             settings_bridge::settings_save,
             settings_bridge::settings_save_model,

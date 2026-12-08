@@ -155,3 +155,60 @@ pub async fn chat_regenerate(
 pub async fn chat_stop(state: State<'_, ChatState>, chat_id: String) -> Result<bool, String> {
     off_main(&state, "chat_stop", move |s| Ok(s.stop(&chat_id))).await
 }
+
+// ---- Observatory's own: pin, export, delete all, request bodies, ask before each lookup ----
+
+#[tauri::command]
+pub async fn chat_pin(
+    state: State<'_, ChatState>,
+    id: String,
+    pinned: bool,
+) -> Result<SummaryDto, String> {
+    off_main(&state, "chat_pin", move |s| s.pin(&id, pinned)).await
+}
+
+#[tauri::command]
+pub async fn chat_export(
+    state: State<'_, ChatState>,
+    id: String,
+    format: String,
+    text: Option<String>,
+) -> Result<Value, String> {
+    off_main(&state, "chat_export", move |s| {
+        s.export(&id, &format, text.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn chats_delete_all(
+    state: State<'_, ChatState>,
+    confirm: String,
+) -> Result<Value, String> {
+    off_main(&state, "chats_delete_all", move |s| s.delete_all(&confirm)).await
+}
+
+#[tauri::command]
+pub async fn chat_request_body(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    message_id: String,
+) -> Result<Value, String> {
+    off_main(&state, "chat_request_body", move |s| {
+        s.request_body(&chat_id, &message_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn chat_lookup_answer(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    lookup_id: String,
+    allow: bool,
+) -> Result<bool, String> {
+    off_main(&state, "chat_lookup_answer", move |s| {
+        s.answer_lookup(&chat_id, &lookup_id, allow)
+    })
+    .await
+}

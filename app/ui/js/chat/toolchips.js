@@ -6,6 +6,7 @@ import { svgIcon } from '../icons.js';
 import {
   lookupChipText, lookupTitle, argsText, skillChipText, skillChipTitle, skillHow, costText,
 } from './toolfmt.js';
+import { askCard } from './askcard.js';
 
 /** Outline icons (24 × 24) for skills and Developer mode. */
 export const TOOL_ICONS = {
@@ -102,6 +103,7 @@ export function skillDialog(s, cost) {
 
 /** A lookup chip; `running` ones can't be opened yet. */
 export function lookupChip(l) {
+  if (l.status === 'asking') return askCard(l); // "Ask before each lookup": Allow / Deny
   const b = el('button', 'tool-chip');
   b.type = 'button';
   const running = l.status === 'running';

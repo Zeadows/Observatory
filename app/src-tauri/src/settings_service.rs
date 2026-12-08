@@ -11,7 +11,9 @@
 //! The webview contract is `docs/architecture/2026-12-09-phase2c-chat-contract.md` (2d-1).
 
 use crate::chat_service::check_model_name;
-use observatory_chats::{JsonObject, JsonValue, Settings, SettingsStore};
+use observatory_chats::{
+    ASK_BEFORE_LOOKUP, INTERFACE, INTERFACE_CHOICES, JsonObject, JsonValue, Settings, SettingsStore,
+};
 use observatory_ollama::{ModelDetails, OPTION_LIMITS, OllamaClient, filter_options};
 use serde_json::{Map, Number, Value, json};
 use std::sync::Arc;
@@ -94,6 +96,8 @@ pub struct Setup {
     pub folders: Vec<String>,
     /// Lookups per reply (Developer mode).
     pub max_lookups: u64,
+    /// Observatory's "Ask before each lookup": each lookup waits for Allow or Deny.
+    pub ask_lookups: bool,
     /// The settings the reply was set up from (skills read their switches here).
     pub settings: Settings,
 }
@@ -122,6 +126,7 @@ pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
         developer: settings.mode() == "developer" && !folders.is_empty() && details.tools,
         folders,
         max_lookups: settings.max_lookups(),
+        ask_lookups: settings.ask_before_lookup(),
         settings: settings.clone(),
         system_prompt: settings.system_prompt().trim().to_owned(),
         think: prefs.think,
@@ -197,8 +202,38 @@ fn store_error(e: observatory_chats::ChatError) -> String {
     e.to_string()
 }
 
+/// The labels the Interface tab uses, for error messages.
+fn interface_label(key: &str) -> &'static str {
+    match key {
+        "textSize" => "Text size",
+        "density" => "Density",
+        "sendKey" => "Send key",
+        _ => "Show the key hint",
+    }
+}
+
+/// Checks a partial `interface` change (Observatory's own key): an object of known keys, each
+/// one of its allowed values. Returns the changes in order.
+fn interface_changes(value: &Value) -> Result<Vec<(String, JsonValue)>, String> {
+    let Some(o) = value.as_object() else {
+        return Err("interface must be an object".to_owned());
+    };
+    let mut out = Vec::new();
+    for (key, v) in o {
+        if key == "composerHint" {
+            boolean(v, interface_label(key))?;
+        } else if let Some((_, allowed, _)) = INTERFACE_CHOICES.iter().find(|(k, ..)| k == key) {
+            one_of(v, allowed, interface_label(key))?;
+        } else {
+            return Err(format!("Unknown interface setting: {key}"));
+        }
+        out.push((key.clone(), v.clone().into()));
+    }
+    Ok(out)
+}
+
 fn public(settings: &Settings) -> Value {
-    settings.public_value().to_serde_json()
+    settings.app_value().to_serde_json()
 }
 
 /// LOCAL's model details (`/api/models/details`), camelCase as LOCAL's page reads them.
@@ -221,6 +256,15 @@ pub fn details_json(d: &ModelDetails) -> Value {
         "contextBudget": known.map(|k| k.context_budget),
         "cardDefaults": card_defaults(d),
         "note": known.map(|k| k.note),
+        // Observatory's own: for the model picker's memory estimate.
+        "shape": {
+            "layers": d.shape.layers,
+            "heads": d.shape.heads,
+            "kvHeads": d.shape.kv_heads,
+            "embedding": d.shape.embedding,
+            "keyLength": d.shape.key_length,
+            "valueLength": d.shape.value_length,
+        },
     })
 }
 
@@ -252,9 +296,16 @@ impl SettingsService {
                 "model",
                 "mode",
                 "maxLookups",
+                ASK_BEFORE_LOOKUP,
+                INTERFACE,
             ],
         )?;
         let mut changes: Vec<(&str, JsonValue)> = Vec::new();
+        if let Some(v) = body.get(ASK_BEFORE_LOOKUP) {
+            boolean(v, "Ask before each lookup")?;
+            changes.push((ASK_BEFORE_LOOKUP, v.clone().into()));
+        }
+        let interface = body.get(INTERFACE).map(interface_changes).transpose()?;
         if let Some(v) = body.get("mode") {
             one_of(v, &["chat", "developer"], "Mode")?;
             changes.push(("mode", v.clone().into()));
@@ -286,6 +337,14 @@ impl SettingsService {
             .update(|s| {
                 for (key, value) in changes {
                     s.set(key, value);
+                }
+                if let Some(partial) = interface {
+                    // Merged into the cleaned current choices, so the file holds every key.
+                    let mut ui = s.interface();
+                    for (key, value) in partial {
+                        ui.insert(key, value);
+                    }
+                    s.set(INTERFACE, ui);
                 }
             })
             .map_err(store_error)?;

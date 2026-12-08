@@ -1,7 +1,7 @@
 // Settings page: LOCAL's Settings window (public/js/settings/{general,model,generation,ui}.js)
-// as an Observatory page with four tabs: General (custom instructions, reasoning), Model
+// as an Observatory page with four tabs: General (custom instructions, about), Model
 // (default model, what it is, what is loaded, unload), Generation (thinking and sampling per
-// model), Interface (theme), Skills and Developer (settings/skillstab.js, devtab.js), Usage
+// model), Interface (settings/uitab.js), Skills and Developer (settings/skillstab.js, devtab.js), Usage
 // (disk space and totals) and Data (import from LOCAL).
 //
 // Live-view rule: every tab is built once; loading a model's details or a new settings object
@@ -14,11 +14,15 @@ import { startUsageTab } from '../settings/usage.js';
 import { startDataTab } from '../settings/data.js';
 import { errorText, modelLabel } from '../chat/chatfmt.js';
 import {
-  THEMES, MAX_PROMPT, FIELDS, themeOf, thinkFor, optionsFor, recommended, recLine, formatOption,
+  THEMES, MAX_PROMPT, FIELDS, thinkFor, optionsFor, recommended, recLine, formatOption,
   inputBounds, cleanOptionInput, sameAsRecommended, contextNote, loadedText, aboutRows,
 } from '../settings/prefs.js';
 import { buildSkillsTab } from '../settings/skillstab.js';
 import { buildDevTab } from '../settings/devtab.js';
+import { buildUiTab } from '../settings/uitab.js';
+import { buildAskCard } from '../settings/askcard.js';
+import { buildChatData } from '../settings/chatdata.js';
+import { navigate } from '../shell.js';
 
 const TAB_KEY = 'settings.tab';
 const TABS = [
@@ -209,8 +213,15 @@ export function startSettings(settings) {
   const devTab = buildDevTab(panels.get('developer'), settings, {
     details: () => details.get(current()?.model) ?? null,
   });
+  const askCard = buildAskCard(panels.get('developer'), settings);
+  // ---- Interface (its own module): theme, text, keys, reasoning, shortcuts ------------------
+  const openTab = (id, then) => {
+    showTab(id);
+    then?.();
+  };
+  const uiTab = buildUiTab(panels.get('interface'), settings, { openTab });
 
-  // ---- General: custom instructions and reasoning ----------------------------------------
+  // ---- General: custom instructions ------------------------------------------------------
   const general = panels.get('general');
   const ci = card(general, 'Custom instructions',
     'Sent to the model at the start of every chat as its system prompt. For example: "Answer in British English. Keep replies short."');
@@ -267,19 +278,6 @@ export function startSettings(settings) {
     promptEl.focus();
   });
 
-  const rs = card(general, 'Reasoning');
-  const reasonRow = row(rs, 'Show the model’s reasoning',
-    'Some models think before answering. When this is on, that thinking appears in a folded "Reasoning" box above the answer. Thinking itself is switched on or off per model in Generation.');
-  const reasonToggle = toggle('Show reasoning', async (v, input) => {
-    try {
-      await settings.save({ showReasoning: v });
-    } catch (err) {
-      input.checked = !v;
-      toast(errorText(err), { kind: 'error' });
-    }
-  });
-  reasonRow.control.append(reasonToggle.el);
-
   // About: where the log lives. Shown as text only; nothing here opens or launches anything.
   const aboutApp = card(general, 'About Observatory');
   const logRow = row(aboutApp, 'Log folder',
@@ -297,50 +295,6 @@ export function startSettings(settings) {
   }).catch(() => {
     setText(logPath, 'Not available');
   });
-
-  // ---- Interface: theme ------------------------------------------------------------------
-  const ui = panels.get('interface');
-  const look = card(ui, 'Appearance');
-  const themeRow = row(look, 'Theme', 'System follows your Windows light or dark setting.');
-  const themeGroup = el('div', 'segmented');
-  themeGroup.setAttribute('role', 'radiogroup');
-  themeGroup.setAttribute('aria-label', 'Theme');
-  const themeButtons = THEMES.map(([value, text]) => {
-    const b = button(text, '');
-    b.setAttribute('role', 'radio');
-    b.dataset.value = value;
-    b.addEventListener('click', () => saveTheme(value));
-    themeGroup.append(b);
-    return b;
-  });
-  themeGroup.addEventListener('keydown', (e) => {
-    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
-    if (!step) return;
-    e.preventDefault();
-    const i = THEMES.findIndex(([v]) => v === themeOf(current()));
-    const next = THEMES[(i + step + THEMES.length) % THEMES.length][0];
-    saveTheme(next).then(() => themeButtons.find((b) => b.dataset.value === next)?.focus());
-  });
-  themeRow.control.append(themeGroup);
-
-  async function saveTheme(value) {
-    if (themeOf(current()) === value) return;
-    try {
-      await settings.save({ theme: value });
-    } catch (err) {
-      toast(errorText(err), { kind: 'error' });
-    }
-  }
-
-  function syncTheme() {
-    const theme = themeOf(current());
-    for (const b of themeButtons) {
-      const on = b.dataset.value === theme;
-      b.setAttribute('aria-checked', String(on));
-      b.tabIndex = on ? 0 : -1;
-      b.disabled = !current();
-    }
-  }
 
   // ---- Model: default model, about it, loaded models ------------------------------------------
   const modelPanel = panels.get('model');
@@ -396,7 +350,10 @@ export function startSettings(settings) {
   const loadedRefresh = button('');
   loadedRefresh.append(chatIcon('refresh'), document.createTextNode('Refresh'));
   loadedRefresh.addEventListener('click', () => refreshLoaded());
-  loadedBar.append(loadedChecked, loadedRefresh);
+  // The Monitor keeps the same list up to date every 5 s (pages/loadedcard.js).
+  const loadedMonitor = button('Watch on Monitor', 'btn-link');
+  loadedMonitor.addEventListener('click', () => navigate('monitor', () => document.querySelector('#loaded-models')?.scrollIntoView({ block: 'nearest' })));
+  loadedBar.append(loadedChecked, loadedMonitor, loadedRefresh);
   live.append(loadedList, loadedBar);
   const loadedRows = new Map(); // name → { row, text, unload }
   let loaded = [];
@@ -721,6 +678,7 @@ export function startSettings(settings) {
       window.dispatchEvent(new Event('observatory:chats-changed'));
     },
   });
+  const chatData = buildChatData(panels.get('data'), api);
 
   /** Loads what the visible tab needs. */
   function refreshTab() {
@@ -747,12 +705,11 @@ export function startSettings(settings) {
     if (s) {
       if (promptEl.value === savedPrompt && document.activeElement !== promptEl) promptEl.value = s.systemPrompt ?? '';
       savedPrompt = s.systemPrompt ?? '';
-      reasonToggle.input.checked = s.showReasoning === true;
     }
-    reasonToggle.input.disabled = !s;
     promptEl.disabled = !s;
     syncPrompt();
-    syncTheme();
+    uiTab.sync();
+    askCard.sync();
     syncModelPanel();
     if (active && tab === 'model' && aboutFor !== s?.model) syncAbout();
     syncGeneration();
@@ -787,8 +744,6 @@ export function startSettings(settings) {
     actions: [
       { id: 'settings:instructions', label: 'Settings: custom instructions', hint: 'The system prompt sent at the start of every chat',
         route: 'settings', run: go('general', () => promptEl.focus()) },
-      { id: 'settings:reasoning', label: 'Settings: show or hide reasoning', hint: 'Whether replies show the model’s thinking',
-        route: 'settings', run: go('general', () => reasonToggle.input.focus()) },
       { id: 'settings:model', label: 'Settings: default model', hint: 'The model new chats use, what it is and what is loaded',
         route: 'settings', run: go('model', () => modelSelect.focus()) },
       { id: 'settings:unload', label: 'Settings: unload a model', hint: 'Free the memory of a model Ollama has loaded',
@@ -810,6 +765,16 @@ export function startSettings(settings) {
       { id: 'theme:system', label: 'Theme: follow Windows', hint: 'Light or dark, as Windows is set', run: setTheme('system') },
       { id: 'theme:dark', label: 'Theme: dark', hint: 'Use the dark theme', run: setTheme('dark') },
       { id: 'theme:light', label: 'Theme: light', hint: 'Use the light theme', run: setTheme('light') },
+      ...uiTab.actions,
+      ...FIELDS.map((f) => ({
+        id: `settings:gen:${f.key}`, label: `Settings: ${f.label.charAt(0).toLowerCase()}${f.label.slice(1)}`,
+        hint: 'Per model, in Settings › Generation', route: 'settings',
+        run: go('generation', () => fieldRows.get(f.key)?.input.focus()),
+      })),
+      { id: 'settings:ask-lookups', label: 'Settings: ask before each lookup', hint: 'Allow or deny every lookup in Developer mode',
+        route: 'settings', run: go('developer', () => askCard.focus()) },
+      { id: 'settings:delete-all', label: 'Settings: delete all chats', hint: 'Remove every chat from this PC (asks you to type DELETE ALL)',
+        route: 'settings', run: go('data', () => chatData.focus()) },
     ],
   };
 }

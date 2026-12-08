@@ -56,5 +56,17 @@ export function chatApi(tauri) {
     sideStop: () => invoke('side_chat_stop'),
     /** { id, url } for a sanitised page (preview-sanitize.js); the core checks it again. */
     previewCreate: (html) => invoke('preview_create', { html }),
+    // ---- pin, export, request bodies, ask before each lookup (final review items) ----
+    /** The chat's new summary. Pinning never changes its "last changed" time. */
+    pin: (id, pinned) => invoke('chat_pin', { id, pinned }),
+    /**
+     * Writes an export into <app data>/exports: format 'json' (the chat file itself, no text)
+     * or 'markdown' (the page's text). { path, folder, name, bytes, text }.
+     */
+    exportChat: (id, format, text) => invoke('chat_export', text === undefined ? { id, format } : { id, format, text }),
+    /** The exact /api/chat bodies behind a reply, images as placeholders (see the contract). */
+    requestBody: (chatId, messageId) => invoke('chat_request_body', { chatId, messageId }),
+    /** Answers a paused lookup; false when nothing was waiting (already answered or timed out). */
+    lookupAnswer: (chatId, lookupId, allow) => invoke('chat_lookup_answer', { chatId, lookupId, allow }),
   };
 }

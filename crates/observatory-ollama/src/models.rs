@@ -83,6 +83,47 @@ pub struct ModelDetails {
     pub vision: bool,
     pub tools: bool,
     pub thinking: bool,
+    /// The attention shape from `model_info`, for estimating the context's memory (KV cache).
+    pub shape: ModelShape,
+}
+
+/// What `/api/show`'s `model_info` says about the model's layers and attention, each `None`
+/// when it is not given. A per-layer list counts as its largest value.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ModelShape {
+    /// `<arch>.block_count`: the number of layers.
+    pub layers: Option<u64>,
+    /// `<arch>.attention.head_count`.
+    pub heads: Option<u64>,
+    /// `<arch>.attention.head_count_kv` (fewer than `heads` with grouped-query attention).
+    pub kv_heads: Option<u64>,
+    /// `<arch>.embedding_length`.
+    pub embedding: Option<u64>,
+    /// `<arch>.attention.key_length` and `value_length`, when the model sets them.
+    pub key_length: Option<u64>,
+    pub value_length: Option<u64>,
+}
+
+impl ModelShape {
+    fn read(info: &Value) -> Self {
+        let Some(arch) = info.get("general.architecture").and_then(Value::as_str) else {
+            return Self::default();
+        };
+        let n = |key: &str| {
+            let v = info.get(format!("{arch}.{key}"))?;
+            v.as_u64()
+                .or_else(|| v.as_array()?.iter().filter_map(Value::as_u64).max())
+                .filter(|n| *n > 0)
+        };
+        Self {
+            layers: n("block_count"),
+            heads: n("attention.head_count"),
+            kv_heads: n("attention.head_count_kv"),
+            embedding: n("embedding_length"),
+            key_length: n("attention.key_length"),
+            value_length: n("attention.value_length"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -186,6 +227,7 @@ impl OllamaClient {
             vision: has("vision"),
             tools: has("tools"),
             thinking: has("thinking"),
+            shape: ModelShape::read(info),
             parameters,
             capabilities,
         })

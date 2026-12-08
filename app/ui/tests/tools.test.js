@@ -125,7 +125,7 @@ test('"What was sent": summary, messages, rounds', () => {
   const v = sentView(record);
   assert.deepEqual(v.summary[0], ['Model', 'qwen3:8b']);
   assert.match(summaryRows(record).find(([k]) => k === 'Requests')[1], /^2 /);
-  assert.deepEqual(optionsLines(record.options), ['temperature 0.7', 'num_ctx 8,192']);
+  assert.deepEqual(optionsLines(record.options), ['temperature 0.7', 'context 8,192']);
   assert.equal(v.system.parts[0], 'CORE.md: 4 characters');
   assert.equal(v.messages[0].line, 'Sent as written · 12 characters');
   assert.equal(v.messages[1].sent, false);

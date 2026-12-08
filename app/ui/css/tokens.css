@@ -12,8 +12,10 @@
   --r-sm: 6px; --r: 10px; --r-lg: 14px;
   --rail-w: 56px;
 
-  /* Type scale */
-  --t-xs: 11px; --t-sm: 12.5px; --t-md: 14px; --t-lg: 16px; --t-xl: 20px; --t-2xl: 28px;
+  /* Type scale. Settings › Interface › Text size sets --t-scale (data-text-size below). */
+  --t-scale: 1;
+  --t-xs: calc(11px * var(--t-scale)); --t-sm: calc(12.5px * var(--t-scale)); --t-md: calc(14px * var(--t-scale));
+  --t-lg: calc(16px * var(--t-scale)); --t-xl: calc(20px * var(--t-scale)); --t-2xl: calc(28px * var(--t-scale));
 
   --ease: cubic-bezier(.2, .7, .2, 1);
   --dur: 160ms;
@@ -105,3 +107,9 @@
 @media (prefers-reduced-motion: reduce) {
   :root { --dur: 0ms; }
 }
+
+/* Settings › Interface: text size and density (set on <html> by js/settings/interface.js). */
+:root[data-text-size="small"] { --t-scale: 0.9; }
+:root[data-text-size="large"] { --t-scale: 1.12; }
+:root[data-text-size="larger"] { --t-scale: 1.25; }
+:root[data-density="compact"] { --s3: 8px; --s4: 12px; --s5: 16px; --s6: 24px; --s7: 32px; }

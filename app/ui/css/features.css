@@ -1,0 +1,95 @@
+/* Final-review features: Interface settings, find in chat, the ask card, export, the Monitor's
+   loaded models and "What was sent" extras. Kept apart from app.css and tools.css so other work
+   on those shared stylesheets does not collide. Uses the tokens in tokens.css only. */
+
+/* ---- Settings: "Default: X · Reset" under a row's label (settings/resetrow.js) ---- */
+.reset-line { display: flex; align-items: center; gap: var(--s1); flex-wrap: wrap; font-size: var(--t-xs); color: var(--muted); }
+.reset-line .reset-btn { font-size: var(--t-xs); padding: 0 4px; }
+.set-row[data-setting] .set-label::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%;
+  background: var(--accent); vertical-align: middle; opacity: 0; transition: opacity var(--dur) var(--ease); }
+.set-row[data-setting].changed .set-label::after { opacity: 1; }
+.set-row[data-setting] .set-control { flex-wrap: wrap; justify-content: flex-end; }
+.set-row[data-setting] .set-buttons { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; justify-content: flex-end; }
+
+/* ---- Keyboard shortcuts (Settings › Interface and the dialog) ---- */
+.shortcuts-body { display: grid; gap: var(--s2); }
+.shortcut-group { margin: var(--s2) 0 0; font: 600 var(--t-xs) var(--font); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.shortcut-group:first-child { margin-top: 0; }
+.shortcut-list { display: grid; grid-template-columns: minmax(150px, max-content) minmax(0, 1fr); gap: 6px var(--s4); margin: 0; font-size: var(--t-sm); align-items: baseline; }
+.shortcut-list dt { white-space: nowrap; }
+.shortcut-list dd { margin: 0; color: var(--text-2); }
+.shortcut-keys kbd { margin: 0 1px; }
+.shortcuts-dialog { width: min(560px, calc(100vw - 32px)); }
+
+/* ---- The key hint under the message box can be switched off ---- */
+:root[data-composer-hint="off"] .composer-keys { display: none; }
+
+/* ---- Compact density: a little tighter where hand-set sizes are used ---- */
+:root[data-density="compact"] .chat-open { padding-top: 4px; padding-bottom: 4px; }
+:root[data-density="compact"] .chat-head { height: 42px; }
+:root[data-density="compact"] .card { min-height: 112px; }
+
+/* ---- Find in this chat (chat/find.js) ---- */
+.find-bar { position: absolute; top: 56px; right: var(--s4); z-index: 6; display: flex; align-items: center; gap: 2px;
+  padding: 4px 4px 4px 8px; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r);
+  box-shadow: 0 10px 28px rgb(0 0 0 / .3); }
+.find-bar[hidden] { display: none; }
+.find-input { width: 200px; min-width: 0; font: inherit; font-size: var(--t-sm); color: var(--text); background: var(--surface);
+  border: 1px solid var(--border-strong); border-radius: var(--r-sm); padding: 4px 8px; outline: none; }
+.find-input:focus { border-color: var(--accent); box-shadow: var(--focus); }
+.find-count { min-width: 76px; padding: 0 6px; font-size: var(--t-xs); color: var(--muted); text-align: center; white-space: nowrap; }
+.find-count.is-none { color: var(--bad); }
+.find-bar .icon-btn:disabled { opacity: .4; cursor: default; background: none; }
+::highlight(find-match) { background-color: rgb(242 184 75 / .35); color: inherit; }
+::highlight(find-current) { background-color: rgb(242 184 75 / .9); color: #1b1f24; }
+@media (max-width: 700px) { .find-input { width: 130px; } }
+
+/* ---- "Ask before each lookup": Allow / Deny (chat/askcard.js) ---- */
+.ask-card { flex-basis: 100%; display: grid; gap: var(--s2); max-width: 560px; padding: var(--s3); background: var(--surface-2);
+  border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--border-strong)); border-radius: var(--r); }
+.msg-waiting .ask-card { margin-top: var(--s2); }
+.ask-head { font-size: var(--t-md); }
+.ask-args { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px var(--s3); margin: 0; font-size: var(--t-sm); }
+.ask-args dt { color: var(--muted); }
+.ask-args dd { margin: 0; overflow-wrap: anywhere; }
+.ask-args dd.mono { font-family: var(--font-mono); font-size: var(--t-xs); line-height: 1.6; }
+.ask-foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); flex-wrap: wrap; }
+.ask-timer { margin-right: auto; font-size: var(--t-xs); color: var(--muted); }
+
+/* ---- Pinned chats ---- */
+.chat-item.is-pinned [aria-pressed="true"] { color: var(--accent); }
+
+/* ---- Export chat (chat/exportdialog.js) ---- */
+.export-dialog { width: min(500px, calc(100vw - 32px)); }
+.export-formats { display: grid; gap: var(--s2); margin: 0; padding: 0; border: 0; }
+.export-formats[hidden] { display: none; }
+.export-format { display: flex; align-items: flex-start; gap: var(--s2); padding: var(--s2) var(--s3); border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm); cursor: pointer; background: var(--surface); }
+.export-format:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.export-format input { margin: 3px 0 0; accent-color: var(--accent); }
+.export-format-text { display: grid; gap: 2px; }
+.export-format-label { font-weight: 500; }
+.export-format-help { font-size: var(--t-sm); color: var(--text-2); }
+.export-done { display: grid; gap: var(--s2); }
+.export-done[hidden] { display: none; }
+.export-path { display: block; padding: var(--s2) var(--s3); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-sm);
+  font: var(--t-xs)/1.6 var(--font-mono); overflow-wrap: anywhere; user-select: all; }
+.export-path:focus-visible { outline: none; box-shadow: var(--focus); }
+.dialog-actions .btn[hidden] { display: none; }
+
+/* ---- Monitor: loaded models (pages/loadedcard.js) ---- */
+.loaded-card { margin-bottom: var(--s5); }
+.loaded-checked { font-size: var(--t-xs); color: var(--muted); }
+.loaded-box { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); padding: var(--s2) var(--s4); }
+.loaded-facts { display: flex; flex-wrap: wrap; gap: 2px var(--s3); font-size: var(--t-sm); color: var(--muted); }
+.loaded-facts span:empty, .loaded-facts span[hidden] { display: none; }
+.loaded-empty { margin: var(--s2) 0; font-size: var(--t-sm); color: var(--muted); }
+.loaded-empty.is-error { color: var(--bad); }
+.loaded-empty[hidden] { display: none; }
+
+/* ---- "What was sent": what came back, and copying the exact request ---- */
+.sent-back { display: grid; gap: 4px; margin-top: var(--s1); }
+.sent-back-title { margin: 0; font-size: var(--t-xs); font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.sent-copy { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; margin-top: var(--s2); }
+.sent-copy-status { font-size: var(--t-xs); color: var(--muted); }
+.sent-how[hidden], .sent-section .set-note[hidden] { display: none; }

@@ -232,6 +232,33 @@ fn a_huge_record_is_trimmed_to_the_cap_and_says_so() {
 }
 
 #[test]
+fn big_tool_results_sent_back_are_dropped_before_the_conversation() {
+    let record = RequestRecord {
+        model: "m".to_owned(),
+        system_text: "Be brief.".to_owned(),
+        messages: vec![json!({"id": "a", "role": "user", "chars": 2, "same": true})],
+        extra: (0..20)
+            .map(|_| json!({"role": "tool", "tool_name": "read_file", "content": "x".repeat(20_000)}))
+            .collect(),
+        ..RequestRecord::default()
+    };
+    let v = record.to_value();
+    assert!(serde_json::to_string(&v).unwrap().len() <= MAX_RECORD_BYTES);
+    assert_eq!(v["extra"], Value::Null);
+    assert!(
+        v["trimmed"]
+            .as_str()
+            .unwrap()
+            .contains("tool results sent back")
+    );
+    assert_eq!(
+        v["system"]["text"], "Be brief.",
+        "the system prompt stays whole"
+    );
+    assert_eq!(v["messages"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn a_small_record_is_kept_whole() {
     let record = RequestRecord {
         model: "m".to_owned(),

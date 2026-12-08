@@ -652,3 +652,236 @@ fn browse_and_attach_only_work_inside_allowed_folders() {
         "That is not a PDF."
     );
 }
+
+// ---------- Copy request (JSON) across tool rounds ----------
+
+#[test]
+fn request_bodies_with_lookups_are_rebuilt_exactly_round_by_round() {
+    let p = project();
+    let fake = tool_model(|body, s| {
+        if has_tool_message(body) {
+            stream_lines(
+                s,
+                &[json!({"message": {"role": "assistant", "content": "4217."}})],
+            );
+        } else {
+            stream_lines(
+                s,
+                &[tool_call_line("read_file", json!({"path": "README.md"}))],
+            );
+        }
+    });
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    let events = send(&svc, "What is the magic number?");
+    let chat_id = events[0]["chat"]["id"].as_str().unwrap();
+    let reply_id = events.last().unwrap()["message"]["id"].as_str().unwrap();
+    let rebuilt = svc.request_body(chat_id, reply_id).unwrap();
+    assert_eq!(rebuilt["exact"], true, "{rebuilt}");
+    let bodies = fake.chat_bodies();
+    let rounds = rebuilt["rounds"].as_array().unwrap();
+    assert_eq!(rounds.len(), bodies.len());
+    for (round, sent) in rounds.iter().zip(&bodies) {
+        let body: Value = serde_json::from_str(round["json"].as_str().unwrap()).unwrap();
+        assert_eq!(&body, sent);
+    }
+}
+
+// ---------- Ask before each lookup ----------
+
+/// A tool model that reads README.md first, then answers with what the tool said.
+fn asking_model() -> FakeOllama {
+    tool_model(|body, s| {
+        if has_tool_message(body) {
+            let said = body["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            stream_lines(
+                s,
+                &[json!({"message": {"role": "assistant", "content": said}})],
+            );
+        } else {
+            stream_lines(
+                s,
+                &[tool_call_line("read_file", json!({"path": "README.md"}))],
+            );
+        }
+    })
+}
+
+/// Developer mode with "Ask before each lookup" on; the reply is started, not waited for.
+fn start_asking(svc: &Arc<ChatService>, p: &Project) -> (Receiver<Value>, String) {
+    developer_mode(svc, p, 10);
+    svc.settings_store()
+        .update(|s| s.set("askBeforeLookup", true))
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let start = svc
+        .send(
+            None,
+            "What is the magic number?",
+            "qwen3:8b",
+            Box::new(move |v| {
+                let _ = tx.send(v);
+            }),
+        )
+        .unwrap();
+    (rx, start["chat"]["id"].as_str().unwrap().to_owned())
+}
+
+/// Events until the lookup asks; returns the asking lookup.
+fn until_asked(rx: &Receiver<Value>) -> Value {
+    loop {
+        let e = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("an event within 20 s");
+        if e["type"] == "lookup" {
+            assert_eq!(
+                e["lookup"]["status"], "asking",
+                "nothing runs before it is allowed"
+            );
+            return e["lookup"].clone();
+        }
+    }
+}
+
+#[test]
+fn ask_before_lookup_allow_runs_it() {
+    let p = project();
+    let fake = asking_model();
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    let (rx, chat_id) = start_asking(&svc, &p);
+    let asked = until_asked(&rx);
+    assert_eq!(asked["tool"], "read_file");
+    assert_eq!(asked["args"]["path"], "README.md");
+    assert_eq!(asked["timeoutSecs"], 300);
+    // A reloaded page finds the waiting lookup through chat_get.
+    let got = svc.get(&chat_id).unwrap();
+    assert_eq!(got["busy"], true);
+    assert_eq!(got["asking"]["id"], asked["id"]);
+    assert_eq!(got["asking"]["tool"], "read_file");
+    let id = asked["id"].as_str().unwrap();
+    assert_eq!(
+        svc.answer_lookup(&chat_id, "0123456789abcdef", true),
+        Ok(false)
+    );
+    assert_eq!(svc.answer_lookup(&chat_id, id, true), Ok(true));
+    let events = until_saved(&rx);
+    let message = &events.last().unwrap()["message"];
+    assert_eq!(message["lookups"][0]["ok"], true);
+    assert!(message["content"].as_str().unwrap().contains("4217"));
+    assert_eq!(
+        svc.answer_lookup(&chat_id, id, true),
+        Ok(false),
+        "already answered"
+    );
+    assert_eq!(svc.get(&chat_id).unwrap()["asking"], Value::Null);
+    assert_eq!(
+        svc.answer_lookup("bad", id, true),
+        Err("Invalid chat id".to_owned())
+    );
+}
+
+#[test]
+fn ask_before_lookup_deny_sends_a_refusal_and_never_reads() {
+    let p = project();
+    let fake = asking_model();
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    let (rx, chat_id) = start_asking(&svc, &p);
+    let asked = until_asked(&rx);
+    assert_eq!(
+        svc.answer_lookup(&chat_id, asked["id"].as_str().unwrap(), false),
+        Ok(true)
+    );
+    let events = until_saved(&rx);
+    let message = &events.last().unwrap()["message"];
+    let lookup = &message["lookups"][0];
+    assert_eq!(lookup["ok"], false);
+    assert_eq!(lookup["summary"], "Not run: you chose Deny");
+    assert!(!message["content"].as_str().unwrap().contains("4217"));
+    let bodies = fake.chat_bodies();
+    let last = bodies[1]["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last["role"], "tool");
+    assert!(
+        last["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Refused: the user did not allow")
+    );
+    assert_eq!(
+        message["request"]["rounds"][0]["results"][0]["status"],
+        "refused"
+    );
+}
+
+#[test]
+fn ask_before_lookup_times_out_as_a_deny() {
+    let p = project();
+    let fake = asking_model();
+    let data = TempDir::new();
+    let svc = Arc::new(
+        ChatService::new(
+            ChatStore::open(&data.0).unwrap(),
+            Arc::new(SettingsStore::open(&data.0).unwrap()),
+            OllamaClient::new(fake.addr).unwrap(),
+            fast_config(),
+        )
+        .with_ask_timeout(Duration::from_millis(300)),
+    );
+    let (rx, chat_id) = start_asking(&svc, &p);
+    until_asked(&rx);
+    let events = until_saved(&rx);
+    let message = &events.last().unwrap()["message"];
+    assert_eq!(
+        message["lookups"][0]["summary"],
+        "Not run: no answer within 5 minutes"
+    );
+    let bodies = fake.chat_bodies();
+    let last = bodies[1]["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert!(
+        last["content"]
+            .as_str()
+            .unwrap()
+            .contains("nobody allowed this lookup")
+    );
+    assert_eq!(svc.get(&chat_id).unwrap()["asking"], Value::Null);
+}
+
+#[test]
+fn ask_before_lookup_stop_ends_the_wait_and_the_reply() {
+    let p = project();
+    let fake = asking_model();
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    let (rx, chat_id) = start_asking(&svc, &p);
+    let asked = until_asked(&rx);
+    assert!(svc.stop(&chat_id));
+    let events = until_saved(&rx);
+    let message = &events.last().unwrap()["message"];
+    assert_eq!(message["stopped"], true);
+    assert_eq!(message["lookups"][0]["ok"], false);
+    assert_eq!(
+        fake.chat_bodies().len(),
+        1,
+        "nothing more is asked of the model"
+    );
+    assert_eq!(svc.get(&chat_id).unwrap()["asking"], Value::Null);
+    assert_eq!(
+        svc.answer_lookup(&chat_id, asked["id"].as_str().unwrap(), true),
+        Ok(false)
+    );
+}
