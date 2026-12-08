@@ -20,7 +20,7 @@ IDs (F1…F22) used below.
 Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 `cargo clippy --all-targets --locked --offline -- -D warnings`, `cargo test --locked --offline`.
 
-## Current s## Current status
+## Current status
 
 **2026-12-09: unified app under way.** The owner approved the unified architecture (Tauri 2,
 vanilla JS with no build step, Rust backend, localhost-only Ollama, read-only GPU telemetry)
@@ -38,6 +38,19 @@ and waits only for the owner's visual acceptance:
   (they are never navigation), a Ctrl+K command palette
 - Monitor with a 1/5/15-minute history window (parity with the egui History page)
 - drawing paused while a page or the window is hidden
+- **charts redesigned after owner feedback** (2026-12-09: "can't tell the value without
+  guessing", no hover, 15 min looked like a hairy band). `js/chart.js` is now a `TimeChart`
+  drawn at real pixel size; dense history is bucketed to ~2 px (`js/chartmath.js`, tested):
+  mean line plus a faint min–max band, so spikes survive. Hover, touch or arrow keys scrub a
+  crosshair shared by all four charts; the chart under the pointer shows a tooltip (value,
+  clock time, "x ago", bucket range), the others show their own value at that moment. Scale
+  labels fade in only while hovering or focused. Per-chart **Fit** toggle zooms the scale to
+  the readings (labels then stay visible; saved in `localStorage` `monitor.fitCharts`). A
+  dashed "Observatory started" marker explains the empty left part when the session is
+  younger than the window. Research behind it: section 1 of
+  `docs/architecture/research/2026-12-10-ai-console-ux-research.md`. Waiting for the owner's
+  feel check. Deferred from that research: hovered value in the card header, a "View as
+  table" toggle, a visible stale-edge marker.
 
 **Phase 2 (chat parity with LOCAL)** is split into sub-milestones:
 - **2a done** (tag `milestone/phase2a-ollama`): `crates/observatory-ollama`, a loopback-only
@@ -68,6 +81,7 @@ and waits only for the owner's visual acceptance:
 | tag `milestone/phase0-tauri` | Phase 0 verified |
 | tag `milestone/phase1-gpu` | GPU telemetry verified |
 | tag `milestone/phase1-shell` | shell, routes, palette verified |
+| tag `milestone/phase1-charts` | chart hover, bucketing, Fit zoom verified |
 | tag `milestone/phase2a-ollama` | Ollama client verified (fake server + read-only live check) |
 
 ### Rules that bind this work
@@ -87,7 +101,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 cargo test --workspace --locked --offline          # 92 Rust tests
 cargo test -p observatory-ollama --locked --offline -- --ignored live --nocapture   # read-only check of the real Ollama
-node --test "app/ui/tests/*.test.js"               # 21 UI tests; a directory arg fails on Node 24
+node --test "app/ui/tests/*.test.js"               # 26 UI tests; a directory arg fails on Node 24
 cargo build -p observatory-app --release --locked --offline
 OBSERVATORY_SELFTEST_OUT=<scratch>/st.json OBSERVATORY_SELFTEST_IDLE_SECS=30 target/release/observatory-app.exe
 ```
@@ -95,7 +109,11 @@ OBSERVATORY_SELFTEST_OUT=<scratch>/st.json OBSERVATORY_SELFTEST_IDLE_SECS=30 tar
 The self-test keeps the window hidden, exits 0 after the page reports real values, and
 writes page text (including the GPU card), time to data, per-process memory and idle CPU.
 Current baseline (Phase 1, GPU on): data in 2.4 s, ~224 MiB private (nvidia-smi 22 MiB),
-6.8–7.9 % of one core idle. After a run, no `nvidia-smi.exe` may remain (check with
+6.8–7.9 % of one core idle (7.4 % after the chart redesign).
+Preview the UI without the app: `python -I app/preview/bundle.py app/ui app/preview/mock.js
+<out.html> <mode>`; modes `live|empty|nogpu`, optionally `+15` (15-min window), `+fit`,
+`+hover` (scripted crosshair). The release exe is locked while the owner has the app open:
+ask them to close it rather than building elsewhere. After a run, no `nvidia-smi.exe` may remain (check with
 `Get-CimInstance Win32_Process -Filter "Name='nvidia-smi.exe'"`). WebView2 prints a harmless
 "Failed to unregister class Chrome_WidgetWin_0" on exit.
 
@@ -119,7 +137,7 @@ the review and addendum on `unified-architecture` were approved on 2026-12-09.
   Tauri graph adds five unmodified MPL-2.0 crates to list.
 - **Phase 5 decisions** (ACP crate, OpenCode permission config and network opt-outs).
 
-ns for the next agent
+## Conventions for the next agent
 
 - Add a metric source by implementing `telemetry::Collector`; never query hardware on the
   UI thread. Format every value through `readings` (dash for missing, GiB = 1024³).

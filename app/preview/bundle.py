@@ -11,7 +11,7 @@
 import re, sys
 ui, mock, out, mode = sys.argv[1:5]
 route = sys.argv[5] if len(sys.argv) > 5 else ''
-ORDER = ['js/format.js', 'js/chart.js', 'js/areas.js', 'js/icons.js', 'js/pages/roadmap.js',
+ORDER = ['js/format.js', 'js/chartmath.js', 'js/chart.js', 'js/areas.js', 'js/icons.js', 'js/pages/roadmap.js',
          'js/shell.js', 'js/pages/monitor.js', 'js/main.js']
 h = open(f'{ui}/index.html', encoding='utf-8').read()
 h = re.sub(r'<link rel="stylesheet" href="([^"]+)">',

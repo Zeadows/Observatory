@@ -7,12 +7,20 @@ import {
   DASH, percentValue, gibValue, memoryPercent, fill, freshness, stats, gpuView, vramPercent,
   windowLabel,
 } from '../format.js';
-import { drawPercentChart } from '../chart.js';
+import { TimeChart } from '../chart.js';
 
 const MAX_GAP_SECS = 2; // 4 × the 500 ms sample interval
 const HISTORY_REFRESH_MS = 1000;
 export const WINDOWS = [60, 300, 900];
 const WINDOW_KEY = 'monitor.windowSecs';
+const FIT_KEY = 'monitor.fitCharts';
+const CHARTS = [
+  // [card id, history key, series colour, accessible name]
+  ['chart-cpu', 'cpu', 1, 'CPU usage'],
+  ['chart-ram', 'ram', 2, 'Memory usage'],
+  ['chart-gpu', 'gpu', 3, 'GPU usage'],
+  ['chart-vram', 'vram', 4, 'VRAM usage'],
+];
 
 const $ = (sel, root = document) => root.querySelector(sel);
 
@@ -28,6 +36,15 @@ function setCard(card, percent, text = percentValue(percent)) {
   const transform = `scaleX(${f === null ? 0 : f.toFixed(3)})`;
   const bar = $('[data-bar]', card);
   if (bar.style.transform !== transform) bar.style.transform = transform;
+}
+
+function savedFit() {
+  try {
+    const ids = JSON.parse(localStorage.getItem(FIT_KEY) ?? '[]');
+    return new Set(Array.isArray(ids) ? ids : []);
+  } catch {
+    return new Set();
+  }
 }
 
 function savedWindow() {
@@ -53,6 +70,41 @@ export async function startMonitor(tauri, { onError }) {
   let reported = false;
 
   const visible = () => active && !document.hidden;
+
+  // One crosshair for all four charts: hovering CPU at 14:32:05 shows that moment on RAM,
+  // GPU and VRAM too. Pointer moves are coalesced to one update per frame.
+  const charts = new Map();
+  let pendingHover;
+  let hoverFrame = 0;
+  function onHover(age, source) {
+    pendingHover = { age, source };
+    if (hoverFrame) return;
+    hoverFrame = requestAnimationFrame(() => {
+      hoverFrame = 0;
+      for (const chart of charts.values()) {
+        chart.showHover(pendingHover.age, chart === pendingHover.source);
+      }
+    });
+  }
+  const fitIds = savedFit();
+  for (const [id, , series, name] of CHARTS) {
+    const card = $(`#${id}`);
+    const chart = new TimeChart($('[data-chart]', card), { series, label: name, onHover });
+    charts.set(id, chart);
+    const button = $('.chart-fit', card);
+    const applyFit = (on) => {
+      chart.setFit(on);
+      button.setAttribute('aria-pressed', String(on));
+      button.title = on ? 'Show the full 0–100 % scale' : 'Zoom the scale to the readings';
+    };
+    applyFit(fitIds.has(id));
+    button.addEventListener('click', () => {
+      const on = !fitIds.has(id);
+      if (on) fitIds.add(id); else fitIds.delete(id);
+      try { localStorage.setItem(FIT_KEY, JSON.stringify([...fitIds])); } catch { /* preference only */ }
+      applyFit(on);
+    });
+  }
 
   function renderStatus(sample) {
     const fresh = freshness(sample);
@@ -98,19 +150,14 @@ export async function startMonitor(tauri, { onError }) {
   function renderHistory(history) {
     chartPoints = 0;
     const gpuEmpty = lastSample?.gpu?.state === 'unavailable' ? 'No GPU readings' : undefined;
-    for (const [id, points, series, name, emptyText] of [
-      ['#chart-cpu', history.cpu, 1, 'CPU usage'],
-      ['#chart-ram', history.ram, 2, 'Memory usage'],
-      ['#chart-gpu', history.gpu, 3, 'GPU usage', gpuEmpty],
-      ['#chart-vram', history.vram, 4, 'VRAM usage', gpuEmpty],
-    ]) {
-      const card = $(id);
-      chartPoints += drawPercentChart($('[data-chart]', card), points, {
+    for (const [id, key] of CHARTS) {
+      const card = $(`#${id}`);
+      const points = history[key];
+      chartPoints += charts.get(id).update({
+        points,
         windowSecs: history.window_secs,
         maxGapSecs: MAX_GAP_SECS,
-        series,
-        label: `${name}, ${windowLabel(history.window_secs).toLowerCase()}`,
-        emptyText,
+        emptyText: key === 'gpu' || key === 'vram' ? gpuEmpty : undefined,
       });
       const s = stats(points);
       setText($('[data-stats]', card), s
