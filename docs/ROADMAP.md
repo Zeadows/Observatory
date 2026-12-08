@@ -27,7 +27,7 @@ saved history, agent activity, alerts) is folded into the phases.
 | 0 | Tauri spike: Monitor page over observatory-core, self-test, measurements | **done** (tag `milestone/phase0-tauri`) |
 | 1 | Shell and design system (rail, routes, status badges), Monitor parity with egui Hardware/History, GPU via nvidia-smi, pause when minimised | **built** (tags `milestone/phase1-gpu`, `milestone/phase1-shell`); awaiting owner visual acceptance |
 | 2 | Chat parity with LOCAL: frontend migrated, Rust Ollama client (native `/api/chat`, retry, stall timeout, cancel), atomic JSON thread storage, normalised events | **built**: 2a Ollama client, 2b storage, 2c chat, 2d-1 settings, 2d-2 attachments, 2d-3/4 skills + Developer mode + "What was sent", 2d-5 side chat / HTML preview / usage / import (tags `milestone/phase2*`); awaiting the owner's real-window check, a security break-it review and the final product review |
-| 3 | Models and inference telemetry (`/api/show` capabilities, TTFT, tok/s, p50/p95) | planned |
+| 3 | Models and inference telemetry (`/api/show` capabilities, TTFT, tok/s, p50/p95) | planned. From the final review (2026-12-09): reply branching on edit/regenerate with ‹ 1/2 › arrows; Monitor temperature and power history, shared GPU memory, CSV export once history is saved |
 | 4 | Tools, skills, permissions (fail-closed, deny > ask > allow) | planned |
 | 5 | OpenCode via ACP (Job Object supervision) | planned, needs owner decisions |
 
