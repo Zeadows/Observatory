@@ -7,18 +7,40 @@ those pages is clickable. No network calls, credentials, agents, model operation
 controls exist in this build. GPU/VRAM telemetry is not implemented and is shown as
 "Not connected". Direction: `docs/VISION.md`; plan: `docs/ROADMAP.md`.
 
-## Build, test, run
+## Two front ends (branch `phase0-tauri-spike`)
+
+This branch holds the **new unified app** (`app/`, Tauri 2 + plain JavaScript, Phase 0:
+Monitor page only) next to the **original egui app** (the root crate). Both use the same
+telemetry core, `crates/observatory-core`. The plan is for the new app to replace the egui
+app and absorb LOCAL (see `docs/ROADMAP.md`).
+
+```
+cargo run -p observatory-app --locked --offline              # new app, debug
+cargo run -p observatory-app --release --locked --offline    # new app, optimised
+node --test "app/ui/tests/*.test.js"                         # UI logic tests (Node 18+)
+```
+
+Headless self-test for the new app (no window appears): set `OBSERVATORY_SELFTEST_OUT` to a
+file path and run the exe. It writes a JSON report (what the page rendered, time to first
+data, memory of every process) and exits with 0. Add `OBSERVATORY_SELFTEST_IDLE_SECS=30` to
+also measure idle CPU.
+
+New-app manual check: the window opens on **Monitor**. Within about a second the dot turns
+green ("Updated 0.x s ago"), the CPU and Memory cards show values with bars, and both
+5-minute charts start filling from the right. The GPU card says **Not connected** (Planned).
+
+## Build, test, run (workspace)
 
 All commands work offline once the Cargo cache is populated (a fresh clone needs one online
 `cargo fetch`).
 
 ```
-cargo build --locked --offline
-cargo test --locked --offline
-cargo clippy --all-targets --locked --offline -- -D warnings
-cargo fmt --check
-cargo run --locked --offline              # debug build, opens the window
-cargo run --release --locked --offline    # optimised build
+cargo build --workspace --locked --offline
+cargo test --workspace --locked --offline
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+cargo fmt --all --check
+cargo run --locked --offline              # egui app, debug build, opens the window
+cargo run --release --locked --offline    # egui app, optimised build
 ```
 
 ## Telemetry at a glance
@@ -33,13 +55,15 @@ cargo run --release --locked --offline    # optimised build
 
 ## Code map
 
-`src/lib.rs` (module map) · `src/telemetry.rs` (sampler, collectors) · `src/readings.rs`
-(pure formatting/freshness rules) · `src/history.rs` (in-session ring buffer) · `src/pages/widgets.rs` (cards, rows) ·
+`crates/observatory-core/src/` holds the UI-independent parts: `telemetry.rs` (sampler,
+collectors), `readings.rs` (pure formatting/freshness rules), `history.rs` (in-session ring
+buffer). New app: `app/src-tauri/src/` (Rust commands and events), `app/ui/` (page, styles,
+`js/format.js` mirrors the readings rules). egui app: `src/lib.rs` (re-exports the core) · `src/pages/widgets.rs` (cards, rows) ·
 `src/pages/observe.rs` (Mission Control, Hardware) · `src/app.rs` (shell, live/offline
 modes) · `src/navigation.rs` (protected 49-page catalogue with typed `PageId` and `Status`). Tests live in `tests/`;
 current status and next steps are in `docs/HANDOFF.md`.
 
-## Manual acceptance
+## Manual acceptance (egui app)
 
 1. `cargo run --release --locked --offline`. The footer should read **Live telemetry** and
    then `updated 0.x s ago` within about a second.

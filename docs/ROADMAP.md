@@ -1,7 +1,7 @@
 # Observatory — development roadmap
 
 *Living plan, revised as work lands. Status words match the in-app badges. Last revised
-2026-12-08. Direction and principles: `docs/VISION.md`. Day-to-day state: `docs/HANDOFF.md`.*
+2026-12-09. Direction and principles: `docs/VISION.md`. Day-to-day state: `docs/HANDOFF.md`.*
 
 ## Direction change (2026-12-08)
 
@@ -12,9 +12,24 @@ app with a Rust core, with its own phased plan. As amended by
 `docs/architecture/2026-12-08-providers-and-harnesses.md`, the sequence is: Phase 0 spike →
 1 shell and design system → 2 chat parity (on a normalised turn/event model) → 3 models and
 inference telemetry → 4 tools/skills/permissions → **5 OpenCode via ACP (first external
-harness)** → 6 monitoring+ → 7 agents/traces/experiments → 8 create → 9 introspection. **Until the owner decides, M2 onwards below are paused.** Their content
-(processes, service discovery, Ollama, saved history, agent activity, alerts) carries over
-into those phases whichever architecture is chosen; the Rust parts carry over unchanged.
+harness)** → 6 monitoring+ → 7 agents/traces/experiments → 8 create → 9 introspection.
+
+**Approved 2026-12-09** (Tauri, vanilla JS, Rust backend, localhost Ollama, read-only GPU).
+Phase 0 is done and verified; see `docs/architecture/2026-12-09-phase0-and-reference-review.md`
+for measurements and the reference-review findings that shape phases 2–5. The M-milestones
+below are superseded as a sequence; their content (processes, service discovery, Ollama,
+saved history, agent activity, alerts) is folded into the phases.
+
+### Unified phases: status
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 | Tauri spike: Monitor page over observatory-core, self-test, measurements | **done** (tag `milestone/phase0-tauri`) |
+| 1 | Shell and design system (rail, routes, status badges), Monitor parity with egui Hardware/History, GPU via nvidia-smi, pause when minimised | next |
+| 2 | Chat parity with LOCAL: frontend migrated, Rust Ollama client (native `/api/chat`, retry, stall timeout, cancel), atomic JSON thread storage, normalised events | planned |
+| 3 | Models and inference telemetry (`/api/show` capabilities, TTFT, tok/s, p50/p95) | planned |
+| 4 | Tools, skills, permissions (fail-closed, deny > ask > allow) | planned |
+| 5 | OpenCode via ACP (Job Object supervision) | planned, needs owner decisions |
 
 ## How the sequence was chosen
 
@@ -90,7 +105,7 @@ catalogues. Then, much later and one at a time: L3 actions and the Laboratory.
 
 ## On hold
 
-- **GPU / VRAM telemetry** — needs a reviewed approach (NVML, DXGI or PDH GPU counters).
+- ~~GPU / VRAM telemetry~~: approved 2026-12-09 as read-only (`nvidia-smi`), Phase 1.
 - **Stage 6 licence and third-party notices** — owner decision, deferred.
 - **Major architectural changes** — e.g. a plugin system, async runtime, database engine.
 
@@ -102,3 +117,5 @@ catalogues. Then, much later and one at a time: L3 actions and the Laboratory.
 | 2026-12-08 | M1 | Session history, Hardware trends, History page (Experimental); 54 tests |
 | 2026-12-08 | — | Architecture review and shell mockup; awaiting owner decision |
 | 2026-12-08 | — | Providers/harnesses addendum (T3 Code, OpenCode, ACP, Codex); awaiting owner review |
+| 2026-12-09 | — | Owner approved unified architecture; goose, oi-kit and reference-pack reviews; clean-room harness spec |
+| 2026-12-09 | Phase 0 | Tauri Monitor page live; 195 MiB private, 6–7 % of one core idle, data in 2.4 s; core crate split |
