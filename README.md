@@ -1,9 +1,10 @@
-# Observatory scaffold v0.0.1
+# Observatory v0.0.1 (early preview)
 
-A navigable design prototype of a local-first AI engineering workstation. **Native CPU and
-RAM telemetry is live** on Overview → Mission Control and Observe → Hardware. Every other
-page is a labelled placeholder: no network calls, credentials, agents, model operations or
-service controls exist in this build. GPU/VRAM telemetry is not implemented and is shown as
+A local-first AI engineering workstation, early in development. **Native CPU and RAM
+telemetry is live** on Overview → Mission Control and Observe → Hardware. Every other page
+shows an orange **Planned** notice and the capabilities it is intended to have; nothing on
+those pages is clickable. No network calls, credentials, agents, model operations or service
+controls exist in this build. GPU/VRAM telemetry is not implemented and is shown as
 "Not connected".
 
 ## Build, test, run
@@ -53,8 +54,12 @@ current status and next steps are in `docs/HANDOFF.md`.
 6. Observe → Hardware: table of CPU usage, RAM used (with %), RAM total; Sources listed
    below; hovering a metric name shows its source.
 7. Resize to the 800×500 minimum: cards wrap to a second row; nothing is clipped.
-8. Click every workspace and a sample of subpages: all 49 routes still open.
+8. Click every workspace and a sample of subpages: all 49 routes still open. Each page shows
+   its title and description once. Pages other than Mission Control and Hardware show the
+   orange Planned notice; Systems → Integrations shows four "Not connected" cards. The only
+   clickable controls anywhere are the sidebar entries.
 9. Close the window: the process should exit promptly (no hang).
 
-Headless tests verify routes, rendered text, repaint scheduling and the sampler lifecycle.
+Headless tests verify routes, rendered text, repaint scheduling, the sampler lifecycle and
+(via egui's accessibility tree) that no enabled button lacks a handler.
 They do not prove click behaviour, visual quality or GPU rendering cost.

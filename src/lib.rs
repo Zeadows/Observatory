@@ -3,7 +3,7 @@
 //! Module map (start here when extending):
 //! - [`navigation`]: the protected catalogue of 6 workspaces / 49 pages and [`navigation::Route`].
 //! - [`app`]: [`app::ObservatoryApp`], the eframe application shell (header, sidebar, footer).
-//! - [`pages`]: one module per workspace pair that draws the central page content.
+//! - [`pages`]: central page content; unimplemented pages share one "Planned" layout.
 //! - [`telemetry`]: native CPU/RAM sampling on a background thread.
 //! - [`readings`]: pure display rules for telemetry (freshness, units).
 //!
@@ -17,7 +17,7 @@ pub mod readings;
 pub mod telemetry;
 
 /// Native window title.
-pub const WINDOW_TITLE: &str = "Observatory - Scaffold v0.0.1";
+pub const WINDOW_TITLE: &str = "Observatory v0.0.1 (early preview)";
 
 /// Window size and limits for the desktop build.
 pub fn native_options() -> eframe::NativeOptions {

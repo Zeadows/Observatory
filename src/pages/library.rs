@@ -1,65 +1,35 @@
+//! Library and Systems workspaces. Integrations lists each planned integration as a
+//! "Not connected" card; every other page is a labelled placeholder.
+
+use super::widgets;
 use crate::navigation::Page;
 use eframe::egui;
 
-/// Main show function for Library module - displays planned adapters with status
+/// Planned integrations and what the first version of each would read.
+const INTEGRATIONS: &[(&str, &str)] = &[
+    ("Ollama", "Planned: read-only model inventory"),
+    ("ComfyUI", "Planned: read-only generation queue"),
+    ("OpenCode / T3", "Planned: read-only agent sessions"),
+    ("Prometheus", "Planned: read-only metric history"),
+];
+
 pub fn show(ui: &mut egui::Ui, page: &Page) {
-    ui.heading(page.title);
-    if !page.description.is_empty() {
-        ui.label(page.description);
-    }
-    ui.add_space(10.0);
-
-    // Library page layout showing planned adapters with their status
     match page.title {
-        "Library" => {
-            // Define adapters - all currently show "Not connected / not implemented"
-            let adapters: &[(&str, &str)] = &[
-                ("Ollama", "Not connected / not implemented"),
-                ("ComfyUI", "Not connected / not implemented"),
-                ("OpenCode / T3", "Not connected / not implemented"),
-                ("Prometheus", "Not connected / not implemented"),
-            ];
-
-            // Grid-style layout for adapter cards using horizontal layouts
-            ui.horizontal(|ui| {
-                let available_width = ui.available_width();
-                let card_spacing: f32 = 10.0;
-                let num_columns = 4;
-                let column_width = (available_width - card_spacing * ((num_columns as f32) - 1.0))
-                    / (num_columns as f32);
-
-                for (idx, &(adapter_name, adapter_status)) in adapters.iter().enumerate() {
-                    ui.vertical(|ui| {
-                        ui.label(egui::RichText::new(adapter_name).strong());
-
-                        if adapter_status.contains("Not") {
-                            ui.label(
-                                egui::RichText::new(adapter_status)
-                                    .small()
-                                    .italics()
-                                    .color(egui::Color32::GRAY),
-                            );
-                        } else {
-                            ui.label(egui::RichText::new(adapter_status).small());
-                        }
-
-                        if idx < adapters.len() - 1 {
-                            ui.add_space(20.0); // Spacing between cards vertically
-                        }
-                    });
-
-                    // Horizontal spacing between columns
-                    if (idx + 1) % num_columns == 0 && idx < adapters.len() - 1 {
-                        ui.add_space(column_width + card_spacing);
-                    } else if (idx + 1) % num_columns != 0 {
-                        ui.label(egui::RichText::new(" ").small());
-                    }
-                }
-            });
-        }
-        _ => {
-            // Fallback for other Library pages: use placeholder pattern
-            super::placeholder(ui, page);
-        }
+        "Integrations" => integrations(ui),
+        _ => super::planned(ui, page),
     }
+}
+
+fn integrations(ui: &mut egui::Ui) {
+    widgets::planned_notice(
+        ui,
+        "No integration is implemented yet. Observatory makes no network connections in this build.",
+    );
+    ui.add_space(8.0);
+    let row = egui::Layout::left_to_right(egui::Align::TOP).with_main_wrap(true);
+    ui.with_layout(row, |ui| {
+        for (name, plan) in INTEGRATIONS {
+            widgets::not_connected_card(ui, name, plan);
+        }
+    });
 }

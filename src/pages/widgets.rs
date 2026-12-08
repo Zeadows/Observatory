@@ -105,3 +105,27 @@ fn fill_bar(ui: &mut egui::Ui, fill: Option<f32>, width: f32) {
         }
     }
 }
+
+/// A highlighted one-line notice for work that is not implemented yet.
+pub fn planned_notice(ui: &mut egui::Ui, text: &str) {
+    egui::Frame::group(ui.style())
+        .inner_margin(10.0)
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).color(ui.visuals().warn_fg_color));
+        });
+}
+
+/// A titled part of an implemented page that is still planned: title, "Planned" tag and what
+/// it will show.
+pub fn planned_section(ui: &mut egui::Ui, title: &str, what: &str) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).strong());
+        ui.label(
+            RichText::new("Planned")
+                .small()
+                .color(ui.visuals().warn_fg_color),
+        );
+    });
+    ui.label(RichText::new(what).weak());
+}
