@@ -72,7 +72,7 @@ and waits only for the owner's visual acceptance:
 - **2c built** (tag `milestone/phase2c-chat`), contract in
   `docs/architecture/2026-12-09-phase2c-chat-contract.md`. Rust: `app/src-tauri/src/chat_service.rs`
   (logic, tested against a fake Ollama) + `chat_bridge.rs` (thin commands). Chats live in
-  `%APPDATA%\local.observatory.app\chats`. UI: `app/ui/js/chat/*` + `pages/chat.js`, ported
+  `%APPDATA%\com.zead.observatory\chats`. UI: `app/ui/js/chat/*` + `pages/chat.js`, ported
   from `S:\AI\LOCAL\app\public`. **Not yet tried against the real Ollama** (tests never chat
   with it): the owner does the first real conversation. Known follow-ups: stored stats only
   have LOCAL's keys, so time to first token and tokens/s show only live (add them as extra
@@ -80,7 +80,7 @@ and waits only for the owner's visual acceptance:
   only shown by the list's dot; thinking is sent as off (LOCAL's default) until settings
   exist; links copy instead of opening.
 - **2d-1 built** (settings): LOCAL's `settings.json` in Rust
-  (`crates/observatory-chats/src/settings.rs`, stored at `%APPDATA%\local.observatory.app\settings.json`),
+  (`crates/observatory-chats/src/settings.rs`, stored at `%APPDATA%\com.zead.observatory\settings.json`),
   validation and model commands in `app/src-tauri/src/settings_service.rs` + `settings_bridge.rs`,
   link opening in `external.rs`. Chat now sends the system prompt, per-model thinking and
   options; stored stats gain `timeToFirstTokenMs`, `decodeTokensPerSec`, `loadMs`,
