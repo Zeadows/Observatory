@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [workspace]
-members = [".", "crates/observatory-core", "crates/observatory-ollama", "crates/observatory-chats","app/src-tauri"]
+members = [".", "crates/observatory-core", "crates/observatory-ollama", "crates/observatory-chats", "app/src-tauri"]
 resolver = "3"
 
 [dependencies]

@@ -56,7 +56,11 @@ and waits only for the owner's visual acceptance:
 - **2a done** (tag `milestone/phase2a-ollama`): `crates/observatory-ollama`, a loopback-only
   Ollama client (discovery, unload, streaming `/api/chat` as normalised `ChatEvent`s, cancel,
   first-byte/stall timeouts, busy-retry). Not yet wired into the app.
-- **2b next: chat storage in LOCAL's v1 format**, in Rust. From `S:\AI\LOCAL\app\server\storage\chats.js`:
+- **2b done** (tag `milestone/phase2b-chats`): `crates/observatory-chats`, `ChatStore` over
+  `<data>/chats/<id>.json`. Writes are byte-identical to LOCAL (its own small JSON writer,
+  because `serde_json` sorts keys and prints numbers differently without new crates).
+  Unknown fields survive. Import copies bytes and never touches the source. Choices where
+  chats.js was ambiguous are in the crate docs and commit `96ebb4b`. Original brief: from `S:\AI\LOCAL\app\server\storage\chats.js`:
   one `<id>.json` per chat in `<data>/chats`, ids `^[a-f0-9]{24}$` (message ids 16 hex),
   `{version:1, id, title, titleSetByUser, model, createdAt, updatedAt, messages:[]}`,
   pretty-printed, written atomically (temp file + rename, retry on Windows EPERM/EBUSY), one
@@ -83,6 +87,7 @@ and waits only for the owner's visual acceptance:
 | tag `milestone/phase1-shell` | shell, routes, palette verified |
 | tag `milestone/phase1-charts` | chart hover, bucketing, Fit zoom verified |
 | tag `milestone/phase2a-ollama` | Ollama client verified (fake server + read-only live check) |
+| tag `milestone/phase2b-chats` | chat storage in LOCAL's format verified |
 
 ### Rules that bind this work
 
@@ -99,7 +104,7 @@ and waits only for the owner's visual acceptance:
 ```
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-cargo test --workspace --locked --offline          # 92 Rust tests
+cargo test --workspace --locked --offline          # 112 Rust tests
 cargo test -p observatory-ollama --locked --offline -- --ignored live --nocapture   # read-only check of the real Ollama
 node --test "app/ui/tests/*.test.js"               # 26 UI tests; a directory arg fails on Node 24
 cargo build -p observatory-app --release --locked --offline

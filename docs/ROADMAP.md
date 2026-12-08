@@ -26,7 +26,7 @@ saved history, agent activity, alerts) is folded into the phases.
 |---|---|---|
 | 0 | Tauri spike: Monitor page over observatory-core, self-test, measurements | **done** (tag `milestone/phase0-tauri`) |
 | 1 | Shell and design system (rail, routes, status badges), Monitor parity with egui Hardware/History, GPU via nvidia-smi, pause when minimised | **built** (tags `milestone/phase1-gpu`, `milestone/phase1-shell`); awaiting owner visual acceptance |
-| 2 | Chat parity with LOCAL: frontend migrated, Rust Ollama client (native `/api/chat`, retry, stall timeout, cancel), atomic JSON thread storage, normalised events | in progress: 2a Ollama client **done** (tag `milestone/phase2a-ollama`); 2b storage next |
+| 2 | Chat parity with LOCAL: frontend migrated, Rust Ollama client (native `/api/chat`, retry, stall timeout, cancel), atomic JSON thread storage, normalised events | in progress: 2a Ollama client **done** (tag `milestone/phase2a-ollama`); 2b chat storage **done** (tag `milestone/phase2b-chats`); 2c wiring + chat UI next |
 | 3 | Models and inference telemetry (`/api/show` capabilities, TTFT, tok/s, p50/p95) | planned |
 | 4 | Tools, skills, permissions (fail-closed, deny > ask > allow) | planned |
 | 5 | OpenCode via ACP (Job Object supervision) | planned, needs owner decisions |
@@ -121,4 +121,6 @@ catalogues. Then, much later and one at a time: L3 actions and the Laboratory.
 | 2026-12-09 | Phase 0 | Tauri Monitor page live; 195 MiB private, 6–7 % of one core idle, data in 2.4 s; core crate split |
 | 2026-12-09 | Phase 1 (part) | GPU + VRAM live via supervised nvidia-smi loop (job object, no orphans on crash); 63 Rust + 15 UI tests; ~224 MiB, 6.8–7.9 % of one core idle |
 | 2026-12-09 | Phase 1 | Shell: rail from area registry, Roadmap page, Ctrl+K palette, 1/5/15-min Monitor window; 21 UI + 63 Rust tests; idle unchanged |
+| 2026-12-09 | Phase 1 charts | hover crosshair shared by four charts, tooltips, bucketing with min–max band, Fit zoom, session-start marker; idle 7.4 % of one core |
+| 2026-12-09 | Phase 2b | observatory-chats: LOCAL v1 chat files byte-for-byte (own JSON writer matching `JSON.stringify(v,null,2)`), lossless unknown fields, atomic writes, per-chat locks, search, copy-only import; 20 tests; 112 Rust tests total |
 | 2026-12-09 | Phase 2a | observatory-ollama: loopback-only client, normalised events, cancel/timeouts/retry; 29 tests; live read-only check lists 25 models; 92 Rust tests total |
