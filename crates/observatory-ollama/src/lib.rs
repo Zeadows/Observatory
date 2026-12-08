@@ -22,8 +22,8 @@ mod http;
 mod models;
 
 pub use chat::{
-    ChatEvent, ChatRequestInput, FinishReason, HistoryMessage, OPTION_LIMITS, RetryPolicy,
-    StreamConfig, TurnOutcome, TurnStats, build_chat_request, filter_options,
+    ChatEvent, ChatRequestInput, FinishReason, HistoryMessage, MAX_REPLY_BYTES, OPTION_LIMITS,
+    RetryPolicy, StreamConfig, TurnOutcome, TurnStats, build_chat_request, filter_options,
 };
 pub use client::{DEFAULT_ADDR, OllamaClient};
 pub use error::{ErrorKind, OllamaError, Result};

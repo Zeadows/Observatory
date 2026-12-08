@@ -35,7 +35,7 @@ mod preview_check;
 mod preview_service;
 mod request_record;
 #[cfg(test)]
-mod security_poc_tests;
+mod security_tests;
 mod selftest;
 mod selftest_preview;
 mod settings_bridge;

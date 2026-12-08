@@ -333,6 +333,8 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .md hr { margin: 1.2em 0; border: 0; border-top: 1px solid var(--border); }
 .md a.md-link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .md .md-image-ref { color: var(--muted); font-style: italic; }
+/* The real host beside a link whose words differ from it (security review 2026-12-09). */
+.md .md-link-host { color: var(--muted); font-size: 0.85em; overflow-wrap: anywhere; }
 .md-inline-code { padding: .1em .35em; border-radius: 5px; background: var(--surface-2); border: 1px solid var(--border); font-family: var(--font-mono); font-size: .86em; }
 .md-code { margin: 0 0 .85em; border: 1px solid var(--border); border-radius: var(--r-sm); overflow: hidden; background: var(--surface); }
 .md-code-head { display: flex; align-items: center; justify-content: space-between; padding: 3px 6px 3px 12px; background: var(--surface-2);

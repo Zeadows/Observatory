@@ -9,10 +9,16 @@
 use super::{Format, UploadStore, is_upload_id};
 use crate::error::{ChatError, Result};
 use crate::json::JsonValue;
-use crate::store::{SkippedFile, write_atomic};
+use crate::store::{
+    CappedError, SkippedFile, check_import_folder, is_link, not_plain_file, read_capped,
+    write_atomic,
+};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+
+/// An upload description (`<id>.json`) is a few hundred bytes; anything over this is damaged.
+const MAX_DESCRIPTION_BYTES: u64 = 1024 * 1024;
 
 /// What [`UploadStore::import_from`] did (or, in a dry run, would do), file by file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,8 +49,16 @@ struct Found {
 
 /// Reads and checks one `<id>.json` and its file. `Err` carries the plain-English reason.
 fn check_one(source: &Path, id: &str) -> std::result::Result<Found, String> {
-    let meta = fs::read(source.join(format!("{id}.json")))
-        .map_err(|e| format!("could not be read ({e})"))?;
+    // Security review 2026-12-09: neither file may be a link (links are never followed).
+    let meta_path = source.join(format!("{id}.json"));
+    if let Some(reason) = not_plain_file(&meta_path) {
+        return Err(reason);
+    }
+    let meta = match read_capped(&meta_path, MAX_DESCRIPTION_BYTES) {
+        Ok(b) => b,
+        Err(CappedError::Io(e)) => return Err(format!("could not be read ({e})")),
+        Err(CappedError::TooBig(_)) => return Err("its description is too big".to_owned()),
+    };
     let value = JsonValue::parse(&String::from_utf8_lossy(&meta))
         .map_err(|e| format!("not valid JSON ({e})"))?;
     let upload = super::Upload::from_value(value)?;
@@ -55,8 +69,13 @@ fn check_one(source: &Path, id: &str) -> std::result::Result<Found, String> {
         .format()
         .ok_or_else(|| "its description names no known file type".to_owned())?;
     let data_name = format!("{id}.{}", format.ext());
-    let data = fs::metadata(source.join(&data_name))
+    let data = fs::symlink_metadata(source.join(&data_name))
         .map_err(|_| format!("its file {data_name} is missing"))?;
+    if is_link(&data) {
+        return Err(format!(
+            "{data_name} is a link (shortcut), and links are never followed"
+        ));
+    }
     if !data.is_file() {
         return Err(format!("{data_name} is not a file"));
     }
@@ -92,6 +111,7 @@ impl UploadStore {
     }
 
     fn import_with(&self, source: &Path, dry_run: bool) -> Result<UploadImportReport> {
+        check_import_folder(source)?;
         let entries = fs::read_dir(source)
             .map_err(|e| ChatError::io("read the folder to import from", source, e))?;
         let mut names = BTreeSet::new();

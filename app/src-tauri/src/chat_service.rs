@@ -36,8 +36,8 @@ use observatory_chats::{
     new_message_id, now_iso,
 };
 use observatory_ollama::{
-    CancelToken, ChatEvent, ChatRequestInput, FinishReason, HistoryMessage, OllamaClient,
-    OllamaError, StreamConfig, TurnStats, build_chat_request,
+    CancelToken, ChatEvent, ChatRequestInput, FinishReason, HistoryMessage, MAX_REPLY_BYTES,
+    OllamaClient, OllamaError, StreamConfig, TurnStats, build_chat_request,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -919,6 +919,9 @@ impl ChatService {
         let mut final_stats = TurnStats::default();
         let with_tools = run.request.get("tools").is_some();
         let max_lookups = usize::try_from(run.setup.max_lookups).unwrap_or(usize::MAX);
+        // Security review 2026-12-09: every tool call counts, unknown and refused ones too.
+        let max_calls = max_tool_calls_per_reply(max_lookups);
+        let mut calls_used = 0usize;
         let mut current = std::mem::take(&mut run.request);
 
         for round_no in 0usize.. {
@@ -960,10 +963,15 @@ impl ChatService {
             round.ms = millis(round_started);
             round.stats = Some(outcome.stats.clone());
             round.finish = Some(outcome.reason);
+            // Security review 2026-12-09: capped before anything is recorded or run.
+            let dropped = limit_tool_calls(&mut calls, &mut calls_used, max_calls);
             round.tool_calls = calls
                 .iter()
                 .map(|(n, a)| request_record::call_value(n, a))
                 .collect();
+            if dropped > 0 {
+                round.results.push(dropped_calls_result(dropped));
+            }
             final_reason = outcome.reason;
             final_stats = outcome.stats.clone();
             match outcome.reason {
@@ -977,6 +985,11 @@ impl ChatService {
                         run.setup.context_limit,
                     ));
                 }
+            }
+            // Security review 2026-12-09: the whole reply's text is capped too.
+            if !stopped && error.is_none() && content.len() + thinking.len() > MAX_REPLY_BYTES {
+                error = Some(reply_too_long());
+                final_reason = FinishReason::Failed;
             }
             if stopped || error.is_some() {
                 run.record.rounds.push(round);
@@ -1044,7 +1057,8 @@ impl ChatService {
                 let id = new_message_id();
                 let is_tool = dev_tools::TOOL_NAMES.contains(&name.as_str());
                 let is_known = is_tool && offered.contains(name);
-                let output = if is_tool && (!is_known || lookups.len() >= max_lookups) {
+                // Security review 2026-12-09: unknown names count against the limit as well.
+                let output = if (is_tool && !is_known) || lookups.len() >= max_lookups {
                     // Over the limit, or not offered in this request: never run.
                     let text = format!(
                         "Lookup limit reached ({} per reply). Answer now with what you have.",
@@ -1067,7 +1081,8 @@ impl ChatService {
                         sink(json!({ "type": "lookup", "lookup": record_json(&running) }));
                     }
                     // Unknown names come back refused.
-                    let result = dev_tools::run_tool(&run.setup.folders, name, args);
+                    let result =
+                        dev_tools::run_tool_cancellable(&run.setup.folders, name, args, &cancel);
                     let output = result
                         .get("output")
                         .and_then(JsonValue::as_str)
@@ -1226,6 +1241,72 @@ fn millis(since: Instant) -> u64 {
 
 fn record_json(o: &JsonObject) -> Value {
     JsonValue::Object(o.clone()).to_serde_json()
+}
+
+// ---- tool-call limits (security review 2026-12-09) ------------------------------------------
+
+/// The most tool calls taken from one model response; the rest are dropped before anything is
+/// recorded or run.
+pub const MAX_TOOL_CALLS_PER_RESPONSE: usize = 10;
+/// Extra calls one reply may make beyond its lookups and skill loads (unknown or refused names
+/// included), before every further call is dropped.
+const TOOL_CALL_SLACK: usize = 10;
+/// The longest tool name kept (UTF-16 units).
+const TOOL_NAME_MAX: usize = 64;
+/// The largest tool-call arguments kept, as JSON text; bigger ones are replaced by a note.
+const TOOL_ARGS_MAX_BYTES: usize = 8 * 1024;
+
+/// How many tool calls one reply may make in all.
+fn max_tool_calls_per_reply(max_lookups: usize) -> usize {
+    max_lookups
+        .saturating_add(MAX_LOADS_PER_REPLY)
+        .saturating_add(TOOL_CALL_SLACK)
+}
+
+/// Caps one response's tool calls: at most [`MAX_TOOL_CALLS_PER_RESPONSE`], and no more than
+/// are left of the reply's `max_total` (`used` counts the calls taken so far, unknown and
+/// refused ones too). Names and arguments are cut to size. Returns how many were dropped.
+pub(crate) fn limit_tool_calls(
+    calls: &mut Vec<(String, Value)>,
+    used: &mut usize,
+    max_total: usize,
+) -> usize {
+    let left = max_total.saturating_sub(*used);
+    let keep = calls.len().min(MAX_TOOL_CALLS_PER_RESPONSE).min(left);
+    let dropped = calls.len() - keep;
+    calls.truncate(keep);
+    *used += keep;
+    for (name, args) in calls.iter_mut() {
+        if js_len(name) > TOOL_NAME_MAX {
+            *name = js_slice(name, TOOL_NAME_MAX);
+        }
+        let size = match &*args {
+            Value::String(s) => s.len(),
+            other => serde_json::to_string(other).map_or(usize::MAX, |t| t.len()),
+        };
+        if size > TOOL_ARGS_MAX_BYTES {
+            *args = json!({ "note": format!("arguments left out: {size} bytes, over the limit") });
+        }
+    }
+    dropped
+}
+
+/// The request record's line for calls dropped by [`limit_tool_calls`].
+fn dropped_calls_result(dropped: usize) -> Value {
+    request_record::result_value(
+        "(tool calls)",
+        ("limit", "not run"),
+        "not run",
+        &format!("{dropped} more tool calls were dropped: over the limit for one reply"),
+    )
+}
+
+/// The error when a reply's text and reasoning pass [`MAX_REPLY_BYTES`] across its requests.
+fn reply_too_long() -> String {
+    format!(
+        "The reply was stopped: it passed {} MB of text, more than any real answer.",
+        MAX_REPLY_BYTES / (1024 * 1024)
+    )
 }
 
 /// A tool call's arguments: an object, or JSON text holding one (else `{}`), as LOCAL.

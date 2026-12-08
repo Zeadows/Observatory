@@ -196,8 +196,20 @@ fn a_dry_run_reports_counts_and_conflicts_and_writes_nothing() {
     assert_eq!(action_of(&r, "maxLookups"), "skip");
     let theme = &r["settings"]["changes"].as_array().unwrap()[0];
     assert_eq!(theme["detail"], "LOCAL: dark · here: light");
-    // The prompt is described by its length, never shown.
-    assert!(!r.to_string().contains("SECRET-PROMPT"));
+    // Security review 2026-12-09: the start of LOCAL's prompt is shown in the report, so the
+    // owner sees what the model would be told (the log still never has it; see below).
+    let prompt = r["settings"]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["key"] == "systemPrompt")
+        .unwrap();
+    assert!(
+        prompt["detail"]
+            .as_str()
+            .unwrap()
+            .ends_with("LOCAL's text begins: “Be brief. SECRET-PROMPT”")
+    );
     assert_eq!(r["totals"]["imported"], 2 + 1 + 4);
     assert_eq!(r["settings"]["written"], false);
     assert_eq!(snapshot(&s.source), before_source);

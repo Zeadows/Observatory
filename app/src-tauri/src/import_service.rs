@@ -17,10 +17,16 @@
 //!   still at its default here takes LOCAL's value. A setting changed in both apps is a
 //!   conflict: the owner chooses "Keep Observatory's" or "Use LOCAL's". Per-model settings are
 //!   merged model by model the same way. When nothing would change the file is not written.
+//! - Never imported (security review 2026-12-09): the mode (Developer mode is only ever
+//!   switched on by the owner), a lookup limit outside 1–50, and any allowed folder the app's
+//!   own rules refuse (a whole drive, a network share, a system folder…). The report names
+//!   every folder and shows the start of LOCAL's custom instructions, so the owner sees what
+//!   the model would be told.
 //! - The log gets one line per run with counts and the folder, never any content.
 
 use crate::applog::Logger;
 use crate::chat_service::check_model_name;
+use crate::dev_policy::check_folder_to_allow;
 use crate::usage_service::check_folder;
 use observatory_chats::{
     ChatStore, ImportReport, JsonObject, JsonValue, SETTINGS_KEYS, Settings, SettingsStore,
@@ -101,8 +107,8 @@ fn js_type(v: &JsonValue) -> &'static str {
     }
 }
 
-/// A short, content-free description of a value for the report (a prompt is shown as its
-/// length, never its text).
+/// A short description of a value for the report (a prompt is described by its length here;
+/// [`prompt_preview`] adds the start of LOCAL's text).
 fn describe(key: &str, v: Option<&JsonValue>) -> String {
     let Some(v) = v else {
         return "not set".to_owned();
@@ -281,6 +287,23 @@ fn plan_settings(raw: &JsonObject, here: &Settings, winner: Winner) -> Vec<Chang
             }
             continue;
         }
+        // Security review 2026-12-09: Developer mode is never switched on by an import, and
+        // the lookup limit must already be in range in LOCAL's file.
+        if let Some(reason) = never_imported(key, raw_v) {
+            changes.push(Change {
+                key: (*key).to_owned(),
+                label: label_of(key).to_owned(),
+                action: "skip",
+                detail: reason,
+                value: None,
+                model: None,
+            });
+            continue;
+        }
+        if *key == "allowedFolders" {
+            changes.push(plan_folders(raw_v, here, winner));
+            continue;
+        }
         let Some(local_v) = local.get(key) else {
             continue;
         };
@@ -301,15 +324,109 @@ fn plan_settings(raw: &JsonObject, here: &Settings, winner: Winner) -> Vec<Chang
             label: label_of(key).to_owned(),
             action: decide(winner, local_v, mine, default),
             detail: format!(
-                "LOCAL: {} · here: {}",
+                "LOCAL: {} · here: {}{}",
                 describe(key, Some(local_v)),
-                describe(key, mine)
+                describe(key, mine),
+                prompt_preview(key, local_v)
             ),
             value: Some(local_v.clone()),
             model: None,
         });
     }
     changes
+}
+
+// ---- security review 2026-12-09 -----------------------------------------------------------
+
+/// How much of LOCAL's custom instructions the report shows.
+const PROMPT_PREVIEW_CHARS: usize = 200;
+
+/// Settings an import never takes, or takes only in range: the reason when `raw` is refused.
+fn never_imported(key: &str, raw: &JsonValue) -> Option<String> {
+    match key {
+        "mode" => Some(
+            "Never imported: switch Developer mode on yourself in Settings › Developer".to_owned(),
+        ),
+        "maxLookups"
+            if !raw
+                .as_f64()
+                .is_some_and(|n| n.fract() == 0.0 && (1.0..=50.0).contains(&n)) =>
+        {
+            Some("LOCAL's value is not a whole number from 1 to 50".to_owned())
+        }
+        _ => None,
+    }
+}
+
+/// For custom instructions: the first [`PROMPT_PREVIEW_CHARS`] characters of LOCAL's text, so
+/// the owner sees what the model would be told before importing it. Empty for other keys.
+fn prompt_preview(key: &str, local: &JsonValue) -> String {
+    let text = match (key, local.as_str()) {
+        ("systemPrompt", Some(t)) if !t.trim().is_empty() => t.trim(),
+        _ => return String::new(),
+    };
+    let mut preview: String = text
+        .chars()
+        .take(PROMPT_PREVIEW_CHARS)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if text.chars().count() > PROMPT_PREVIEW_CHARS {
+        preview.push('…');
+    }
+    format!(" · LOCAL's text begins: “{preview}”")
+}
+
+/// LOCAL's allowed folders, each checked by the same rules as a folder the owner adds
+/// ([`check_folder_to_allow`]). Only the ones that pass are imported (as their real paths);
+/// the report names every folder, and the reason for each one left out.
+fn plan_folders(raw: &JsonValue, here: &Settings, winner: Winner) -> Change {
+    let mut kept: Vec<String> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    for item in raw.as_array().map(Vec::as_slice).unwrap_or_default() {
+        let Some(text) = item.as_str() else {
+            lines.push("left out a value that is not text".to_owned());
+            continue;
+        };
+        if kept.len() >= crate::dev_service::MAX_FOLDERS {
+            lines.push(format!(
+                "left out {text}: up to {} folders",
+                crate::dev_service::MAX_FOLDERS
+            ));
+            continue;
+        }
+        match check_folder_to_allow(text) {
+            Ok(real) if kept.iter().any(|k| k.to_lowercase() == real.to_lowercase()) => {}
+            Ok(real) => {
+                lines.push(format!("adds {real}"));
+                kept.push(real);
+            }
+            Err(reason) => lines.push(format!("left out {text}: {reason}")),
+        }
+    }
+    let change = |action: &'static str, value: Option<JsonValue>, lines: &[String]| Change {
+        key: "allowedFolders".to_owned(),
+        label: label_of("allowedFolders").to_owned(),
+        action,
+        detail: if lines.is_empty() {
+            "LOCAL: none".to_owned()
+        } else {
+            format!("LOCAL: {}", lines.join("; "))
+        },
+        value,
+        model: None,
+    };
+    if kept.is_empty() {
+        return change("skip", None, &lines);
+    }
+    let local_v = JsonValue::Array(kept.iter().map(|f| JsonValue::from(f.as_str())).collect());
+    let defaults = Settings::default();
+    let action = decide(
+        winner,
+        &local_v,
+        here.get("allowedFolders"),
+        defaults.get("allowedFolders"),
+    );
+    change(action, Some(local_v), &lines)
 }
 
 fn skipped_json(list: &[SkippedFile]) -> Vec<Value> {
@@ -505,6 +622,14 @@ impl ImportService {
                 "written": false,
             })
         };
+        // Security review 2026-12-09: a link is never followed.
+        if fs::symlink_metadata(file).is_ok_and(|m| crate::win_fs::is_link(&m)) {
+            return base(
+                true,
+                Some("is a link (shortcut), and links are never followed".to_owned()),
+                Vec::new(),
+            );
+        }
         let bytes = match fs::read(file) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

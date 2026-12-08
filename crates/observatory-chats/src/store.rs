@@ -248,6 +248,7 @@ impl ChatStore {
     }
 
     fn import_with(&self, source_dir: &Path, dry_run: bool) -> Result<ImportReport> {
+        check_import_folder(source_dir)?;
         let entries = fs::read_dir(source_dir)
             .map_err(|e| ChatError::io("read the folder to import from", source_dir, e))?;
         let mut names: Vec<String> = Vec::new();
@@ -271,9 +272,18 @@ impl ChatStore {
                 file: name.clone(),
                 reason,
             };
-            let bytes = match fs::read(&path) {
+            // Security review 2026-12-09: links are never followed, and size is capped.
+            if let Some(reason) = not_plain_file(&path) {
+                report.skipped_damaged.push(skip(reason));
+                continue;
+            }
+            let bytes = match read_capped(&path, MAX_CHAT_FILE_BYTES) {
                 Ok(bytes) => bytes,
-                Err(e) => {
+                Err(CappedError::TooBig(len)) => {
+                    report.skipped_damaged.push(skip(too_big_reason(len)));
+                    continue;
+                }
+                Err(CappedError::Io(e)) => {
                     report
                         .skipped_damaged
                         .push(skip(format!("could not be read ({e})")));
@@ -351,12 +361,101 @@ pub(crate) fn snippet(content: &str, q_lower: &str) -> Option<String> {
     ))
 }
 
+// ---- security review 2026-12-09 -----------------------------------------------------------
+
+/// A chat file bigger than this counts as damaged (its reason says so): reading it would hold
+/// up the chat list. The app's own chats are far smaller (attached files live in `uploads`).
+pub const MAX_CHAT_FILE_BYTES: u64 = 32 * 1024 * 1024;
+
+/// A symbolic link, a junction or any other reparse point. `meta` must come from
+/// `symlink_metadata`. Imports never follow one (the folder being read is not ours).
+pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Refuses an import source folder that is itself a link.
+pub(crate) fn check_import_folder(source: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(source)
+        .map_err(|e| ChatError::io("read the folder to import from", source, e))?;
+    if is_link(&meta) {
+        return Err(ChatError::io(
+            "read the folder to import from",
+            source,
+            io::Error::other("it is a link (shortcut), and links are never followed"),
+        ));
+    }
+    Ok(())
+}
+
+/// Why a file in an import source is not a plain file (a link, a folder), if it is not.
+pub(crate) fn not_plain_file(path: &Path) -> Option<String> {
+    match fs::symlink_metadata(path) {
+        Err(e) => Some(format!("could not be read ({e})")),
+        Ok(m) if is_link(&m) => {
+            Some("it is a link (shortcut), and links are never followed".to_owned())
+        }
+        Ok(m) if !m.is_file() => Some("it is not a file".to_owned()),
+        Ok(_) => None,
+    }
+}
+
+/// Why reading a chat file with [`read_capped`] failed.
+pub(crate) enum CappedError {
+    Io(io::Error),
+    TooBig(u64),
+}
+
+/// Reads a file of at most `max` bytes, never more (the size is checked while reading too).
+pub(crate) fn read_capped(path: &Path, max: u64) -> std::result::Result<Vec<u8>, CappedError> {
+    use std::io::Read;
+    let file = fs::File::open(path).map_err(CappedError::Io)?;
+    let len = file.metadata().map_err(CappedError::Io)?.len();
+    if len > max {
+        return Err(CappedError::TooBig(len));
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    file.take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(CappedError::Io)?;
+    if bytes.len() as u64 > max {
+        return Err(CappedError::TooBig(bytes.len() as u64));
+    }
+    Ok(bytes)
+}
+
+/// The reason given for a chat file over [`MAX_CHAT_FILE_BYTES`].
+pub(crate) fn too_big_reason(len: u64) -> String {
+    format!(
+        "it is {} MB, over the {} MB limit for one chat",
+        len.div_ceil(1024 * 1024),
+        MAX_CHAT_FILE_BYTES / (1024 * 1024)
+    )
+}
+
 /// Reads one chat file. `None` if it does not exist.
 fn read_chat(path: &Path) -> Result<Option<Chat>> {
-    let bytes = match fs::read(path) {
+    let bytes = match read_capped(path, MAX_CHAT_FILE_BYTES) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(ChatError::io("read", path, e)),
+        Err(CappedError::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(CappedError::Io(e)) => return Err(ChatError::io("read", path, e)),
+        Err(CappedError::TooBig(len)) => {
+            return Err(ChatError::Damaged {
+                path: path.to_owned(),
+                reason: too_big_reason(len),
+            });
+        }
     };
     // Like Node's readFile(..., 'utf8'), bad byte sequences become U+FFFD.
     Chat::parse(&String::from_utf8_lossy(&bytes))

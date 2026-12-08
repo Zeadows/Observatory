@@ -17,6 +17,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::time::{Duration, Instant};
 
+/// The most text plus reasoning one streamed reply may carry (security review 2026-12-09):
+/// past it the turn ends with an error, so a runaway or hostile server can't fill memory.
+pub const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
+
 /// Generation options the app may send, with their allowed ranges: (name, min, max, integer).
 /// Anything else is dropped (fail closed). Same table as LOCAL's OPTION_LIMITS.
 pub const OPTION_LIMITS: &[(&str, f64, f64, bool)] = &[
@@ -385,9 +389,13 @@ impl OllamaClient {
             pending: Vec::new(),
             max: config.max_line_bytes,
         };
-        let mut finished: Option<FinishReason> = None;
+        // A `Cell`, so the read loop below can see the final line arrive while `handle` holds
+        // the closure (security review 2026-12-09: the turn ends at `done: true`).
+        let finished: std::cell::Cell<Option<FinishReason>> = std::cell::Cell::new(None);
+        // Text and reasoning bytes so far, against MAX_REPLY_BYTES.
+        let mut reply_bytes = 0usize;
         let mut handle = |line: Value| -> Result<()> {
-            if finished.is_some() {
+            if finished.get().is_some() {
                 return Ok(()); // nothing is expected after the final line
             }
             if let Some(err) = line.get("error") {
@@ -404,6 +412,14 @@ impl OllamaClient {
             };
             let thinking = text_of("thinking");
             let content = text_of("content");
+            reply_bytes +=
+                thinking.as_ref().map_or(0, String::len) + content.as_ref().map_or(0, String::len);
+            if reply_bytes > MAX_REPLY_BYTES {
+                return Err(OllamaError::protocol(format!(
+                    "The reply was stopped: it passed {} MB of text, more than any real answer",
+                    MAX_REPLY_BYTES / (1024 * 1024)
+                )));
+            }
             if (thinking.is_some() || content.is_some()) && stats.time_to_first_token_ms.is_none() {
                 stats.time_to_first_token_ms = Some(started.elapsed().as_millis() as u64);
             }
@@ -434,10 +450,10 @@ impl OllamaClient {
                 on_event(ChatEvent::Usage {
                     stats: stats.clone(),
                 });
-                finished = Some(match stats.done_reason.as_deref() {
+                finished.set(Some(match stats.done_reason.as_deref() {
                     Some("length") => FinishReason::MaxTokens,
                     _ => FinishReason::Completed,
-                });
+                }));
             }
             Ok(())
         };
@@ -449,8 +465,16 @@ impl OllamaClient {
                 first_piece = false;
             }
             splitter.push(&piece, &mut handle)?;
+            if finished.get().is_some() {
+                // The final line has arrived: stop reading, whatever the server sends next.
+                break;
+            }
         }
-        splitter.finish(&mut handle)?;
-        finished.ok_or_else(|| OllamaError::protocol("Ollama ended the reply before finishing it"))
+        if finished.get().is_none() {
+            splitter.finish(&mut handle)?;
+        }
+        finished
+            .get()
+            .ok_or_else(|| OllamaError::protocol("Ollama ended the reply before finishing it"))
     }
 }

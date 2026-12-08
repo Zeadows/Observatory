@@ -466,6 +466,13 @@ pub fn resolve_allowed(folders: &[String], requested: &str) -> Result<Allowed, R
             "Refused: {requested} {why}, so it is never read."
         )));
     }
+    // Security review 2026-12-09: `ENV~1` is another name for `.env`. Refuse typed 8.3 short
+    // names outright (defence in depth; the real path is checked again below).
+    if has_short_name(req) {
+        return Err(Refused::new(format!(
+            "Refused: {requested} uses a short (8.3) name; use the file's full name."
+        )));
+    }
 
     // Walk from the allowed folder down to the target: no links, no secrets, nothing hidden.
     // `abs` is inside `root` (checked above), so its extra components are the way down.
@@ -514,5 +521,93 @@ pub fn resolve_allowed(folders: &[String], requested: &str) -> Result<Allowed, R
             "Refused: {requested} is outside the allowed folders."
         )));
     }
+    check_real_parts(&real, &root)?;
     Ok(Allowed { abs, root })
+}
+
+/// True when a typed path has a component with `~` followed by a digit (`ENV~1`,
+/// `CREDEN~1.JSO`): Windows' 8.3 short names, which would get past the name rules.
+pub fn has_short_name(typed: &str) -> bool {
+    typed
+        .as_bytes()
+        .windows(2)
+        .any(|w| w[0] == b'~' && w[1].is_ascii_digit())
+}
+
+/// Security review 2026-12-09: the secret, hidden and link rules again, on every component
+/// of the CANONICAL path (Windows gives it with long names), so a short name such as
+/// `SSH~1\ID_ED2~1` is judged by its real name `.ssh\id_ed25519`. `real` is inside `root`.
+pub(crate) fn check_real_parts(real: &Path, root: &Path) -> Result<(), Refused> {
+    let real_root = real_path(root).unwrap_or_else(|_| norm(root));
+    if !is_within(real, &real_root) {
+        return Err(Refused::new(format!(
+            "Refused: {} is outside the allowed folders.",
+            real.display()
+        )));
+    }
+    let mut cur = norm(&real_root);
+    for part in real.components().skip(cur.components().count()) {
+        cur.push(part.as_os_str());
+        let name = part.as_os_str().to_string_lossy();
+        let Ok(st) = fs::symlink_metadata(&cur) else {
+            return Err(Refused::new(format!("Not found: {}", real.display())));
+        };
+        if win_fs::is_link(&st) {
+            return Err(Refused::new(format!(
+                "Refused: {} is a link (shortcut); links are never followed.",
+                cur.display()
+            )));
+        }
+        if is_secret_name(&name, st.is_dir()) {
+            return Err(Refused::new(format!(
+                "Refused: {} may hold secrets, so it is never read.",
+                cur.display()
+            )));
+        }
+        if win_fs::is_hidden_or_system(&st) {
+            return Err(Refused::new(format!(
+                "Refused: {} is a hidden or system item, so it is never read.",
+                cur.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+// ---------- stored folders, checked again (security review 2026-12-09) ----------
+
+/// A stored allowed folder that the rules refuse, with the reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedFolder {
+    pub path: String,
+    pub reason: String,
+}
+
+/// Splits stored `allowedFolders` into the ones still allowed and the ones the rules refuse.
+/// `settings.json` can be edited by hand (or was imported by an older build), so the list is
+/// never trusted: every turn and every settings read runs each folder through
+/// [`check_folder_to_allow`] again. A network path or a whole drive is refused before the
+/// disk is touched.
+pub fn split_allowed(stored: &[String]) -> (Vec<String>, Vec<RefusedFolder>) {
+    let mut ok = Vec::new();
+    let mut refused = Vec::new();
+    for f in stored {
+        match check_folder_to_allow(f) {
+            Ok(real) if key(Path::new(&real)) == key(Path::new(f)) => ok.push(f.clone()),
+            Ok(real) => refused.push(RefusedFolder {
+                path: f.clone(),
+                reason: format!("Not saved as its real path ({real}). Remove it and add it again."),
+            }),
+            Err(reason) => refused.push(RefusedFolder {
+                path: f.clone(),
+                reason,
+            }),
+        }
+    }
+    (ok, refused)
+}
+
+/// The stored folders that may be used (see [`split_allowed`]).
+pub fn usable_folders(stored: &[String]) -> Vec<String> {
+    split_allowed(stored).0
 }

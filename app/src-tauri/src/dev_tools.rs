@@ -15,6 +15,7 @@ use crate::chat_service::js_len;
 use crate::dev_policy::{NOISE_DIRS, Refused, is_secret_name, resolve_allowed};
 use crate::win_fs;
 use observatory_chats::{Format, JsonObject, JsonValue, decode_text, detect_format};
+use observatory_ollama::CancelToken;
 use serde_json::{Value, json};
 use std::cmp::Ordering;
 use std::collections::VecDeque;
@@ -200,18 +201,22 @@ struct Walk {
     queue: VecDeque<PathBuf>,
     pending: VecDeque<Entry>,
     began: Instant,
-    files: usize,
+    /// Every entry seen, folders and skipped names included (security review 2026-12-09:
+    /// a tree of folders alone used to be walked without any limit).
+    seen: usize,
     done: bool,
+    cancel: CancelToken,
 }
 
 impl Walk {
-    fn new(start: PathBuf) -> Self {
+    fn new(start: PathBuf, cancel: &CancelToken) -> Self {
         Self {
             queue: VecDeque::from([start]),
             pending: VecDeque::new(),
             began: Instant::now(),
-            files: 0,
+            seen: 0,
             done: false,
+            cancel: cancel.clone(),
         }
     }
 }
@@ -231,6 +236,15 @@ impl Iterator for Walk {
                 }
                 continue;
             };
+            // The limits apply to every entry; Stop also ends a search when cancelled.
+            self.seen += 1;
+            if self.seen > WALK_MAX_FILES
+                || self.began.elapsed() > WALK_MAX_TIME
+                || self.cancel.is_cancelled()
+            {
+                self.done = true;
+                return Some(Walked::Stop);
+            }
             if is_private(&e.meta) {
                 continue;
             }
@@ -242,11 +256,6 @@ impl Iterator for Walk {
             } else if e.meta.is_file() {
                 if is_secret_name(&e.name, false) {
                     continue;
-                }
-                self.files += 1;
-                if self.files > WALK_MAX_FILES || self.began.elapsed() > WALK_MAX_TIME {
-                    self.done = true;
-                    return Some(Walked::Stop);
                 }
                 return Some(Walked::File {
                     full: e.full,
@@ -456,7 +465,11 @@ fn joined(starts: &[PathBuf]) -> String {
         .join(", ")
 }
 
-fn search_text(folders: &[String], args: &serde_json::Map<String, Value>) -> ToolResult {
+fn search_text(
+    folders: &[String],
+    args: &serde_json::Map<String, Value>,
+    cancel: &CancelToken,
+) -> ToolResult {
     let query = as_text(args.get("query"))?.trim().to_owned();
     if query.is_empty() {
         return Err(refused("Give some text to search for."));
@@ -470,7 +483,7 @@ fn search_text(folders: &[String], args: &serde_json::Map<String, Value>) -> Too
     let mut scanned = 0;
     let mut stopped = false;
     'outer: for s in &starts {
-        for f in Walk::new(s.clone()) {
+        for f in Walk::new(s.clone(), cancel) {
             let Walked::File { full, .. } = f else {
                 stopped = true;
                 break 'outer;
@@ -563,7 +576,11 @@ pub fn name_matches(pattern: &str, name: &str) -> bool {
     }
 }
 
-fn find_files(folders: &[String], args: &serde_json::Map<String, Value>) -> ToolResult {
+fn find_files(
+    folders: &[String],
+    args: &serde_json::Map<String, Value>,
+    cancel: &CancelToken,
+) -> ToolResult {
     let pattern = as_text(args.get("pattern"))?.trim().to_owned();
     if pattern.is_empty() {
         return Err(refused("Give part of a file name, or a pattern like *.md."));
@@ -575,7 +592,7 @@ fn find_files(folders: &[String], args: &serde_json::Map<String, Value>) -> Tool
     let mut hits = Vec::new();
     let mut stopped = false;
     'outer: for s in &starts {
-        for f in Walk::new(s.clone()) {
+        for f in Walk::new(s.clone(), cancel) {
             let Walked::File { full, name } = f else {
                 stopped = true;
                 break 'outer;
@@ -609,7 +626,18 @@ fn find_files(folders: &[String], args: &serde_json::Map<String, Value>) -> Tool
 
 /// Runs one tool call. Never fails: a refusal or error comes back as text for the model.
 /// Returns LOCAL's `{tool, args, ok, path, summary, output}`.
+#[cfg(test)]
 pub fn run_tool(folders: &[String], name: &str, raw_args: &Value) -> JsonObject {
+    run_tool_cancellable(folders, name, raw_args, &CancelToken::new())
+}
+
+/// [`run_tool`] that also stops a search early when `cancel` is set (the owner pressed Stop).
+pub fn run_tool_cancellable(
+    folders: &[String],
+    name: &str,
+    raw_args: &Value,
+    cancel: &CancelToken,
+) -> JsonObject {
     let empty = serde_json::Map::new();
     let args = raw_args.as_object().unwrap_or(&empty);
     let args_value = JsonValue::from(Value::Object(args.clone()));
@@ -633,8 +661,8 @@ pub fn run_tool(folders: &[String], name: &str, raw_args: &Value) -> JsonObject 
     let result = match name {
         "list_folder" => list_folder(folders, args),
         "read_file" => read_file(folders, args),
-        "search_text" => search_text(folders, args),
-        _ => find_files(folders, args),
+        "search_text" => search_text(folders, args, cancel),
+        _ => find_files(folders, args, cancel),
     };
     out.insert("tool", name);
     out.insert("args", args_value);

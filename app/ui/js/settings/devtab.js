@@ -6,7 +6,7 @@
 // Live-view rule: built once; `sync()` rewrites only what changed.
 
 import { el, setText, setHidden, button, card, row, note, showNote } from './ui.js';
-import { DEFAULT_MAX_LOOKUPS, MAX_FOLDERS, lookupsValue, devState } from '../chat/toolfmt.js';
+import { DEFAULT_MAX_LOOKUPS, MAX_FOLDERS, lookupsValue, devState, refusedFoldersText } from '../chat/toolfmt.js';
 import { addFolder, removeFolder } from '../chat/devbar.js';
 import { toast, confirmDialog } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
@@ -48,6 +48,9 @@ export function buildDevTab(panel, settings, { details }) {
   const addBtn = button('Add folder', 'btn btn-small btn-primary');
   folderBar.append(folderCount, removeAll, addBtn);
   folderCard.append(folderList, folderEmpty, folderBar);
+  // Security review 2026-12-09: folders in settings.json that the rules refuse (a whole drive,
+  // a network share, a system folder…, from a hand edit or an old import) are ignored.
+  const refusedNote = note(folderCard);
   addBtn.addEventListener('click', () => addFolder(settings));
   removeAll.addEventListener('click', async () => {
     const list = settings.current?.allowedFolders ?? [];
@@ -132,6 +135,7 @@ export function buildDevTab(panel, settings, { details }) {
     }
     setHidden(folderList, !folders.length);
     setHidden(folderEmpty, folders.length > 0);
+    showNote(refusedNote, refusedFoldersText(s?.refusedFolders), 'warn');
     setText(folderCount, `${folders.length} of ${MAX_FOLDERS} folders`);
     removeAll.disabled = !folders.length;
     addBtn.disabled = !s || folders.length >= MAX_FOLDERS;

@@ -8,6 +8,7 @@
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 use serde_json::Number;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 /// Any JSON value. Objects keep their keys in JavaScript's order (see [`JsonObject`]).
@@ -25,9 +26,29 @@ pub enum JsonValue {
 /// A JSON object whose keys stay in the order a JavaScript object would keep them: keys that
 /// look like array indexes (`"0"`, `"42"`) first in numeric order, then every other key in the
 /// order it was first added. Replacing a value keeps its key where it was.
-#[derive(Clone, Debug, Default, PartialEq)]
+///
+/// Security review 2026-12-09: lookups and inserts are O(1) amortised (O(log n) for array-index
+/// keys), so a hostile file with a million keys in one object parses in linear time. The two
+/// kinds of key live apart, which is exactly JavaScript's order: index keys sorted by number,
+/// then the other keys in the order they were added. Objects with few keys skip the hash map.
+#[derive(Clone, Debug, Default)]
 pub struct JsonObject {
-    entries: Vec<(String, JsonValue)>,
+    /// Array-index keys (`"0"`, `"42"`), by number, with their text.
+    indexed: BTreeMap<u32, (String, JsonValue)>,
+    /// Every other key, in the order it was first added.
+    named: Vec<(String, JsonValue)>,
+    /// Where each key of `named` is, once there are more than [`SMALL_OBJECT`] of them
+    /// (empty below that: a short scan is cheaper).
+    positions: HashMap<String, usize>,
+}
+
+/// Up to this many named keys an object is searched by a scan, without the hash map.
+const SMALL_OBJECT: usize = 16;
+
+impl PartialEq for JsonObject {
+    fn eq(&self, other: &Self) -> bool {
+        self.indexed == other.indexed && self.named == other.named
+    }
 }
 
 impl JsonObject {
@@ -36,22 +57,34 @@ impl JsonObject {
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.indexed.len() + self.named.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.len() == 0
+    }
+
+    /// Where `key` is in `named`.
+    fn named_position(&self, key: &str) -> Option<usize> {
+        if self.positions.is_empty() {
+            self.named.iter().position(|(k, _)| k == key)
+        } else {
+            self.positions.get(key).copied()
+        }
     }
 
     pub fn get(&self, key: &str) -> Option<&JsonValue> {
-        self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+        match array_index(key) {
+            Some(n) => self.indexed.get(&n).map(|(_, v)| v),
+            None => self.named_position(key).map(|i| &self.named[i].1),
+        }
     }
 
     pub fn get_mut(&mut self, key: &str) -> Option<&mut JsonValue> {
-        self.entries
-            .iter_mut()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v)
+        match array_index(key) {
+            Some(n) => self.indexed.get_mut(&n).map(|(_, v)| v),
+            None => self.named_position(key).map(move |i| &mut self.named[i].1),
+        }
     }
 
     pub fn contains_key(&self, key: &str) -> bool {
@@ -70,26 +103,51 @@ impl JsonObject {
         if let Some(slot) = self.get_mut(&key) {
             return Some(std::mem::replace(slot, value));
         }
-        let at = match array_index(&key) {
-            Some(n) => self
-                .entries
-                .iter()
-                .position(|(k, _)| array_index(k).is_none_or(|m| m > n))
-                .unwrap_or(self.entries.len()),
-            None => self.entries.len(),
-        };
-        self.entries.insert(at, (key, value));
+        if let Some(n) = array_index(&key) {
+            self.indexed.insert(n, (key, value));
+            return None;
+        }
+        if !self.positions.is_empty() {
+            self.positions.insert(key.clone(), self.named.len());
+        }
+        self.named.push((key, value));
+        if self.positions.is_empty() && self.named.len() > SMALL_OBJECT {
+            self.reindex();
+        }
         None
     }
 
+    /// Rebuilds `positions` (empty for a small object).
+    fn reindex(&mut self) {
+        self.positions.clear();
+        if self.named.len() > SMALL_OBJECT {
+            self.positions.extend(
+                self.named
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (k, _))| (k.clone(), i)),
+            );
+        }
+    }
+
     pub fn remove(&mut self, key: &str) -> Option<JsonValue> {
-        let at = self.entries.iter().position(|(k, _)| k == key)?;
-        Some(self.entries.remove(at).1)
+        if let Some(n) = array_index(key) {
+            return self.indexed.remove(&n).map(|(_, v)| v);
+        }
+        let at = self.named_position(key)?;
+        let (_, v) = self.named.remove(at);
+        if !self.positions.is_empty() {
+            self.reindex();
+        }
+        Some(v)
     }
 
     /// The entries in file order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &JsonValue)> {
-        self.entries.iter().map(|(k, v)| (k.as_str(), v))
+        self.indexed
+            .values()
+            .chain(self.named.iter())
+            .map(|(k, v)| (k.as_str(), v))
     }
 
     /// The text `JSON.stringify(object, null, 2)` would produce.

@@ -61,6 +61,9 @@ pub(crate) struct Conn {
     pos: usize,
     cancel: CancelToken,
     idle_limit: Duration,
+    /// When set, no read waits past this moment, however steadily bytes trickle in
+    /// (security review 2026-12-09: one-shot calls have a real overall timeout).
+    deadline: Option<Instant>,
     body: Option<BodyState>,
 }
 
@@ -106,6 +109,7 @@ impl Conn {
             pos: 0,
             cancel: cancel.clone(),
             idle_limit,
+            deadline: None,
             body: None,
         };
         conn.stream.write_all(head.as_bytes()).map_err(io_error)?;
@@ -121,6 +125,11 @@ impl Conn {
         self.idle_limit = limit;
     }
 
+    /// Ends every read at `deadline`, even while bytes keep arriving.
+    pub fn set_deadline(&mut self, deadline: Instant) {
+        self.deadline = Some(deadline);
+    }
+
     /// Reads more bytes into the buffer. Returns false at end of stream.
     fn fill(&mut self) -> Result<bool> {
         if self.pos > 0 && self.pos == self.buf.len() {
@@ -132,6 +141,9 @@ impl Conn {
         loop {
             if self.cancel.is_cancelled() {
                 return Err(OllamaError::cancelled());
+            }
+            if self.deadline.is_some_and(|d| Instant::now() >= d) {
+                return Err(OllamaError::timeout());
             }
             match self.stream.read(&mut tmp) {
                 Ok(0) => return Ok(false),

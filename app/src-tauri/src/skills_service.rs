@@ -91,7 +91,7 @@ impl SkillsService {
     }
 
     fn public_settings(settings: &Settings) -> Value {
-        settings.public_value().to_serde_json()
+        crate::settings_service::public_with_refused(settings)
     }
 
     /// LOCAL's `GET /api/skills`: every skill with its switch and token cost, CORE.md, and what

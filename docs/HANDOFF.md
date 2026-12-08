@@ -164,6 +164,35 @@ and waits only for the owner's visual acceptance:
     without a CSP. Accepted: the worker sees only the PDF bytes and cannot reach Tauri commands
     (the IPC is window-only). Revisit if Tauri adds worker CSP support.
 
+### Security review 2026-12-09
+
+An adversarial review found eight weaknesses; all are fixed, each with a regression test in
+`app/src-tauri/src/security_tests.rs` (Rust) or `app/ui/tests/security.test.js` (page). The
+`held_*` tests there are attacks that never worked.
+
+| # | Finding | Fix |
+|---|---|---|
+| 1 | HIGH: import from LOCAL could switch Developer mode on with a whole drive or a network share allowed | `mode` is never imported; each folder goes through `check_folder_to_allow` (refused ones are left out, with the reason, in the report); the dry run names every folder and shows the first 200 characters of LOCAL's custom instructions; `maxLookups` only within 1–50. Stored `allowedFolders` are checked again at every turn (`resolve_setup`), in browse/attach and on every settings read; refused ones are ignored and listed in Settings › Developer (`refusedFolders`, only present when non-empty) |
+| 2 | HIGH: 8.3 short names (`ENV~1`, `SSH~1\ID_ED2~1`) read secret files | `resolve_allowed` checks every component of the canonical (long-name) path for links, secrets and hidden items, and refuses typed `~digit` names outright |
+| 3 | MEDIUM: one wide JSON object made the chat list quadratic | `JsonObject` keeps index keys in a `BTreeMap` and other keys with a hash index (order and byte-exact output unchanged); chat files over 32 MiB count as damaged |
+| 4 | MEDIUM: unknown tool names were not counted against the lookup limit; no reply size cap | at most 10 calls per response and lookups + skill loads + 10 per reply, capped before anything is recorded; names cut to 64 characters, arguments over 8 KiB replaced by a note; unknown names count against the limit; 4 MiB cap on text + reasoning (per stream and per reply); searches stop when the turn is cancelled |
+| 5 | MEDIUM: a fake Ollama could hold calls open | one-shot calls have a real overall deadline; a stream stops reading at `done: true` |
+| 6 | MEDIUM: link words could show one address and open another | the real host is shown beside a link whose words don't name it; words that read as another address ask before opening (`linkCheck` in `chat/markdown.js`) |
+| 7 | LOW: search limits ignored folders | every entry counts, and the clock and the cancel flag are checked on each |
+| 8 | LOW: import followed links | chats, uploads and `settings.json` refuse reparse points (symlinks and junctions) |
+
+Also: pictures claiming over 40 megapixels are refused at upload, and skill or group names that
+are Windows device names (`con`, `nul`, `com1`…) are refused (core and page).
+
+Residual risks left open:
+- The search limit now counts folders too, so a very large project stops earlier (4,000 entries).
+- No cap on keys per JSON object beyond the 32 MiB file cap (linear time now, so not needed).
+- Tool calls inside one streamed line are still collected in full before the cap (bounded by the
+  16 MiB line limit).
+- The chat devbar chips still list refused folders (they are not used; Settings › Developer
+  explains why).
+- File-symlink import checks skip on machines without the symlink privilege (junctions are tested).
+
 ### Branches and rollback points
 
 | Ref | What |

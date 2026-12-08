@@ -4,7 +4,7 @@ use crate::error::{ErrorKind, OllamaError, Result};
 use crate::http::{CancelToken, Conn, MAX_BODY_BYTES, error_from_body};
 use serde_json::Value;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Ollama's standard local address.
 pub const DEFAULT_ADDR: SocketAddr =
@@ -55,6 +55,8 @@ impl OllamaClient {
         body: Option<&Value>,
         timeout: Duration,
     ) -> Result<Value> {
+        // The whole call, connecting included, ends by this moment (not only each wait).
+        let deadline = Instant::now() + timeout;
         let body = body.map(|b| serde_json::to_vec(b).expect("JSON values always serialise"));
         let mut conn = Conn::send(
             self.addr,
@@ -64,6 +66,7 @@ impl OllamaClient {
             &CancelToken::new(),
             timeout,
         )?;
+        conn.set_deadline(deadline);
         let head = conn.read_head()?;
         let bytes = conn.read_body(MAX_BODY_BYTES)?;
         if !(200..300).contains(&head.status) {

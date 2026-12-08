@@ -42,7 +42,7 @@ fn io_text(e: &std::io::Error, path: &Path) -> String {
 }
 
 fn public(settings: &Settings) -> Value {
-    settings.public_value().to_serde_json()
+    crate::settings_service::public_with_refused(settings)
 }
 
 fn folders_value(list: &[String]) -> JsonValue {
@@ -51,7 +51,10 @@ fn folders_value(list: &[String]) -> JsonValue {
 
 fn allowed(settings: &SettingsStore) -> Result<Vec<String>, String> {
     let s = settings.get().map_err(store_error)?;
-    Ok(s.allowed_folders().into_iter().map(str::to_owned).collect())
+    // Security review 2026-12-09: only folders that pass the rules today are browsed.
+    Ok(crate::dev_policy::usable_folders(
+        &crate::settings_service::stored_folders(&s),
+    ))
 }
 
 /// Never shown or attached: links, hidden or system items and cloud placeholders.

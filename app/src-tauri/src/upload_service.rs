@@ -99,6 +99,11 @@ fn has_words(text: &str) -> bool {
     })
 }
 
+/// The most pixels an attached picture may have (about 40 megapixels).
+pub const MAX_IMAGE_PIXELS: u64 = 40_000_000;
+pub const IMAGE_TOO_LARGE: &str =
+    "That picture is too large (over 40 megapixels). Make it smaller and attach it again.";
+
 /// LOCAL's `readAttachment`: what a file is (from its bytes) and what the model is given.
 /// The returned upload has no name or bytes yet.
 pub fn read_attachment(bytes: &[u8], pdf: Option<PdfText>) -> Result<NewUpload, String> {
@@ -122,6 +127,11 @@ pub fn read_attachment(bytes: &[u8], pdf: Option<PdfText>) -> Result<NewUpload, 
         }
         Some(format @ (Format::Png | Format::Jpeg)) => {
             let size = image_size(bytes, format);
+            // Security review 2026-12-09: a small file can claim a huge picture, which the
+            // page (or the model) would then try to decode.
+            if size.is_some_and(|(w, h)| w.saturating_mul(h) > MAX_IMAGE_PIXELS) {
+                return Err(IMAGE_TOO_LARGE.to_owned());
+            }
             Ok(NewUpload {
                 format: Some(format),
                 width: size.map(|s| s.0),

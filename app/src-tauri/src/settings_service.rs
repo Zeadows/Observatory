@@ -113,11 +113,9 @@ pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
         .and_then(Value::as_f64)
         .map(|n| n as u64)
         .or(details.configured_context);
-    let folders: Vec<String> = settings
-        .allowed_folders()
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    // Security review 2026-12-09: the stored list is checked again at every turn, so a
+    // hand-edited or imported `settings.json` can't allow a drive, a share or a system folder.
+    let folders = crate::dev_policy::usable_folders(&stored_folders(settings));
     Setup {
         developer: settings.mode() == "developer" && !folders.is_empty() && details.tools,
         folders,
@@ -198,7 +196,39 @@ fn store_error(e: observatory_chats::ChatError) -> String {
 }
 
 fn public(settings: &Settings) -> Value {
-    settings.public_value().to_serde_json()
+    public_with_refused(settings)
+}
+
+/// The stored `allowedFolders`, as text.
+pub(crate) fn stored_folders(settings: &Settings) -> Vec<String> {
+    settings
+        .allowed_folders()
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The settings in LOCAL's shape plus, when there are any, `refusedFolders`: stored folders the
+/// rules refuse (`[{path, reason}]`), which are ignored. Settings › Developer shows them (security review
+/// 2026-12-09).
+pub(crate) fn public_with_refused(settings: &Settings) -> Value {
+    let mut v = settings.public_value().to_serde_json();
+    let (_, refused) = crate::dev_policy::split_allowed(&stored_folders(settings));
+    // Only when there are some, so the usual reply keeps exactly LOCAL's ten keys.
+    if !refused.is_empty()
+        && let Some(o) = v.as_object_mut()
+    {
+        o.insert(
+            "refusedFolders".to_owned(),
+            Value::Array(
+                refused
+                    .into_iter()
+                    .map(|r| json!({ "path": r.path, "reason": r.reason }))
+                    .collect(),
+            ),
+        );
+    }
+    v
 }
 
 /// LOCAL's model details (`/api/models/details`), camelCase as LOCAL's page reads them.

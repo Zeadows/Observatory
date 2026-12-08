@@ -166,6 +166,22 @@ export function linkForBrowser(href) {
   return String(href ?? '').replaceAll("'", '%27');
 }
 
+/**
+ * The question asked before opening a link whose words read as a different address
+ * (security review 2026-12-09). Names the real address in full.
+ */
+export function deceptiveLinkDialog(shown, href) {
+  let host = '';
+  try {
+    host = new URL(href).hostname;
+  } catch { /* the address was checked already; keep the message plain */ }
+  return {
+    title: host ? `Open ${host}?` : 'Open this link?',
+    message: `The link says “${String(shown ?? '').trim()}” but it really opens ${href}`,
+    confirmLabel: 'Open in browser',
+  };
+}
+
 /** A plain-English message from a rejected invoke (Tauri rejects with a string). */
 export function errorText(err) {
   if (typeof err === 'string') return err;

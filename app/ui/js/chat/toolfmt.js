@@ -12,6 +12,8 @@ export const TOOL_LABEL = {
 export const DEFAULT_MAX_LOOKUPS = 10;
 export const MAX_FOLDERS = 20;
 export const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+/** Windows' reserved device names, refused as skill and group names. */
+export const DEVICE_NAME_RE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/;
 export const MAX_SKILL_CHARS = 16000;
 export const MAX_CORE_CHARS = 4000;
 
@@ -135,6 +137,9 @@ export function switchesChanged(prefs) {
 export function checkSkillForm({ name, group, description, body }) {
   if (!NAME_RE.test(name)) return { field: 'name', message: 'Name: use 1 to 40 lowercase letters, numbers or dashes (no spaces, dots or slashes).' };
   if (!NAME_RE.test(group)) return { field: 'group', message: 'Group: use 1 to 40 lowercase letters, numbers or dashes.' };
+  // Windows reserves these names (security review 2026-12-09); the core refuses them too.
+  if (DEVICE_NAME_RE.test(name)) return { field: 'name', message: `Name: “${name}” is a name Windows reserves. Choose another.` };
+  if (DEVICE_NAME_RE.test(group)) return { field: 'group', message: `Group: “${group}” is a name Windows reserves. Choose another.` };
   if (!/^use when\b/i.test(description) || description.length < 10) return { field: 'description', message: '"When to use it" must start with "Use when" and say when.' };
   if (!String(body ?? '').trim()) return { field: 'body', message: 'The skill text is empty.' };
   if (body.length > MAX_SKILL_CHARS) return { field: 'body', message: `The skill text is too long (max ${fmt(MAX_SKILL_CHARS)} characters).` };
@@ -176,6 +181,18 @@ export function devState(settings, details) {
     kind = 'warn';
   }
   return { developer, folders, noTools, note, kind };
+}
+
+/**
+ * Settings › Developer's note for stored folders the rules refuse (`settings.refusedFolders`,
+ * `[{path, reason}]`): they are ignored. Null when there are none. Security review 2026-12-09.
+ */
+export function refusedFoldersText(refused) {
+  const list = Array.isArray(refused) ? refused.filter((r) => r && typeof r.path === 'string') : [];
+  if (!list.length) return null;
+  const one = list.length === 1;
+  const items = list.map((r) => `${r.path} (${String(r.reason ?? 'refused').replace(/[.。]+$/, '')})`);
+  return `${one ? 'This folder is' : 'These folders are'} ignored, so the model never reads ${one ? 'it' : 'them'}: ${items.join('; ')}. Remove ${one ? 'it' : 'them'} from the list.`;
 }
 
 export function folderChipsTitle(settings) {

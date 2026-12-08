@@ -57,6 +57,12 @@ function inline(parent, nodes) {
         const a = linkEl(n.href);
         inline(a, n.children);
         parent.append(a);
+        // Security review 2026-12-09: words that don't name the real host get it beside them,
+        // and words that read as another address make a click ask first (pages/chat.js).
+        if (n.mismatch && n.host && a.tagName === 'A') {
+          if (n.deceptive) a.dataset.deceptive = '1';
+          parent.append(el('span', 'md-link-host', ` (${n.host})`));
+        }
         break;
       }
       case 'image': {

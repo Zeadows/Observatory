@@ -30,6 +30,56 @@ export function safeHref(raw) {
   return url.href;
 }
 
+// ---------- link words against the real address (security review 2026-12-09) ----------
+
+// Endings common enough that link words like "paypal.com" are read as an address.
+const COMMON_TLDS = new Set([
+  'com', 'org', 'net', 'io', 'dev', 'app', 'ai', 'co', 'gov', 'edu', 'info', 'biz', 'me',
+  'uk', 'au', 'nz', 'ca', 'us', 'de', 'fr', 'nl', 'eu', 'jp', 'cn', 'ru', 'in', 'br', 'it', 'es',
+]);
+const HOSTLIKE = /^(?:www\.)?((?:[a-z0-9-]+\.)+([a-z]{2,}))(?::\d+)?(?:[/?#]\S*)?$/i;
+
+const bareHost = (h) => String(h ?? '').toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+
+/** The plain text of inline nodes (what the reader sees). */
+export function plainText(nodes) {
+  return (nodes ?? []).map((n) => n.text ?? plainText(n.children)).join('');
+}
+
+/** The host the link words claim, when the words themselves read as an address; else null. */
+function claimedHost(words) {
+  const t = String(words ?? '').trim();
+  if (!t || /\s/.test(t)) return null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(t)) {
+    try {
+      return bareHost(new URL(t).hostname) || null;
+    } catch {
+      return null;
+    }
+  }
+  const m = t.match(HOSTLIKE);
+  if (!m) return null;
+  return /^www\./i.test(t) || COMMON_TLDS.has(m[2].toLowerCase()) ? bareHost(m[1]) : null;
+}
+
+/**
+ * Compares a link's words with where it really goes. `mismatch`: the words don't name the real
+ * host, so the page shows the host beside the link. `deceptive`: the words read as a different
+ * address, so the page asks before opening. `host`: the real host.
+ */
+export function linkCheck(words, href) {
+  let host;
+  try {
+    host = bareHost(new URL(href).hostname);
+  } catch {
+    return {};
+  }
+  const claimed = claimedHost(words);
+  const deceptive = Boolean(claimed) && claimed !== host;
+  const mismatch = deceptive || !String(words ?? '').toLowerCase().includes(host);
+  return mismatch ? { mismatch, deceptive, host } : {};
+}
+
 // ---------- inline ----------
 
 const PUNCT = /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
@@ -182,7 +232,7 @@ export function parseInline(src, depth = 0) {
         if (target) {
           const children = parseInline(src.slice(i + 1, close), depth + 1);
           const href = safeHref(target.href);
-          if (href) push({ type: 'link', href, children });
+          if (href) push({ type: 'link', href, children, ...linkCheck(plainText(children), href) });
           else {
             // Unsafe or relative target: keep the words, drop the link.
             flush();

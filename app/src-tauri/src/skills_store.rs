@@ -87,6 +87,16 @@ pub fn is_valid_name(value: &str) -> bool {
         .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
         && value.len() <= 40
         && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !is_device_name(value)
+}
+
+/// Windows' reserved device names (`con`, `nul`, `com1`…): a folder or file with one of these
+/// names can't be made or opened normally (security review 2026-12-09).
+fn is_device_name(value: &str) -> bool {
+    matches!(value, "con" | "prn" | "aux" | "nul")
+        || (value.len() == 4
+            && (value.starts_with("com") || value.starts_with("lpt"))
+            && value.as_bytes()[3].is_ascii_digit())
 }
 
 pub fn check_name(value: &str, what: &str) -> Result<(), SkillError> {
@@ -94,7 +104,7 @@ pub fn check_name(value: &str, what: &str) -> Result<(), SkillError> {
         Ok(())
     } else {
         Err(SkillError::new(format!(
-            "{what} must be 1 to 40 lowercase letters, numbers or dashes (no dots, slashes or spaces)"
+            "{what} must be 1 to 40 lowercase letters, numbers or dashes (no dots, slashes or spaces), and not a name Windows reserves (con, nul, com1…)"
         )))
     }
 }

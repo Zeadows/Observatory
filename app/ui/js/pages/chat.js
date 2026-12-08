@@ -13,6 +13,7 @@
 import { chatApi } from '../chat/api.js';
 import {
   groupChats, resultsLabel, modelLabel, modelTitle, chooseModel, lastIndexOfRole, errorText, linkForBrowser,
+  deceptiveLinkDialog,
 } from '../chat/chatfmt.js';
 import {
   contextUsage, contextLevel, meterText, meterLabel, bannerText, contextDetails, growthRows,
@@ -1133,9 +1134,11 @@ export function startChat(tauri, settings) {
   // Code-block Copy buttons and links inside replies (delegated: replies are built once).
   // Links never navigate the app window: the core checks the address and opens it in the
   // default browser. Right-click (or the context-menu key) offers Open and Copy link.
-  function linkAction(link) {
+  async function linkAction(link) {
     const href = link.dataset.href;
     if (!href) return;
+    // Security review 2026-12-09: words that read as another address ask first.
+    if (link.dataset.deceptive && !(await confirmDialog(deceptiveLinkDialog(link.textContent, href)))) return;
     api.openExternal(linkForBrowser(href))
       .catch((err) => toast(`Could not open the link. ${errorText(err)}`, { kind: 'error', timeout: 6000 }));
   }
