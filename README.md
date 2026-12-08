@@ -27,7 +27,10 @@ also measure idle CPU.
 
 New-app manual check: the window opens on **Monitor**. Within about a second the dot turns
 green ("Updated 0.x s ago"), the CPU and Memory cards show values with bars, and both
-5-minute charts start filling from the right. The GPU card says **Not connected** (Planned).
+5-minute charts start filling from the right. With an NVIDIA GPU, the GPU card shows usage
+with the card name, temperature and power, and VRAM shows used of total GiB (compare with
+Task Manager → GPU, "Dedicated GPU memory"). Without one, both say **Unavailable** with the
+reason. After closing the app no `nvidia-smi.exe` should remain in Task Manager.
 
 ## Build, test, run (workspace)
 

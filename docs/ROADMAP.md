@@ -25,7 +25,7 @@ saved history, agent activity, alerts) is folded into the phases.
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Tauri spike: Monitor page over observatory-core, self-test, measurements | **done** (tag `milestone/phase0-tauri`) |
-| 1 | Shell and design system (rail, routes, status badges), Monitor parity with egui Hardware/History, GPU via nvidia-smi, pause when minimised | next |
+| 1 | Shell and design system (rail, routes, status badges), Monitor parity with egui Hardware/History, GPU via nvidia-smi, pause when minimised | in progress: GPU, VRAM and hidden-pause **done** (tag `milestone/phase1-gpu`); shell and routes next |
 | 2 | Chat parity with LOCAL: frontend migrated, Rust Ollama client (native `/api/chat`, retry, stall timeout, cancel), atomic JSON thread storage, normalised events | planned |
 | 3 | Models and inference telemetry (`/api/show` capabilities, TTFT, tok/s, p50/p95) | planned |
 | 4 | Tools, skills, permissions (fail-closed, deny > ask > allow) | planned |
@@ -119,3 +119,4 @@ catalogues. Then, much later and one at a time: L3 actions and the Laboratory.
 | 2026-12-08 | — | Providers/harnesses addendum (T3 Code, OpenCode, ACP, Codex); awaiting owner review |
 | 2026-12-09 | — | Owner approved unified architecture; goose, oi-kit and reference-pack reviews; clean-room harness spec |
 | 2026-12-09 | Phase 0 | Tauri Monitor page live; 195 MiB private, 6–7 % of one core idle, data in 2.4 s; core crate split |
+| 2026-12-09 | Phase 1 (part) | GPU + VRAM live via supervised nvidia-smi loop (job object, no orphans on crash); 63 Rust + 15 UI tests; ~224 MiB, 6.8–7.9 % of one core idle |

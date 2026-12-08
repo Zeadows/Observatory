@@ -30,9 +30,11 @@ a rollback tag and every milestone is verified. Decision record and Phase 0 meas
 phases 2–5: `docs/architecture/research/2026-12-09-harness-patterns-spec.md`. Phase table:
 `docs/ROADMAP.md`.
 
-Phase 0 is **done**: `crates/observatory-core` (telemetry, readings, history; sysinfo only)
-is shared by the egui app (root crate) and the new Tauri app (`app/`). Next is **Phase 1**
-(shell and design system, Monitor parity, GPU via `nvidia-smi`, pause when minimised).
+Phase 0 is **done**: `crates/observatory-core` (telemetry, readings, history, gpu, child) is
+shared by the egui app (root crate) and the new Tauri app (`app/`). **Phase 1** is under way:
+read-only GPU/VRAM telemetry (one supervised `nvidia-smi -lms 1000` loop) and drawing paused
+while hidden are done. Next: the multi-area shell (rail routes with honest Planned pages),
+then Monitor parity with the egui History page, then Phase 2 (chat parity with LOCAL).
 
 ### Branches and rollback points
 
@@ -44,6 +46,7 @@ is shared by the egui app (root crate) and the new Tauri app (`app/`). Next is *
 | `phase0-tauri-spike` | core split + Tauri app (current work) |
 | tag `rollback/pre-tauri` | state before any Tauri work |
 | tag `milestone/phase0-tauri` | Phase 0 verified |
+| tag `milestone/phase1-gpu` | GPU telemetry verified |
 
 ### Rules that bind this work
 
@@ -60,21 +63,25 @@ is shared by the egui app (root crate) and the new Tauri app (`app/`). Next is *
 ```
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-cargo test --workspace --locked --offline          # 54 Rust tests
-node --test "app/ui/tests/*.test.js"               # 10 UI tests; a directory arg fails on Node 24
+cargo test --workspace --locked --offline          # 63 Rust tests
+node --test "app/ui/tests/*.test.js"               # 15 UI tests; a directory arg fails on Node 24
 cargo build -p observatory-app --release --locked --offline
 OBSERVATORY_SELFTEST_OUT=<scratch>/st.json OBSERVATORY_SELFTEST_IDLE_SECS=30 target/release/observatory-app.exe
 ```
 
 The self-test keeps the window hidden, exits 0 after the page reports real values, and
-writes page text, time to data, per-process memory and idle CPU. Phase 0 baseline: data in
-2.4 s, ~195 MiB private, 6–7 % of one core idle. WebView2 prints a harmless
+writes page text (including the GPU card), time to data, per-process memory and idle CPU.
+Current baseline (Phase 1, GPU on): data in 2.4 s, ~224 MiB private (nvidia-smi 22 MiB),
+6.8–7.9 % of one core idle. After a run, no `nvidia-smi.exe` may remain (check with
+`Get-CimInstance Win32_Process -Filter "Name='nvidia-smi.exe'"`). WebView2 prints a harmless
 "Failed to unregister class Chrome_WidgetWin_0" on exit.
 
-Visual check without the app: copy `app/ui` to a scratch folder, add a mock
-`window.__TAURI__` (`core.invoke` for `telemetry_snapshot`/`telemetry_history`,
-`event.listen`), inline CSS and JS into one file with the script at the end of `<body>`, and
-render it with the HTML preview tool, in both themes and with an empty history.
+Visual check without the app: bundle `app/ui` into one self-contained HTML file with a mock
+`window.__TAURI__` (`core.invoke` for `telemetry_snapshot`/`telemetry_history`, a no-op
+`event.listen`). Inline the CSS, strip `import`/`export` from format.js, chart.js and main.js
+(in that order), put the scripts at the end of `<body>`, and replace `100vh` with a fixed
+height. Render it with the HTML preview tool in both themes and in the live, empty-history
+and no-GPU states. The mock must send the same DTO shape as `telemetry_bridge.rs`.
 
 ### Earlier history
 
