@@ -3,6 +3,7 @@
 //! Widgets only lay out text they are given: format values with `crate::readings` first, so
 //! units and the "unavailable" dash stay identical on every page.
 
+use crate::navigation::Status;
 use crate::readings::Freshness;
 use eframe::egui::{self, RichText};
 
@@ -128,4 +129,23 @@ pub fn planned_section(ui: &mut egui::Ui, title: &str, what: &str) {
         );
     });
     ui.label(RichText::new(what).weak());
+}
+
+/// A small coloured tag naming how much of a page works: Implemented, Experimental, Planned
+/// or Unavailable.
+pub fn status_badge(ui: &mut egui::Ui, status: Status) {
+    let visuals = ui.visuals();
+    let colour = match status {
+        Status::Implemented => egui::Color32::from_rgb(115, 205, 191),
+        Status::Experimental => egui::Color32::from_rgb(140, 170, 235),
+        Status::Planned => visuals.warn_fg_color,
+        Status::Unavailable => visuals.weak_text_color(),
+    };
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0_f32, colour))
+        .corner_radius(4)
+        .inner_margin(egui::Margin::symmetric(6, 1))
+        .show(ui, |ui| {
+            ui.label(RichText::new(status.label()).small().color(colour));
+        });
 }

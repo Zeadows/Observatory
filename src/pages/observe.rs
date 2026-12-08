@@ -1,8 +1,6 @@
-//! Overview and Observe workspaces. Mission Control and Hardware show live CPU/RAM
-//! telemetry; the other pages are labelled placeholders.
+//! Mission Control and Hardware: the pages that show live CPU/RAM telemetry.
 
 use super::widgets;
-use crate::navigation::Page;
 use crate::readings::{
     DASH, Freshness, cpu_percent, fill_fraction, format_gib, format_memory_usage, format_percent,
 };
@@ -13,17 +11,8 @@ use std::time::Instant;
 /// Reason shown on every card or row that has no data source yet.
 const NOT_CONNECTED_REASON: &str = "GPU and sensor telemetry are not implemented yet";
 
-/// Draws the body of an Overview or Observe page. `snapshot` is the latest telemetry (may
-/// be empty). The page header is drawn by [`super::render`].
-pub fn show(ui: &mut egui::Ui, page: &Page, snapshot: &Snapshot) {
-    match page.title {
-        "Mission Control" => mission_control(ui, snapshot),
-        "Hardware" => hardware(ui, snapshot),
-        _ => super::planned(ui, page),
-    }
-}
-
-fn mission_control(ui: &mut egui::Ui, snapshot: &Snapshot) {
+/// Mission Control body: live CPU/RAM cards; workloads and experiments are planned.
+pub fn mission_control(ui: &mut egui::Ui, snapshot: &Snapshot) {
     ui.label(egui::RichText::new("Resource overview").strong());
     ui.add_space(6.0);
     resource_cards(ui, snapshot);
@@ -41,7 +30,8 @@ fn mission_control(ui: &mut egui::Ui, snapshot: &Snapshot) {
     );
 }
 
-fn hardware(ui: &mut egui::Ui, snapshot: &Snapshot) {
+/// Hardware body: metric table with sources; process memory is planned.
+pub fn hardware(ui: &mut egui::Ui, snapshot: &Snapshot) {
     hardware_table(ui, snapshot);
     ui.add_space(8.0);
     hardware_sources(ui);

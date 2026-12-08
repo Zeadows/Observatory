@@ -36,7 +36,7 @@ cargo run --release --locked --offline    # optimised build
 `src/lib.rs` (module map) · `src/telemetry.rs` (sampler, collectors) · `src/readings.rs`
 (pure formatting/freshness rules) · `src/pages/widgets.rs` (cards, rows) ·
 `src/pages/observe.rs` (Mission Control, Hardware) · `src/app.rs` (shell, live/offline
-modes) · `src/navigation.rs` (protected 49-page catalogue). Tests live in `tests/`;
+modes) · `src/navigation.rs` (protected 49-page catalogue with typed `PageId` and `Status`). Tests live in `tests/`;
 current status and next steps are in `docs/HANDOFF.md`.
 
 ## Manual acceptance
@@ -55,7 +55,8 @@ current status and next steps are in `docs/HANDOFF.md`.
    below; hovering a metric name shows its source.
 7. Resize to the 800×500 minimum: cards wrap to a second row; nothing is clipped.
 8. Click every workspace and a sample of subpages: all 49 routes still open. Each page shows
-   its title and description once. Pages other than Mission Control and Hardware show the
+   its title with a status badge (teal **Implemented** on Mission Control and Hardware,
+   orange **Planned** elsewhere) and its description once. Pages other than Mission Control and Hardware show the
    orange Planned notice; Systems → Integrations shows four "Not connected" cards. The only
    clickable controls anywhere are the sidebar entries.
 9. Close the window: the process should exit promptly (no hang).

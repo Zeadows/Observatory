@@ -1,7 +1,9 @@
 //! Observatory: a local-first AI engineering and monitoring workstation (early scaffold).
 //!
 //! Module map (start here when extending):
-//! - [`navigation`]: the protected catalogue of 6 workspaces / 49 pages and [`navigation::Route`].
+//! - [`navigation`]: the protected catalogue of 6 workspaces / 49 pages, each with a typed
+//!   [`navigation::PageId`] and a [`navigation::Status`] (Implemented / Experimental /
+//!   Planned / Unavailable); [`navigation::Route`] is a sidebar position.
 //! - [`app`]: [`app::ObservatoryApp`], the eframe application shell (header, sidebar, footer).
 //! - [`pages`]: central page content; unimplemented pages share one "Planned" layout.
 //! - [`telemetry`]: native CPU/RAM sampling on a background thread.

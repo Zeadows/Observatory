@@ -15,6 +15,7 @@ IDs (F1…F22) used below.
 | 2 | Stage 2: live data wiring, automatic repaint and a truly offline constructor | F2, F3, F5 (footer), offline F4 |
 | 3 | Stage 3: telemetry display on Mission Control and Hardware | F4, F5, F9 (labels), F12 |
 | 4 | Stage 4: honest placeholders | F6, F13, F18, F5 (title) |
+| 5 | Stage 5: typed page ids and page status | F17 |
 
 Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 `cargo clippy --all-targets --locked --offline -- -D warnings`, `cargo test --locked --offline`.
@@ -22,12 +23,11 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 ## Current status
 
 2026-12-08: owner approved Stages 4 and 5, a vision/roadmap document and continued
-read-only work; Stage 6 (licence) is deferred. Stage 4 is committed (43 tests pass).
-Stage 5 is next.
+read-only work; Stage 6 (licence) is deferred. Stages 4 and 5 are committed (46 tests pass).
+Next: vision and roadmap documents, then the first roadmap milestone.
 
 ## Not done yet (do not start without the owner's go-ahead)
 
-- **Stage 5:** typed page IDs instead of title-string dispatch (F17).
 - **Stage 6:** project LICENSE and third-party notices (F20) — deferred by the owner.
 - GPU/VRAM telemetry, Atlas and any architectural change: explicitly deferred by the owner.
 
@@ -39,6 +39,10 @@ Stage 5 is next.
   scripted collector to test live behaviour deterministically.
 - Tests use eframe's `#[doc(hidden)]` `CreationContext::_new_kittest` / `Frame::_new_kittest`.
   They are stable only because eframe is pinned to `=0.33.3`; re-check them on any upgrade.
+- Pages are identified by `navigation::PageId`; `pages::render` dispatches on it. To build a
+  page: give it a body function, add its arm to `pages::render`, and change its `status` in
+  `SECTIONS` (the badge and `tests/catalogue.rs` keep status and screen in agreement).
+  Never dispatch on a title or a section index.
 - Unimplemented pages go through `pages::planned`; parts of a working page that are still
   planned use `widgets::planned_section`. Never draw an enabled button without a handler:
   `tests/placeholders.rs` walks all 49 pages through egui's AccessKit tree and fails on one.

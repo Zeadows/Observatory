@@ -4,10 +4,10 @@
 //! page is intended to do. Never draw an enabled control that has no handler: show planned
 //! work as text (see `tests/placeholders.rs`).
 
-mod library;
 mod observe;
+mod systems;
 pub mod widgets;
-use crate::navigation::{Page, Route};
+use crate::navigation::{Page, PageId, Route};
 use crate::telemetry::Snapshot;
 use eframe::egui;
 
@@ -16,16 +16,22 @@ pub fn render(ui: &mut egui::Ui, route: Route, snapshot: &Snapshot) {
         return;
     };
     header(ui, page);
-    match route.section {
-        0 | 1 => observe::show(ui, page, snapshot),
-        4 | 5 => library::show(ui, page),
+    // Dispatch on the typed id: renaming or reordering pages cannot change what is drawn.
+    match page.id {
+        PageId::MissionControl => observe::mission_control(ui, snapshot),
+        PageId::Hardware => observe::hardware(ui, snapshot),
+        PageId::Integrations => systems::integrations(ui),
         _ => planned(ui, page),
     }
 }
 
-/// Page title and one-line description. Drawn by [`render`] only, so it appears once.
+/// Page title, status badge and one-line description. Drawn by [`render`] only, so it
+/// appears once.
 fn header(ui: &mut egui::Ui, page: &Page) {
-    ui.heading(page.title);
+    ui.horizontal(|ui| {
+        ui.heading(page.title);
+        widgets::status_badge(ui, page.status);
+    });
     ui.label(page.description);
     ui.add_space(10.0);
 }
