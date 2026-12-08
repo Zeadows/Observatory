@@ -1,0 +1,74 @@
+/* Observatory design tokens. Names follow LOCAL's app.css so its stylesheets adopt them as-is.
+   System fonts only (Segoe UI Variable, Cascadia Mono): nothing is loaded from outside. */
+
+:root {
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+
+  /* 4/8 spacing scale */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; --s7: 48px;
+  --r-sm: 6px; --r: 10px; --r-lg: 14px;
+  --rail-w: 56px;
+
+  /* Type scale */
+  --t-xs: 11px; --t-sm: 12.5px; --t-md: 14px; --t-lg: 16px; --t-xl: 20px; --t-2xl: 28px;
+
+  --ease: cubic-bezier(.2, .7, .2, 1);
+  --dur: 160ms;
+
+  /* Dark (default) */
+  --bg: #0f1115;
+  --bg-rail: #0b0d10;
+  --surface: #15181d;
+  --surface-2: #1b1f25;
+  --surface-3: #242a32;
+  --border: #22272e;
+  --border-strong: #313842;
+  --text: #e6e8eb;
+  --text-2: #b4bac3;
+  --muted: #838b97;
+  --accent: #5fd1bf;
+  --accent-soft: rgb(95 209 191 / 0.12);
+  --on-accent: #06201c;
+  --ok: #57d68d;
+  --warn: #f2b84b;
+  --bad: #ff7a7a;
+  --info: #8ea2ff;
+  --series-1: #5fd1bf;
+  --series-2: #8ea2ff;
+  --grid: rgb(255 255 255 / 0.06);
+  --focus: 0 0 0 3px rgb(95 209 191 / 0.35);
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #f7f8fa;
+    --bg-rail: #eef0f3;
+    --surface: #ffffff;
+    --surface-2: #f2f4f7;
+    --surface-3: #e6e9ee;
+    --border: #e1e4ea;
+    --border-strong: #cdd2da;
+    --text: #1b1f24;
+    --text-2: #4b5360;
+    --muted: #6f7884;
+    --accent: #0f8f7f;
+    --accent-soft: rgb(15 143 127 / 0.1);
+    --on-accent: #ffffff;
+    --ok: #1f9d55;
+    --warn: #b7791f;
+    --bad: #c93a3a;
+    --info: #4a5ae8;
+    --series-1: #0f8f7f;
+    --series-2: #4a5ae8;
+    --grid: rgb(0 0 0 / 0.07);
+    --focus: 0 0 0 3px rgb(15 143 127 / 0.28);
+    color-scheme: light;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur: 0ms; }
+}

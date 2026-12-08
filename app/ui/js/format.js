@@ -1,0 +1,77 @@
+// Display rules for telemetry, mirroring observatory-core's `readings` module.
+// Pure functions only, so they run under `node --test` with no browser or Tauri.
+
+/** Shown wherever a value is unavailable. Never show 0 for missing data. */
+export const DASH = '—';
+
+/** Measurements older than this are stale (same rule as readings::STALE_AFTER). */
+export const STALE_AFTER_MS = 3000;
+
+const BYTES_PER_GIB = 1024 ** 3;
+
+const finite = (v) => typeof v === 'number' && Number.isFinite(v);
+
+/** `42.5` → "42.5", missing → DASH. The unit is rendered separately. */
+export function percentValue(p) {
+  return finite(p) ? p.toFixed(1) : DASH;
+}
+
+/** Bytes → "16.0" GiB, missing → DASH. */
+export function gibValue(bytes) {
+  return finite(bytes) ? (bytes / BYTES_PER_GIB).toFixed(1) : DASH;
+}
+
+/** RAM used as a percentage of total, or null if either is missing or invalid. */
+export function memoryPercent(sample) {
+  const used = sample?.memory_used_bytes;
+  const total = sample?.memory_total_bytes;
+  if (!finite(used) || !finite(total) || total <= 0 || used > total) return null;
+  return (used / total) * 100;
+}
+
+/** 0–1 fill fraction for a percentage, or null when unavailable. */
+export function fill(p) {
+  return finite(p) ? Math.min(1, Math.max(0, p / 100)) : null;
+}
+
+/** Freshness of a sample: { state: 'none' | 'fresh' | 'stale', text }. */
+export function freshness(sample) {
+  const age = sample?.age_ms;
+  if (!finite(age)) return { state: 'none', text: 'Waiting for the first measurement' };
+  const secs = (age / 1000).toFixed(1);
+  return age >= STALE_AFTER_MS
+    ? { state: 'stale', text: `Stale · last update ${secs} s ago` }
+    : { state: 'fresh', text: `Updated ${secs} s ago` };
+}
+
+/**
+ * Splits `[ageSecs, value|null]` pairs (oldest first) into drawable runs, breaking at missing
+ * values and at gaps longer than `maxGapSecs` (same rule as history::segments).
+ */
+export function segments(points, maxGapSecs) {
+  const runs = [];
+  let current = [];
+  for (const [age, value] of points) {
+    if (!finite(value)) {
+      if (current.length) runs.push(current);
+      current = [];
+      continue;
+    }
+    const last = current[current.length - 1];
+    if (last && Math.abs(last[0] - age) > maxGapSecs) {
+      runs.push(current);
+      current = [];
+    }
+    current.push([age, value]);
+  }
+  if (current.length) runs.push(current);
+  return runs;
+}
+
+/** Min / mean / max of the available values, or null. */
+export function stats(points) {
+  const values = points.map(([, v]) => v).filter(finite);
+  if (!values.length) return null;
+  const sum = values.reduce((a, b) => a + b, 0);
+  return { min: Math.min(...values), mean: sum / values.length, max: Math.max(...values), samples: values.length };
+}

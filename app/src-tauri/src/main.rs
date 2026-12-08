@@ -1,0 +1,67 @@
+//! Observatory desktop app: a Tauri 2 shell over `observatory-core`.
+//!
+//! The Rust side owns every privileged operation (here: native telemetry). The webview gets
+//! data only through the commands registered below and the `telemetry` event, both limited by
+//! `capabilities/default.json`. No shell, filesystem or HTTP plugin is enabled.
+//!
+//! Self-test mode (`OBSERVATORY_SELFTEST_OUT=<file>`): the window stays hidden; once the page
+//! has rendered live samples it reports back, the app measures the memory of its whole process
+//! tree (including WebView2), writes a JSON report to the file and exits. Used for headless
+//! verification and resource measurement without opening a window on the desktop.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod telemetry_bridge;
+
+use std::time::{Duration, Instant};
+use tauri::Manager;
+
+/// How long self-test waits for the page before giving up (idle measurement time is added).
+const SELFTEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn main() {
+    let selftest_out = std::env::var_os("OBSERVATORY_SELFTEST_OUT");
+    let started = Instant::now();
+
+    let result = tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            telemetry_bridge::telemetry_snapshot,
+            telemetry_bridge::telemetry_history,
+            telemetry_bridge::selftest_report,
+        ])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let bridge = telemetry_bridge::TelemetryBridge::start(handle.clone())?;
+            app.manage(bridge);
+            app.manage(telemetry_bridge::SelfTest {
+                out: selftest_out.clone().map(Into::into),
+                started,
+                idle_secs: std::env::var("OBSERVATORY_SELFTEST_IDLE_SECS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0),
+            });
+            match &selftest_out {
+                None => {
+                    if let Some(window) = app.get_webview_window("main") {
+                        window.show()?;
+                    }
+                }
+                Some(_) => {
+                    let idle = app.state::<telemetry_bridge::SelfTest>().idle_secs;
+                    std::thread::spawn(move || {
+                        std::thread::sleep(SELFTEST_TIMEOUT + Duration::from_secs(idle));
+                        eprintln!("self-test timed out: the page never reported");
+                        handle.exit(2);
+                    });
+                }
+            }
+            Ok(())
+        })
+        .run(tauri::generate_context!());
+
+    if let Err(error) = result {
+        eprintln!("Observatory failed to start: {error}");
+        std::process::exit(1);
+    }
+}

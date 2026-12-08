@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Observatory</title>
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/app.css">
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<div class="shell">
+  <nav class="rail" aria-label="Areas">
+    <div class="logo" aria-hidden="true">O</div>
+    <button class="rail-item" aria-current="page" title="Monitor" aria-label="Monitor">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
+    </button>
+  </nav>
+
+  <main class="main">
+    <header class="topbar">
+      <h1>Monitor</h1>
+      <span class="badge implemented">Implemented</span>
+      <span class="status" id="status" data-state="none" role="status" aria-live="polite">
+        <span class="dot" aria-hidden="true"></span><span id="status-text">Waiting for the first measurement</span>
+      </span>
+    </header>
+
+    <div class="content">
+      <div class="page">
+        <div class="error-banner" id="error" hidden></div>
+
+        <section aria-labelledby="now-title">
+          <h2 class="section-title" id="now-title">Now</h2>
+          <div class="cards">
+            <article class="card" id="card-cpu">
+              <div class="card-head"><span>CPU</span></div>
+              <div class="value"><span data-value>—</span><span class="unit">%</span></div>
+              <div class="bar"><i data-bar class="series-1"></i></div>
+              <div class="detail">All logical processors</div>
+            </article>
+            <article class="card" id="card-ram">
+              <div class="card-head"><span>Memory</span></div>
+              <div class="value"><span data-value>—</span><span class="unit">%</span></div>
+              <div class="bar"><i data-bar class="series-2"></i></div>
+              <div class="detail num" data-detail>—</div>
+            </article>
+            <article class="card na" id="card-gpu">
+              <div class="card-head"><span>GPU / VRAM</span><span class="badge planned">Planned</span></div>
+              <div class="value">Not connected</div>
+              <div class="detail">Read-only GPU telemetry is approved and comes next.</div>
+            </article>
+          </div>
+        </section>
+
+        <section aria-labelledby="trend-title">
+          <h2 class="section-title" id="trend-title">Last 5 minutes</h2>
+          <div class="charts">
+            <article class="chart-card" id="chart-cpu">
+              <div class="chart-head"><strong>CPU</strong><span class="chart-stats num" data-stats></span></div>
+              <div data-chart></div>
+              <div class="chart-axis"><span>−5 min</span><span>now</span></div>
+            </article>
+            <article class="chart-card" id="chart-ram">
+              <div class="chart-head"><strong>Memory</strong><span class="chart-stats num" data-stats></span></div>
+              <div data-chart></div>
+              <div class="chart-axis"><span>−5 min</span><span>now</span></div>
+            </article>
+          </div>
+        </section>
+
+        <section class="sources" aria-label="Sources">
+          <span><b>CPU</b> · <span id="src-cpu">—</span></span>
+          <span><b>Memory</b> · <span id="src-ram">—</span></span>
+        </section>
+      </div>
+    </div>
+  </main>
+</div>
+</body>
+</html>

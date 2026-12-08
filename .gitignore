@@ -2,3 +2,6 @@
 /.idea/
 /.vscode/
 *.log
+
+# Tauri generated ACL schemas (rebuilt by tauri-build)
+/app/src-tauri/gen/
