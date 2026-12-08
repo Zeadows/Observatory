@@ -1,7 +1,7 @@
-//! Shared by the service tests: the fake Ollama (see `fake_ollama.rs`) and a temporary data
+//! Shared by the service tests: the fake Ollama (see `diag/fake_ollama.rs`) and a temporary data
 //! folder. Never talks to the real Ollama.
 
-pub use crate::fake_ollama::*;
+pub use crate::diag::fake_ollama::*;
 use observatory_chats::now_iso;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

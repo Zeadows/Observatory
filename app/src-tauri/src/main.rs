@@ -12,7 +12,7 @@
 //! verification and resource measurement without opening a window on the desktop.
 //!
 //! Chat self-test (`OBSERVATORY_SELFTEST_CHAT=1` as well): the page also sends a chat and opens
-//! Settings, against a fake Ollama and a temporary data folder (see `selftest.rs`).
+//! Settings, against a fake Ollama and a temporary data folder (see `diag/selftest.rs`).
 //!
 //! A local log (`<data dir>/logs/observatory.log`, see `applog.rs`) records start-up,
 //! shutdown, errors, chat turn timings and panics, never any message text.
@@ -20,41 +20,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod applog;
-mod chat_bridge;
-mod chat_service;
-mod data_bridge;
-mod dev_policy;
-mod dev_service;
-mod dev_tools;
-mod diag_bridge;
+mod bridge_util;
+mod chat;
+mod data;
+mod dev;
+mod diag;
 mod external;
-mod fake_ollama;
-mod folders;
-mod import_service;
-mod preview_bridge;
-mod preview_check;
-mod preview_service;
-mod request_body;
-mod request_record;
+mod preview;
 #[cfg(test)]
 mod security_tests;
-mod selftest;
-mod selftest_preview;
-mod settings_bridge;
-mod settings_service;
+mod settings;
 mod side_chat;
-mod side_chat_bridge;
-mod skills_bridge;
-mod skills_service;
-mod skills_session;
-mod skills_store;
-mod telemetry_bridge;
+mod skills;
+mod telemetry;
 #[cfg(test)]
 mod test_support;
-mod tool_permissions;
-mod upload_bridge;
-mod upload_service;
-mod usage_service;
+mod uploads;
 mod win_fs;
 
 use observatory_ollama::OllamaClient;
@@ -72,7 +53,7 @@ fn main() {
     let chat_selftest = if selftest_out.is_some()
         && std::env::var("OBSERVATORY_SELFTEST_CHAT").is_ok_and(|v| v == "1")
     {
-        match selftest::ChatSelfTest::start() {
+        match diag::selftest::ChatSelfTest::start() {
             Ok(chat) => Some(Arc::new(chat)),
             Err(error) => {
                 eprintln!("Could not prepare the chat self-test: {error}");
@@ -94,7 +75,7 @@ fn main() {
     // The plain self-test keeps the app's real chats and settings (it never writes them), but
     // its log goes to a temporary folder too, so a test run leaves nothing in the owner's log.
     let log_scratch =
-        (selftest_out.is_some() && chat_selftest.is_none()).then(selftest::scratch_root);
+        (selftest_out.is_some() && chat_selftest.is_none()).then(diag::selftest::scratch_root);
     let cleanup_root: Option<PathBuf> = chat_selftest
         .as_ref()
         .map(|c| c.root.clone())
@@ -103,60 +84,61 @@ fn main() {
 
     let built = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
-            telemetry_bridge::telemetry_snapshot,
-            telemetry_bridge::telemetry_history,
-            telemetry_bridge::selftest_report,
-            telemetry_bridge::selftest_mode,
-            diag_bridge::app_info,
-            diag_bridge::log_ui_error,
-            chat_bridge::chat_models,
-            chat_bridge::chats_list,
-            chat_bridge::chat_get,
-            chat_bridge::chat_create,
-            chat_bridge::chat_rename,
-            chat_bridge::chat_delete,
-            chat_bridge::chat_send,
-            chat_bridge::chat_edit,
-            chat_bridge::chat_regenerate,
-            chat_bridge::chat_stop,
-            chat_bridge::chat_pin,
-            chat_bridge::chat_export,
-            chat_bridge::chats_delete_all,
-            chat_bridge::chat_request_body,
-            chat_bridge::chat_lookup_answer,
-            settings_bridge::settings_get,
-            settings_bridge::settings_save,
-            settings_bridge::settings_save_model,
-            settings_bridge::models_details,
-            settings_bridge::models_loaded,
-            settings_bridge::models_unload,
-            settings_bridge::open_external,
-            upload_bridge::upload_add,
-            upload_bridge::upload_text,
-            upload_bridge::upload_image,
-            upload_bridge::upload_delete,
+            telemetry::bridge::telemetry_snapshot,
+            telemetry::bridge::telemetry_history,
+            telemetry::bridge::selftest_report,
+            telemetry::bridge::selftest_mode,
+            diag::bridge::app_info,
+            diag::bridge::log_ui_error,
+            chat::bridge::chat_models,
+            chat::bridge::chats_list,
+            chat::bridge::chat_get,
+            chat::bridge::chat_create,
+            chat::bridge::chat_rename,
+            chat::bridge::chat_delete,
+            chat::bridge::chat_send,
+            chat::bridge::chat_edit,
+            chat::bridge::chat_regenerate,
+            chat::bridge::chat_stop,
+            chat::bridge::chat_pin,
+            chat::bridge::chat_export,
+            chat::bridge::chats_delete_all,
+            chat::bridge::chat_request_body,
+            chat::bridge::chat_lookup_answer,
+            settings::bridge::settings_get,
+            settings::bridge::settings_save,
+            settings::bridge::settings_save_model,
+            settings::bridge::models_details,
+            settings::bridge::models_loaded,
+            settings::bridge::models_unload,
+            settings::bridge::open_external,
+            uploads::bridge::upload_add,
+            uploads::bridge::upload_text,
+            uploads::bridge::upload_image,
+            uploads::bridge::upload_delete,
             // 2d-5: side chat, HTML preview, Usage, import from LOCAL.
-            side_chat_bridge::side_chat_send,
-            side_chat_bridge::side_chat_stop,
-            preview_bridge::preview_create,
-            data_bridge::usage_get,
-            data_bridge::import_default_path,
-            data_bridge::import_preview,
-            data_bridge::import_run,
-            data_bridge::open_folder,
-            skills_bridge::skills_list,
-            skills_bridge::skills_audit,
-            skills_bridge::skills_switch,
-            skills_bridge::skills_save,
-            skills_bridge::skills_delete,
-            skills_bridge::skills_core,
-            skills_bridge::dev_folder_add,
-            skills_bridge::dev_folder_remove,
-            skills_bridge::dev_browse,
-            skills_bridge::dev_attach,
-            skills_bridge::dev_pdf_bytes,
+            side_chat::bridge::side_chat_send,
+            side_chat::bridge::side_chat_stop,
+            preview::bridge::preview_create,
+            data::bridge::usage_get,
+            data::bridge::import_default_path,
+            data::bridge::import_preview,
+            data::bridge::import_run,
+            data::bridge::open_folder,
+            // 2d-3/4: skills and Developer mode.
+            skills::bridge::skills_list,
+            skills::bridge::skills_audit,
+            skills::bridge::skills_switch,
+            skills::bridge::skills_save,
+            skills::bridge::skills_delete,
+            skills::bridge::skills_core,
+            dev::bridge::dev_folder_add,
+            dev::bridge::dev_folder_remove,
+            dev::bridge::dev_browse,
+            dev::bridge::dev_attach,
+            dev::bridge::dev_pdf_bytes,
         ])
-        .register_uri_scheme_protocol(preview_bridge::scheme(), preview_bridge::protocol)
+        .register_uri_scheme_protocol(preview::bridge::scheme(), preview::bridge::protocol)
         .setup(move |app| {
             let handle = app.handle().clone();
             // Chats, settings and the log live in Observatory's own data folder, never in
@@ -181,51 +163,48 @@ fn main() {
                     ""
                 }
             ));
-            app.manage(diag_bridge::AppInfo {
+            app.manage(diag::bridge::AppInfo {
                 version: env!("CARGO_PKG_VERSION"),
                 log_dir: logger.dir().display().to_string(),
             });
             app.manage(Arc::clone(&logger));
 
-            let bridge = telemetry_bridge::TelemetryBridge::start(handle.clone())?;
+            let bridge = telemetry::bridge::TelemetryBridge::start(handle.clone())?;
             app.manage(bridge);
             let client = match &setup_chat {
                 Some(chat) => chat.client.clone(),
                 None => OllamaClient::default_local(),
             };
             let settings = Arc::new(observatory_chats::SettingsStore::open(&data_dir)?);
-            app.manage(chat_bridge::ChatState::open(
+            app.manage(chat::bridge::ChatState::open(
                 &data_dir,
                 Arc::clone(&settings),
                 client.clone(),
                 Arc::clone(&logger),
             )?);
-            app.manage(settings_bridge::SettingsState::new(
+            app.manage(settings::bridge::SettingsState::new(
                 Arc::clone(&settings),
                 client.clone(),
             ));
             // 2d-5: side chat, HTML preview (the chat self-test adds its isolation probe),
             // Settings > Usage and Settings > Data.
-            let side = side_chat_bridge::SideChatState::open(
+            let side = side_chat::bridge::SideChatState::open(
                 &data_dir,
                 Arc::clone(&settings),
                 client,
                 Arc::clone(&logger),
             )?;
-            let usage = usage_service::UsageService::new(
-                &data_dir,
-                logger.dir(),
-                app.path().home_dir().ok(),
-            )
-            .with_side(side.service());
-            let import = import_service::ImportService::new(&data_dir, settings)?
+            let usage =
+                data::usage::UsageService::new(&data_dir, logger.dir(), app.path().home_dir().ok())
+                    .with_side(side.service());
+            let import = data::import::ImportService::new(&data_dir, settings)?
                 .with_logger(Arc::clone(&logger));
             app.manage(side);
-            app.manage(data_bridge::DataState::new(usage, import));
-            app.manage(preview_bridge::PreviewState::new(
+            app.manage(data::bridge::DataState::new(usage, import));
+            app.manage(preview::bridge::PreviewState::new(
                 setup_chat.as_ref().map(|c| c.canary.probe_page()),
             ));
-            app.manage(telemetry_bridge::SelfTest {
+            app.manage(telemetry::bridge::SelfTest {
                 out: selftest_out.clone().map(Into::into),
                 started,
                 idle_secs: std::env::var("OBSERVATORY_SELFTEST_IDLE_SECS")
@@ -241,7 +220,7 @@ fn main() {
                     }
                 }
                 Some(_) => {
-                    let idle = app.state::<telemetry_bridge::SelfTest>().idle_secs;
+                    let idle = app.state::<telemetry::bridge::SelfTest>().idle_secs;
                     let out: PathBuf = selftest_out.clone().map(Into::into).unwrap_or_default();
                     let chat_mode = setup_chat.is_some();
                     std::thread::spawn(move || {
@@ -268,7 +247,7 @@ fn main() {
             if let RunEvent::Exit = event {
                 applog::info("shutdown");
                 if let Some(root) = &cleanup_root {
-                    selftest::remove_root(root);
+                    diag::selftest::remove_root(root);
                 }
             }
         }),

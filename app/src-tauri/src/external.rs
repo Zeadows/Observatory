@@ -128,7 +128,7 @@ fn launch(arg: &str) -> Result<(), String> {
 }
 
 /// Starts the Windows folder's own `explorer.exe` (never one found beside the app or on PATH)
-/// with `arg` as its one argument, without a shell. Also used by `folders.rs`.
+/// with `arg` as its one argument, without a shell. Also used by `data/folders.rs`.
 #[cfg(windows)]
 pub fn launch_explorer(arg: &str) -> std::io::Result<()> {
     let windows = std::env::var_os("SystemRoot")

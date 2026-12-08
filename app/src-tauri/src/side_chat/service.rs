@@ -1,0 +1,417 @@
+//! Side chat: quick questions in a panel beside the main chat, ported from LOCAL's
+//! `server/routes/side-chat.js`. Independent of Tauri so it can be tested against a fake
+//! Ollama; [`crate::side_chat::bridge`] wraps it in commands.
+//!
+//! As in LOCAL, nothing here is ever written to disk and nothing is added to the main chat. The
+//! page keeps the side conversation and sends all of it with each question. With a main chat
+//! id ("Can see main chat"), a read-only copy of that chat goes in front as background: what
+//! was said, with attached files named but never included, trimmed to the newest messages that
+//! fit in about half the model's memory. No tools, ever. The model, system prompt, thinking and
+//! options are the main chat's (LOCAL's `resolveModel` with the default model).
+//!
+//! Differences from LOCAL, all deliberate:
+//! - Skills are not offered in the side chat yet (Observatory's skills arrive in 2d-3).
+//! - The stream is the main chat's (a `start` event, Ollama's turn events, then `done`), and a
+//!   stopped or failed reply also ends with `done` (`stopped: true` or `error` set), as the
+//!   main chat's `saved` does, instead of LOCAL's separate `error` line.
+//! - One side reply at a time (the page has one side panel).
+//! - Side replies are counted in memory for Settings > Usage ("since Observatory started"),
+//!   because they are never saved and so never reach the stored statistics.
+
+use crate::applog::Logger;
+use crate::chat::service::{
+    MAX_MESSAGE_CHARS, check_model_name, check_text, extra_stats_object, js_len, stats_object,
+};
+use crate::settings::service::{Setup, resolve_setup};
+use observatory_chats::{ChatStore, JsonValue, SettingsStore, is_valid_chat_id, now_iso};
+use observatory_ollama::{
+    CancelToken, ChatEvent, ChatRequestInput, FinishReason, HistoryMessage, OllamaClient,
+    StreamConfig, build_chat_request,
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// LOCAL's `MAX_SIDE_MESSAGES`.
+pub const MAX_SIDE_MESSAGES: usize = 60;
+/// LOCAL's `CHARS_PER_TOKEN`: a rough English average, only used to size the copy.
+const CHARS_PER_TOKEN: usize = 4;
+/// LOCAL's fallback when the model's context is unknown.
+const FALLBACK_CONTEXT: u64 = 8192;
+
+pub const BUSY: &str = "A side reply is already being written. Stop it or wait for it to finish.";
+pub const INTRO_ALONE: &str =
+    "This is a side chat for quick questions. Keep answers short and to the point.";
+pub const INTRO_WITH_MAIN: &str = "This is a side chat for quick questions. The messages before the line \"--- side chat starts ---\" are a read-only copy of the user's main conversation, given as background. Answer the side questions after it.";
+pub const DIVIDER: &str = "--- side chat starts ---";
+
+/// Receives the side turn's events (`start`, Ollama's turn events, `done`), in order.
+pub type Sink = Box<dyn FnMut(Value) + Send>;
+
+/// Side replies since the app started, per model (never saved).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct SideTally {
+    pub replies: u64,
+    pub prompt_tokens: u64,
+    pub output_tokens: u64,
+    pub eval_ms: u64,
+}
+
+pub struct SideChatService {
+    chats: ChatStore,
+    settings: Arc<SettingsStore>,
+    client: OllamaClient,
+    config: StreamConfig,
+    running: Mutex<Option<CancelToken>>,
+    tally: Mutex<BTreeMap<String, SideTally>>,
+    started_at: String,
+    log: Option<Arc<Logger>>,
+}
+
+fn relock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One side message as the page sends it.
+struct SideMessage {
+    role: &'static str,
+    content: String,
+}
+
+/// LOCAL's `sideMessages`: 1 to 60 `{ role, content }`, the last one a question.
+fn side_messages(value: &Value) -> Result<Vec<SideMessage>, String> {
+    let list = value
+        .as_array()
+        .filter(|l| !l.is_empty() && l.len() <= MAX_SIDE_MESSAGES)
+        .ok_or_else(|| format!("messages must be a list of 1 to {MAX_SIDE_MESSAGES}"))?;
+    let mut out = Vec::with_capacity(list.len());
+    for m in list {
+        let role = match m.get("role").and_then(Value::as_str) {
+            Some("user") => "user",
+            Some("assistant") => "assistant",
+            _ => return Err("Each message needs role user or assistant".to_owned()),
+        };
+        let fields = m.as_object().expect("has a role, so it is an object");
+        if let Some(key) = fields
+            .keys()
+            .find(|k| !["role", "content"].contains(&k.as_str()))
+        {
+            return Err(format!("Unknown field: {key}"));
+        }
+        let Some(Value::String(content)) = fields.get("content").cloned() else {
+            return Err("Message must be text".to_owned());
+        };
+        check_text(&content, "Message", MAX_MESSAGE_CHARS, role == "assistant")?;
+        out.push(SideMessage { role, content });
+    }
+    if out.last().map(|m| m.role) != Some("user") {
+        return Err("The last message must be your question".to_owned());
+    }
+    Ok(out)
+}
+
+/// LOCAL's `mainChatCopy`: what was said, with attached files named but not included.
+fn main_chat_copy(chat: &observatory_chats::Chat) -> Vec<HistoryMessage> {
+    let mut out = Vec::new();
+    for m in chat.messages() {
+        let role = m.role();
+        if role != "user" && role != "assistant" {
+            continue;
+        }
+        let mut content = m.content().to_owned();
+        if role == "user" && !m.attachments().is_empty() {
+            let names: Vec<String> = m
+                .attachments()
+                .iter()
+                .map(|a| {
+                    let field = |k: &str| a.as_object().and_then(|o| o.get(k)).cloned();
+                    let name = field("name")
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                        .unwrap_or_else(|| "file".to_owned());
+                    let kind = field("kind")
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    if kind == "pdf" {
+                        let pages = field("pages")
+                            .and_then(|v| v.as_u64())
+                            .map_or_else(|| "?".to_owned(), |p| p.to_string());
+                        format!("{name} (PDF, {pages} pages)")
+                    } else {
+                        format!("{name} ({kind})")
+                    }
+                })
+                .collect();
+            let names = names.join(", ");
+            content = if content.is_empty() {
+                format!("[Attached: {names}. Their contents are not included here.]")
+            } else {
+                format!("[Attached: {names}. Their contents are not included here.]\n{content}")
+            };
+        }
+        if role == "assistant" && content.is_empty() {
+            continue; // stopped or failed replies
+        }
+        out.push(HistoryMessage {
+            role: role.to_owned(),
+            content,
+            images: Vec::new(),
+        });
+    }
+    out
+}
+
+/// LOCAL's trim: the newest messages of `all` that fit in about half the model's memory, minus
+/// what the side chat itself uses. Stops at the first (from the newest) that does not fit.
+fn fit_background(all: Vec<HistoryMessage>, limit: u64, side_chars: usize) -> Vec<HistoryMessage> {
+    let half = (limit as usize) / 2;
+    let mut budget = (half * CHARS_PER_TOKEN).saturating_sub(side_chars);
+    let mut kept = Vec::new();
+    for m in all.into_iter().rev() {
+        let n = js_len(&m.content);
+        if n > budget {
+            break;
+        }
+        budget -= n;
+        kept.push(m);
+    }
+    kept.reverse();
+    kept
+}
+
+impl SideChatService {
+    /// Reads main chats from `<data_dir>/chats` (never writes there).
+    pub fn new(
+        data_dir: &Path,
+        settings: Arc<SettingsStore>,
+        client: OllamaClient,
+        config: StreamConfig,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            chats: ChatStore::open(data_dir).map_err(|e| e.to_string())?,
+            settings,
+            client,
+            config,
+            running: Mutex::new(None),
+            tally: Mutex::default(),
+            started_at: now_iso(),
+            log: None,
+        })
+    }
+
+    /// Logs every side turn (model, how it ended, counts; never any text).
+    pub fn with_logger(mut self, log: Arc<Logger>) -> Self {
+        self.log = Some(log);
+        self
+    }
+
+    /// When counting began, and the side replies per model since then.
+    pub fn tally(&self) -> (String, BTreeMap<String, SideTally>) {
+        (self.started_at.clone(), relock(&self.tally).clone())
+    }
+
+    /// Whether a side reply is being written.
+    #[cfg(test)]
+    pub fn is_busy(&self) -> bool {
+        relock(&self.running).is_some()
+    }
+
+    /// Stops the side reply. `true` if one was running.
+    pub fn stop(&self) -> bool {
+        match relock(&self.running).as_ref() {
+            Some(cancel) => {
+                cancel.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn resolve(&self) -> Result<Setup, String> {
+        let settings = self.settings.get().map_err(|e| e.to_string())?;
+        let model = settings.model().to_owned();
+        check_model_name(&model)?;
+        let details = self.client.model_details(&model).map_err(|e| e.message)?;
+        Ok(resolve_setup(&settings, details))
+    }
+
+    /// Checks the question, builds the request and starts the reply on its own thread. Returns
+    /// the `start` event once it has been sent.
+    pub fn send(
+        self: &Arc<Self>,
+        messages: &Value,
+        main_chat_id: Option<&str>,
+        mut sink: Sink,
+    ) -> Result<Value, String> {
+        let side = side_messages(messages)?;
+        let setup = self.resolve()?;
+        let limit = setup.context_limit.unwrap_or(FALLBACK_CONTEXT);
+        let mut background = Vec::new();
+        let mut main_total = 0;
+        if let Some(id) = main_chat_id {
+            if !is_valid_chat_id(id) {
+                return Err("Invalid chat id".to_owned());
+            }
+            let main = self
+                .chats
+                .get(id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "Main chat not found".to_owned())?;
+            let all = main_chat_copy(&main);
+            main_total = all.len();
+            let side_chars = side.iter().map(|m| js_len(&m.content)).sum();
+            background = fit_background(all, limit, side_chars);
+        }
+        let saw_main =
+            main_chat_id.map(|_| json!({ "included": background.len(), "total": main_total }));
+        let intro = if background.is_empty() {
+            INTRO_ALONE
+        } else {
+            INTRO_WITH_MAIN
+        };
+        let mut history = Vec::new();
+        if !background.is_empty() {
+            history.extend(background);
+            history.push(HistoryMessage {
+                role: "user".to_owned(),
+                content: DIVIDER.to_owned(),
+                images: Vec::new(),
+            });
+            history.push(HistoryMessage {
+                role: "assistant".to_owned(),
+                content: "Understood.".to_owned(),
+                images: Vec::new(),
+            });
+        }
+        history.extend(side.into_iter().map(|m| HistoryMessage {
+            role: m.role.to_owned(),
+            content: m.content,
+            images: Vec::new(),
+        }));
+        // LOCAL's composeSystemPrompt in chat mode: the owner's instructions, then the intro.
+        let system_prompt = [setup.system_prompt.as_str(), intro]
+            .iter()
+            .filter(|p| !p.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let request = build_chat_request(&ChatRequestInput {
+            model: setup.details.name.clone(),
+            history,
+            system_prompt: Some(system_prompt),
+            think: setup.think,
+            supports_thinking: setup.details.thinking,
+            options: setup.options.clone(),
+            ..ChatRequestInput::default()
+        });
+
+        let cancel = {
+            let mut running = relock(&self.running);
+            if running.is_some() {
+                return Err(BUSY.to_owned());
+            }
+            let cancel = CancelToken::new();
+            *running = Some(cancel.clone());
+            cancel
+        };
+        let start = json!({
+            "type": "start",
+            "model": setup.details.name,
+            "sawMainChat": saw_main,
+        });
+        sink(start.clone());
+        let service = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("side-chat-turn".to_owned())
+            .spawn(move || service.run(&request, setup, &cancel, saw_main, sink));
+        if let Err(e) = spawned {
+            *relock(&self.running) = None;
+            return Err(format!("Could not start the reply: {e}"));
+        }
+        Ok(start)
+    }
+
+    fn run(
+        &self,
+        request: &Value,
+        setup: Setup,
+        cancel: &CancelToken,
+        saw_main: Option<Value>,
+        mut sink: Sink,
+    ) {
+        let mut content = String::new();
+        let mut thinking = String::new();
+        let outcome = self
+            .client
+            .stream_chat(request, cancel, &self.config, |event| {
+                match &event {
+                    ChatEvent::TextDelta { text } => content.push_str(text),
+                    ChatEvent::ReasoningDelta { text } => thinking.push_str(text),
+                    _ => {}
+                }
+                sink(serde_json::to_value(&event).unwrap_or(Value::Null));
+            });
+        let model = setup.details.name.clone();
+        let s = &outcome.stats;
+        if let Some(log) = &self.log {
+            let n = |v: Option<u64>| v.map_or_else(|| "-".to_owned(), |v| v.to_string());
+            log.info(&format!(
+                "side chat turn: model={model} finish={:?} saw_main_chat={} total_ms={} prompt_tokens={} output_tokens={}",
+                outcome.reason,
+                saw_main.is_some(),
+                n(s.total_ms),
+                n(s.prompt_tokens),
+                n(s.output_tokens),
+            ));
+        }
+        let (stopped, error, stats) = match outcome.reason {
+            FinishReason::Completed | FinishReason::MaxTokens => {
+                let mut o = stats_object(s);
+                o.insert("contextLimit", setup.context_limit);
+                for (k, v) in extra_stats_object(s).iter() {
+                    o.insert(k, v.clone());
+                }
+                let mut tally = relock(&self.tally);
+                let t = tally.entry(model.clone()).or_default();
+                t.replies += 1;
+                t.prompt_tokens += s.prompt_tokens.unwrap_or(0);
+                t.output_tokens += s.output_tokens.unwrap_or(0);
+                t.eval_ms += s.eval_ms.unwrap_or(0);
+                (false, None, JsonValue::Object(o).to_serde_json())
+            }
+            FinishReason::Cancelled => (true, None, Value::Null),
+            FinishReason::Failed => (
+                false,
+                Some(
+                    outcome
+                        .error
+                        .as_ref()
+                        .map(|e| e.message.clone())
+                        .filter(|m| !m.is_empty())
+                        .unwrap_or_else(|| "Something went wrong".to_owned()),
+                ),
+                Value::Null,
+            ),
+        };
+        // Free for the next question before the page hears the reply is done.
+        *relock(&self.running) = None;
+        sink(json!({
+            "type": "done",
+            "message": {
+                "role": "assistant",
+                "content": content,
+                "thinking": thinking,
+                "model": model,
+                "stats": stats,
+                "sawMainChat": saw_main,
+                "stopped": stopped,
+                "error": error,
+            },
+        }));
+    }
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

@@ -1,0 +1,499 @@
+//! Settings and model management behind the Settings page, independent of Tauri so it can be
+//! tested against a fake Ollama. [`crate::settings::bridge`] wraps each method in a command.
+//!
+//! Ported from LOCAL's `server/routes/settings.js`, `server/routes/models.js` and
+//! `server/validate.js`: the same accepted fields, the same checks in the same order and the
+//! same plain-English errors. Storage is `observatory_chats::SettingsStore` (LOCAL's
+//! `settings.json` format). Also here: LOCAL's `KNOWN_MODELS` table (`server/config.js`) and
+//! the part of `chat-stream.js`'s `resolveModel` that turns settings into a request
+//! ([`resolve_setup`]), so the Chat page and the Settings page agree.
+//!
+//! The webview contract is `docs/architecture/2026-12-09-phase2c-chat-contract.md` (2d-1).
+
+use crate::chat::service::check_model_name;
+use observatory_chats::{
+    ASK_BEFORE_LOOKUP, INTERFACE, INTERFACE_CHOICES, JsonObject, JsonValue, Settings, SettingsStore,
+};
+use observatory_ollama::{ModelDetails, OPTION_LIMITS, OllamaClient, filter_options};
+use serde_json::{Map, Number, Value, json};
+use std::sync::Arc;
+
+/// LOCAL's `MAX_SYSTEM_PROMPT_CHARS`.
+pub const MAX_SYSTEM_PROMPT_CHARS: usize = 20_000;
+
+/// A model LOCAL's MODEL-PLAN.md records facts about (`KNOWN_MODELS` in `server/config.js`).
+pub struct KnownModel {
+    pub name: &'static str,
+    /// The GGUF file's published SHA-256.
+    pub sha256: &'static str,
+    /// Conservative context ceiling from the memory budget.
+    pub context_budget: u64,
+    /// Model-card sampling values, used only where the model's own parameters set none.
+    pub recommended: &'static [(&'static str, f64)],
+    pub note: &'static str,
+}
+
+/// Google's Gemma 4 model card.
+const GEMMA4_CARD: &[(&str, f64)] = &[("temperature", 1.0), ("top_p", 0.95), ("top_k", 64.0)];
+
+pub const KNOWN_MODELS: &[KnownModel] = &[
+    KnownModel {
+        name: "gemma4-e4b-huihui-abliterated-q4_k_s:8k",
+        sha256: "53d5a50624cd0b8a143fa77e6c71dda4ac3632b8ff18e78444d868e935cc8edc",
+        context_budget: 15113,
+        recommended: GEMMA4_CARD,
+        note: "Alias of the Huihui Gemma 4 E4B abliterated Q4_K_S download (MODEL-PLAN.md).",
+    },
+    KnownModel {
+        name: "hf.co/mradermacher/Huihui-gemma-4-E4B-it-abliterated-GGUF:Q4_K_S",
+        sha256: "53d5a50624cd0b8a143fa77e6c71dda4ac3632b8ff18e78444d868e935cc8edc",
+        context_budget: 15113,
+        recommended: GEMMA4_CARD,
+        note: "Original download, kept as a reference (MODEL-PLAN.md).",
+    },
+];
+
+pub fn known_model(name: &str) -> Option<&'static KnownModel> {
+    KNOWN_MODELS.iter().find(|k| k.name == name)
+}
+
+/// A JavaScript number as JSON: whole numbers without a fraction (`64`, not `64.0`).
+fn js_number(n: f64) -> Value {
+    if n.fract() == 0.0 && n.abs() < 9.0e15 {
+        Value::Number(Number::from(n as i64))
+    } else {
+        Number::from_f64(n).map_or(Value::Null, Value::Number)
+    }
+}
+
+/// LOCAL's `cardDefaults`: model-card values for what the model's own parameters leave unset.
+pub fn card_defaults(details: &ModelDetails) -> Map<String, Value> {
+    let mut out = Map::new();
+    for &(key, value) in known_model(&details.name).map_or(&[][..], |k| k.recommended) {
+        if !details.parameters.get(key).is_some_and(Value::is_number) {
+            out.insert(key.to_owned(), js_number(value));
+        }
+    }
+    out
+}
+
+/// What one reply runs with: LOCAL's `resolveModel` result.
+#[derive(Clone, Debug)]
+pub struct Setup {
+    pub details: ModelDetails,
+    /// The owner's own instructions, trimmed (LOCAL's `composeSystemPrompt` in chat mode).
+    pub system_prompt: String,
+    /// `prefs.think === true`: off unless turned on for this model.
+    pub think: bool,
+    /// Model-card values, then the owner's changes, filtered fail-closed.
+    pub options: Map<String, Value>,
+    /// LOCAL's `contextLimitOf`: the `num_ctx` sent, else the model's own setting.
+    pub context_limit: Option<u64>,
+    /// Developer mode is on, there are allowed folders and the model can use tools (LOCAL:
+    /// otherwise it is a normal chat).
+    pub developer: bool,
+    /// The allowed folders (Developer mode).
+    pub folders: Vec<String>,
+    /// Lookups per reply (Developer mode).
+    pub max_lookups: u64,
+    /// Observatory's "Ask before each lookup": each lookup waits for Allow or Deny.
+    pub ask_lookups: bool,
+    /// The settings the reply was set up from (skills read their switches here).
+    pub settings: Settings,
+}
+
+/// LOCAL's `resolveModel` for a model whose details are already known.
+pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
+    let prefs = settings.model_prefs(&details.name);
+    let mut merged = card_defaults(&details);
+    for (key, value) in prefs.options.iter() {
+        merged.insert(key.to_owned(), value.to_serde_json());
+    }
+    // LOCAL drops only unknown keys and non-numbers when building the request; Observatory's
+    // filter also drops out-of-range values (stricter: only a hand-edited file has them).
+    let options = filter_options(&merged);
+    let context_limit = options
+        .get("num_ctx")
+        .and_then(Value::as_f64)
+        .map(|n| n as u64)
+        .or(details.configured_context);
+    // Security review 2026-12-09: the stored list is checked again at every turn, so a
+    // hand-edited or imported `settings.json` can't allow a drive, a share or a system folder.
+    let folders = crate::dev::policy::usable_folders(&stored_folders(settings));
+    Setup {
+        developer: settings.mode() == "developer" && !folders.is_empty() && details.tools,
+        folders,
+        max_lookups: settings.max_lookups(),
+        ask_lookups: settings.ask_before_lookup(),
+        settings: settings.clone(),
+        system_prompt: settings.system_prompt().trim().to_owned(),
+        think: prefs.think,
+        options,
+        context_limit,
+        details,
+    }
+}
+
+// ---- LOCAL's validate.js -------------------------------------------------------------------
+
+pub(crate) fn body_object(body: &Value) -> Result<&Map<String, Value>, String> {
+    body.as_object()
+        .ok_or_else(|| "Body must be a JSON object".to_owned())
+}
+
+pub(crate) fn only_keys(body: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
+    match body.keys().find(|k| !allowed.contains(&k.as_str())) {
+        Some(key) => Err(format!("Unknown field: {key}")),
+        None => Ok(()),
+    }
+}
+
+fn one_of(value: &Value, options: &[&str], name: &str) -> Result<(), String> {
+    if value.as_str().is_some_and(|v| options.contains(&v)) {
+        Ok(())
+    } else {
+        Err(format!("{name} must be one of: {}", options.join(", ")))
+    }
+}
+
+pub(crate) fn boolean(value: &Value, name: &str) -> Result<bool, String> {
+    value
+        .as_bool()
+        .ok_or_else(|| format!("{name} must be true or false"))
+}
+
+pub(crate) fn text(value: &Value, name: &str, max: usize, allow_empty: bool) -> Result<(), String> {
+    let Some(s) = value.as_str() else {
+        return Err(format!("{name} must be text"));
+    };
+    if s.encode_utf16().count() > max {
+        return Err(format!("{name} is too long (max {max} characters)"));
+    }
+    if !allow_empty && s.trim().is_empty() {
+        return Err(format!("{name} is empty"));
+    }
+    Ok(())
+}
+
+fn number(value: &Value, name: &str, min: f64, max: f64, integer: bool) -> Result<f64, String> {
+    let Some(n) = value.as_f64().filter(|n| n.is_finite()) else {
+        return Err(format!("{name} must be a number"));
+    };
+    if integer && n.fract() != 0.0 {
+        return Err(format!("{name} must be a whole number"));
+    }
+    if n < min || n > max {
+        return Err(format!("{name} must be between {min} and {max}"));
+    }
+    Ok(n)
+}
+
+fn model_name(value: Option<&Value>) -> Result<String, String> {
+    let name = value
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Invalid model name".to_owned())?;
+    check_model_name(name)?;
+    Ok(name.to_owned())
+}
+
+fn store_error(e: observatory_chats::ChatError) -> String {
+    e.to_string()
+}
+
+/// The labels the Interface tab uses, for error messages.
+fn interface_label(key: &str) -> &'static str {
+    match key {
+        "textSize" => "Text size",
+        "density" => "Density",
+        "sendKey" => "Send key",
+        _ => "Show the key hint",
+    }
+}
+
+/// Checks a partial `interface` change (Observatory's own key): an object of known keys, each
+/// one of its allowed values. Returns the changes in order.
+fn interface_changes(value: &Value) -> Result<Vec<(String, JsonValue)>, String> {
+    let Some(o) = value.as_object() else {
+        return Err("interface must be an object".to_owned());
+    };
+    let mut out = Vec::new();
+    for (key, v) in o {
+        if key == "composerHint" {
+            boolean(v, interface_label(key))?;
+        } else if let Some((_, allowed, _)) = INTERFACE_CHOICES.iter().find(|(k, ..)| k == key) {
+            one_of(v, allowed, interface_label(key))?;
+        } else {
+            return Err(format!("Unknown interface setting: {key}"));
+        }
+        out.push((key.clone(), v.clone().into()));
+    }
+    Ok(out)
+}
+
+fn public(settings: &Settings) -> Value {
+    public_with_refused(settings)
+}
+
+/// The stored `allowedFolders`, as text.
+pub(crate) fn stored_folders(settings: &Settings) -> Vec<String> {
+    settings
+        .allowed_folders()
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The settings the app sees (`app_value`) plus, when there are any, `refusedFolders`: stored folders the
+/// rules refuse (`[{path, reason}]`), which are ignored. Settings › Developer shows them (security review
+/// 2026-12-09).
+pub(crate) fn public_with_refused(settings: &Settings) -> Value {
+    let mut v = settings.app_value().to_serde_json();
+    let (_, refused) = crate::dev::policy::split_allowed(&stored_folders(settings));
+    // Only when there are some, so the usual reply is unchanged.
+    if !refused.is_empty()
+        && let Some(o) = v.as_object_mut()
+    {
+        o.insert(
+            "refusedFolders".to_owned(),
+            Value::Array(
+                refused
+                    .into_iter()
+                    .map(|r| json!({ "path": r.path, "reason": r.reason }))
+                    .collect(),
+            ),
+        );
+    }
+    v
+}
+
+/// LOCAL's model details (`/api/models/details`), camelCase as LOCAL's page reads them.
+pub fn details_json(d: &ModelDetails) -> Value {
+    let known = known_model(&d.name);
+    json!({
+        "name": d.name,
+        "family": d.family,
+        "parameterSize": d.parameter_size,
+        "quantization": d.quantization,
+        "format": d.format,
+        "maxContext": d.max_context,
+        "configuredContext": d.configured_context,
+        "parameters": d.parameters,
+        "capabilities": d.capabilities,
+        "vision": d.vision,
+        "tools": d.tools,
+        "thinking": d.thinking,
+        "knownSha256": known.map(|k| k.sha256),
+        "contextBudget": known.map(|k| k.context_budget),
+        "cardDefaults": card_defaults(d),
+        "note": known.map(|k| k.note),
+        // Observatory's own: for the model picker's memory estimate.
+        "shape": {
+            "layers": d.shape.layers,
+            "heads": d.shape.heads,
+            "kvHeads": d.shape.kv_heads,
+            "embedding": d.shape.embedding,
+            "keyLength": d.shape.key_length,
+            "valueLength": d.shape.value_length,
+        },
+    })
+}
+
+pub struct SettingsService {
+    store: Arc<SettingsStore>,
+    client: OllamaClient,
+}
+
+impl SettingsService {
+    pub fn new(store: Arc<SettingsStore>, client: OllamaClient) -> Self {
+        Self { store, client }
+    }
+
+    /// The cleaned settings, in LOCAL's shape.
+    pub fn get(&self) -> Result<Value, String> {
+        self.store.get().map(|s| public(&s)).map_err(store_error)
+    }
+
+    /// LOCAL's `POST /api/settings`: a partial update. Every field is checked before anything
+    /// is saved; a model must be installed and local.
+    pub fn save(&self, body: &Value) -> Result<Value, String> {
+        let body = body_object(body)?;
+        only_keys(
+            body,
+            &[
+                "theme",
+                "systemPrompt",
+                "showReasoning",
+                "model",
+                "mode",
+                "maxLookups",
+                ASK_BEFORE_LOOKUP,
+                INTERFACE,
+            ],
+        )?;
+        let mut changes: Vec<(&str, JsonValue)> = Vec::new();
+        if let Some(v) = body.get(ASK_BEFORE_LOOKUP) {
+            boolean(v, "Ask before each lookup")?;
+            changes.push((ASK_BEFORE_LOOKUP, v.clone().into()));
+        }
+        let interface = body.get(INTERFACE).map(interface_changes).transpose()?;
+        if let Some(v) = body.get("mode") {
+            one_of(v, &["chat", "developer"], "Mode")?;
+            changes.push(("mode", v.clone().into()));
+        }
+        if let Some(v) = body.get("maxLookups") {
+            number(v, "Lookups per reply", 1.0, 50.0, true)?;
+            changes.push(("maxLookups", v.clone().into()));
+        }
+        if let Some(v) = body.get("theme") {
+            one_of(v, &["system", "dark", "light"], "Theme")?;
+            changes.push(("theme", v.clone().into()));
+        }
+        if let Some(v) = body.get("systemPrompt") {
+            text(v, "Custom instructions", MAX_SYSTEM_PROMPT_CHARS, true)?;
+            changes.push(("systemPrompt", v.clone().into()));
+        }
+        if let Some(v) = body.get("showReasoning") {
+            boolean(v, "Show reasoning")?;
+            changes.push(("showReasoning", v.clone().into()));
+        }
+        if body.contains_key("model") {
+            let name = model_name(body.get("model"))?;
+            // Must exist locally and not be a cloud model.
+            self.client.model_details(&name).map_err(|e| e.message)?;
+            changes.push(("model", name.into()));
+        }
+        let settings = self
+            .store
+            .update(|s| {
+                for (key, value) in changes {
+                    s.set(key, value);
+                }
+                if let Some(partial) = interface {
+                    // Merged into the cleaned current choices, so the file holds every key.
+                    let mut ui = s.interface();
+                    for (key, value) in partial {
+                        ui.insert(key, value);
+                    }
+                    s.set(INTERFACE, ui);
+                }
+            })
+            .map_err(store_error)?;
+        Ok(public(&settings))
+    }
+
+    /// LOCAL's `POST /api/settings/model`: one model's thinking switch and generation options.
+    /// An option set to `null` goes back to the model's own value; `reset` clears every option
+    /// but keeps the thinking choice.
+    pub fn save_model(&self, body: &Value) -> Result<Value, String> {
+        let body = body_object(body)?;
+        only_keys(body, &["model", "think", "options", "reset"])?;
+        let model = model_name(body.get("model"))?;
+        let think = body
+            .get("think")
+            .map(|v| boolean(v, "Thinking"))
+            .transpose()?;
+        let mut options: Vec<(String, Option<f64>)> = Vec::new();
+        if let Some(v) = body.get("options") {
+            let Some(list) = v.as_object() else {
+                return Err("options must be an object".to_owned());
+            };
+            for (key, value) in list {
+                let Some(&(_, min, max, integer)) = OPTION_LIMITS.iter().find(|(k, ..)| k == key)
+                else {
+                    return Err(format!("Unknown option: {key}"));
+                };
+                let n = if value.is_null() {
+                    None
+                } else {
+                    Some(number(value, key, min, max, integer)?)
+                };
+                options.push((key.clone(), n));
+            }
+        }
+        let reset = body
+            .get("reset")
+            .map(|v| boolean(v, "reset"))
+            .transpose()?
+            .unwrap_or(false);
+        let settings = self
+            .store
+            .update(|s| {
+                let per = s.per_model_mut();
+                let existing = per.get(&model).and_then(JsonValue::as_object).cloned();
+                let mut prefs = if reset {
+                    let mut p = JsonObject::new();
+                    if let Some(t) = existing.as_ref().and_then(|e| e.get("think")) {
+                        p.insert("think", t.clone());
+                    }
+                    p
+                } else {
+                    existing.unwrap_or_default()
+                };
+                let mut opts = if reset {
+                    JsonObject::new()
+                } else {
+                    prefs
+                        .get("options")
+                        .and_then(JsonValue::as_object)
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                // LOCAL sets `options` before `think`, which decides their order in the file.
+                prefs.insert("options", JsonObject::new());
+                if let Some(t) = think {
+                    prefs.insert("think", t);
+                }
+                for (key, value) in options {
+                    match value {
+                        None => {
+                            opts.remove(&key);
+                        }
+                        Some(n) => {
+                            opts.insert(key, JsonValue::from(js_number(n)));
+                        }
+                    }
+                }
+                prefs.insert("options", opts);
+                per.insert(model, prefs);
+            })
+            .map_err(store_error)?;
+        Ok(public(&settings))
+    }
+
+    /// LOCAL's `/api/models/details`: what the Model and Generation sections show.
+    pub fn model_details(&self, name: &str) -> Result<Value, String> {
+        check_model_name(name)?;
+        let details = self.client.model_details(name).map_err(|e| e.message)?;
+        Ok(details_json(&details))
+    }
+
+    /// LOCAL's `/api/models/loaded`: models Ollama has in memory now.
+    pub fn loaded(&self) -> Result<Value, String> {
+        let models = self.client.loaded_models().map_err(|e| e.message)?;
+        Ok(Value::Array(
+            models
+                .into_iter()
+                .map(|m| {
+                    json!({
+                        "name": m.name,
+                        "size": m.size,
+                        "sizeVram": m.size_vram,
+                        "contextLength": m.context_length,
+                        "expiresAt": m.expires_at,
+                    })
+                })
+                .collect(),
+        ))
+    }
+
+    /// LOCAL's `/api/models/unload`: frees one model's memory. Never loads anything.
+    pub fn unload(&self, name: &str) -> Result<bool, String> {
+        check_model_name(name)?;
+        self.client.unload_model(name).map_err(|e| e.message)?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

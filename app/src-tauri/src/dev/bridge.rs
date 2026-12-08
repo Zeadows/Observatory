@@ -1,0 +1,64 @@
+//! The Developer settings page's Tauri commands (allowed folders, browse, attach from folders):
+//! thin wrappers over [`crate::dev::service`]. They share the chat service's stores (settings,
+//! uploads), so a change applies from the next message.
+//!
+//! Every command runs off the main thread and logs its error (never any message or file
+//! content: the errors are refusals and file names). The contract is
+//! `docs/architecture/2026-12-09-phase2c-chat-contract.md` (section 2d-3/4).
+
+use crate::bridge_util::off_main;
+use crate::chat::bridge::ChatState;
+use crate::dev::service as dev_service;
+use serde_json::Value;
+use tauri::State;
+use tauri::ipc::Response;
+
+const TASK: &str = "The task failed";
+
+#[tauri::command]
+pub async fn dev_folder_add(state: State<'_, ChatState>, folder: Value) -> Result<Value, String> {
+    off_main(state.service(), "dev_folder_add", TASK, move |c| {
+        dev_service::folder_add(&c.settings_store(), &folder)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn dev_folder_remove(
+    state: State<'_, ChatState>,
+    folder: Value,
+) -> Result<Value, String> {
+    off_main(state.service(), "dev_folder_remove", TASK, move |c| {
+        dev_service::folder_remove(&c.settings_store(), &folder)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn dev_browse(
+    state: State<'_, ChatState>,
+    path: Option<String>,
+) -> Result<Value, String> {
+    off_main(state.service(), "dev_browse", TASK, move |c| {
+        dev_service::browse(&c.settings_store(), path.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn dev_attach(state: State<'_, ChatState>, file: Value) -> Result<Value, String> {
+    off_main(state.service(), "dev_attach", TASK, move |c| {
+        dev_service::attach(&c.settings_store(), c.uploads(), &file)
+    })
+    .await
+}
+
+/// A PDF's bytes for the page to read its text (raw bytes, not JSON).
+#[tauri::command]
+pub async fn dev_pdf_bytes(state: State<'_, ChatState>, path: String) -> Result<Response, String> {
+    off_main(state.service(), "dev_pdf_bytes", TASK, move |c| {
+        dev_service::pdf_bytes(&c.settings_store(), &path)
+    })
+    .await
+    .map(Response::new)
+}

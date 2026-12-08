@@ -4,10 +4,10 @@
 //! `held_*` were real weaknesses, fixed in the same change; `held_*` are attacks that never
 //! worked. Nothing here talks to the real Ollama, the owner's data folder or the network.
 
-use crate::chat_service::ChatService;
-use crate::dev_policy::{check_folder_to_allow, resolve_allowed};
-use crate::dev_tools::run_tool;
-use crate::import_service::{ImportService, Winner};
+use crate::chat::service::ChatService;
+use crate::data::import::{ImportService, Winner};
+use crate::dev::policy::{check_folder_to_allow, resolve_allowed};
+use crate::dev::tools::run_tool;
 use crate::test_support::{
     FakeOllama, TempDir, chunk_line, done_line, end_chunks, json_reply, show_reply_with,
     stream_head, stream_lines,
@@ -142,13 +142,13 @@ fn import_cannot_allow_a_network_share() {
     );
     // Text only (no file call): where `resolve_allowed` would look for the model's relative
     // path "stolen-text-here", and that it counts as inside the allowed folder. Its next step
-    // is `fs::symlink_metadata` on that path (dev_policy.rs line 453), which is the SMB request.
+    // is `fs::symlink_metadata` on that path (dev/policy.rs), which is the SMB request.
     for f in &folders {
-        let candidate = crate::dev_policy::norm(&Path::new(f).join("stolen-text-here"));
+        let candidate = crate::dev::policy::norm(&Path::new(f).join("stolen-text-here"));
         println!(
             "a lookup for \"stolen-text-here\" would open {} (inside the allowed folder: {})",
             candidate.display(),
-            crate::dev_policy::is_within(&candidate, Path::new(f))
+            crate::dev::policy::is_within(&candidate, Path::new(f))
         );
     }
     assert!(
@@ -492,16 +492,16 @@ fn short_names_are_judged_by_their_real_names() {
         return;
     };
     for short in ["ENV~1", "SSH~1\\ID_ED2~1", "CREDEN~1.JSO"] {
-        let real = crate::dev_policy::real_path(&proj.join(short)).unwrap();
-        let r = crate::dev_policy::check_real_parts(&real, &proj);
+        let real = crate::dev::policy::real_path(&proj.join(short)).unwrap();
+        let r = crate::dev::policy::check_real_parts(&real, &proj);
         println!("{short} is really {} -> {r:?}", real.display());
         assert!(r.is_err(), "{short}");
     }
     fs::write(proj.join("notes.txt"), "plain\n").unwrap();
-    let real = crate::dev_policy::real_path(&proj.join("notes.txt")).unwrap();
-    assert!(crate::dev_policy::check_real_parts(&real, &proj).is_ok());
-    assert!(crate::dev_policy::has_short_name("A\\PROGRA~1\\x"));
-    assert!(!crate::dev_policy::has_short_name("a~b\\notes~.txt"));
+    let real = crate::dev::policy::real_path(&proj.join("notes.txt")).unwrap();
+    assert!(crate::dev::policy::check_real_parts(&real, &proj).is_ok());
+    assert!(crate::dev::policy::has_short_name("A\\PROGRA~1\\x"));
+    assert!(!crate::dev::policy::has_short_name("a~b\\notes~.txt"));
 }
 
 #[test]
@@ -531,10 +531,10 @@ fn stored_folders_are_checked_again_when_a_turn_starts_and_when_settings_load() 
         })
         .unwrap();
     let settings = store.get().unwrap();
-    let setup = crate::settings_service::resolve_setup(&settings, tool_details("m"));
+    let setup = crate::settings::service::resolve_setup(&settings, tool_details("m"));
     assert_eq!(setup.folders, vec![good_path.clone()]);
     assert!(setup.developer);
-    let public = crate::settings_service::public_with_refused(&settings);
+    let public = crate::settings::service::public_with_refused(&settings);
     let refused: Vec<&str> = public["refusedFolders"]
         .as_array()
         .unwrap()
@@ -557,7 +557,7 @@ fn stored_folders_are_checked_again_when_a_turn_starts_and_when_settings_load() 
             );
         })
         .unwrap();
-    let setup = crate::settings_service::resolve_setup(&store.get().unwrap(), tool_details("m"));
+    let setup = crate::settings::service::resolve_setup(&store.get().unwrap(), tool_details("m"));
     assert!(setup.folders.is_empty() && !setup.developer);
 }
 
@@ -730,10 +730,10 @@ fn tool_calls_are_capped_and_cut_to_size_before_anything_is_recorded() {
         })
         .collect();
     let mut used = 0;
-    let dropped = crate::chat_service::limit_tool_calls(&mut calls, &mut used, 13);
+    let dropped = crate::chat::service::limit_tool_calls(&mut calls, &mut used, 13);
     assert_eq!(
         calls.len(),
-        crate::chat_service::MAX_TOOL_CALLS_PER_RESPONSE
+        crate::chat::service::MAX_TOOL_CALLS_PER_RESPONSE
     );
     assert_eq!(dropped, 3000 - calls.len());
     assert!(
@@ -744,13 +744,13 @@ fn tool_calls_are_capped_and_cut_to_size_before_anything_is_recorded() {
     // The reply's total: only 3 more may come.
     let mut more = vec![("read_file".to_owned(), json!({"path": "a"})); 5];
     assert_eq!(
-        crate::chat_service::limit_tool_calls(&mut more, &mut used, 13),
+        crate::chat::service::limit_tool_calls(&mut more, &mut used, 13),
         2
     );
     assert_eq!(more.len(), 3);
     let mut last = vec![("read_file".to_owned(), json!({}))];
     assert_eq!(
-        crate::chat_service::limit_tool_calls(&mut last, &mut used, 13),
+        crate::chat::service::limit_tool_calls(&mut last, &mut used, 13),
         1
     );
     assert!(last.is_empty());
@@ -800,13 +800,13 @@ fn huge_pictures_and_reserved_names_are_refused() {
     png.extend_from_slice(&10_000u32.to_be_bytes());
     png.extend_from_slice(&10_000u32.to_be_bytes());
     png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
-    let err = crate::upload_service::read_attachment(&png, None).unwrap_err();
-    assert_eq!(err, crate::upload_service::IMAGE_TOO_LARGE);
+    let err = crate::uploads::service::read_attachment(&png, None).unwrap_err();
+    assert_eq!(err, crate::uploads::service::IMAGE_TOO_LARGE);
     let mut small = png.clone();
     small[16..20].copy_from_slice(&100u32.to_be_bytes());
     small[20..24].copy_from_slice(&100u32.to_be_bytes());
-    assert!(crate::upload_service::read_attachment(&small, None).is_ok());
-    use crate::skills_store::is_valid_name;
+    assert!(crate::uploads::service::read_attachment(&small, None).is_ok());
+    use crate::skills::store::is_valid_name;
     for bad in ["con", "prn", "aux", "nul", "com1", "com9", "lpt1"] {
         assert!(!is_valid_name(bad), "{bad}");
     }
@@ -904,7 +904,7 @@ fn held_case_folding_and_look_alike_letters_do_not_reach_secret_names() {
 
 #[test]
 fn held_the_preview_check_refuses_pages_that_could_call_out() {
-    use crate::preview_check::check_preview_html;
+    use crate::preview::check::check_preview_html;
     let page = |head: &str, body: &str| {
         format!("<!doctype html><html><head>{head}</head><body>{body}</body></html>")
     };
