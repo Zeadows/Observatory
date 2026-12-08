@@ -26,7 +26,7 @@ saved history, agent activity, alerts) is folded into the phases.
 |---|---|---|
 | 0 | Tauri spike: Monitor page over observatory-core, self-test, measurements | **done** (tag `milestone/phase0-tauri`) |
 | 1 | Shell and design system (rail, routes, status badges), Monitor parity with egui Hardware/History, GPU via nvidia-smi, pause when minimised | **built** (tags `milestone/phase1-gpu`, `milestone/phase1-shell`); awaiting owner visual acceptance |
-| 2 | Chat parity with LOCAL: frontend migrated, Rust Ollama client (native `/api/chat`, retry, stall timeout, cancel), atomic JSON thread storage, normalised events | in progress: 2a Ollama client **done** (tag `milestone/phase2a-ollama`); 2b chat storage **done** (tag `milestone/phase2b-chats`); 2c chat wired and Chat page **built** (tag `milestone/phase2c-chat`), awaiting the owner's real-Ollama check; 2d next |
+| 2 | Chat parity with LOCAL: frontend migrated, Rust Ollama client (native `/api/chat`, retry, stall timeout, cancel), atomic JSON thread storage, normalised events | in progress: 2a Ollama client **done** (tag `milestone/phase2a-ollama`); 2b chat storage **done** (tag `milestone/phase2b-chats`); 2c chat **built** (tag `milestone/phase2c-chat`); 2d-1 settings **built** (tag `milestone/phase2d1-settings`); real-Ollama check by the owner pending; 2d-2 attachments next |
 | 3 | Models and inference telemetry (`/api/show` capabilities, TTFT, tok/s, p50/p95) | planned |
 | 4 | Tools, skills, permissions (fail-closed, deny > ask > allow) | planned |
 | 5 | OpenCode via ACP (Job Object supervision) | planned, needs owner decisions |

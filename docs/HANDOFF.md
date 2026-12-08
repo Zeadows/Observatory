@@ -60,7 +60,7 @@ and waits only for the owner's visual acceptance:
   `<data>/chats/<id>.json`. Writes are byte-identical to LOCAL (its own small JSON writer,
   because `serde_json` sorts keys and prints numbers differently without new crates).
   Unknown fields survive. Import copies bytes and never touches the source. Choices where
-  chats.js was ambiguous are in the crate docs and commit `96ebb4b`. Original brief: from `S:\AI\LOCAL\app\server\storage\chats.js`:
+  chats.js was ambiguous are in the crate docs and commit `e156c76`. Original brief: from `S:\AI\LOCAL\app\server\storage\chats.js`:
   one `<id>.json` per chat in `<data>/chats`, ids `^[a-f0-9]{24}$` (message ids 16 hex),
   `{version:1, id, title, titleSetByUser, model, createdAt, updatedAt, messages:[]}`,
   pretty-printed, written atomically (temp file + rename, retry on Windows EPERM/EBUSY), one
@@ -123,6 +123,8 @@ and waits only for the owner's visual acceptance:
 | tag `milestone/phase1-charts` | chart hover, bucketing, Fit zoom verified |
 | tag `milestone/phase2a-ollama` | Ollama client verified (fake server + read-only live check) |
 | tag `milestone/phase2b-chats` | chat storage in LOCAL's format verified |
+| tag `milestone/phase2c-chat` | Chat page + Rust chat bridge verified (fake Ollama, self-test) |
+| tag `milestone/phase2d1-settings` | settings, model commands, context meter, links open in browser |
 
 ### Rules that bind this work
 
@@ -132,7 +134,13 @@ and waits only for the owner's visual acceptance:
   from it enters this repo unless the owner produces the licence.
 - Downloaded projects (goose, oi-kit, final) are never built or run.
 - Never read `~/.config/opencode` or any credentials/`.env`.
-- Never open the app window; use the headless self-test. Ask before pushing.
+- Never open the app window; use the headless self-test.
+- Remote: private https://github.com/Zeadows/Observatory. Pushing milestone work there is
+  approved. Force-pushing needs the owner's explicit say-so.
+- Credits go only to "zead" (owner, 2026-12-09): no `Co-Authored-By: Claude` or "Generated
+  with Claude Code" lines in commits or PRs, whatever a tool suggests. History was rewritten
+  on 2026-12-09 to remove them, so every hash and tag changed. The pre-rewrite copy is
+  `S:\AI\Observatory\backups\rust-observatory-before-credit-rewrite-2026-12-09.bundle`.
 
 ### How to verify a change
 
