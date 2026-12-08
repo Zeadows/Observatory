@@ -1,0 +1,162 @@
+// App shell: side rail, hash routing, topbar title/badge and the Ctrl+K command palette.
+// Pages register with `registerPage(id, { setActive })`; the shell shows one at a time.
+
+import { STATUS_LABEL, railAreas, ROADMAP, pageById, parseRoute, paletteItems } from './areas.js';
+import { svgIcon } from './icons.js';
+import { highlight } from './pages/roadmap.js';
+
+const handlers = new Map();
+let current = null;
+let actions = [];
+const afterNavigate = new Map(); // route -> one-shot callback (e.g. highlight a roadmap row)
+
+export function registerPage(id, handler) {
+  handlers.set(id, handler);
+  if (id === current) handler.setActive?.(true);
+}
+
+export function addActions(list) {
+  actions = actions.concat(list);
+}
+
+export function navigate(id, then) {
+  if (then) afterNavigate.set(id, then);
+  const hash = `#/${id}`;
+  if (location.hash === hash) show(id);
+  else location.hash = hash;
+}
+
+function railButton(area) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'rail-item';
+  button.dataset.route = area.id;
+  button.title = area.title;
+  button.setAttribute('aria-label', area.title);
+  button.append(svgIcon(area.icon));
+  button.addEventListener('click', () => navigate(area.id));
+  return button;
+}
+
+function show(id) {
+  const page = pageById(id);
+  if (current !== page.id) {
+    if (current) handlers.get(current)?.setActive?.(false);
+    current = page.id;
+    for (const el of document.querySelectorAll('[data-page]')) el.hidden = el.dataset.page !== page.id;
+    for (const el of document.querySelectorAll('.rail-item')) {
+      if (el.dataset.route === page.id) el.setAttribute('aria-current', 'page');
+      else el.removeAttribute('aria-current');
+    }
+    document.querySelector('#page-title').textContent = page.title;
+    const badge = document.querySelector('#page-badge');
+    badge.className = `badge ${page.status}`;
+    badge.textContent = STATUS_LABEL[page.status] ?? page.status;
+    // The Roadmap is a reference view, not a feature, so it carries no status badge.
+    badge.hidden = page.id === ROADMAP.id;
+    document.title = `${page.title} · Observatory`;
+    document.querySelector('.content').scrollTop = 0;
+    handlers.get(page.id)?.setActive?.(true);
+  }
+  const then = afterNavigate.get(page.id);
+  afterNavigate.delete(page.id);
+  if (then) requestAnimationFrame(then);
+}
+
+// ---- Command palette -------------------------------------------------------------------
+
+function setupPalette() {
+  const dialog = document.querySelector('#palette');
+  const input = document.querySelector('#palette-input');
+  const list = document.querySelector('#palette-list');
+  let items = [];
+  let selected = 0;
+
+  function render() {
+    items = paletteItems(input.value, actions);
+    selected = Math.min(selected, Math.max(0, items.length - 1));
+    if (!items.length) {
+      const empty = document.createElement('li');
+      empty.className = 'palette-empty';
+      empty.textContent = 'Nothing matches';
+      list.replaceChildren(empty);
+      input.removeAttribute('aria-activedescendant');
+      return;
+    }
+    list.replaceChildren(...items.map((item, i) => {
+      const li = document.createElement('li');
+      li.id = `palette-item-${i}`;
+      li.setAttribute('role', 'option');
+      li.setAttribute('aria-selected', String(i === selected));
+      li.className = `palette-item ${item.kind}`;
+      const label = document.createElement('span');
+      label.className = 'palette-label';
+      label.textContent = item.label;
+      const hint = document.createElement('span');
+      hint.className = 'palette-hint';
+      hint.textContent = item.hint ?? '';
+      li.append(label, hint);
+      li.addEventListener('mousemove', () => select(i));
+      li.addEventListener('click', () => run(i));
+      return li;
+    }));
+    input.setAttribute('aria-activedescendant', `palette-item-${selected}`);
+  }
+
+  function select(i) {
+    if (i === selected || !items.length) return;
+    list.children[selected]?.setAttribute('aria-selected', 'false');
+    selected = (i + items.length) % items.length;
+    const li = list.children[selected];
+    li.setAttribute('aria-selected', 'true');
+    li.scrollIntoView({ block: 'nearest' });
+    input.setAttribute('aria-activedescendant', li.id);
+  }
+
+  function run(i) {
+    const item = items[i];
+    if (!item) return;
+    dialog.close();
+    if (item.kind === 'action') {
+      navigate(item.route, item.run);
+    } else if (item.kind === 'planned') {
+      const id = item.id.slice('planned:'.length);
+      navigate('roadmap', () => highlight(id));
+    } else {
+      navigate(item.route);
+    }
+  }
+
+  function open() {
+    if (dialog.open) return;
+    input.value = '';
+    selected = 0;
+    render();
+    dialog.showModal();
+    input.focus();
+  }
+
+  input.addEventListener('input', () => { selected = 0; render(); });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown') { event.preventDefault(); select(selected + 1); }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); select(selected - 1); }
+    else if (event.key === 'Enter') { event.preventDefault(); run(selected); }
+  });
+  // Clicking the dimmed backdrop (the dialog element itself, outside the box) closes it.
+  dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
+  document.querySelector('#palette-open').addEventListener('click', open);
+  document.addEventListener('keydown', (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      if (dialog.open) dialog.close(); else open();
+    }
+  });
+}
+
+export function startShell() {
+  document.querySelector('#rail-areas').replaceChildren(...railAreas().map(railButton));
+  document.querySelector('#rail-bottom').replaceChildren(railButton(ROADMAP));
+  setupPalette();
+  window.addEventListener('hashchange', () => show(parseRoute(location.hash)));
+  show(parseRoute(location.hash));
+}

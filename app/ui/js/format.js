@@ -120,3 +120,9 @@ export function gpuView(gpu) {
     title: gpu.name ?? '',
   };
 }
+
+/** 60 → "Last minute", 300 → "Last 5 minutes". */
+export function windowLabel(secs) {
+  const minutes = Math.round(secs / 60);
+  return minutes === 1 ? 'Last minute' : `Last ${minutes} minutes`;
+}

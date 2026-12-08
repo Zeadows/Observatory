@@ -1,0 +1,211 @@
+// Monitor page. Live values arrive as `telemetry` events from the Rust core; the history
+// charts are refreshed once a second with the `telemetry_history` command. Nothing is drawn
+// while the page is not shown or the window is hidden; it catches up when it becomes visible.
+// The topbar status dot is updated on every page, since it is the app's heartbeat.
+
+import {
+  DASH, percentValue, gibValue, memoryPercent, fill, freshness, stats, gpuView, vramPercent,
+  windowLabel,
+} from '../format.js';
+import { drawPercentChart } from '../chart.js';
+
+const MAX_GAP_SECS = 2; // 4 × the 500 ms sample interval
+const HISTORY_REFRESH_MS = 1000;
+export const WINDOWS = [60, 300, 900];
+const WINDOW_KEY = 'monitor.windowSecs';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+
+/** Writes text only when it changed, so an idle page does no layout work. */
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function setCard(card, percent, text = percentValue(percent)) {
+  setText($('[data-value]', card), text);
+  const f = fill(percent);
+  // A transform animates on the compositor; animating width forced layout on every frame.
+  const transform = `scaleX(${f === null ? 0 : f.toFixed(3)})`;
+  const bar = $('[data-bar]', card);
+  if (bar.style.transform !== transform) bar.style.transform = transform;
+}
+
+function savedWindow() {
+  try {
+    const v = Number(localStorage.getItem(WINDOW_KEY));
+    return WINDOWS.includes(v) ? v : 300;
+  } catch {
+    return 300;
+  }
+}
+
+/**
+ * Starts the Monitor page against the Tauri bridge. Returns
+ * { setActive(bool), setWindow(secs), actions, selfTest } for the shell.
+ */
+export async function startMonitor(tauri, { onError }) {
+  const page = $('[data-page="monitor"]');
+  let active = false;
+  let windowSecs = savedWindow();
+  let lastSample = null;
+  let samplesReceived = 0;
+  let chartPoints = 0;
+  let reported = false;
+
+  const visible = () => active && !document.hidden;
+
+  function renderStatus(sample) {
+    const fresh = freshness(sample);
+    const status = $('#status');
+    if (status.dataset.state !== fresh.state) status.dataset.state = fresh.state;
+    setText($('#status-text'), fresh.text);
+    return fresh;
+  }
+
+  function renderSample(sample) {
+    const fresh = renderStatus(sample);
+    if (!visible()) return;
+
+    const cpu = $('#card-cpu');
+    const ram = $('#card-ram');
+    setCard(cpu, sample.cpu_percent);
+    setCard(ram, memoryPercent(sample));
+    setText($('[data-detail]', ram),
+      sample.memory_used_bytes != null && sample.memory_total_bytes != null
+        ? `${gibValue(sample.memory_used_bytes)} of ${gibValue(sample.memory_total_bytes)} GiB`
+        : DASH);
+
+    const gpuCard = $('#card-gpu');
+    const vramCard = $('#card-vram');
+    const g = gpuView(sample.gpu);
+    setCard(gpuCard, g.available ? sample.gpu.utilization_percent : null, g.gpuValue);
+    setCard(vramCard, g.available ? vramPercent(sample.gpu) : null, g.vramValue);
+    setText($('[data-detail]', gpuCard), g.gpuDetail);
+    setText($('[data-detail]', vramCard), g.vramDetail);
+    for (const card of [gpuCard, vramCard]) {
+      card.classList.toggle('na', !g.available);
+      if (card.title !== g.title) card.title = g.title;
+    }
+
+    for (const card of [cpu, ram, gpuCard, vramCard]) {
+      card.classList.toggle('stale', fresh.state === 'stale');
+    }
+    setText($('#src-cpu'), sample.cpu_source);
+    setText($('#src-ram'), sample.memory_source);
+    setText($('#src-gpu'), sample.gpu?.source ?? DASH);
+  }
+
+  function renderHistory(history) {
+    chartPoints = 0;
+    const gpuEmpty = lastSample?.gpu?.state === 'unavailable' ? 'No GPU readings' : undefined;
+    for (const [id, points, series, name, emptyText] of [
+      ['#chart-cpu', history.cpu, 1, 'CPU usage'],
+      ['#chart-ram', history.ram, 2, 'Memory usage'],
+      ['#chart-gpu', history.gpu, 3, 'GPU usage', gpuEmpty],
+      ['#chart-vram', history.vram, 4, 'VRAM usage', gpuEmpty],
+    ]) {
+      const card = $(id);
+      chartPoints += drawPercentChart($('[data-chart]', card), points, {
+        windowSecs: history.window_secs,
+        maxGapSecs: MAX_GAP_SECS,
+        series,
+        label: `${name}, ${windowLabel(history.window_secs).toLowerCase()}`,
+        emptyText,
+      });
+      const s = stats(points);
+      setText($('[data-stats]', card), s
+        ? `min ${percentValue(s.min)} · avg ${percentValue(s.mean)} · max ${percentValue(s.max)} %`
+        : '');
+    }
+  }
+
+  async function refreshHistory() {
+    if (!visible()) return;
+    try {
+      renderHistory(await tauri.core.invoke('telemetry_history', { windowSecs }));
+    } catch (err) {
+      onError(`Could not load history: ${err}`);
+    }
+  }
+
+  function renderWindowPicker() {
+    setText($('#trend-title'), windowLabel(windowSecs));
+    for (const button of page.querySelectorAll('[data-window]')) {
+      button.setAttribute('aria-pressed', String(Number(button.dataset.window) === windowSecs));
+    }
+    for (const axis of page.querySelectorAll('[data-axis-start]')) {
+      setText(axis, `−${windowSecs / 60} min`);
+    }
+  }
+
+  function setWindow(secs) {
+    if (!WINDOWS.includes(secs)) return;
+    windowSecs = secs;
+    try { localStorage.setItem(WINDOW_KEY, String(secs)); } catch { /* preference only */ }
+    renderWindowPicker();
+    refreshHistory();
+  }
+
+  /** Reports what the page rendered; only acted on in the app's headless self-test mode. */
+  function maybeReport() {
+    if (reported || samplesReceived < 3 || chartPoints < 2) return;
+    // Give nvidia-smi a moment so the report shows the GPU result, not "Starting…".
+    if (lastSample?.gpu?.state === 'starting' && samplesReceived < 10) return;
+    reported = true;
+    tauri.core.invoke('selftest_report', {
+      report: {
+        samples_received: samplesReceived,
+        cpu_text: $('#card-cpu [data-value]').textContent,
+        ram_text: $('#card-ram [data-detail]').textContent,
+        gpu_text: `${$('#card-gpu [data-value]').textContent} · ${$('#card-gpu [data-detail]').textContent}`,
+        vram_text: $('#card-vram [data-detail]').textContent,
+        chart_points: chartPoints,
+      },
+    }).catch(() => {});
+  }
+
+  page.querySelector('#window-picker').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-window]');
+    if (button) setWindow(Number(button.dataset.window));
+  });
+  renderWindowPicker();
+
+  lastSample = await tauri.core.invoke('telemetry_snapshot');
+  renderSample(lastSample);
+  await tauri.event.listen('telemetry', (event) => {
+    samplesReceived += 1;
+    lastSample = event.payload;
+    renderSample(lastSample);
+    if (visible()) maybeReport();
+  });
+  setInterval(async () => {
+    // Age keeps growing between samples; re-render so a stalled sampler shows as stale.
+    if (lastSample) {
+      lastSample = { ...lastSample, age_ms: (lastSample.age_ms ?? 0) + HISTORY_REFRESH_MS };
+      renderSample(lastSample);
+    }
+    await refreshHistory();
+    if (visible()) maybeReport();
+  }, HISTORY_REFRESH_MS);
+
+  function catchUp() {
+    if (!visible()) return;
+    if (lastSample) renderSample(lastSample);
+    refreshHistory();
+  }
+  document.addEventListener('visibilitychange', catchUp);
+
+  return {
+    setActive(on) {
+      active = on;
+      catchUp();
+    },
+    actions: WINDOWS.map((secs) => ({
+      id: `monitor:window:${secs}`,
+      label: `Monitor: show ${windowLabel(secs).toLowerCase()}`,
+      hint: 'Change the history window of the Monitor charts',
+      route: 'monitor',
+      run: () => setWindow(secs),
+    })),
+  };
+}
