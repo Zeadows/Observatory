@@ -54,6 +54,14 @@
 //   'nochats'   with 'susage': nothing saved yet (empty states)
 //   'dryrun'    with 'sdata': press "Check what would be imported"
 //   'imported'  with 'sdata': check, then import (the confirmation is accepted)
+// Skills and Developer mode (2d-3/4; shapes from the 2d-3/4 section of the contract):
+//   'sskills' / 'sdev'  open the Skills or Developer tab
+//   'dev'      Developer mode on with two allowed folders (the bar above the message box)
+//   'tools'    the newest chat's last reply loaded a skill and made three lookups (use with 'open')
+//   'sent'     with 'tools' + 'open': open that reply's "What was sent"
+//   'browse'   with 'dev': open "Attach from folders" inside the first folder
+//   'skilloff' a skill and a group are switched off (the reset button is live)
+//   'skilledit'  with 'sskills': open the editor on the first skill
 (() => {
   const [MODE, ...FLAGS] = (window.__MOCK_MODE__ || 'live').split('+');
   const has = (f) => FLAGS.includes(f);
@@ -104,13 +112,59 @@
   const user = (content, at) => ({ id: msgId(), role: 'user', content, createdAt: iso(at) });
   const reply = (content, at, extra = {}) => ({ id: msgId(), role: 'assistant', content, thinking: '', model: 'qwen3:8b', think: true,
     createdAt: iso(at), stopped: false, error: null, stats: STATS(Math.round(content.length / 4), 4200), ...extra });
+  // A reply that loaded a skill and made three lookups, with its "What was sent" record.
+  const TOOLS_EXTRA = () => {
+    const ROOT = 'C:\\Users\\sam\\projects\\observatory';
+    const lookups = [
+      { id: 'lk1', tool: 'list_folder', args: { path: '.' }, ok: true, path: ROOT, summary: 'observatory (6 items)',
+        output: 'app/\ncrates/\ndocs/\nCargo.toml (1.8 KB)\nREADME.md (6.1 KB)\ndesign notes.pdf (277 KB)', status: 'done' },
+      { id: 'lk2', tool: 'read_file', args: { path: 'crates/core/src/own.rs' }, ok: true, path: `${ROOT}\\crates\\core\\src\\own.rs`, summary: 'own.rs (3 lines)',
+        output: 'pub fn take(s: String) -> usize {\n    s.len()\n}\n', status: 'done' },
+      { id: 'lk3', tool: 'read_file', args: { path: '.env' }, ok: false, path: '.env', summary: 'Refused: .env looks like a private file (keys or passwords), so it is never read.',
+        output: 'Refused: .env looks like a private file (keys or passwords), so it is never read.', status: 'done' },
+    ];
+    const skill = { name: 'code-review', group: 'coding', via: 'tool', status: 'loaded', tokens: 34,
+      text: '# Code review\n\n1. Read the whole change first.\n2. Look for bugs before style.\n3. Say what you did not check.' };
+    const system = 'Answer in British English.\n\n# CORE\n\nWork carefully and say what you did not check.\n\n## Skill list\n- code-review: Use when reviewing a diff\n- debugging: Use when something fails\n\n## Developer mode\nYou may read these folders (read-only):\n- C:\\Users\\sam\\projects\\observatory';
+    return {
+      mode: 'developer', lookups, skills: [skill],
+      skillCost: { core: 40, index: 52, loaded: 34, total: 126, budget: 2867, contextLimit: 8192 },
+      request: {
+        version: 1, startedAt: iso(now - 20 * 60e3), model: 'qwen3:8b', mode: 'developer', think: false,
+        options: { temperature: 0.6, num_ctx: 8192 }, contextLimit: 8192,
+        system: { text: system, chars: system.length, parts: [{ label: 'Custom instructions', chars: 26 }, { label: 'CORE.md', chars: 58 },
+          { label: 'Skill list', chars: 92 }, { label: 'Developer mode', chars: 96 }], note: null },
+        messages: [
+          { id: 'm1', role: 'user', chars: 51, same: true },
+          { id: 'm2', role: 'assistant', chars: 900, same: true, note: 'its reasoning is not sent again' },
+          { id: 'm3', role: 'user', chars: 39, same: true },
+        ],
+        rounds: [
+          { toolsOffered: ['load_skill', 'list_folder', 'read_file', 'search_text', 'find_files'], extraMessages: 0,
+            toolCalls: [{ name: 'load_skill', args: { name: 'code-review' } }, { name: 'list_folder', args: { path: '.' } }],
+            results: [{ tool: 'load_skill', skill: 'code-review', status: 'loaded', chars: 112, head: skill.text },
+              { tool: 'list_folder', lookupId: 'lk1', status: 'done', chars: 74, head: lookups[0].output }],
+            ms: 1450, firstTokenMs: 380, loadMs: 0, promptTokens: 1210, outputTokens: 38, finish: 'completed' },
+          { toolsOffered: ['load_skill', 'list_folder', 'read_file', 'search_text', 'find_files'], extraMessages: 4,
+            toolCalls: [{ name: 'read_file', args: { path: 'crates/core/src/own.rs' } }, { name: 'read_file', args: { path: '.env' } }],
+            results: [{ tool: 'read_file', lookupId: 'lk2', status: 'done', chars: 44, head: lookups[1].output },
+              { tool: 'read_file', lookupId: 'lk3', status: 'refused', chars: 79, head: lookups[2].output }],
+            ms: 980, firstTokenMs: 310, promptTokens: 1390, outputTokens: 41, finish: 'completed' },
+          { toolsOffered: [], extraMessages: 8, toolCalls: [], results: [], ms: 1890, firstTokenMs: 290, promptTokens: 1544, outputTokens: 61,
+            finish: 'completed' },
+        ],
+        totalMs: 4320,
+      },
+    };
+  };
   const chat = (title, ago, messages) => ({ id: chatId(), title, titleSetByUser: false, model: 'qwen3:8b',
     createdAt: iso(now - ago - 600e3), updatedAt: iso(now - ago), messages });
 
   // ---- settings (settings_get / settings_save / settings_save_model) ----
   try {
     const tab = has('smodel') ? 'model' : has('sgen') ? 'generation' : has('sui') ? 'interface'
-      : has('susage') ? 'usage' : has('sdata') ? 'data' : 'general';
+      : has('susage') ? 'usage' : has('sdata') ? 'data'
+      : has('sskills') ? 'skills' : has('sdev') ? 'developer' : 'general';
     localStorage.setItem('observatory.side.open', has('side') ? '1' : '0');
     localStorage.setItem('observatory.side.seeMain', has('side') ? '1' : '0');
     localStorage.removeItem('observatory.usage.modelsDir');
@@ -123,8 +177,10 @@
     systemPrompt: has('prompt') ? 'Answer in British English. Keep replies short unless I ask for detail.' : '',
     showReasoning: has('reasoning'),
     model: 'qwen3:8b',
-    mode: 'chat', allowedFolders: [], maxLookups: 10,
-    skills: { enabled: [], disabled: [], pinned: [] },
+    mode: has('dev') ? 'developer' : 'chat',
+    allowedFolders: has('dev') || has('sdev') ? ['C:\\Users\\sam\\projects\\observatory', 'D:\\notes\\recipes'] : [],
+    maxLookups: has('sdev') ? 6 : 10,
+    skills: { enabled: true, off: has('skilloff') ? ['sql'] : [], offGroups: has('skilloff') ? ['writing'] : [] },
     perModel: {
       ...(has('thinkon') || has('changed') ? { 'qwen3:8b': {
         ...(has('changed') ? { options: { temperature: 0.5, num_ctx: 16384 } } : {}),
@@ -148,6 +204,67 @@
     { name: 'qwen3:8b', size: 6.1e9, sizeVram: 6.1e9, contextLength: 8192, expiresAt: iso(now + 4 * 60e3) },
     { name: 'llama3.2:3b', size: 2.9e9, sizeVram: 2.9e9, contextLength: 4096, expiresAt: iso(now + 2 * 60e3) },
   ];
+  // ---- skills and Developer mode (skills_* / dev_*) ----
+  const CORE_TEXT = '# CORE\n\nWork carefully and say what you did not check.\nAnswer in plain words. Ask when a request is unclear.\nNever invent file contents: read them first.';
+  const skillFiles = [
+    { name: 'code-review', group: 'coding', description: 'Use when reviewing a diff or a pull request for bugs and clarity.',
+      text: '# Code review\n\n1. Read the whole change first.\n2. Look for bugs before style.\n3. Say what you did not check.' },
+    { name: 'debugging', group: 'coding', description: 'Use when something fails and the cause is unknown.',
+      text: '# Debugging\n\nReproduce first. Change one thing at a time. Keep notes of what you ruled out.' },
+    { name: 'sql', group: 'coding', description: 'Use when writing or fixing SQL queries.',
+      text: '# SQL\n\nName every column. Prefer joins to sub-queries. Check NULL handling.' },
+    { name: 'plain-english', group: 'writing', description: 'Use when rewriting text so anyone can follow it.',
+      text: '# Plain English\n\nShort sentences. Common words. One idea per paragraph.' },
+  ];
+  let coreText = CORE_TEXT;
+  const tok = (t) => Math.ceil(t.length / 3.5);
+  const auditLog = [
+    { at: iso(now - 5 * 60e3), kind: 'load', skill: 'code-review', status: 'loaded', via: 'tool', where: 'main', mode: 'developer' },
+    { at: iso(now - 40 * 60e3), kind: 'load', skill: 'sql', status: 'refused', reason: 'switched off', via: 'slash', where: 'main', mode: 'chat' },
+    { at: iso(now - 2 * HOUR), kind: 'change', action: 'skill added', skill: 'plain-english' },
+  ];
+  function skillsList() {
+    const p = settings.skills;
+    const on = (s) => p.enabled && !p.off.includes(s.name) && !p.offGroups.includes(s.group);
+    const listed = skillFiles.filter(on);
+    const index = listed.length ? `## Skill list\n${listed.map((s) => `- ${s.name}: ${s.description}`).join('\n')}` : '';
+    const core = p.enabled ? tok(coreText) : 0;
+    return {
+      enabled: p.enabled, prefs: structuredClone(p),
+      core: coreText ? { text: coreText, tokens: tok(coreText), words: coreText.split(/\s+/).filter(Boolean).length } : null,
+      skills: skillFiles.map((s) => ({ ...s, tokens: tok(s.text), on: on(s) })),
+      problems: [],
+      perMessage: { core, index: p.enabled ? tok(index) : 0, total: core + (p.enabled ? tok(index) : 0), indexText: index },
+      limits: { contextLimit: 8192, budget: 2867, share: 0.35, headroom: 0.8, maxLoadsPerReply: 3, loadSkillTool: true,
+        estimate: 'about 3.5 characters per token' },
+      defaults: { core: CORE_TEXT },
+      folder: 'C:\\Users\\sam\\AppData\\Roaming\\Observatory\\skills',
+    };
+  }
+  function skillsSwitch(c) {
+    const p = settings.skills;
+    if (c.reset) Object.assign(p, { enabled: true, off: [], offGroups: [] });
+    else if ('enabled' in c) p.enabled = c.enabled;
+    else {
+      const [list, item] = c.skill ? [p.off, c.skill] : [p.offGroups, c.group];
+      const i = list.indexOf(item.name);
+      if (i >= 0) list.splice(i, 1);
+      if (!item.on) list.push(item.name);
+    }
+    auditLog.unshift({ at: iso(Date.now()), kind: 'change', action: c.reset ? 'skill switches reset' : 'switch changed' });
+    return { settings: clone() };
+  }
+  const BROWSE = {
+    'C:\\Users\\sam\\projects\\observatory': [['app', 'folder'], ['crates', 'folder'], ['docs', 'folder'], ['Cargo.toml', 'file', 1840],
+      ['README.md', 'file', 6210], ['design notes.pdf', 'file', 284000]],
+  };
+  function browse(path) {
+    if (!path) return { path: null, parent: null, entries: settings.allowedFolders.map((f) => ({ name: f, path: f, type: 'folder' })) };
+    const list = BROWSE[path] ?? [['notes.md', 'file', 920]];
+    const root = settings.allowedFolders.find((f) => path.toLowerCase().startsWith(f.toLowerCase()));
+    return { path, parent: root && root.toLowerCase() !== path.toLowerCase() ? path.split('\\').slice(0, -1).join('\\') : null,
+      entries: list.map(([name, type, size]) => ({ name, path: `${path}\\${name}`, type, ...(size ? { size } : {}) })), more: false };
+  }
   const clone = () => structuredClone(settings);
   function saveSettings(changes) {
     for (const [k, v] of Object.entries(changes ?? {})) {
@@ -264,7 +381,7 @@
       reply(ANSWER, t - 50e3, { thinking: THINKING, stats: { ...STATS(268, 6340), timeToFirstTokenMs: 380 } }),
       user('And what happens when I clone instead?', t - 30e3),
       reply('Then you get a **second, independent copy**. Both `s` and its clone stay usable, at the cost of copying the data:\n\n'
-        + '```rust\nlet s = String::from("hi");\nlet t = s.clone();\nprintln!("{s} {t}");\n```', t - 20e3, { stats: last }),
+        + '```rust\nlet s = String::from("hi");\nlet t = s.clone();\nprintln!("{s} {t}");\n```', t - 20e3, { stats: last, ...(has('tools') ? TOOLS_EXTRA() : {}) }),
       ...(has('busy') ? [user('Now show me a borrow that fails to compile.', t - 5e3)] : []),
     ]));
     add(chat('Short friendly email to the landlord', 3 * HOUR, [
@@ -457,6 +574,43 @@
         play(c, a.onEvent, { userMessage, replacedId });
         return null;
       }
+      case 'skills_list': return skillsList();
+      case 'skills_audit': return { entries: structuredClone(auditLog) };
+      case 'skills_switch': return skillsSwitch(a.change ?? {});
+      case 'skills_save': {
+        const k = a.skill;
+        const i = skillFiles.findIndex((s) => s.name === (k.originalName ?? k.name));
+        if (!k.originalName && i >= 0) return reject(`A skill named ${k.name} already exists`);
+        const next = { name: k.name, group: k.group, description: k.description, text: k.body.trim() };
+        if (i >= 0) skillFiles[i] = next; else skillFiles.push(next);
+        auditLog.unshift({ at: iso(Date.now()), kind: 'change', action: i >= 0 ? 'skill edited' : 'skill added', skill: k.name });
+        return { skill: { ...next, tokens: tok(next.text) } };
+      }
+      case 'skills_delete': {
+        const i = skillFiles.findIndex((s) => s.name === a.request?.name);
+        if (i < 0 || a.request.confirm !== a.request.name) return reject('No such skill');
+        skillFiles.splice(i, 1);
+        return { deleted: a.request.name };
+      }
+      case 'skills_core':
+        coreText = a.core?.text ?? '';
+        return { core: coreText ? { text: coreText, tokens: tok(coreText), words: coreText.split(/\s+/).length } : null };
+      case 'dev_folder_add': {
+        const f = (a.folder?.path ?? '').trim().replace(/[\\/]+$/, '');
+        if (!/^[A-Za-z]:\\./.test(f)) return reject('Use a full folder path, like C:\\Users\\you\\projects\\app.');
+        if (!settings.allowedFolders.some((x) => x.toLowerCase() === f.toLowerCase())) settings.allowedFolders.push(f);
+        return { settings: clone(), added: f };
+      }
+      case 'dev_folder_remove':
+        settings.allowedFolders = settings.allowedFolders.filter((x) => x.toLowerCase() !== (a.folder?.path ?? '').toLowerCase());
+        return { settings: clone() };
+      case 'dev_browse': return browse(a.path ?? null);
+      case 'dev_attach': {
+        const name = a.file.path.split('\\').pop();
+        const text = `# ${name}\n\nAttached from an allowed folder.`;
+        return { attachment: keepUpload({ name, bytes: new TextEncoder().encode(text), kind: 'text', mime: 'text/plain', text }) };
+      }
+      case 'dev_pdf_bytes': return new TextEncoder().encode('%PDF-1.7\n').buffer;
       default: return tools(cmd, a);
     }
   }
@@ -627,6 +781,22 @@
         return true;
       };
       later(30, () => go());
+    }
+    if (has('open') && has('tools') && has('sent')) {
+      const eye = () => document.querySelector('.msg-assistant .icon-btn[aria-label="What was sent"]');
+      const openSent = (tries = 60) => (eye() ? eye().click() : tries > 0 && later(5, () => openSent(tries - 1)));
+      later(60, () => openSent());
+    }
+    if (has('dev') && has('browse')) {
+      later(60, () => {
+        [...document.querySelectorAll('.dev-bar button')].find((b) => b.textContent === 'Attach from folders')?.click();
+        later(40, () => document.querySelector('.browse-item')?.click());
+      });
+    }
+    if (has('sskills') && has('skilledit')) {
+      const edit = () => [...document.querySelectorAll('.skill-row button')].find((b) => b.textContent === 'Edit');
+      const openEdit = (tries = 60) => (edit() ? edit().click() : tries > 0 && later(5, () => openEdit(tries - 1)));
+      later(60, () => openEdit());
     }
     if (has('rename')) later(60, () => document.querySelector('.chat-item .icon-btn')?.click());
     if (has('delete')) later(60, () => document.querySelector('.chat-item .icon-btn.danger')?.click());

@@ -23,6 +23,9 @@ mod applog;
 mod chat_bridge;
 mod chat_service;
 mod data_bridge;
+mod dev_policy;
+mod dev_service;
+mod dev_tools;
 mod diag_bridge;
 mod external;
 mod fake_ollama;
@@ -30,18 +33,25 @@ mod import_service;
 mod preview_bridge;
 mod preview_check;
 mod preview_service;
+mod request_record;
 mod selftest;
 mod selftest_preview;
 mod settings_bridge;
 mod settings_service;
 mod side_chat;
 mod side_chat_bridge;
+mod skills_bridge;
+mod skills_service;
+mod skills_session;
+mod skills_store;
 mod telemetry_bridge;
 #[cfg(test)]
 mod test_support;
+mod tool_permissions;
 mod upload_bridge;
 mod upload_service;
 mod usage_service;
+mod win_fs;
 
 use observatory_ollama::OllamaClient;
 use std::path::PathBuf;
@@ -124,6 +134,17 @@ fn main() {
             data_bridge::import_default_path,
             data_bridge::import_preview,
             data_bridge::import_run,
+            skills_bridge::skills_list,
+            skills_bridge::skills_audit,
+            skills_bridge::skills_switch,
+            skills_bridge::skills_save,
+            skills_bridge::skills_delete,
+            skills_bridge::skills_core,
+            skills_bridge::dev_folder_add,
+            skills_bridge::dev_folder_remove,
+            skills_bridge::dev_browse,
+            skills_bridge::dev_attach,
+            skills_bridge::dev_pdf_bytes,
         ])
         .register_uri_scheme_protocol(preview_bridge::scheme(), preview_bridge::protocol)
         .setup(move |app| {

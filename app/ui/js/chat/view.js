@@ -7,6 +7,8 @@ import { svgIcon } from '../icons.js';
 import { renderMarkdown, LiveMarkdown } from './render.js';
 import { statsLine, lastIndexOfRole } from './chatfmt.js';
 import { liveStatusText } from './stream.js';
+import { chipsRow, LiveChips } from './toolchips.js';
+import { openSentView } from './sentview.js';
 
 /** Outline icons for the chat page (24 × 24 paths, LOCAL's set). */
 export const CHAT_ICONS = {
@@ -107,7 +109,8 @@ export class LiveReply {
     this.note = document.createElement('span');
     this.note.className = 'msg-meta live-note';
     this.status.append(this.dots, this.note);
-    this.el.append(this.reasoning.details, this.body, this.status);
+    this.chips = new LiveChips(); // skills loaded and lookups made while it writes (2d-3/4)
+    this.el.append(this.reasoning.details, this.chips.el, this.body, this.status);
     this.collapsed = false;
   }
 
@@ -129,6 +132,7 @@ export class LiveReply {
       this.reasoning.details.open = false;
       this.reasoning.label.textContent = 'Reasoning';
     }
+    this.chips.update(turn);
     this.md.update(turn.content);
     const note = liveStatusText(turn, { stopping, showReasoning });
     if (this.note.textContent !== note) this.note.textContent = note;
@@ -221,6 +225,8 @@ export class ChatView {
       r.body.append(renderMarkdown(msg.thinking));
       el.append(r.details);
     }
+    const chips = chipsRow(msg); // skills and lookups this reply used (2d-3/4)
+    if (chips) el.append(chips);
     const body = div('msg-body');
     if (msg.content) body.append(renderMarkdown(msg.content));
     el.append(body);
@@ -245,6 +251,8 @@ export class ChatView {
     if (msg.content) actions.append(iconButton('copy', 'Copy', (b) => this.handlers.copy(msg.content, b)));
     const regen = iconButton('refresh', 'Regenerate', () => this.handlers.regenerate(this));
     actions.append(regen);
+    // Principle 9: exactly what this reply sent to the model.
+    if (msg.request) actions.append(iconButton('eye', 'What was sent', () => openSentView(msg)));
     const { text, title } = statsLine(msg, this.extra.get(msg.id));
     if (text) {
       const meta = document.createElement('span');

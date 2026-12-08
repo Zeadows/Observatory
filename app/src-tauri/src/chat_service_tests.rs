@@ -330,7 +330,8 @@ fn send_creates_a_chat_titles_it_streams_and_saves_locals_shape() {
     assert_eq!(stored["messages"][0], start["userMessage"]);
     assert!(!svc.stop(&chat_id), "the chat is free once saved");
 
-    // On disk, the assistant message and its stats have LOCAL's fields in LOCAL's order.
+    // On disk, the assistant message and its stats have LOCAL's fields in LOCAL's order,
+    // then Observatory's "What was sent" record (LOCAL ignores keys it does not know).
     let chat = svc.store().get(&chat_id).unwrap().unwrap();
     let on_disk = &chat.messages()[1];
     let field_names: Vec<&str> = on_disk.fields().iter().map(|(k, _)| k).collect();
@@ -346,7 +347,8 @@ fn send_creates_a_chat_titles_it_streams_and_saves_locals_shape() {
             "createdAt",
             "stopped",
             "error",
-            "stats"
+            "stats",
+            "request"
         ]
     );
     let stat_names: Vec<&str> = on_disk.stats().unwrap().iter().map(|(k, _)| k).collect();

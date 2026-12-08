@@ -133,15 +133,40 @@ pub fn done_line() -> Value {
 }
 
 /// `/api/show` for a model that can think (when `thinking`) and has `num_ctx 8192` set.
+#[cfg(test)]
 pub fn show_reply(thinking: bool) -> Value {
     let mut capabilities = vec!["completion"];
     if thinking {
         capabilities.push("thinking");
     }
+    show_reply_with(&capabilities)
+}
+
+/// `/api/show` for a model with these capabilities (`tools` lets it call tools).
+pub fn show_reply_with(capabilities: &[&str]) -> Value {
     json!({
         "details": {"family": "qwen3", "parameter_size": "8B", "quantization_level": "Q4_K_M"},
         "model_info": {"general.architecture": "qwen3", "qwen3.context_length": 40960},
         "parameters": "num_ctx 8192\nstop \"<|im_end|>\"",
         "capabilities": capabilities,
     })
+}
+
+/// A streamed line in which the model calls one tool (Ollama sends the arguments as an object).
+pub fn tool_call_line(name: &str, arguments: Value) -> Value {
+    json!({"message": {"role": "assistant", "content": "", "tool_calls": [
+        {"function": {"name": name, "arguments": arguments}}
+    ]}})
+}
+
+/// Streams `lines` and Ollama's final line as one reply.
+pub fn stream_lines(s: &mut TcpStream, lines: &[Value]) {
+    stream_head(s);
+    for line in lines {
+        if chunk_line(s, line.clone()).is_err() {
+            return;
+        }
+    }
+    let _ = chunk_line(s, done_line());
+    end_chunks(s);
 }

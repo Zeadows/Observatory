@@ -26,6 +26,7 @@ import { confirmDialog, promptDialog, toast } from '../chat/dialog.js';
 import { navigate } from '../shell.js';
 import { startSideChat } from '../chat/side.js';
 import { openPreview } from '../chat/preview.js';
+import { startDevBar } from '../chat/devbar.js';
 
 const SEARCH_DEBOUNCE_MS = 180;
 const BUSY_POLL_MS = 1500; // re-check a chat whose reply this page did not start
@@ -102,6 +103,16 @@ export function startChat(tauri, settings) {
     vision: modelVision,
     model: () => selectedModel,
     onOpen: openAttachment,
+  });
+
+  // 2d-4: the Chat / Developer switch and the folders bar above the message box.
+  const devBar = startDevBar({
+    settings,
+    formEl,
+    headTools: $('.chat-head-tools'),
+    tray,
+    details: () => (selectedModel ? details.get(selectedModel) ?? null : null),
+    busy: () => turns.size > 0,
   });
 
   const visible = () => active && !document.hidden;
@@ -360,6 +371,7 @@ export function startChat(tauri, settings) {
       renderThink();
       renderMeter();
       tray.refresh();
+      devBar.render();
     }
   }
 
@@ -589,6 +601,7 @@ export function startChat(tauri, settings) {
     renderThink();
     renderMeter();
     tray.refresh();
+    devBar.render();
     // As in LOCAL, the model picked here is the default for new chats too.
     if (settings.current && settings.current.model !== selectedModel) {
       settings.save({ model: selectedModel }).catch((err) => toast(errorText(err), { kind: 'error' }));
@@ -1270,6 +1283,7 @@ export function startChat(tauri, settings) {
   function applySettings() {
     page.classList.toggle('hide-reasoning', !showReasoning());
     renderModels();
+    devBar.render();
     for (const ctl of turns.values()) schedule(ctl);
   }
   settings.onChange(applySettings);

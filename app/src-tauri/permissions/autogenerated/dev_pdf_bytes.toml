@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dev-pdf-bytes"
+description = "Enables the dev_pdf_bytes command without any pre-configured scope."
+commands.allow = ["dev_pdf_bytes"]
+
+[[permission]]
+identifier = "deny-dev-pdf-bytes"
+description = "Denies the dev_pdf_bytes command without any pre-configured scope."
+commands.deny = ["dev_pdf_bytes"]

@@ -75,7 +75,7 @@ pub fn card_defaults(details: &ModelDetails) -> Map<String, Value> {
     out
 }
 
-/// What one reply runs with: LOCAL's `resolveModel` result, as far as chat mode uses it.
+/// What one reply runs with: LOCAL's `resolveModel` result.
 #[derive(Clone, Debug)]
 pub struct Setup {
     pub details: ModelDetails,
@@ -87,9 +87,18 @@ pub struct Setup {
     pub options: Map<String, Value>,
     /// LOCAL's `contextLimitOf`: the `num_ctx` sent, else the model's own setting.
     pub context_limit: Option<u64>,
+    /// Developer mode is on, there are allowed folders and the model can use tools (LOCAL:
+    /// otherwise it is a normal chat).
+    pub developer: bool,
+    /// The allowed folders (Developer mode).
+    pub folders: Vec<String>,
+    /// Lookups per reply (Developer mode).
+    pub max_lookups: u64,
+    /// The settings the reply was set up from (skills read their switches here).
+    pub settings: Settings,
 }
 
-/// LOCAL's `resolveModel` (chat mode) for a model whose details are already known.
+/// LOCAL's `resolveModel` for a model whose details are already known.
 pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
     let prefs = settings.model_prefs(&details.name);
     let mut merged = card_defaults(&details);
@@ -104,7 +113,16 @@ pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
         .and_then(Value::as_f64)
         .map(|n| n as u64)
         .or(details.configured_context);
+    let folders: Vec<String> = settings
+        .allowed_folders()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     Setup {
+        developer: settings.mode() == "developer" && !folders.is_empty() && details.tools,
+        folders,
+        max_lookups: settings.max_lookups(),
+        settings: settings.clone(),
         system_prompt: settings.system_prompt().trim().to_owned(),
         think: prefs.think,
         options,
@@ -115,12 +133,12 @@ pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
 
 // ---- LOCAL's validate.js -------------------------------------------------------------------
 
-fn body_object(body: &Value) -> Result<&Map<String, Value>, String> {
+pub(crate) fn body_object(body: &Value) -> Result<&Map<String, Value>, String> {
     body.as_object()
         .ok_or_else(|| "Body must be a JSON object".to_owned())
 }
 
-fn only_keys(body: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
+pub(crate) fn only_keys(body: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
     match body.keys().find(|k| !allowed.contains(&k.as_str())) {
         Some(key) => Err(format!("Unknown field: {key}")),
         None => Ok(()),
@@ -135,13 +153,13 @@ fn one_of(value: &Value, options: &[&str], name: &str) -> Result<(), String> {
     }
 }
 
-fn boolean(value: &Value, name: &str) -> Result<bool, String> {
+pub(crate) fn boolean(value: &Value, name: &str) -> Result<bool, String> {
     value
         .as_bool()
         .ok_or_else(|| format!("{name} must be true or false"))
 }
 
-fn text(value: &Value, name: &str, max: usize, allow_empty: bool) -> Result<(), String> {
+pub(crate) fn text(value: &Value, name: &str, max: usize, allow_empty: bool) -> Result<(), String> {
     let Some(s) = value.as_str() else {
         return Err(format!("{name} must be text"));
     };
