@@ -91,7 +91,7 @@ and waits only for the owner's visual acceptance:
   renders are preview-mock only). Not ported: the Usage tab (Skills and Developer: see 2d-3/4), "Delete all
   chats".
 - **2d-2 built** (attachments): LOCAL's uploads in Rust (`crates/observatory-chats/src/uploads.rs`
-  + `base64.rs`, stored at `%APPDATA%\local.observatory.app\uploads` in LOCAL's layout),
+  + `base64.rs`, stored at `%APPDATA%\com.zead.observatory\uploads` in LOCAL's layout),
   `app/src-tauri/src/upload_service.rs` + `upload_bridge.rs` (`upload_add/text/image/delete`,
   `chat_send` gains `attachments`), model input as LOCAL's `expandHistory`. UI:
   `chat/attachfmt.js` (pure, tested), `chat/pdftext.js` (pdf.js in its own worker, vendored in
@@ -158,7 +158,7 @@ and waits only for the owner's visual acceptance:
   - 20 Monitor "Loaded models" card (`pages/loadedcard.js`, every 5 s while shown) with a link
     from Settings › Model.
   - 22 pin (`pinned: true` in the chat file), "Export chat…" (Markdown or JSON into
-    `<app data>/exports/`; "Copy path" because no open-folder command exists on this branch),
+    `<app data>/exports/`; "Copy path", and "Open folder" since the 2026-12-09 clean-up),
     Settings › Data › "Delete all chats" (typed DELETE ALL).
   - 23 model picker fit labels (`chat/fit.js`, `chat/fitpicker.js`): Fits / Tight / Won't fit
     with the sums in the tooltip, from `models_details.shape`.
@@ -169,6 +169,57 @@ and waits only for the owner's visual acceptance:
   `+sentcopy`, `+askon`, `+large`/`+compact`/`+ctrlenter`/`+nohint`, `+deleteall`,
   `+shortcuts`, `+unload`. The chat self-test now also checks `chat_request_body`.
   **Not tried in the real window**; renders are preview-mock only.
+- **Clean-up 2026-12-09** (branch `worktree-agent-aac50a9c5e93c0afd`, not yet merged). No behaviour
+  change except the three small UI fixes at the end.
+  - **Rust layout:** `app/src-tauri/src` now has one folder per area, each with `mod.rs`, a thin
+    `bridge.rs` (the Tauri commands) and the logic plus its tests: `chat/` (`service/` split into
+    `mod`, `turn` (the tool loop), `request` (system prompt, skills), `checks`, `ask`, `extras`,
+    `tests`; plus `request_body`, `request_record`, `tool_permissions`), `side_chat/`, `settings/`,
+    `skills/` (`store`, `session`, `service`), `dev/` (`policy`, `tools`, `service`, and its own
+    `bridge.rs` for the five dev commands that used to sit in the skills bridge), `preview/`
+    (`check`, `service`), `uploads/`, `data/` (`usage`, `import`, `folders`), `diag/` (`selftest`,
+    `selftest_preview`, `fake_ollama`), `telemetry/`. Old names map directly: `chat_service.rs` ->
+    `chat/service/`, `X_bridge.rs` -> `X/bridge.rs`, `X_service.rs` -> `X/service.rs`,
+    `dev_policy.rs` -> `dev/policy.rs`, `folders.rs` -> `data/folders.rs`, and so on. Command
+    names are unchanged, so `build.rs` and `capabilities/default.json` did not change.
+    `bridge_util.rs` has the one `off_main`/`blocking` helper that every bridge uses. It runs the
+    work off the main thread and logs through `applog::logged`, with the same failure messages
+    as before.
+  - **JS:** `js/dom.js` holds the one `$`, `el`, `setText` and `setHidden`. The local copies are
+    gone. `settings/ui.js` keeps the Settings widgets (button, card, row, toggle and so on) and
+    `pages/settings.js` imports them. `pages/chat.js` is now a coordinator over
+    `chat/{list,models,meter,emptystate,turns,composer,replyactions,commands}.js`. They share
+    one `ctx` object, and calls between them are late-bound (`ctx.send()`), so start order and
+    listener order are the same as before. The bundler `ORDER` lists every module.
+  - **CSS:** `css/tools.css` is grouped by component. The `.chat-page.side-open` head rules that
+    overlapped the `.chat-main.is-compact`/`is-narrow` width classes are gone, so the width
+    classes alone decide. In `app.css` the first, fully overridden segmented-control block was
+    merged into the second.
+  - **UI fixes:**
+    - The model picker shows "No models installed" (and the other status lines) in full at
+      800 px.
+    - Palette matching is stricter and ranked (`matchScore` in `js/areas.js`): a prefix first,
+      then query words that start words in order, then word-anchored letters. Letters picked
+      from the middle of unrelated words no longer match.
+    - The export result dialog has Open folder. A Rust test checks that `open_folder` accepts
+      the exports folder.
+  - **Docs:** README rewritten for the Tauri app. The egui retirement plan is in
+    `docs/architecture/2026-12-09-egui-retirement.md` (freeze now; move the core's tests out
+    of the root crate before removing it).
+  - **Later:** typed errors. Commands return plain-English `String` errors that the page shows
+    as they are, and many tests compare the exact text. A typed error enum with `Display` would
+    touch every service and the bridges. That isn't a contained change, so it was left for a
+    separate step. Start it from `bridge_util.rs`, which is now the single place where errors
+    cross to the page.
+  - **Residual:** some window-width `@media` rules (`app.css` at 1000 px, the mode switch in
+    `tools.css`) still duplicate what the conversation-width classes do. Removing them changes
+    the head layout when the chat list is folded, so they were kept. `settings/usage.js` and
+    `settings/data.js` now import their widgets and no longer take the `h` helper argument.
+  - **Lesson:** the preview bundle shares one name space and turns a missing export into
+    `undefined` instead of an error. The real WebView refuses the whole module graph, so the
+    self-tests time out with "the page never reported". This happened once during the clean-up
+    (`formatInt` removed from `chat/toolfmt.js` while `settings/skillstab.js` still imported it).
+    After moving or removing exports, run both self-tests, not just the preview and Node tests.
 - 2d: settings, attachments, skills,
   developer tools, side chat, HTML preview. Split into 2d-1 settings (+ 2c follow-ups),
   2d-2 attachments, 2d-3 skills, 2d-4 developer mode, 2d-5 side chat / HTML preview / usage /
@@ -258,9 +309,9 @@ Residual risks left open:
 ```
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-cargo test --workspace --locked --offline          # 165 Rust tests
+cargo test --workspace --locked --offline          # 321 Rust tests (2026-12-09)
 cargo test -p observatory-ollama --locked --offline -- --ignored live --nocapture   # read-only check of the real Ollama
-node --test "app/ui/tests/*.test.js"               # 55 UI tests; a directory arg fails on Node 24
+node --test "app/ui/tests/*.test.js"               # 134 UI tests; a directory arg fails on Node 24
 cargo build -p observatory-app --release --locked --offline
 OBSERVATORY_SELFTEST_OUT=<scratch>/st.json OBSERVATORY_SELFTEST_IDLE_SECS=30 target/release/observatory-app.exe
 ```
@@ -290,7 +341,7 @@ turn is logged and no message text is). The JSON gains `chat_verification`
 in the JSON and on stderr, which the release build does not show), 2 = the page never reported.
 The plain self-test (without the variable) is unchanged; its log also goes to a temporary folder.
 
-**Log file:** `<app data dir>/logs/observatory.log` (`%APPDATA%\local.observatory.app\logs`), rotated
+**Log file:** `<app data dir>/logs/observatory.log` (`%APPDATA%\com.zead.observatory\logs`), rotated
 at 1 MiB into `observatory.1.log` and `observatory.2.log` (`applog.rs`). Lines are
 `<UTC ISO time> <LEVEL> <message>`. It records start-up (version, data dir), shutdown, every command
 error returned to the page (command name and text), one line per chat turn (chat id, model, how it
@@ -312,7 +363,7 @@ self-contained HTML file with a mock bridge (`app/preview/mock.js`), for example
 `python -I app/preview/bundle.py app/ui app/preview/mock.js <scratch>/live.html live`
 (modes `live`, `empty`, `nogpu`; optional route such as `roadmap`). Render it with the HTML
 preview tool in both themes and at 800 and 1280 px. Keep the mock's data shapes identical to
-`telemetry_bridge.rs`, and add new JS modules to the bundler's `ORDER`. Use a new output file
+`telemetry/bridge.rs`, and add new JS modules to the bundler's `ORDER`. Use a new output file
 name per render, because the previewer may cache by path.
 
 Chat page (2c UI, `app/ui/js/chat/*`, `app/ui/js/pages/chat.js`): preview with route `chat`

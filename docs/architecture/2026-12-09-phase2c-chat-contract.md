@@ -175,8 +175,8 @@ Ids are `^[a-f0-9]{24}$`. `text` is what the model is given (a text file's text,
 extracted text, `""` for images). Lifecycle: pending (`chatId: null`) → sent (`chatId` set when
 the message is sent) → removed with its chat. Unsent uploads older than 24 h are removed when
 the app starts. Code: `crates/observatory-chats/src/uploads.rs` (store, detection, decoding,
-limits) and `base64.rs`, `app/src-tauri/src/upload_service.rs` (LOCAL's routes and model
-input), `upload_bridge.rs` (commands).
+limits) and `base64.rs`, `app/src-tauri/src/uploads/service.rs` (LOCAL's routes and model
+input), `uploads/bridge.rs` (commands).
 
 Rules (LOCAL's): the type comes from the bytes, never the name (`%PDF-` within the first KB,
 PNG and JPEG magic; anything else must be UTF-8, or UTF-16 with a BOM, with no NUL characters;
@@ -287,7 +287,7 @@ would not accept). Only keys LOCAL's file has are considered, and `perModel` is 
 **Preview scheme**: `http://preview.localhost/<id>` serves a stored page with its own CSP
 (`sandbox; default-src 'none'; script-src 'none'; …; frame-ancestors http://tauri.localhost tauri://localhost`).
 It answers GET only, only to a frame (`Sec-Fetch-Dest: iframe`), and gives 404 after 30 minutes.
-The design is in `app/src-tauri/src/preview_service.rs`. The app's CSP gains only
+The design is in `app/src-tauri/src/preview/service.rs`. The app's CSP gains only
 `frame-src http://preview.localhost`.
 
 ## Phase 2d-3/4: skills, Developer mode and "What was sent" (added 2026-12-09)
@@ -296,9 +296,9 @@ The design is in `app/src-tauri/src/preview_service.rs`. The app's CSP gains onl
 `public/js/skills.js`, `public/js/settings/skills.js`) and Developer mode
 (`server/developer/{policy,tools}.js`, `routes/developer.js`, `public/js/developer.js`,
 `public/js/settings/developer.js`), plus Observatory's own record of exactly what each reply
-sent (principle 9). Code: `app/src-tauri/src/skills_{store,session,service,bridge}.rs`,
-`dev_{policy,tools,service}.rs`, `tool_permissions.rs`, `win_fs.rs`, `request_record.rs`; the
-loop is `ChatService::run_turn`. Page: `app/ui/js/chat/{toolfmt,toolchips,sentfmt,sentview,devbar}.js`,
+sent (principle 9). Code: `app/src-tauri/src/skills/{store,session,service,bridge}.rs`,
+`dev/{policy,tools,service,bridge}.rs`, `chat/tool_permissions.rs`, `win_fs.rs`,
+`chat/request_record.rs`; the loop is `ChatService::run_turn` (`chat/service/turn.rs`). Page: `app/ui/js/chat/{toolfmt,toolchips,sentfmt,sentview,devbar}.js`,
 `app/ui/js/settings/{ui,skillstab,devtab}.js`, `app/ui/css/tools.css`.
 
 ### Storage
@@ -386,8 +386,8 @@ on), then Observatory's `request` (below). LOCAL ignores keys it does not know.
 ## Final-review items: pin, export, delete all, exact request, ask before each lookup, Interface, fit check (added 2026-12-09)
 
 **Scope:** items 16, 17, 19, 20, 22, 23 and 26 of the final product review. Code:
-`app/src-tauri/src/{chat_extras,chat_ask,request_body}.rs`, `request_record.rs`,
-`settings_service.rs`, `crates/observatory-chats/src/{settings,store,chat}.rs`,
+`app/src-tauri/src/chat/service/{extras,ask}.rs`, `chat/{request_body,request_record}.rs`,
+`settings/service.rs`, `crates/observatory-chats/src/{settings,store,chat}.rs`,
 `crates/observatory-ollama/src/models.rs`. Page: `app/ui/js/chat/{find,findfmt,fit,fitpicker,
 exportfmt,exportdialog,askcard,askfmt}.js`, `app/ui/js/settings/{interface,interfacefmt,uitab,
 resetrow,askcard,chatdata}.js`, `app/ui/js/pages/{loadedcard,loadedfmt}.js`, `app/ui/js/shortcuts.js`,
@@ -398,7 +398,7 @@ resetrow,askcard,chatdata}.js`, `app/ui/js/pages/{loadedcard,loadedfmt}.js`, `ap
 | Command | Args | Returns |
 |---|---|---|
 | `chat_pin` | `{ id, pinned }` | `ChatSummary`. Pinning writes Observatory's `pinned: true` into the chat file; unpinning removes the key (the file's bytes are as before). `updatedAt` never changes |
-| `chat_export` | `{ id, format: "markdown"\|"json", text? }` | `{ path, folder, name, bytes, text }`. Written to `<app data dir>/exports/` only, under a name the core makes (`<title slug, ASCII, ≤ 40>-YYYY-MM-DD-HHMMSS.<md\|json>`, `-2`, `-3`… rather than overwrite). JSON is the chat file byte for byte (`text` must be absent; it comes back in `text`). Markdown is the page's text (`chat/exportfmt.js`, ≤ 20 MB; `text` comes back `null`). No save dialog |
+| `chat_export` | `{ id, format: "markdown"\|"json", text? }` | `{ path, folder, name, bytes, text }`. Written to `<app data dir>/exports/` only, under a name the core makes (`<title slug, ASCII, ≤ 40>-YYYY-MM-DD-HHMMSS.<md\|json>`, `-2`, `-3`… rather than overwrite). JSON is the chat file byte for byte (`text` must be absent; it comes back in `text`). Markdown is the page's text (`chat/exportfmt.js`, ≤ 20 MB; `text` comes back `null`). No save dialog. The result dialog's Open folder passes `folder` to `open_folder`, which accepts it because it is inside the app data dir (tested in `chat/service/tests.rs`) |
 | `chats_delete_all` | `{ confirm }` (must be `"DELETE ALL"`, LOCAL's text) | `{ deleted }`. Deletes every chat and every sent upload; refused with "Stop the running reply first" while a reply runs |
 | `chat_request_body` | `{ chatId, messageId }` | `{ messageId, exact, notes, stored, rebuilt, imagesHidden, rounds: [{ round, chars, json }] }`: the exact `/api/chat` body of each request round, pretty JSON. Images are `"<image: name, N KiB>"`, never data. `exact` is false (with `notes`) when the rebuilt conversation does not match the record's per-message lengths or the record predates `toolDefs`/`extra`. Errors: no record ("This reply was written before…"), a summary-only record, an unknown reply |
 | `chat_lookup_answer` | `{ chatId, lookupId, allow }` | `bool`: false when nothing with that id is waiting (answered, timed out or stopped) |
