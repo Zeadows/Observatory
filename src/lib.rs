@@ -30,13 +30,14 @@ pub fn native_options() -> eframe::NativeOptions {
 }
 
 /// Builds the app creator handed to eframe by the desktop entry point.
+///
+/// The sampler is started *inside* the creator and moved into the app. eframe drops the
+/// creator after calling it once, so nothing the creator captures may own the sampler.
 pub fn app_creator() -> eframe::AppCreator<'static> {
-    // Start telemetry sampler for live mode
-    let telemetry = Sampler::start();
-    Box::new(move |cc| {
+    Box::new(|cc| {
         Ok(Box::new(app::ObservatoryApp::new_live(
             &cc.egui_ctx,
-            &telemetry,
+            Sampler::start(),
         )))
     })
 }

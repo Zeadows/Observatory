@@ -4,12 +4,11 @@ use crate::{
     pages,
 };
 use eframe::egui;
-use std::sync::Arc;
 
 pub struct ObservatoryApp {
     pub route: Route,
     pub snapshot: Snapshot,
-    pub telemetry: Arc<Sampler>,
+    pub telemetry: Sampler,
 }
 
 /// Graphite theme with teal accents, shared by every constructor.
@@ -30,18 +29,19 @@ impl ObservatoryApp {
         Self {
             route: Route::default(),
             snapshot: Snapshot::default(),
-            telemetry: Arc::new(Sampler::start()),
+            telemetry: Sampler::start(),
         }
     }
 
-    pub fn new_live(ctx: &egui::Context, telemetry: &Sampler) -> Self {
+    /// Desktop constructor. Takes ownership of `telemetry`, so it lives exactly as long as the app.
+    pub fn new_live(ctx: &egui::Context, telemetry: Sampler) -> Self {
         // Use new_live in the actual desktop entry point with telemetry
         apply_theme(ctx);
 
         Self {
             route: Route::default(),
             snapshot: Snapshot::default(),
-            telemetry: Arc::new(telemetry.clone()),
+            telemetry,
         }
     }
 

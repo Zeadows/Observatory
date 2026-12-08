@@ -164,7 +164,7 @@ fn f4_unavailable_values_render_as_dash() {
     };
     for route in [MISSION_CONTROL, HARDWARE] {
         assert!(app.navigate(route));
-        for snapshot in [Snapshot::default(), partial.clone()] {
+        for snapshot in [Snapshot::default(), partial] {
             let text = render_text(&ctx, |ctx| app.show(ctx, &snapshot));
             assert!(text.contains('—'), "{route:?} has no dash: {text}");
             assert!(
