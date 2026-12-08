@@ -39,8 +39,22 @@ and waits only for the owner's visual acceptance:
 - Monitor with a 1/5/15-minute history window (parity with the egui History page)
 - drawing paused while a page or the window is hidden
 
-Next: **Phase 2, chat parity with LOCAL** (plan in the Phase 0 decision record §3 and the
-harness spec §A).
+**Phase 2 (chat parity with LOCAL)** is split into sub-milestones:
+- **2a done** (tag `milestone/phase2a-ollama`): `crates/observatory-ollama`, a loopback-only
+  Ollama client (discovery, unload, streaming `/api/chat` as normalised `ChatEvent`s, cancel,
+  first-byte/stall timeouts, busy-retry). Not yet wired into the app.
+- **2b next: chat storage in LOCAL's v1 format**, in Rust. From `S:\AI\LOCALpp\server\storage\chats.js`:
+  one `<id>.json` per chat in `<data>/chats`, ids `^[a-f0-9]{24}$` (message ids 16 hex),
+  `{version:1, id, title, titleSetByUser, model, createdAt, updatedAt, messages:[]}`,
+  pretty-printed, written atomically (temp file + rename, retry on Windows EPERM/EBUSY), one
+  lock per chat, damaged files skipped in lists, search = title or first message match with a
+  40-char snippet, newest first. Messages: user `{id, role, content, createdAt, attachments?}`;
+  assistant adds `thinking`, `stats` (+`contextLimit`), `lookups`, `skills`, `skillCost`,
+  stopped/error state (see `routes/chat-stream.js` ~line 250). Keep unknown fields when
+  rewriting a file (lossless import). Never write to LOCAL's own data folder; import by copy.
+- 2c: wire chat into the app (Tauri commands + a `Channel` for `ChatEvent`s) and port LOCAL's
+  chat UI (`S:\AI\LOCALpp\public`) into a Chat page. 2d: settings, attachments, skills,
+  developer tools, side chat, HTML preview.
 
 ### Branches and rollback points
 
@@ -54,6 +68,7 @@ harness spec §A).
 | tag `milestone/phase0-tauri` | Phase 0 verified |
 | tag `milestone/phase1-gpu` | GPU telemetry verified |
 | tag `milestone/phase1-shell` | shell, routes, palette verified |
+| tag `milestone/phase2a-ollama` | Ollama client verified (fake server + read-only live check) |
 
 ### Rules that bind this work
 
@@ -70,7 +85,8 @@ harness spec §A).
 ```
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-cargo test --workspace --locked --offline          # 63 Rust tests
+cargo test --workspace --locked --offline          # 92 Rust tests
+cargo test -p observatory-ollama --locked --offline -- --ignored live --nocapture   # read-only check of the real Ollama
 node --test "app/ui/tests/*.test.js"               # 21 UI tests; a directory arg fails on Node 24
 cargo build -p observatory-app --release --locked --offline
 OBSERVATORY_SELFTEST_OUT=<scratch>/st.json OBSERVATORY_SELFTEST_IDLE_SECS=30 target/release/observatory-app.exe
