@@ -287,6 +287,13 @@ Residual risks left open:
 | tag `milestone/phase2b-chats` | chat storage in LOCAL's format verified |
 | tag `milestone/phase2c-chat` | Chat page + Rust chat bridge verified (fake Ollama, self-test) |
 | tag `milestone/phase2d1-settings` | settings, model commands, context meter, links open in browser |
+| tag `milestone/phase2d2-attachments` | images, text files, PDFs (pdf.js) |
+| tag `milestone/phase2d34-skills-dev` | skills and Developer mode |
+| tag `milestone/phase2d5-side-preview-usage-import` | side chat, HTML preview, usage, import from LOCAL |
+| tag `milestone/security-review-fixes` | security review fixes (see Security review below) |
+| tag `milestone/review-polish` | final-review polish items 1–15, 18, 21 |
+| tag `milestone/review-features` | final-review feature items 16, 17, 19, 20, 22, 23, 26 |
+| tag `milestone/code-cleanup` | module folders, chat split, shared helpers, README, egui retirement plan |
 
 ### Rules that bind this work
 
@@ -405,6 +412,16 @@ the review and addendum on `unified-architecture` were approved on 2026-12-09.
   installer (later) must ship the full licence texts. Remote: private
   https://github.com/Zeadows/Observatory (default branch `phase0-tauri-spike`).
 - **Phase 5 decisions** (ACP crate, OpenCode permission config and network opt-outs).
+- **Installer built 2026-12-09** after the clean-up: `cargo tauri build --bundles nsis -- --locked --offline`
+  from `app/src-tauri` gives `target/release/bundle/nsis/Observatory_0.0.1_x64-setup.exe` (4.33 MiB;
+  per-user, publisher zead, ships LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-NOTICES.md). Not installed
+  or run by an agent.
+- **Waiting on the owner:** the first chat against the real Ollama, and a look at the real window
+  (every screen since Phase 2 was checked only in the preview bundle and the hidden self-tests).
+- **Small leftovers:** `app/ui/tests` ships inside the app (frontendDist is `app/ui`, ~150 KiB);
+  some width `@media` rules still overlap the width classes; typed errors in Rust (start from
+  `bridge_util.rs`); chat-list index after import (item 8); reply branching; Monitor
+  temperature/power history. Residual security risks are listed under Security review.
 
 ## Conventions for the next agent
 
