@@ -9,6 +9,7 @@ import {
 } from '../format.js';
 import { TimeChart } from '../chart.js';
 import { setStatus } from '../shell.js';
+import { $, setText } from '../dom.js';
 
 const MAX_GAP_SECS = 2; // 4 × the 500 ms sample interval
 const HISTORY_REFRESH_MS = 1000;
@@ -22,13 +23,6 @@ const CHARTS = [
   ['chart-gpu', 'gpu', 3, 'GPU usage'],
   ['chart-vram', 'vram', 4, 'VRAM usage'],
 ];
-
-const $ = (sel, root = document) => root.querySelector(sel);
-
-/** Writes text only when it changed, so an idle page does no layout work. */
-function setText(node, text) {
-  if (node.textContent !== text) node.textContent = text;
-}
 
 function setCard(card, percent, text = percentValue(percent)) {
   setText($('[data-value]', card), text);

@@ -1,7 +1,7 @@
 // "Open folder" and "Copy path" next to every path the Settings page shows (the log folder in
 // General, the five folders in Usage), so where Observatory writes is one click away
 // (VISION principle 9). Opening goes through the core's `open_folder`, which only opens
-// Observatory's own folders and the measured models folder (app/src-tauri/src/folders.rs).
+// Observatory's own folders and the measured models folder (app/src-tauri/src/data/folders.rs).
 
 import { chatIcon } from '../chat/view.js';
 import { toolIcon } from '../chat/toolchips.js';

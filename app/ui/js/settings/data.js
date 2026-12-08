@@ -1,5 +1,5 @@
 // Settings > Data: import chats, attached files and settings from LOCAL. The core does the work
-// (app/src-tauri/src/import_service.rs): it only ever reads LOCAL's folder, copies nothing that
+// (app/src-tauri/src/data/import.rs): it only ever reads LOCAL's folder, copies nothing that
 // is already here (so a second import does nothing), and reports what happened to every file.
 //
 // Nothing in LOCAL's folder is read until the owner presses "Check first" (a
@@ -13,6 +13,8 @@ import {
 } from './datafmt.js';
 import { errorText } from '../chat/chatfmt.js';
 import { confirmDialog, toast } from '../chat/dialog.js';
+import { el, setText, setHidden } from '../dom.js';
+import { card, row, button, note, showNote } from './ui.js';
 
 const PATH_KEY = 'observatory.import.path';
 const WINNERS = [
@@ -32,12 +34,11 @@ function remember(value) {
 }
 
 /**
- * Builds the Data tab in `panel`. `h` are the Settings page's building blocks; `api` is
+ * Builds the Data tab in `panel`. `api` is
  * settings/store.js's; `onImported()` reloads what an import changed (settings, chat list).
  * Returns { refresh() } (called when the tab is shown).
  */
-export function startDataTab(panel, h, api, { onImported } = {}) {
-  const { el, card, row, button, note, showNote, setText, setHidden } = h;
+export function startDataTab(panel, api, { onImported } = {}) {
   let defaultPath = null; // { path, exists } from the core
   let winner = DEFAULT_WINNER;
   let busy = false;

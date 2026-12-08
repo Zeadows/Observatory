@@ -3,7 +3,7 @@
 // cases, "Preview is offered only for finished HTML blocks" and the static checks on the page's
 // own code. The sanitiser itself needs a browser (DOMParser, CSSStyleSheet), so LOCAL's attack
 // corpus runs in the real WebView2 during the chat self-test (js/selftest-preview.js); the
-// core's check (LOCAL's checkPreviewHtml cases) is tested in Rust (preview_check_tests.rs).
+// core's check (LOCAL's checkPreviewHtml cases) is tested in Rust (preview/check_tests.rs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -32,7 +32,7 @@ function walk(dir, out = []) {
 test('the allowlist matches the shared fixture the Rust check also compares against', () => {
   const fixture = JSON.parse(read('tests/fixtures/preview-allowlist.json'));
   assert.deepEqual(allowlistData(), fixture,
-    'preview-allowlist.js changed: regenerate the fixture and update preview_check.rs to match');
+    'preview-allowlist.js changed: regenerate the fixture and update preview/check.rs to match');
 });
 
 // ---- LOCAL: allowlist ---------------------------------------------------------------------

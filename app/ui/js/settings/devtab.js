@@ -5,7 +5,8 @@
 //
 // Live-view rule: built once; `sync()` rewrites only what changed.
 
-import { el, setText, setHidden, button, card, row, note, showNote, resetButton } from './ui.js';
+import { el, setText, setHidden } from '../dom.js';
+import { button, card, row, note, showNote, resetButton } from './ui.js';
 import { DEFAULT_MAX_LOOKUPS, MAX_FOLDERS, lookupsValue, devState, refusedFoldersText } from '../chat/toolfmt.js';
 import { addFolder, removeFolder } from '../chat/devbar.js';
 import { toast, confirmDialog } from '../chat/dialog.js';

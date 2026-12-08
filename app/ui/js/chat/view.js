@@ -11,6 +11,7 @@ import { chipsRow, LiveChips, lookupChip } from './toolchips.js';
 import { openSentView } from './sentview.js';
 import { isSendKey } from '../settings/interfacefmt.js';
 import { sendKeyNow } from '../settings/interface.js';
+import { setHidden } from '../dom.js';
 
 /** Outline icons for the chat page (24 × 24 paths, LOCAL's set). */
 export const CHAT_ICONS = {
@@ -66,10 +67,6 @@ function div(className, text) {
   d.className = className;
   if (text !== undefined) d.textContent = text;
   return d;
-}
-
-function setHidden(node, hidden) {
-  if (node && node.hidden !== hidden) node.hidden = hidden;
 }
 
 function reasoningBlock(live) {

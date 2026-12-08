@@ -162,7 +162,7 @@ test('"What was sent": trimmed records and refusals', () => {
 
 test('the new page modules never build HTML from text', () => {
   const dir = fileURLToPath(new URL('../js/', import.meta.url));
-  const files = ['chat/toolchips.js', 'chat/sentview.js', 'chat/devbar.js', 'settings/ui.js', 'settings/skillstab.js', 'settings/devtab.js'];
+  const files = ['dom.js', 'chat/toolchips.js', 'chat/sentview.js', 'chat/devbar.js', 'settings/ui.js', 'settings/skillstab.js', 'settings/devtab.js'];
   for (const f of files) {
     const src = readFileSync(`${dir}${f}`, 'utf8');
     for (const bad of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'createContextualFragment', "setAttribute('style'", '.style.']) {

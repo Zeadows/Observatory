@@ -17,7 +17,8 @@ import {
   THEMES, MAX_PROMPT, FIELDS, thinkFor, optionsFor, recommended, recLine, formatOption,
   inputBounds, cleanOptionInput, sameAsRecommended, contextNote, loadedText, aboutRows, thinkingHelp,
 } from '../settings/prefs.js';
-import { resetButton } from '../settings/ui.js';
+import { button, card, row, toggle, note, showNote, resetButton } from '../settings/ui.js';
+import { $, el, setText, setHidden } from '../dom.js';
 import { pathButtons, openFolder } from '../settings/paths.js';
 import { buildSkillsTab } from '../settings/skillstab.js';
 import { buildDevTab } from '../settings/devtab.js';
@@ -43,88 +44,11 @@ const DEFAULT_TAB = 'general';
 const UNLOAD_MESSAGE = 'This frees its memory now. Ollama is shared, so if T3, OpenCode or another app is using this same '
   + 'model, it will have to load it again (a few seconds). Ollama itself keeps running, and other models are not touched.';
 
-const $ = (sel) => document.querySelector(sel);
-
-function el(tag, className, text) {
-  const e = document.createElement(tag);
-  if (className) e.className = className;
-  if (text !== undefined) e.textContent = text;
-  return e;
-}
-
-function setText(node, text) {
-  if (node.textContent !== text) node.textContent = text;
-}
-
-function setHidden(node, hidden) {
-  if (node.hidden !== hidden) node.hidden = hidden;
-}
-
-function button(label, className = 'btn') {
-  const b = el('button', className, label);
-  b.type = 'button';
-  return b;
-}
-
 function savedTab() {
   try {
     const t = localStorage.getItem(TAB_KEY);
     return TABS.some((x) => x.id === t) ? t : null;
   } catch { return null; }
-}
-
-// ---- building blocks (LOCAL's settings/ui.js) -------------------------------------------
-
-function card(parent, title, description) {
-  const s = el('section', 'set-card');
-  if (title) s.append(el('h3', 'set-card-title', title));
-  if (description) s.append(el('p', 'set-desc', description));
-  parent.append(s);
-  return s;
-}
-
-function row(parent, label, help) {
-  const r = el('div', 'set-row');
-  const text = el('div', 'set-row-text');
-  const l = el('div', 'set-label', label);
-  text.append(l);
-  let helpEl = null;
-  if (help !== undefined) {
-    helpEl = el('div', 'set-help', help);
-    text.append(helpEl);
-  }
-  const control = el('div', 'set-control');
-  r.append(text, control);
-  parent.append(r);
-  return { row: r, text, control, label: l, help: helpEl };
-}
-
-function toggle(label, onChange) {
-  const lab = el('label', 'switch');
-  const input = document.createElement('input');
-  input.type = 'checkbox';
-  input.setAttribute('role', 'switch');
-  input.setAttribute('aria-label', label);
-  const slider = el('span', 'switch-slider');
-  slider.setAttribute('aria-hidden', 'true');
-  lab.append(input, slider);
-  input.addEventListener('change', () => onChange(input.checked, input));
-  return { el: lab, input };
-}
-
-/** A note line (info, warn or error) that starts hidden. */
-function note(parent) {
-  const p = el('p', 'set-note');
-  p.hidden = true;
-  parent.append(p);
-  return p;
-}
-
-function showNote(p, text, kind = 'info') {
-  setHidden(p, !text);
-  if (!text) return;
-  setText(p, text);
-  p.className = `set-note set-note-${kind}`;
 }
 
 /** Rebuilds a select's options only when the list of names changed. */
@@ -719,10 +643,9 @@ export function startSettings(settings) {
     refreshTab();
   }
 
-  // ---- Usage and Data (2d-5): built by their own modules from the same building blocks ------
-  const blocks = { el, card, row, button, note, showNote, setText, setHidden };
-  const usageTab = startUsageTab(panels.get('usage'), blocks, api);
-  const dataTab = startDataTab(panels.get('data'), blocks, api, {
+  // ---- Usage and Data (2d-5): built by their own modules ------------------------------------
+  const usageTab = startUsageTab(panels.get('usage'), api);
+  const dataTab = startDataTab(panels.get('data'), api, {
     onImported: () => {
       settings.load();
       window.dispatchEvent(new Event('observatory:chats-changed'));

@@ -1,7 +1,7 @@
 // What a code preview may contain. Ported unchanged from LOCAL (public/js/preview-allowlist.js,
 // step 9c, Part 4). ONE list, used by both sides:
 // - chat/preview-sanitize.js (the page) keeps only these elements, attributes and references;
-// - the core (app/src-tauri/src/preview_check.rs, a Rust port of LOCAL's server/preview/check.js
+// - the core (app/src-tauri/src/preview/check.rs, a Rust port of LOCAL's server/preview/check.js
 //   and of this list) refuses any stored page with anything else. Both copies are checked against
 //   app/ui/tests/fixtures/preview-allowlist.json, so a change here must be made there too.
 // Rule of thumb: layout and look only. Nothing that can point the browser at an address, except

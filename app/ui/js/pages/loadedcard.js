@@ -4,7 +4,8 @@
 // the Monitor is shown and the window is visible. The rows are built once per model and only
 // their text changes after that (the live-view rule).
 
-import { el, setText, button } from '../settings/ui.js';
+import { el, setText } from '../dom.js';
+import { button } from '../settings/ui.js';
 import { confirmDialog, toast } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
 import { untilUnloadText, vramText } from './loadedfmt.js';

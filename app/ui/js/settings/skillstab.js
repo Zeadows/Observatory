@@ -6,7 +6,8 @@
 // Live-view rule: the tab is built once. A reload rewrites text and switch states in place;
 // the skill list is rebuilt only when the set of skills or groups changes.
 
-import { el, setText, setHidden, button, card, row, toggle, note, showNote, resetButton } from './ui.js';
+import { el, setText, setHidden } from '../dom.js';
+import { button, card, row, toggle, note, showNote, resetButton } from './ui.js';
 import {
   groupSkills, skillsNotes, switchesChanged, auditLine, checkSkillForm, skillCountText, coreCountText,
   formatInt, MAX_SKILL_CHARS, MAX_CORE_CHARS,

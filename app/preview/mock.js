@@ -3,7 +3,7 @@
 //   '15'    open the Monitor on the 15-minute window (the mock session is 10 min old)
 //   'fit'   zoom the CPU and Memory charts to their readings
 //   'hover' put the pointer on the CPU chart and focus nothing (shows the shared crosshair)
-// Keep the shapes identical to SampleDto / HistoryDto in app/src-tauri/src/telemetry_bridge.rs.
+// Keep the shapes identical to SampleDto / HistoryDto in app/src-tauri/src/telemetry/bridge.rs.
 //
 // Chat (route "chat"; shapes from docs/architecture/2026-12-09-phase2c-chat-contract.md).
 // Any mode shows sample chats spread over Today / Yesterday / Previous 7 and 30 days / older,

@@ -1,6 +1,6 @@
 // Makes a model-written page safe to preview. JavaScript stays OFF. Ported unchanged from LOCAL
 // (public/js/preview-sanitize.js, step 9c, Part 4); in Observatory the core re-checks the result
-// (app/src-tauri/src/preview_check.rs) before it is shown.
+// (app/src-tauri/src/preview/check.rs) before it is shown.
 //
 // How:
 // 1. The browser's own HTML parser (DOMParser) reads the code into a DETACHED document. Such a
@@ -10,7 +10,7 @@
 //    references). CSS is read by the browser's own CSS parser (a stylesheet that is never attached)
 //    and kept declaration by declaration, only if it references no address except data:.
 // 3. We write a brand-new page from the kept parts, escaping every text and attribute value, so the
-//    output can only contain allowed tags and attributes. The core checks it again (preview_check.rs).
+//    output can only contain allowed tags and attributes. The core checks it again (preview/check.rs).
 // The original code is never changed: it stays in the chat, and "Copy code" copies the original.
 import {
   HTML_NS, SVG_NS, HTML_ELEMENTS, HTML_VOID, TEXT_ONLY, SVG_ELEMENTS, svgName, attrAllowed, cssTextLooksSafe,

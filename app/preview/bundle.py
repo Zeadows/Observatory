@@ -11,15 +11,17 @@
 import re, sys
 ui, mock, out, mode = sys.argv[1:5]
 route = sys.argv[5] if len(sys.argv) > 5 else ''
-ORDER = ['js/diag.js', 'js/format.js', 'js/chartmath.js', 'js/chart.js', 'js/areas.js', 'js/icons.js', 'js/pages/roadmap.js',
+ORDER = ['js/diag.js', 'js/dom.js', 'js/format.js', 'js/chartmath.js', 'js/chart.js', 'js/areas.js', 'js/icons.js', 'js/pages/roadmap.js',
          'js/shell.js', 'js/pages/monitor.js',
          'js/chat/markdown.js', 'js/chat/chatfmt.js', 'js/chat/context.js', 'js/settings/prefs.js', 'js/settings/store.js', 'js/settings/interfacefmt.js', 'js/settings/interface.js', 'js/shortcuts.js', 'js/chat/stream.js', 'js/chat/api.js', 'js/chat/render.js',
          'js/chat/dialog.js', 'js/chat/toolfmt.js', 'js/chat/askfmt.js', 'js/chat/askcard.js', 'js/chat/sentfmt.js', 'js/chat/toolchips.js', 'js/chat/sentview.js',
          'js/chat/view.js', 'js/chat/attachfmt.js', 'js/chat/pdftext.js', 'js/chat/attachments.js', 'js/chat/devbar.js',
          'js/chat/preview-allowlist.js', 'js/chat/preview-sanitize.js', 'js/chat/preview.js', 'js/chat/sidefmt.js', 'js/chat/side.js',
          'js/chat/findfmt.js', 'js/chat/find.js', 'js/chat/exportfmt.js', 'js/chat/exportdialog.js', 'js/chat/fit.js', 'js/chat/fitpicker.js',
-         'js/settings/datafmt.js', 'js/settings/paths.js', 'js/settings/usage.js', 'js/settings/data.js',
-         'js/pages/chat.js', 'js/settings/ui.js', 'js/settings/skillstab.js', 'js/settings/devtab.js',
+         'js/settings/datafmt.js', 'js/settings/paths.js', 'js/settings/ui.js', 'js/settings/usage.js', 'js/settings/data.js',
+         'js/chat/list.js', 'js/chat/models.js', 'js/chat/meter.js', 'js/chat/emptystate.js', 'js/chat/turns.js',
+         'js/chat/composer.js', 'js/chat/replyactions.js', 'js/chat/commands.js',
+         'js/pages/chat.js', 'js/settings/skillstab.js', 'js/settings/devtab.js',
          'js/settings/resetrow.js', 'js/settings/uitab.js', 'js/settings/askcard.js', 'js/settings/chatdata.js', 'js/pages/settings.js',
          'js/pages/loadedfmt.js', 'js/pages/loadedcard.js',
          'js/selftest-preview.js', 'js/selftest.js', 'js/main.js']

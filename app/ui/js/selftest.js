@@ -9,10 +9,10 @@
 import { navigate } from './shell.js';
 import { caught } from './diag.js';
 import { runPreviewSelftest } from './selftest-preview.js';
+import { $ } from './dom.js';
 
 const STEP_MS = 8000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const $ = (sel) => document.querySelector(sel);
 
 async function waitFor(label, test, ms = STEP_MS) {
   const end = performance.now() + ms;

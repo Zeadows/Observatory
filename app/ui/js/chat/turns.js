@@ -1,0 +1,317 @@
+// The Chat page's replies (pages/chat.js is the coordinator): running a turn (send, edit the
+// last message, regenerate), its stream events, stop, and watching a reply this page did not
+// start (one that was running before a reload).
+//
+// Live-view rule: stream events only update the turn's state; the reply is drawn at most once
+// per animation frame, and not at all while the page or the window is hidden or another chat
+// is shown. It catches up when it becomes visible.
+
+import { lastIndexOfRole, errorText } from './chatfmt.js';
+import { newTurn, applyEvent, isLive, measuredFirstToken, liveMessage } from './stream.js';
+import { attachmentIds } from './attachfmt.js';
+import { toast } from './dialog.js';
+
+const BUSY_POLL_MS = 1500; // re-check a chat whose reply this page did not start
+const SAVE_WAIT_MS = 15000; // after turn_finished; then the reply shows as interrupted
+
+const now = () => performance.now();
+
+export function startTurns(ctx) {
+  const { inputEl } = ctx.dom;
+  const { api, state, views, turns, waiting, tray } = ctx;
+
+  let pendingIds = 0;
+
+  function busyIds() {
+    const ids = new Set();
+    for (const ctl of turns.values()) if (ctl.view.chat.id) ids.add(ctl.view.chat.id);
+    for (const view of waiting.keys()) ids.add(view.chat.id);
+    return ids;
+  }
+
+  // ---- a reply this page did not start (it was running before a reload) -----------------
+
+  /** Shows the chat as busy and re-reads it until the reply has been saved. */
+  function watchBusy(view) {
+    if (waiting.has(view)) return;
+    waiting.set(view, { timer: 0, stopping: false });
+    view.setWaiting(true);
+    pollBusy(view, BUSY_POLL_MS);
+    ctx.markList();
+  }
+
+  function stopWatching(view) {
+    const w = waiting.get(view);
+    if (!w) return;
+    clearTimeout(w.timer);
+    waiting.delete(view);
+  }
+
+  function pollBusy(view, delay) {
+    const w = waiting.get(view);
+    if (!w) return;
+    clearTimeout(w.timer);
+    w.timer = setTimeout(async () => {
+      if (!waiting.has(view)) return;
+      let reply = null;
+      try {
+        reply = await api.get(view.chat.id);
+      } catch {
+        pollBusy(view, BUSY_POLL_MS * 2); // try again a little later
+        return;
+      }
+      if (!waiting.has(view)) return;
+      if (reply?.busy) {
+        view.setAsking(reply.asking ?? null);
+        pollBusy(view, BUSY_POLL_MS);
+        return;
+      }
+      // Finished (or deleted): swap in the chat as stored.
+      stopWatching(view);
+      const id = view.chat.id;
+      if (!reply?.chat) {
+        views.delete(id);
+        if (view === state.current) ctx.newChat();
+      } else {
+        reply.chat.messages = Array.isArray(reply.chat.messages) ? reply.chat.messages : [];
+        const fresh = ctx.makeView(reply.chat);
+        views.set(id, fresh);
+        if (view === state.current) ctx.show(fresh, { focus: false });
+      }
+      ctx.markList();
+      ctx.renderComposer();
+      ctx.refreshList();
+    }, delay);
+  }
+
+  // ---- turns ----------------------------------------------------------------------------
+
+  /** Draws the live reply for `ctl` now, if its chat is on screen. */
+  function drawTurn(ctl) {
+    ctl.frame = 0;
+    if (!ctl.live || !ctx.shown(ctl.view)) {
+      ctl.dirty = true;
+      return;
+    }
+    ctl.dirty = false;
+    const stick = ctx.nearBottom();
+    ctl.live.render(ctl.turn, { stopping: ctl.stopping, showReasoning: ctx.showReasoning() });
+    if (stick) ctx.scrollToBottom();
+    ctx.updateJump();
+  }
+
+  function schedule(ctl) {
+    if (ctl.frame || !ctx.shown(ctl.view)) {
+      ctl.dirty = true;
+      return;
+    }
+    ctl.frame = requestAnimationFrame(() => drawTurn(ctl));
+  }
+
+  function onStart(ctl) {
+    const { view, turn } = ctl;
+    if (!view.chat.id && turn.chatId) {
+      view.chat.id = turn.chatId;
+      views.set(turn.chatId, view);
+    }
+    if (turn.summary?.title) view.chat.title = turn.summary.title;
+    if (turn.userMessage && ctl.pendingId) view.replace(ctl.pendingId, turn.userMessage);
+    ctl.pendingId = null;
+    ctl.live.setId(turn.assistantId);
+    if (view === state.current) ctx.renderHead();
+    if (ctl.stopRequested) stop(view);
+    ctx.refreshList();
+  }
+
+  /** Ends a turn: swaps in the stored (or interrupted) message and frees the chat. */
+  function endTurn(ctl, { message = null, deleted = false } = {}) {
+    if (ctl.ended) return;
+    ctl.ended = true;
+    clearTimeout(ctl.saveTimer);
+    if (ctl.frame) cancelAnimationFrame(ctl.frame);
+    const { view, turn } = ctl;
+    turns.delete(view);
+    if (deleted) return;
+    const extra = { firstTokenMs: turn.stats?.time_to_first_token_ms ?? measuredFirstToken(turn) };
+    const stick = view === state.current && ctx.nearBottom();
+    view.finishLive(message ?? liveMessage(turn, { model: ctl.model, interrupted: true }), extra);
+    if (turn.summary?.title) view.chat.title = turn.summary.title;
+    view.chat.model = ctl.model;
+    view.setBusy(false);
+    if (view === state.current) {
+      ctx.renderHead();
+      ctx.renderComposer();
+      ctx.renderMeter();
+      if (stick) ctx.scrollToBottom();
+      ctx.updateJump();
+    } else if (message?.error) {
+      toast(`A reply in "${view.chat.title}" failed: ${message.error}`, { kind: 'error', timeout: 7000 });
+    }
+    ctx.markList();
+    ctx.refreshList();
+  }
+
+  function onEvent(ctl, ev) {
+    if (ctl.ended) return;
+    const changed = applyEvent(ctl.turn, ev, now());
+    if (changed.has('start')) onStart(ctl);
+    if (changed.has('saved')) {
+      endTurn(ctl, { message: ctl.turn.saved ?? liveMessage(ctl.turn, { model: ctl.model }) });
+      return;
+    }
+    if (changed.has('finished')) {
+      // The stored message should follow at once. If it never comes, say so.
+      clearTimeout(ctl.saveTimer);
+      ctl.saveTimer = setTimeout(() => endTurn(ctl), SAVE_WAIT_MS);
+    }
+    if (changed.size) schedule(ctl);
+  }
+
+  /**
+   * Runs one reply in `view`. `call(onEvent)` starts it (chat_send / chat_edit /
+   * chat_regenerate); `undo()` puts the view back if the core refuses before it starts.
+   */
+  async function runTurn(view, { call, undo, pendingId = null }) {
+    const ctl = {
+      view, turn: newTurn(now()), model: state.selectedModel, pendingId,
+      live: null, frame: 0, dirty: false, stopping: false, stopRequested: false, ended: false, saveTimer: 0,
+    };
+    turns.set(view, ctl);
+    ctl.live = view.startLive();
+    view.setBusy(true);
+    ctx.renderStage();
+    if (view === state.current) {
+      ctx.renderComposer();
+      ctx.scrollToBottom();
+    }
+    ctx.markList();
+    schedule(ctl);
+    try {
+      await call((ev) => onEvent(ctl, ev));
+    } catch (err) {
+      if (ctl.ended) return;
+      const text = errorText(err);
+      if (ctl.turn.chatId) {
+        // Refused after it started (should not happen): keep what was written.
+        ctl.turn.error = text;
+        endTurn(ctl);
+        return;
+      }
+      ctl.ended = true;
+      if (ctl.frame) cancelAnimationFrame(ctl.frame);
+      turns.delete(view);
+      view.dropLive();
+      undo();
+      view.setBusy(false);
+      if (view === state.current) {
+        ctx.renderStage();
+        ctx.renderComposer();
+      }
+      ctx.markList();
+      toast(text, { kind: 'error', timeout: 7000 });
+      if (/model|ollama/i.test(text)) ctx.loadModels();
+    }
+  }
+
+  function send() {
+    const view = state.current;
+    if (!view || turns.has(view) || ctx.sendBlocker()) return;
+    // With files attached the text may be empty, as in LOCAL.
+    const text = inputEl.value.trim() ? inputEl.value : '';
+    const files = tray.takeReady();
+    inputEl.value = '';
+    ctx.autosize();
+    const pendingId = `pending-${++pendingIds}`;
+    const optimistic = { id: pendingId, role: 'user', content: text, createdAt: new Date().toISOString(), pending: true };
+    if (files.length) optimistic.attachments = files;
+    view.append(optimistic);
+    const chatId = view.chat.id;
+    const model = state.selectedModel;
+    runTurn(view, {
+      pendingId,
+      call: (onEv) => api.send({ chatId, content: text, model, attachments: attachmentIds(files) }, onEv),
+      undo: () => {
+        const i = view.rows.findIndex((r) => r.msg.id === pendingId);
+        if (i >= 0) view.truncate(i);
+        tray.restore(files); // not used: they can be sent again
+        // Give the words back, as LOCAL does, unless something new was typed meanwhile.
+        if (view === state.current && !inputEl.value) {
+          inputEl.value = text;
+          ctx.autosize();
+        }
+      },
+    });
+  }
+
+  function editLast(view, msg, text) {
+    if (turns.has(view) || !view.chat.id || !state.selectedModel || !state.models.reachable) {
+      if (!state.models.reachable || !state.selectedModel) toast(ctx.sendBlocker() ?? 'Not available right now.', { kind: 'error' });
+      return;
+    }
+    const i = view.chat.messages.indexOf(msg);
+    if (i < 0 || i !== lastIndexOfRole(view.chat.messages, 'user')) return;
+    const before = view.chat.messages.slice();
+    view.truncate(i);
+    const pendingId = `pending-${++pendingIds}`;
+    view.append({ ...msg, id: pendingId, content: text, pending: true });
+    const chatId = view.chat.id;
+    const model = state.selectedModel;
+    runTurn(view, {
+      pendingId,
+      call: (onEv) => api.edit({ chatId, messageId: msg.id, content: text, model }, onEv),
+      undo: () => view.restore(before),
+    });
+  }
+
+  function regenerate(view) {
+    if (turns.has(view) || !view.chat.id) return;
+    if (!state.models.reachable || !state.selectedModel) {
+      toast(ctx.sendBlocker() ?? 'Not available right now.', { kind: 'error' });
+      return;
+    }
+    const before = view.chat.messages.slice();
+    const last = before.length - 1;
+    if (before[last]?.role === 'assistant') view.truncate(last);
+    const chatId = view.chat.id;
+    const model = state.selectedModel;
+    runTurn(view, {
+      call: (onEv) => api.regenerate({ chatId, model }, onEv),
+      undo: () => view.restore(before),
+    });
+  }
+
+  function stop(view = state.current) {
+    const wait = view && waiting.get(view);
+    if (wait) {
+      if (wait.stopping) return;
+      wait.stopping = true;
+      view.setWaiting(true, { stopping: true });
+      api.stop(view.chat.id)
+        .then(() => pollBusy(view, 200))
+        .catch((err) => {
+          wait.stopping = false;
+          view.setWaiting(true);
+          toast(errorText(err), { kind: 'error' });
+        })
+        .finally(() => { if (view === state.current) ctx.renderComposer(); });
+      if (view === state.current) ctx.renderComposer();
+      return;
+    }
+    const ctl = view && turns.get(view);
+    if (!ctl || ctl.stopping || !isLive(ctl.turn)) return;
+    if (!ctl.turn.chatId) {
+      ctl.stopRequested = true; // sent as soon as the core says which chat it is
+    } else {
+      api.stop(ctl.turn.chatId).catch((err) => toast(errorText(err), { kind: 'error' }));
+    }
+    ctl.stopping = true;
+    schedule(ctl);
+    if (view === state.current) ctx.renderComposer();
+  }
+  const replyRunning = () => Boolean(state.current && (turns.has(state.current) || waiting.has(state.current)));
+
+  return {
+    busyIds, drawTurn, schedule, endTurn, send, editLast, regenerate, stop, replyRunning,
+    watchBusy, stopWatching,
+  };
+}

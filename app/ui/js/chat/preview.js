@@ -1,10 +1,10 @@
 // The HTML preview panel, ported from LOCAL (public/js/preview.js). Shows an HTML code block from
 // a reply, offline, in a fully sandboxed frame. JavaScript is OFF.
 //
-// How it is kept apart from the app (the full design is in app/src-tauri/src/preview_service.rs):
+// How it is kept apart from the app (the full design is in app/src-tauri/src/preview/service.rs):
 // - The code is first reduced to an allowlist by preview-sanitize.js (the browser's own parser,
 //   in a detached document; layout and look only, no addresses except data: pictures and fonts).
-//   The core checks that copy again (preview_check.rs) before it keeps it, in memory only.
+//   The core checks that copy again (preview/check.rs) before it keeps it, in memory only.
 // - The frame loads http://preview.localhost/<id>, a separate origin served by the core's
 //   `preview` scheme, with sandbox="" set BEFORE its address: no scripts, no same-origin (so not
 //   even its own storage), no forms, pop-ups, top navigation or downloads. It cannot see

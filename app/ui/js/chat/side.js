@@ -13,10 +13,10 @@ import { chatIcon } from './view.js';
 import { toast } from './dialog.js';
 import { errorText } from './chatfmt.js';
 import { sideMeta, sideHistory, applySideEvent } from './sidefmt.js';
+import { $ } from '../dom.js';
 
 const SEE_KEY = 'observatory.side.seeMain';
 const OPEN_KEY = 'observatory.side.open';
-const $ = (sel) => document.querySelector(sel);
 
 function remember(key, value) {
   try { localStorage.setItem(key, value); } catch { /* a convenience only */ }

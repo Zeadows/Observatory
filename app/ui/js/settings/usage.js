@@ -1,6 +1,6 @@
 // Settings > Usage: disk space of what Observatory keeps and of the models, and tokens and time
 // per model from the statistics saved with every reply. Ported in spirit from LOCAL
-// (public/js/settings/usage.js); the differences are in app/src-tauri/src/usage_service.rs
+// (public/js/settings/usage.js); the differences are in app/src-tauri/src/data/usage.rs
 // (CPU, memory and GPU are on the Monitor page; totals cover every saved chat, not just this
 // session; the models folder is Ollama's default unless the owner names another).
 //
@@ -13,6 +13,8 @@ import { durationText, folderText, measuredText, modelRows, sinceText, parentFol
 import { pathButtons } from './paths.js';
 import { chatIcon } from '../chat/view.js';
 import { errorText } from '../chat/chatfmt.js';
+import { el, setText, setHidden } from '../dom.js';
+import { card, row, button, note, showNote } from './ui.js';
 
 const MODELS_DIR_KEY = 'observatory.usage.modelsDir';
 
@@ -27,11 +29,10 @@ function remember(value) {
 }
 
 /**
- * Builds the Usage tab in `panel`. `h` are the Settings page's building blocks; `api` is
+ * Builds the Usage tab in `panel`. `api` is
  * settings/store.js's. Returns { refresh(fresh) } (called when the tab is shown).
  */
-export function startUsageTab(panel, h, api) {
-  const { el, card, row, button, note, showNote, setText, setHidden } = h;
+export function startUsageTab(panel, api) {
   let loading = false;
   let modelsDir = recall();
 

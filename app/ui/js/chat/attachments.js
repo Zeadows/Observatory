@@ -18,16 +18,10 @@ import {
 import { extractPdfText } from './pdftext.js';
 import { toast } from './dialog.js';
 import { errorText } from './chatfmt.js';
+import { el } from '../dom.js';
 
 const THUMB_PX = 36;
 const bitmaps = new Map(); // upload id → Promise<ImageBitmap>
-
-function el(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
 
 /** The image the core keeps for `id`, decoded once per session. */
 function bitmapFor(api, id) {

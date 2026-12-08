@@ -1,5 +1,5 @@
 // The preview allowlist as plain data, for app/ui/tests/fixtures/preview-allowlist.json.
-// The Node test (preview.test.js) and the Rust test (preview_check_tests.rs) both compare their
+// The Node test (preview.test.js) and the Rust test (preview/check_tests.rs) both compare their
 // own copy of the lists with that file, so the page and the core can never drift apart.
 // Regenerate after a deliberate change:
 //   node app/ui/tests/fixtures/allowlist-dump.js > app/ui/tests/fixtures/preview-allowlist.json

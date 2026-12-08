@@ -1,7 +1,8 @@
 // A small "Default: X · Reset" line for a settings row: says what the default is and puts the
 // setting back with one click. Reset is shown only while the setting differs from its default.
 
-import { el, setText, setHidden, button } from './ui.js';
+import { el, setText, setHidden } from '../dom.js';
+import { button } from './ui.js';
 
 /**
  * `label`: the setting's name (for the button's accessible name). `defaultText`: what the

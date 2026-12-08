@@ -1,21 +1,9 @@
-// Building blocks for the Skills and Developer tabs: the same cards, rows, switches and notes
-// as pages/settings.js (LOCAL's settings/ui.js), shared so those tabs can live in their own
-// modules. Text nodes only.
+// The Settings page's building blocks (LOCAL's settings/ui.js): buttons, cards, rows, switches,
+// notes and the reset control, shared by every tab (pages/settings.js and settings/*). Text
+// nodes only.
 
-export function el(tag, className, text) {
-  const e = document.createElement(tag);
-  if (className) e.className = className;
-  if (text !== undefined && text !== null) e.textContent = text;
-  return e;
-}
-
-export function setText(node, text) {
-  if (node.textContent !== text) node.textContent = text;
-}
-
-export function setHidden(node, hidden) {
-  if (node.hidden !== hidden) node.hidden = hidden;
-}
+import { el, setText, setHidden } from '../dom.js';
+import { svgIcon } from '../icons.js';
 
 export function button(label, className = 'btn') {
   const b = el('button', className, label);
@@ -32,16 +20,7 @@ const RESET_ICON = ['M4 12a8 8 0 1 0 2.3-5.7', 'M4 4v5h5'];
 export function resetButton(label, onClick) {
   const b = el('button', 'btn btn-small btn-reset');
   b.type = 'button';
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('class', 'icon');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('aria-hidden', 'true');
-  for (const d of RESET_ICON) {
-    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    p.setAttribute('d', d);
-    svg.append(p);
-  }
-  b.append(svg, el('span', '', label));
+  b.append(svgIcon(RESET_ICON), el('span', '', label));
   b.hidden = true;
   b.addEventListener('click', () => onClick(b));
   return {

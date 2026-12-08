@@ -2,7 +2,8 @@
 // model's reasoning, the key hint under the message box, and the keyboard shortcuts. Every
 // row says its default and has its own Reset. Built once; `sync()` only writes what changed.
 
-import { el, setText, button, card, row, toggle } from './ui.js';
+import { el, setText } from '../dom.js';
+import { button, card, row, toggle } from './ui.js';
 import { resetLine } from './resetrow.js';
 import { THEMES, themeOf } from './prefs.js';
 import { TEXT_SIZES, DENSITIES, interfaceOf, INTERFACE_DEFAULTS, choiceLabel } from './interfacefmt.js';

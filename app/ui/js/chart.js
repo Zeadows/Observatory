@@ -22,7 +22,7 @@ const PAD = { top: 10, right: 8, bottom: 4, left: 0 };
 const PX_PER_VERTEX = 2;
 const START_MARK_MIN_SHARE = 0.06; // mark the session start when this much of the window is empty
 
-function el(name, attrs = {}, parent) {
+function svgEl(name, attrs = {}, parent) {
   const node = document.createElementNS(NS, name);
   for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
   if (parent) parent.append(node);
@@ -61,21 +61,21 @@ export class TimeChart {
     host.setAttribute('role', 'img');
     host.setAttribute('aria-roledescription', 'chart');
 
-    const svg = el('svg', { class: 'chart', height: H, 'aria-hidden': 'true' });
+    const svg = svgEl('svg', { class: 'chart', height: H, 'aria-hidden': 'true' });
     this.svg = svg;
-    this.grid = el('g', { class: 'grid' }, svg);
-    this.startMark = el('g', { class: 'start-mark' }, svg);
-    this.startLine = el('line', {}, this.startMark);
-    this.startText = el('text', { 'text-anchor': 'end' }, this.startMark);
+    this.grid = svgEl('g', { class: 'grid' }, svg);
+    this.startMark = svgEl('g', { class: 'start-mark' }, svg);
+    this.startLine = svgEl('line', {}, this.startMark);
+    this.startText = svgEl('text', { 'text-anchor': 'end' }, this.startMark);
     this.startText.textContent = 'Observatory started';
-    this.band = el('path', { class: `band s${series}`, d: '' }, svg);
-    this.area = el('path', { class: `area s${series}`, d: '' }, svg);
-    this.line = el('path', { class: `line s${series}`, d: '' }, svg);
-    this.endDot = el('circle', { class: `end-dot s${series}`, r: 3.5 }, svg);
-    this.hover = el('g', { class: 'hover' }, svg);
-    this.hoverLine = el('line', { class: 'hover-line' }, this.hover);
-    this.hoverDot = el('circle', { class: `hover-dot s${series}`, r: 4 }, this.hover);
-    this.hoverValue = el('text', { class: 'hover-value' }, this.hover);
+    this.band = svgEl('path', { class: `band s${series}`, d: '' }, svg);
+    this.area = svgEl('path', { class: `area s${series}`, d: '' }, svg);
+    this.line = svgEl('path', { class: `line s${series}`, d: '' }, svg);
+    this.endDot = svgEl('circle', { class: `end-dot s${series}`, r: 3.5 }, svg);
+    this.hover = svgEl('g', { class: 'hover' }, svg);
+    this.hoverLine = svgEl('line', { class: 'hover-line' }, this.hover);
+    this.hoverDot = svgEl('circle', { class: `hover-dot s${series}`, r: 4 }, this.hover);
+    this.hoverValue = svgEl('text', { class: 'hover-value' }, this.hover);
 
     this.tip = document.createElement('div');
     this.tip.className = 'tchart-tip';
@@ -321,13 +321,13 @@ export class TimeChart {
     const lines = this.fit ? domain.ticks : [25, 50, 75];
     for (const v of lines) {
       const gy = Math.round(y(v)) + 0.5;
-      nodes.push(el('line', { class: 'gridline', x1: PAD.left, x2: this.width - PAD.right, y1: gy, y2: gy }));
+      nodes.push(svgEl('line', { class: 'gridline', x1: PAD.left, x2: this.width - PAD.right, y1: gy, y2: gy }));
     }
     for (const { value, text, edge } of guideLabels(domain)) {
       const gy = y(value);
       // Labels sit just above their line; the top one sits below it so it is not cut off.
       const ty = value === domain.hi ? gy + 11 : gy - 3;
-      const label = el('text', { class: edge ? 'guide-label edge' : 'guide-label', x: 4, y: Math.round(ty) });
+      const label = svgEl('text', { class: edge ? 'guide-label edge' : 'guide-label', x: 4, y: Math.round(ty) });
       label.textContent = text;
       nodes.push(label);
     }

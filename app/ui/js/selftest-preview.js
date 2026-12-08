@@ -1,4 +1,4 @@
-// The chat self-test's 2d-5 steps, page side (see app/src-tauri/src/selftest_preview.rs). Only
+// The chat self-test's 2d-5 steps, page side (see app/src-tauri/src/diag/selftest_preview.rs). Only
 // runs in the chat self-test (a fake Ollama, a temporary data folder, a canary port that must
 // never be reached).
 //
@@ -14,9 +14,9 @@
 import { sanitizePreview } from './chat/preview-sanitize.js';
 import { openPreview } from './chat/preview.js';
 import { chatApi } from './chat/api.js';
+import { $ } from './dom.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const $ = (sel) => document.querySelector(sel);
 
 function corpus(X) {
   // [name, input, must contain (after sanitising), must not contain]: LOCAL's CORPUS.

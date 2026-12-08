@@ -3,7 +3,8 @@
 // only; the system prompt and file starts are shown as plain text.
 
 import { sentView, charsText } from './sentfmt.js';
-import { previewShell, el, lookupDialog, skillDialog } from './toolchips.js';
+import { previewShell, lookupDialog, skillDialog } from './toolchips.js';
+import { el } from '../dom.js';
 
 function section(parent, title, sub) {
   const s = el('section', 'sent-section');

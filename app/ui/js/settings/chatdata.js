@@ -1,7 +1,8 @@
 // Settings › Data › "Delete all chats", with LOCAL's typed confirmation: the button only works
 // once "DELETE ALL" is typed, and the core checks the same text again (chats_delete_all).
 
-import { el, card, row, button, note, showNote } from './ui.js';
+import { el } from '../dom.js';
+import { card, row, button, note, showNote } from './ui.js';
 import { toast } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
 

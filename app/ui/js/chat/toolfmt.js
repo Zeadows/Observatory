@@ -20,7 +20,6 @@ export const MAX_SKILL_CHARS = 16000;
 export const MAX_CORE_CHARS = 4000;
 
 const fmt = (n) => (typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString('en-GB') : '?');
-export const formatInt = fmt;
 
 /** The same cautious estimate as the core: 3.5 characters per token. */
 export const estimateTokens = (text) => Math.ceil(String(text ?? '').length / 3.5);

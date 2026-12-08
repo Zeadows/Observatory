@@ -7,21 +7,14 @@
 // rebuilt only when the list of folders changes).
 
 import { devState, folderChipsTitle, browseWhere, baseName, sizeText, MAX_FOLDERS } from './toolfmt.js';
-import { el, previewShell, toolIcon } from './toolchips.js';
+import { previewShell, toolIcon } from './toolchips.js';
 import { MAX_FILES } from './attachfmt.js';
 import { extractPdfText } from './pdftext.js';
 import { promptDialog, toast } from './dialog.js';
 import { errorText } from './chatfmt.js';
+import { el, setText, setHidden } from '../dom.js';
 
 const PDF_NOT_READ = 'This PDF could not be read.'; // the core's answer when a PDF comes without its text
-
-function setText(node, text) {
-  if (node.textContent !== text) node.textContent = text;
-}
-
-function setHidden(node, hidden) {
-  if (node.hidden !== hidden) node.hidden = hidden;
-}
 
 function button(label, className = 'btn btn-small', icon = null) {
   const b = el('button', className);

@@ -7,6 +7,7 @@ import {
   lookupChipText, lookupChipDetail, lookupTitle, argsText, skillChipText, skillChipTitle, skillHow, costText,
 } from './toolfmt.js';
 import { askCard } from './askcard.js';
+import { el } from '../dom.js';
 
 /** Outline icons (24 × 24) for skills and Developer mode. */
 export const TOOL_ICONS = {
@@ -29,13 +30,6 @@ export function toolIcon(name, size = 'sm') {
   const svg = svgIcon(TOOL_ICONS[name] ?? []);
   svg.classList.add(`icon-${size}`);
   return svg;
-}
-
-export function el(tag, className, text) {
-  const e = document.createElement(tag);
-  if (className) e.className = className;
-  if (text !== undefined && text !== null) e.textContent = text;
-  return e;
 }
 
 /**

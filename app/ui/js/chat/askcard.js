@@ -5,13 +5,7 @@
 // changes while it waits, once a second, and it stops when the card leaves the page.
 
 import { askToolLabel, askArgRows, secondsLeft, countdownText } from './askfmt.js';
-
-function el(tag, className, text) {
-  const e = document.createElement(tag);
-  if (className) e.className = className;
-  if (text !== undefined) e.textContent = text;
-  return e;
-}
+import { el } from '../dom.js';
 
 /** The card for a lookup record `{ id, tool, args, status: 'asking', askedAt, timeoutSecs }`. */
 export function askCard(lookup) {
