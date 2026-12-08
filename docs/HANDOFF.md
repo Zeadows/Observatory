@@ -90,6 +90,17 @@ and waits only for the owner's visual acceptance:
   **Not yet tried against the real Ollama or in the real window** (tests use a fake Ollama;
   renders are preview-mock only). Not ported: Usage, Skills and Developer tabs, "Delete all
   chats".
+- **2d-2 built** (attachments): LOCAL's uploads in Rust (`crates/observatory-chats/src/uploads.rs`
+  + `base64.rs`, stored at `%APPDATA%\local.observatory.app\uploads` in LOCAL's layout),
+  `app/src-tauri/src/upload_service.rs` + `upload_bridge.rs` (`upload_add/text/image/delete`,
+  `chat_send` gains `attachments`), model input as LOCAL's `expandHistory`. UI:
+  `chat/attachfmt.js` (pure, tested), `chat/pdftext.js` (pdf.js in its own worker, vendored in
+  `app/ui/vendor/pdfjs`), `chat/attachments.js` (tray, chips, preview). CSP gains
+  `worker-src 'self'` only; the window has `dragDropEnabled: false` for HTML5 drops. Contract: the
+  2d-2 section of the chat contract. **Not yet tried in the real window**: real pdf.js
+  extraction, CJK character-map fetching from the worker, drag and drop and paste were checked
+  only in the preview with a pdf.js stand-in. Preview flags: `+files` (with `+open`, `+preview`),
+  `+attach`, `+pdfhalt`, `+drop`.
 - 2d: settings, attachments, skills,
   developer tools, side chat, HTML preview. Split into 2d-1 settings (+ 2c follow-ups),
   2d-2 attachments, 2d-3 skills, 2d-4 developer mode, 2d-5 side chat / HTML preview / usage /
@@ -107,6 +118,9 @@ and waits only for the owner's visual acceptance:
   - Parsing runs in pdf.js's Web Worker, which has no access to Tauri commands.
   - Keep the CSP change to `worker-src 'self'` only; no `unsafe-eval`.
   - Check pdf.js advisories before any version change.
+  - Known limit (2d-2): Tauri adds the CSP header only to `.html`, so pdf.js's worker runs
+    without a CSP. Accepted: the worker sees only the PDF bytes and cannot reach Tauri commands
+    (the IPC is window-only). Revisit if Tauri adds worker CSP support.
 
 ### Branches and rollback points
 

@@ -787,7 +787,7 @@ fn history_follows_locals_rules() {
         json!({
             "model": "qwen3:8b",
             "messages": [
-                {"role": "user", "content": "[The user attached a file, \"notes 'v2'.txt\", but it is not available in this app.]\n\nRead this"},
+                {"role": "user", "content": "[An attached file, \"notes 'v2'.txt\", is no longer on this PC.]\n\nRead this"},
                 {"role": "user", "content": "Second"},
                 {"role": "assistant", "content": "Answer"},
                 {"role": "user", "content": "Third"},

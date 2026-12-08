@@ -7,7 +7,7 @@ only here. Change this file first if either side needs something different.
 regenerate, reasoning ("thinking") shown when the model sends it, per-reply stats, plus the chat
 list with new, rename, delete and search, and a model picker.
 
-**Not in 2c (2d):** attachments, skills, developer tools, side chat, HTML preview, settings and
+**Not in 2c (2d; attachments arrived in 2d-2, see the end of this file):** attachments, skills, developer tools, side chat, HTML preview, settings and
 generation options, and import from LOCAL in the UI. Commands for these do not exist yet; the UI
 must not show enabled controls for them.
 
@@ -152,3 +152,98 @@ offers "Open in browser" and "Copy link".
   75 % a banner offers a new chat (dismissable per chat for the session).
 - A chat opened while `busy` shows "A reply is still being written in this chat" and is
   re-read every 1.5 s until the reply is saved; Stop calls `chat_stop`.
+
+## Phase 2d-2: attachments (added 2026-12-09)
+
+**Scope:** LOCAL's attachments end to end: attach button, paste, drag and drop onto the chat;
+chips with thumbnail, name, description and remove; images, text/code files and PDFs; chips on
+sent messages with LOCAL's preview of exactly what the model is given. Ported from
+`server/storage/uploads.js`, `server/routes/uploads.js`, `server/files/{read,attach,pdf-worker}.js`
+and `public/js/attachments.js`.
+
+### Storage (LOCAL's layout, so an import from LOCAL is a copy)
+
+`<app data dir>/uploads/<id>.<pdf|png|jpg|txt>` (the file as received) and `<id>.json`, both
+written through a temporary file and a rename, the description as `JSON.stringify(meta, null, 2)`:
+
+```
+{ version: 1, id, name, kind: "pdf"|"image"|"text", format: "pdf"|"png"|"jpeg"|"text", mime, size,
+  text, truncated, pages, width, height, createdAt, chatId: null|"<chat id>" }
+```
+
+Ids are `^[a-f0-9]{24}$`. `text` is what the model is given (a text file's text, a PDF's
+extracted text, `""` for images). Lifecycle: pending (`chatId: null`) → sent (`chatId` set when
+the message is sent) → removed with its chat. Unsent uploads older than 24 h are removed when
+the app starts. Code: `crates/observatory-chats/src/uploads.rs` (store, detection, decoding,
+limits) and `base64.rs`, `app/src-tauri/src/upload_service.rs` (LOCAL's routes and model
+input), `upload_bridge.rs` (commands).
+
+Rules (LOCAL's): the type comes from the bytes, never the name (`%PDF-` within the first KB,
+PNG and JPEG magic; anything else must be UTF-8, or UTF-16 with a BOM, with no NUL characters;
+line ends become `\n`). Limits: 20 MB per file, 200,000 characters of text (then `truncated`),
+500 PDF pages, 8 files per message, 60 s to read a PDF. Images are re-encoded in the page as PNG
+(from PNG or GIF) or JPEG, at most 1600 px on the longer side.
+
+`AttachmentMeta` (LOCAL's `publicMeta`; what the page sees and what a user message stores in
+`attachments`, in this key order): `{ id, name, kind, mime, size, pages, chars, truncated, width, height }`.
+
+### Commands
+
+| Command | Args | Returns | Errors (LOCAL's wording) |
+|---|---|---|---|
+| `upload_add` | `{ name, data: base64, pdf?: { text, pages, truncated } }` | `{ attachment: AttachmentMeta }` | "File name is empty", "File data must be base64", "That file is too big (the limit is 20 MB).", "That file is empty.", "This kind of file can't be read here. PDFs, images, and text or code files work.", "That file has no text in it.", "This PDF has no text to read. It is probably scanned pages (pictures of text). Try a screenshot of the page instead.", "This PDF could not be read." (Observatory's own: no `pdf` sent) |
+| `upload_text` | `{ id }` | `{ attachment, text }` | "Invalid attachment id", "Attachment not found" |
+| `upload_image` | `{ id }` | the image's bytes (raw IPC response: an `ArrayBuffer`) | as above, "Only images can be shown" |
+| `upload_delete` | `{ id }` | `true` | as above, "This file is part of a sent message. Delete the chat to remove it." |
+| `chat_send` | **adds** `attachments?: string[]` (upload ids) | as before | "Up to 8 files per message", "Invalid attachment id", "An attached file is missing. Remove it and attach it again.", "That file was already sent. Attach it again to send it once more." |
+
+`chat_send` follows LOCAL's send route: the ids are checked first, the text may then be empty
+(`""`), the uploads are marked sent in the chat (checked and written under one lock, so a file
+can never belong to two chats), the user message stores their `AttachmentMeta`s, and the title
+is made from the text or, when it is empty, the file names. `chat_edit` takes no attachments, as
+in LOCAL: the edited message keeps its files and may then have empty text. `chat_delete` removes
+the chat's uploads.
+
+### PDFs (the owner's decision and security conditions: `docs/HANDOFF.md`)
+
+The page reads a PDF's text before uploading it (`app/ui/js/chat/pdftext.js`) with pdf.js
+6.5.438, vendored in `app/ui/vendor/pdfjs/` (`pdf.min.mjs`, `pdf.worker.min.mjs`, `cmaps/`, the
+LICENSE files; no standard fonts, no wasm, no viewer). The page creates the worker itself and
+gives it to pdf.js as its port, so pdf.js can never fall back to parsing on the page.
+`getDocument` gets `isEvalSupported: false` (a no-op in 6.5.438, which has no eval path left),
+`disableFontFace: true`, `useWasm: false`, `enableXfa: false`, `disableWorkerRendering: true` and
+`useWorkerFetch: true` (the worker fetches the character maps CJK text needs). Text only: pages
+are never rendered. The text follows LOCAL's pdf-worker (`--- Page n ---` blocks, tidied white
+space, the limits above, empty when there are only markers). Rust stores it in
+`text`/`pages`/`truncated` after checking the bytes really are a PDF; text sent with any other
+file is ignored.
+
+**CSP change: `worker-src 'self'` only.** Tauri adds its CSP header only to HTML files, so the
+worker script itself runs without a CSP (it has no Tauri bridge either way). The window also
+gets `dragDropEnabled: false`, so HTML5 drag and drop reaches the page (on Windows Tauri
+otherwise takes file drops itself).
+
+### Model input (LOCAL's `expandHistory`)
+
+For every user message with attachments, in order: text files and PDFs become
+`<attached_file name="…" [pages="n"] [note="only the first part is included"]>\n…\n</attached_file>`
+(`"` in names becomes `'`); images go as base64 in that message's `images` for models with the
+`vision` capability, otherwise `[The user attached an image, "…", but this model can't see images.]`;
+an upload that is not here (a chat imported from LOCAL without its files) becomes
+`[An attached file, "…", is no longer on this PC.]`, which replaces 2c's "not available in this
+app" note. The blocks, then the text, are joined with blank lines; an image alone is sent as
+`(see the attached image)`. An over-long chat gets LOCAL's "too long for the model's memory"
+error (unchanged since 2c).
+
+### UI rules
+
+- The tray sits above the composer; chips are built once and only their changing parts are
+  written. States: reading ("Preparing…", "Reading on this PC…", "Reading page 9 of 24…" with a
+  progress bar), ready (description; click for the preview), error (red, LOCAL's message).
+- Send waits until every file is read; error chips are not sent and stay until removed. When a
+  send starts, ready files leave the tray; if the core refuses before the turn starts they come
+  back.
+- With images attached for a model that cannot see, the tray shows LOCAL's note and a toast.
+- Thumbnails (tray, messages, preview) are drawn on a `<canvas>` from `upload_image` bytes;
+  nothing is loaded from a URL, and nothing in model text can load an image.
+- Preview: `upload_text` for text and PDFs, the image itself for images, in LOCAL's wording.

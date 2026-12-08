@@ -9,6 +9,9 @@
 //!   know survive a load, change and save in their original places.
 //! - [`SettingsStore`] and [`Settings`]: `<data>/settings.json` in LOCAL's settings format
 //!   (`server/storage/settings.js`), cleaned on read as LOCAL does; see the `settings` module.
+//! - [`UploadStore`]: attached files in `<data>/uploads` in LOCAL's layout (`uploads.js`), with
+//!   LOCAL's file reading rules ([`detect_format`], [`image_size`], [`decode_text`],
+//!   [`limit_text`]) and limits; [`base64`] encodes and decodes their bytes.
 //! - [`JsonValue`]: ordered JSON that writes exactly as `JSON.stringify(value, null, 2)`, so a
 //!   file LOCAL wrote is saved back byte for byte apart from what was changed.
 //!
@@ -19,22 +22,29 @@
 //!
 //! Depends only on `serde` and `serde_json`.
 
+pub mod base64;
 mod chat;
 mod error;
 mod ids;
 mod json;
 mod settings;
 mod store;
+mod uploads;
 
 pub use chat::{AssistantReply, Chat, ChatSummary, Message};
 pub use error::{ChatError, Result};
 pub use ids::{
     default_title, is_valid_chat_id, is_valid_message_id, iso_timestamp, new_chat_id,
-    new_message_id, now_iso,
+    new_message_id, now_iso, parse_iso_ms,
 };
 pub use json::{JsonObject, JsonValue};
 pub use settings::{DEFAULT_MODEL, ModelPrefs, SETTINGS_KEYS, Settings, SettingsStore};
 pub use store::{ChatStore, ImportReport, SkippedFile};
+pub use uploads::{
+    Format, MAX_ATTACHMENT_TEXT_CHARS, MAX_ATTACHMENTS_PER_MESSAGE, MAX_PDF_PAGES,
+    MAX_UPLOAD_BYTES, NewUpload, PDF_TIMEOUT_MS, SentMark, UNSENT_MAX_AGE_MS, Upload, UploadStore,
+    decode_text, detect_format, image_size, is_upload_id, limit_text,
+};
 
 #[cfg(test)]
 mod tests;

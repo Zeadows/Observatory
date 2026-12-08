@@ -29,9 +29,16 @@ impl ChatState {
         log: Arc<Logger>,
     ) -> Result<Self, String> {
         let store = ChatStore::open(data_dir).map_err(|e| e.to_string())?;
-        Ok(Self(Arc::new(
-            ChatService::new(store, settings, client, StreamConfig::default()).with_logger(log),
-        )))
+        let service =
+            ChatService::new(store, settings, client, StreamConfig::default()).with_logger(log);
+        // LOCAL's start-up clean-up: attached a day ago and never sent. Not fatal.
+        let _ = service.uploads().clean_unsent();
+        Ok(Self(Arc::new(service)))
+    }
+
+    /// The service, for the upload commands (they share its upload store).
+    pub(crate) fn service(&self) -> Arc<ChatService> {
+        Arc::clone(&self.0)
     }
 }
 
@@ -100,10 +107,12 @@ pub async fn chat_send(
     chat_id: Option<String>,
     content: String,
     model: String,
+    attachments: Option<Vec<String>>,
     on_event: Channel<Value>,
 ) -> Result<Value, String> {
     off_main(&state, "chat_send", move |s| {
-        s.send(chat_id.as_deref(), &content, &model, sink(on_event))
+        let files = attachments.unwrap_or_default();
+        s.send_with_files(chat_id.as_deref(), &content, &model, &files, sink(on_event))
     })
     .await
 }

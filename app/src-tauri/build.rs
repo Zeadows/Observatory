@@ -25,6 +25,10 @@ const COMMANDS: &[&str] = &[
     "models_loaded",
     "models_unload",
     "open_external",
+    "upload_add",
+    "upload_text",
+    "upload_image",
+    "upload_delete",
 ];
 
 fn main() {

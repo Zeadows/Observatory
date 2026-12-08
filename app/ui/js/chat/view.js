@@ -27,6 +27,10 @@ export const CHAT_ICONS = {
   close: ['M6 6l12 12', 'M18 6 6 18'],
   gauge: ['M4 17a8 8 0 1 1 16 0', 'M12 17l4-5', 'M12 17h.01'],
   external: ['M14 4h6v6', 'M20 4l-9 9', 'M18 14v5H5V6h5'],
+  clip: ['M20 11.5 12.4 19a4.6 4.6 0 0 1-6.5-6.5l8-8a3.1 3.1 0 0 1 4.4 4.4l-8 8a1.5 1.5 0 0 1-2.2-2.2l7.3-7.3'],
+  file: ['M14 3H6v18h12V7Z', 'M14 3v4h4', 'M9 13h6', 'M9 17h4'],
+  image: ['M4 5h16v14H4Z', 'M4 16l5-5 4 4 2.5-2.5L20 17', 'M15.5 9h.01'],
+  upload: ['M12 15V4', 'M7 9l5-5 5 5', 'M5 15v4h14v-4'],
 };
 
 /** An icon from CHAT_ICONS; `size` is a CSS class suffix (sm = 15 px, md = 18 px). */
@@ -134,8 +138,8 @@ export class LiveReply {
 
 /**
  * A chat's messages. `handlers`: { copy(text, button), edit(view, msg), regenerate(view),
- * retry(view) }. `chat` is the stored Chat (LOCAL v1); this view keeps chat.messages in step
- * with what it shows.
+ * retry(view), fileChip(meta) → element }. `chat` is the stored Chat (LOCAL v1); this view
+ * keeps chat.messages in step with what it shows.
  */
 export class ChatView {
   constructor(chat, handlers) {
@@ -184,13 +188,11 @@ export class ChatView {
     el.className = 'msg msg-user';
     if (msg.id) el.dataset.id = msg.id;
     if (msg.attachments?.length) {
-      // Attachments arrive in 2d; a chat from LOCAL may already have some. Named, not opened.
+      // LOCAL's attachment chips: a thumbnail for images, the name and size for files.
       const files = div('msg-attachments');
       for (const a of msg.attachments) {
-        const chip = document.createElement('span');
-        chip.className = 'tag';
-        chip.textContent = a?.name ?? 'Attachment';
-        files.append(chip);
+        if (this.handlers.fileChip && a?.id) files.append(this.handlers.fileChip(a));
+        else files.append(div('tag', a?.name ?? 'Attachment'));
       }
       el.append(files);
     }
@@ -384,13 +386,15 @@ export class ChatView {
     this.editing = { row, parts };
     ta.focus();
     ta.setSelectionRange(ta.value.length, ta.value.length);
-    const sync = () => { save.disabled = !ta.value.trim(); };
+    // As in LOCAL, a message with files may be sent with no text.
+    const hasFiles = Boolean(msg.attachments?.length);
+    const sync = () => { save.disabled = !hasFiles && !ta.value.trim(); };
     ta.addEventListener('input', sync);
     sync();
 
     const submit = () => {
-      const text = ta.value;
-      if (!text.trim()) return;
+      const text = ta.value.trim() ? ta.value : '';
+      if (!text && !hasFiles) return;
       this.cancelEdit();
       this.handlers.edit(this, msg, text);
     };

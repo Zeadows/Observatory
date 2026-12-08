@@ -11,7 +11,7 @@ Regenerate this list when dependencies change (see `docs/HANDOFF.md`).
 
 | Component | Version | Licence | Where |
 |---|---|---|---|
-| PDF.js (`pdfjs-dist`), Mozilla | 6.5.438 | Apache-2.0 | added in Phase 2d-2 for reading PDF attachments |
+| PDF.js (`pdfjs-dist`), Mozilla | 6.5.438 | Apache-2.0 (`app/ui/vendor/pdfjs/LICENSE`); its character maps (`cmaps/*.bcmap`) are Adobe's, BSD-3-Clause (`app/ui/vendor/pdfjs/cmaps/LICENSE`) | `app/ui/vendor/pdfjs/`: `pdf.min.mjs`, `pdf.worker.min.mjs` and `cmaps/`, copied unmodified from the npm package; used only to read the text of attached PDFs (`app/ui/js/chat/pdftext.js`) |
 
 ## Rust crates compiled into the app
 

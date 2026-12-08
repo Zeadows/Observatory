@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: core events plus Observatory's own commands (telemetry, chat, settings, diagnostics, open_external for checked web links). No shell, fs or http plugins.",
+  "description": "Main window: core events plus Observatory's own commands (telemetry, chat, settings, diagnostics, open_external for checked web links, uploads for attachments). No shell, fs or http plugins.",
   "windows": ["main"],
   "permissions": [
     "core:event:default",
@@ -27,6 +27,10 @@
     "allow-models-details",
     "allow-models-loaded",
     "allow-models-unload",
-    "allow-open-external"
+    "allow-open-external",
+    "allow-upload-add",
+    "allow-upload-text",
+    "allow-upload-image",
+    "allow-upload-delete"
   ]
 }
