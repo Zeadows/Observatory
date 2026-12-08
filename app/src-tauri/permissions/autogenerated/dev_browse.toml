@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dev-browse"
+description = "Enables the dev_browse command without any pre-configured scope."
+commands.allow = ["dev_browse"]
+
+[[permission]]
+identifier = "deny-dev-browse"
+description = "Denies the dev_browse command without any pre-configured scope."
+commands.deny = ["dev_browse"]

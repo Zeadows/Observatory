@@ -24,6 +24,29 @@ export function settingsApi(tauri) {
     unload: (name) => invoke('models_unload', { name }),
     /** { version, log_dir }: the app's version and the folder holding its log files. */
     appInfo: () => invoke('app_info'),
+    // ---- 2d-3/4: skills and Developer mode (see the contract doc, section 2d-3/4) ----
+    /** Every skill, CORE.md, the switches and what skills cost per message. */
+    skills: () => invoke('skills_list'),
+    /** { entries }: the newest 100 loads, refusals and changes. */
+    skillsAudit: () => invoke('skills_audit'),
+    /** Exactly one of { enabled }, { skill: {name, on} }, { group: {name, on} }, { reset: true }. */
+    skillsSwitch: (change) => invoke('skills_switch', { change }),
+    /** { name, group, description, body, originalName? }. */
+    skillsSave: (skill) => invoke('skills_save', { skill }),
+    /** { name, confirm }: confirm repeats the name. */
+    skillsDelete: (request) => invoke('skills_delete', { request }),
+    /** { text }: replaces CORE.md. */
+    skillsCore: (core) => invoke('skills_core', { core }),
+    /** { path } → { settings, added }. */
+    devFolderAdd: (folder) => invoke('dev_folder_add', { folder }),
+    /** { path } → { settings }. */
+    devFolderRemove: (folder) => invoke('dev_folder_remove', { folder }),
+    /** No path: the allowed folders. Otherwise { path, parent, entries, more }. */
+    devBrowse: (path) => invoke('dev_browse', path ? { path } : {}),
+    /** { path, pdf? } → { attachment }. */
+    devAttach: (file) => invoke('dev_attach', { file }),
+    /** A PDF's bytes (ArrayBuffer), for the page to read its text. */
+    devPdfBytes: (path) => invoke('dev_pdf_bytes', { path }),
   };
 }
 
@@ -75,6 +98,8 @@ export function createSettings(api) {
     /** Rejects with the plain-English reason; nothing changes then. */
     save: async (changes) => set(await api.save(changes)),
     saveModel: async (prefs) => set(await api.saveModel(prefs)),
+    /** Takes settings another command returned (skills switches, allowed folders). */
+    adopt: (s) => (s && typeof s === 'object' ? set(s) : current),
     /** Calls `fn(settings)` after every change. Returns an unsubscribe function. */
     onChange(fn) {
       listeners.add(fn);

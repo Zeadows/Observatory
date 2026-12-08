@@ -88,7 +88,7 @@ and waits only for the owner's visual acceptance:
   `settings/{prefs,store}.js`, `chat/context.js` (meter + 75 % banner), thinking chip, link
   menu. Contract: the 2d-1 section of `docs/architecture/2026-12-09-phase2c-chat-contract.md`.
   **Not yet tried against the real Ollama or in the real window** (tests use a fake Ollama;
-  renders are preview-mock only). Not ported: Usage, Skills and Developer tabs, "Delete all
+  renders are preview-mock only). Not ported: the Usage tab (Skills and Developer: see 2d-3/4), "Delete all
   chats".
 - **2d-2 built** (attachments): LOCAL's uploads in Rust (`crates/observatory-chats/src/uploads.rs`
   + `base64.rs`, stored at `%APPDATA%\local.observatory.app\uploads` in LOCAL's layout),
@@ -101,6 +101,27 @@ and waits only for the owner's visual acceptance:
   extraction, CJK character-map fetching from the worker, drag and drop and paste were checked
   only in the preview with a pdf.js stand-in. Preview flags: `+files` (with `+open`, `+preview`),
   `+attach`, `+pdfhalt`, `+drop`.
+- **2d-3 skills and 2d-4 Developer mode built** (branch `worktree-agent-a28e6e74559bb0d9e`,
+  not yet merged). Rust: `skills_store.rs` (LOCAL's store; starter skills from
+  `app/src-tauri/starter-skills/` seeded once into `<data>/skills`), `skills_session.rs`
+  (budget, `/name`, `load_skill`, audit log `<data>/skills-audit.jsonl`), `skills_service.rs`,
+  `dev_policy.rs` + `win_fs.rs` (path policy: stricter than LOCAL, see below), `dev_tools.rs`
+  (the four read-only tools), `dev_service.rs` (folders, browse, attach from folders),
+  `tool_permissions.rs`, `request_record.rs` ("What was sent", stored as `request` on each
+  reply), all wired through `skills_bridge.rs` (11 commands). The tool loop is
+  `ChatService::run_turn`. UI: `chat/{toolfmt,sentfmt}.js` (pure, tested in
+  `tests/tools.test.js`), `chat/{toolchips,sentview,devbar}.js`,
+  `settings/{ui,skillstab,devtab}.js`, `css/tools.css`. Contract: the 2d-3/4 section of the chat
+  contract. Divergences from LOCAL: the path policy accepts drive-absolute paths only and also
+  refuses device paths, alternate data streams, trailing dots or spaces inside a component,
+  hidden/system/offline files and hard links (browse hides hidden items); `read_file` refuses PDFs
+  (PDFs are attached through the page, which reads them with pdf.js); `skills_switch` takes
+  `{reset: true}`; `skills_list` adds `defaults.core` and `folder`; "Attach from folders" shows
+  whenever folders exist; the log has one "chat turn" line per request. **Not yet tried in the
+  real window or against the real Ollama with a tools model**; renders are preview-mock only.
+  The symbolic-link test skips without the privilege to create links (junction and hard-link
+  cases run). Preview flags: `+sskills`, `+sdev`, `+dev`, `+tools` (with `+open`), `+sent`,
+  `+browse`, `+skilloff`, `+skilledit`.
 - 2d: settings, attachments, skills,
   developer tools, side chat, HTML preview. Split into 2d-1 settings (+ 2c follow-ups),
   2d-2 attachments, 2d-3 skills, 2d-4 developer mode, 2d-5 side chat / HTML preview / usage /

@@ -1,0 +1,152 @@
+// Settings › Developer, ported from LOCAL's public/js/settings/developer.js: the mode (default
+// Chat), the folders the model may read (add by typed path, remove one or all), and how many
+// lookups one reply may make (default 10, with a reset). Read-only access: the model can list,
+// read, search and find files in these folders, never change them, run commands or go online.
+//
+// Live-view rule: built once; `sync()` rewrites only what changed.
+
+import { el, setText, setHidden, button, card, row, note, showNote } from './ui.js';
+import { DEFAULT_MAX_LOOKUPS, MAX_FOLDERS, lookupsValue, devState } from '../chat/toolfmt.js';
+import { addFolder, removeFolder } from '../chat/devbar.js';
+import { toast, confirmDialog } from '../chat/dialog.js';
+import { errorText } from '../chat/chatfmt.js';
+
+/**
+ * Builds the tab in `panel`. `details()` gives the default model's details (or null).
+ * Returns { sync(), refresh(), focusFolders(), focusMode() }.
+ */
+export function buildDevTab(panel, settings, { details }) {
+  let saving = false;
+
+  // ---- mode --------------------------------------------------------------------------------
+  const modeCard = card(panel, 'Mode',
+    'Developer mode lets the model look things up in the folders below while it answers. Each lookup shows as a chip on the reply, and you can see exactly what it read.');
+  const modeRow = row(modeCard, 'Mode', 'Default: Chat. You can also switch in the chat header.');
+  const seg = el('div', 'segmented');
+  seg.setAttribute('role', 'radiogroup');
+  seg.setAttribute('aria-label', 'Mode');
+  const modeButtons = [['chat', 'Chat'], ['developer', 'Developer']].map(([value, label]) => {
+    const b = el('button', null, label);
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.dataset.mode = value;
+    b.addEventListener('click', () => save({ mode: value }));
+    seg.append(b);
+    return b;
+  });
+  modeRow.control.append(seg);
+  const modeNote = note(modeCard);
+
+  // ---- folders -----------------------------------------------------------------------------
+  const folderCard = card(panel, 'Folders the model can read',
+    `Read-only. Up to ${MAX_FOLDERS} folders; never a whole drive, your user folder or a system folder. Private files (keys, .env, passwords), hidden files and links inside them are never read.`);
+  const folderList = el('ul', 'folder-list');
+  const folderEmpty = el('p', 'set-help', 'No folders yet. Until you add one, Developer mode answers like a normal chat.');
+  const folderBar = el('div', 'set-bar');
+  const folderCount = el('span', 'set-help num');
+  const removeAll = button('Remove all', 'btn btn-small');
+  const addBtn = button('Add folder', 'btn btn-small btn-primary');
+  folderBar.append(folderCount, removeAll, addBtn);
+  folderCard.append(folderList, folderEmpty, folderBar);
+  addBtn.addEventListener('click', () => addFolder(settings));
+  removeAll.addEventListener('click', async () => {
+    const list = settings.current?.allowedFolders ?? [];
+    const ok = await confirmDialog({
+      title: 'Remove every folder?',
+      message: 'The model stops reading them. Nothing on disk changes. This is also the default (no folders).',
+      confirmLabel: 'Remove all',
+    });
+    if (!ok) return;
+    for (const f of list) if (!(await removeFolder(settings, f))) break;
+  });
+
+  // ---- lookups per reply ---------------------------------------------------------------------
+  const limitCard = card(panel, 'Lookups per reply');
+  const limitRow = row(limitCard, 'Most lookups in one reply',
+    `Default: ${DEFAULT_MAX_LOOKUPS}. When the model reaches it, it is told to answer with what it has. From 1 to 50.`);
+  limitRow.row.classList.add('set-row-field');
+  const limitInput = document.createElement('input');
+  limitInput.type = 'number';
+  limitInput.className = 'set-number';
+  limitInput.min = '1';
+  limitInput.max = '50';
+  limitInput.step = '1';
+  limitInput.setAttribute('aria-label', 'Most lookups in one reply');
+  const limitReset = button(`Reset to ${DEFAULT_MAX_LOOKUPS}`, 'btn btn-small');
+  limitRow.control.classList.add('set-buttons');
+  limitRow.control.append(limitInput, limitReset);
+  const limitNote = note(limitCard);
+  limitInput.addEventListener('change', () => {
+    const n = lookupsValue(limitInput.value);
+    if (n === null) {
+      showNote(limitNote, 'Use a whole number from 1 to 50.', 'error');
+      return;
+    }
+    showNote(limitNote, null);
+    if (n !== settings.current?.maxLookups) save({ maxLookups: n });
+  });
+  limitInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') limitInput.blur();
+  });
+  limitReset.addEventListener('click', () => {
+    showNote(limitNote, null);
+    save({ maxLookups: DEFAULT_MAX_LOOKUPS });
+  });
+
+  async function save(changes) {
+    if (saving || !settings.current) return;
+    saving = true;
+    sync();
+    try {
+      await settings.save(changes);
+    } catch (err) {
+      toast(errorText(err), { kind: 'error' });
+    }
+    saving = false;
+    sync();
+  }
+
+  let folderKey = null;
+  function sync() {
+    const s = settings.current;
+    const mode = s?.mode ?? 'chat';
+    for (const b of modeButtons) {
+      b.setAttribute('aria-checked', String(mode === b.dataset.mode));
+      b.disabled = !s || saving;
+    }
+    const st = devState(s, details());
+    showNote(modeNote, st.note, st.kind === 'warn' ? 'warn' : 'info');
+    const folders = st.folders;
+    const key = folders.join('\n');
+    if (key !== folderKey) {
+      folderKey = key;
+      folderList.replaceChildren(...folders.map((f) => {
+        const li = el('li', 'folder-item');
+        li.append(el('span', 'set-path', f));
+        const rm = button('Remove', 'btn btn-small');
+        rm.setAttribute('aria-label', `Remove ${f}`);
+        rm.addEventListener('click', () => removeFolder(settings, f));
+        li.append(rm);
+        return li;
+      }));
+    }
+    setHidden(folderList, !folders.length);
+    setHidden(folderEmpty, folders.length > 0);
+    setText(folderCount, `${folders.length} of ${MAX_FOLDERS} folders`);
+    removeAll.disabled = !folders.length;
+    addBtn.disabled = !s || folders.length >= MAX_FOLDERS;
+    const max = typeof s?.maxLookups === 'number' ? s.maxLookups : DEFAULT_MAX_LOOKUPS;
+    if (document.activeElement !== limitInput) limitInput.value = String(max);
+    limitInput.disabled = !s || saving;
+    limitRow.row.classList.toggle('changed', max !== DEFAULT_MAX_LOOKUPS);
+    limitReset.disabled = !s || saving || max === DEFAULT_MAX_LOOKUPS;
+  }
+
+  sync();
+  return {
+    sync,
+    refresh: sync,
+    focusFolders: () => addBtn.focus(),
+    focusMode: () => modeButtons.find((b) => b.getAttribute('aria-checked') === 'true')?.focus(),
+  };
+}

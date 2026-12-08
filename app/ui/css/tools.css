@@ -1,0 +1,144 @@
+/* 2d-3/4: skills, Developer mode and "What was sent". Kept apart from app.css so other work
+   on the shared stylesheet does not collide. Uses the tokens in tokens.css only. */
+
+/* Chips on replies: skills loaded or refused, lookups made */
+.tool-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: var(--s2); }
+.tool-chips[hidden] { display: none; }
+.tool-chip { display: inline-flex; align-items: center; gap: 6px; max-width: min(100%, 360px); min-width: 0; padding: 3px 10px 3px 8px;
+  font: inherit; font-size: var(--t-xs); color: var(--text-2); background: var(--surface); border: 1px solid var(--border-strong);
+  border-radius: 999px; cursor: pointer; transition: border-color var(--dur) var(--ease), color var(--dur) var(--ease), background var(--dur) var(--ease); }
+.tool-chip svg.icon { flex: none; color: var(--muted); }
+.tool-chip-text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tool-chip:hover:not(:disabled) { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
+.tool-chip:focus-visible { outline: none; box-shadow: var(--focus); }
+.tool-chip.skill-chip svg.icon { color: var(--series-3); }
+.tool-chip.is-refused { border-style: dashed; color: var(--muted); }
+.tool-chip.is-refused svg.icon { color: var(--warn); }
+.tool-chip.is-running { cursor: default; color: var(--muted); }
+.tool-chip.is-running svg.icon { color: var(--accent); animation: chat-pulse 1.2s infinite ease-in-out; }
+.tool-cost { padding-top: var(--s2); border-top: 1px solid var(--border); }
+@media (prefers-reduced-motion: reduce) { .tool-chip.is-running svg.icon { animation: none; } }
+
+/* The Chat / Developer switch in the chat header */
+.mode-switch { flex: none; }
+.mode-switch button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; }
+.mode-switch button svg.icon { flex: none; }
+@media (max-width: 1000px) {
+  .mode-switch button { padding: 3px 7px; }
+  .mode-switch .mode-label { display: none; }
+  /* The switch needs room the chat title can give up (it already ends in "…"). */
+  .chat-head-tools:has(.mode-switch) { flex: none; max-width: none; }
+  .chat-head-tools:has(.mode-switch) .model-picker select { max-width: 124px; }
+}
+
+/* The folders bar above the message box (Developer mode) */
+.dev-bar { display: grid; gap: 4px; margin-bottom: var(--s2); padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--r);
+  background: var(--surface); }
+.dev-bar[hidden] { display: none; }
+.dev-bar-row { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.dev-bar-label { flex: none; font-size: var(--t-xs); font-weight: 600; color: var(--accent); }
+.dev-folders { flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.dev-folder { display: inline-flex; align-items: center; gap: 4px; flex: none; max-width: 220px; padding: 1px 2px 1px 8px;
+  border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); font-size: var(--t-xs); color: var(--text-2); }
+.dev-folder svg.icon { flex: none; color: var(--muted); }
+.dev-folder-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dev-folder-x { display: inline-grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%;
+  background: none; color: var(--muted); cursor: pointer; }
+.dev-folder-x svg.icon { width: 11px; height: 11px; }
+.dev-folder-x:hover { background: var(--surface-3); color: var(--bad); }
+.dev-none { font-size: var(--t-xs); color: var(--muted); }
+.btn-ghost { background: none; border-color: transparent; color: var(--text-2); flex: none; }
+.btn-ghost:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
+.btn svg.icon { flex: none; }
+.dev-bar-note { margin: 0; font-size: var(--t-xs); color: var(--muted); }
+.dev-bar-note.is-warn { color: var(--warn); }
+.dev-bar-note[hidden] { display: none; }
+@media (max-width: 900px) { .dev-bar-row .btn-ghost span { display: none; } }
+
+/* Attach from folders */
+.browse-dialog .preview-body { grid-template-rows: auto auto minmax(0, 1fr); }
+.browse-bar { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.browse-where { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-size: var(--t-sm); }
+.browse-list { list-style: none; margin: 0; padding: 4px; min-height: 0; max-height: 56vh; overflow: auto; border: 1px solid var(--border);
+  border-radius: var(--r-sm); background: var(--surface); scrollbar-width: thin; }
+.browse-list:empty { display: none; }
+.browse-list.is-busy { opacity: .6; pointer-events: none; }
+.browse-item { display: flex; align-items: center; gap: var(--s2); width: 100%; padding: 5px 8px; font: inherit; font-size: var(--t-sm);
+  color: var(--text); background: none; border: 0; border-radius: var(--r-sm); text-align: left; cursor: pointer; }
+.browse-item:hover { background: var(--surface-3); }
+.browse-item:focus-visible { outline: none; box-shadow: var(--focus); }
+.browse-item svg.icon { flex: none; color: var(--muted); }
+.browse-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.browse-size { flex: none; color: var(--muted); font-size: var(--t-xs); }
+
+/* "What was sent" */
+.sent-dialog { width: min(880px, calc(100vw - 48px)); }
+.sent-dialog .preview-body { display: block; overflow: auto; padding-right: 4px; scrollbar-width: thin; }
+.sent-dialog .preview-body > * + * { margin-top: var(--s4); }
+.sent-section { display: grid; gap: var(--s2); }
+.sent-title { margin: 0; font: 600 var(--t-sm) var(--font); color: var(--text); text-transform: none; }
+.sent-sub { margin: 0; font-size: var(--t-sm); color: var(--text-2); overflow-wrap: anywhere; }
+.sent-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px var(--s4); margin: 0; font-size: var(--t-sm); }
+.sent-facts dt { color: var(--muted); }
+.sent-facts dd { margin: 0; overflow-wrap: anywhere; }
+.sent-details summary { cursor: pointer; font-size: var(--t-sm); color: var(--accent); width: fit-content; }
+.sent-details summary:focus-visible { outline: none; box-shadow: var(--focus); border-radius: 4px; }
+.sent-details[open] summary { margin-bottom: var(--s2); }
+.sent-pre { max-height: 40vh; }
+.sent-messages { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.sent-msg { padding: var(--s2) var(--s3); border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); display: grid; gap: 4px; }
+.sent-msg.is-skipped { background: none; border-style: dashed; }
+.sent-msg.is-skipped .sent-line { color: var(--muted); }
+.sent-msg-head, .sent-file { display: flex; align-items: baseline; gap: var(--s2); min-width: 0; }
+.sent-who { flex: none; min-width: 48px; font-size: var(--t-xs); font-weight: 600; color: var(--text-2); }
+.sent-line { min-width: 0; font-size: var(--t-sm); color: var(--text); overflow-wrap: anywhere; }
+.sent-detail { margin: 0; font-size: var(--t-xs); color: var(--muted); overflow-wrap: anywhere; }
+.sent-file { padding-left: 56px; }
+.sent-file-name { flex: none; max-width: 40%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--t-sm); font-weight: 500; }
+.sent-msg > .sent-details { padding-left: 56px; }
+.sent-round { padding: var(--s3); border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); display: grid; gap: 4px; }
+.sent-round-head { display: flex; align-items: center; gap: var(--s2); }
+.sent-round-title { font-weight: 600; font-size: var(--t-sm); }
+.sent-calls { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 4px; }
+.sent-calls li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2); font-size: var(--t-sm); }
+.sent-calls .sent-details { flex-basis: 100%; }
+.sent-call-name { font-weight: 500; }
+.sent-args { font: var(--t-xs) var(--font-mono); color: var(--text-2); overflow-wrap: anywhere; }
+.btn-link { background: none; border-color: transparent; color: var(--accent); padding: 0 4px; }
+.btn-link:hover:not(:disabled) { background: none; text-decoration: underline; }
+@media (max-width: 900px) {
+  .sent-file, .sent-msg > .sent-details { padding-left: 0; }
+  .sent-file-name { max-width: 60%; }
+}
+
+/* Settings › Skills and Developer */
+.set-buttons { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.skill-groups { display: grid; gap: var(--s3); }
+.skill-groups[hidden] { display: none; }
+.skill-group { border: 1px solid var(--border); border-radius: var(--r-sm); padding: var(--s3); display: grid; gap: var(--s3); background: var(--bg); }
+.skill-group-row .set-label { font-weight: 600; }
+.skill-group > .set-row:first-child { border-top: 0; padding-top: 0; }
+.skill-group-skills { display: grid; gap: var(--s3); padding-left: var(--s4); border-left: 2px solid var(--border); }
+.skill-group-skills .set-row:first-child { border-top: 0; padding-top: 0; }
+.skill-slash { font-family: var(--font-mono); font-size: var(--t-sm); }
+.audit-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; max-height: 260px; overflow: auto; font-size: var(--t-xs);
+  color: var(--text-2); scrollbar-width: thin; }
+.audit-list li { padding: 2px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.audit-list li.is-refused { color: var(--warn); }
+.audit-list:empty { display: none; }
+.folder-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.folder-list[hidden] { display: none; }
+.folder-item { display: flex; align-items: center; gap: var(--s3); padding: 6px var(--s3); border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: var(--bg); }
+.folder-item .set-path { flex: 1; min-width: 0; font-size: var(--t-sm); }
+.form-dialog { width: min(720px, calc(100vw - 48px)); }
+.form-dialog .dialog-box { max-height: calc(100vh - 64px); overflow: auto; }
+.form-fields { display: grid; gap: var(--s3); }
+.form-dialog .set-textarea.mono { font: var(--t-sm)/1.55 var(--font-mono); }
+.form-count { margin: 0; }
+.form-count.is-warn { color: var(--warn); }
+@media (max-width: 900px) {
+  .skill-row { flex-wrap: wrap; }
+  .skill-row .set-control { flex-basis: 100%; justify-content: flex-start; }
+  .skill-group-skills { padding-left: var(--s2); }
+}

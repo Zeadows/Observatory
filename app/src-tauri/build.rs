@@ -29,6 +29,18 @@ const COMMANDS: &[&str] = &[
     "upload_text",
     "upload_image",
     "upload_delete",
+    // 2d-3/4: skills and Developer mode
+    "skills_list",
+    "skills_audit",
+    "skills_switch",
+    "skills_save",
+    "skills_delete",
+    "skills_core",
+    "dev_folder_add",
+    "dev_folder_remove",
+    "dev_browse",
+    "dev_attach",
+    "dev_pdf_bytes",
 ];
 
 fn main() {

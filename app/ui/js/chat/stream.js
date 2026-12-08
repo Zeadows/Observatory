@@ -24,13 +24,17 @@ export function newTurn(now = 0) {
     startedAt: now,
     firstTokenAt: null,
     saved: null,
+    skills: [],
+    lookups: [],
   };
 }
 
 /**
  * Applies one channel message to `turn` (mutated and returned as `changed`).
  * Returns the parts the view must update: a Set of 'start' | 'text' | 'thinking' | 'status' |
- * 'finished' | 'saved'. Unknown event types (e.g. tool_call in 2c) change nothing.
+ * 'finished' | 'saved' | 'tools'. Unknown event types change nothing. 'skill' and 'lookup' (2d-3/4)
+ * add a chip record; a lookup arrives twice with the same id (running, then done) and is
+ * replaced in place.
  */
 export function applyEvent(turn, ev, now = 0) {
   const changed = new Set();
@@ -77,6 +81,20 @@ export function applyEvent(turn, ev, now = 0) {
       }
       changed.add('text');
       break;
+    case 'skill':
+      if (!ev.skill || typeof ev.skill !== 'object') break;
+      turn.skills.push(ev.skill);
+      changed.add('tools');
+      break;
+    case 'lookup': {
+      const l = ev.lookup;
+      if (!l || typeof l !== 'object') break;
+      const i = turn.lookups.findIndex((x) => x.id === l.id);
+      if (i >= 0) turn.lookups[i] = l;
+      else turn.lookups.push(l);
+      changed.add('tools');
+      break;
+    }
     case 'usage':
       turn.stats = ev.stats ?? turn.stats;
       break;
@@ -132,6 +150,8 @@ export function liveMessage(turn, { model = null, interrupted = false } = {}) {
     error: turn.error,
     stats: turn.stats,
     interrupted,
+    ...(turn.skills.length ? { skills: turn.skills } : {}),
+    ...(turn.lookups.length ? { lookups: turn.lookups.filter((l) => l.status !== 'running') } : {}),
   };
 }
 

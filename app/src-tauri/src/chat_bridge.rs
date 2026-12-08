@@ -33,6 +33,12 @@ impl ChatState {
             ChatService::new(store, settings, client, StreamConfig::default()).with_logger(log);
         // LOCAL's start-up clean-up: attached a day ago and never sent. Not fatal.
         let _ = service.uploads().clean_unsent();
+        // The skills folder starts with LOCAL's starter skills (only when it does not exist).
+        if let Err(e) = crate::skills_store::seed_starters(&data_dir.join("skills")) {
+            applog::info(&format!(
+                "skills: could not create the starter skills ({e})"
+            ));
+        }
         Ok(Self(Arc::new(service)))
     }
 

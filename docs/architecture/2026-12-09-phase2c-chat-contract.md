@@ -247,3 +247,96 @@ error (unchanged since 2c).
 - Thumbnails (tray, messages, preview) are drawn on a `<canvas>` from `upload_image` bytes;
   nothing is loaded from a URL, and nothing in model text can load an image.
 - Preview: `upload_text` for text and PDFs, the image itself for images, in LOCAL's wording.
+
+## Phase 2d-3/4: skills, Developer mode and "What was sent" (added 2026-12-09)
+
+**Scope:** LOCAL's skills (`server/skills/{store,session,audit}.js`, `routes/skills.js`,
+`public/js/skills.js`, `public/js/settings/skills.js`) and Developer mode
+(`server/developer/{policy,tools}.js`, `routes/developer.js`, `public/js/developer.js`,
+`public/js/settings/developer.js`), plus Observatory's own record of exactly what each reply
+sent (principle 9). Code: `app/src-tauri/src/skills_{store,session,service,bridge}.rs`,
+`dev_{policy,tools,service}.rs`, `tool_permissions.rs`, `win_fs.rs`, `request_record.rs`; the
+loop is `ChatService::run_turn`. Page: `app/ui/js/chat/{toolfmt,toolchips,sentfmt,sentview,devbar}.js`,
+`app/ui/js/settings/{ui,skillstab,devtab}.js`, `app/ui/css/tools.css`.
+
+### Storage
+
+- Skills: `<app data dir>/skills/<group>/<name>/SKILL.md` (front matter `name`, `description`,
+  `group`, then the body) and `<app data dir>/skills/CORE.md`, LOCAL's layout. The starter skills
+  (`app/src-tauri/starter-skills/`) are copied in once, when the folder does not exist yet.
+- Audit: `<app data dir>/skills-audit.jsonl`, one JSON line per load, refusal or change (`at`
+  first), moved to `skills-audit.old.jsonl` at 512 KB (one old copy). Never holds skill text or message text.
+- Settings (LOCAL's keys): `mode: "chat" | "developer"` (default `"chat"`), `allowedFolders:
+  string[]` (default `[]`, at most 20), `maxLookups` (1–50, default 10), `skills: { enabled:
+  bool, off: string[], offGroups: string[] }` (default `{ enabled: true, off: [], offGroups: [] }`).
+  `settings_save` now also takes `mode` and `maxLookups`.
+
+### Commands
+
+| Command | Args | Returns |
+|---|---|---|
+| `skills_list` | – | LOCAL's `GET /api/skills`: `{ enabled, prefs, core: {text,tokens,words}\|null, skills: [{name, group, description, tokens, text, on}], problems: [{path, reason}], perMessage: {core, index, total, indexText}, limits: {contextLimit, budget, share, headroom, maxLoadsPerReply, loadSkillTool, estimate}, defaults: {core}, folder }` (`defaults` and `folder` are Observatory's) |
+| `skills_audit` | – | `{ entries }`, the newest 100, newest first |
+| `skills_switch` | `{ change }`: exactly one of `{enabled}`, `{skill:{name,on}}`, `{group:{name,on}}`, `{reset:true}` (Observatory's: everything back on) | `{ settings }` |
+| `skills_save` | `{ skill: {name, group, description, body, originalName?} }` | `{ skill: {name, group, description, tokens} }`; a renamed skill keeps its off switch |
+| `skills_delete` | `{ request: {name, confirm} }` (`confirm` repeats the name) | `{ deleted }` |
+| `skills_core` | `{ core: {text} }` | `{ core }` |
+| `dev_folder_add` | `{ folder: {path} }` | `{ settings, added }`; refusals in LOCAL's words ("Up to 20 folders.", drive roots, system and user folders, …) |
+| `dev_folder_remove` | `{ folder: {path} }` | `{ settings }` |
+| `dev_browse` | `{ path? }` | no path: `{ path: null, parent: null, entries }` (the allowed folders); else `{ path, parent, entries: [{name, path, type: "folder"\|"file", size?}], more }`, folders first, at most 1,000; `parent` is null at an allowed root. Links, hidden or system items, cloud placeholders and private names are never listed |
+| `dev_attach` | `{ file: {path, pdf?} }` | `{ attachment: AttachmentMeta }` (as `upload_add`; a PDF needs `pdf` text read in the page) |
+| `dev_pdf_bytes` | `{ path }` | a PDF's bytes (`ArrayBuffer`) for the page to read with pdf.js; anything else: "That is not a PDF." |
+
+### `/name` and the tool loop
+
+- A message starting with `/name` loads that skill before anything is saved; an unknown,
+  switched-off or over-budget skill refuses the send with LOCAL's text and nothing is written.
+  The model gets the message with `/name` removed; the stored message keeps what you typed.
+- With skills on and a model with the `tools` capability, `load_skill` is offered (at most 3
+  loads per reply, within 35 % of the context). In Developer mode with at least one allowed
+  folder and a tools model, the four read-only tools are offered too (`list_folder`,
+  `read_file`, `search_text`, `find_files`), at most `maxLookups` per reply.
+- Rounds as LOCAL: ask, answer each call (only tools offered in that request; in Chat mode file
+  tools never run; over the limit the model gets "Lookup limit reached (N per reply). Answer now
+  with what you have."), ask again; stop when there are no calls or after `maxLookups + 3`
+  rounds, the last request offering no tools.
+
+### Stream events (added)
+
+- `{ type: "skill", skill: SkillRecord }` once per skill loaded or refused, where
+  `SkillRecord = { name, via: "slash"|"tool", status: "loaded"|"refused", reason?, tokens?, group?, text? }`
+  (`text` is exactly what the model got).
+- `{ type: "lookup", lookup }` twice per lookup with the same `id`: first
+  `{ id, tool, args, status: "running" }`, then `{ id, tool, args, ok, path, summary, output, status: "done" }`
+  (`output` cut to 20,000 characters).
+- The page sees one turn per reply: one `turn_started`, one `turn_finished` at the end (the
+  stats of the last request that succeeded), and a `"\n\n"` text delta between rounds when needed.
+
+### Stored reply (added keys, LOCAL's order)
+
+After `stats`: `mode: "developer"` (only in Developer mode), `lookups` (when any), `skills`
+(when any), `skillCost: { core, index, loaded, budget, contextLimit, note? }` (when skills were
+on), then Observatory's `request` (below). LOCAL ignores keys it does not know.
+
+### `request`: what was sent (Observatory's, principle 9)
+
+```
+{ version: 1, startedAt, model, mode, think, options, contextLimit,
+  system: { text, chars, parts: [{label, chars}], note, textTrimmed? },
+  messages: [{ id, role, chars, same? | ownChars + sentHead, note?, skipped?, attachments?, images? }],
+  rounds: [{ toolsOffered, extraMessages, toolCalls: [{name, args}],
+             results: [{ tool, lookupId | skill | limit, status, chars, head }],
+             ms, firstTokenMs, loadMs, promptTokens, outputTokens, finish }],
+  totalMs, messagesLeftOut?, trimmed? }
+```
+
+- Never holds attachment bytes or base64. A text or PDF attachment appears as
+  `{ id, name, kind, chars, head, truncated }` with `head` its first 200 characters; an image as
+  `{ id, name, kind: "image", sent }`. A message whose sent copy differs from the stored text
+  keeps only `sentHead` (200 characters). Tool results keep `head` (200); the full lookup output
+  is in `lookups`, the full skill text in `skills`.
+- At most 256 KB. When bigger it is trimmed in this order: file and result starts, the system
+  prompt's text (to 20,000 characters, `textTrimmed`), the oldest messages (`messagesLeftOut`),
+  tool call arguments, then a summary only; `trimmed` says what was cut.
+- The page shows it from the reply's eye button ("What was sent"); replies without it say the
+  reply predates the record.

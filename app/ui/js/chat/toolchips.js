@@ -1,0 +1,172 @@
+// Skill and lookup chips on replies, ported from LOCAL's public/js/skills.js and the lookup part
+// of developer.js. Click one to see exactly what the model got. Text nodes only: skill text and
+// file text are shown as plain text, never as HTML.
+
+import { svgIcon } from '../icons.js';
+import {
+  lookupChipText, lookupTitle, argsText, skillChipText, skillChipTitle, skillHow, costText,
+} from './toolfmt.js';
+
+/** Outline icons (24 × 24) for skills and Developer mode. */
+export const TOOL_ICONS = {
+  chat: ['M4 5h16v11H9l-5 4z'],
+  folder: ['M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2h9A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5Z'],
+  file: ['M14 3H6v18h12V7Z', 'M14 3v4h4'],
+  search: ['M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z', 'M20 20l-4-4'],
+  book: ['M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5Z', 'M4 20.5A2.5 2.5 0 0 1 6.5 18H20v3H6.5A2.5 2.5 0 0 1 4 20.5Z'],
+  code: ['M8 8l-4 4 4 4', 'M16 8l4 4-4 4', 'M13.5 5l-3 14'],
+  plus: ['M12 5v14', 'M5 12h14'],
+  eye: ['M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z', 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z'],
+  close: ['M6 6l12 12', 'M18 6 6 18'],
+  up: ['M12 19V5', 'M6 11l6-6 6 6'],
+  alert: ['M12 8v5', 'M12 16.5v.5', 'M10.3 3.9 2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z'],
+};
+
+const LOOKUP_ICON = { list_folder: 'folder', read_file: 'file', search_text: 'search', find_files: 'search' };
+
+export function toolIcon(name, size = 'sm') {
+  const svg = svgIcon(TOOL_ICONS[name] ?? []);
+  svg.classList.add(`icon-${size}`);
+  return svg;
+}
+
+export function el(tag, className, text) {
+  const e = document.createElement(tag);
+  if (className) e.className = className;
+  if (text !== undefined && text !== null) e.textContent = text;
+  return e;
+}
+
+/**
+ * A preview-style dialog (the attachment preview's look): title, a line under it, a close
+ * button and a scrolling body. Removed from the page when closed.
+ */
+export function previewShell(title, subtitle, { className = '' } = {}) {
+  const dlg = el('dialog', `dialog preview-dialog ${className}`.trim());
+  const box = el('div', 'dialog-box');
+  const head = el('div', 'preview-head');
+  const titles = el('div', 'preview-titles');
+  titles.append(el('h2', null, title));
+  const sub = el('p', 'preview-sub', subtitle ?? '');
+  sub.hidden = !subtitle;
+  titles.append(sub);
+  const close = el('button', 'icon-btn small');
+  close.type = 'button';
+  close.title = 'Close';
+  close.setAttribute('aria-label', 'Close');
+  close.append(toolIcon('close'));
+  close.addEventListener('click', () => dlg.close());
+  head.append(titles, close);
+  const body = el('div', 'preview-body');
+  box.append(head, body);
+  dlg.append(box);
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+  dlg.addEventListener('close', () => dlg.remove());
+  document.body.append(dlg);
+  return { dlg, body, sub, close };
+}
+
+function textBlock(text) {
+  const pre = el('pre', 'preview-text', text ?? '');
+  pre.tabIndex = 0;
+  return pre;
+}
+
+export function lookupDialog(l) {
+  const { dlg, body, close } = previewShell(lookupTitle(l), `Asked for: ${argsText(l.args)}`);
+  body.append(
+    el('p', 'preview-note', l.ok ? 'This is exactly what the model was given (read-only):' : 'Nothing was read. The model was told:'),
+    textBlock(l.output || ''),
+  );
+  if (typeof l.output === 'string' && l.output.length >= 20000) {
+    body.append(el('p', 'preview-note', 'Only the first 20,000 characters are kept with the reply.'));
+  }
+  dlg.showModal();
+  close.focus();
+}
+
+export function skillDialog(s, cost) {
+  const { dlg, body, close } = previewShell(`Skill: ${s.name}${s.status === 'refused' ? ' (not loaded)' : ''}`, skillHow(s));
+  if (s.status === 'loaded') {
+    body.append(
+      el('p', 'preview-note', 'This is exactly the skill text the model got for this reply. It is guidance only: it gives the model no tools, files or permissions.'),
+      textBlock(s.text || ''),
+    );
+  } else {
+    body.append(el('p', 'preview-note', `Nothing was loaded. Reason: ${s.reason || 'refused'}.`));
+  }
+  if (cost) body.append(el('p', 'preview-note tool-cost', `Skills in this reply: ${costText(cost)}`));
+  dlg.showModal();
+  close.focus();
+}
+
+/** A lookup chip; `running` ones can't be opened yet. */
+export function lookupChip(l) {
+  const b = el('button', 'tool-chip');
+  b.type = 'button';
+  const running = l.status === 'running';
+  b.classList.toggle('is-running', running);
+  b.classList.toggle('is-refused', !running && !l.ok);
+  b.append(toolIcon(LOOKUP_ICON[l.tool] || 'alert'), el('span', 'tool-chip-text', lookupChipText(l)));
+  if (running) b.disabled = true;
+  else {
+    b.title = 'See exactly what the model read';
+    b.addEventListener('click', () => lookupDialog(l));
+  }
+  return b;
+}
+
+export function skillChip(s, cost) {
+  const b = el('button', 'tool-chip skill-chip');
+  b.type = 'button';
+  b.classList.toggle('is-refused', s.status !== 'loaded');
+  b.append(toolIcon('book'), el('span', 'tool-chip-text', skillChipText(s)));
+  b.title = skillChipTitle(s);
+  b.addEventListener('click', () => skillDialog(s, cost));
+  return b;
+}
+
+/** The chips row for a stored reply, or null when it used no skills or lookups. */
+export function chipsRow(msg) {
+  const skills = Array.isArray(msg.skills) ? msg.skills : [];
+  const lookups = Array.isArray(msg.lookups) ? msg.lookups : [];
+  if (!skills.length && !lookups.length) return null;
+  const row = el('div', 'tool-chips');
+  for (const s of skills) row.append(skillChip(s, msg.skillCost ?? null));
+  for (const l of lookups) row.append(lookupChip(l));
+  return row;
+}
+
+/**
+ * The chips of the reply being written. `update(turn)` rebuilds only a chip whose record
+ * changed (a lookup goes from running to done); new ones are appended.
+ */
+export class LiveChips {
+  constructor() {
+    this.el = el('div', 'tool-chips');
+    this.el.hidden = true;
+    this.skillEls = [];
+    this.lookupEls = new Map(); // id → { status, el }
+  }
+
+  update(turn) {
+    const skills = turn.skills ?? [];
+    const lookups = turn.lookups ?? [];
+    for (let i = this.skillEls.length; i < skills.length; i++) {
+      const chip = skillChip(skills[i], null);
+      this.skillEls.push(chip);
+      const firstLookup = this.lookupEls.values().next().value?.el ?? null;
+      this.el.insertBefore(chip, firstLookup);
+    }
+    for (const l of lookups) {
+      const known = this.lookupEls.get(l.id);
+      if (known && known.status === l.status) continue;
+      const chip = lookupChip(l);
+      if (known) known.el.replaceWith(chip);
+      else this.el.append(chip);
+      this.lookupEls.set(l.id, { status: l.status, el: chip });
+    }
+    const empty = !skills.length && !lookups.length;
+    if (this.el.hidden !== empty) this.el.hidden = empty;
+  }
+}

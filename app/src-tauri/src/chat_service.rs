@@ -20,7 +20,15 @@
 //! `<data>/uploads`.
 
 use crate::applog::Logger;
+use crate::dev_tools::{self, js_slice};
+use crate::request_record::{self, RequestRecord, Round};
 use crate::settings_service::{Setup, resolve_setup};
+use crate::skills_session::{
+    LOAD_SKILL, MAX_LOADS_PER_REPLY, SkillAudit, SkillSession, Where, load_skill_definition,
+    prepare_skills, strip_slash,
+};
+use crate::skills_store::SkillStore;
+use crate::tool_permissions::assert_request_allowed;
 use crate::upload_service::{self, ALREADY_SENT, MISSING};
 use observatory_chats::{
     AssistantReply, Chat, ChatError, ChatStore, ChatSummary, JsonObject, JsonValue, Message,
@@ -28,8 +36,8 @@ use observatory_chats::{
     new_message_id, now_iso,
 };
 use observatory_ollama::{
-    CancelToken, ChatEvent, ChatRequestInput, FinishReason, OllamaClient, OllamaError,
-    StreamConfig, TurnStats, build_chat_request,
+    CancelToken, ChatEvent, ChatRequestInput, FinishReason, HistoryMessage, OllamaClient,
+    OllamaError, StreamConfig, TurnStats, build_chat_request,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -129,6 +137,8 @@ struct TurnPlan {
     guard: TurnGuard,
     user_message: Option<Message>,
     replaced_id: Option<String>,
+    /// Skills for this reply (a `/name` was checked before anything was saved).
+    skills: SkillSession,
 }
 
 pub struct ChatService {
@@ -140,6 +150,10 @@ pub struct ChatService {
     running: Running,
     /// Where turns are logged (ids, model, timings, counts; never any text).
     log: Option<Arc<Logger>>,
+    /// `<data>/skills`, re-read for every reply.
+    skills: Arc<SkillStore>,
+    /// `<data>/skills-audit.jsonl`.
+    audit: Arc<SkillAudit>,
 }
 
 fn store_error(e: ChatError) -> String {
@@ -257,7 +271,7 @@ pub fn extra_stats_object(stats: &TurnStats) -> JsonObject {
 }
 
 /// `n.toLocaleString('en-GB')` for whole numbers: `8,192`.
-fn en_gb(n: u64) -> String {
+pub(crate) fn en_gb(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -303,10 +317,13 @@ impl ChatService {
         config: StreamConfig,
     ) -> Self {
         // `<data>/chats` → `<data>/uploads`, as LOCAL keeps them.
-        let uploads = UploadStore::new(store.dir().parent().unwrap_or(store.dir()));
+        let data_dir = store.dir().parent().unwrap_or(store.dir()).to_path_buf();
+        let uploads = UploadStore::new(&data_dir);
         Self {
             store,
             uploads,
+            skills: Arc::new(SkillStore::new(data_dir.join("skills"))),
+            audit: Arc::new(SkillAudit::new(&data_dir)),
             settings,
             client,
             config,
@@ -329,6 +346,20 @@ impl ChatService {
     /// Attached files (the upload commands use the same store).
     pub fn uploads(&self) -> &UploadStore {
         &self.uploads
+    }
+
+    /// The skills folder and audit log (the Skills page uses the same ones).
+    pub fn skills_parts(&self) -> (Arc<SkillStore>, Arc<SkillAudit>) {
+        (Arc::clone(&self.skills), Arc::clone(&self.audit))
+    }
+
+    /// The settings and Ollama (the Skills and Developer pages use the same ones).
+    pub fn settings_store(&self) -> Arc<SettingsStore> {
+        Arc::clone(&self.settings)
+    }
+
+    pub fn client(&self) -> OllamaClient {
+        self.client.clone()
     }
 
     // ---- Models and the chat list -------------------------------------------------------
@@ -496,6 +527,8 @@ impl ChatService {
         let files = upload_service::resolve_new(&self.uploads, attachments)?;
         check_message(content, !files.is_empty())?;
         let setup = self.resolve_model(model)?;
+        // A /name that isn't a turned-on skill is refused before anything is saved.
+        let skills = self.skills_for(&setup, content, chat_id)?;
         let chat = match chat_id {
             None => self
                 .store
@@ -544,6 +577,7 @@ impl ChatService {
                 guard,
                 user_message: Some(message),
                 replaced_id: None,
+                skills,
             },
             sink,
         )
@@ -563,6 +597,7 @@ impl ChatService {
             return Err("Invalid message id".to_owned());
         }
         let setup = self.resolve_model(model)?;
+        let skills = self.skills_for(&setup, content, Some(chat_id))?;
         let guard = self.claim(chat_id)?;
         let mut problem: Option<String> = None;
         let mut new_message: Option<Message> = None;
@@ -601,6 +636,7 @@ impl ChatService {
                 guard,
                 user_message: new_message,
                 replaced_id: Some(message_id.to_owned()),
+                skills,
             },
             sink,
         )
@@ -615,9 +651,19 @@ impl ChatService {
     ) -> Result<Value, String> {
         check_chat_id(chat_id)?;
         let setup = self.resolve_model(model)?;
-        if self.store.get(chat_id).map_err(store_error)?.is_none() {
-            return Err(NOT_FOUND.to_owned());
-        }
+        let existing = self
+            .store
+            .get(chat_id)
+            .map_err(store_error)?
+            .ok_or_else(|| NOT_FOUND.to_owned())?;
+        let last_user_text = existing
+            .messages()
+            .iter()
+            .rev()
+            .find(|m| m.role() == "user")
+            .map(|m| m.content().to_owned())
+            .unwrap_or_default();
+        let skills = self.skills_for(&setup, &last_user_text, Some(chat_id))?;
         let guard = self.claim(chat_id)?;
         let mut problem = false;
         let mut removed_id: Option<String> = None;
@@ -650,56 +696,176 @@ impl ChatService {
                 guard,
                 user_message: None,
                 replaced_id: removed_id,
+                skills,
             },
             sink,
         )
     }
 
-    /// Sends `start`, then streams and saves the reply on its own thread.
-    fn start_turn(self: &Arc<Self>, plan: TurnPlan, mut sink: Sink) -> Result<Value, String> {
-        let setup = &plan.setup;
+    /// Sets up skills for a reply (LOCAL's `skillsFor`): a `/name` that isn't a turned-on skill
+    /// is refused here, before anything is saved.
+    fn skills_for(
+        &self,
+        setup: &Setup,
+        slash_text: &str,
+        chat_id: Option<&str>,
+    ) -> Result<SkillSession, String> {
+        prepare_skills(
+            &self.skills,
+            Some(Arc::clone(&self.audit)),
+            &setup.settings,
+            setup.details.tools,
+            setup.context_limit,
+            Some(slash_text),
+            Where {
+                place: "chat".to_owned(),
+                chat_id: chat_id.filter(|id| is_valid_chat_id(id)).map(str::to_owned),
+                model: setup.details.name.clone(),
+                mode: if setup.developer { "developer" } else { "chat" }.to_owned(),
+            },
+        )
+    }
+
+    /// One request of a reply (LOCAL's `makeRequest`), checked against what the mode allows.
+    fn make_request(
+        run: &TurnRun,
+        extra: &[Value],
+        dev_tools: bool,
+        skill_tool: bool,
+    ) -> Result<Value, String> {
+        let setup = &run.setup;
+        let mut tools = if dev_tools {
+            dev_tools::tool_definitions()
+        } else {
+            Vec::new()
+        };
+        if skill_tool {
+            tools.push(load_skill_definition(&run.skills.names()));
+        }
         let request = build_chat_request(&ChatRequestInput {
             model: setup.details.name.clone(),
-            history: upload_service::expand_history(
-                &self.uploads,
-                &plan.chat,
-                setup.details.vision,
-            ),
-            system_prompt: Some(setup.system_prompt.clone()),
+            history: run.history.clone(),
+            system_prompt: Some(run.system_prompt.clone()),
             think: setup.think,
             supports_thinking: setup.details.thinking,
             options: setup.options.clone(),
-            ..ChatRequestInput::default()
+            tools,
+            extra_messages: extra.to_vec(),
         });
-        let assistant_id = new_message_id();
+        let mode = if setup.developer { "developer" } else { "chat" };
+        assert_request_allowed(mode, &request, run.skills.active())?;
+        Ok(request)
+    }
+
+    /// Sends `start` (and any `/name` skill record), then streams and saves the reply on its
+    /// own thread. LOCAL's `generate` up to its first request.
+    fn start_turn(self: &Arc<Self>, plan: TurnPlan, mut sink: Sink) -> Result<Value, String> {
+        let TurnPlan {
+            chat,
+            setup,
+            guard,
+            user_message,
+            replaced_id,
+            mut skills,
+        } = plan;
+        let started_at = now_iso();
+        // The model's copy of the last user message loses its /name prefix (the saved one
+        // keeps it).
+        let mut model_copy = chat.clone();
+        if let Some(slash) = skills.slash.clone()
+            && let Some(last) = model_copy
+                .messages_mut()
+                .iter_mut()
+                .rev()
+                .find(|m| m.role() == "user")
+        {
+            let stripped = strip_slash(last.content(), &slash);
+            last.set_content(&stripped);
+        }
+        let history =
+            upload_service::expand_history(&self.uploads, &model_copy, setup.details.vision);
+
+        // Budget first: the chat so far, then /name's skill only if it fits.
+        let base_chars = chars_of_history(&history) + js_len(&compose_system_prompt(&setup, ""));
+        skills.place.chat_id = Some(chat.id().to_owned());
+        skills.fit_chat(base_chars); // a nearly full chat drops the skill list, then CORE
+        if let Some(slash) = skills.slash.clone() {
+            skills.load_by_slash(&slash.name);
+        }
+        let skill_block = skills.system_block();
+        let system_prompt = compose_system_prompt(&setup, &skill_block);
+
+        let mut parts = Vec::new();
+        if setup.developer {
+            parts.push((
+                "Developer mode".to_owned(),
+                js_len(&developer_lines(&setup.folders, setup.max_lookups)),
+            ));
+        }
+        parts.extend(skills.block_parts());
+        if !setup.system_prompt.is_empty() {
+            parts.push((
+                "Your custom instructions".to_owned(),
+                js_len(&setup.system_prompt),
+            ));
+        }
+        let record = RequestRecord {
+            started_at: started_at.clone(),
+            model: setup.details.name.clone(),
+            think: setup.details.thinking.then_some(setup.think),
+            options: setup.options.clone(),
+            mode: if setup.developer { "developer" } else { "chat" }.to_owned(),
+            system_text: system_prompt.clone(),
+            system_parts: parts,
+            system_note: skills.trimmed().map(str::to_owned),
+            messages: request_record::describe_messages(
+                &chat,
+                &history,
+                &self.uploads,
+                setup.details.vision,
+            ),
+            context_limit: setup.context_limit,
+            ..RequestRecord::default()
+        };
+        let dev = setup.developer;
+        let skill_tool = skills.can_offer_tool();
+        let mut run = TurnRun {
+            chat_id: chat.id().to_owned(),
+            history,
+            system_prompt,
+            base_chars,
+            setup,
+            skills,
+            record,
+            started_at,
+            assistant_id: new_message_id(),
+            request: Value::Null,
+        };
+        // Built up front so a refused request fails before streaming.
+        run.request = Self::make_request(&run, &[], dev, skill_tool)?;
+
         let start = json!({
             "type": "start",
-            "chat": summary_of(&plan.chat),
-            "userMessage": plan.user_message.as_ref().map(message_json),
-            "replacedId": plan.replaced_id,
-            "assistantId": assistant_id,
+            "chat": summary_of(&chat),
+            "userMessage": user_message.as_ref().map(message_json),
+            "replacedId": replaced_id,
+            "assistantId": run.assistant_id,
         });
         sink(start.clone());
+        for record in &run.skills.records {
+            // /name, before the answer.
+            sink(json!({ "type": "skill", "skill": record_json(record) }));
+        }
         let service = Arc::clone(self);
-        let chat_id = plan.chat.id().to_owned();
         std::thread::Builder::new()
             .name("chat-turn".to_owned())
-            .spawn(move || {
-                service.run_turn(
-                    &chat_id,
-                    &request,
-                    plan.setup,
-                    plan.guard,
-                    assistant_id,
-                    sink,
-                );
-            })
+            .spawn(move || service.run_turn(run, guard, sink))
             .map_err(|e| format!("Could not start the reply: {e}"))?;
         Ok(start)
     }
 
-    /// One log line per turn: ids, how it ended, timings and token counts. Never the text of
-    /// the message or the reply, and for a failure only its kind.
+    /// One log line per request: ids, how it ended, timings and token counts. Never the text
+    /// of the message or the reply, and for a failure only its kind.
     fn log_turn(
         &self,
         chat_id: &str,
@@ -736,53 +902,251 @@ impl ChatService {
         }
     }
 
-    fn run_turn(
-        &self,
-        chat_id: &str,
-        request: &Value,
-        setup: Setup,
-        guard: TurnGuard,
-        assistant_id: String,
-        mut sink: Sink,
-    ) {
-        let started_at = now_iso();
+    /// LOCAL's `generate` from the first request: ask, run any read-only lookups or skill loads
+    /// the model requests, ask again, until it answers. After the limits it is asked once more
+    /// without tools, so it must answer. Then the reply is saved.
+    fn run_turn(&self, mut run: TurnRun, guard: TurnGuard, mut sink: Sink) {
         let started = Instant::now();
+        let cancel = guard.cancel.clone();
         let mut content = String::new();
         let mut thinking = String::new();
-        let outcome = self
-            .client
-            .stream_chat(request, &guard.cancel, &self.config, |event| {
-                match &event {
-                    ChatEvent::TextDelta { text } => content.push_str(text),
-                    ChatEvent::ReasoningDelta { text } => thinking.push_str(text),
-                    _ => {}
+        let mut lookups: Vec<JsonValue> = Vec::new();
+        let mut extra: Vec<Value> = Vec::new();
+        let mut last_good: Option<TurnStats> = None;
+        let mut stopped = false;
+        let mut error: Option<String> = None;
+        let mut final_reason = FinishReason::Completed;
+        let mut final_stats = TurnStats::default();
+        let with_tools = run.request.get("tools").is_some();
+        let max_lookups = usize::try_from(run.setup.max_lookups).unwrap_or(usize::MAX);
+        let mut current = std::mem::take(&mut run.request);
+
+        for round_no in 0usize.. {
+            let round_started = Instant::now();
+            let mut round = Round {
+                tools_offered: current
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .map(|t| request_record::tool_names(t))
+                    .unwrap_or_default(),
+                extra_messages: extra.len(),
+                ..Round::default()
+            };
+            let mut calls: Vec<(String, Value)> = Vec::new();
+            let outcome = self
+                .client
+                .stream_chat(&current, &cancel, &self.config, |event| match &event {
+                    // One turn for the page, however many requests it takes.
+                    ChatEvent::TurnStarted if round_no > 0 => {}
+                    ChatEvent::TurnFinished { .. } => {}
+                    ChatEvent::ToolCall { name, arguments } => {
+                        calls.push((name.clone(), arguments.clone()));
+                    }
+                    _ => {
+                        match &event {
+                            ChatEvent::TextDelta { text } => content.push_str(text),
+                            ChatEvent::ReasoningDelta { text } => thinking.push_str(text),
+                            _ => {}
+                        }
+                        sink(serde_json::to_value(&event).unwrap_or(Value::Null));
+                    }
+                });
+            self.log_turn(
+                &run.chat_id,
+                &run.setup.details.name,
+                round_started.elapsed().as_millis(),
+                &outcome,
+            );
+            round.ms = millis(round_started);
+            round.stats = Some(outcome.stats.clone());
+            round.finish = Some(outcome.reason);
+            round.tool_calls = calls
+                .iter()
+                .map(|(n, a)| request_record::call_value(n, a))
+                .collect();
+            final_reason = outcome.reason;
+            final_stats = outcome.stats.clone();
+            match outcome.reason {
+                FinishReason::Completed | FinishReason::MaxTokens => {
+                    last_good = Some(outcome.stats.clone());
                 }
-                sink(serde_json::to_value(&event).unwrap_or(Value::Null));
-            });
-
-        self.log_turn(
-            chat_id,
-            &setup.details.name,
-            started.elapsed().as_millis(),
-            &outcome,
-        );
-
-        // As LOCAL: stats only when Ollama finished the reply; a stop keeps the partial text.
-        let context_limit = setup.context_limit;
-        let details = setup.details;
-        let (stopped, error, stats) = match outcome.reason {
-            FinishReason::Completed | FinishReason::MaxTokens => {
-                (false, None, Some(stats_object(&outcome.stats)))
+                FinishReason::Cancelled => stopped = true,
+                FinishReason::Failed => {
+                    error = Some(failure_text(
+                        outcome.error.as_ref(),
+                        run.setup.context_limit,
+                    ));
+                }
             }
-            FinishReason::Cancelled => (true, None, None),
-            FinishReason::Failed => (
-                false,
-                Some(failure_text(outcome.error.as_ref(), context_limit)),
-                None,
-            ),
-        };
-        let message = Message::assistant(AssistantReply {
-            id: assistant_id,
+            if stopped || error.is_some() {
+                run.record.rounds.push(round);
+                break;
+            }
+            if !with_tools || calls.is_empty() || round_no > max_lookups + MAX_LOADS_PER_REPLY {
+                run.record.rounds.push(round);
+                break;
+            }
+
+            let offered = round.tools_offered.clone();
+            let calls: Vec<(String, Value)> = calls
+                .into_iter()
+                .map(|(name, args)| (name, parse_arguments(args)))
+                .collect();
+            // Only tools offered in THIS request are answered; anything else is refused.
+            let known: Vec<&(String, Value)> = calls
+                .iter()
+                .filter(|(name, _)| offered.contains(name))
+                .collect();
+            if !known.is_empty() {
+                extra.push(json!({
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": known.iter().map(|(name, args)| json!({ "function": { "name": name, "arguments": args } })).collect::<Vec<_>>(),
+                }));
+            }
+            let known_count = known.len();
+            let skill_offered = offered.iter().any(|n| n == LOAD_SKILL);
+            for (name, args) in &calls {
+                if name == LOAD_SKILL {
+                    // Never a file read: a name from the list in, that skill's text out.
+                    let answer = if skill_offered {
+                        run.skills.load_by_tool(args)
+                    } else {
+                        run.skills.refuse_tool(args, SKILL_NOT_OFFERED)
+                    };
+                    sink(json!({ "type": "skill", "skill": record_json(&answer.record) }));
+                    let skill_name = answer
+                        .record
+                        .get("name")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("?")
+                        .to_owned();
+                    let status = answer
+                        .record
+                        .get("status")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("refused")
+                        .to_owned();
+                    round.results.push(request_record::result_value(
+                        LOAD_SKILL,
+                        ("skill", &skill_name),
+                        &status,
+                        &answer.output,
+                    ));
+                    if skill_offered {
+                        extra.push(json!({ "role": "tool", "tool_name": LOAD_SKILL, "content": answer.output }));
+                    }
+                    continue;
+                }
+                if !run.setup.developer {
+                    continue; // chat mode never runs a file tool, whatever the model asks for
+                }
+                let id = new_message_id();
+                let is_tool = dev_tools::TOOL_NAMES.contains(&name.as_str());
+                let is_known = is_tool && offered.contains(name);
+                let output = if is_tool && (!is_known || lookups.len() >= max_lookups) {
+                    // Over the limit, or not offered in this request: never run.
+                    let text = format!(
+                        "Lookup limit reached ({} per reply). Answer now with what you have.",
+                        run.setup.max_lookups
+                    );
+                    round.results.push(request_record::result_value(
+                        name,
+                        ("limit", "not run"),
+                        "not run",
+                        &text,
+                    ));
+                    text
+                } else {
+                    if is_known {
+                        let mut running = JsonObject::new();
+                        running.insert("id", id.as_str());
+                        running.insert("tool", name.as_str());
+                        running.insert("args", JsonValue::from(args.clone()));
+                        running.insert("status", "running");
+                        sink(json!({ "type": "lookup", "lookup": record_json(&running) }));
+                    }
+                    // Unknown names come back refused.
+                    let result = dev_tools::run_tool(&run.setup.folders, name, args);
+                    let output = result
+                        .get("output")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let mut lookup = JsonObject::new();
+                    lookup.insert("id", id.as_str());
+                    for (k, v) in result.iter() {
+                        if k == "output" {
+                            lookup.insert("output", js_slice(&output, LOOKUP_OUTPUT_MAX));
+                        } else {
+                            lookup.insert(k, v.clone());
+                        }
+                    }
+                    lookup.insert("status", "done");
+                    sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
+                    let ok = result.get("ok").and_then(JsonValue::as_bool) == Some(true);
+                    round.results.push(request_record::result_value(
+                        name,
+                        ("lookupId", &id),
+                        if ok { "done" } else { "refused" },
+                        &output,
+                    ));
+                    lookups.push(JsonValue::Object(lookup));
+                    output
+                };
+                if cancel.is_cancelled() {
+                    stopped = true;
+                    break;
+                }
+                if is_known {
+                    extra.push(json!({ "role": "tool", "tool_name": name, "content": output }));
+                }
+            }
+            run.record.rounds.push(round);
+            if stopped || cancel.is_cancelled() {
+                stopped = true;
+                final_reason = FinishReason::Cancelled;
+                final_stats = TurnStats::default();
+                break;
+            }
+            // Tool results count against the skills budget for any further load.
+            run.skills
+                .set_prompt_chars(run.base_chars + chars_of_extra(&extra));
+            // At the limits, or if it only asked for tools it wasn't offered: one last answer,
+            // no tools.
+            let dev_next = run.setup.developer && known_count > 0 && lookups.len() < max_lookups;
+            let skill_next = known_count > 0 && run.skills.can_offer_tool();
+            match Self::make_request(&run, &extra, dev_next, skill_next) {
+                Ok(next) => current = next,
+                Err(e) => {
+                    error = Some(e);
+                    final_reason = FinishReason::Failed;
+                    break;
+                }
+            }
+            if !content.is_empty() && !content.ends_with('\n') {
+                content.push_str("\n\n");
+                sink(json!({ "type": "text_delta", "text": "\n\n" }));
+            }
+        }
+        sink(
+            serde_json::to_value(ChatEvent::TurnFinished {
+                reason: final_reason,
+                stats: final_stats,
+            })
+            .unwrap_or(Value::Null),
+        );
+        run.record.total_ms = millis(started);
+
+        // As LOCAL: the last successful request's stats (they stay after a later stop or
+        // failure); a stop keeps the partial text.
+        let setup = run.setup;
+        let details = setup.details;
+        let skills = run.skills;
+        let skill_cost = (skills.active() || !skills.records.is_empty())
+            .then(|| JsonValue::Object(skills.cost()));
+        let mut message = Message::assistant(AssistantReply {
+            id: run.assistant_id,
             content,
             thinking,
             model: details.name.clone(),
@@ -791,16 +1155,23 @@ impl ChatService {
             } else {
                 JsonValue::Null
             },
-            created_at: started_at,
+            created_at: run.started_at,
             stopped,
             error,
-            stats,
-            context_limit,
-            extra_stats: extra_stats_object(&outcome.stats),
-            ..AssistantReply::default()
+            stats: last_good.as_ref().map(stats_object),
+            context_limit: setup.context_limit,
+            extra_stats: last_good
+                .as_ref()
+                .map(extra_stats_object)
+                .unwrap_or_default(),
+            developer: setup.developer,
+            lookups,
+            skills: skills.records.into_iter().map(JsonValue::Object).collect(),
+            skill_cost,
         });
+        message.set("request", JsonValue::from(run.record.to_value()));
         let to_save = message.clone();
-        let saved = self.store.update(chat_id, move |c| {
+        let saved = self.store.update(&run.chat_id, move |c| {
             c.messages_mut().push(to_save);
             c.set_model(&details.name);
             true
@@ -816,7 +1187,7 @@ impl ChatService {
             // Deleted while the reply was being written: there is nothing to save it into.
             Ok(None) => {}
             Err(e) => {
-                let text = format!("Could not save the reply in chat {chat_id}: {e}");
+                let text = format!("Could not save the reply in chat {}: {e}", run.chat_id);
                 eprintln!("{text}");
                 if let Some(log) = &self.log {
                     log.error(&text);
@@ -824,6 +1195,97 @@ impl ChatService {
             }
         }
     }
+}
+
+/// Everything a running reply needs (LOCAL's `generate` locals).
+struct TurnRun {
+    chat_id: String,
+    /// The conversation as sent (the model's copy).
+    history: Vec<HistoryMessage>,
+    system_prompt: String,
+    /// The chat plus the system prompt without skills, for the skills budget.
+    base_chars: usize,
+    setup: Setup,
+    skills: SkillSession,
+    record: RequestRecord,
+    started_at: String,
+    assistant_id: String,
+    /// The first request (built before `start`, so a refused one fails first).
+    request: Value,
+}
+
+/// What `load_skill` answers when it was not offered in the request the model answered.
+pub const SKILL_NOT_OFFERED: &str =
+    "load_skill was not offered for this request (skill limit or budget reached, or skills off)";
+/// How much of a lookup's output the reply keeps.
+pub const LOOKUP_OUTPUT_MAX: usize = 20_000;
+
+fn millis(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn record_json(o: &JsonObject) -> Value {
+    JsonValue::Object(o.clone()).to_serde_json()
+}
+
+/// A tool call's arguments: an object, or JSON text holding one (else `{}`), as LOCAL.
+fn parse_arguments(args: Value) -> Value {
+    match args {
+        Value::Null => json!({}),
+        Value::String(s) => serde_json::from_str(&s).unwrap_or_else(|_| json!({})),
+        other => other,
+    }
+}
+
+/// LOCAL's `charsOf` for the history sent.
+fn chars_of_history(history: &[HistoryMessage]) -> usize {
+    history.iter().map(|m| js_len(&m.content)).sum()
+}
+
+/// LOCAL's `charsOf` for this reply's tool messages.
+fn chars_of_extra(extra: &[Value]) -> usize {
+    extra
+        .iter()
+        .filter_map(|m| m.get("content").and_then(Value::as_str))
+        .map(js_len)
+        .sum()
+}
+
+/// What the lookups can do in Developer mode (LOCAL's `developerLines`).
+pub fn developer_lines(folders: &[String], max_lookups: u64) -> String {
+    let mut lines = vec![
+        "You are in Developer mode. You can look at files on this PC, but only inside these folders:".to_owned(),
+    ];
+    lines.extend(folders.iter().map(|f| format!("- {f}")));
+    lines.push("Tools (all read-only): list_folder, read_file, search_text, find_files. Use full paths from the folders above.".to_owned());
+    lines.push("You cannot write, change, move or delete files, run commands or go online. Never claim you did.".to_owned());
+    lines.push(format!(
+        "You may make at most {max_lookups} lookups per reply, so choose them carefully. When you use a file, name its path."
+    ));
+    lines.join("\n")
+}
+
+/// The system prompt (LOCAL's `composeSystemPrompt`): Developer mode lines, then skills
+/// (CORE.md, the list and skills loaded by `/name`), then the owner's own instructions, last,
+/// so they win.
+/// With skills off and chat mode it is exactly the owner's instructions.
+pub fn compose_system_prompt(setup: &Setup, skill_block: &str) -> String {
+    let mut parts = Vec::new();
+    if setup.developer {
+        parts.push(developer_lines(&setup.folders, setup.max_lookups));
+    }
+    if !skill_block.is_empty() {
+        parts.push(skill_block.to_owned());
+    }
+    let own = setup.system_prompt.trim();
+    if !own.is_empty() {
+        parts.push(if skill_block.is_empty() {
+            own.to_owned()
+        } else {
+            format!("## The user's own instructions (these win over any skill)\n{own}")
+        });
+    }
+    parts.join("\n\n")
 }
 
 #[cfg(test)]

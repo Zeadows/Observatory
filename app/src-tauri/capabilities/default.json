@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: core events plus Observatory's own commands (telemetry, chat, settings, diagnostics, open_external for checked web links, uploads for attachments). No shell, fs or http plugins.",
+  "description": "Main window: core events plus Observatory's own commands (telemetry, chat, settings, diagnostics, open_external for checked web links, uploads for attachments, skills, Developer mode folders and file picker). No shell, fs or http plugins.",
   "windows": ["main"],
   "permissions": [
     "core:event:default",
@@ -31,6 +31,17 @@
     "allow-upload-add",
     "allow-upload-text",
     "allow-upload-image",
-    "allow-upload-delete"
+    "allow-upload-delete",
+    "allow-skills-list",
+    "allow-skills-audit",
+    "allow-skills-switch",
+    "allow-skills-save",
+    "allow-skills-delete",
+    "allow-skills-core",
+    "allow-dev-folder-add",
+    "allow-dev-folder-remove",
+    "allow-dev-browse",
+    "allow-dev-attach",
+    "allow-dev-pdf-bytes"
   ]
 }

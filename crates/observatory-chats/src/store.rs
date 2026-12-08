@@ -359,7 +359,7 @@ fn read_chat(path: &Path) -> Result<Option<Chat>> {
 /// Writes `bytes` to a temporary file beside `path`, then renames it over `path`, so a crash
 /// never leaves half a chat on disk. Windows can briefly lock a file (antivirus, the search
 /// indexer), so the rename is retried a few times, as LOCAL does.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let name = path
         .file_name()
         .map_or_else(Default::default, |n| n.to_string_lossy().into_owned());

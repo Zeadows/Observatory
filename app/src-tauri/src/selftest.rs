@@ -13,7 +13,8 @@
 //! rendered; [`ChatSelfTest::verify`] then checks that against the files the app wrote.
 
 use crate::fake_ollama::{
-    FakeOllama, chunk_line, done_line, end_chunks, json_reply, show_reply, stream_head,
+    FakeOllama, chunk_line, done_line, end_chunks, json_reply, show_reply_with, stream_head,
+    stream_lines, tool_call_line,
 };
 use crate::telemetry_bridge::PageReport;
 use observatory_chats::{ChatStore, default_title};
@@ -35,6 +36,9 @@ pub const ANSWER_PIECES: [&str; 3] = [
     "That is all.",
 ];
 
+/// The skill the fake model loads (with `load_skill`) before it answers.
+pub const SKILL: &str = "code-review";
+
 /// The fake's whole answer as it is stored.
 pub fn answer() -> String {
     ANSWER_PIECES.concat()
@@ -52,8 +56,21 @@ fn start_fake() -> FakeOllama {
                 "details": {"family": "qwen3", "parameter_size": "1B", "quantization_level": "Q4_K_M"},
             }] }),
         ),
-        "/api/show" => json_reply(s, 200, &show_reply(true)),
+        "/api/show" => json_reply(
+            s,
+            200,
+            &show_reply_with(&["completion", "thinking", "tools"]),
+        ),
         "/api/ps" => json_reply(s, 200, &json!({ "models": [] })),
+        // First it loads a skill (the tool loop), then it answers.
+        "/api/chat"
+            if req.body.get("tools").is_some()
+                && !req.body["messages"]
+                    .as_array()
+                    .is_some_and(|m| m.iter().any(|m| m["role"] == "tool")) =>
+        {
+            stream_lines(s, &[tool_call_line("load_skill", json!({ "name": SKILL }))]);
+        }
         "/api/chat" => {
             let pause = || std::thread::sleep(Duration::from_millis(30));
             stream_head(s);
@@ -192,6 +209,31 @@ impl ChatSelfTest {
         }
         if assistant.error().is_some() || assistant.stopped() || assistant.stats().is_none() {
             problems.push("the stored reply is not a clean, finished one".to_owned());
+        }
+        // The tool loop: the skill the fake asked for, and the "What was sent" record.
+        let reply =
+            observatory_chats::JsonValue::Object(assistant.fields().clone()).to_serde_json();
+        let skill = &reply["skills"][0];
+        if skill["name"] != SKILL || skill["via"] != "tool" || skill["status"] != "loaded" {
+            problems.push(format!(
+                "the stored reply does not record the loaded skill: {skill}"
+            ));
+        }
+        if !reply["skillCost"]["loaded"].as_u64().is_some_and(|n| n > 0) {
+            problems.push("the stored reply has no skill cost".to_owned());
+        }
+        let request = &reply["request"];
+        let rounds = request["rounds"].as_array().map_or(0, Vec::len);
+        if rounds != 2 || request["rounds"][0]["toolsOffered"] != json!(["load_skill"]) {
+            problems.push(format!(
+                "the stored request record has {rounds} rounds, not 2"
+            ));
+        }
+        if !request["system"]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("## Skill list"))
+        {
+            problems.push("the stored request record lacks the system prompt".to_owned());
         }
     }
 

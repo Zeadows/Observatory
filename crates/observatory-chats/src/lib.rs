@@ -39,7 +39,7 @@ pub use ids::{
 };
 pub use json::{JsonObject, JsonValue};
 pub use settings::{DEFAULT_MODEL, ModelPrefs, SETTINGS_KEYS, Settings, SettingsStore};
-pub use store::{ChatStore, ImportReport, SkippedFile};
+pub use store::{ChatStore, ImportReport, SkippedFile, write_atomic};
 pub use uploads::{
     Format, MAX_ATTACHMENT_TEXT_CHARS, MAX_ATTACHMENTS_PER_MESSAGE, MAX_PDF_PAGES,
     MAX_UPLOAD_BYTES, NewUpload, PDF_TIMEOUT_MS, SentMark, UNSENT_MAX_AGE_MS, Upload, UploadStore,
