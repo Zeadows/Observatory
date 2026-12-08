@@ -31,10 +31,16 @@ phases 2–5: `docs/architecture/research/2026-12-09-harness-patterns-spec.md`. 
 `docs/ROADMAP.md`.
 
 Phase 0 is **done**: `crates/observatory-core` (telemetry, readings, history, gpu, child) is
-shared by the egui app (root crate) and the new Tauri app (`app/`). **Phase 1** is under way:
-read-only GPU/VRAM telemetry (one supervised `nvidia-smi -lms 1000` loop) and drawing paused
-while hidden are done. Next: the multi-area shell (rail routes with honest Planned pages),
-then Monitor parity with the egui History page, then Phase 2 (chat parity with LOCAL).
+shared by the egui app (root crate) and the new Tauri app (`app/`). **Phase 1 is built**
+and waits only for the owner's visual acceptance:
+- read-only GPU/VRAM telemetry (one supervised `nvidia-smi -lms 1000` loop)
+- the shell: rail built from `js/areas.js`, hash routes, a Roadmap page listing planned areas
+  (they are never navigation), a Ctrl+K command palette
+- Monitor with a 1/5/15-minute history window (parity with the egui History page)
+- drawing paused while a page or the window is hidden
+
+Next: **Phase 2, chat parity with LOCAL** (plan in the Phase 0 decision record §3 and the
+harness spec §A).
 
 ### Branches and rollback points
 
@@ -47,6 +53,7 @@ then Monitor parity with the egui History page, then Phase 2 (chat parity with L
 | tag `rollback/pre-tauri` | state before any Tauri work |
 | tag `milestone/phase0-tauri` | Phase 0 verified |
 | tag `milestone/phase1-gpu` | GPU telemetry verified |
+| tag `milestone/phase1-shell` | shell, routes, palette verified |
 
 ### Rules that bind this work
 
@@ -64,7 +71,7 @@ then Monitor parity with the egui History page, then Phase 2 (chat parity with L
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 cargo test --workspace --locked --offline          # 63 Rust tests
-node --test "app/ui/tests/*.test.js"               # 15 UI tests; a directory arg fails on Node 24
+node --test "app/ui/tests/*.test.js"               # 21 UI tests; a directory arg fails on Node 24
 cargo build -p observatory-app --release --locked --offline
 OBSERVATORY_SELFTEST_OUT=<scratch>/st.json OBSERVATORY_SELFTEST_IDLE_SECS=30 target/release/observatory-app.exe
 ```
@@ -76,12 +83,13 @@ Current baseline (Phase 1, GPU on): data in 2.4 s, ~224 MiB private (nvidia-smi 
 `Get-CimInstance Win32_Process -Filter "Name='nvidia-smi.exe'"`). WebView2 prints a harmless
 "Failed to unregister class Chrome_WidgetWin_0" on exit.
 
-Visual check without the app: bundle `app/ui` into one self-contained HTML file with a mock
-`window.__TAURI__` (`core.invoke` for `telemetry_snapshot`/`telemetry_history`, a no-op
-`event.listen`). Inline the CSS, strip `import`/`export` from format.js, chart.js and main.js
-(in that order), put the scripts at the end of `<body>`, and replace `100vh` with a fixed
-height. Render it with the HTML preview tool in both themes and in the live, empty-history
-and no-GPU states. The mock must send the same DTO shape as `telemetry_bridge.rs`.
+Visual check without the app: `app/preview/bundle.py` turns `app/ui` into one
+self-contained HTML file with a mock bridge (`app/preview/mock.js`), for example
+`python -I app/preview/bundle.py app/ui app/preview/mock.js <scratch>/live.html live`
+(modes `live`, `empty`, `nogpu`; optional route such as `roadmap`). Render it with the HTML
+preview tool in both themes and at 800 and 1280 px. Keep the mock's data shapes identical to
+`telemetry_bridge.rs`, and add new JS modules to the bundler's `ORDER`. Use a new output file
+name per render, because the previewer may cache by path.
 
 ### Earlier history
 

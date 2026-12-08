@@ -1,0 +1,32 @@
+# Preview bundler: app/ui -> one self-contained HTML file with a mock Tauri bridge, so screens
+# can be checked in an HTML previewer without opening the app window.
+#
+# Usage: python -I app/preview/bundle.py app/ui app/preview/mock.js <out.html> <mode> [route]
+#   mode:  live | empty | nogpu   (see mock.js)
+#   route: page id such as "roadmap" (no "#/": Git Bash rewrites it as a path)
+#
+# Each ES module runs in its own function scope; exports go through a shared object M, so add
+# new modules to ORDER in dependency order. CSS `vh` units become px because the previewer
+# rejects them. Not part of the app: nothing here is bundled into the exe.
+import re, sys
+ui, mock, out, mode = sys.argv[1:5]
+route = sys.argv[5] if len(sys.argv) > 5 else ''
+ORDER = ['js/format.js', 'js/chart.js', 'js/areas.js', 'js/icons.js', 'js/pages/roadmap.js',
+         'js/shell.js', 'js/pages/monitor.js', 'js/main.js']
+h = open(f'{ui}/index.html', encoding='utf-8').read()
+h = re.sub(r'<link rel="stylesheet" href="([^"]+)">',
+           lambda m: '<style>' + open(f'{ui}/{m.group(1)}', encoding='utf-8').read().replace('100vh', '820px') + '</style>', h)
+parts = []
+for f in ORDER:
+    s = open(f'{ui}/{f}', encoding='utf-8').read()
+    s = re.sub(r'^import\s*\{([\s\S]*?)\}\s*from\s*[\'"][^\'"]+[\'"];', lambda m: 'const {' + m.group(1) + '} = M;', s, flags=re.M)
+    names = re.findall(r'^export\s+(?:async\s+)?(?:function|const|let|class)\s+([A-Za-z_$][\w$]*)', s, flags=re.M)
+    s = re.sub(r'^export\s+', '', s, flags=re.M)
+    s = s.replace('show(parseRoute(location.hash));', 'show(parseRoute(window.__MOCK_HASH__ ?? location.hash));')
+    parts.append(f'// {f}\n(() => {{\n{s}\nObject.assign(M, {{ {", ".join(names)} }});\n}})();')
+js = 'const M = {};\n' + '\n'.join(parts)
+h = h.replace('<script type="module" src="js/main.js"></script>', '')
+pre = f'<script>window.__MOCK_MODE__={mode!r};' + (f'window.__MOCK_HASH__={route!r};' if route else '') + '</script>'
+h = h.replace('</body>', pre + f'<script>{open(mock, encoding="utf-8").read()}</script><script>{js}</script></body>')
+h = re.sub(r'(\d+(?:\.\d+)?)vh', lambda m: f'{round(float(m.group(1)) * 8.2)}px', h)  # preview tool rejects vh
+open(out, 'w', encoding='utf-8').write(h)
