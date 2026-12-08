@@ -1,14 +1,29 @@
 # Observatory — vision
 
 *A living document. It records the intended direction; the design is expected to change as
-features are built and tried. Last revised 2026-12-08.*
+features are built and tried. Last revised 2026-12-08 (unified with LOCAL).*
 
 ## Purpose
 
-Observatory is a single native desktop application through which the owner can **observe,
-understand, configure, manage and eventually operate** their whole local AI ecosystem:
-the workstation's hardware, the model runtimes, the agents and harnesses doing work, the
+Observatory is the owner's **single, all-in-one local AI workstation**: one cohesive desktop
+application through which they can converse with local models, and **observe, understand,
+configure, manage and eventually operate** their whole local AI ecosystem: the workstation's
+hardware, the model runtimes, the agents and harnesses doing work, creative tools, the
 supporting services, and the history of all of it.
+
+Since 2026-12-08 this explicitly includes absorbing the owner's separate web chat dashboard
+(`S:\AI\LOCAL`, "My Local AI"). Its accepted chat experience, safety rules and design work
+become part of Observatory rather than a second product. The finished app provides: a
+complete conversational interface; local model discovery, configuration and management;
+hardware and inference monitoring; agents, subagents, tools and workflows; image, video,
+audio and other creative capabilities; session history, memory, prompts and context
+management; experiments, benchmarks, traces and diagnostics; model introspection and
+activation visualisation where technically possible; and unified settings, permissions,
+storage and state.
+
+How it will be built is set out in
+`docs/architecture/2026-12-08-unified-architecture-review.md` (recommendation: one Tauri 2
+app with a Rust core, awaiting the owner's decision).
 
 It should be a genuinely useful daily tool, not a dashboard that looks busy. A page earns
 its place by answering a real question ("what is using my RAM right now?", "which models
@@ -35,7 +50,10 @@ alternatives (Task Manager, terminal commands, scattered web UIs).
 6. **Modular, not over-built.** Shared foundations (background workers, freshness rules,
    formatting, status badges, charts) are built when a second user of them is in sight, not
    for hypothetical futures. Few dependencies, all permissively licensed.
-7. **Verified, not claimed.** A feature is done when tests pass *and* its real behaviour has
+7. **Looks and feels good.** Visual quality is a requirement, not polish for later: a token-
+   based design system, considered typography, designed empty/loading/error states, and every
+   screen reviewed from real renders at small and large window sizes.
+8. **Verified, not claimed.** A feature is done when tests pass *and* its real behaviour has
    been checked. Reports say what was verified and what was not.
 
 ## Access levels
@@ -45,12 +63,15 @@ Each step up widens what the app touches, so each new step needs the owner's app
 | Level | What the app may do | Examples | Status |
 |---|---|---|---|
 | L0 | Read local OS information | CPU, RAM, processes, listening ports | **In use** (CPU/RAM) |
-| L1 | Read-only HTTP to known services on `127.0.0.1` only | Ollama, Prometheus, ComfyUI APIs | Proposed, needs approval |
+| L1 | HTTP to known services on `127.0.0.1` only | Ollama, Prometheus, ComfyUI APIs | Proposed (LOCAL already does this for Ollama) |
 | L2 | Read local files the owner points it at | agent session logs, model folders | Future, per-source opt-in |
 | L3 | Perform actions with explicit confirmation | start/stop a service, load a model | Future |
 | L4 | Talk to other machines | remote hosts on the Machines page | Future |
 
 ## What the workspaces become
+
+*The proposed unified layout regroups these into task-centred areas (Chat, Models, Monitor,
+Agents, Create, Lab, Library, Settings); see the architecture review §6.*
 
 - **Overview** — Mission Control: one glance at machine health, running AI workloads, loaded
   models, active agents and anything that needs attention. Alerts and Recent Activity are

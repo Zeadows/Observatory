@@ -30,10 +30,17 @@ tests pass.
 
 **Direction change (owner, 2026-12-08):** Observatory is to absorb the owner's separate web
 chat dashboard at `S:\AI\LOCAL` (Node + plain JS, not under git: treat as read-only) and
-become one all-in-one AI workstation. An architecture review comparing native egui, egui +
-embedded web views, and a unified Tauri app is in progress on branch `unified-architecture`.
-The owner must see the recommendation and evidence before any migration, new dependency or
-new security boundary. The owner also asked for deliberate visual design (research it).
+become one all-in-one AI workstation. The architecture review is written on branch
+`unified-architecture`: `docs/architecture/2026-12-08-unified-architecture-review.md`
+(recommends C: Tauri 2 + Rust core, LOCAL's frontend reused, Node server translated to Rust,
+no open port) with a migration inventory, design direction and 8 owner decisions (§8).
+Static shell mockup: `design/mockup-shell.html` (open in a browser; sample data).
+**Stopped here for the owner's decision.** Do not fetch Tauri, migrate LOCAL, or add
+dependencies until the owner answers §8. Roadmap M2+ is paused.
+
+Branches: `master` (original, untouched), `telemetry-stages-0-3` (stages 0–5 + M1, the
+preserved working egui version), `unified-architecture` (review docs + mockup; future
+Phase 0 spike goes on its own branch from here).
 
 ## Not done yet (do not start without the owner's go-ahead)
 

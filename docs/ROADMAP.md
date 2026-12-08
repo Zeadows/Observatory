@@ -3,6 +3,17 @@
 *Living plan, revised as work lands. Status words match the in-app badges. Last revised
 2026-12-08. Direction and principles: `docs/VISION.md`. Day-to-day state: `docs/HANDOFF.md`.*
 
+## Direction change (2026-12-08)
+
+The owner decided Observatory will absorb the LOCAL web chat app and become one all-in-one
+workstation. The architecture review
+(`docs/architecture/2026-12-08-unified-architecture-review.md`) recommends a unified Tauri 2
+app with a Rust core, with its own phased plan (§7: Phase 0 spike → shell and design system →
+chat parity → models → tools/permissions → monitoring → agents/experiments → create →
+introspection). **Until the owner decides, M2 onwards below are paused.** Their content
+(processes, service discovery, Ollama, saved history, agent activity, alerts) carries over
+into those phases whichever architecture is chosen; the Rust parts carry over unchanged.
+
 ## How the sequence was chosen
 
 1. Read-only before actions; local OS reads (L0) before network (L1) before files (L2).
@@ -87,3 +98,4 @@ catalogues. Then, much later and one at a time: L3 actions and the Laboratory.
 |---|---|---|
 | 2026-12-08 | M0 | Stages 4 and 5 committed; 46 tests pass |
 | 2026-12-08 | M1 | Session history, Hardware trends, History page (Experimental); 54 tests |
+| 2026-12-08 | — | Architecture review and shell mockup; awaiting owner decision |
