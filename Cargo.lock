@@ -2117,6 +2117,14 @@ name = "observatory"
 version = "0.0.1"
 dependencies = [
  "eframe",
+ "observatory-core",
+ "sysinfo",
+]
+
+[[package]]
+name = "observatory-core"
+version = "0.0.1"
+dependencies = [
  "sysinfo",
 ]
 

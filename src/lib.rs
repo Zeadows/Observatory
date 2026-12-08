@@ -14,11 +14,11 @@
 //! tests in `tests/` can exercise the real code.
 
 pub mod app;
-pub mod history;
 pub mod navigation;
 pub mod pages;
-pub mod readings;
-pub mod telemetry;
+
+// UI-independent modules live in `crates/observatory-core`; re-exported so paths stay stable.
+pub use observatory_core::{history, readings, telemetry};
 
 /// Native window title.
 pub const WINDOW_TITLE: &str = "Observatory v0.0.1 (early preview)";

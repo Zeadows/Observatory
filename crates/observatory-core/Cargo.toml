@@ -1,0 +1,9 @@
+[package]
+name = "observatory-core"
+version = "0.0.1"
+edition = "2024"
+publish = false
+description = "UI-independent Observatory core: native telemetry sampling, session history and display rules."
+
+[dependencies]
+sysinfo = { version = "=0.37.2", default-features = false, features = ["system"] }

@@ -4,6 +4,11 @@ version = "0.0.1"
 edition = "2024"
 publish = false
 
+[workspace]
+members = [".", "crates/observatory-core"]
+resolver = "3"
+
 [dependencies]
+observatory-core = { path = "crates/observatory-core" }
 eframe = "=0.33.3"
 sysinfo = { version = "=0.37.2", default-features = false, features = ["system"] }
