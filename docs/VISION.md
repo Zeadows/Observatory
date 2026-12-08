@@ -60,6 +60,22 @@ alternatives (Task Manager, terminal commands, scattered web UIs).
    screen reviewed from real renders at small and large window sizes.
 8. **Verified, not claimed.** A feature is done when tests pass *and* its real behaviour has
    been checked. Reports say what was verified and what was not.
+9. **Transparent first** (owner, 2026-12-09). Nothing happens behind the owner's back. The app
+   can always show what it did and why:
+   - exactly what was sent to a model (system prompt, history, options, attachment text,
+     skills, lookups) and what came back, including timings and token counts
+   - where every file it writes lives, with the log one click away
+   - which setting caused a behaviour
+   Defaults are explained where they are chosen. No hidden prompts, no silent retries or
+   fallbacks: a retry, a trimmed history or a skipped file is shown.
+10. **Fully customisable, within reason** (owner, 2026-12-09). The owner can shape the app:
+    theme and density, which pages and panels show, prompts, per-model options, keyboard
+    shortcuts, and the defaults for new chats. Every setting has a visible default and a
+    reset. "Within reason" means:
+    - no setting may break the other principles (no turning off the loopback-only rule, the
+      CSP or the safety checks)
+    - no option without a real use behind it
+    - settings stay grouped and searchable rather than sprawling
 
 ## Access levels
 
