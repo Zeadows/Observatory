@@ -19,6 +19,7 @@ real app or the Windows Sandbox.
 | Stage | Priority | Scope | Commit / tag | Gate | Review | Notes |
 |---|---|---|---|---|---|---|
 | 1 | — | Discovery: reports 01–06, plan, decisions | `0339a23` | n/a (docs) | lead re-checked F1 and advisories | |
-| 1b | — | Gap review (07), regression inventory (08), D14 experiment (09) | pending | | | |
+| 1b | — | Gap review (07), regression inventory (08), D14 experiment (09), amended plan (00 §7) | docs only | n/a | lead read all three | D14 confirmed silent truncation |
+| W1 | P0/P1 | S1a storage, S1b lifecycle+paths, S2a hardening (parallel worktrees) | in progress | | | |
 
 Baseline before Stage 2: 321 Rust tests, 134 UI tests, both self-tests pass (commit `e840e44`).
