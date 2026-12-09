@@ -893,7 +893,7 @@
       case 'open_folder': return null; // the core opens Explorer; nothing to show in the preview
       case 'selftest_mode': return { enabled: false, chat: false, prompt: null, model: null };
       case 'startup_status': return startupStatus();
-      case 'app_info': return { version: '0.0.1', log_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\logs' };
+      case 'app_info': return { version: '0.1.0', log_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\logs' };
       case 'log_ui_error': return null;
       case 'upload_add': return addUpload(a);
       case 'upload_text': {

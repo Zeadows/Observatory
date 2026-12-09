@@ -2352,7 +2352,7 @@ dependencies = [
 
 [[package]]
 name = "observatory-app"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "observatory-chats",
  "observatory-core",
@@ -2370,7 +2370,7 @@ dependencies = [
 
 [[package]]
 name = "observatory-chats"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2378,7 +2378,7 @@ dependencies = [
 
 [[package]]
 name = "observatory-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "sysinfo",
  "windows-sys 0.61.2",
@@ -2386,7 +2386,7 @@ dependencies = [
 
 [[package]]
 name = "observatory-ollama"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",

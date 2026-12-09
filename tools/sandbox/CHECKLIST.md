@@ -12,7 +12,7 @@ Paths used below (inside the Sandbox):
 | Name | Path |
 |---|---|
 | Kit (read-only) | `C:\Users\WDAGUtilityAccount\Desktop\ObservatoryTest` |
-| Installer | `<Kit>\installer\Observatory_0.0.1_x64-setup.exe` (version may differ) |
+| Installer | `<Kit>\installer\Observatory_0.1.0_x64-setup.exe` (version may differ) |
 | Upgrade installer | `<Kit>\upgrade\...` (only if the kit was made with `-UpgradeInstaller`) |
 | Step commands | `<Kit>\commands\` (one `.cmd` per command step) |
 | Install folder | `%LOCALAPPDATA%\Observatory` |
@@ -57,8 +57,8 @@ open where that matters.
 | 2.5 | | Observatory opens. Monitor shows CPU and memory (no GPU in the Sandbox is fine); Chat says Ollama is not reachable (no Ollama, no network: expected) | [ ] |
 | 2.6 | Start menu: type Observatory | Entry "Observatory" with the app icon; it starts the app | [ ] |
 | 2.7 | Desktop | "Observatory" shortcut with the app icon | [ ] |
-| 2.8 | Settings > Apps > Installed apps, find Observatory | Name **Observatory**, publisher **zead**, version **0.0.1** (the version you built), no "Modify" | [ ] |
-| 2.9 | Run `02.9-show-install-entry.cmd` | Observatory, zead, 0.0.1, `"C:\Users\WDAGUtilityAccount\AppData\Local\Observatory"` | [ ] |
+| 2.8 | Settings > Apps > Installed apps, find Observatory | Name **Observatory**, publisher **zead**, version **0.1.0** (the version you built), no "Modify" | [ ] |
+| 2.9 | Run `02.9-show-install-entry.cmd` | Observatory, zead, 0.1.0, `"C:\Users\WDAGUtilityAccount\AppData\Local\Observatory"` | [ ] |
 | 2.10 | Run `02.10-list-install-folder.cmd` | `OK`; exactly: `observatory-app.exe`, `uninstall.exe`, `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD-PARTY-NOTICES.md`, `THIRD-PARTY-LICENSES.txt` | [ ] |
 | 2.11 | Open `THIRD-PARTY-LICENSES.txt` in Notepad | Starts with "THIRD-PARTY LICENCES"; has the pdf.js section, Apache-2.0, MIT and MPL-2.0 texts | [ ] |
 | 2.12 | In the app: Settings > General (or wherever the version is shown) | Same version as 2.8 | [ ] |
@@ -99,8 +99,8 @@ open where that matters.
 
 | # | Do | Expected | Result |
 |---|---|---|---|
-| 6.1 | Run the 0.0.1 installer over the newer version | Page says a newer version is installed; both choices offered (downgrades are allowed) | [ ] |
-| 6.2 | Choose "Do not uninstall", Next, Install | Installs; Add/Remove shows 0.0.1; synthetic chat still there | [ ] |
+| 6.1 | Run the main installer (from step 0.1) over the newer test version | Page says a newer version is installed; both choices offered (downgrades are allowed) | [ ] |
+| 6.2 | Choose "Do not uninstall", Next, Install | Installs; Add/Remove shows the main installer's version (0.1.0); synthetic chat still there | [ ] |
 | 6.3 | Run the newer installer, choose "Do not uninstall" | Upgrade over the top works too; chat still there | [ ] |
 
 ## 7. Damaged data at start-up
