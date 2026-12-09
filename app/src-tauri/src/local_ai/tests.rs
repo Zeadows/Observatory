@@ -131,11 +131,22 @@ fn stand_in_ollama() {
 }
 
 /// A loopback address nothing listens on (yet).
+/// A free loopback port for a stand-in server, taken in sequence from below Windows' dynamic range
+/// (49152 and up). A port from `bind(":0")` is released before the stand-in binds it, and in a
+/// full test run another test's `bind(":0")` could be handed the same port in between; the
+/// supervisor would then (rightly) find "something already answering" and start nothing. Ports
+/// here are never handed out for `:0`, and each one is used once per test process.
 fn free_addr() -> SocketAddr {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let base = 20_000 + std::process::id() % 20_000;
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let port = u16::try_from(base + n % 9_000).expect("below 49152");
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+            return listener.local_addr().unwrap();
+        }
+    }
 }
 
 fn spec(mode: &str, addr: SocketAddr, pidfile: Option<&Path>) -> LaunchSpec {
