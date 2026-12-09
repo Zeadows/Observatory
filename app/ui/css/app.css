@@ -120,6 +120,17 @@ svg.icon { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-w
 
 .error-banner { background: rgb(255 122 122 / .1); border: 1px solid rgb(255 122 122 / .35); color: var(--bad); border-radius: var(--r); padding: var(--s3) var(--s4); font-size: var(--t-sm); }
 
+/* Start-up faults (js/startup.js): a fatal one replaces the pages, warnings sit above them. */
+.shell.is-startup-fault .palette-trigger, .shell.is-startup-fault .badge, .shell.is-startup-fault .status { display: none; }
+.startup-fatal { max-width: 640px; margin: var(--s5) auto; background: var(--surface); border: 1px solid rgb(255 122 122 / .35); border-radius: var(--r); padding: var(--s5); display: flex; flex-direction: column; gap: var(--s3); }
+.startup-title { margin: 0; font: 600 var(--t-lg) var(--font-display); color: var(--bad); }
+.startup-detail, .startup-where, .startup-log, .startup-close { margin: 0; font-size: var(--t-md); color: var(--text-2); }
+.startup-close { color: var(--muted); font-size: var(--t-sm); }
+.startup-path { overflow-wrap: anywhere; }
+.startup-notices { max-width: 1120px; margin: 0 auto var(--s4); display: flex; flex-direction: column; gap: var(--s2); }
+.startup-notice { background: rgb(242 184 75 / .08); border: 1px solid rgb(242 184 75 / .4); color: var(--text); border-radius: var(--r); padding: var(--s3) var(--s4); font-size: var(--t-sm); display: flex; flex-direction: column; gap: var(--s1); }
+.startup-notice .startup-detail, .startup-notice .startup-where { font-size: var(--t-sm); }
+
 @media (max-width: 900px) {
   .content { padding: var(--s4); }
 }

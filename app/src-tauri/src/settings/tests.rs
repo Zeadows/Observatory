@@ -60,9 +60,11 @@ fn defaults_are_locals() {
     assert_eq!(s["theme"], "system");
     assert_eq!(s["showReasoning"], false);
     assert_eq!(s["perModel"], json!({}));
-    // LOCAL's ten keys, then Observatory's two.
-    assert_eq!(s.as_object().unwrap().len(), 12);
+    // LOCAL's ten keys, then Observatory's four (S1b added the two folder settings).
+    assert_eq!(s.as_object().unwrap().len(), 14);
     assert_eq!(s["askBeforeLookup"], false);
+    assert_eq!(s["modelsFolder"], "");
+    assert_eq!(s["localDataFolder"], "");
     assert_eq!(
         s["interface"],
         json!({"textSize": "default", "density": "comfortable", "sendKey": "enter", "composerHint": true})
@@ -472,6 +474,74 @@ fn card_defaults_fill_only_unset_values() {
     let mut other = details(json!({}));
     other.name = "plain:latest".to_owned();
     assert!(card_defaults(&other).is_empty());
+}
+
+/// S1b: the models folder and LOCAL's data folder live in `settings.json` (they used to be only
+/// in the page's localStorage), with an empty value meaning the default.
+#[test]
+fn folder_settings_are_saved_checked_and_reset_to_the_default() {
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let s = svc
+        .save(
+            &json!({"modelsFolder": r"  D:\Ollama\models  ", "localDataFolder": r"E:\LOCAL\data"}),
+        )
+        .unwrap();
+    assert_eq!(s["modelsFolder"], r"D:\Ollama\models");
+    assert_eq!(s["localDataFolder"], r"E:\LOCAL\data");
+    // Stored as Observatory's own keys, kept with the rest of the file.
+    let stored = std::fs::read_to_string(dir.0.join("settings.json")).unwrap();
+    assert!(
+        stored.contains(r#""modelsFolder": "D:\\Ollama\\models""#),
+        "{stored}"
+    );
+    assert_eq!(svc.get().unwrap()["modelsFolder"], r"D:\Ollama\models");
+
+    for (body, error) in [
+        (
+            json!({"modelsFolder": "models"}),
+            r"Use a full folder path, such as D:\Ollama\models",
+        ),
+        (json!({"modelsFolder": 7}), "Models folder must be text"),
+        (
+            json!({"localDataFolder": "relative"}),
+            r"Use a full folder path, such as S:\AI\LOCAL\app\data",
+        ),
+        (
+            json!({"localDataFolder": "C:\\a\u{0}b"}),
+            "That folder path is not valid",
+        ),
+    ] {
+        assert_eq!(err(svc.save(&body)), error, "{body}");
+    }
+    assert_eq!(
+        svc.get().unwrap()["modelsFolder"],
+        r"D:\Ollama\models",
+        "unchanged"
+    );
+
+    let s = svc
+        .save(&json!({"modelsFolder": "", "localDataFolder": "  "}))
+        .unwrap();
+    assert_eq!(s["modelsFolder"], "");
+    assert_eq!(s["localDataFolder"], "");
+}
+
+/// A hand-edited folder setting that is not a full path is ignored (the default is used).
+#[test]
+fn a_hand_edited_bad_folder_setting_reads_as_the_default() {
+    let fake = fake();
+    let dir = TempDir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    std::fs::write(
+        dir.0.join("settings.json"),
+        r#"{"modelsFolder": "relative\\path", "localDataFolder": 5}"#,
+    )
+    .unwrap();
+    let s = service(fake.addr, &dir).get().unwrap();
+    assert_eq!(s["modelsFolder"], "");
+    assert_eq!(s["localDataFolder"], "");
 }
 
 /// Read-only: details and loaded models of the real local Ollama. Never chats, loads or

@@ -1,5 +1,9 @@
-//! The end-to-end chat self-test (`OBSERVATORY_SELFTEST_CHAT=1`, only together with
-//! `OBSERVATORY_SELFTEST_OUT`).
+//! The self-tests' environment and the end-to-end chat self-test (`OBSERVATORY_SELFTEST_CHAT=1`,
+//! only together with `OBSERVATORY_SELFTEST_OUT`).
+//!
+//! Since S1b **both** self-tests (plain and chat) run in this environment: a temporary data
+//! folder, a temporary WebView profile and the fake Ollama. No self-test reads or writes the
+//! owner's data folder, takes its data lock or contacts the real Ollama.
 //!
 //! The real app, in its real WebView, sends a chat and shows the reply, without touching the
 //! real Ollama or the owner's data:
@@ -101,8 +105,9 @@ pub fn scratch_root() -> PathBuf {
     ))
 }
 
-/// A running self-test environment. Dropping it does not delete the folder: the app does that
-/// at exit with [`remove_root`], because the process ends without running destructors.
+/// A running self-test environment (plain or chat). Dropping it does not delete the folder: the
+/// app does that at exit with [`remove_root`], because the process ends without running
+/// destructors.
 pub struct ChatSelfTest {
     pub root: PathBuf,
     pub data_dir: PathBuf,
@@ -116,7 +121,7 @@ impl ChatSelfTest {
     /// Creates the temporary folder and starts the fake Ollama.
     pub fn start() -> Result<Self, String> {
         let root = scratch_root();
-        let data_dir = root.join("data");
+        let data_dir = crate::paths::selftest_data(&root);
         std::fs::create_dir_all(&data_dir)
             .map_err(|e| format!("could not create {}: {e}", data_dir.display()))?;
         let fake = start_fake();
@@ -132,7 +137,12 @@ impl ChatSelfTest {
 
     /// The WebView's own profile folder, so the owner's cached page settings are not touched.
     pub fn webview_dir(&self) -> PathBuf {
-        self.root.join("webview")
+        crate::paths::selftest_webview(&self.root)
+    }
+
+    /// The temporary data folder's layout.
+    pub fn paths(&self) -> crate::paths::AppPaths {
+        crate::paths::AppPaths::under(&self.data_dir)
     }
 
     /// Checks the page's report against what the app stored. Returns the problems found (none
@@ -183,10 +193,7 @@ impl ChatSelfTest {
                 list.len()
             ));
         };
-        let file = self
-            .data_dir
-            .join("chats")
-            .join(format!("{}.json", summary.id));
+        let file = self.paths().chats.join(format!("{}.json", summary.id));
         if !file.is_file() {
             problems.push(format!("the chat file {} does not exist", file.display()));
         }
@@ -245,7 +252,7 @@ impl ChatSelfTest {
 
     /// Checks the log and returns its lines.
     fn verify_log(&self, problems: &mut Vec<String>) -> Vec<String> {
-        let path = self.data_dir.join("logs").join("observatory.log");
+        let path = self.paths().logs.join("observatory.log");
         let Ok(text) = std::fs::read_to_string(&path) else {
             problems.push(format!("no log file at {}", path.display()));
             return Vec::new();
@@ -331,4 +338,37 @@ pub fn remove_root(root: &Path) {
         std::thread::sleep(Duration::from_millis(300));
     }
     eprintln!("could not delete the self-test folder {}", root.display());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Self-test mode never touches the owner's data: the data folder and the WebView profile
+    /// are new folders under the system temp folder, and the Ollama it talks to is the fake.
+    #[test]
+    fn the_self_test_environment_is_a_fresh_temporary_folder_with_the_fake_ollama() {
+        let env = ChatSelfTest::start().unwrap();
+        let temp = std::env::temp_dir();
+        assert!(env.root.starts_with(&temp), "{}", env.root.display());
+        assert!(env.data_dir.starts_with(&env.root));
+        assert!(env.webview_dir().starts_with(&env.root));
+        assert!(env.data_dir.is_dir());
+        assert_eq!(
+            std::fs::read_dir(&env.data_dir).unwrap().count(),
+            0,
+            "empty"
+        );
+        let name = env.root.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("observatory-selftest-"), "{name}");
+        // The models it lists are the fake's, so it is not the real Ollama.
+        let models = env.client.list_models().unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].name, MODEL);
+        let other = ChatSelfTest::start().unwrap();
+        assert_ne!(other.root, env.root, "every run has its own folder");
+        remove_root(&env.root);
+        remove_root(&other.root);
+        assert!(!env.root.exists());
+    }
 }

@@ -3,6 +3,8 @@
 // (public/js/settings/usage.js); the differences are in app/src-tauri/src/data/usage.rs
 // (CPU, memory and GPU are on the Monitor page; totals cover every saved chat, not just this
 // session; the models folder is Ollama's default unless the owner names another).
+// The chosen models folder is kept in settings.json (`modelsFolder`) since S1b, so backup and
+// reset reach it; it used to live only in localStorage (moved over once by migrate.js).
 //
 // Every number says where it came from: the folder it measured, how many chat files were read.
 // The core measures off the UI thread and keeps the result for a minute ("Measure again" reads
@@ -16,25 +18,15 @@ import { errorText } from '../chat/chatfmt.js';
 import { el, setText, setHidden } from '../dom.js';
 import { card, row, button, note, showNote } from './ui.js';
 
-const MODELS_DIR_KEY = 'observatory.usage.modelsDir';
-
-function recall() {
-  try { return localStorage.getItem(MODELS_DIR_KEY) || ''; } catch { return ''; }
-}
-function remember(value) {
-  try {
-    if (value) localStorage.setItem(MODELS_DIR_KEY, value);
-    else localStorage.removeItem(MODELS_DIR_KEY);
-  } catch { /* a convenience only */ }
-}
-
 /**
- * Builds the Usage tab in `panel`. `api` is
- * settings/store.js's. Returns { refresh(fresh) } (called when the tab is shown).
+ * Builds the Usage tab in `panel`. `api` is settings/store.js's, `settings` the shared settings
+ * (the chosen models folder is its `modelsFolder`). Returns { refresh(fresh) } (called when
+ * the tab is shown).
  */
-export function startUsageTab(panel, api) {
+export function startUsageTab(panel, api, settings) {
   let loading = false;
-  let modelsDir = recall();
+  /** The saved models folder, '' for Ollama's default. */
+  const modelsDir = () => settings?.current?.modelsFolder ?? '';
 
   // ---- disk space -------------------------------------------------------------------------
   const disk = card(panel, 'Disk space',
@@ -79,7 +71,8 @@ export function startUsageTab(panel, api) {
   mfInput.type = 'text';
   mfInput.spellcheck = false;
   mfInput.setAttribute('aria-label', 'Models folder');
-  mfInput.value = modelsDir;
+  mfInput.value = modelsDir();
+  let editing = false;
   mfRow.control.append(mfInput);
   const mfBar = el('div', 'set-bar');
   const mfState = el('span', 'set-help');
@@ -93,12 +86,13 @@ export function startUsageTab(panel, api) {
     const def = usage?.models_dir_default ?? null;
     mfInput.placeholder = def ?? 'For example D:\\Ollama\\models';
     setText(mfRow.help, def ? `Default: ${def}` : 'Default: not known (no user folder)');
+    if (!editing && document.activeElement !== mfInput) mfInput.value = modelsDir();
     const typed = mfInput.value.trim();
-    setText(mfState, modelsDir ? 'Using the folder you chose' : 'Using the default');
-    mfSave.disabled = typed === modelsDir;
-    setHidden(mfReset, !modelsDir && !typed);
+    setText(mfState, modelsDir() ? 'Using the folder you chose' : 'Using the default');
+    mfSave.disabled = typed === modelsDir();
+    setHidden(mfReset, !modelsDir() && !typed);
   }
-  mfInput.addEventListener('input', () => { showNote(mfNote, ''); syncModelsDir(last); });
+  mfInput.addEventListener('input', () => { editing = true; showNote(mfNote, ''); syncModelsDir(last); });
   mfInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveModelsDir(mfInput.value.trim()); });
   mfSave.addEventListener('click', () => saveModelsDir(mfInput.value.trim()));
   mfReset.addEventListener('click', () => {
@@ -108,12 +102,12 @@ export function startUsageTab(panel, api) {
 
   async function saveModelsDir(value) {
     try {
-      // Checked by the core (a full folder path) before it is kept.
-      const usage = await api.usage(true, value || null);
-      modelsDir = value;
-      remember(value);
+      // Checked by the core (a full folder path) before it is saved in settings.json.
+      await settings.save({ modelsFolder: value });
+      editing = false;
+      mfInput.value = modelsDir();
       showNote(mfNote, '');
-      show(usage);
+      show(await api.usage(true));
     } catch (err) {
       showNote(mfNote, errorText(err), 'error');
     }
@@ -243,7 +237,7 @@ export function startUsageTab(panel, api) {
     setText(again.lastChild, 'Measuring…');
     if (!last) setText(measured, 'Measuring folders…');
     try {
-      show(await api.usage(fresh, modelsDir || null));
+      show(await api.usage(fresh));
       showNote(diskNote, '');
     } catch (err) {
       showNote(diskNote, `Couldn't measure: ${errorText(err)}`, 'error');

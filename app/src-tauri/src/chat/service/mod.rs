@@ -20,6 +20,7 @@
 //! `<data>/uploads`.
 
 use crate::applog::Logger;
+use crate::paths::AppPaths;
 use crate::settings::service::{Setup, resolve_setup};
 use crate::skills::session::{SkillAudit, SkillSession};
 use crate::skills::store::SkillStore;
@@ -153,6 +154,8 @@ pub struct ChatService {
     skills: Arc<SkillStore>,
     /// `<data>/skills-audit.jsonl`.
     audit: Arc<SkillAudit>,
+    /// `<data>/exports` ("Export chat…").
+    exports: std::path::PathBuf,
     /// Lookups waiting for the owner's Allow or Deny, by chat id ("Ask before each lookup").
     asks: ask::Asks,
     /// How long a lookup waits for an answer before it counts as denied.
@@ -160,20 +163,46 @@ pub struct ChatService {
 }
 
 impl ChatService {
+    /// The app's chat service over the folders in `paths` (chats, uploads, skills, the skill
+    /// audit log and exports; see `paths.rs`).
+    pub fn open(
+        paths: &AppPaths,
+        settings: Arc<SettingsStore>,
+        client: OllamaClient,
+        config: StreamConfig,
+    ) -> Result<Self, String> {
+        let store = ChatStore::open(&paths.data).map_err(|e| e.to_string())?;
+        Ok(Self::with_paths(paths, store, settings, client, config))
+    }
+
+    /// For tests: a service over `store`'s data folder (the store's parent folder).
+    #[cfg(test)]
     pub fn new(
         store: ChatStore,
         settings: Arc<SettingsStore>,
         client: OllamaClient,
         config: StreamConfig,
     ) -> Self {
-        // `<data>/chats` → `<data>/uploads`, as LOCAL keeps them.
         let data_dir = store.dir().parent().unwrap_or(store.dir()).to_path_buf();
-        let uploads = UploadStore::new(&data_dir);
+        Self::with_paths(&AppPaths::under(data_dir), store, settings, client, config)
+    }
+
+    fn with_paths(
+        paths: &AppPaths,
+        store: ChatStore,
+        settings: Arc<SettingsStore>,
+        client: OllamaClient,
+        config: StreamConfig,
+    ) -> Self {
+        // LOCAL keeps uploads beside the chats; the crate derives `uploads/` from the data
+        // folder exactly as `paths.rs` does (pinned by a test there).
+        let uploads = UploadStore::new(&paths.data);
         Self {
             store,
             uploads,
-            skills: Arc::new(SkillStore::new(data_dir.join("skills"))),
-            audit: Arc::new(SkillAudit::new(&data_dir)),
+            skills: Arc::new(SkillStore::new(paths.skills.clone())),
+            audit: Arc::new(SkillAudit::new(paths)),
+            exports: paths.exports.clone(),
             asks: Arc::default(),
             ask_timeout: ask::ASK_TIMEOUT,
             settings,
@@ -316,6 +345,27 @@ impl ChatService {
                 true
             }
             None => false,
+        }
+    }
+
+    /// At exit: stops every running reply, as Stop does, and waits up to `wait` until each
+    /// has saved its partial text (`stopped: true`). Returns how many were stopped and how
+    /// many were still running when the wait ran out (those are lost with the process).
+    pub fn stop_all(&self, wait: std::time::Duration) -> (usize, usize) {
+        let stopped = {
+            let running = lock(&self.running);
+            for cancel in running.values() {
+                cancel.cancel();
+            }
+            running.len()
+        };
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            let left = lock(&self.running).len();
+            if left == 0 || std::time::Instant::now() >= deadline {
+                return (stopped, left);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
 

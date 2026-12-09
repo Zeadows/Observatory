@@ -10,14 +10,16 @@
 //!   apart (see `side_chat/service.rs`).
 //! - The models folder is Ollama's default (`<home>\.ollama\models`) unless the owner names
 //!   another. LOCAL reads `OLLAMA_MODELS` from the registry; Observatory never reads
-//!   environment variables (VISION principle 5), so a moved folder has to be named once.
+//!   environment variables (VISION principle 5), so a moved folder has to be named once. The
+//!   chosen folder is kept in `settings.json` (`modelsFolder`, see `paths.rs`).
 //!
 //! As LOCAL: folders are measured on request, off the UI thread, and the result is kept for
 //! 60 seconds; "Measure again" (`fresh`) measures at once. Every number carries where it came
 //! from (folder paths, how many chat files were read, how many were damaged).
 
+use crate::paths::{AppPaths, MODELS_FOLDER_KEY, ollama_models_default};
 use crate::side_chat::service::SideChatService;
-use observatory_chats::{Chat, JsonObject, JsonValue, is_valid_chat_id, now_iso};
+use observatory_chats::{Chat, JsonObject, JsonValue, SettingsStore, is_valid_chat_id, now_iso};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -270,24 +272,45 @@ struct Cached {
 }
 
 pub struct UsageService {
-    data_dir: PathBuf,
+    paths: AppPaths,
     log_dir: PathBuf,
     default_models_dir: Option<PathBuf>,
     side: Option<Arc<SideChatService>>,
+    settings: Option<Arc<SettingsStore>>,
     cache: Mutex<Option<Cached>>,
 }
 
 impl UsageService {
-    /// `data_dir` holds the chats, uploads and settings; `log_dir` the log files;
+    /// `paths` are the app's folders (chats, uploads, settings); `log_dir` the folder the log
+    /// really uses (normally `paths.logs`, a temporary one when that could not be used);
     /// `home` is the user's profile folder (for Ollama's default models folder).
-    pub fn new(data_dir: &Path, log_dir: &Path, home: Option<PathBuf>) -> Self {
+    pub fn new(paths: &AppPaths, log_dir: &Path, home: Option<PathBuf>) -> Self {
         Self {
-            data_dir: data_dir.to_owned(),
+            paths: paths.clone(),
             log_dir: log_dir.to_owned(),
-            default_models_dir: home.map(|h| h.join(".ollama").join("models")),
+            default_models_dir: home.as_deref().map(ollama_models_default),
             side: None,
+            settings: None,
             cache: Mutex::new(None),
         }
+    }
+
+    /// The models folder the owner chose is read from these settings ([`Self::usage_saved`]).
+    pub fn with_settings(mut self, settings: Arc<SettingsStore>) -> Self {
+        self.settings = Some(settings);
+        self
+    }
+
+    /// The models folder saved in the settings, if the owner chose one.
+    pub fn saved_models_dir(&self) -> Option<String> {
+        let settings = self.settings.as_ref()?.get().ok()?;
+        let dir = crate::settings::service::folder_setting(&settings, MODELS_FOLDER_KEY);
+        (!dir.is_empty()).then_some(dir)
+    }
+
+    /// [`Self::usage`] for the models folder saved in the settings (Ollama's default when none).
+    pub fn usage_saved(&self, fresh: bool) -> Result<Value, String> {
+        self.usage(fresh, self.saved_models_dir().as_deref())
     }
 
     /// Side chat counts (in memory) are shown too.
@@ -299,7 +322,7 @@ impl UsageService {
     /// The folders "Open folder" may show (see `data/folders.rs`): the data folder, the log
     /// folder, Ollama's default models folder and the models folder last measured here.
     pub fn open_roots(&self) -> Vec<PathBuf> {
-        let mut roots = vec![self.data_dir.clone(), self.log_dir.clone()];
+        let mut roots = vec![self.paths.data.clone(), self.log_dir.clone()];
         roots.extend(self.default_models_dir.clone());
         let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(c) = cache
@@ -312,12 +335,12 @@ impl UsageService {
     }
 
     fn measure_all(&self, models_dir: &Path, chosen: bool) -> Value {
-        let settings = self.data_dir.join("settings.json");
-        let settings_size = fs::metadata(&settings).ok().filter(fs::Metadata::is_file);
+        let settings = &self.paths.settings;
+        let settings_size = fs::metadata(settings).ok().filter(fs::Metadata::is_file);
         json!({
             "folders": {
-                "chats": measure(&self.data_dir.join("chats")),
-                "uploads": measure(&self.data_dir.join("uploads")),
+                "chats": measure(&self.paths.chats),
+                "uploads": measure(&self.paths.uploads),
                 "logs": measure(&self.log_dir),
                 "models": measure(models_dir),
             },
@@ -328,7 +351,7 @@ impl UsageService {
                 "exists": settings_size.is_some(),
                 "bytes": settings_size.map_or(0, |m| m.len()),
             },
-            "replies": read_replies(&self.data_dir.join("chats")),
+            "replies": read_replies(&self.paths.chats),
         })
     }
 

@@ -11,6 +11,7 @@
 //! The webview contract is `docs/architecture/2026-12-09-phase2c-chat-contract.md` (2d-1).
 
 use crate::chat::service::check_model_name;
+use crate::paths::{LOCAL_DEFAULT_DATA_DIR, LOCAL_FOLDER_KEY, MODELS_FOLDER_KEY};
 use observatory_chats::{
     ASK_BEFORE_LOOKUP, INTERFACE, INTERFACE_CHOICES, JsonObject, JsonValue, Settings, SettingsStore,
 };
@@ -234,6 +235,44 @@ fn public(settings: &Settings) -> Value {
     public_with_refused(settings)
 }
 
+/// The folder settings Observatory keeps for itself (S1b, moved out of the page's
+/// `localStorage`): `(key, label, example)`. Empty text means the default folder.
+const FOLDER_SETTINGS: [(&str, &str, &str); 2] = [
+    (MODELS_FOLDER_KEY, "Models folder", r"D:\Ollama\models"),
+    (
+        LOCAL_FOLDER_KEY,
+        "LOCAL’s data folder",
+        LOCAL_DEFAULT_DATA_DIR,
+    ),
+];
+
+/// A stored folder setting as text: empty when unset, not text, or no longer a valid full
+/// path (a hand-edited file), so the page and the services fall back to the default.
+pub(crate) fn folder_setting(settings: &Settings, key: &str) -> String {
+    let example = FOLDER_SETTINGS
+        .iter()
+        .find(|(k, ..)| *k == key)
+        .map_or("", |(_, _, e)| e);
+    settings
+        .get(key)
+        .and_then(JsonValue::as_str)
+        .filter(|t| !t.is_empty() && crate::data::usage::check_folder(t, example).is_ok())
+        .map(|t| t.trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// Checks a folder setting from the page: text, empty (the default) or a full folder path.
+fn folder_change(value: &Value, label: &str, example: &str) -> Result<JsonValue, String> {
+    let Some(text) = value.as_str() else {
+        return Err(format!("{label} must be text"));
+    };
+    if text.trim().is_empty() {
+        return Ok(JsonValue::from(""));
+    }
+    let path = crate::data::usage::check_folder(text, example)?;
+    Ok(JsonValue::from(path.display().to_string()))
+}
+
 /// The stored `allowedFolders`, as text.
 pub(crate) fn stored_folders(settings: &Settings) -> Vec<String> {
     settings
@@ -248,6 +287,11 @@ pub(crate) fn stored_folders(settings: &Settings) -> Vec<String> {
 /// 2026-12-09).
 pub(crate) fn public_with_refused(settings: &Settings) -> Value {
     let mut v = settings.app_value().to_serde_json();
+    if let Some(o) = v.as_object_mut() {
+        for (key, ..) in FOLDER_SETTINGS {
+            o.insert(key.to_owned(), Value::from(folder_setting(settings, key)));
+        }
+    }
     let (_, refused) = crate::dev::policy::split_allowed(&stored_folders(settings));
     // Only when there are some, so the usual reply is unchanged.
     if !refused.is_empty()
@@ -328,9 +372,16 @@ impl SettingsService {
                 "maxLookups",
                 ASK_BEFORE_LOOKUP,
                 INTERFACE,
+                MODELS_FOLDER_KEY,
+                LOCAL_FOLDER_KEY,
             ],
         )?;
         let mut changes: Vec<(&str, JsonValue)> = Vec::new();
+        for (key, label, example) in FOLDER_SETTINGS {
+            if let Some(v) = body.get(key) {
+                changes.push((key, folder_change(v, label, example)?));
+            }
+        }
         if let Some(v) = body.get(ASK_BEFORE_LOOKUP) {
             boolean(v, "Ask before each lookup")?;
             changes.push((ASK_BEFORE_LOOKUP, v.clone().into()));

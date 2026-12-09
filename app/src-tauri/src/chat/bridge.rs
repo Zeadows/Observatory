@@ -8,10 +8,10 @@
 use crate::applog::{self, Logger};
 use crate::bridge_util::off_main;
 use crate::chat::service::{ChatService, ModelsReply, Sink, SummaryDto};
-use observatory_chats::{ChatStore, SettingsStore};
+use crate::paths::AppPaths;
+use observatory_chats::SettingsStore;
 use observatory_ollama::{OllamaClient, StreamConfig};
 use serde_json::Value;
-use std::path::Path;
 use std::sync::Arc;
 use tauri::State;
 use tauri::ipc::Channel;
@@ -20,22 +20,21 @@ use tauri::ipc::Channel;
 pub struct ChatState(Arc<ChatService>);
 
 impl ChatState {
-    /// Opens (creating if needed) `<data_dir>/chats` and talks to Ollama through `client`
-    /// (the app passes the one for 127.0.0.1:11434). Replies follow `settings` (shared with the
-    /// Settings page); turns are logged to `log`.
+    /// Opens (creating if needed) the chats folder in `paths` and talks to Ollama through
+    /// `client` (the app passes the one for 127.0.0.1:11434). Replies follow `settings` (shared
+    /// with the Settings page); turns are logged to `log`.
     pub fn open(
-        data_dir: &Path,
+        paths: &AppPaths,
         settings: Arc<SettingsStore>,
         client: OllamaClient,
         log: Arc<Logger>,
     ) -> Result<Self, String> {
-        let store = ChatStore::open(data_dir).map_err(|e| e.to_string())?;
         let service =
-            ChatService::new(store, settings, client, StreamConfig::default()).with_logger(log);
+            ChatService::open(paths, settings, client, StreamConfig::default())?.with_logger(log);
         // LOCAL's start-up clean-up: attached a day ago and never sent. Not fatal.
         let _ = service.uploads().clean_unsent();
         // The skills folder starts with LOCAL's starter skills (only when it does not exist).
-        if let Err(e) = crate::skills::store::seed_starters(&data_dir.join("skills")) {
+        if let Err(e) = crate::skills::store::seed_starters(&paths.skills) {
             applog::info(&format!(
                 "skills: could not create the starter skills ({e})"
             ));
