@@ -396,6 +396,18 @@ script only checks and passes on the key variables.
 No hook changes were needed: `check-installer.ps1` and `test-installer-safety.ps1` already
 cover the in-place (upgrade) path, including `/UPDATE` with `/DELETEAPPDATA` deleting nothing.
 
+**No downgrades through the updater.** The minisign signature covers the installer, not the
+version label in `latest.json`, so an older signed installer could be served under a newer
+label. `bundle.windows.allowDowngrades: false` (`tauri.conf.json`) makes the installer itself
+compare its version with the installed one and stop (a message box, nothing changed) in silent,
+passive and update mode, which is how every update runs (tauri-bundler 2.11.0, `installer.nsi`
+`.onInit`). An interactive install by hand is not stopped: its "already installed" page greys
+out "Do not uninstall" for an older version, so a deliberate downgrade means uninstalling first.
+`check-installer.ps1` checks `!define ALLOWDOWNGRADES "false"`; a Rust test checks the config
+and that the plugin gets no `version_comparator`. Every installer that can be served as an
+update carries this check, because only installers built with `-Build` (S8b onward) have a
+`.sig`.
+
 ### Rotating the key (only if it is lost or leaked)
 
 `cargo tauri signer generate -w <new key file>`; put the new public key in `tauri.conf.json` and

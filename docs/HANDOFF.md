@@ -84,10 +84,41 @@ steps: `docs/RELEASING.md` section 13.
   (Apache-2.0). The openssl, security-framework, osakit, tar, xattr, dirs and filetime crates
   are for other platforms and not in the Windows build. Shipped crates 247 → 286 (reqwest,
   hyper and friends were locked before but are now compiled in). Third-party files regenerated.
-  **RustSec advisories could not be checked** (no advisory database or cargo-audit offline):
-  check before release. windows-sys 0.61.2 (ours) gained the features
+  **RustSec:** the agent had no advisory database offline; the lead checked `Cargo.lock` against
+  the RustSec database (cloned 2026-12-09): no vulnerabilities; four "unmaintained" notices (chrono, zbus_names, zvariant, zvariant_derive), none compiled for Windows. windows-sys 0.61.2 (ours) gained the features
   `Win32_Security_Cryptography`, `Win32_Security_Cryptography_Catalog`,
   `Win32_Security_Cryptography_Sip`, `Win32_Security_WinTrust` (no new packages).
+- **Review fixes (2026-12-09, verdict "merge after fixes"):**
+  1. *Restore no longer turns on "Allow an unsigned Ollama" silently:* a backup with it on is a
+     permission raise like the others (listed, native confirmation; without a yes the value in
+     use is kept, the backup's other Local AI switches still come back). LOCAL import can't
+     carry it (not one of LOCAL's keys); `settings_save` already refused it. Tests:
+     `restore_treats_allow_unsigned_ollama_as_a_permission`, and the restore end-to-end test
+     now includes it.
+  2. *No downgrades:* `bundle.windows.allowDowngrades: false`; confirmed in tauri-bundler
+     2.11.0's `installer.nsi` that it stops only silent, passive and update installs (manual
+     installs can still downgrade after uninstalling). The plugin offers only higher versions.
+     Config test plus a `check-installer.ps1` check.
+  3. *curl:* path from `GetSystemDirectoryW` (`observatory_core::sysdirs`; new windows-sys
+     feature `Win32_System_SystemInformation`, no new package); an empty environment but
+     `SystemRoot` (so `CURL_CA_BUNDLE`, `SSL_CERT_*`, the proxy variables, `CURL_HOME`,
+     `HOME`/`APPDATA` for `.curlrc` and the rest can't apply); `-q` first. A proxy set only by
+     variables is therefore not used: the manual download still works then.
+  4. *Size and leftovers:* the growing file is watched and curl stopped past 4 GiB when no
+     Content-Length came; leftovers (`OllamaSetup.exe`, `.part`, `.headers`) are deleted at
+     start-up (`startup_cleanup`); `downloads` is never in a backup (test) and goes with the data
+     folder under "Delete app data".
+  5. *Flaky test* `an_ollama_that_answers_after_our_start_ended_is_not_claimed_as_ours`:
+     a timing assumption in the test, not S8b. Looped 30 times beside a full parallel test run
+     it failed 20 of 30 (our stand-in, the test binary itself, was often still starting one
+     50 ms poll after the fake began answering, so it was claimed as ours). With S8b's locked
+     open replaced by a plain open it failed 21 of 30: the lock step is not the cause. (Not
+     looped on `phase0-tauri-spike` itself: a second checkout is outside this worktree; the
+     code path from spawn to the claim is unchanged by S8b.) Fix: the fake starts answering
+     only when the stand-in says "ending now" (it waits for the reply, then exits), so the
+     answer can't come while ours is still starting and always comes before ours is gone; the
+     one step left to timing (reply to exit) gets the production 250 ms poll. After: 0 of 40
+     under the same load plus a concurrent release build. No retry added.
 - **Choices made by the agent:** the setup shows the update choice as the same three-way list
   as Settings (not a two-way toggle), with what a check sends under it; showing that step counts
   as telling the owner. Choosing a mode in Settings also counts. Reset of the mode leaves
@@ -102,7 +133,7 @@ steps: `docs/RELEASING.md` section 13.
 - **NOT TESTED:** the real Ollama installer download and run (stand-ins only: a local plain-HTTP
   test server, allowed in test builds only, and signed Microsoft binaries), a real update from GitHub (stand-in server with a
   throwaway key), a real signed release build with the owner's key, `-Publish`, the NSIS update
-  install on a real PC, the real window, a screen reader. Gate (`scripts/check.ps1`, no key): all passed; 650 Rust tests (7 ignored), 306 UI tests, both self-tests, data-safety 40/0/2, publish-release dry run 36 checks.
+  install on a real PC, the real window, a screen reader. Gate (`scripts/check.ps1`, no key) after the review fixes: all passed; 655 Rust tests (7 ignored), 306 UI tests, both self-tests, data-safety 40/0/2, publish-release dry run 36 checks; `check-installer.ps1` passed on a keyless installer build.
 
 **S8a setup wizard and Local AI On/Off (2026-12-09, branch `worktree-agent-a877d8a7137ca8c66`,
 not merged; review verdict "merge" after the review fixes below).** Commits: `d5ca9cb` (process

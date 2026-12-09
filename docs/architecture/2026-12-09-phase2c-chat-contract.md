@@ -1291,8 +1291,12 @@ free space (the size + 256 MiB); curl's failure ("ollama.com answered with an er
 "couldn't connect", "the connection was cut"); the file is not a program; and the signature
 refusal: "The downloaded Ollama installer was not run because it {has no signature | was changed
 after it was signed | is signed by X, not by Ollama Inc.}. It was deleted…". The download is
-`%SystemRoot%\System32\curl.exe` (HTTPS only, also for redirects; at most 4 GiB) into
-`<data>\downloads\`; the installer is opened deny-write, checked (Authenticode, subject O and
+`curl.exe` in the folder `GetSystemDirectoryW` names (not the `SystemRoot` variable), with
+`-q` and an empty environment but `SystemRoot` (no CA bundle, proxy or `.curlrc` from
+variables), HTTPS only, also for redirects, at most 4 GiB (curl's `--max-filesize` when the size
+is announced, and Observatory stops it past the limit when it isn't), into `<data>\downloads\`
+(never in a backup; removed with the rest of the data by the uninstaller's "Delete app data";
+an installer left there by a crash is deleted at the next start); the installer is opened deny-write, checked (Authenticode, subject O and
 CN both "Ollama Inc."; the issuer is not pinned), run from that same locked file for this
 Windows user (no elevation, no silent switches), and deleted afterwards whatever happened.
 
@@ -1312,6 +1316,12 @@ ISO time|null, host: "github.com" }`. Every change is also emitted as the `updat
 same shape. `failed` keeps `release` when the download or install failed, so it can be tried
 again.
 
+**No downgrades:** the plugin offers only a version above the running one (no
+`version_comparator` is set), and `bundle.windows.allowDowngrades: false` makes every installer
+refuse to go below the installed version in silent, passive and update mode (the bundler's
+`ALLOWDOWNGRADES`), because the minisign signature covers the installer, not the version label
+in `latest.json`. A manual, interactive install can still downgrade after uninstalling first.
+
 **What a check sends** (from tauri-plugin-updater 2.10.1's code): one HTTPS `GET` of
 `https://github.com/Zeadows/Observatory-releases/releases/latest/download/latest.json` (GitHub
 redirects to a `*.githubusercontent.com` file server), headers `User-Agent: tauri-plugin-updater/2.10.1`
@@ -1330,7 +1340,10 @@ request at all (test `off_makes_no_request_at_all`).
 - `updates: { mode: "ask"|"download"|"off" (default "ask"), disclosed: bool (default false) }`
   (merged on save; unknown fields refused).
 - `localAi.allowUnsigned` (default false). `settings_save` refuses `true` (the raise goes through
-  `local_ai_allow_unsigned`); `false` saves normally.
+  `local_ai_allow_unsigned`); `false` saves normally. A restore treats it like the other
+  permission settings: a backup with it on is a raise ("Allow an unsigned Ollama: off → on"),
+  restored only after the native confirmation; otherwise the value in use is kept
+  (`permissions/restore.rs`). LOCAL import never carries it (not one of LOCAL's keys).
 
 ### UI rules (added)
 
