@@ -76,6 +76,13 @@
 //   'large' / 'compact' / 'ctrlenter' / 'nohint'   Interface: text size large, compact density,
 //              Ctrl+Enter sends, the key hint is off
 //   'deleteall'  with 'sdata': open "Delete all chats" and type DELETE ALL
+// S3 (backup, restore, trash, smart import; shapes from the "Stage S3" section of the contract):
+//   'backedup'    with 'sdata': press "Back up now…" (the folder dialog answers at once)
+//   'restorechk'  with 'sdata': press "Restore from backup…" (the report of what would change)
+//   'restorebad'  with 'restorechk': the backup is refused (a checksum does not match)
+//   'pending'     a restore is staged for the next start (the banner and Cancel restore)
+//   'trashempty'  the trash is empty (by default it holds two chats, one with 2 days left)
+//   'cancelled'   with 'imported': the import report of a cancelled run
 //   'shortcuts'  open the palette, pick "Keyboard shortcuts"
 //   'unload'   on the Monitor: press Unload on the first loaded model (the confirmation)
 // S1a (storage integrity):
@@ -619,15 +626,16 @@
         const slug = c.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'chat';
         const ext = a.format === 'json' ? 'json' : 'md';
         const name = `${slug}-2026-12-09-143205.${ext}`;
-        const folder = 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\exports';
+        const folder = a.choose ? 'D:\\Documents\\Chats' : 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\exports';
         const text = a.format === 'json' ? JSON.stringify(c, null, 2) : a.text;
         return { path: `${folder}\\${name}`, folder, name, bytes: new TextEncoder().encode(text).length, text: a.format === 'json' ? text : null };
       }
       case 'chats_delete_all': {
         if (a.confirm !== 'DELETE ALL') return reject('Confirmation text missing');
         const n = store.size;
+        for (const c of store.values()) toTrash(c);
         store.clear();
-        return { deleted: n };
+        return { deleted: n, trashed: true };
       }
       case 'chat_request_body': {
         const c = store.get(a.chatId);
@@ -710,7 +718,12 @@
         c.title = a.title; c.titleSetByUser = true;
         return summary(c);
       }
-      case 'chat_delete': running.get(a.id)?.cancel(); return store.delete(a.id);
+      case 'chat_delete': {
+        running.get(a.id)?.cancel();
+        const c = store.get(a.id);
+        if (c) toTrash(c);
+        return store.delete(a.id);
+      }
       case 'chat_stop': { const r = running.get(a.chatId); r?.cancel(); return Boolean(r); }
       case 'chat_send': case 'chat_edit': case 'chat_regenerate': {
         if (has('reject')) return reject('No such model: qwen3:8b. Pick another model or install it with "ollama pull qwen3:8b".');
@@ -812,6 +825,69 @@
       side: { since: iso(now - 2 * HOUR), models: none ? [] : [{ model: 'qwen3:8b', replies: 3, prompt_tokens: 5_210, output_tokens: 402, eval_ms: 9_300 }] },
     };
   };
+  // ---- S3: the trash, backups and restore ------------------------------------------------
+  const trash = has('trashempty') ? [] : [
+    { id: '0a0a0a0a0a0a0a0a0a0a0a0a', chatId: 'f6f6f6f6f6f6f6f6f6f6f6f6', title: 'Trip to Lisbon: packing list', deletedAt: iso(now - 3 * DAY),
+      daysLeft: 27, messages: 8, uploads: 1, bytes: 48_211 },
+    { id: '0b0b0b0b0b0b0b0b0b0b0b0b', chatId: 'e7e7e7e7e7e7e7e7e7e7e7e7', title: 'Old regex question', deletedAt: iso(now - 28 * DAY),
+      daysLeft: 2, messages: 2, uploads: 0, bytes: 3_904 },
+  ];
+  const BACKUPS = 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\backups';
+  let pendingRestore = has('pending') ? { source: 'D:\\Backups\\Observatory-backup-20261201-090000', createdAt: '2026-12-01T09:00:00.000Z',
+    stagedAt: iso(now - HOUR), files: 64, bytes: 3_210_000 } : null;
+  const counts = { chats: 22, uploads: 9, skills: 4, trash: 2, files: 64, bytes: 3_210_000 };
+  const toTrash = (c) => trash.unshift({ id: chatId(), chatId: c.id, title: c.title, deletedAt: iso(Date.now()), daysLeft: 30,
+    messages: c.messages.length, uploads: 0, bytes: JSON.stringify(c).length });
+  async function safety(cmd, a) {
+    switch (cmd) {
+      case 'backup_status': return { automaticBackups: BACKUPS, pendingRestore, trashDays: 30, emptyConfirm: 'EMPTY TRASH' };
+      case 'backup_create': return { folder: 'D:\\Backups\\Observatory-backup-20261209-143205', name: 'Observatory-backup-20261209-143205',
+        counts, excluded: ['logs', 'exports', 'observatory.lock'], skipped: [], verified: true };
+      case 'restore_check':
+        if (has('restorebad')) return reject('settings.json does not match its checksum: the backup is damaged or was changed after it was made, so it is not used.');
+        return { folder: 'D:\\Backups\\Observatory-backup-20261201-090000', name: 'Observatory-backup-20261201-090000', createdAt: '2026-12-01T09:00:00.000Z',
+          appVersion: '0.1.0', kind: 'manual', counts,
+          stores: [
+            { store: 'chats', backup: 22, here: 24, same: 19, replaced: 2, added: 1, removed: 3 },
+            { store: 'manifest', backup: 1, here: 1, same: 1, replaced: 0, added: 0, removed: 0 },
+            { store: 'settings', backup: 1, here: 1, same: 0, replaced: 1, added: 0, removed: 0 },
+            { store: 'skills', backup: 6, here: 6, same: 6, replaced: 0, added: 0, removed: 0 },
+            { store: 'trash', backup: 4, here: 4, same: 4, replaced: 0, added: 0, removed: 0 },
+            { store: 'uploads', backup: 18, here: 18, same: 18, replaced: 0, added: 0, removed: 0 },
+          ],
+          chats: {
+            replaced: { total: 2, items: [{ id: '3f2a9c1d0b7e4a5f6c8d9e01', title: 'Rust ownership, simply' }, { id: '5b8e7d6c4a3f2e1d0c9b8a72', title: 'Weekly plan' }] },
+            added: { total: 1, items: [{ id: '8c1d2e3f4a5b6c7d8e9f0a13', title: 'Garden layout ideas' }] },
+            removed: { total: 3, items: [{ id: 'a1', title: 'Today’s notes' }, { id: 'a2', title: 'GPU drivers' }, { id: 'a3', title: 'Recipe scaling' }] },
+          },
+          excludedHere: ['logs', 'exports', 'observatory.lock'] };
+      case 'restore_stage':
+        pendingRestore = { source: 'D:\\Backups\\Observatory-backup-20261201-090000', createdAt: '2026-12-01T09:00:00.000Z', stagedAt: iso(Date.now()), files: 64, bytes: 3_210_000 };
+        return pendingRestore;
+      case 'restore_cancel': { const had = Boolean(pendingRestore); pendingRestore = null; return { cancelled: had }; }
+      case 'trash_list': return { items: structuredClone(trash), days: 30, folder: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\trash' };
+      case 'trash_restore': {
+        const i = trash.findIndex((t) => t.id === a.id);
+        if (i < 0) return reject('That chat is no longer in the trash');
+        const [t] = trash.splice(i, 1);
+        return { chatId: t.chatId };
+      }
+      case 'trash_delete': {
+        const i = trash.findIndex((t) => t.id === a.id);
+        if (i < 0) return reject('That chat is no longer in the trash');
+        trash.splice(i, 1);
+        return { deleted: true };
+      }
+      case 'trash_restore_all': { const n = trash.length; trash.length = 0; return { restored: n, refused: [] }; }
+      case 'trash_empty': {
+        if (a.confirm !== 'EMPTY TRASH') return reject('Confirmation text missing');
+        const n = trash.length; trash.length = 0; return { deleted: n };
+      }
+      case 'import_cancel': return false;
+      default: return undefined;
+    }
+  }
+
   const importReport = (dry) => {
     const ids = ['3f2a9c1d0b7e4a5f6c8d9e01', '5b8e7d6c4a3f2e1d0c9b8a72', '8c1d2e3f4a5b6c7d8e9f0a13', 'a1b2c3d4e5f6a7b8c9d0e1f2', 'c9d8e7f6a5b4c3d2e1f0a9b8'];
     const up = ['7e3a1c9b2d4f6e8a0b1c3d5e', '9a8b7c6d5e4f3a2b1c0d9e8f'];
@@ -824,14 +900,28 @@
       { key: 'perModel', label: 'Settings for qwen3:8b', action: 'import', detail: 'LOCAL: thinking on, 2 options · here: not set' },
       { key: 'perModel', label: 'Settings for gemma3:12b', action: 'skip', detail: 'LOCAL: num_ctx 900000 is not a value this app accepts' },
     ];
+    const cancelled = !dry && has('cancelled');
+    const f = (i) => `${ids[i]}.json`;
+    const chats = {
+      folder: `${S}\\chats`, found: true, error: null,
+      new: [{ file: f(0), title: 'Rust ownership, simply' }, { file: f(1), title: 'Weekly plan' }],
+      identical: [{ file: f(4), title: 'GPU drivers', reason: 'Already here: the same messages' }],
+      appended: cancelled ? [] : [{ file: f(2), title: 'Garden layout ideas', messages: 3, into: ids[2], copy: false }],
+      copies: cancelled ? [] : [{ file: f(3), title: 'Recipe scaling', as: 'Recipe scaling (from LOCAL)', id: dry ? null : 'd0d0d0d0d0d0d0d0d0d0d0d0' }],
+      damaged: [{ file: 'b0b0b0b0b0b0b0b0b0b0b0b0.json', reason: 'not valid JSON (line 1, column 1)' }], ignored: ['notes.txt'],
+      notDone: cancelled ? 2 : 0,
+    };
+    chats.imported = [...chats.new, ...chats.appended, ...chats.copies].map((c) => c.file);
+    chats.existing = chats.identical.map((c) => c.file);
     return {
-      source: S, dry_run: dry, winner: 'observatory',
-      chats: { folder: `${S}\\chats`, found: true, error: null, imported: ids.slice(0, 4).map((i) => `${i}.json`), existing: [`${ids[4]}.json`],
-        damaged: [{ file: 'b0b0b0b0b0b0b0b0b0b0b0b0.json', reason: 'not valid JSON (line 1, column 1)' }], ignored: ['notes.txt'] },
-      uploads: { folder: `${S}\\uploads`, found: true, error: null, imported: up, existing: [], unsent: ['1c2d3e4f5a6b7c8d9e0f1a2b'],
-        damaged: [], ignored: [], bytes: 2_840_000 },
-      settings: { file: `${S}\\settings.json`, found: true, error: null, changes: settings, written: !dry },
-      totals: { imported: 4 + 2 + 3, existing: 1, damaged: 1 },
+      source: S, dry_run: dry, winner: 'observatory', cancelled, backup: dry ? null : 'pre-import-20261209-143205',
+      chats,
+      uploads: { folder: `${S}\\uploads`, found: true, error: null, imported: up, existing: [], copies: cancelled ? [] : [{ id: up[1], as: 'e1e1e1e1e1e1e1e1e1e1e1e1' }],
+        unsent: ['1c2d3e4f5a6b7c8d9e0f1a2b'], damaged: [], ignored: [], bytes: 2_840_000 },
+      settings: cancelled
+        ? { file: `${S}\\settings.json`, found: true, error: null, changes: settings, written: false, skipped: 'The import was cancelled before the settings.' }
+        : { file: `${S}\\settings.json`, found: true, error: null, changes: settings, written: !dry },
+      totals: { imported: chats.imported.length + up.length + (cancelled ? 0 : 1) + (cancelled ? 0 : 3), existing: 1, damaged: 1 },
     };
   };
   async function tools(cmd, a) {
@@ -867,8 +957,16 @@
       case 'usage_get': return usageData();
       case 'import_default_path': return { path: 'S:\\AI\\LOCAL\\app\\data', exists: true };
       case 'import_preview': return importReport(true);
-      case 'import_run': return importReport(false);
-      default: return null;
+      case 'import_run': {
+        const total = 9;
+        a.onEvent?.onmessage?.({ type: 'progress', phase: 'backup', done: 0, total: 1 });
+        for (let i = 1; i <= 6; i += 1) a.onEvent?.onmessage?.({ type: 'progress', phase: 'chats', done: i, total });
+        return importReport(false);
+      }
+      default: {
+        const s = await safety(cmd, a);
+        return s === undefined ? null : s;
+      }
     }
   }
 
@@ -1000,6 +1098,12 @@
     }
     if (has('open') && has('tools') && has('sent') && has('sentcopy')) {
       until(() => document.querySelector('.sent-copy .btn'), (b) => b.click());
+    }
+    if (has('sdata') && has('backedup')) {
+      until(() => [...document.querySelectorAll('#settings-panel-data .btn')].find((b) => b.textContent === 'Back up now…'), (b) => b.click());
+    }
+    if (has('sdata') && has('restorechk')) {
+      until(() => [...document.querySelectorAll('#settings-panel-data .btn')].find((b) => b.textContent === 'Restore from backup…'), (b) => b.click());
     }
     if (has('sdata') && has('deleteall')) {
       until(() => [...document.querySelectorAll('#settings-panel-data .btn-danger')].find((b) => b.textContent.startsWith('Delete all')), (b) => {

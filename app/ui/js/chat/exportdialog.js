@@ -1,12 +1,19 @@
-// "Export chat…": pick Markdown or JSON, then the core writes the file into the app's exports
-// folder under a name it makes itself (there is no save dialog, by design) and this dialog
-// shows where it went, with "Open folder", "Copy path" and "Copy to clipboard". Text nodes only.
+// "Export chat…": pick Markdown or JSON and where it goes: Observatory's exports folder (the
+// default) or a folder chosen in the system dialog, which the core opens itself (S3, owner
+// decision D13; the page never sends a path). The core writes the file under a name it makes
+// itself, and this dialog shows where it went, with "Open folder", "Copy path" and "Copy to
+// clipboard". Text nodes only.
 
 import { chatMarkdown } from './exportfmt.js';
 import { errorText } from './chatfmt.js';
 import { toast } from './dialog.js';
 import { el } from '../dom.js';
 import { openFolder } from '../settings/paths.js';
+
+const PLACES = [
+  ['exports', 'Observatory’s exports folder', 'The default. Settings › Usage shows where it is.'],
+  ['choose', 'Choose a folder…', 'Opens the folder dialog when you press Export.'],
+];
 
 const FORMATS = [
   ['markdown', 'Markdown (.md)', 'Easy to read and share. Reasoning and attachment names are included; attached files themselves are not.'],
@@ -38,9 +45,9 @@ export function openExportDialog(api, id, title) {
   const dlg = el('dialog', 'dialog export-dialog');
   const box = el('div', 'dialog-box');
   const h = el('h2', null, 'Export chat');
-  const sub = el('p', 'dialog-message', `“${title || 'New chat'}” is saved as a file in Observatory’s exports folder.`);
+  const sub = el('p', 'dialog-message', `“${title || 'New chat'}” is saved as a file.`);
   const choices = el('fieldset', 'export-formats');
-  const legend = el('legend', 'visually-hidden', 'Format');
+  const legend = el('legend', 'export-legend', 'Format');
   choices.append(legend);
   const radios = FORMATS.map(([value, label, help], i) => {
     const lab = el('label', 'export-format');
@@ -53,6 +60,21 @@ export function openExportDialog(api, id, title) {
     text.append(el('span', 'export-format-label', label), el('span', 'export-format-help', help));
     lab.append(input, text);
     choices.append(lab);
+    return input;
+  });
+  const places = el('fieldset', 'export-formats');
+  places.append(el('legend', 'export-legend', 'Save to'));
+  const placeRadios = PLACES.map(([value, label, help], i) => {
+    const lab = el('label', 'export-format');
+    const input = el('input');
+    input.type = 'radio';
+    input.name = 'export-place';
+    input.value = value;
+    input.checked = i === 0;
+    const text = el('span', 'export-format-text');
+    text.append(el('span', 'export-format-label', label), el('span', 'export-format-help', help));
+    lab.append(input, text);
+    places.append(lab);
     return input;
   });
   const err = el('p', 'set-note set-note-error');
@@ -79,7 +101,7 @@ export function openExportDialog(api, id, title) {
   copyText.hidden = true;
   close.hidden = true;
   actions.append(cancel, openDir, copyPath, copyText, go, close);
-  box.append(h, sub, choices, err, done, actions);
+  box.append(h, sub, choices, places, err, done, actions);
   dlg.append(box);
   document.body.append(dlg);
 
@@ -94,6 +116,7 @@ export function openExportDialog(api, id, title) {
 
   go.addEventListener('click', async () => {
     const format = radios.find((r) => r.checked)?.value ?? 'markdown';
+    const choose = placeRadios.find((r) => r.checked)?.value === 'choose';
     go.disabled = true;
     go.textContent = 'Exporting…';
     err.hidden = true;
@@ -104,12 +127,21 @@ export function openExportDialog(api, id, title) {
         if (!got?.chat) throw new Error('That chat no longer exists');
         text = chatMarkdown(got.chat, { exportedAt: new Date().toISOString() });
       }
-      const r = await api.exportChat(id, format, text);
+      const r = await api.exportChat(id, format, text, choose);
+      if (r?.cancelled) {
+        err.textContent = 'No folder was chosen, so nothing was exported.';
+        err.className = 'set-note set-note-info';
+        err.hidden = false;
+        go.disabled = false;
+        go.textContent = 'Export';
+        return;
+      }
       result = { path: r.path, folder: r.folder, text: format === 'markdown' ? text : r.text ?? '', format };
       doneLine.textContent = `Saved (${sizeText(r.bytes ?? 0)}) to:`;
       path.textContent = r.path;
       done.hidden = false;
       choices.hidden = true;
+      places.hidden = true;
       sub.hidden = true;
       go.hidden = true;
       cancel.hidden = true;
@@ -120,6 +152,7 @@ export function openExportDialog(api, id, title) {
       h.textContent = 'Chat exported';
       close.focus();
     } catch (e) {
+      err.className = 'set-note set-note-error';
       err.textContent = `Could not export: ${errorText(e)}`;
       err.hidden = false;
       go.disabled = false;
