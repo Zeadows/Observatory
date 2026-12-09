@@ -155,3 +155,14 @@ apart.
   4. **Updates:** the owner is considering an auto-update toggle, possibly via GitHub.
   Goal: "clean and simple for basically anyone with any experience level to quickly run
   through the setup and first-run tutorial and be ready to go pretty much right away."
+- **2026-12-09, S8b choices (owner, via questions).**
+  - **Update host:** a public releases-only GitHub repo (installers, checksums, update info);
+    the source repo stays private.
+  - **Updater:** Tauri's official `tauri-plugin-updater` is approved (Apache-2.0 OR MIT; lead
+    checked the licence on docs.rs, 2.10.x). Default for new users: **check at start-up, then
+    ask** before installing; disclosed in setup and switchable off in setup and Settings. Its
+    full dependency list and advisories must be checked and listed when it is added. The update
+    signing key is the owner's: the owner generates and keeps it, agents never read it.
+  - **One-click Ollama install:** download with Windows' built-in `curl.exe` (no new library),
+    verify the installer is signed by Ollama before running it, then run Ollama's normal
+    (visible) installer for the current user only. No silent install.
