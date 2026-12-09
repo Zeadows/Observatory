@@ -26,6 +26,7 @@ pub mod confirm;
 pub mod engine;
 pub mod grant;
 pub mod model;
+pub mod restore;
 pub mod rules;
 pub mod service;
 

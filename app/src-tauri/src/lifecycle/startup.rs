@@ -375,7 +375,8 @@ impl Services {
                 picker,
                 Arc::clone(&chosen),
             )
-            .with_logger(Arc::clone(logger)),
+            .with_logger(Arc::clone(logger))
+            .with_permissions(service.permissions()),
         );
         let settings_state = SettingsState::new(Arc::clone(&settings), client.clone());
         let side = SideChatState::open(

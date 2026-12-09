@@ -151,10 +151,22 @@ mapping). Rust in `app/src-tauri/src/permissions/`; tests in `permissions/tests.
   files; the default comes from `mode` (read-time mapping, no file change, so not an S3
   migration; reasons in the contract doc). Restart = every chat back to the default.
 - **Raises** (broader profile or default, adding a folder, "Always for this folder", "Ask before
-  each lookup" off) need the native dialog shown by Rust (`permissions/confirm.rs`
-  `NativeConfirmer`, `tauri-plugin-dialog` task dialog, Cancel first and default) and a one-time
-  token bound to that exact action. `settings_save` refuses those raises. The self-tests use
-  `NoDialog` (refuses every raise). Lowering needs no dialog.
+  each lookup" off, broader permissions from a restored backup) need the native dialog shown by
+  Rust (`permissions/confirm.rs` `NativeConfirmer`: rfd called directly, D3a, task dialog with
+  Cancel first and default; only the action's own button is a yes, Escape/close/Alt+F4/failure
+  are no) and a one-time token bound to that exact action. One dialog at a time (others refused,
+  never queued); user-controlled text is cleaned and on labelled lines. `settings_save` refuses
+  those raises. The self-tests use `NoDialog` (refuses every raise). Lowering needs no dialog.
+- **Review fixes (S2b review, verdict "do not merge yet").** (1) CRITICAL: the first native
+  confirmer used the plugin's `OkCancelCustom`, which maps Escape/close to the second button's
+  label, so dismissing it confirmed; now rfd's raw result is mapped exhaustively (every variant
+  tested, plus a pinned copy of the plugin 2.9.0 mapping showing the hazard: recheck it whenever
+  tauri-plugin-dialog changes). `rfd = "=0.18.0"` is now a direct dependency at the locked
+  version (no new crate). (2) Restore lists permission differences and keeps the current ones
+  unless the raise is confirmed (`permissions/restore.rs`, `data/restore.rs`, `data/safety.rs`).
+  (3) The LOCAL import no longer adds folders; it lists them. (4) Dialog text sanitised.
+  (5) Dialogs serialised. F12: `dev_browse`/`dev_attach` stay owner-driven (documented in the
+  contract doc and `dev/bridge.rs`).
 - **Ask card** answers: Deny / Allow once / Allow for this chat / Always for this folder.
   Saved rules: settings key `permissionRules`, listed in Settings › Developer › Saved
   permissions (Remove, Reset all). Developer-mode visibility (the folders bar) follows the
@@ -169,12 +181,11 @@ mapping). Rust in `app/src-tauri/src/permissions/`; tests in `permissions/tests.
 - **Not tested:** the native confirmation dialog in a real window (wording, button order and
   the answer mapping are unit-tested; the self-tests never open a dialog); the new UI in a real
   window (preview bundle and Node tests only).
-- **Residual risks:** the LOCAL import (S3's `data/import.rs`) can still add `allowedFolders`
-  without the permission dialog; it never imports `mode`, so it only widens Coding chats, and
-  only from the owner's own import with a preview. Route it through
-  `permissions::service::add_folder` or ask in the import preview. The per-tool timeout is
-  cooperative (reads are size-bounded, searches already stop at 8 s). "Allow for this chat"
-  needs no dialog (session scope, answering an ask Rust raised).
+- **Residual risks:** the native dialog has never been seen in a real window (button order,
+  default button and Escape behaviour come from reading rfd 0.18.0's Windows code). The
+  per-tool timeout is cooperative (reads are size-bounded, searches already stop at 8 s).
+  "Allow for this chat" needs no dialog (session scope, answering an ask Rust raised). A
+  restore's kept permissions are the ones in use at the next start, not at staging.
 
 **2026-12-09: Stage S3 (data safety) built on branch `s3-data`, not merged yet.**
 Decisions D2, D3, D9–D13; contract doc section "Stage S3". Rust in `app/src-tauri/src/data/`
@@ -484,12 +495,14 @@ with one call), R4, R5, R6; 05 rec. 8; D3, D3a, D17.
 | F4 one-call raise | `settings_save` refuses `mode` → developer and `askBeforeLookup` → off; every raise goes through `permissions::service` → native dialog in Rust → one-time token bound to the action | `settings_values_are_checked` (stricter), `permissions::tests` token tests (not reusable, not transferable, declined/unavailable change nothing) |
 | Self-elevation | profiles live in Rust session state, never in chat files; tool output, prompts and models can't reach the commands (a model calling `permission_set_profile` or `settings_save` is an unknown tool → deny) | `nothing_inside_a_chat_file_tool_output_or_a_skill_can_raise_a_profile`, `new_chats_default_to_chat_only_and_never_get_tools` |
 | Execution-time checks | every call re-reads settings and the chat's profile; revoking mid-reply or during an ask refuses the next call | `revoking_mid_reply_refuses_the_next_call`, `removing_a_folder_mid_reply_stops_reads_in_it`, `a_revocation_while_a_lookup_waits_ends_the_wait_as_refused`; chat self-test lookup through the engine |
+| Dismissing the dialog confirmed (review) | rfd's raw answer is mapped exhaustively; only the action's own button is a yes | `every_raise_prompt_names_its_exact_scope` (every rfd variant), `the_plugins_mapping_would_turn_escape_into_a_yes_so_it_is_not_used` |
+| Restore and import raised permissions (review) | restore lists differences and keeps current permissions unless confirmed; import never adds folders | `a_restore_keeps_the_current_permissions_unless_their_raise_is_confirmed`, `a_restore_that_only_narrows_permissions_needs_no_confirmation`, `import_report_names_every_folder_and_shows_the_start_of_the_prompt` (stricter) |
+| Dialog text spoofing, stacked dialogs (review) | `dialog_text` cleaning and labelled lines; one dialog at a time | `dialog_text_removes_controls_line_breaks_and_bidi_and_is_capped`, `a_second_raise_while_a_dialog_is_open_is_refused_not_queued` |
 | Webview dialog access | none: capabilities grant no `dialog:`/`fs:` permission | `the_page_cannot_reach_a_dialog_or_file_plugin` plus S3's security test |
 | Audit | per-round `permissions` record and log line, no contents | `every_decision_records_its_limits`, `an_existing_developer_mode_owner_keeps_read_in_their_folders_and_every_call_is_recorded`, chat self-test log check (no note text, no workspace path) |
 
 Residual risks left open:
-- S2b: the LOCAL import can add folders without the permission dialog (see the S2b entry); the
-  native dialog is untested in a real window.
+- S2b: the native dialog is untested in a real window (see the S2b entry).
 - The search limit now counts folders too, so a very large project stops earlier (4,000 entries).
 - No cap on keys per JSON object beyond the 32 MiB file cap (linear time now, so not needed).
 - Tool calls inside one streamed line are still collected in full before the cap (bounded by the
@@ -558,9 +571,9 @@ Residual risks left open:
 ```
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-cargo test --workspace --locked --offline          # 514 Rust tests, 5 ignored (2026-12-09, S2b branch with S3 + S4 merged)
+cargo test --workspace --locked --offline          # 520 Rust tests, 5 ignored (2026-12-09, S2b branch with S3 + S4 merged, review fixes)
 cargo test -p observatory-ollama --locked --offline -- --ignored live --nocapture   # read-only check of the real Ollama
-node --test "app/ui/tests/*.test.js"               # 191 UI tests; a directory arg fails on Node 24
+node --test "app/ui/tests/*.test.js"               # 192 UI tests; a directory arg fails on Node 24
 cargo build -p observatory-app --release --locked --offline
 OBSERVATORY_SELFTEST_OUT=<scratch>/st.json OBSERVATORY_SELFTEST_IDLE_SECS=30 target/release/observatory-app.exe
 ```

@@ -193,3 +193,21 @@ test('the preview knows the new commands and modules', () => {
   assert.ok(order('chat/permpicker.js') < order('chat/devbar.js'));
   assert.ok(order('settings/permrules.js') < order('pages/settings.js'));
 });
+
+test('restore check: permission changes are listed, broader ones first and flagged', async () => {
+  const { permissionChanges, pendingText } = await import('../js/settings/backupfmt.js');
+  const groups = permissionChanges({ permissions: {
+    raises: ['Profile for new chats: Chat Only → Coding', 'Workspace folder added: D:\\old'],
+    lowers: ['Ask before each lookup: off → on', 7],
+  } });
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].raise, true);
+  assert.match(groups[0].heading, /^2 permission changes would give the model more access/);
+  assert.match(groups[0].heading, /current ones are kept/);
+  assert.deepEqual(groups[1].items, ['Ask before each lookup: off → on'], 'non-text entries are dropped');
+  assert.deepEqual(permissionChanges({}), []);
+  assert.deepEqual(permissionChanges({ permissions: { raises: [], lowers: [] } }), []);
+  assert.match(pendingText({ createdAt: '2026-12-01T10:00:00Z', files: 3, keepPermissions: true }), /current permission settings are kept/);
+  assert.doesNotMatch(pendingText({ createdAt: '2026-12-01T10:00:00Z', files: 3 }), /permission/);
+  assert.match(read('../js/settings/backup.js'), /permissionChanges\(r\)/);
+});

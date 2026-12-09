@@ -368,10 +368,16 @@ pub struct PermissionEngine {
     session: Mutex<Session>,
     confirmer: Arc<dyn Confirmer>,
     next_token: AtomicU64,
+    /// Held while a confirmation is open: one dialog at a time, others refused, never queued.
+    dialog: Mutex<()>,
 }
 
 /// What the page is told when a raise was not confirmed.
 pub const NOT_CONFIRMED: &str = "Not changed: you did not confirm it.";
+
+/// What the page is told when a confirmation is already open.
+pub const DIALOG_BUSY: &str =
+    "Another confirmation window is already open. Answer it first; nothing was changed.";
 
 impl PermissionEngine {
     pub fn new(confirmer: Arc<dyn Confirmer>) -> Self {
@@ -379,6 +385,7 @@ impl PermissionEngine {
             session: Mutex::default(),
             confirmer,
             next_token: AtomicU64::new(1),
+            dialog: Mutex::new(()),
         }
     }
 
@@ -547,6 +554,13 @@ impl PermissionEngine {
 
     /// Shows the native confirmation for `action`; on yes, issues a one-time token bound to it.
     pub fn request_raise(&self, action: &RaiseAction) -> Result<RaiseToken, String> {
+        // One confirmation at a time. A second request while one is open is refused at once
+        // (never queued, so no dialog appears later for a request the owner has forgotten).
+        let _open = match self.dialog.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return Err(DIALOG_BUSY.to_owned()),
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        };
         match self.confirmer.confirm(&action.prompt()) {
             Confirmation::Confirmed => {
                 let id = self.next_token.fetch_add(1, Ordering::SeqCst);

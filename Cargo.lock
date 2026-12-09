@@ -3573,6 +3573,7 @@ dependencies = [
  "observatory-chats",
  "observatory-core",
  "observatory-ollama",
+ "rfd",
  "serde",
  "serde_json",
  "sha2",

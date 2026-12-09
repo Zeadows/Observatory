@@ -36,6 +36,12 @@ pub async fn dev_folder_remove(
     .await
 }
 
+// S2b (review F12): `dev_browse`, `dev_attach` and `dev_pdf_bytes` do not check the chat's
+// profile, on purpose. They are owner-driven UI actions ("Attach from folders"), not model
+// tools: no model output can call them, and what they return goes into the composer as an
+// attachment the owner sees and sends (it reaches the model only as a normal attachment, the
+// same as a file dropped in). They stay inside the workspace folders with the same checked,
+// link-refusing reads as the tools. The permission engine governs what the MODEL may run.
 #[tauri::command]
 pub async fn dev_browse(
     state: State<'_, ChatState>,

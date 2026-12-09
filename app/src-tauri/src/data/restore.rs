@@ -39,6 +39,13 @@
 //! `restore/rollback-leftover-<time>/`. It is never deleted and never reused.
 //!
 //! Logs, exports and the automatic backups are never touched by a restore.
+//!
+//! **Permissions (S2b).** `settings.json` carries permission settings (`mode`,
+//! `allowedFolders`, `askBeforeLookup`, `permissionRules`). The check lists every difference
+//! (`permissions` in the report, see `permissions::restore`). When the backup's are broader,
+//! staging needs the native confirmation; without it `pending.json` records `keepPermissions`
+//! and, right after the commit point, the permission settings in use just before the restore
+//! are written back into the restored `settings.json`.
 
 use crate::data::backup::{self, CheckOptions, Checked, NoLocks};
 use crate::data::layout::{self, is_state_top, join_rel};
@@ -243,8 +250,20 @@ pub fn dry_run(paths: &AppPaths, folder: &Path) -> Result<(Checked, Value), Stri
         // to restore\kept-<time> rather than removed.
         "keptAside": list(not_state_files(&paths.data).into_iter().map(Value::from).collect()),
         "manifestSha256": checked.manifest_sha256,
+        // S2b: what the restore would change in what the model may do.
+        "permissions": permission_diff(paths, &checked).to_json(),
     });
     Ok((checked, report))
+}
+
+/// The permission differences from the settings in use to the backup's (S2b).
+pub fn permission_diff(paths: &AppPaths, checked: &Checked) -> crate::permissions::restore::Diff {
+    use crate::permissions::restore::{diff, read_settings};
+    let backup = read_settings(&join_rel(
+        &checked.dir.join(backup::DATA_FOLDER),
+        "settings.json",
+    ));
+    diff(&read_settings(&paths.settings), &backup)
 }
 
 /// The owner is told this when the backup changed between the check and staging.
@@ -254,7 +273,21 @@ pub const CHANGED_SINCE_CHECK: &str = "This backup changed after it was checked,
 /// as pending for the next start. The data in use is not touched. `seen` is the
 /// `manifestSha256` of the check the owner saw: the backup and the staged copy must both still
 /// have that manifest.
+/// Tests only: stages taking the backup's permission settings as they are.
+#[cfg(test)]
 pub fn stage(paths: &AppPaths, checked: &Checked, seen: &str) -> Result<Value, String> {
+    stage_with(paths, checked, seen, false)
+}
+
+/// Stages the backup. `keep_permissions`: at the next start, put the permission settings in
+/// use just before the restore back into the restored settings (the owner did not confirm the
+/// backup's broader ones).
+pub fn stage_with(
+    paths: &AppPaths,
+    checked: &Checked,
+    seen: &str,
+    keep_permissions: bool,
+) -> Result<Value, String> {
     if journal_file(paths).exists() {
         return Err("A restore is being applied. Restart Observatory first.".to_owned());
     }
@@ -293,7 +326,7 @@ pub fn stage(paths: &AppPaths, checked: &Checked, seen: &str) -> Result<Value, S
         if backup::check(&staged, &options())?.manifest_sha256 != seen {
             return Err(CHANGED_SINCE_CHECK.to_owned());
         }
-        let pending = json!({
+        let mut pending = json!({
             "source": checked.dir.display().to_string(),
             "createdAt": checked.manifest.created_at,
             "stagedAt": now_iso(),
@@ -301,6 +334,9 @@ pub fn stage(paths: &AppPaths, checked: &Checked, seen: &str) -> Result<Value, S
             "bytes": need,
             "manifestSha256": seen,
         });
+        if keep_permissions {
+            pending["keepPermissions"] = json!(true);
+        }
         write_atomic(&pending_file(paths), pending.to_string().as_bytes())
             .map_err(|e| e.to_string())
     })();
@@ -618,6 +654,15 @@ fn apply_pending(paths: &AppPaths, hook: Hook<'_>) -> Vec<Notice> {
             )];
         }
     };
+    // S2b: the permission settings in use now, to put back after the restore when the owner
+    // did not confirm the backup's broader ones.
+    let keep_permissions = pending(paths)
+        .is_some_and(|p| p["keepPermissions"] == json!(true))
+        .then(|| {
+            crate::permissions::restore::keep(&crate::permissions::restore::read_settings(
+                &paths.settings,
+            ))
+        });
     let existed = state_entries(&paths.data);
     let aside = rollback_dir(paths);
     if fs::symlink_metadata(&aside).is_ok() {
@@ -686,10 +731,13 @@ fn apply_pending(paths: &AppPaths, hook: Hook<'_>) -> Vec<Notice> {
     match result {
         Ok(()) => {
             backup::prune(&paths.backups, PRE_RESTORE_PREFIX, KEEP_PRE_RESTORE);
-            let restored = format!(
+            let mut restored = format!(
                 "Observatory now has the data from the backup made {}. Your data from before the restore was backed up to {}.",
                 checked.manifest.created_at, pre.name
             );
+            if let Some(kept) = &keep_permissions {
+                restored.push_str(&put_back_permissions(paths, kept));
+            }
             match finish_commit(paths, hook) {
                 Ok((kept, name)) => vec![notice(
                     "Restored from your backup",
@@ -724,6 +772,19 @@ fn apply_pending(paths: &AppPaths, hook: Hook<'_>) -> Vec<Notice> {
                 ),
             }]
         }
+    }
+}
+
+/// Writes the kept permission settings into the restored `settings.json` (S2b). Returns the
+/// sentence for the notice.
+fn put_back_permissions(paths: &AppPaths, kept: &Value) -> String {
+    let put = observatory_chats::SettingsStore::open(&paths.data)
+        .and_then(|store| store.update(|s| crate::permissions::restore::put_back(s, kept)));
+    match put {
+        Ok(_) => " Your permission settings (profile, folders, asking, saved permissions) were kept as they were, as you chose.".to_owned(),
+        Err(e) => format!(
+            " Your earlier permission settings could not be put back ({e}); check Settings › Developer."
+        ),
     }
 }
 

@@ -881,12 +881,21 @@ settings, that is a settings-store migration there.
 
 A broader profile (chat or default), adding a folder (`dev_folder_add`), "Always for this
 folder" and turning "Ask before each lookup" off are raises. Rust words a native dialog from the
-exact action and scope (`RaiseAction::prompt`) and shows it with `tauri-plugin-dialog`
-(`NativeConfirmer`: a Windows task dialog over the main window, Cancel first and the default
-button; only the action's own button counts as yes). It then issues a one-time token bound to
-that action and redeems it once to apply the change, so a confirmation for one action can't
-apply another. The self-tests (and services built without a window) use `NoDialog`, which
-refuses every raise. Lowering applies at once. `settings_save` now refuses `mode: "developer"`
+exact action and scope (`RaiseAction::prompt`) and shows it with rfd, the library under
+`tauri-plugin-dialog` (D3a), called directly (`NativeConfirmer`: a Windows task dialog over the
+main window). Buttons, in order: "Cancel" (the task dialog's default, so Enter cancels) and the
+action's own label. The answer is read from rfd's raw result: only `Custom(<action label>)` is
+yes; Escape, the X button, Alt+F4, a dialog that failed to open (all rfd `Cancel`), `Ok`, `Yes`,
+`No` and any other label are no. The plugin's own message dialog is not used: version 2.9.0
+maps a dismissed `OkCancelCustom` dialog to the second button's label. One dialog at a time:
+a raise while one is open is refused at once ("Another confirmation window is already open"),
+never queued. Chat titles, paths and tool names in the text are on their own labelled lines and
+cleaned (`dialog_text`: control characters and line breaks become spaces; bidi overrides,
+isolates and marks and zero-width characters are removed; 260 characters at most; at most 20
+items per list). After a yes, Rust issues a one-time token bound to that action and redeems it
+once to apply the change, so a confirmation for one action can't apply another. The self-tests
+(and services built without a window) use `NoDialog`, which refuses every raise. Lowering
+applies at once. `settings_save` now refuses `mode: "developer"`
 from chat and `askBeforeLookup` from true to false (use the commands below). The webview has no
 `dialog:` permission.
 
@@ -908,8 +917,29 @@ chat: {id, profile, source, approvals: [{capability, tool, scope}]}, workspace: 
 askFirst, rules: [{effect, capability, tool, scopeKind, scope, addedAt}],
 confirm: {available, note}, settings }`.
 
-Saved rules live in the settings key `permissionRules` (at most 100). The LOCAL import never
-copies them.
+Saved rules live in the settings key `permissionRules` (at most 100).
+
+### Imports and restores (review fixes)
+
+- **LOCAL import** never imports `mode`, `allowedFolders` or saved rules (an import may only
+  lower). The report's `allowedFolders` entry is always `skip` and lists LOCAL's folders: the
+  ones the folder rules accept ("allowed D:\proj", to add in Settings › Developer) and the
+  others with the reason they could never be added.
+- **Restore** (S3): the check's report has `permissions: { raises: [text], lowers: [text] }`,
+  every difference in `mode`, `allowedFolders`, `askBeforeLookup` and `permissionRules` between
+  the settings in use and the backup's (`permissions/restore.rs`). When there are raises,
+  `restore_stage` shows the native confirmation listing them. Without a yes (declined, no
+  dialog, another one open) the restore is still staged with `keepPermissions: true` in
+  `pending.json` (and `permissionsNote` in the reply): at the next start, right after the
+  commit point, the permission settings in use just before the restore are written back into
+  the restored `settings.json`. Lowering needs no dialog.
+
+### Owner-driven folder actions (F12)
+
+`dev_browse`, `dev_attach` and `dev_pdf_bytes` don't check the chat's profile, on purpose: they
+are the owner's "Attach from folders" actions, not model tools. No model output can call them;
+the file goes into the composer as a normal attachment the owner sees and sends. They read only
+inside the workspace folders, with the same checked, link-refusing reads as the tools.
 
 ### Stream and records (added)
 

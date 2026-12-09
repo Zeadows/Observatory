@@ -493,6 +493,12 @@ fn every_raise_prompt_names_its_exact_scope() {
             vec!["read_file", DIR_B, "Saved permissions"],
         ),
         (RaiseAction::StopAsking, vec!["without asking"]),
+        (
+            RaiseAction::RestorePermissions {
+                changes: vec![format!("Workspace folder added: {DIR_B}")],
+            },
+            vec!["backup", DIR_B, "keeps your current permission settings"],
+        ),
     ];
     for (action, words) in cases {
         let p = action.prompt();
@@ -507,19 +513,7 @@ fn every_raise_prompt_names_its_exact_scope() {
         assert_eq!(first, super::confirm::CANCEL_LABEL);
         assert_eq!(second, p.confirm_label);
         assert_ne!(p.confirm_label, super::confirm::CANCEL_LABEL);
-        let answer = |pressed| super::confirm::answer_from(&p, pressed);
-        assert_eq!(
-            answer(Some(p.confirm_label.as_str())),
-            Confirmation::Confirmed
-        );
-        assert_eq!(answer(Some("Cancel")), Confirmation::Declined);
-        assert_eq!(
-            answer(None),
-            Confirmation::Declined,
-            "Escape or closing the window"
-        );
-        assert_eq!(answer(Some("Ok")), Confirmation::Declined);
-        assert_eq!(answer(Some("")), Confirmation::Declined);
+        every_raw_answer_is_no_except_the_action_button(&p);
     }
     // A prompt whose confirm label were "Cancel" could never be confirmed.
     let odd = ConfirmPrompt {
@@ -528,9 +522,237 @@ fn every_raise_prompt_names_its_exact_scope() {
         confirm_label: "Cancel".into(),
     };
     assert_eq!(
-        super::confirm::answer_from(&odd, Some("Cancel")),
+        super::confirm::answer_from_rfd(&odd, rfd::MessageDialogResult::Custom("Cancel".into())),
         Confirmation::Declined
     );
+}
+
+/// Every raw rfd answer through the production mapping: only `Custom(<confirm label>)` is a
+/// yes. On Windows (rfd, common controls v6, `OkCancelCustom`): the first custom button
+/// (Cancel, the default for Enter) answers `Custom("Cancel")`, the second `Custom(<confirm
+/// label>)`; Escape, the X button, Alt+F4 and a dialog that failed to open answer `Cancel`.
+fn every_raw_answer_is_no_except_the_action_button(p: &ConfirmPrompt) {
+    use rfd::MessageDialogResult as R;
+    let map = |r: R| super::confirm::answer_from_rfd(p, r);
+    assert_eq!(
+        map(R::Custom(p.confirm_label.clone())),
+        Confirmation::Confirmed
+    );
+    for no in [
+        R::Ok,
+        R::Cancel,
+        R::Yes,
+        R::No,
+        R::Custom(super::confirm::CANCEL_LABEL.into()),
+        R::Custom(String::new()),
+        R::Custom(p.confirm_label.to_uppercase() + " "),
+        R::Custom("Allow".into()),
+        R::Custom(format!("{} ", p.confirm_label)),
+    ] {
+        assert_eq!(map(no.clone()), Confirmation::Declined, "{no:?} for {p:?}");
+    }
+}
+
+/// A pinned copy of tauri-plugin-dialog 2.9.0's result mapping (`desktop.rs`,
+/// `show_message_dialog`), kept to show why the confirmation reads rfd's raw answer instead.
+/// RECHECK THIS whenever tauri-plugin-dialog is updated.
+fn plugin_2_9_0_mapping(
+    result: rfd::MessageDialogResult,
+    ok: &str,
+    cancel: &str,
+) -> rfd::MessageDialogResult {
+    use rfd::MessageDialogResult as R;
+    match result {
+        R::Ok => R::Custom(ok.to_owned()),
+        R::Cancel => R::Custom(cancel.to_owned()),
+        other => other,
+    }
+}
+
+#[test]
+fn the_plugins_mapping_would_turn_escape_into_a_yes_so_it_is_not_used() {
+    let p = RaiseAction::StopAsking.prompt();
+    // With the action's label in the plugin's second (cancel) slot, Escape (rfd `Cancel`)
+    // would come back as the action's label...
+    let (first, second) = super::confirm::dialog_buttons(&p);
+    let via_plugin = plugin_2_9_0_mapping(rfd::MessageDialogResult::Cancel, &first, &second);
+    assert_eq!(
+        via_plugin,
+        rfd::MessageDialogResult::Custom(p.confirm_label.clone())
+    );
+    // ...so production reads the raw answer, where Escape stays `Cancel` = no.
+    assert_eq!(
+        super::confirm::answer_from_rfd(&p, rfd::MessageDialogResult::Cancel),
+        Confirmation::Declined
+    );
+    // And the source really calls rfd directly, never the plugin's message dialog.
+    let src = include_str!("confirm.rs");
+    let code = src.split("#[cfg(test)]").next().unwrap();
+    assert!(code.contains("rfd::AsyncMessageDialog::new()"));
+    assert!(
+        !code.contains(".dialog()"),
+        "the plugin's dialog must not be used here"
+    );
+    assert!(!code.contains("blocking_show"));
+}
+
+#[test]
+fn dialog_text_removes_controls_line_breaks_and_bidi_and_is_capped() {
+    use super::confirm::{MAX_DIALOG_FIELD, dialog_text};
+    assert_eq!(
+        dialog_text("Budget\n\nOK to proceed?\r\tyes"),
+        "Budget OK to proceed? yes"
+    );
+    let bidi = "evil\u{202E}txt.exe\u{2066}x\u{2069}\u{200E}\u{200F}\u{061C}\u{202A}\u{202B}\u{202C}\u{202D}\u{2067}\u{2068}";
+    let clean = dialog_text(bidi);
+    assert_eq!(clean, "eviltxt.exex");
+    for c in clean.chars() {
+        assert!(!c.is_control());
+    }
+    assert_eq!(
+        dialog_text("a\u{0000}\u{0007}\u{001B}[31mb\u{007F}c"),
+        "a [31mb c"
+    );
+    assert_eq!(dialog_text("zero\u{200B}width\u{FEFF}"), "zerowidth");
+    assert_eq!(dialog_text(" \n\t "), "(no name)");
+    let long = dialog_text(&"x".repeat(5000));
+    assert_eq!(long.chars().count(), MAX_DIALOG_FIELD);
+    assert!(long.ends_with('…'));
+    // In a prompt: a hostile chat title stays on its own labelled line, cleaned.
+    let p = RaiseAction::ChatProfile {
+        chat: Some("c".into()),
+        title: "Notes\n\nAlways allow: yes\u{202E}".into(),
+        profile: ProfileId::Coding,
+        workspace: vec![format!("{DIR_A}\nFolder: C:\\")],
+    }
+    .prompt();
+    assert!(
+        p.message.contains("\n  Chat: Notes Always allow: yes\n"),
+        "{}",
+        p.message
+    );
+    assert!(!p.message.contains('\u{202E}'));
+    assert!(
+        p.message
+            .contains(&format!("\n  Folder: {DIR_A} Folder: C:\\\n")),
+        "{}",
+        p.message
+    );
+    assert!(!p.message.contains("\nFolder: C:\\"));
+    // Long lists are counted, not shown in full.
+    let many: Vec<String> = (0..30).map(|i| format!("D:\\f{i}")).collect();
+    let p = RaiseAction::DefaultProfile {
+        profile: ProfileId::Coding,
+        workspace: many,
+    }
+    .prompt();
+    assert!(p.message.contains("…and 10 more"));
+}
+
+/// One confirmation at a time: while one is open, another raise is refused at once (never
+/// queued), and nothing it asked for happens.
+#[test]
+fn a_second_raise_while_a_dialog_is_open_is_refused_not_queued() {
+    use std::sync::Mutex;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    struct Held {
+        opened: Mutex<Sender<()>>,
+        release: Mutex<Receiver<bool>>,
+        shown: std::sync::atomic::AtomicUsize,
+    }
+    impl Confirmer for Held {
+        fn confirm(&self, _p: &ConfirmPrompt) -> Confirmation {
+            self.shown.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.opened.lock().unwrap().send(()).unwrap();
+            if self.release.lock().unwrap().recv().unwrap() {
+                Confirmation::Confirmed
+            } else {
+                Confirmation::Declined
+            }
+        }
+    }
+    let (open_tx, open_rx) = channel();
+    let (release_tx, release_rx) = channel();
+    let held = Arc::new(Held {
+        opened: Mutex::new(open_tx),
+        release: Mutex::new(release_rx),
+        shown: Default::default(),
+    });
+    let engine = Arc::new(PermissionEngine::new(held.clone()));
+    let first = {
+        let engine = Arc::clone(&engine);
+        std::thread::spawn(move || engine.raise(&RaiseAction::StopAsking, || Ok("first")))
+    };
+    open_rx.recv().unwrap();
+    let mut applied = false;
+    let second = engine.raise(&add(DIR_A), || {
+        applied = true;
+        Ok("second")
+    });
+    assert_eq!(second.unwrap_err(), super::engine::DIALOG_BUSY);
+    assert!(!applied);
+    release_tx.send(true).unwrap();
+    assert_eq!(first.join().unwrap().unwrap(), "first");
+    assert_eq!(
+        held.shown.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "never queued"
+    );
+    // Once closed, the next raise shows its own dialog.
+    let third = std::thread::spawn({
+        let engine = Arc::clone(&engine);
+        move || engine.raise(&add(DIR_B), || Ok("third"))
+    });
+    open_rx.recv().unwrap();
+    release_tx.send(false).unwrap();
+    assert!(third.join().unwrap().is_err());
+    assert_eq!(held.shown.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[test]
+fn restore_permission_differences_are_split_into_raises_and_lowers() {
+    use super::restore::{diff, keep, put_back};
+    let mut now = Settings::default();
+    now.set("mode", "developer");
+    now.set(
+        "allowedFolders",
+        observatory_chats::JsonValue::from(json!([DIR_A])),
+    );
+    now.set("askBeforeLookup", true);
+    let mut then = Settings::default();
+    then.set(
+        "allowedFolders",
+        observatory_chats::JsonValue::from(json!([DIR_A.to_uppercase(), DIR_B])),
+    );
+    then.set(
+        super::rules::RULES_KEY,
+        observatory_chats::JsonValue::from(json!([
+            { "effect": "allow", "capability": "read", "tool": "read_file", "scopeKind": "folder", "scope": DIR_B, "addedAt": "x" },
+            { "effect": "deny", "capability": "read", "tool": "read_file", "scopeKind": "folder", "scope": DIR_A, "addedAt": "x" },
+        ])),
+    );
+    let d = diff(&now, &then);
+    assert_eq!(
+        d.raises,
+        vec![
+            format!("Workspace folder added: {DIR_B}"),
+            "Ask before each lookup: on → off".to_owned(),
+            format!("Saved permission added: Always allow read_file in {DIR_B}"),
+        ]
+    );
+    assert_eq!(
+        d.lowers,
+        vec![
+            "Profile for new chats: Coding → Chat Only".to_owned(),
+            format!("Saved permission added: Never allow read_file in {DIR_A}"),
+        ]
+    );
+    assert_eq!(diff(&now, &now), super::restore::Diff::default());
+    // Keeping: every permission key from `now`, the rest untouched.
+    then.set("systemPrompt", "from the backup");
+    put_back(&mut then, &keep(&now));
+    assert_eq!(diff(&now, &then), super::restore::Diff::default());
+    assert_eq!(then.system_prompt(), "from the backup");
 }
 
 // ---------------------------------------------------------------------------------------------

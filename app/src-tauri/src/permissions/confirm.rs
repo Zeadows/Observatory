@@ -7,8 +7,8 @@
 //!   ([`super::engine::PermissionEngine::request_raise`]). The change is applied only by
 //!   redeeming the token for the same action, once. A confirmation for X can't be used for Y.
 //! - [`Confirmer`] shows the dialog. The app's is [`NativeConfirmer`]: a Windows task dialog
-//!   from the official `tauri-plugin-dialog`, opened from Rust only (the webview has no dialog
-//!   permission), with Cancel as the default button. Tests inject answers; the self-tests and
+//!   from rfd (the library under the official `tauri-plugin-dialog`, D3a), opened from Rust
+//!   only (the webview has no dialog permission), with Cancel as the default button. Tests inject answers; the self-tests and
 //!   anything without a window use [`NoDialog`], which refuses every raise.
 //!
 //! Lowering a permission (a narrower profile, removing a folder or a saved rule, asking again)
@@ -41,6 +41,9 @@ pub enum RaiseAction {
     },
     /// Turn "Ask before each lookup" off.
     StopAsking,
+    /// Take permission settings from a backup being restored that are broader than the
+    /// current ones (each change in plain words, from `permissions::restore`).
+    RestorePermissions { changes: Vec<String> },
 }
 
 /// What the native dialog says.
@@ -90,30 +93,37 @@ impl Confirmer for NoDialog {
 /// the answer is matched on the pressed button's label.
 pub const CANCEL_LABEL: &str = "Cancel";
 
-/// The buttons of a confirmation, in dialog order: `(first, second)`. Cancel comes first
-/// because the Windows task dialog (rfd with common controls v6) makes its first custom button
-/// the default, so Enter or a stray click on the focused button never raises anything. The
-/// confirm label goes in the second slot.
+/// The buttons of a confirmation, in rfd's `OkCancelCustom(first, second)` order. On Windows
+/// rfd (common controls v6) shows a task dialog whose two custom buttons are, in this order,
+/// "Cancel" and the action's label; the task dialog's default button is the first custom one
+/// (`nDefaultButton: 0`), so Enter and a click on the focused button press Cancel. Each custom
+/// button answers `Custom(<its own label>)`; Escape, the X button, Alt+F4 and a dialog that
+/// failed to open answer `Cancel`.
 pub fn dialog_buttons(prompt: &ConfirmPrompt) -> (String, String) {
     (CANCEL_LABEL.to_owned(), prompt.confirm_label.clone())
 }
 
-/// Reads the pressed button. Only the confirm label counts as a yes; Cancel, Escape, closing
-/// the window or anything unexpected is a no.
-pub fn answer_from(prompt: &ConfirmPrompt, pressed: Option<&str>) -> Confirmation {
-    match pressed {
-        Some(label) if label == prompt.confirm_label && label != CANCEL_LABEL => {
+/// Reads rfd's raw answer. Exhaustive on purpose: ONLY `Custom` holding exactly the action's
+/// confirm label is a yes. `Ok`, `Yes`, `No`, `Cancel` (Escape, close, Alt+F4, failure),
+/// `Custom("Cancel")` and any other label are a no. The plugin's own mapping is not used: it
+/// turns a dismissed `OkCancelCustom` dialog into the second button's label.
+pub fn answer_from_rfd(prompt: &ConfirmPrompt, result: rfd::MessageDialogResult) -> Confirmation {
+    use rfd::MessageDialogResult as R;
+    match result {
+        R::Custom(label) if label == prompt.confirm_label && label != CANCEL_LABEL => {
             Confirmation::Confirmed
         }
-        _ => Confirmation::Declined,
+        R::Custom(_) | R::Ok | R::Yes | R::No | R::Cancel => Confirmation::Declined,
     }
 }
 
 /// The app's confirmation: a native warning dialog over the main window, shown from Rust with
-/// `tauri-plugin-dialog` (`MessageDialogBuilder::blocking_show_with_result`). Its text is
-/// [`RaiseAction::prompt`]: the exact action and scope. Buttons: Cancel (default) and the
-/// action's confirm label. Called on a command's blocking thread, never the main thread.
-/// NOT TESTED automatically: it needs a real window (the wording and the answer mapping are).
+/// rfd (the library under `tauri-plugin-dialog`, D3a), never from the page. Its text is
+/// [`RaiseAction::prompt`]: the exact action and scope. Like the plugin, the dialog is built on
+/// the main thread; this (blocking) command thread waits for the answer. One at a time: the
+/// engine refuses a second raise while one is open.
+/// NOT TESTED automatically: it needs a real window (the wording, the button order and the
+/// answer mapping are).
 pub struct NativeConfirmer<R: tauri::Runtime> {
     app: tauri::AppHandle<R>,
 }
@@ -124,43 +134,100 @@ impl<R: tauri::Runtime> NativeConfirmer<R> {
     }
 }
 
+/// When the dialog could not be shown at all.
+pub const DIALOG_FAILED: &str =
+    "The confirmation window could not be shown, so nothing was changed.";
+
 impl<R: tauri::Runtime> Confirmer for NativeConfirmer<R> {
     fn confirm(&self, prompt: &ConfirmPrompt) -> Confirmation {
         use tauri::Manager;
-        use tauri_plugin_dialog::{
-            DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
-        };
         let (first, second) = dialog_buttons(prompt);
-        let mut dialog = self
-            .app
-            .dialog()
-            .message(prompt.message.clone())
-            .title(prompt.title.clone())
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(first, second));
-        if let Some(window) = self.app.get_webview_window("main") {
-            dialog = dialog.parent(&window);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let app = self.app.clone();
+        let (title, message) = (prompt.title.clone(), prompt.message.clone());
+        let started = self.app.run_on_main_thread(move || {
+            let mut dialog = rfd::AsyncMessageDialog::new()
+                .set_level(rfd::MessageLevel::Warning)
+                .set_title(title)
+                .set_description(message)
+                .set_buttons(rfd::MessageButtons::OkCancelCustom(first, second));
+            if let Some(window) = app.get_webview_window("main") {
+                dialog = dialog.set_parent(&window);
+            }
+            let _ = tx.send(dialog.show());
+        });
+        if started.is_err() {
+            return Confirmation::Unavailable(DIALOG_FAILED.to_owned());
         }
-        let pressed = match dialog.blocking_show_with_result() {
-            MessageDialogResult::Custom(label) => Some(label),
-            _ => None,
-        };
-        answer_from(prompt, pressed.as_deref())
+        match rx.recv() {
+            Ok(shown) => answer_from_rfd(prompt, tauri::async_runtime::block_on(shown)),
+            Err(_) => Confirmation::Unavailable(DIALOG_FAILED.to_owned()),
+        }
     }
 }
 
-fn folder_list(folders: &[String]) -> String {
-    if folders.is_empty() {
-        "no folders yet (add one in Settings › Developer)".to_owned()
-    } else {
-        folders.join("\n  ")
+/// The longest text from a chat title or a path put in a dialog (in characters).
+pub const MAX_DIALOG_FIELD: usize = 260;
+
+/// A user-controlled value (chat title, path, tool name) made safe for a dialog line: control
+/// characters and line breaks become spaces, bidirectional overrides, isolates and marks
+/// (U+202A–U+202E, U+2066–U+2069, U+200E, U+200F, U+061C) and other invisible format
+/// characters are removed, runs of spaces collapse, and the result is cut to
+/// [`MAX_DIALOG_FIELD`] characters with "…". Empty becomes "(no name)".
+pub fn dialog_text(raw: &str) -> String {
+    let mut out = String::new();
+    let mut space = false;
+    for c in raw.chars() {
+        let bidi = matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}');
+        let invisible = matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{00AD}');
+        if bidi || invisible {
+            continue;
+        }
+        if c.is_control() || c.is_whitespace() {
+            space = true;
+            continue;
+        }
+        if space && !out.is_empty() {
+            out.push(' ');
+        }
+        space = false;
+        out.push(c);
     }
+    if out.chars().count() > MAX_DIALOG_FIELD {
+        out = out.chars().take(MAX_DIALOG_FIELD - 1).collect::<String>() + "…";
+    }
+    if out.is_empty() {
+        "(no name)".to_owned()
+    } else {
+        out
+    }
+}
+
+/// The most items (folders, settings) one dialog lists; the rest are counted.
+const MAX_DIALOG_ITEMS: usize = 20;
+
+/// Labelled lines, one per user-controlled value: "  Folder: D:\proj".
+fn labelled(label: &str, items: &[String]) -> String {
+    if items.is_empty() {
+        return format!("  {label}: none yet (add one in Settings › Developer)");
+    }
+    let mut lines: Vec<String> = items
+        .iter()
+        .take(MAX_DIALOG_ITEMS)
+        .map(|i| format!("  {label}: {}", dialog_text(i)))
+        .collect();
+    if items.len() > MAX_DIALOG_ITEMS {
+        lines.push(format!("  …and {} more", items.len() - MAX_DIALOG_ITEMS));
+    }
+    lines.join("\n")
 }
 
 const ONLY_IF_YOU: &str = "Only confirm if you asked for this yourself. A model, a file or a web page can never ask for it.";
 
 impl RaiseAction {
-    /// The dialog, worded from the action alone: exactly what will be granted.
+    /// The dialog, worded from the action alone: exactly what will be granted. Every value a
+    /// person or a file could have chosen (a chat title, a path, a tool name) is on its own
+    /// labelled line and passed through [`dialog_text`].
     pub fn prompt(&self) -> ConfirmPrompt {
         let (title, message, confirm) = match self {
             Self::ChatProfile {
@@ -170,16 +237,16 @@ impl RaiseAction {
                 workspace,
             } => {
                 let which = match chat {
-                    Some(_) => format!("the chat “{title}”"),
-                    None => "your next new chat".to_owned(),
+                    Some(_) => format!("this chat:\n  Chat: {}", dialog_text(title)),
+                    None => "your next new chat.".to_owned(),
                 };
                 (
                     format!("Switch to {}?", profile.label()),
                     format!(
-                        "Observatory will switch {which} to {}.\n\n{}\n\nWorkspace folders:\n  {}\n\nThis lasts until you change it or close Observatory. {ONLY_IF_YOU}",
+                        "Observatory will switch {which}\n\nNew profile: {}. {}\n\nWorkspace folders:\n{}\n\nThis lasts until you change it or close Observatory. {ONLY_IF_YOU}",
                         profile.label(),
                         profile.summary(),
-                        folder_list(workspace)
+                        labelled("Folder", workspace)
                     ),
                     format!("Switch to {}", profile.label()),
                 )
@@ -187,17 +254,18 @@ impl RaiseAction {
             Self::DefaultProfile { profile, workspace } => (
                 format!("Make {} the default?", profile.label()),
                 format!(
-                    "Chats without their own choice will use {}.\n\n{}\n\nWorkspace folders:\n  {}\n\n{ONLY_IF_YOU}",
+                    "Chats without their own choice will use the profile {}. {}\n\nWorkspace folders:\n{}\n\n{ONLY_IF_YOU}",
                     profile.label(),
                     profile.summary(),
-                    folder_list(workspace)
+                    labelled("Folder", workspace)
                 ),
                 format!("Use {}", profile.label()),
             ),
             Self::AddFolder { folder } => (
                 "Add a workspace folder?".to_owned(),
                 format!(
-                    "In chats using Coding, the model will be able to read (never change) the files in:\n  {folder}\n\nPrivate files, hidden files and links inside it are still never read. {ONLY_IF_YOU}"
+                    "In chats using Coding, the model will be able to read (never change) the files in this folder:\n{}\n\nPrivate files, hidden files and links inside it are still never read. {ONLY_IF_YOU}",
+                    labelled("Folder", std::slice::from_ref(folder))
                 ),
                 "Add folder".to_owned(),
             ),
@@ -208,9 +276,17 @@ impl RaiseAction {
             } => (
                 "Always allow without asking?".to_owned(),
                 format!(
-                    "From now on the model may use {tool} ({}) in\n  {}\nwithout asking you first, in every chat using Coding.\n\nIt stays until you remove it in Settings › Developer › Saved permissions. {ONLY_IF_YOU}",
+                    "From now on the model may use this tool without asking you first, in every chat using Coding:\n  Tool: {} ({})\n{}\n\nIt stays until you remove it in Settings › Developer › Saved permissions. {ONLY_IF_YOU}",
+                    dialog_text(tool),
                     capability.label(),
-                    scope.text()
+                    labelled(
+                        if matches!(scope, Scope::Host(_)) {
+                            "Site"
+                        } else {
+                            "Folder"
+                        },
+                        &[scope.text().to_owned()]
+                    )
                 ),
                 "Always allow".to_owned(),
             ),
@@ -220,6 +296,14 @@ impl RaiseAction {
                     "In chats using Coding, the model will read files in your workspace folders without asking you first. Each lookup still shows on the reply. {ONLY_IF_YOU}"
                 ),
                 "Stop asking".to_owned(),
+            ),
+            Self::RestorePermissions { changes } => (
+                "Restore these permissions too?".to_owned(),
+                format!(
+                    "The backup you are restoring gives the model more access than it has now:\n{}\n\nChoose Restore permissions to take them from the backup. Cancel restores everything else and keeps your current permission settings. {ONLY_IF_YOU}",
+                    labelled("Change", changes)
+                ),
+                "Restore permissions".to_owned(),
             ),
         };
         ConfirmPrompt {
