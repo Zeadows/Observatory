@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { MOVED_KEYS, moveLocalStorageFolders } from '../js/settings/migrate.js';
+import { MOVED_KEYS, acceptableFolder, moveLocalStorageFolders } from '../js/settings/migrate.js';
 import { faultLines, startupStatus } from '../js/startup.js';
 
 function memoryStorage(entries = {}) {
@@ -67,12 +67,41 @@ test('a value already in the settings wins, and the old key still goes', async (
   assert.deepEqual(storage.keys(), []);
 });
 
-test('a value the core refuses is dropped, not retried', async () => {
+test('a value the core would refuse is dropped without a save, not retried', async () => {
   const storage = memoryStorage({ 'observatory.import.path': 'half typed' });
-  const settings = fakeSettings({ modelsFolder: '', localDataFolder: '' }, (v) => !/^[A-Z]:\\/.test(v));
+  const settings = fakeSettings({ modelsFolder: '', localDataFolder: '' });
   assert.deepEqual(await moveLocalStorageFolders(settings, storage), []);
-  assert.equal(settings.saves.length, 1);
+  assert.equal(settings.saves.length, 0);
   assert.deepEqual(storage.keys(), []);
+});
+
+test('a failed save keeps the old key, and the next start moves it', async () => {
+  const storage = memoryStorage({
+    'observatory.usage.modelsDir': 'D:\\Ollama\\models',
+    'observatory.import.path': 'E:\\LOCAL\\data',
+  });
+  const settings = fakeSettings({ modelsFolder: '', localDataFolder: '' }, () => true);
+  assert.deepEqual(await moveLocalStorageFolders(settings, storage), []);
+  assert.equal(settings.saves.length, 2, 'both were tried');
+  assert.deepEqual(
+    storage.keys(),
+    ['observatory.usage.modelsDir', 'observatory.import.path'],
+    'kept for the next start',
+  );
+  // Next start: the settings file can be written again.
+  const next = fakeSettings({ modelsFolder: '', localDataFolder: '' });
+  assert.deepEqual(await moveLocalStorageFolders(next, storage), ['modelsFolder', 'localDataFolder']);
+  assert.equal(next.current.modelsFolder, 'D:\\Ollama\\models');
+  assert.deepEqual(storage.keys(), []);
+});
+
+test('the folder check matches the core: full drive or share paths only', () => {
+  for (const ok of ['D:\\Ollama\\models', 'e:/LOCAL/data', '\\\\server\\share\\models', '\\\\?\\C:\\x']) {
+    assert.ok(acceptableFolder(ok), ok);
+  }
+  for (const bad of ['models', 'C:models', '\\models', 'D:\\a\0b', `D:\\${'a'.repeat(1000)}`]) {
+    assert.ok(!acceptableFolder(bad), bad);
+  }
 });
 
 test('nothing is touched while the settings could not be loaded', async () => {

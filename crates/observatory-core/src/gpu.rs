@@ -131,6 +131,9 @@ struct Shared {
     /// Set by [`GpuMonitor::pause`]: nvidia-smi is not running and is not restarted until
     /// [`GpuMonitor::resume`].
     paused: bool,
+    /// How many times [`GpuMonitor::pause`] took effect. A run that ends after this changed was
+    /// ended by a pause, even if a quick resume has already cleared `paused`.
+    pauses: u64,
 }
 
 /// Cloneable, read-only access to the latest GPU reading. Never blocks on the GPU.
@@ -189,6 +192,7 @@ impl GpuMonitor {
             child: None,
             stopping: false,
             paused: false,
+            pauses: 0,
         }));
         let reader = GpuReader {
             shared: Arc::clone(&shared),
@@ -225,6 +229,7 @@ impl GpuMonitor {
             return;
         }
         shared.paused = true;
+        shared.pauses += 1;
         shared.latest = None;
         if shared.info.state == GpuState::Running {
             shared.info.state = GpuState::Starting;
@@ -307,7 +312,7 @@ fn run(shared: &Mutex<Shared>, stop: &Receiver<()>, make_command: &dyn Fn() -> C
             }
         };
         let stdout = child.stdout.take();
-        {
+        let pauses_at_start = {
             let mut s = lock(shared);
             if s.stopping || s.paused {
                 let _ = child.kill();
@@ -318,7 +323,8 @@ fn run(shared: &Mutex<Shared>, stop: &Receiver<()>, make_command: &dyn Fn() -> C
                 continue; // paused while it started: wait at the top of the loop
             }
             s.child = Some(child);
-        }
+            s.pauses
+        };
 
         let last_other_line = stdout
             .map(|out| read_lines(shared, out))
@@ -334,8 +340,12 @@ fn run(shared: &Mutex<Shared>, stop: &Receiver<()>, make_command: &dyn Fn() -> C
             if s.stopping {
                 return;
             }
-            if s.paused {
-                continue; // ended by pause(), not a failure
+            if s.paused || s.pauses != pauses_at_start {
+                // Ended by pause(), not a failure. A quick resume may already have cleared
+                // `paused`; its wake-up nudge is stale now, so drop it before restarting.
+                drop(s);
+                while stop.try_recv().is_ok() {}
+                continue;
             }
         }
         let reason = match (last_other_line, status) {
@@ -473,6 +483,7 @@ mod tests {
                 child: None,
                 stopping: false,
                 paused: false,
+                pauses: 0,
             })),
         };
         let now = Instant::now();
@@ -584,5 +595,53 @@ mod tests {
         let started = Instant::now();
         drop(monitor); // a paused monitor still stops promptly
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_quick_minimise_and_restore_never_reports_the_tool_as_stopped() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let starts = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&starts);
+        let monitor = GpuMonitor::start_with(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let mut cmd = Command::new("powershell");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "'0, Fake GPU, 42, 512, 1024, 50, 100'; Start-Sleep 30",
+            ]);
+            cmd
+        });
+        let reader = monitor.reader();
+        // Watches every state until Running comes back; Unavailable must never appear.
+        let watch_until_running = |round: usize| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let state = reader.info().state;
+                assert!(
+                    !matches!(state, GpuState::Unavailable(_)),
+                    "round {round}: {state:?}"
+                );
+                if state == GpuState::Running {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "round {round}: never ran again");
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        watch_until_running(0);
+        for round in 1..=3 {
+            // Resume straight after pause: the killed tool has not been reaped yet.
+            monitor.pause();
+            monitor.resume();
+            watch_until_running(round);
+            assert_eq!(starts.load(Ordering::SeqCst), round + 1, "round {round}");
+        }
+        // The restart came from the resume, not the failure path's restart delay.
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(reader.info().state, GpuState::Running);
+        assert_eq!(starts.load(Ordering::SeqCst), 4);
     }
 }

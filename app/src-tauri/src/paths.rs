@@ -139,6 +139,12 @@ mod tests {
 
     /// No production source builds an Observatory sub-path itself (review 07 R-G7). Test code
     /// (after `#[cfg(test)]` and in `*tests.rs` files) may.
+    ///
+    /// It is a line scanner, so it has limits. It flags a line that both builds a path
+    /// (`.join(`, `.push(`, `format!(`, `Path::new(`, `PathBuf::from(`) and names a known folder
+    /// (`"chats"`, or `\chats` / `/chats` inside a string). It misses a name held in a constant
+    /// or variable defined elsewhere, and a call split over several lines with the name on a
+    /// line of its own, so new path code still needs a look in review.
     #[test]
     fn no_other_module_builds_observatory_paths() {
         let names = [
@@ -151,6 +157,21 @@ mod tests {
             "\"skills-audit",
             "\"webview\"",
             "observatory.lock",
+        ];
+        let folders = [
+            "chats",
+            "uploads",
+            "skills",
+            "logs",
+            "exports",
+            "settings.json",
+        ];
+        let builders = [
+            ".join(",
+            ".push(",
+            "format!(",
+            "Path::new(",
+            "PathBuf::from(",
         ];
         // `applog.rs` keeps its own `join("logs")` (pinned by the test above). `data/import.rs`
         // reads LOCAL's folder, whose layout is LOCAL's, not Observatory's.
@@ -176,7 +197,12 @@ mod tests {
                 let production = text.split("#[cfg(test)]").next().unwrap_or_default();
                 for (n, line) in production.lines().enumerate() {
                     let code = line.split("//").next().unwrap_or_default();
-                    if code.contains(".join(") && names.iter().any(|w| code.contains(w)) {
+                    let builds = builders.iter().any(|b| code.contains(b));
+                    let names_a_folder = names.iter().any(|w| code.contains(w))
+                        || folders.iter().any(|f| {
+                            code.contains(&format!("\\\\{f}")) || code.contains(&format!("/{f}"))
+                        });
+                    if builds && names_a_folder {
                         found.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
                     }
                 }
