@@ -9,7 +9,7 @@ resolver = "3"
 # The one place the version is written (D7). Every crate inherits it, and tauri.conf.json has
 # no version, so the installer uses observatory-app's. A test in the app crate checks that.
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["zead"]

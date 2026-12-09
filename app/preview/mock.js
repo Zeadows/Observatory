@@ -572,7 +572,7 @@
     release: has('updready') || has('updavail') ? RELEASE : null,
     received: 0, total: null, reason: null, checkedAt: has('updready') || has('updavail') ? new Date().toISOString() : null,
   };
-  const updateStatus = () => ({ ...update, mode: settings.updates.mode, disclosed: settings.updates.disclosed, current: '0.1.0', host: 'github.com' });
+  const updateStatus = () => ({ ...update, mode: settings.updates.mode, disclosed: settings.updates.disclosed, current: '0.2.0', host: 'github.com' });
   let updateCancel = null;
 
   // S8a: the Local AI state the mock reports (flags 'aioff', 'ainone', 'aiout', 'aifail').
@@ -1052,7 +1052,7 @@
         done?.();
         return Boolean(done);
       }
-      case 'app_info': return { version: '0.1.0', log_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\logs' };
+      case 'app_info': return { version: '0.2.0', log_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\logs' };
       case 'log_ui_error': return null;
       case 'upload_add': return addUpload(a);
       case 'upload_text': {
@@ -1248,7 +1248,7 @@
       case 'restore_check':
         if (has('restorebad')) return reject('settings.json does not match its checksum: the backup is damaged or was changed after it was made, so it is not used.');
         return { folder: 'D:\\Backups\\Observatory-backup-20261201-090000', name: 'Observatory-backup-20261201-090000', createdAt: '2026-12-01T09:00:00.000Z',
-          appVersion: '0.1.0', kind: 'manual', counts,
+          appVersion: '0.2.0', kind: 'manual', counts,
           stores: [
             { store: 'chats', backup: 22, here: 24, same: 19, replaced: 2, added: 1, removed: 3 },
             { store: 'manifest', backup: 1, here: 1, same: 1, replaced: 0, added: 0, removed: 0 },
