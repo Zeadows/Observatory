@@ -14,16 +14,44 @@ import { startLoadedCard } from './pages/loadedcard.js';
 import { startEventsCard } from './pages/eventscard.js';
 import { startupStatus, showFatal, showWarnings } from './startup.js';
 import { moveLocalStorageFolders } from './settings/migrate.js';
+import { announce, startAnnouncer } from './announce.js';
+import { plainError } from './errorfmt.js';
 
 const tauri = window.__TAURI__;
 
-function showError(message) {
+/**
+ * The page-wide error banner (S6b wording rules: what happened, why, what to do). `message`
+ * null clears it. `reload: true` adds a "Reload the window" button, for a page that failed to
+ * start; the other pages keep working meanwhile.
+ */
+function showError(message, { reload = false } = {}) {
   const banner = document.querySelector('#error');
-  banner.textContent = message;
+  if (!message) {
+    banner.hidden = true;
+    banner.replaceChildren();
+    return;
+  }
+  const text = document.createElement('span');
+  text.textContent = message;
+  const parts = [text];
+  if (reload) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn btn-small';
+    b.textContent = 'Reload the window';
+    b.addEventListener('click', () => location.reload());
+    parts.push(b);
+  }
+  if (banner.textContent !== message || banner.hidden) announce(message, { priority: 'assertive' });
+  banner.replaceChildren(...parts);
   banner.hidden = false;
 }
 
+const PAGE_FAILED = (page, err) => `The ${page} page failed to start, so it is empty. ${plainError(err)} `
+  + 'Reloading the window usually fixes it; your chats and settings are not affected.';
+
 async function start() {
+  startAnnouncer(); // S6b: the two live regions exist before anything needs to speak
   applyCachedTheme(); // the last theme at once, before the settings arrive from the core
   applyCachedInterface(); // text size, density and send key, likewise
   // Asked before anything else: when the core could not open its data, no page starts and the
@@ -51,14 +79,14 @@ async function start() {
     addActions(chat.actions);
     setChatSource(chat.recentChats);
   } catch (err) {
-    showError(`The Chat page failed to start: ${err}`);
+    showError(PAGE_FAILED('Chat', err), { reload: true });
   }
   try {
     const page = startSettings(settings);
     registerPage('settings', page);
     addActions(page.actions);
   } catch (err) {
-    showError(`The Settings page failed to start: ${err}`);
+    showError(PAGE_FAILED('Settings', err), { reload: true });
   }
   await loaded;
   // Once: the models folder and LOCAL's folder move from localStorage into settings.json.
@@ -84,4 +112,4 @@ async function start() {
   if (mode.chat) runChatSelftest({ tauri, mode, monitor });
 }
 
-start().catch((err) => showError(`Startup failed: ${err}`));
+start().catch((err) => showError(`Observatory did not finish starting. ${plainError(err)} Reload the window to try again.`, { reload: true }));

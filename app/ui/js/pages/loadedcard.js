@@ -34,8 +34,11 @@ export function startLoadedCard(api, page = document.querySelector('.page[data-p
   empty.hidden = true;
   box.append(list, empty);
   section.append(head, box);
+  // S6b (review 05 M1): at the top, right after "Now", so it is visible without scrolling.
+  const now = page?.querySelector('.monitor-now');
   const sources = page?.querySelector('.sources');
-  if (sources) sources.before(section);
+  if (now) now.after(section);
+  else if (sources) sources.before(section);
   else page?.append(section);
 
   const rows = new Map(); // name → { row, vram, until, ctx, unload }

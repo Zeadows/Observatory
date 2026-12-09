@@ -144,3 +144,4 @@
   .events-row { grid-template-columns: auto auto 1fr; }
   .events-text { grid-column: 2 / -1; }
 }
+.events-card .section-title { white-space: nowrap; }

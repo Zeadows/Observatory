@@ -138,7 +138,7 @@ test('context meter: last reply prompt + output against the window it ran in', (
   assert.equal(contextLevel(u.pct), 'amber');
   assert.equal(meterText(u), '6.7k / 8.2k');
   assert.match(meterLabel(u), /6,720 of 8,192 tokens \(82%\)/);
-  assert.match(bannerText(u), /82% of the model's memory/);
+  assert.match(bannerText(u), /82% of the model's context/);
   assert.equal(contextDetails(u).headline, '6,720 of 8,192 tokens used (82%)');
   assert.deepEqual(growthRows(msgs), [['#1', '400', '100', '500'], ['#2', '6,410', '310', '6,720']]);
 });

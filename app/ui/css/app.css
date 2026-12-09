@@ -51,9 +51,8 @@ svg.icon { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-w
 .section-title { font: 600 var(--t-xs) var(--font); letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin: 0 0 var(--s3); }
 
 /* Metric cards */
-/* Four metric cards: one row when there is room, otherwise a balanced 2 × 2. */
+/* Four metric cards: one row when there is room, otherwise a balanced 2 × 2 (Monitor layout below). */
 .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s4); }
-@media (max-width: 1080px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); padding: var(--s4); min-height: 132px; display: flex; flex-direction: column; gap: var(--s2); }
 .card-head { display: flex; align-items: center; justify-content: space-between; color: var(--text-2); font-size: var(--t-md); }
 .value { font: 600 var(--t-2xl)/1.1 var(--font-display); font-variant-numeric: tabular-nums; transition: opacity var(--dur) var(--ease); }
@@ -69,7 +68,6 @@ svg.icon { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-w
 
 /* Charts */
 .charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); }
-@media (max-width: 760px) { .charts { grid-template-columns: minmax(0, 1fr); } }
 .chart-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); padding: var(--s4); }
 .chart-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: var(--s2); }
 .chart-head strong { font-weight: 600; }
@@ -116,12 +114,58 @@ svg.icon { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-w
 .chart-axis { display: flex; justify-content: space-between; font-size: var(--t-xs); color: var(--muted); margin-top: var(--s1); }
 .empty { color: var(--muted); font-size: var(--t-sm); padding: var(--s5) 0; text-align: center; }
 [data-chart] { position: relative; }
-[data-chart] > .empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 0; }
+/* The "Collecting samples…" / "No GPU readings" note sits on its own chip, so the 50 % gridline
+   does not run through the words (review 05 M2). */
+[data-chart] > .empty { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 2px 10px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 999px; white-space: nowrap; }
+
+/* ---- Monitor layout (S6b, review 05 M1/M5) ----------------------------------------------
+   The page is a size container. Narrow: one column in reading order (Now, Loaded models, the
+   charts, Recent events, Sources). From 1400 px of page width: Loaded models and Recent events
+   form a column beside Now and the charts. From 2300 px the four charts sit in one row, so no
+   chart is stretched absurdly wide. The page stops growing at 2400 px. */
+.page.monitor-page { max-width: 2400px; container: monitor / inline-size; }
+.monitor-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s5); align-items: start; }
+.monitor-layout > section { min-width: 0; }
+.monitor-layout > .loaded-card, .monitor-layout > .events-card { margin-bottom: 0; }
+@container monitor (max-width: 900px) {
+  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container monitor (max-width: 620px) {
+  .charts { grid-template-columns: minmax(0, 1fr); }
+}
+@container monitor (min-width: 1400px) {
+  .monitor-layout {
+    grid-template-columns: minmax(0, 1fr) clamp(360px, 26%, 520px);
+    grid-template-areas: "now loaded" "trend events" "sources events";
+    grid-template-rows: auto auto 1fr;
+  }
+  /* When Loaded models is taller than the four cards, the cards grow with it (equal heights)
+     instead of leaving a hole; a long list scrolls inside its card. */
+  .monitor-now { align-self: stretch; display: flex; flex-direction: column; }
+  .monitor-now > .cards { flex: 1; }
+  .monitor-layout > .loaded-card .loaded-list { max-height: 300px; overflow-y: auto; scrollbar-width: thin; }
+  .monitor-now { grid-area: now; }
+  .monitor-layout > .loaded-card { grid-area: loaded; }
+  .monitor-trend { grid-area: trend; }
+  .monitor-layout > .events-card { grid-area: events; }
+  .monitor-layout > .sources { grid-area: sources; }
+  /* In the side column an event's text goes under its time and kind. */
+  .monitor-layout .events-row { grid-template-columns: auto auto 1fr; }
+  .monitor-layout .events-text { grid-column: 2 / -1; }
+  .monitor-layout .events-list { max-height: 560px; }
+}
+@container monitor (min-width: 2300px) {
+  .charts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 
 .sources { font-size: var(--t-sm); color: var(--muted); display: grid; gap: 2px; }
 .sources b { color: var(--text-2); font-weight: 500; }
 
 .error-banner { background: rgb(255 122 122 / .1); border: 1px solid rgb(255 122 122 / .35); color: var(--bad); border-radius: var(--r); padding: var(--s3) var(--s4); font-size: var(--t-sm); }
+.error-banner { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2) var(--s3); }
+.error-banner > span { flex: 1 1 240px; min-width: 0; }
+.error-banner .btn { flex: none; color: var(--text); }
 
 /* Start-up faults (js/startup.js): a fatal one replaces the pages, warnings sit above them. */
 .shell.is-startup-fault .palette-trigger, .shell.is-startup-fault .badge, .shell.is-startup-fault .status { display: none; }

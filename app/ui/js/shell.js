@@ -4,6 +4,7 @@
 import { STATUS_LABEL, railAreas, ROADMAP, pageById, parseRoute, paletteItems } from './areas.js';
 import { svgIcon } from './icons.js';
 import { highlight } from './pages/roadmap.js';
+import { announce } from './announce.js';
 
 const handlers = new Map();
 let current = null;
@@ -30,10 +31,18 @@ export function setChatSource(fn) {
 // source, so they show nothing rather than a green dot that would read as "connected".
 const statuses = new Map(); // page id → { state, text, title? }
 
-/** Sets the topbar status for `pageId` ({ state, text, title } or null). Writes only changes. */
+/**
+ * Sets the topbar status for `pageId` ({ state, text, title } or null). Writes only changes.
+ * The status is not a live region (the Monitor's "Updated 0.3 s ago" changes every second);
+ * screen readers hear it only when its state changes, say fresh → stale (S6b, review 05 S4).
+ */
 export function setStatus(pageId, status) {
+  const before = statuses.get(pageId)?.state ?? null;
   statuses.set(pageId, status);
-  if (pageId === current) renderStatus();
+  if (pageId === current) {
+    renderStatus();
+    if (status && before && before !== 'none' && status.state !== before) announce(status.text, { key: `status:${pageId}` });
+  }
 }
 
 function renderStatus() {

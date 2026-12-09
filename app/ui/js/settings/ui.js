@@ -4,6 +4,7 @@
 
 import { el, setText, setHidden } from '../dom.js';
 import { svgIcon } from '../icons.js';
+import { announce } from '../announce.js';
 
 export function button(label, className = 'btn') {
   const b = el('button', className, label);
@@ -81,6 +82,8 @@ export function note(parent) {
 export function showNote(p, text, kind = 'info') {
   setHidden(p, !text);
   if (!text) return;
+  // S6b: a new error note is said at once; other notes are read where they are.
+  if (kind === 'error' && p.textContent !== text) announce(text, { priority: 'assertive' });
   setText(p, text);
   const cls = `set-note set-note-${kind}`;
   if (p.className !== cls) p.className = cls;

@@ -59,7 +59,7 @@ export function meterLabel(u) {
 /** The 75 % banner, or null below it. */
 export function bannerText(u) {
   if (u.pct === null || u.pct < BANNER_PCT) return null;
-  return `This chat is using ${u.pct}% of the model's memory. Soon it will start forgetting the beginning. Starting a new chat keeps answers sharp.`;
+  return `This chat is using ${u.pct}% of the model's context. Soon it will start forgetting the beginning. Starting a new chat keeps answers sharp.`;
 }
 
 /** The details dialog's figures (LOCAL's wording). */

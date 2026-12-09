@@ -33,7 +33,8 @@ export function startEventsCard(invoke, page = document.querySelector('.page[dat
   dropped.hidden = true;
   box.append(list, empty, dropped);
   section.append(head, box);
-  const after = page?.querySelector('#loaded-models');
+  // S6b: after the charts (beside them in a wide window; css/app.css "Monitor layout").
+  const after = page?.querySelector('.monitor-trend') ?? page?.querySelector('#loaded-models');
   const sources = page?.querySelector('.sources');
   if (after) after.after(section);
   else if (sources) sources.before(section);

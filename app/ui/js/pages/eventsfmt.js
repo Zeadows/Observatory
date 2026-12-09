@@ -9,7 +9,7 @@ export const KIND_LABELS = {
   model_unload: 'Model unloaded',
   retry: 'Retry',
   error: 'Error',
-  context_overflow: 'Too long for memory',
+  context_overflow: 'Too long for the context',
   possible_truncation: 'Possible truncation',
   compaction: 'Summary',
   cancellation: 'Stopped',

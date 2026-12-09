@@ -173,7 +173,7 @@ export function startMeter(ctx) {
       setText(meterTextEl, u ? estimateMeterText(u) : meterText(real));
       const label = u ? estimateLabel(u) : meterLabel(real);
       if (meterEl.getAttribute('aria-label') !== label) meterEl.setAttribute('aria-label', label);
-      const title = u ? label : 'How much of the model’s memory this chat uses. Click for details.';
+      const title = u ? label : 'How much of the model’s context this chat uses. Click for details.';
       if (meterEl.title !== title) meterEl.title = title;
     }
     renderBanner(u);
@@ -207,7 +207,7 @@ export function startMeter(ctx) {
     head.className = 'context-head';
     const titles = document.createElement('div');
     const h = document.createElement('h2');
-    h.textContent = 'Context: the model’s memory for this chat';
+    h.textContent = 'Context: how much of this chat the model can take in at once (its working memory)';
     const sub = document.createElement('p');
     sub.className = 'dialog-message';
     sub.textContent = u

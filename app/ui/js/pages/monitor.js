@@ -5,7 +5,7 @@
 
 import {
   DASH, percentValue, gibValue, memoryPercent, fill, freshness, stats, gpuView, vramPercent,
-  windowLabel,
+  windowLabel, historyErrorText,
 } from '../format.js';
 import { TimeChart } from '../chart.js';
 import { setStatus } from '../shell.js';
@@ -63,6 +63,7 @@ export async function startMonitor(tauri, { onError, autoReport = true }) {
   let samplesReceived = 0;
   let chartPoints = 0;
   let reported = false;
+  let historyFailed = false;
 
   const visible = () => active && !document.hidden;
 
@@ -146,12 +147,19 @@ export async function startMonitor(tauri, { onError, autoReport = true }) {
     for (const [id, key] of CHARTS) {
       const card = $(`#${id}`);
       const points = history[key];
-      chartPoints += charts.get(id).update({
+      const drawn = charts.get(id).update({
         points,
         windowSecs: history.window_secs,
         maxGapSecs: MAX_GAP_SECS,
         emptyText: key === 'gpu' || key === 'vram' ? gpuEmpty : undefined,
       });
+      chartPoints += drawn;
+      // Nothing to zoom on an empty chart (review 05 M3): Fit waits for readings.
+      const fit = $('.chart-fit', card);
+      if (fit.disabled !== !drawn) {
+        fit.disabled = !drawn;
+        fit.title = drawn ? (fit.getAttribute('aria-pressed') === 'true' ? 'Show the full 0–100 % scale' : 'Zoom the scale to the readings') : 'Nothing to zoom yet: no readings in this window';
+      }
       const s = stats(points);
       setText($('[data-stats]', card), s
         ? `min ${percentValue(s.min)} · avg ${percentValue(s.mean)} · max ${percentValue(s.max)} %`
@@ -163,8 +171,13 @@ export async function startMonitor(tauri, { onError, autoReport = true }) {
     if (!visible()) return;
     try {
       renderHistory(await tauri.core.invoke('telemetry_history', { windowSecs }));
+      if (historyFailed) {
+        historyFailed = false;
+        onError(null); // it works again: the banner goes
+      }
     } catch (err) {
-      onError(`Could not load history: ${err}`);
+      historyFailed = true;
+      onError(historyErrorText(err));
     }
   }
 
