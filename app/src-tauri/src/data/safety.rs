@@ -85,6 +85,8 @@ pub struct Safety {
     /// One backup, restore check or staging at a time.
     busy: Mutex<()>,
     log: Option<Arc<Logger>>,
+    /// S2b: taking broader permission settings from a backup needs its native confirmation.
+    permissions: Arc<crate::permissions::engine::PermissionEngine>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -107,7 +109,20 @@ impl Safety {
             last_backup: Mutex::default(),
             busy: Mutex::default(),
             log: None,
+            // Without a window: every permission raise is refused (so they are kept).
+            permissions: Arc::new(crate::permissions::engine::PermissionEngine::new(Arc::new(
+                crate::permissions::confirm::NoDialog,
+            ))),
         }
+    }
+
+    /// The chat service's permission engine (its native confirmation, one dialog at a time).
+    pub fn with_permissions(
+        mut self,
+        engine: Arc<crate::permissions::engine::PermissionEngine>,
+    ) -> Self {
+        self.permissions = engine;
+        self
     }
 
     pub fn with_logger(mut self, log: Arc<Logger>) -> Self {
@@ -244,9 +259,31 @@ impl Safety {
             },
         )
         .map_err(|e| format!("The backup no longer checks out: {e}"))?;
-        let pending = restore::stage(&self.paths, &checked, seen)?;
+        // S2b: broader permission settings in the backup need the native confirmation; without
+        // a yes the current ones are kept (the rest is restored). Lowering needs none.
+        let raises = restore::permission_diff(&self.paths, &checked).raises;
+        let (keep, why) = if raises.is_empty() {
+            (false, None)
+        } else {
+            let action =
+                crate::permissions::confirm::RaiseAction::RestorePermissions { changes: raises };
+            match self.permissions.raise(&action, || Ok(())) {
+                Ok(()) => (false, None),
+                Err(e) => (true, Some(e)),
+            }
+        };
+        let mut pending = restore::stage_with(&self.paths, &checked, seen, keep)?;
         *lock(&self.checked) = None;
-        self.info("restore", "staged for the next start", &[]);
+        self.info(
+            "restore",
+            "staged for the next start",
+            &[("keep_permissions", keep.into())],
+        );
+        if let (Some(why), Some(o)) = (why, pending.as_object_mut()) {
+            o.insert("permissionsNote".into(), json!(format!(
+                "Your current permission settings will be kept; the backup's broader ones were not restored. {why}"
+            )));
+        }
         Ok(pending)
     }
 

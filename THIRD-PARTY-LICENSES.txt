@@ -466,9 +466,9 @@ limitations under the License.
 
 Crates that ship text 2.2:
   - base64 0.23.1 (MIT OR Apache-2.0), file LICENSE-APACHE
-  - bitflags 2.13.2 (MIT OR Apache-2.0), file LICENSE-APACHE
   - bit-set 0.11.1 (Apache-2.0 OR MIT), file LICENSE-APACHE
   - bit-vec 0.10.2 (Apache-2.0 OR MIT), file LICENSE-APACHE
+  - bitflags 2.13.2 (MIT OR Apache-2.0), file LICENSE-APACHE
   - block-buffer 0.12.2 (MIT OR Apache-2.0), file LICENSE-APACHE
   - bs58 0.5.1 (MIT/Apache-2.0), file LICENSE-APACHE
   - camino 1.2.6 (MIT OR Apache-2.0), file LICENSE-APACHE
@@ -528,8 +528,8 @@ Crates that ship text 2.2:
   - tray-icon 0.27.0 (MIT OR Apache-2.0), file LICENSE-APACHE
   - unicode-segmentation 1.13.3 (MIT OR Apache-2.0), file LICENSE-APACHE
   - url 2.5.9 (MIT OR Apache-2.0), file LICENSE-APACHE
-  - utf_types 1.0.0 (Apache-2.0 OR MIT), file LICENSE-APACHE
   - utf8_iter 1.1.0 (Apache-2.0 OR MIT), file LICENSE-APACHE
+  - utf_types 1.0.0 (Apache-2.0 OR MIT), file LICENSE-APACHE
   - uuid 1.29.3 (Apache-2.0 OR MIT), file LICENSE-APACHE
   - web_atoms 0.3.0 (MIT OR Apache-2.0), file LICENSE-APACHE
   - window-vibrancy 0.8.1 (Apache-2.0 OR MIT), file LICENSE-APACHE
@@ -736,12 +736,12 @@ Crates that ship text 2.3:
   - rustc-hash 2.1.4 (Apache-2.0 OR MIT), file LICENSE-APACHE
   - semver 1.0.28 (MIT OR Apache-2.0), file LICENSE-APACHE
   - serde 1.0.229 (MIT OR Apache-2.0), file LICENSE-APACHE
+  - serde-untagged 0.1.9 (MIT OR Apache-2.0), file LICENSE-APACHE
   - serde_core 1.0.229 (MIT OR Apache-2.0), file LICENSE-APACHE
   - serde_derive 1.0.229 (MIT OR Apache-2.0), file LICENSE-APACHE
   - serde_derive_internals 0.29.1 (MIT OR Apache-2.0), file LICENSE-APACHE
   - serde_json 1.0.157 (MIT OR Apache-2.0), file LICENSE-APACHE
   - serde_repr 0.1.21 (MIT OR Apache-2.0), file LICENSE-APACHE
-  - serde-untagged 0.1.9 (MIT OR Apache-2.0), file LICENSE-APACHE
   - syn 2.0.119 (MIT OR Apache-2.0), file LICENSE-APACHE
   - syn 3.0.10 (MIT OR Apache-2.0), file LICENSE-APACHE
   - tauri 2.13.0 (Apache-2.0 OR MIT), file LICENSE-APACHE-2.0
@@ -3224,8 +3224,30 @@ limitations under the Licenses.
 Test code is dedicated to the Public Domain when so designated (see
 the individual files for PD/CC0-dedicated sections).
 
+--
+
+The implementation for Utf8CharIndices was adapted from the
+CharIndices implementation of the Rust standard library at revision
+ab32548539ec38a939c1b58599249f3b54130026
+(https://github.com/rust-lang/rust/blob/ab32548539ec38a939c1b58599249f3b54130026/library/core/src/str/iter.rs).
+
+Excerpt from https://github.com/rust-lang/rust/blob/ab32548539ec38a939c1b58599249f3b54130026/COPYRIGHT ,
+which refers to
+https://github.com/rust-lang/rust/blob/ab32548539ec38a939c1b58599249f3b54130026/LICENSE-APACHE
+and
+https://github.com/rust-lang/rust/blob/ab32548539ec38a939c1b58599249f3b54130026/LICENSE-MIT
+:
+
+For full authorship information, see the version control history or
+https://thanks.rust-lang.org
+
+Except as otherwise noted (below and/or in individual files), Rust is
+licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
+<http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
+
 Crates that ship text 2.15:
-  - utf_types 1.0.0 (Apache-2.0 OR MIT), file COPYRIGHT
+  - utf8_iter 1.1.0 (Apache-2.0 OR MIT), file COPYRIGHT
       Copyright Mozilla Foundation
 
 ------------------------------------------------------------------------------
@@ -3251,30 +3273,8 @@ limitations under the Licenses.
 Test code is dedicated to the Public Domain when so designated (see
 the individual files for PD/CC0-dedicated sections).
 
---
-
-The implementation for Utf8CharIndices was adapted from the
-CharIndices implementation of the Rust standard library at revision
-ab32548539ec38a939c1b58599249f3b54130026
-(https://github.com/rust-lang/rust/blob/ab32548539ec38a939c1b58599249f3b54130026/library/core/src/str/iter.rs).
-
-Excerpt from https://github.com/rust-lang/rust/blob/ab32548539ec38a939c1b58599249f3b54130026/COPYRIGHT ,
-which refers to
-https://github.com/rust-lang/rust/blob/ab32548539ec38a939c1b58599249f3b54130026/LICENSE-APACHE
-and
-https://github.com/rust-lang/rust/blob/ab32548539ec38a939c1b58599249f3b54130026/LICENSE-MIT
-:
-
-For full authorship information, see the version control history or
-https://thanks.rust-lang.org
-
-Except as otherwise noted (below and/or in individual files), Rust is
-licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
-<http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
-<LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
-
 Crates that ship text 2.16:
-  - utf8_iter 1.1.0 (Apache-2.0 OR MIT), file COPYRIGHT
+  - utf_types 1.0.0 (Apache-2.0 OR MIT), file COPYRIGHT
       Copyright Mozilla Foundation
 
 ------------------------------------------------------------------------------
@@ -3431,31 +3431,7 @@ Crates that ship text 2.18:
   - dunce 1.0.5 (CC0-1.0 OR MIT-0 OR Apache-2.0), file LICENSE
 
 ------------------------------------------------------------------------------
-Text 2.19  [licence statement]  used by 14 crate(s)
-------------------------------------------------------------------------------
-
-This project is dual-licensed under the Unlicense and MIT licenses.
-
-You may use this code under the terms of either license.
-
-Crates that ship text 2.19:
-  - aho-corasick 1.1.5 (Unlicense OR MIT), file COPYING
-  - byteorder 1.5.1 (Unlicense OR MIT), file COPYING
-  - jiff 0.2.46 (Unlicense OR MIT), file COPYING
-  - jiff 1.1.0 (Unlicense OR MIT), file COPYING
-  - jiff-core 0.1.8 (Unlicense OR MIT), file COPYING
-  - jiff-core 1.1.0 (Unlicense OR MIT), file COPYING
-  - jiff-tzdb 0.1.10 (Unlicense OR MIT), file COPYING
-  - jiff-tzdb 1.0.0 (Unlicense OR MIT), file COPYING
-  - jiff-tzdb-platform 0.1.3 (Unlicense OR MIT), file COPYING
-  - jiff-tzdb-platform 1.0.0 (Unlicense OR MIT), file COPYING
-  - memchr 2.8.4 (Unlicense OR MIT), file COPYING
-  - same-file 1.0.6 (Unlicense/MIT), file COPYING
-  - walkdir 2.5.1 (Unlicense/MIT), file COPYING
-  - winapi-util 0.1.11 (Unlicense OR MIT), file COPYING
-
-------------------------------------------------------------------------------
-Text 2.20  [MIT]  used by 119 crate(s)
+Text 2.19  [MIT]  used by 119 crate(s)
 ------------------------------------------------------------------------------
 
 Permission is hereby granted, free of charge, to any
@@ -3482,15 +3458,15 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-Crates that ship text 2.20:
+Crates that ship text 2.19:
   - adler2 2.0.1 (0BSD OR MIT OR Apache-2.0), file LICENSE-MIT
   - anyhow 1.0.105 (MIT OR Apache-2.0), file LICENSE-MIT
-  - bitflags 2.13.2 (MIT OR Apache-2.0), file LICENSE-MIT
-      Copyright (c) 2014 The Rust Project Developers
   - bit-set 0.11.1 (Apache-2.0 OR MIT), file LICENSE-MIT
       Copyright (c) 2023 The Rust Project Developers
   - bit-vec 0.10.2 (Apache-2.0 OR MIT), file LICENSE-MIT
       Copyright (c) 2023 The Rust Project Developers
+  - bitflags 2.13.2 (MIT OR Apache-2.0), file LICENSE-MIT
+      Copyright (c) 2014 The Rust Project Developers
   - block-buffer 0.12.2 (MIT OR Apache-2.0), file LICENSE-MIT
       Copyright (c) 2018-2025 The RustCrypto Project Developers
   - brotli 9.1.5 (BSD-3-Clause AND MIT), file LICENSE.MIT
@@ -3498,8 +3474,8 @@ Crates that ship text 2.20:
   - bytes 1.12.2 (MIT), file LICENSE
       Copyright (c) 2018 Carl Lerche
   - camino 1.2.6 (MIT OR Apache-2.0), file LICENSE-MIT
-  - cargo_metadata 0.23.1 (MIT), file LICENSE-MIT
   - cargo-platform 0.3.3 (MIT OR Apache-2.0), file LICENSE-MIT
+  - cargo_metadata 0.23.1 (MIT), file LICENSE-MIT
   - cfg-if 1.0.5 (MIT OR Apache-2.0), file LICENSE-MIT
       Copyright (c) 2014 Alex Crichton
   - const-oid 0.10.3 (Apache-2.0 OR MIT), file LICENSE-MIT
@@ -3615,6 +3591,7 @@ Crates that ship text 2.20:
       Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers
   - semver 1.0.28 (MIT OR Apache-2.0), file LICENSE-MIT
   - serde 1.0.229 (MIT OR Apache-2.0), file LICENSE-MIT
+  - serde-untagged 0.1.9 (MIT OR Apache-2.0), file LICENSE-MIT
   - serde_core 1.0.229 (MIT OR Apache-2.0), file LICENSE-MIT
   - serde_derive 1.0.229 (MIT OR Apache-2.0), file LICENSE-MIT
   - serde_derive_internals 0.29.1 (MIT OR Apache-2.0), file LICENSE-MIT
@@ -3626,7 +3603,6 @@ Crates that ship text 2.20:
       Copyright (c) 2015
   - serde_with_macros 3.25.0 (MIT OR Apache-2.0), file LICENSE-MIT
       Copyright (c) 2015
-  - serde-untagged 0.1.9 (MIT OR Apache-2.0), file LICENSE-MIT
   - servo_arc 0.5.0 (MIT OR Apache-2.0), file LICENSE-MIT
   - sha2 0.11.3 (MIT OR Apache-2.0), file LICENSE-MIT
       Copyright (c) 2016-2026 The RustCrypto Project Developers
@@ -3679,9 +3655,9 @@ Crates that ship text 2.20:
       Copyright (c) 2015 The Rust Project Developers
   - url 2.5.9 (MIT OR Apache-2.0), file LICENSE-MIT
       Copyright (c) 2013-2025 The rust-url developers
-  - utf_types 1.0.0 (Apache-2.0 OR MIT), file LICENSE-MIT
-      Copyright Mozilla Foundation
   - utf8_iter 1.1.0 (Apache-2.0 OR MIT), file LICENSE-MIT
+      Copyright Mozilla Foundation
+  - utf_types 1.0.0 (Apache-2.0 OR MIT), file LICENSE-MIT
       Copyright Mozilla Foundation
   - uuid 1.29.3 (Apache-2.0 OR MIT), file LICENSE-MIT
       Copyright (c) 2014 The Rust Project Developers
@@ -3694,7 +3670,7 @@ Crates that ship text 2.20:
   - zmij 1.0.23 (MIT), file LICENSE-MIT
 
 ------------------------------------------------------------------------------
-Text 2.21  [MIT]  used by 42 crate(s)
+Text 2.20  [MIT]  used by 42 crate(s)
 ------------------------------------------------------------------------------
 
 MIT License
@@ -3717,7 +3693,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Crates that ship text 2.21:
+Crates that ship text 2.20:
   - bs58 0.5.1 (MIT/Apache-2.0), file LICENSE-MIT
       Copyright (c) 2016 The roaring-rs developers.
   - cfb 0.14.0 (MIT), file LICENSE
@@ -3814,7 +3790,7 @@ Crates that ship text 2.21:
       Copyright (c) 2020-2023 Ngo Iok Ui & Tauri Programme within The Commons Conservancy
 
 ------------------------------------------------------------------------------
-Text 2.22  [MIT]  used by 27 crate(s)
+Text 2.21  [MIT]  used by 27 crate(s)
 ------------------------------------------------------------------------------
 
 The MIT License (MIT)
@@ -3837,7 +3813,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-Crates that ship text 2.22:
+Crates that ship text 2.21:
   - aho-corasick 1.1.5 (Unlicense OR MIT), file LICENSE-MIT
       Copyright (c) 2015 Andrew Gallant
   - base64 0.23.1 (MIT OR Apache-2.0), file LICENSE-MIT
@@ -3896,7 +3872,7 @@ Crates that ship text 2.22:
       Copyright (c) 2017 Andrew Gallant
 
 ------------------------------------------------------------------------------
-Text 2.23  [MIT]  used by 24 crate(s)
+Text 2.22  [MIT]  used by 24 crate(s)
 ------------------------------------------------------------------------------
 
     MIT License
@@ -3919,7 +3895,7 @@ Text 2.23  [MIT]  used by 24 crate(s)
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE
 
-Crates that ship text 2.23:
+Crates that ship text 2.22:
   - windows 0.61.3 (MIT OR Apache-2.0), file license-mit
       Copyright (c) Microsoft Corporation.
   - windows 0.62.2 (MIT OR Apache-2.0), file license-mit
@@ -3970,7 +3946,7 @@ Crates that ship text 2.23:
       Copyright (c) Microsoft Corporation.
 
 ------------------------------------------------------------------------------
-Text 2.24  [MIT]  used by 1 crate(s)
+Text 2.23  [MIT]  used by 1 crate(s)
 ------------------------------------------------------------------------------
 
 MIT License
@@ -3999,12 +3975,12 @@ This project contains portions of code and architectural concepts originally
 derived from the "nipper" project (https://github.com/importcjj/nipper),
 developed by Chen Jiaju, licensed under the MIT License and the Apache License 2.0 (dual licensed).
 
-Crates that ship text 2.24:
+Crates that ship text 2.23:
   - dom_query 0.30.0 (MIT), file LICENSE
       Copyright (c) 2023 Mykola Humanov
 
 ------------------------------------------------------------------------------
-Text 2.25  [MIT]  used by 1 crate(s)
+Text 2.24  [MIT]  used by 1 crate(s)
 ------------------------------------------------------------------------------
 
 rust-lang/libm as a whole is available for use under the MIT license:
@@ -4049,7 +4025,7 @@ and labelled as such in comments in the individual source files. All
 have been licensed under extremely permissive terms.
 ------------------------------------------------------------------------------
 
-Crates that ship text 2.25:
+Crates that ship text 2.24:
   - dpi 0.1.2 (Apache-2.0 AND MIT), file LICENSE-LIBM-MIT
       Copyright (c) 2018 Jorge Aparicio
       Copyright © 2005-2020 Rich Felker, et al.
@@ -4061,7 +4037,7 @@ Crates that ship text 2.25:
       Copyright © 2017-2018 Arm Limited
 
 ------------------------------------------------------------------------------
-Text 2.26  [MIT]  used by 1 crate(s)
+Text 2.25  [MIT]  used by 1 crate(s)
 ------------------------------------------------------------------------------
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -4082,11 +4058,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Crates that ship text 2.26:
+Crates that ship text 2.25:
   - ntapi 0.4.3 (Apache-2.0 OR MIT), file LICENSE-MIT
 
 ------------------------------------------------------------------------------
-Text 2.27  [MPL-2.0]  used by 3 crate(s)
+Text 2.26  [MPL-2.0]  used by 3 crate(s)
 ------------------------------------------------------------------------------
 
 Mozilla Public License Version 2.0
@@ -4463,13 +4439,13 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   This Source Code Form is "Incompatible With Secondary Licenses", as
   defined by the Mozilla Public License, v. 2.0.
 
-Crates that ship text 2.27:
+Crates that ship text 2.26:
   - cssparser 0.38.0 (MPL-2.0), file LICENSE
   - cssparser-macros 0.7.1 (MPL-2.0), file LICENSE
   - dtoa-short 0.3.5 (MPL-2.0), file LICENSE
 
 ------------------------------------------------------------------------------
-Text 2.28  [MPL-2.0]  used by 1 crate(s)
+Text 2.27  [MPL-2.0]  used by 1 crate(s)
 ------------------------------------------------------------------------------
 
 Mozilla Public License Version 2.0
@@ -4846,11 +4822,11 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   This Source Code Form is "Incompatible With Secondary Licenses", as
   defined by the Mozilla Public License, v. 2.0.
 
-Crates that ship text 2.28:
+Crates that ship text 2.27:
   - option-ext 0.2.0 (MPL-2.0), file LICENSE.txt
 
 ------------------------------------------------------------------------------
-Text 2.29  [SPDX document]  used by 3 crate(s)
+Text 2.28  [SPDX document]  used by 3 crate(s)
 ------------------------------------------------------------------------------
 
 SPDXVersion: SPDX-2.1
@@ -4874,13 +4850,13 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/tauri.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/tauri.git
 Creator: Person: Daniel Thompson-Yvetot
 
-Crates that ship text 2.29:
+Crates that ship text 2.28:
   - tauri-plugin-dialog 2.9.0 (Apache-2.0 OR MIT), file LICENSE.spdx
   - tauri-plugin-fs 2.8.0 (Apache-2.0 OR MIT), file LICENSE.spdx
   - tauri-plugin-single-instance 2.5.5 (Apache-2.0 OR MIT), file LICENSE.spdx
 
 ------------------------------------------------------------------------------
-Text 2.30  [SPDX document]  used by 1 crate(s)
+Text 2.29  [SPDX document]  used by 1 crate(s)
 ------------------------------------------------------------------------------
 
 SPDXVersion: SPDX-2.1
@@ -4903,11 +4879,11 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/muda.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/muda.git
 Creator: Person: Daniel Thompson-Yvetot
 
-Crates that ship text 2.30:
+Crates that ship text 2.29:
   - muda 0.22.2 (Apache-2.0 OR MIT), file LICENSE.spdx
 
 ------------------------------------------------------------------------------
-Text 2.31  [SPDX document]  used by 1 crate(s)
+Text 2.30  [SPDX document]  used by 1 crate(s)
 ------------------------------------------------------------------------------
 
 SPDXVersion: SPDX-2.1
@@ -4929,11 +4905,11 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/tao.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/tao.git
 Creator: Person: Daniel Thompson-Yvetot
 
-Crates that ship text 2.31:
+Crates that ship text 2.30:
   - tao 0.38.0 (Apache-2.0), file LICENSE.spdx
 
 ------------------------------------------------------------------------------
-Text 2.32  [SPDX document]  used by 1 crate(s)
+Text 2.31  [SPDX document]  used by 1 crate(s)
 ------------------------------------------------------------------------------
 
 SPDXVersion: SPDX-2.1
@@ -4956,11 +4932,11 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/tray-icon.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/tray-icon.git
 Creator: Person: Daniel Thompson-Yvetot
 
-Crates that ship text 2.32:
+Crates that ship text 2.31:
   - tray-icon 0.27.0 (MIT OR Apache-2.0), file LICENSE.spdx
 
 ------------------------------------------------------------------------------
-Text 2.33  [SPDX document]  used by 1 crate(s)
+Text 2.32  [SPDX document]  used by 1 crate(s)
 ------------------------------------------------------------------------------
 
 SPDXVersion: SPDX-2.1
@@ -4983,11 +4959,11 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/window-vibrancy.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/window-vibrancy.git
 Creator: Person: Daniel Thompson-Yvetot
 
-Crates that ship text 2.33:
+Crates that ship text 2.32:
   - window-vibrancy 0.8.1 (Apache-2.0 OR MIT), file LICENSE.spdx
 
 ------------------------------------------------------------------------------
-Text 2.34  [SPDX document]  used by 1 crate(s)
+Text 2.33  [SPDX document]  used by 1 crate(s)
 ------------------------------------------------------------------------------
 
 SPDXVersion: SPDX-2.1
@@ -5011,11 +4987,11 @@ PackageDownloadLocation: git+https://github.com/tauri-apps/wry.git
 PackageDownloadLocation: git+ssh://github.com/tauri-apps/wry.git
 Creator: Person: Daniel Thompson-Yvetot
 
-Crates that ship text 2.34:
+Crates that ship text 2.33:
   - wry 0.58.2 (Apache-2.0 OR MIT), file LICENSE.spdx
 
 ------------------------------------------------------------------------------
-Text 2.35  [Unicode-3.0]  used by 18 crate(s)
+Text 2.34  [Unicode-3.0]  used by 18 crate(s)
 ------------------------------------------------------------------------------
 
 UNICODE LICENSE V3
@@ -5063,7 +5039,7 @@ SPDX-License-Identifier: Unicode-3.0
 Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 
-Crates that ship text 2.35:
+Crates that ship text 2.34:
   - icu_collections 2.4.0 (Unicode-3.0), file LICENSE
       Copyright © 2020-2024 Unicode, Inc.
   - icu_locale_core 2.4.0 (Unicode-3.0), file LICENSE
@@ -5102,7 +5078,7 @@ Crates that ship text 2.35:
       Copyright © 2020-2024 Unicode, Inc.
 
 ------------------------------------------------------------------------------
-Text 2.36  [Unicode-3.0]  used by 1 crate(s)
+Text 2.35  [Unicode-3.0]  used by 1 crate(s)
 ------------------------------------------------------------------------------
 
 UNICODE LICENSE V3
@@ -5143,12 +5119,12 @@ not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
-Crates that ship text 2.36:
+Crates that ship text 2.35:
   - unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0), file LICENSE-UNICODE
       Copyright © 1991-2023 Unicode, Inc.
 
 ------------------------------------------------------------------------------
-Text 2.37  [Unlicense]  used by 14 crate(s)
+Text 2.36  [Unlicense]  used by 14 crate(s)
 ------------------------------------------------------------------------------
 
 This is free and unencumbered software released into the public domain.
@@ -5176,7 +5152,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 For more information, please refer to <http://unlicense.org/>
 
-Crates that ship text 2.37:
+Crates that ship text 2.36:
   - aho-corasick 1.1.5 (Unlicense OR MIT), file UNLICENSE
   - byteorder 1.5.1 (Unlicense OR MIT), file UNLICENSE
   - jiff 0.2.46 (Unlicense OR MIT), file UNLICENSE
@@ -5193,7 +5169,7 @@ Crates that ship text 2.37:
   - winapi-util 0.1.11 (Unlicense OR MIT), file UNLICENSE
 
 ------------------------------------------------------------------------------
-Text 2.38  [Zlib]  used by 5 crate(s)
+Text 2.37  [Zlib]  used by 5 crate(s)
 ------------------------------------------------------------------------------
 
 This software is provided 'as-is', without any express or implied warranty. In
@@ -5214,7 +5190,7 @@ the following restrictions:
 
 3. This notice may not be removed or altered from any source distribution.
 
-Crates that ship text 2.38:
+Crates that ship text 2.37:
   - foldhash 0.2.0 (Zlib), file LICENSE
       Copyright (c) 2024 Orson Peters
   - miniz_oxide 0.8.9 (MIT OR Zlib OR Apache-2.0), file LICENSE-ZLIB.md
@@ -5233,7 +5209,7 @@ Crates that ship text 2.38:
       Copyright (c) 2019 Daniel "Lokathor" Gee.
 
 ------------------------------------------------------------------------------
-Text 2.39  [Zlib]  used by 1 crate(s)
+Text 2.38  [Zlib]  used by 1 crate(s)
 ------------------------------------------------------------------------------
 
 (C) 2024 Trifecta Tech Foundation
@@ -5256,8 +5232,32 @@ freely, subject to the following restrictions:
 
 3. This notice may not be removed or altered from any source distribution.
 
-Crates that ship text 2.39:
+Crates that ship text 2.38:
   - zlib-rs 0.6.9 (Zlib), file LICENSE
+
+------------------------------------------------------------------------------
+Text 2.39  [licence statement]  used by 14 crate(s)
+------------------------------------------------------------------------------
+
+This project is dual-licensed under the Unlicense and MIT licenses.
+
+You may use this code under the terms of either license.
+
+Crates that ship text 2.39:
+  - aho-corasick 1.1.5 (Unlicense OR MIT), file COPYING
+  - byteorder 1.5.1 (Unlicense OR MIT), file COPYING
+  - jiff 0.2.46 (Unlicense OR MIT), file COPYING
+  - jiff 1.1.0 (Unlicense OR MIT), file COPYING
+  - jiff-core 0.1.8 (Unlicense OR MIT), file COPYING
+  - jiff-core 1.1.0 (Unlicense OR MIT), file COPYING
+  - jiff-tzdb 0.1.10 (Unlicense OR MIT), file COPYING
+  - jiff-tzdb 1.0.0 (Unlicense OR MIT), file COPYING
+  - jiff-tzdb-platform 0.1.3 (Unlicense OR MIT), file COPYING
+  - jiff-tzdb-platform 1.0.0 (Unlicense OR MIT), file COPYING
+  - memchr 2.8.4 (Unlicense OR MIT), file COPYING
+  - same-file 1.0.6 (Unlicense/MIT), file COPYING
+  - walkdir 2.5.1 (Unlicense/MIT), file COPYING
+  - winapi-util 0.1.11 (Unlicense OR MIT), file COPYING
 
 ==============================================================================
 3. NOTICE and COPYRIGHT files shipped by the crates

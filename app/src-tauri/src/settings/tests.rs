@@ -222,14 +222,37 @@ fn settings_values_are_checked() {
         "Show reasoning must be true or false"
     );
     assert_eq!(svc.get().unwrap()["theme"], "system");
-    // Developer-mode keys are stored and checked, though nothing uses them yet.
-    let s = svc
-        .save(&json!({"mode": "developer", "maxLookups": 20}))
-        .unwrap();
+    // S2b (03 F4): settings_save may only keep or lower permissions. Switching to Developer
+    // mode (the Coding profile) is a raise and is refused, with nothing else in the body saved.
+    assert_eq!(
+        err(svc.save(&json!({"mode": "developer", "maxLookups": 20}))),
+        crate::permissions::service::RAISE_MODE
+    );
+    let s = svc.get().unwrap();
     assert_eq!(
         (s["mode"].as_str(), s["maxLookups"].as_u64()),
-        (Some("developer"), Some(20))
+        (Some("chat"), Some(10))
     );
+    let s = svc.save(&json!({"maxLookups": 20})).unwrap();
+    assert_eq!(s["maxLookups"].as_u64(), Some(20));
+    // Already Developer (a confirmed raise or an older file): saving it again changes nothing
+    // and is accepted; switching back to Chat is a lowering and always works.
+    svc.store.update(|s| s.set("mode", "developer")).unwrap();
+    assert_eq!(
+        svc.save(&json!({"mode": "developer"})).unwrap()["mode"],
+        "developer"
+    );
+    assert_eq!(svc.save(&json!({"mode": "chat"})).unwrap()["mode"], "chat");
+    // Turning "Ask before each lookup" off is a raise too; on is a lowering.
+    assert_eq!(
+        svc.save(&json!({"askBeforeLookup": true})).unwrap()["askBeforeLookup"],
+        true
+    );
+    assert_eq!(
+        err(svc.save(&json!({"askBeforeLookup": false}))),
+        crate::permissions::service::RAISE_ASK
+    );
+    assert_eq!(svc.get().unwrap()["askBeforeLookup"], true);
 }
 
 #[test]

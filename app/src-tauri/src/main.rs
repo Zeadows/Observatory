@@ -40,6 +40,7 @@ mod events;
 mod external;
 mod lifecycle;
 mod paths;
+mod permissions;
 mod preview;
 #[cfg(test)]
 mod release_tests;
@@ -71,7 +72,7 @@ fn main() {
         && std::env::var("OBSERVATORY_SELFTEST_CHAT").is_ok_and(|v| v == "1");
     // Both self-tests run in a temporary folder against the fake Ollama; normal runs never.
     let selftest_env = if selftest_out.is_some() {
-        match diag::selftest::ChatSelfTest::start() {
+        match diag::selftest::ChatSelfTest::start(chat_mode) {
             Ok(env) => Some(Arc::new(env)),
             Err(error) => {
                 eprintln!("Could not prepare the self-test: {error}");
@@ -182,6 +183,12 @@ fn main() {
             dev::bridge::dev_browse,
             dev::bridge::dev_attach,
             dev::bridge::dev_pdf_bytes,
+            // S2b: the permission engine (profiles, saved rules, "Ask before each lookup")
+            permissions::bridge::permissions_get,
+            permissions::bridge::permission_set_profile,
+            permissions::bridge::permission_set_ask,
+            permissions::bridge::permission_rule_remove,
+            permissions::bridge::permission_rules_reset,
         ])
         .register_uri_scheme_protocol(preview::bridge::scheme(), preview::bridge::protocol)
         .on_window_event(|window, event| {
@@ -212,12 +219,20 @@ fn main() {
             } else {
                 Arc::new(data::picker::NativePicker::new(handle.clone()))
             };
+            // S2b: raising a permission is confirmed in a native dialog shown by Rust (Cancel is
+            // the default button); the self-tests never open one, so every raise is refused.
+            let confirmer: Arc<dyn permissions::confirm::Confirmer> = if setup_env.is_some() {
+                Arc::new(permissions::confirm::NoDialog)
+            } else {
+                Arc::new(permissions::confirm::NativeConfirmer::new(handle.clone()))
+            };
             let started_up = lifecycle::startup::start(
                 data_dir,
                 &client,
                 app.path().home_dir().ok(),
                 &paths::fallback_log_base(),
                 picker,
+                confirmer,
             );
             let mut started_up = match started_up {
                 Ok(s) => s,

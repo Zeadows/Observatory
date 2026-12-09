@@ -248,6 +248,14 @@ export function openSentView(msg, { requestBody = null } = {}) {
       }
       box.append(ul);
     }
+    if (r.permissions.length) {
+      const perm = el('div', 'sent-back');
+      perm.append(el('p', 'sent-back-title', 'Permission decisions'));
+      const ul = el('ul', 'sent-calls');
+      for (const line of r.permissions) ul.append(el('li', 'sent-line', line));
+      perm.append(ul);
+      box.append(perm);
+    }
     if (i < view.rounds.length - 1 && r.calls.length) box.append(el('p', 'sent-detail', 'The results went back to the model in the next request.'));
     rs.append(box);
   });

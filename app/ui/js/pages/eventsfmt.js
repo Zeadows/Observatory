@@ -13,6 +13,7 @@ export const KIND_LABELS = {
   possible_truncation: 'Possible truncation',
   compaction: 'Summary',
   cancellation: 'Stopped',
+  permission_decision: 'Permission',
 };
 
 /** Kinds shown with a warning colour. */

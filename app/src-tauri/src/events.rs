@@ -41,6 +41,9 @@ pub enum EventKind {
     Compaction,
     /// A reply or a summary was stopped.
     Cancellation,
+    /// S2b: the permission engine decided a tool call (decision, tool, profile, the rule's
+    /// name; never the call's arguments, paths or results).
+    PermissionDecision,
 }
 
 /// One entry.

@@ -250,19 +250,20 @@ test('the record shows the estimate, the summaries sent and possible truncation'
 
 test('events: plain kind names, new kinds still readable, newest first, filtered', () => {
   assert.equal(kindLabel('context_overflow'), 'Too long for memory');
-  assert.equal(kindLabel('permission_decision'), 'Permission decision', 'S2b can add kinds without a page change');
+  assert.equal(kindLabel('permission_decision'), 'Permission');
+  assert.equal(kindLabel('sandbox_start'), 'Sandbox start', 'later kinds show without a page change');
   assert.equal(kindTone('error'), 'bad');
   assert.equal(kindTone('retry'), 'warn');
   assert.equal(kindTone('model_load'), 'ok');
   const events = [
     { seq: 1, at: '2026-12-09T10:00:00Z', kind: 'model_load', text: 'loaded' },
     { seq: 2, at: '2026-12-09T10:01:00Z', kind: 'retry', text: 'busy' },
-    { seq: 3, at: 'nonsense', kind: 'permission_decision', text: 'allowed' },
+    { seq: 3, at: 'nonsense', kind: 'sandbox_start', text: 'started' },
   ];
   assert.deepEqual(eventRows(events).map((r) => r.seq), [3, 2, 1]);
   assert.deepEqual(eventRows(events, 'retry').map((r) => r.text), ['busy']);
   assert.equal(eventRows(events)[0].time, '', 'an unreadable time is left blank');
-  assert.ok(filterChoices(events).some(([v]) => v === 'permission_decision'));
+  assert.ok(filterChoices(events).some(([v]) => v === 'sandbox_start'));
   assert.equal(filterChoices([])[0][0], 'all');
   const merged = mergeEvents(events.slice(0, 2), [events[1], events[2]], 2);
   assert.deepEqual(merged.map((e) => e.seq), [2, 3], 'no duplicates; only the newest are kept');

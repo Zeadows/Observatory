@@ -26,10 +26,11 @@
 //!   conflict: the owner chooses "Keep Observatory's" or "Use LOCAL's". Per-model settings are
 //!   merged model by model the same way. When nothing would change the file is not written.
 //! - Never imported (security review 2026-12-09): the mode (Developer mode is only ever
-//!   switched on by the owner), a lookup limit outside 1–50, and any allowed folder the app's
-//!   own rules refuse (a whole drive, a network share, a system folder…). The report names
-//!   every folder and shows the start of LOCAL's custom instructions, so the owner sees what
-//!   the model would be told.
+//!   switched on by the owner), a lookup limit outside 1–50, and (since S2b) any allowed
+//!   folder: adding one is a permission raise that needs the owner's native confirmation, so
+//!   the report lists LOCAL's folders to add in Settings › Developer (and why any could never
+//!   be added). It also shows the start of LOCAL's custom instructions, so the owner sees what
+//!   the model would be told. Saved permission rules are never imported.
 //! - The log gets one line per run with counts and the folder, never any content.
 
 use crate::applog::Logger;
@@ -391,18 +392,20 @@ fn prompt_preview(key: &str, local: &JsonValue) -> String {
     format!(" · LOCAL's text begins: “{preview}”")
 }
 
-/// LOCAL's allowed folders, each checked by the same rules as a folder the owner adds
-/// ([`check_folder_to_allow`]). Only the ones that pass are imported (as their real paths);
-/// the report names every folder, and the reason for each one left out.
-fn plan_folders(raw: &JsonValue, here: &Settings, winner: Winner) -> Change {
-    let mut kept: Vec<String> = Vec::new();
+/// LOCAL's allowed folders are never imported (S2b review: adding a folder the model can read
+/// is a raise, which needs the owner's native confirmation, and an import may only lower). The
+/// report lists each one, checked by the same rules as a folder the owner adds
+/// ([`check_folder_to_allow`]): the ones that pass to add in Settings › Developer, the others
+/// with the reason they could never be added.
+fn plan_folders(raw: &JsonValue, _here: &Settings, _winner: Winner) -> Change {
+    let mut seen: Vec<String> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
     for item in raw.as_array().map(Vec::as_slice).unwrap_or_default() {
         let Some(text) = item.as_str() else {
             lines.push("left out a value that is not text".to_owned());
             continue;
         };
-        if kept.len() >= crate::dev::service::MAX_FOLDERS {
+        if seen.len() >= crate::dev::service::MAX_FOLDERS {
             lines.push(format!(
                 "left out {text}: up to {} folders",
                 crate::dev::service::MAX_FOLDERS
@@ -410,38 +413,32 @@ fn plan_folders(raw: &JsonValue, here: &Settings, winner: Winner) -> Change {
             continue;
         }
         match check_folder_to_allow(text) {
-            Ok(real) if kept.iter().any(|k| k.to_lowercase() == real.to_lowercase()) => {}
+            Ok(real) if seen.iter().any(|k| k.to_lowercase() == real.to_lowercase()) => {}
             Ok(real) => {
-                lines.push(format!("adds {real}"));
-                kept.push(real);
+                lines.push(format!("allowed {real}"));
+                seen.push(real);
             }
             Err(reason) => lines.push(format!("left out {text}: {reason}")),
         }
     }
-    let change = |action: &'static str, value: Option<JsonValue>, lines: &[String]| Change {
+    let detail = if lines.is_empty() {
+        "LOCAL: none".to_owned()
+    } else if seen.is_empty() {
+        format!("LOCAL: {}", lines.join("; "))
+    } else {
+        format!(
+            "Folders LOCAL allowed are not imported: add them in Settings › Developer if you want the model to read them (you'll be asked to confirm). LOCAL: {}",
+            lines.join("; ")
+        )
+    };
+    Change {
         key: "allowedFolders".to_owned(),
         label: label_of("allowedFolders").to_owned(),
-        action,
-        detail: if lines.is_empty() {
-            "LOCAL: none".to_owned()
-        } else {
-            format!("LOCAL: {}", lines.join("; "))
-        },
-        value,
+        action: "skip",
+        detail,
+        value: None,
         model: None,
-    };
-    if kept.is_empty() {
-        return change("skip", None, &lines);
     }
-    let local_v = JsonValue::Array(kept.iter().map(|f| JsonValue::from(f.as_str())).collect());
-    let defaults = Settings::default();
-    let action = decide(
-        winner,
-        &local_v,
-        here.get("allowedFolders"),
-        defaults.get("allowedFolders"),
-    );
-    change(action, Some(local_v), &lines)
 }
 
 fn missing_part(folder: &Path) -> Value {

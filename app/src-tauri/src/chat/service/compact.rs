@@ -37,6 +37,8 @@ impl ChatService {
             ));
         }
         let (setup, limits) = self.resolve_model(model)?;
+        // S2b: the chat's profile decides whether file tools would be offered (and counted).
+        let setup = self.with_profile(setup, chat_id);
         let mut chat = match chat_id {
             Some(id) => {
                 check_chat_id(id)?;

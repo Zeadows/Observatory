@@ -1,0 +1,148 @@
+//! Permissions and S3's restore (review S2b, item 2). A restore brings `settings.json` back
+//! whole, and with it the permission settings: `mode` (the default profile), `allowedFolders`
+//! (the workspace), `askBeforeLookup` and `permissionRules`. Taking broader ones from a backup
+//! is a raise, so:
+//!
+//! - the restore check lists every permission difference ([`diff`], in plain words, raises and
+//!   lowerings apart);
+//! - staging asks for the native confirmation when there is any raise; without a yes the
+//!   pending restore records `keepPermissions`, and at the next start, right after the restore
+//!   is committed, the permission settings in use just before it are written back
+//!   ([`keep`] / [`put_back`]). Everything else comes from the backup.
+//! - Lowering needs no dialog: a backup that only narrows permissions is restored as it is.
+
+use super::rules::{RULES_KEY, SavedRule, saved_rules};
+use observatory_chats::{JsonValue, Settings, local_v1};
+use serde_json::{Value, json};
+use std::path::Path;
+
+/// The settings keys that carry permissions.
+pub const KEYS: [&str; 4] = ["mode", "allowedFolders", "askBeforeLookup", RULES_KEY];
+
+/// The permission differences between the settings in use and a backup's.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Diff {
+    /// Changes that would give the model more access (need the native confirmation).
+    pub raises: Vec<String>,
+    /// Changes that would give it less (no confirmation).
+    pub lowers: Vec<String>,
+}
+
+impl Diff {
+    pub fn to_json(&self) -> Value {
+        json!({ "raises": self.raises, "lowers": self.lowers })
+    }
+}
+
+/// A settings file read the way the settings store reads it (missing or damaged = defaults).
+pub fn read_settings(file: &Path) -> Settings {
+    match std::fs::read(file) {
+        Ok(bytes) => match local_v1::decode_json(&bytes) {
+            Ok(v) => Settings::clean(&v),
+            Err(_) => Settings::default(),
+        },
+        Err(_) => Settings::default(),
+    }
+}
+
+fn profile_name(mode: &str) -> &'static str {
+    if mode == "developer" {
+        "Coding"
+    } else {
+        "Chat Only"
+    }
+}
+
+fn rule_text(r: &SavedRule) -> String {
+    let effect = match r.effect.id() {
+        "allow" => "Always allow",
+        "ask" => "Always ask before",
+        _ => "Never allow",
+    };
+    format!("{effect} {} in {}", r.tool, r.scope.text())
+}
+
+/// Every permission difference from `now` (the settings in use) to `then` (the backup's).
+pub fn diff(now: &Settings, then: &Settings) -> Diff {
+    let mut d = Diff::default();
+    // The default profile.
+    let (a, b) = (now.mode() == "developer", then.mode() == "developer");
+    if a != b {
+        let text = format!(
+            "Profile for new chats: {} → {}",
+            profile_name(now.mode()),
+            profile_name(then.mode())
+        );
+        if b { &mut d.raises } else { &mut d.lowers }.push(text);
+    }
+    // Workspace folders (compared without case, as Windows does).
+    let has = |list: &[&str], f: &str| list.iter().any(|x| x.eq_ignore_ascii_case(f));
+    let (fa, fb) = (now.allowed_folders(), then.allowed_folders());
+    for f in &fb {
+        if !has(&fa, f) {
+            d.raises.push(format!("Workspace folder added: {f}"));
+        }
+    }
+    for f in &fa {
+        if !has(&fb, f) {
+            d.lowers.push(format!("Workspace folder removed: {f}"));
+        }
+    }
+    // Asking before each lookup.
+    match (now.ask_before_lookup(), then.ask_before_lookup()) {
+        (true, false) => d.raises.push("Ask before each lookup: on → off".to_owned()),
+        (false, true) => d.lowers.push("Ask before each lookup: off → on".to_owned()),
+        _ => {}
+    }
+    // Saved rules: an added "always allow" is a raise; an added ask or deny, or a removed
+    // allow, narrows; a removed ask or deny widens.
+    let (ra, rb) = (saved_rules(now), saved_rules(then));
+    let in_list = |list: &[SavedRule], r: &SavedRule| list.iter().any(|x| x.same_target(r));
+    for r in &rb {
+        if !in_list(&ra, r) {
+            let text = format!("Saved permission added: {}", rule_text(r));
+            if r.effect.id() == "allow" {
+                &mut d.raises
+            } else {
+                &mut d.lowers
+            }
+            .push(text);
+        }
+    }
+    for r in &ra {
+        if !in_list(&rb, r) {
+            let text = format!("Saved permission removed: {}", rule_text(r));
+            if r.effect.id() == "allow" {
+                &mut d.lowers
+            } else {
+                &mut d.raises
+            }
+            .push(text);
+        }
+    }
+    d
+}
+
+/// The permission settings to keep: each key's value in `now` (missing ones as their
+/// defaults, so nothing broader survives).
+pub fn keep(now: &Settings) -> Value {
+    let folders: Vec<&str> = now.allowed_folders();
+    let rules = now
+        .get(RULES_KEY)
+        .map_or(json!([]), JsonValue::to_serde_json);
+    json!({
+        "mode": if now.mode() == "developer" { "developer" } else { "chat" },
+        "allowedFolders": folders,
+        "askBeforeLookup": now.ask_before_lookup(),
+        RULES_KEY: rules,
+    })
+}
+
+/// Writes the kept permission settings into `settings` (the restored ones).
+pub fn put_back(settings: &mut Settings, kept: &Value) {
+    for key in KEYS {
+        if let Some(v) = kept.get(key) {
+            settings.set(key, JsonValue::from(v.clone()));
+        }
+    }
+}

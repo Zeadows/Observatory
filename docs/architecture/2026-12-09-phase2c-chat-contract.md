@@ -835,6 +835,143 @@ times).
 - Preview flags: `+backedup`, `+restorechk`, `+restorebad`, `+pending`, `+trashempty`,
   `+cancelled` (with `+imported`).
 
+## Stage S2b: permission engine (added 2026-12-09)
+
+Decisions D3, D3a and D17; review 03 R4/F4/R5/R6, 05 rec. 8. Rust in
+`app/src-tauri/src/permissions/` (`model`, `engine`, `rules`, `confirm`, `grant`, `service`,
+`bridge`). The engine is the only authority for tool execution: every tool call is decided in
+Rust when it runs, against the current settings and the chat's current profile. The page shows
+state and sends the owner's choices; it never decides.
+
+### Model
+
+- Capabilities `read`, `write`, `execute`, `network`, each with a scope (`folder` path or
+  `host`). Only `read` is available; the others exist (types, tests) and are always refused with
+  their reason ("Web access isn't built yet…").
+- Profiles: `chatOnly` (no tools; default for new chats), `chatWeb` (network), `coding` (read in
+  the workspace folders = the old Developer mode), `codingWeb` (read + network). Profiles that
+  need an unavailable capability are listed with `available: false` and a `reason`, and can't be
+  chosen. No profile grants write or execute.
+- Decision order (first match wins): not offered / lookup limit / unknown tool → deny; skill
+  (`load_skill`) → allow; capability unavailable → deny; profile doesn't grant it → deny;
+  outside the workspace → deny; saved deny rule → deny; saved ask rule → ask; chat approval or
+  saved allow rule → allow; "Ask before each lookup" → ask; otherwise allow (rule `profile`).
+- The chat's profile is **session state** in Rust, keyed by chat id (plus one for the next new
+  chat, adopted when it is created). It is deliberately not stored in the chat file: imported,
+  restored or hand-edited chats must never carry permissions. After a restart every chat starts
+  from the default profile. Deleting a chat (to the trash) forgets its profile and approvals.
+
+### Old settings (read-time mapping, no file change)
+
+| Stored (LOCAL's keys) | Engine |
+|---|---|
+| `mode: "developer"` | default profile `coding` |
+| `mode: "chat"`, missing or anything else | default profile `chatOnly` |
+| `allowedFolders` | the workspace (only folders `check_folder_to_allow` accepts, re-checked at each call) |
+| `askBeforeLookup: true` | the profile's fallback is ask (approvals and saved allow rules answer it) |
+| `maxLookups` | the per-reply lookup limit (unchanged) |
+
+Setting the default profile writes `mode` back (`coding` → `developer`, `chatOnly` → `chat`), so
+LOCAL keeps reading the same file. The mapping is idempotent and changes no stored file, so it
+is not a migration in S3's framework (`data/manifest.rs` exists to rewrite files; a migration
+here would only take a snapshot for nothing). If a later version must store profiles in
+settings, that is a settings-store migration there.
+
+### Raising needs a native confirmation
+
+A broader profile (chat or default), adding a folder (`dev_folder_add`), "Always for this
+folder" and turning "Ask before each lookup" off are raises. Rust words a native dialog from the
+exact action and scope (`RaiseAction::prompt`) and shows it with rfd, the library under
+`tauri-plugin-dialog` (D3a), called directly (`NativeConfirmer`: a Windows task dialog over the
+main window). Buttons, in order: "Cancel" (the task dialog's default, so Enter cancels) and the
+action's own label. The answer is read from rfd's raw result: only `Custom(<action label>)` is
+yes; Escape, the X button, Alt+F4, a dialog that failed to open (all rfd `Cancel`), `Ok`, `Yes`,
+`No` and any other label are no. The plugin's own message dialog is not used: version 2.9.0
+maps a dismissed `OkCancelCustom` dialog to the second button's label. One dialog at a time:
+a raise while one is open is refused at once ("Another confirmation window is already open"),
+never queued. Chat titles, paths and tool names in the text are on their own labelled lines and
+cleaned (`dialog_text`: control characters and line breaks become spaces; bidi overrides,
+isolates and marks and zero-width characters are removed; 260 characters at most; at most 20
+items per list). After a yes, Rust issues a one-time token bound to that action and redeems it
+once to apply the change, so a confirmation for one action can't apply another. The self-tests
+(and services built without a window) use `NoDialog`, which refuses every raise. Lowering
+applies at once. `settings_save` now refuses `mode: "developer"`
+from chat and `askBeforeLookup` from true to false (use the commands below). The webview has no
+`dialog:` permission.
+
+### Commands (added)
+
+All take `chatId: string | null` (null = the next new chat) and return the permission state.
+
+| Command | Arguments | Notes |
+|---|---|---|
+| `permissions_get` | `chatId` | state only |
+| `permission_set_profile` | `chatId`, `profile`, `target: "chat" \| "default"` | a raise shows the dialog; lowering a chat also ends its "Allow for this chat" approvals |
+| `permission_set_ask` | `ask: bool`, `chatId` | off is a raise |
+| `permission_rule_remove` | `rule` (as listed), `chatId` | lowering |
+| `permission_rules_reset` | `chatId` | lowering |
+| `chat_lookup_answer` (changed) | adds `scope: "once" \| "chat" \| "always"` (default once) | `always` needs exactly one folder and the dialog |
+
+State: `{ profiles: [{id, label, summary, grants, available, reason}], defaultProfile,
+chat: {id, profile, source, approvals: [{capability, tool, scope}]}, workspace: [path],
+askFirst, rules: [{effect, capability, tool, scopeKind, scope, addedAt}],
+confirm: {available, note}, settings }`.
+
+Saved rules live in the settings key `permissionRules` (at most 100).
+
+### Imports and restores (review fixes)
+
+- **LOCAL import** never imports `mode`, `allowedFolders` or saved rules (an import may only
+  lower). The report's `allowedFolders` entry is always `skip` and lists LOCAL's folders: the
+  ones the folder rules accept ("allowed D:\proj", to add in Settings › Developer) and the
+  others with the reason they could never be added.
+- **Restore** (S3): the check's report has `permissions: { raises: [text], lowers: [text] }`,
+  every difference in `mode`, `allowedFolders`, `askBeforeLookup` and `permissionRules` between
+  the settings in use and the backup's (`permissions/restore.rs`). When there are raises,
+  `restore_stage` shows the native confirmation listing them. Without a yes (declined, no
+  dialog, another one open) the restore is still staged with `keepPermissions: true` in
+  `pending.json` (and `permissionsNote` in the reply): at the next start, right after the
+  commit point, the permission settings in use just before the restore are written back into
+  the restored `settings.json`. Lowering needs no dialog.
+
+### Owner-driven folder actions (F12)
+
+`dev_browse`, `dev_attach` and `dev_pdf_bytes` don't check the chat's profile, on purpose: they
+are the owner's "Attach from folders" actions, not model tools. No model output can call them;
+the file goes into the composer as a normal attachment the owner sees and sends. They read only
+inside the workspace folders, with the same checked, link-refusing reads as the tools.
+
+### Stream and records (added)
+
+- An asking lookup carries `scope: {profile, capability, folders, canAlways, rule}`.
+- Each request round's record has `permissions: [{decision, rule, reason, profile, capability,
+  scope, tool, lookupId?, answer?, limits, timedOut?}]` (only when non-empty; never file
+  contents). `limits`: `{lookupsUsed, maxLookups, callsUsed, maxCalls, toolTimeoutSecs}`.
+- The log gets one `permissions decision:` line per call (chat alias, tool, decision, rule,
+  profile, number of scope folders, answer, timed_out); never paths or contents.
+- Per-tool timeout 20 s (`TOOL_TIMEOUT`, cooperative cancel); a late lookup's output starts
+  "Stopped: the lookup took longer than 20 seconds."
+
+### Grants (type only)
+
+`permissions/grant.rs`: a `Grant` can only be made by `root()` or by `narrow()` from a parent;
+narrowing takes the stricter decision, keeps only scopes inside the parent's, the earlier expiry
+and a call budget shared with every ancestor. Property tests over 3,000 random chains. Nothing
+uses it yet (subagents are not built).
+
+### UI rules (added)
+
+- Chat header: an always-visible indicator (`perm-chip`) names the chat's profile and opens the
+  profile picker (plain descriptions; unavailable profiles greyed out with their reason). It
+  replaces the Chat / Developer switch. The folders bar shows when the chat's profile grants
+  read (visibility only; Rust decides each call).
+- Ask card: Deny, Allow once, Allow for this chat, Always for this folder (one folder only).
+- Settings › Developer: "Profile for new chats" (four profiles), "Ask before each lookup" via
+  `permission_set_ask`, "Saved permissions" (each with Remove, plus Reset all).
+- "What was sent" lists each round's permission decisions.
+- Modules: `chat/permfmt.js` (pure), `chat/permpicker.js`, `settings/permrules.js`.
+- Preview flags: `+rules`, `+picker`, `+noconfirm`.
+
 ## Stage S5: context and inference reliability (added 2026-12-09)
 
 Review stage S5 (decisions D15, D16, D21; evidence in `09-d14`). Rust: `crates/observatory-ollama`
@@ -915,13 +1052,18 @@ gains `retries: [{ attempt, error (≤200 chars), waitedMs }]`. This replaces th
 -> TurnOutcome`, `unload`. Errors are the typed `OllamaError`. `OllamaProvider::new` (the only
 implementation) goes through `provider::checked`, which refuses `Locality::Cloud`. The chat
 service holds `Arc<dyn InferenceProvider>`; tools, permissions, skills and storage stay outside
-it. The side chat still uses `OllamaClient` directly; request bodies are Ollama wire JSON.
+it. The side chat holds one too (`SideChatService::new` still takes the loopback `OllamaClient`
+and wraps it, as the chat service does): model details, the request body and the stream go
+through the trait. Request bodies are Ollama wire JSON.
 
 ### Event log
 
 `src/events.rs`: an in-memory ring (500, this run only) of `model_load` (load ≥ 1 s),
 `model_unload`, `retry`, `error`, `context_overflow`, `possible_truncation`, `compaction`,
-`cancellation`. Texts are fixed wording, model names and counts; never message content, paths or
+`cancellation`, `permission_decision` (S2b's engine decided a tool call: "Denied read_file under
+the chatOnly profile (rule)"; a tool name that is not plain letters, digits and `_` up to 40
+characters is shown as "a tool with an unusual name"; never the call's arguments, paths or
+results). Texts are fixed wording, model names and counts; never message content, paths or
 an error's own text. New kinds: add a variant and call `record`.
 
 ### UI rules (added)

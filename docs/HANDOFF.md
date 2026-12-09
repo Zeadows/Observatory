@@ -165,6 +165,55 @@ Decisions D4–D7, D22, D23. Full write-up: `docs/RELEASING.md` (section 8 is th
   older time needs a touch.
 - D6 switched to `embedBootstrapper` plus the `0.0.0.0` repair hook (see D6 above).
 
+**2026-12-09: Stage S2b (permission engine) built in worktree branch
+`worktree-agent-afbb85c95f0dc1cb4`, S3 and S4 merged in; not merged to `phase0-tauri-spike` yet.**
+Decisions D3, D3a, D17; contract doc section "Stage S2b" (commands, shapes, the old-settings
+mapping). Rust in `app/src-tauri/src/permissions/`; tests in `permissions/tests.rs` (33 tests).
+- **Engine.** Capabilities read/write/execute/network with folder or host scopes; deny > ask >
+  allow, default deny; profiles Chat Only (default for new chats), Chat + Web, Coding (= old
+  Developer mode), Coding + Web. Only read is available; web profiles are greyed out with the
+  reason. Every tool call (file lookups and `load_skill`) is decided in `chat/service/turn.rs`
+  at execution time against fresh settings and the chat's current profile; revoking (profile,
+  folder, rule) refuses the next call, even mid-reply or while an ask card waits.
+- **Profiles are session state** (per chat id, plus the next new chat), never stored in chat
+  files; the default comes from `mode` (read-time mapping, no file change, so not an S3
+  migration; reasons in the contract doc). Restart = every chat back to the default.
+- **Raises** (broader profile or default, adding a folder, "Always for this folder", "Ask before
+  each lookup" off, broader permissions from a restored backup) need the native dialog shown by
+  Rust (`permissions/confirm.rs` `NativeConfirmer`: rfd called directly, D3a, task dialog with
+  Cancel first and default; only the action's own button is a yes, Escape/close/Alt+F4/failure
+  are no) and a one-time token bound to that exact action. One dialog at a time (others refused,
+  never queued); user-controlled text is cleaned and on labelled lines. `settings_save` refuses
+  those raises. The self-tests use `NoDialog` (refuses every raise). Lowering needs no dialog.
+- **Review fixes (S2b review, verdict "do not merge yet").** (1) CRITICAL: the first native
+  confirmer used the plugin's `OkCancelCustom`, which maps Escape/close to the second button's
+  label, so dismissing it confirmed; now rfd's raw result is mapped exhaustively (every variant
+  tested, plus a pinned copy of the plugin 2.9.0 mapping showing the hazard: recheck it whenever
+  tauri-plugin-dialog changes). `rfd = "=0.18.0"` is now a direct dependency at the locked
+  version (no new crate). (2) Restore lists permission differences and keeps the current ones
+  unless the raise is confirmed (`permissions/restore.rs`, `data/restore.rs`, `data/safety.rs`).
+  (3) The LOCAL import no longer adds folders; it lists them. (4) Dialog text sanitised.
+  (5) Dialogs serialised. F12: `dev_browse`/`dev_attach` stay owner-driven (documented in the
+  contract doc and `dev/bridge.rs`).
+- **Ask card** answers: Deny / Allow once / Allow for this chat / Always for this folder.
+  Saved rules: settings key `permissionRules`, listed in Settings › Developer › Saved
+  permissions (Remove, Reset all). Developer-mode visibility (the folders bar) follows the
+  chat's profile and grants nothing.
+- **Limits and audit.** 20 s per-tool timeout (cooperative cancel), per-reply caps unchanged;
+  each decision (decision, rule, reason, profile, scope folders, answer, limits) goes in the
+  round's `permissions` record, shown in "What was sent", and in a `permissions decision:` log
+  line without paths or contents. The chat self-test now seeds an old Developer-mode owner
+  (`mode` developer + one workspace folder beside the exe, deleted at exit) and checks a
+  `read_file` lookup end to end through the engine.
+- **Grant** type for future subagents (narrow-only, property-tested); not used yet.
+- **Not tested:** the native confirmation dialog in a real window (wording, button order and
+  the answer mapping are unit-tested; the self-tests never open a dialog); the new UI in a real
+  window (preview bundle and Node tests only).
+- **Residual risks:** the native dialog has never been seen in a real window (button order,
+  default button and Escape behaviour come from reading rfd 0.18.0's Windows code). The
+  per-tool timeout is cooperative (reads are size-bounded, searches already stop at 8 s).
+  "Allow for this chat" needs no dialog (session scope, answering an ask Rust raised). A
+  restore's kept permissions are the ones in use at the next start, not at staging.
 
 **2026-12-09: Stage S3 (data safety) built on branch `s3-data`, not merged yet.**
 Decisions D2, D3, D9–D13; contract doc section "Stage S3". Rust in `app/src-tauri/src/data/`
@@ -466,7 +515,22 @@ are Windows device names (`con`, `nul`, `com1`…) are refused (core and page).
 | D19 logs | structured, aliased and redacted logs, opt-in verbose, retention, `diag_export` (see Log file below); panics keep file, line and kind (`string_slice`, `unwrap_none`…) and the message length, the message only when verbose | `applog::tests` (15 tests, incl. `panics_keep_location_and_kind_but_not_their_text`) |
 | G8 self-test code | stays in release on purpose: the gate runs both self-tests on the binary that ships. It starts only behind `OBSERVATORY_SELFTEST_OUT` (and `_CHAT`) in `main.rs` | `security_tests::self_test_listeners_and_probes_start_only_from_the_self_test_gate` (source-level: every listener, fake server, canary and probe has one entry point) |
 
+**Stage S2b (permission engine, 2026-12-09).** Review 03 F4 (the page could raise permissions
+with one call), R4, R5, R6; 05 rec. 8; D3, D3a, D17.
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| F4 one-call raise | `settings_save` refuses `mode` → developer and `askBeforeLookup` → off; every raise goes through `permissions::service` → native dialog in Rust → one-time token bound to the action | `settings_values_are_checked` (stricter), `permissions::tests` token tests (not reusable, not transferable, declined/unavailable change nothing) |
+| Self-elevation | profiles live in Rust session state, never in chat files; tool output, prompts and models can't reach the commands (a model calling `permission_set_profile` or `settings_save` is an unknown tool → deny) | `nothing_inside_a_chat_file_tool_output_or_a_skill_can_raise_a_profile`, `new_chats_default_to_chat_only_and_never_get_tools` |
+| Execution-time checks | every call re-reads settings and the chat's profile; revoking mid-reply or during an ask refuses the next call | `revoking_mid_reply_refuses_the_next_call`, `removing_a_folder_mid_reply_stops_reads_in_it`, `a_revocation_while_a_lookup_waits_ends_the_wait_as_refused`; chat self-test lookup through the engine |
+| Dismissing the dialog confirmed (review) | rfd's raw answer is mapped exhaustively; only the action's own button is a yes | `every_raise_prompt_names_its_exact_scope` (every rfd variant), `the_plugins_mapping_would_turn_escape_into_a_yes_so_it_is_not_used` |
+| Restore and import raised permissions (review) | restore lists differences and keeps current permissions unless confirmed; import never adds folders | `a_restore_keeps_the_current_permissions_unless_their_raise_is_confirmed`, `a_restore_that_only_narrows_permissions_needs_no_confirmation`, `import_report_names_every_folder_and_shows_the_start_of_the_prompt` (stricter) |
+| Dialog text spoofing, stacked dialogs (review) | `dialog_text` cleaning and labelled lines; one dialog at a time | `dialog_text_removes_controls_line_breaks_and_bidi_and_is_capped`, `a_second_raise_while_a_dialog_is_open_is_refused_not_queued` |
+| Webview dialog access | none: capabilities grant no `dialog:`/`fs:` permission | `the_page_cannot_reach_a_dialog_or_file_plugin` plus S3's security test |
+| Audit | per-round `permissions` record and log line, no contents | `every_decision_records_its_limits`, `an_existing_developer_mode_owner_keeps_read_in_their_folders_and_every_call_is_recorded`, chat self-test log check (no note text, no workspace path) |
+
 Residual risks left open:
+- S2b: the native dialog is untested in a real window (see the S2b entry).
 - The search limit now counts folders too, so a very large project stops earlier (4,000 entries).
 - No cap on keys per JSON object beyond the 32 MiB file cap (linear time now, so not needed).
 - Tool calls inside one streamed line are still collected in full before the cap (bounded by the
@@ -535,9 +599,9 @@ Residual risks left open:
 ```
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-cargo test --workspace --locked --offline          # 413 Rust tests, 5 ignored (2026-12-09, S1a + S1b + S2a merged)
+cargo test --workspace --locked --offline          # 520 Rust tests, 5 ignored (2026-12-09, S2b branch with S3 + S4 merged, review fixes)
 cargo test -p observatory-ollama --locked --offline -- --ignored live --nocapture   # read-only check of the real Ollama
-node --test "app/ui/tests/*.test.js"               # 169 UI tests; a directory arg fails on Node 24
+node --test "app/ui/tests/*.test.js"               # 192 UI tests; a directory arg fails on Node 24
 cargo build -p observatory-app --release --locked --offline
 OBSERVATORY_SELFTEST_OUT=<scratch>/st.json OBSERVATORY_SELFTEST_IDLE_SECS=30 target/release/observatory-app.exe
 ```

@@ -613,3 +613,52 @@ fn the_capability_check_still_sees_every_request() {
     let estimate = svc.estimate(None, "plain:1b", "hello", &[]).unwrap();
     assert_eq!(estimate["estimate"]["parts"]["tools"], 0);
 }
+
+/// S2b × S5: every permission decision reaches the event log as decision, tool and profile,
+/// never the call's arguments (a path) or anything the model wrote.
+#[test]
+fn permission_decisions_reach_the_event_log_without_paths_or_content() {
+    let fake = FakeOllama::start(|req, s| match req.path.as_str() {
+        "/api/show" => json_reply(s, 200, &show_reply(false)),
+        "/api/chat" => {
+            stream_head(s);
+            let call = |name: &str| {
+                json!({"message": {"role": "assistant", "content": "", "tool_calls": [
+                    {"function": {"name": name, "arguments": {"path": "C:/secret/diary.txt"}}}
+                ]}})
+            };
+            chunk_line(s, call("read_file")).unwrap();
+            chunk_line(s, call("read the C:/secret file now")).unwrap();
+            chunk_line(s, done_line_for(&req.body)).unwrap();
+            end_chunks(s);
+        }
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    });
+    let dir = TempDir::new();
+    let svc = service_with(fake.addr, &dir, 1);
+    let (sink, rx) = channel();
+    svc.send(None, "Read my diary", "qwen3:8b", sink).unwrap();
+    until_saved(&rx);
+    let (events, _) = svc.events().list(None);
+    let decisions: Vec<&str> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::PermissionDecision)
+        .map(|e| e.text.as_str())
+        .collect();
+    assert_eq!(decisions.len(), 2, "one event per call: {decisions:?}");
+    assert!(
+        decisions[0].starts_with("Denied read_file under the chatOnly profile ("),
+        "{decisions:?}"
+    );
+    assert!(
+        decisions[1].contains("a tool with an unusual name"),
+        "{decisions:?}"
+    );
+    for text in &decisions {
+        assert!(!text.contains("secret") && !text.contains("diary") && !text.contains("C:/"));
+    }
+    assert_eq!(
+        serde_json::to_value(EventKind::PermissionDecision).unwrap(),
+        "permission_decision"
+    );
+}

@@ -726,18 +726,36 @@ pub fn run_tool_cancellable(
                 ),
                 ToolError::Other(m) => format!("Could not do that: {m}"),
             };
-            let path = match args.get("path") {
-                Some(Value::String(s)) => JsonValue::from(s.as_str()),
-                _ => JsonValue::Null,
-            };
-            out.insert("ok", false);
-            out.insert("path", path);
-            out.insert(
-                "summary",
-                js_slice(msg.split('\n').next().unwrap_or_default(), 120),
-            );
-            out.insert("output", msg);
+            refusal_fields(&mut out, args, msg);
         }
     }
+    out
+}
+
+/// `ok: false`, the path asked for, the first line as the summary and the whole message as the
+/// output: how every refusal reads.
+fn refusal_fields(out: &mut JsonObject, args: &serde_json::Map<String, Value>, msg: String) {
+    let path = match args.get("path") {
+        Some(Value::String(s)) => JsonValue::from(s.as_str()),
+        _ => JsonValue::Null,
+    };
+    out.insert("ok", false);
+    out.insert("path", path);
+    out.insert(
+        "summary",
+        js_slice(msg.split('\n').next().unwrap_or_default(), 120),
+    );
+    out.insert("output", msg);
+}
+
+/// A call the permission engine refused (S2b), in exactly the shape [`run_tool_cancellable`]
+/// gives a refusal, so the chip and the model see the same form. Nothing is opened.
+pub fn refusal_result(name: &str, raw_args: &Value, msg: &str) -> JsonObject {
+    let empty = serde_json::Map::new();
+    let args = raw_args.as_object().unwrap_or(&empty);
+    let mut out = JsonObject::new();
+    out.insert("tool", name);
+    out.insert("args", JsonValue::from(Value::Object(args.clone())));
+    refusal_fields(&mut out, args, msg.to_owned());
     out
 }

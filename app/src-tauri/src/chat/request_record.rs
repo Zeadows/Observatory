@@ -52,12 +52,15 @@ pub struct Round {
     pub extra_messages: usize,
     /// S5: attempts that failed temporarily before this round's stream started.
     pub retries: Vec<RetryRecord>,
+    /// S2b: the permission engine's decision for each tool call of this round (the rule that
+    /// made it, the profile, the scope folders and the limits; never file contents).
+    pub permissions: Vec<Value>,
 }
 
 impl Round {
     fn to_value(&self) -> Value {
         let s = self.stats.clone().unwrap_or_default();
-        json!({
+        let mut v = json!({
             "toolsOffered": self.tools_offered,
             "extraMessages": self.extra_messages,
             "toolCalls": self.tool_calls,
@@ -79,7 +82,14 @@ impl Round {
                 "error": js_slice(&r.error, HEAD_CHARS),
                 "waitedMs": r.waited_ms,
             })).collect::<Vec<_>>(),
-        })
+        });
+        // Only when the round had tool calls, so records without any are unchanged.
+        if !self.permissions.is_empty()
+            && let Some(o) = v.as_object_mut()
+        {
+            o.insert("permissions".into(), Value::Array(self.permissions.clone()));
+        }
+        v
     }
 }
 

@@ -3,6 +3,7 @@
 // lines for the view. Pure: no DOM, so it runs under `node --test`.
 
 import { TOOL_LABEL } from './toolfmt.js';
+import { decisionLine } from './permfmt.js';
 
 const fmt = (n) => (typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString('en-GB') : '?');
 
@@ -235,6 +236,8 @@ export function roundView(r, i, total) {
     cameBack: cameBackRows(r),
     calls,
     results,
+    // S2b: each tool call's permission decision (allowed, asked, refused, and why).
+    permissions: (Array.isArray(r.permissions) ? r.permissions : []).map(decisionLine),
   };
 }
 
