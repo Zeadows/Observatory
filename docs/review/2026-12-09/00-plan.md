@@ -211,3 +211,90 @@ before 3.2–3.5 and before 4.4's index. 4.3 before any write tool, web access, 
 | Versioned installer, checksum, release notes | NOT TESTED | Stage 3.7 / 6 |
 | Architecture and maintenance documentation | NOT TESTED | Stage 6 |
 | Remaining limitations and future work | NOT TESTED | Stage 6 |
+
+## 7. Amended sequence (after the owner's decisions, the gap review 07, the regression inventory 08 and the D14 experiment 09)
+
+The owner's rulings are in `decisions.md` and override section 5 where they differ. Each stage
+is built in its own worktree, passes the full gate and both self-tests, has its diff reviewed
+independently, gets merged and tagged `milestone/rev-<stage>`, and is entered in `ledger.md`.
+Stages in the same wave own separate files and run in parallel.
+
+**Wave 1 (P0/P1: data loss, crashes, the security hardening found so far)**
+- **S1a: storage integrity** (`crates/observatory-chats`, `chat/request_record.rs`, settings service)
+  - request records stop growing quadratically, migrated lazily, trimmed in one pass (F1, critical)
+  - writes flushed before rename; stale temp files and half-copied uploads cleaned at start-up
+  - version guard: newer files opened read-only and never rewritten; unknown keys kept
+  - settings: a file with a byte-order mark is accepted; a damaged or wrong-shape file is backed up before any reset
+  - damaged files listed for the user; failed saves reported to the page with the reason
+  - LOCAL v1 compatibility moved into a dedicated layer, with round-trip tests (D12)
+- **S1b: lifecycle and paths** (`main.rs`, start-up, `diag/`, `telemetry/`, a new `paths` module)
+  - D1 single-instance plugin, registered first, plus an OS lock on the data folder (std `File::try_lock`)
+  - both self-tests bypass the guard and always use a temp data dir
+  - one module resolves every Observatory path (D13); the models folder and the LOCAL path move out of browser storage into settings
+  - start-up faults shown in a fallback error window instead of crashing (`logs` or `chats` is a file, unreadable data)
+  - orderly shutdown: streams cancelled, the partial reply saved as stopped, the documented clean-up actually runs, panic hook writes to the log
+  - telemetry paused while hidden or minimised
+- **S2a: content and boundary hardening** (Markdown renderer, attachments, links, preview, dev tools, applog)
+  - Markdown parsing made linear (07: ReDoS), with a test corpus and a time budget per frame
+  - image size check before decoding, also when the header can't be read
+  - the deceptive-link check applied to plain links
+  - an outbound-link warning when the reply used file lookups
+  - UNC paths refused in the Usage and import boxes
+  - pdf.js worker CSP, proven by a self-test probe
+  - refused folders removed from the chips; one source for "Developer mode on"
+  - files opened once, then checked and read through the same handle (TOCTOU)
+  - symlink tests that fail rather than skip under a flag
+  - D19 log redaction and structured logs
+  - self-test listeners compiled out of release builds where practical
+
+**Wave 2 (P0 permissions; P1 backup and import; P2 installer and release; can run together)**
+- **S2b: permission engine** (D3, D17)
+  - deny > ask > allow, enforced in Rust when a tool runs, with profiles
+  - read, write and execute kept separate; explicit workspace scopes; approvals tied to scope and action, lasting for the session
+  - raising a permission needs a native confirmation, from Rust only
+  - Developer-mode visibility kept separate from permission
+  - subagent grants can only narrow their parent's authority (built as a type and tested, even though subagents don't exist yet)
+  - ask-card scopes, and a list of saved permissions in Settings with reset
+- **S3: data manifest, migrations, backup and restore, trash, smart import** (D9, D10, D11, D2)
+  - backup and export destinations chosen by the user through the native dialog, from Rust only
+- **S4: installer and release**
+  - D4: test the move to `Programs` and keep it only if it's reliable
+  - D5: delete-data guard, or remove the box
+  - never uninstall during an upgrade; detect a missing WebView2 runtime
+  - D7: one version source, `RELEASING.md`, SHA-256 checksums, release notes, dependency inventory, full licence texts; tests excluded from the bundle
+  - D22 CI with actions pinned by SHA
+  - D23 Sandbox `.wsb` and checklist
+
+**Wave 3 (P3)**
+- **S5: context and inference** (D15, D16, D21)
+  - `truncate:false` on every request
+  - effective context read from `/api/ps`
+  - an estimate before sending, with a warning before overflow
+  - truncation detected by comparing `prompt_eval_count` with the estimate
+  - manual, non-destructive compaction showing summaries and excluded messages
+  - at most three visible retries with backoff, only for temporary failures, never repeating a tool call
+  - a minimal provider trait
+  - an in-session event log shown in a Diagnostics view
+
+**Wave 4 (P4)**
+- **S6: interface**
+  - focus ring and contrast
+  - screen-reader announcements
+  - Monitor layout
+  - chat index, a virtualised list and windowed message rendering (performance)
+  - branching on edit and regenerate
+  - actionable errors, wording, the narrow window, settings search
+  - loading, empty and error states checked against inventory 08
+
+**Wave 5 (P5 and release)**
+- **S7**
+  - design docs for D18 (search) and D20 (MCP)
+  - architecture overview, "add a command" and "release" docs
+  - moving the egui tests
+  - the full regression run against inventory 08
+  - performance re-measured against report 04
+  - installer 0.1.0 with checksums and notes
+  - the final PASS / FAIL / BLOCKED / NOT TESTED report
+
+The owner then runs the Sandbox checklist and the real-window check. The real LOCAL import comes
+only after S3's backup, restore and migration tests pass and the owner has checked the app.
