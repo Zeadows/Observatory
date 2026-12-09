@@ -184,7 +184,7 @@ export function startChatList(ctx) {
     const running = ctx.busyIds().has(id);
     const ok = await confirmDialog({
       title: 'Delete this chat?',
-      message: `"${title}" will be permanently deleted from this PC. This can't be undone.`
+      message: `"${title}" moves to the trash with the files sent in it. You can restore it from Settings › Data › Trash for 30 days.`
         + (running ? ' The reply being written will be stopped.' : ''),
       confirmLabel: 'Delete',
       danger: true,
@@ -201,7 +201,7 @@ export function startChatList(ctx) {
         if (view === state.current) ctx.newChat();
       }
       await refreshList();
-      toast('Chat deleted.');
+      toast('Chat moved to the trash.');
     } catch (err) {
       toast(errorText(err), { kind: 'error' });
     }

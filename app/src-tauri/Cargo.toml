@@ -1,9 +1,9 @@
 [package]
 name = "observatory-app"
-version = "0.0.1"
-edition = "2024"
-license = "MIT OR Apache-2.0"
-authors = ["zead"]
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
 publish = false
 description = "Observatory unified desktop app: Tauri 2 shell over the Rust core."
 
@@ -17,6 +17,13 @@ serde_json = "1"
 sysinfo = { version = "=0.37.2", default-features = false, features = ["system"] }
 # D1 (owner-approved 2026-12-09): a second launch focuses the running window and exits.
 tauri-plugin-single-instance = "=2.5.5"
+# D3 (owner-approved 2026-12-09, with rfd, tauri-plugin-fs and tauri-plugin): native folder
+# pickers for backup, restore and export, called from Rust only. The webview gets no dialog or
+# fs permission, and tauri-plugin-fs is never registered as a plugin.
+tauri-plugin-dialog = "=2.9.0"
+# D2 (owner-approved 2026-12-09): SHA-256 for backup manifests, at the version already locked
+# (it was in Cargo.lock through Tauri's build tooling).
+sha2 = "=0.11.3"
 
 [dev-dependencies]
 # Tests only: simulated disk-full, refused and crashed writes (observatory_chats::fault).

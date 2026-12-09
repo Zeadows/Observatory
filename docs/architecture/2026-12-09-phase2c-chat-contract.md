@@ -686,3 +686,258 @@ and run while the owner's app is open.
   only the settings. Data saves the folder when "Check first" is pressed and on "Use the
   default".
 - Preview flags: `+startfatal`, `+startinuse`, `+startwarn`.
+
+## Stage S3: data safety (added 2026-12-09)
+
+Review stage S3 (owner decisions D2, D3, D9–D13 in `docs/review/2026-12-09/decisions.md`). Rust:
+`app/src-tauri/src/data/` (`layout`, `manifest`, `backup`, `restore`, `trash`, `smart_import`,
+`picker`, `safety`, `import`), store primitives in `crates/observatory-chats` (`ChatStore::
+with_chat_lock / move_out / move_in / insert_new / ids`, `UploadStore::with_lock /
+take_for_chat / put_back / has / check_candidate / import_candidate`). New crates: `sha2`
+0.11.3 (D2) and `tauri-plugin-dialog` 2.9.0 (D3; brings `rfd` and `tauri-plugin-fs` as
+libraries, the fs plugin is not registered).
+
+### Commands (added)
+
+| Command | Args | Returns | Errors |
+|---|---|---|---|
+| `import_run` (changed) | `{ path, winner, onEvent: Channel }` | the import report (below) | as before |
+| `import_cancel` | none | bool: an import was running | none |
+| `backup_status` | none | `{ automaticBackups, pendingRestore: Pending \| null, trashDays, emptyConfirm }` | none |
+| `backup_create` | none | `{ cancelled: true }` or `{ folder, name, counts, excluded, skipped, verified: true }` | folder refused, no space, write or verify failed (the `.partial` folder is removed) |
+| `restore_check` | none | `{ cancelled: true }` or the dry-run report | the backup is refused, with the reason |
+| `restore_stage` | `{ manifest }` (the check report's `manifestSha256`) | `Pending` | no check first, another report's hash, the backup changed since (its manifest hash differs, even if it is again a valid backup), a restore is half applied, no space |
+| `restore_cancel` | none | `{ cancelled }` (whether one was staged) | a restore is half applied |
+| `trash_list` | none | `{ items: Item[], days, folder }` | none |
+| `trash_restore` | `{ id }` | `{ chatId }` | not in the trash; a chat with that id is here (never overwritten); a file would replace a different one |
+| `trash_delete` | `{ id }` | `{ deleted: true }` | not in the trash |
+| `trash_restore_all` | none | `{ restored, refused: ["title: reason"] }` | none |
+| `trash_empty` | `{ confirm: "EMPTY TRASH" }` | `{ deleted }` | `Confirmation text missing` |
+| `chat_export` (changed) | `{ id, format, text?, choose? }` | as before, or `{ cancelled: true }` | the chosen folder is refused |
+| `chat_delete`, `chats_delete_all` (changed) | as before | as before (`chats_delete_all` adds `trashed: true`) | as before |
+
+The page never sends a folder path for a backup, a restore or an export: the core opens the
+system folder dialog (`FolderPicker` trait; `NativePicker` uses the dialog plugin's
+`blocking_pick_folder` with the main window as parent; tests inject `FixedPicker`). The folder
+chosen goes through `picker::check_chosen`: a local drive letter only (no UNC, `\\?\UNC`, device
+or relative paths, no network drive), no `..`, no link or junction on any ancestor, never inside
+the data folder (except the exports folder for an export and a folder inside `backups` for a
+restore). Folders chosen this session may be opened with `open_folder`. Capabilities grant no
+`dialog:` or `fs:` permission (a test checks this and that `build.rs`, `main.rs` and the
+capabilities list the same commands).
+
+`Pending` is `{ source, createdAt, stagedAt, files, bytes }`. `Item` is `{ id, chatId, title,
+deletedAt, daysLeft, messages, uploads, bytes }`.
+
+### Data manifest and migrations
+
+`<data>/observatory-data.json`: `{ format: "observatory-data", stores: { chats, settings,
+uploads, skills, trash }, writtenBy, migrations: [{ store, from, to, at, snapshot }] }`. At
+start-up, under the data lock and before any store opens: a pending restore is applied first,
+then `manifest::prepare`. Missing: written with this build's versions (all 1). Damaged: kept as
+`observatory-data.damaged-<stamp>.json` and rewritten. A store newer than this build: a warning
+notice and nothing is converted (each file keeps S1a's read-only guard). Older: a verified
+snapshot (`backups/pre-migration-<stamp>`) is written, then a marker, then each migration (a pure
+function per file, `Transform::Json` or `Text`; a LOCAL v1 file's own `version` may not change;
+a file from a newer version is skipped), then the manifest. A failure, or a marker found at the
+next start, puts every file of the touched stores back from the snapshot byte for byte. Chats
+and upload descriptions in the trash migrate with their stores. No migration exists yet.
+
+### Backups
+
+A folder `Observatory-backup-YYYYMMDD-HHMMSS` (UTC; `-2`… when taken) holding `manifest.json`
+(`{ format: "observatory-backup", formatVersion: 1, app, appVersion, createdAt, kind, stores,
+counts, files: [{ path, bytes, sha256 }], excluded, skipped }`) and `data/…` laid out as the
+data folder. Included by an allow-list (`layout::check_rel_path`): chats (and `chats/damaged`),
+uploads (sent, unsent, orphans), settings (and set-aside copies), skills and the audit log, the
+trash, the data manifest. Everything else (logs, exports, the lock file, temp files, backups,
+the restore folder, and any future credential store) is left out by default. Each file is copied
+under its store's lock (a chat under its chat lock, uploads, settings, skills, audit under
+theirs), chats before uploads, with the trash held for the whole run; saves are atomic renames,
+so every copy is a whole version. Written as `<name>.partial`, verified by re-reading every file
+exactly as a restore checks it, then renamed. Automatic backups (`pre-migration`,
+`pre-restore`, `pre-import`) go to `<data>/backups`, the newest five of each kind kept.
+
+`backup::check` refuses, with a plain reason: a link, a `.partial` folder, no or damaged
+manifest, another format, a newer `formatVersion` or store version, a path outside the
+allow-list (`..`, absolute, `\`, drive letters, UNC, device names, temp names), a path listed
+twice, a bad checksum field, an oversized file, a link or junction inside, a file the manifest
+does not list, a missing file, a size or SHA-256 mismatch, a chat whose inner id differs.
+
+### Restore
+
+`restore_check` runs the full check and compares with the data here (per store: in the backup,
+here, unchanged, replaced, added, removed; chats replaced/added/removed with titles, 20 listed
+each) and carries `manifestSha256`, the SHA-256 of the backup's manifest (which names every
+file's hash). `restore_stage` takes that value back: it must be the last check's, the backup is
+checked again and must still have that manifest, and so must the copy in `<data>/restore/staged`;
+`restore/pending.json` records it and the start-up step refuses a staged copy that differs.
+The check also lists `keptAside` (`{ total, items }`, 20 listed): files inside the folders a
+restore replaces that are not Observatory's data (not on the allow-list, so in no backup).
+
+At the next start: the staged copy is checked again, a `pre-restore` backup is written, a journal
+(`phase: "applying"`) records which state entries existed, each is moved into `restore/rollback`,
+the staged entries are moved in, and every file is re-hashed. Then the journal is rewritten as
+`phase: "committed"` (the commit point); the `keptAside` files are moved from the rollback copy to
+`restore/kept-<time>` (same relative paths); the rollback copy is removed (or, if that fails,
+moved to `restore/rollback-leftover-<time>`); then the staging; the journal last. A failure
+before the commit point rolls back at once; a crash before it leaves an `applying` journal and
+the next start rolls back (idempotent) and says so. A crash after it leaves a `committed`
+journal and the next start only finishes the tidying. A rollback folder found with no journal is
+a leftover: before anything else (and before a new journal is written) it is moved to
+`restore/rollback-leftover-<time>`, never deleted or reused, and start-up says so. The rollback
+itself only removes the rollback folder when it is empty. Logs, exports and the lock file are
+never touched.
+
+### Trash
+
+`<data>/trash/<24 hex>/`: `entry.json` (`{ format: "observatory-trash", version: 1, chatId,
+title, deletedAt, messages, uploads: [id] }`), `uploads/` (the files sent in that chat) and
+`chat.json` (the chat file, byte for byte), moved in that order; an entry without `chat.json` is
+unfinished and is undone at start-up. Entries 30 days old are removed at start-up. Deleting a
+chat waits (up to 3 s) for its stopped reply to save, so the trashed chat keeps the partial
+reply; if the reply is still running after that, the delete is refused with a message saying so
+and the chat stays. Restoring never overwrites: a chat id already here, or a different file with an upload's
+name, refuses with the reason and the entry stays.
+
+### Smart import (D11)
+
+Each LOCAL chat is compared with the chat of the same id here and with copies an earlier import
+made of it (messages as whole JSON objects; for a copy, attachment ids are not compared):
+
+| Report key | When | What happens |
+|---|---|---|
+| `new` `[{ file, title }]` | no chat with its id and no copy | copied byte for byte |
+| `identical` `[{ file, title, reason }]` | same messages, ours has more, or a copy with the same fingerprint | nothing |
+| `appended` `[{ file, title, messages, into, copy }]` | ours (or the copy) is a prefix of LOCAL's | LOCAL's newer messages added (re-checked under the chat lock); into a copy, their files come as the copy's own |
+| `copies` `[{ file, title, as, id }]` | the histories differ | a new chat "<title> (from LOCAL)" with its own copies of the files |
+| `damaged` `[{ file, reason }]` | unreadable, wrong id, ours unreadable, or a newer format on either side that would need changing | left alone |
+
+Appended chats and copies get `importedFrom: { app: "LOCAL", id, fingerprint: "sha256:…", at }`
+(an additive key; the file stays LOCAL v1). Compatibility keys kept: `chats.imported` (files of
+new, appended and copies), `chats.existing` (identical), `uploads.copies [{ id, as }]`, and the
+top-level `cancelled` and `backup` (the automatic backup's name, or null). `chats.notDone` counts
+chats not reached. Before writing, a run with work checks free space and writes a `pre-import`
+backup; a failed backup stops the import. Each chat is one unit (its files first, the chat file
+last); Cancel is checked between units, and settings are not written after a cancel or an
+error. Progress events: `{ type: "progress", phase: "backup" | "chats" | "uploads" |
+"settings", done, total }`. LOCAL's folder is only read (tests compare bytes and modification
+times).
+
+### UI rules (added)
+
+- `settings/backup.js` ("Back up and restore") and `settings/trash.js` ("Trash"), text helpers
+  in `settings/backupfmt.js`; `settings/data.js` shows progress, Cancel import, the backup name
+  and the new chat categories (`datafmt.js`). Text nodes only, CSS in `tools.css`.
+- "Empty trash…" needs `EMPTY TRASH` typed (the core checks it again); "Delete permanently…"
+  asks first. Delete and Delete all chats now say the chats go to the trash for 30 days.
+- Export dialog: "Save to" Observatory's exports folder (default) or "Choose a folder…".
+- Preview flags: `+backedup`, `+restorechk`, `+restorebad`, `+pending`, `+trashempty`,
+  `+cancelled` (with `+imported`).
+
+## Stage S2b: permission engine (added 2026-12-09)
+
+Decisions D3, D3a and D17; review 03 R4/F4/R5/R6, 05 rec. 8. Rust in
+`app/src-tauri/src/permissions/` (`model`, `engine`, `rules`, `confirm`, `grant`, `service`,
+`bridge`). The engine is the only authority for tool execution: every tool call is decided in
+Rust when it runs, against the current settings and the chat's current profile. The page shows
+state and sends the owner's choices; it never decides.
+
+### Model
+
+- Capabilities `read`, `write`, `execute`, `network`, each with a scope (`folder` path or
+  `host`). Only `read` is available; the others exist (types, tests) and are always refused with
+  their reason ("Web access isn't built yet…").
+- Profiles: `chatOnly` (no tools; default for new chats), `chatWeb` (network), `coding` (read in
+  the workspace folders = the old Developer mode), `codingWeb` (read + network). Profiles that
+  need an unavailable capability are listed with `available: false` and a `reason`, and can't be
+  chosen. No profile grants write or execute.
+- Decision order (first match wins): not offered / lookup limit / unknown tool → deny; skill
+  (`load_skill`) → allow; capability unavailable → deny; profile doesn't grant it → deny;
+  outside the workspace → deny; saved deny rule → deny; saved ask rule → ask; chat approval or
+  saved allow rule → allow; "Ask before each lookup" → ask; otherwise allow (rule `profile`).
+- The chat's profile is **session state** in Rust, keyed by chat id (plus one for the next new
+  chat, adopted when it is created). It is deliberately not stored in the chat file: imported,
+  restored or hand-edited chats must never carry permissions. After a restart every chat starts
+  from the default profile. Deleting a chat (to the trash) forgets its profile and approvals.
+
+### Old settings (read-time mapping, no file change)
+
+| Stored (LOCAL's keys) | Engine |
+|---|---|
+| `mode: "developer"` | default profile `coding` |
+| `mode: "chat"`, missing or anything else | default profile `chatOnly` |
+| `allowedFolders` | the workspace (only folders `check_folder_to_allow` accepts, re-checked at each call) |
+| `askBeforeLookup: true` | the profile's fallback is ask (approvals and saved allow rules answer it) |
+| `maxLookups` | the per-reply lookup limit (unchanged) |
+
+Setting the default profile writes `mode` back (`coding` → `developer`, `chatOnly` → `chat`), so
+LOCAL keeps reading the same file. The mapping is idempotent and changes no stored file, so it
+is not a migration in S3's framework (`data/manifest.rs` exists to rewrite files; a migration
+here would only take a snapshot for nothing). If a later version must store profiles in
+settings, that is a settings-store migration there.
+
+### Raising needs a native confirmation
+
+A broader profile (chat or default), adding a folder (`dev_folder_add`), "Always for this
+folder" and turning "Ask before each lookup" off are raises. Rust words a native dialog from the
+exact action and scope (`RaiseAction::prompt`) and shows it with `tauri-plugin-dialog`
+(`NativeConfirmer`: a Windows task dialog over the main window, Cancel first and the default
+button; only the action's own button counts as yes). It then issues a one-time token bound to
+that action and redeems it once to apply the change, so a confirmation for one action can't
+apply another. The self-tests (and services built without a window) use `NoDialog`, which
+refuses every raise. Lowering applies at once. `settings_save` now refuses `mode: "developer"`
+from chat and `askBeforeLookup` from true to false (use the commands below). The webview has no
+`dialog:` permission.
+
+### Commands (added)
+
+All take `chatId: string | null` (null = the next new chat) and return the permission state.
+
+| Command | Arguments | Notes |
+|---|---|---|
+| `permissions_get` | `chatId` | state only |
+| `permission_set_profile` | `chatId`, `profile`, `target: "chat" \| "default"` | a raise shows the dialog; lowering a chat also ends its "Allow for this chat" approvals |
+| `permission_set_ask` | `ask: bool`, `chatId` | off is a raise |
+| `permission_rule_remove` | `rule` (as listed), `chatId` | lowering |
+| `permission_rules_reset` | `chatId` | lowering |
+| `chat_lookup_answer` (changed) | adds `scope: "once" \| "chat" \| "always"` (default once) | `always` needs exactly one folder and the dialog |
+
+State: `{ profiles: [{id, label, summary, grants, available, reason}], defaultProfile,
+chat: {id, profile, source, approvals: [{capability, tool, scope}]}, workspace: [path],
+askFirst, rules: [{effect, capability, tool, scopeKind, scope, addedAt}],
+confirm: {available, note}, settings }`.
+
+Saved rules live in the settings key `permissionRules` (at most 100). The LOCAL import never
+copies them.
+
+### Stream and records (added)
+
+- An asking lookup carries `scope: {profile, capability, folders, canAlways, rule}`.
+- Each request round's record has `permissions: [{decision, rule, reason, profile, capability,
+  scope, tool, lookupId?, answer?, limits, timedOut?}]` (only when non-empty; never file
+  contents). `limits`: `{lookupsUsed, maxLookups, callsUsed, maxCalls, toolTimeoutSecs}`.
+- The log gets one `permissions decision:` line per call (chat alias, tool, decision, rule,
+  profile, number of scope folders, answer, timed_out); never paths or contents.
+- Per-tool timeout 20 s (`TOOL_TIMEOUT`, cooperative cancel); a late lookup's output starts
+  "Stopped: the lookup took longer than 20 seconds."
+
+### Grants (type only)
+
+`permissions/grant.rs`: a `Grant` can only be made by `root()` or by `narrow()` from a parent;
+narrowing takes the stricter decision, keeps only scopes inside the parent's, the earlier expiry
+and a call budget shared with every ancestor. Property tests over 3,000 random chains. Nothing
+uses it yet (subagents are not built).
+
+### UI rules (added)
+
+- Chat header: an always-visible indicator (`perm-chip`) names the chat's profile and opens the
+  profile picker (plain descriptions; unavailable profiles greyed out with their reason). It
+  replaces the Chat / Developer switch. The folders bar shows when the chat's profile grants
+  read (visibility only; Rust decides each call).
+- Ask card: Deny, Allow once, Allow for this chat, Always for this folder (one folder only).
+- Settings › Developer: "Profile for new chats" (four profiles), "Ask before each lookup" via
+  `permission_set_ask`, "Saved permissions" (each with Remove, plus Reset all).
+- "What was sent" lists each round's permission decisions.
+- Modules: `chat/permfmt.js` (pure), `chat/permpicker.js`, `settings/permrules.js`.
+- Preview flags: `+rules`, `+picker`, `+noconfirm`.

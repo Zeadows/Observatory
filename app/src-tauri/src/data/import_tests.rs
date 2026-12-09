@@ -364,6 +364,430 @@ fn only_a_real_local_folder_is_accepted() {
     // whether it exists.
 }
 
+// ---- S3: smart import (D11) ------------------------------------------------------------------
+
+const S_NEW: &str = "101010101010101010101010";
+const S_SAME: &str = "202020202020202020202020";
+const S_GREW: &str = "303030303030303030303030";
+const S_SPLIT: &str = "404040404040404040404040";
+const UP_NEW: &str = "505050505050505050505050";
+const UP_SPLIT: &str = "606060606060606060606060";
+
+/// A chat whose messages are (id, text, attached upload).
+fn smart_chat(id: &str, title: &str, messages: &[(&str, &str, Option<&str>)]) -> String {
+    let list: Vec<String> = messages
+        .iter()
+        .map(|(mid, text, att)| {
+            let att = att.map_or(String::new(), |a| {
+                format!(",\n      \"attachments\": [{{ \"id\": \"{a}\", \"name\": \"notes.txt\", \"kind\": \"text\" }}]")
+            });
+            format!("    {{\n      \"id\": \"{mid}\",\n      \"role\": \"user\",\n      \"content\": \"{text}\",\n      \"createdAt\": \"2026-02-01T00:00:00.000Z\"{att}\n    }}")
+        })
+        .collect();
+    format!(
+        "{{\n  \"version\": 1,\n  \"id\": \"{id}\",\n  \"title\": \"{title}\",\n  \"titleSetByUser\": false,\n  \
+         \"model\": \"qwen3:8b\",\n  \"createdAt\": \"2026-02-01T00:00:00.000Z\",\n  \
+         \"updatedAt\": \"2026-02-01T00:00:00.000Z\",\n  \"messages\": [\n{}\n  ]\n}}",
+        list.join(",\n")
+    )
+}
+
+struct Smart {
+    tmp: TempDir,
+    source: PathBuf,
+    data: PathBuf,
+    chats: Arc<ChatStore>,
+    uploads: Arc<UploadStore>,
+    svc: ImportService,
+}
+
+/// LOCAL has: a new chat (with a file), one identical to ours, one that grew since, one that
+/// went another way, and a damaged one. Observatory has the three shared ones. The service backs
+/// up first, as in the app.
+fn smart() -> Smart {
+    let tmp = TempDir::new();
+    let src = tmp.0.join("LOCAL").join("app").join("data");
+    let lc = src.join("chats");
+    let lu = src.join("uploads");
+    fs::create_dir_all(&lc).unwrap();
+    fs::create_dir_all(&lu).unwrap();
+    let w = |p: PathBuf, t: String| fs::write(p, t).unwrap();
+    w(
+        lc.join(format!("{S_NEW}.json")),
+        smart_chat(S_NEW, "New one", &[("n1", "hi", Some(UP_NEW))]),
+    );
+    w(
+        lc.join(format!("{S_SAME}.json")),
+        smart_chat(S_SAME, "Same", &[("s1", "a", None)]),
+    );
+    w(
+        lc.join(format!("{S_GREW}.json")),
+        smart_chat(S_GREW, "Grew", &[("g1", "a", None), ("g2", "b", None)]),
+    );
+    w(
+        lc.join(format!("{S_SPLIT}.json")),
+        smart_chat(
+            S_SPLIT,
+            "Split",
+            &[("p1", "a", None), ("p2", "LOCAL's way", Some(UP_SPLIT))],
+        ),
+    );
+    w(
+        lc.join("ffffffffffffffffffffffff.json"),
+        "{broken".to_owned(),
+    );
+    for (id, chat) in [(UP_NEW, S_NEW), (UP_SPLIT, S_SPLIT)] {
+        w(lu.join(format!("{id}.txt")), "hello".to_owned());
+        w(
+            lu.join(format!("{id}.json")),
+            upload_meta(id, &format!("\"{chat}\"")),
+        );
+    }
+
+    let data = tmp.0.join("observatory");
+    let oc = data.join("chats");
+    fs::create_dir_all(&oc).unwrap();
+    w(
+        oc.join(format!("{S_SAME}.json")),
+        smart_chat(S_SAME, "Same", &[("s1", "a", None)]),
+    );
+    w(
+        oc.join(format!("{S_GREW}.json")),
+        smart_chat(S_GREW, "Grew", &[("g1", "a", None)]),
+    );
+    w(
+        oc.join(format!("{S_SPLIT}.json")),
+        smart_chat(
+            S_SPLIT,
+            "Split",
+            &[("p1", "a", None), ("p2", "Observatory's way", None)],
+        ),
+    );
+
+    let paths = crate::paths::AppPaths::under(&data);
+    let settings = Arc::new(SettingsStore::open(&data).unwrap());
+    let chats = Arc::new(ChatStore::open(&data).unwrap());
+    let uploads = Arc::new(UploadStore::new(&data));
+    let stores = crate::data::safety::Stores {
+        chats: chats.clone(),
+        uploads: uploads.clone(),
+        settings: settings.clone(),
+        skills: Arc::new(crate::skills::store::SkillStore::new(paths.skills.clone())),
+        audit: Arc::new(crate::skills::session::SkillAudit::new(&paths)),
+        trash: Arc::new(crate::data::trash::Trash::new(paths.trash.clone())),
+    };
+    let safety = Arc::new(crate::data::safety::Safety::new(
+        &paths,
+        stores,
+        Arc::new(crate::data::picker::NoPicker),
+        Arc::new(crate::data::picker::ChosenFolders::default()),
+    ));
+    let svc = ImportService::new(&data, settings)
+        .unwrap()
+        .with_stores(chats.clone(), uploads.clone())
+        .with_safety(safety);
+    Smart {
+        tmp,
+        source: src,
+        data,
+        chats,
+        uploads,
+        svc,
+    }
+}
+
+fn ids_of(list: &Value, key: &str) -> Vec<String> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v[key].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// The chats here that are not the shared ones: the copies.
+fn copies(s: &Smart) -> Vec<observatory_chats::Chat> {
+    s.chats
+        .ids()
+        .unwrap()
+        .into_iter()
+        .filter(|id| ![S_NEW, S_SAME, S_GREW, S_SPLIT].contains(&id.as_str()))
+        .map(|id| s.chats.get(&id).unwrap().unwrap())
+        .collect()
+}
+
+fn backups(s: &Smart) -> Vec<String> {
+    fs::read_dir(s.data.join("backups"))
+        .map(|es| {
+            es.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn smart_import_sorts_every_chat_and_never_duplicates_on_repeat() {
+    let s = smart();
+    let source_before = snapshot(&s.source);
+    let preview = s
+        .svc
+        .preview(&path(&s.source), Winner::Observatory)
+        .unwrap();
+    let c = &preview["chats"];
+    assert_eq!(ids_of(&c["new"], "file"), [format!("{S_NEW}.json")]);
+    assert_eq!(ids_of(&c["identical"], "file"), [format!("{S_SAME}.json")]);
+    assert_eq!(ids_of(&c["appended"], "file"), [format!("{S_GREW}.json")]);
+    assert_eq!(c["appended"][0]["messages"], 1);
+    assert_eq!(ids_of(&c["copies"], "file"), [format!("{S_SPLIT}.json")]);
+    assert_eq!(c["copies"][0]["as"], "Split (from LOCAL)");
+    assert_eq!(
+        ids_of(&c["damaged"], "file"),
+        ["ffffffffffffffffffffffff.json"]
+    );
+    assert!(preview["backup"].is_null(), "a preview backs nothing up");
+    assert!(
+        backups(&s).is_empty() && copies(&s).is_empty(),
+        "a preview writes nothing"
+    );
+
+    let r = s.svc.run(&path(&s.source), Winner::Observatory).unwrap();
+    assert_eq!(r["cancelled"], false);
+    let backup_name = r["backup"]
+        .as_str()
+        .expect("a backup was taken first")
+        .to_owned();
+    assert!(backup_name.starts_with("pre-import-"));
+    let bdir = s.data.join("backups").join(&backup_name);
+    let checked = crate::data::backup::check(&bdir, &Default::default()).unwrap();
+    assert!(
+        checked
+            .manifest
+            .files
+            .iter()
+            .any(|f| f.path == format!("chats/{S_SPLIT}.json")),
+        "the state from before"
+    );
+    assert!(
+        !checked
+            .manifest
+            .files
+            .iter()
+            .any(|f| f.path == format!("chats/{S_NEW}.json"))
+    );
+
+    // New: byte for byte, with its file.
+    assert_eq!(
+        s.chats.raw_bytes(S_NEW).unwrap().unwrap(),
+        fs::read(s.source.join("chats").join(format!("{S_NEW}.json"))).unwrap()
+    );
+    assert!(s.uploads.has(UP_NEW));
+    // Grew: LOCAL's newer message added, with where it came from.
+    let grew = s.chats.get(S_GREW).unwrap().unwrap();
+    assert_eq!(grew.messages().len(), 2);
+    let from = grew.get("importedFrom").unwrap().as_object().unwrap();
+    assert_eq!(
+        from.get("app")
+            .and_then(observatory_chats::JsonValue::as_str),
+        Some("LOCAL")
+    );
+    assert_eq!(
+        from.get("id")
+            .and_then(observatory_chats::JsonValue::as_str),
+        Some(S_GREW)
+    );
+    assert!(
+        from.get("fingerprint")
+            .and_then(observatory_chats::JsonValue::as_str)
+            .unwrap()
+            .starts_with("sha256:")
+    );
+    assert_eq!(grew.version(), Some(1), "still a LOCAL v1 file");
+    // Split: ours untouched, LOCAL's as a separate copy with its own copy of the file.
+    let ours = s.chats.get(S_SPLIT).unwrap().unwrap();
+    assert_eq!(
+        ours.messages()[1]
+            .fields()
+            .get("content")
+            .and_then(observatory_chats::JsonValue::as_str),
+        Some("Observatory's way")
+    );
+    assert!(ours.get("importedFrom").is_none());
+    let cs = copies(&s);
+    assert_eq!(cs.len(), 1);
+    let copy = &cs[0];
+    assert_eq!(copy.title(), "Split (from LOCAL)");
+    assert_eq!(copy.messages().len(), 2);
+    let att = copy.messages()[1].attachments()[0]
+        .as_object()
+        .unwrap()
+        .get("id")
+        .and_then(observatory_chats::JsonValue::as_str)
+        .unwrap()
+        .to_owned();
+    assert_ne!(att, UP_SPLIT, "the copy has its own file");
+    let up = s.uploads.get(&att).unwrap().unwrap();
+    assert_eq!(up.chat_id(), Some(copy.id()));
+    assert_eq!(s.uploads.read_bytes(&up).unwrap(), b"hello");
+    assert_eq!(r["uploads"]["copies"][0]["as"], att);
+
+    // Again: nothing new at all, and no backup is needed.
+    let here = snapshot(&s.data.join("chats"));
+    let again = s.svc.run(&path(&s.source), Winner::Observatory).unwrap();
+    assert_eq!(again["chats"]["new"], json!([]));
+    assert_eq!(again["chats"]["appended"], json!([]));
+    assert_eq!(again["chats"]["copies"], json!([]));
+    assert_eq!(again["chats"]["identical"].as_array().unwrap().len(), 4);
+    assert!(again["backup"].is_null());
+    assert_eq!(snapshot(&s.data.join("chats")), here);
+    assert_eq!(copies(&s).len(), 1);
+
+    // LOCAL goes on in the split chat: the new message goes into the copy, not a second copy.
+    let lsplit = s.source.join("chats").join(format!("{S_SPLIT}.json"));
+    const UP_MORE: &str = "707070707070707070707070";
+    let lu = s.source.join("uploads");
+    fs::write(lu.join(format!("{UP_MORE}.txt")), "hello").unwrap();
+    fs::write(
+        lu.join(format!("{UP_MORE}.json")),
+        upload_meta(UP_MORE, &format!("\"{S_SPLIT}\"")),
+    )
+    .unwrap();
+    fs::write(
+        &lsplit,
+        smart_chat(
+            S_SPLIT,
+            "Split",
+            &[
+                ("p1", "a", None),
+                ("p2", "LOCAL's way", Some(UP_SPLIT)),
+                ("p3", "more", Some(UP_MORE)),
+            ],
+        ),
+    )
+    .unwrap();
+    let third = s.svc.run(&path(&s.source), Winner::Observatory).unwrap();
+    assert_eq!(third["chats"]["appended"][0]["into"], copy.id());
+    assert_eq!(third["chats"]["appended"][0]["copy"], true);
+    let cs = copies(&s);
+    assert_eq!(cs.len(), 1);
+    assert_eq!(cs[0].messages().len(), 3);
+    let more = cs[0].messages()[2].attachments()[0]
+        .as_object()
+        .unwrap()
+        .get("id")
+        .and_then(observatory_chats::JsonValue::as_str)
+        .unwrap()
+        .to_owned();
+    assert_ne!(
+        more, UP_MORE,
+        "the copy's new message has the copy's own file"
+    );
+    assert_eq!(
+        s.uploads.get(&more).unwrap().unwrap().chat_id(),
+        Some(cs[0].id())
+    );
+    // A fourth run finds nothing new.
+    let fourth = s.svc.run(&path(&s.source), Winner::Observatory).unwrap();
+    assert_eq!(fourth["chats"]["appended"], json!([]));
+    assert_eq!(fourth["chats"]["copies"], json!([]));
+    fs::remove_file(lu.join(format!("{UP_MORE}.txt"))).unwrap();
+    fs::remove_file(lu.join(format!("{UP_MORE}.json"))).unwrap();
+    // And LOCAL was only ever read (the one change above was the test's own).
+    fs::write(
+        &lsplit,
+        smart_chat(
+            S_SPLIT,
+            "Split",
+            &[("p1", "a", None), ("p2", "LOCAL's way", Some(UP_SPLIT))],
+        ),
+    )
+    .unwrap();
+    let after: Vec<_> = snapshot(&s.source)
+        .into_iter()
+        .map(|(p, b, _)| (p, b))
+        .collect();
+    let before: Vec<_> = source_before
+        .iter()
+        .map(|(p, b, _)| (p.clone(), b.clone()))
+        .collect();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn smart_import_never_writes_to_local() {
+    let s = smart();
+    let before = snapshot(&s.source);
+    s.svc.preview(&path(&s.source), Winner::Local).unwrap();
+    s.svc.run(&path(&s.source), Winner::Local).unwrap();
+    s.svc.run(&path(&s.source), Winner::Local).unwrap();
+    assert_eq!(snapshot(&s.source), before, "bytes and modification times");
+}
+
+#[test]
+fn progress_is_reported_and_cancel_leaves_every_chat_whole() {
+    let s = smart();
+    let mut events = Vec::new();
+    let r = s
+        .svc
+        .run_with(&path(&s.source), Winner::Observatory, &mut |e| {
+            events.push(e)
+        })
+        .unwrap();
+    assert_eq!(r["cancelled"], false);
+    assert_eq!(events[0]["phase"], "backup");
+    let chats: Vec<&Value> = events.iter().filter(|e| e["phase"] == "chats").collect();
+    assert_eq!(chats.len(), 5, "one per chat file");
+    let total = chats[0]["total"].as_u64().unwrap();
+    let mut last = 0;
+    for e in events.iter().filter(|e| e["phase"] != "backup") {
+        let done = e["done"].as_u64().unwrap();
+        assert!(done >= last && done <= total, "{e}");
+        last = done;
+    }
+
+    // Cancelled after the first chat.
+    let s = smart();
+    let svc = &s.svc;
+    let mut n = 0;
+    let r = svc
+        .run_with(&path(&s.source), Winner::Observatory, &mut |e| {
+            if e["phase"] == "chats" {
+                n += 1;
+                if n == 1 {
+                    assert!(svc.cancel(), "an import is running");
+                }
+            }
+        })
+        .unwrap();
+    assert_eq!(r["cancelled"], true);
+    assert!(
+        r["chats"]["notDone"].as_u64().unwrap() >= 3,
+        "{}",
+        r["chats"]
+    );
+    assert_eq!(r["settings"]["written"], false);
+    // Every chat here is whole, and every file it attaches is here.
+    for id in s.chats.ids().unwrap() {
+        let chat = s.chats.get(&id).unwrap().unwrap();
+        for m in chat.messages() {
+            for a in m.attachments() {
+                let aid = a
+                    .as_object()
+                    .unwrap()
+                    .get("id")
+                    .and_then(observatory_chats::JsonValue::as_str)
+                    .unwrap();
+                assert!(s.uploads.has(aid), "{id} attaches {aid}");
+            }
+        }
+    }
+    assert!(!svc.cancel(), "nothing running any more");
+    // The rest comes in on the next run, still without duplicates.
+    let r = svc.run(&path(&s.source), Winner::Observatory).unwrap();
+    assert_eq!(r["cancelled"], false);
+    assert_eq!(copies(&s).len(), 1);
+    let _ = &s.tmp;
+}
+
 /// Review 07 G4: the LOCAL folder box refuses network paths by their text, so no SMB
 /// connection (and no NTLM sign-in) is ever attempted from an import.
 #[test]

@@ -526,7 +526,7 @@ mod tests {
             .get()
             .unwrap();
         let state = crate::permissions::engine::PermissionEngine::new(std::sync::Arc::new(
-            crate::permissions::confirm::NativeDialogPending,
+            crate::permissions::confirm::NoDialog,
         ))
         .state_for(None, Some(&settings));
         assert_eq!(

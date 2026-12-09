@@ -61,9 +61,12 @@ export function chatApi(tauri) {
     pin: (id, pinned) => invoke('chat_pin', { id, pinned }),
     /**
      * Writes an export into <app data>/exports: format 'json' (the chat file itself, no text)
-     * or 'markdown' (the page's text). { path, folder, name, bytes, text }.
+     * or 'markdown' (the page's text). { path, folder, name, bytes, text }. With `choose` (S3)
+     * the core opens the system folder dialog first; { cancelled: true } if it was closed.
      */
-    exportChat: (id, format, text) => invoke('chat_export', text === undefined ? { id, format } : { id, format, text }),
+    exportChat: (id, format, text, choose = false) => invoke('chat_export', {
+      id, format, ...(text === undefined ? {} : { text }), ...(choose ? { choose: true } : {}),
+    }),
     /** Shows one of Observatory's own folders (here: the exports folder) in Explorer. */
     openFolder: (path) => invoke('open_folder', { path }),
     /** The exact /api/chat bodies behind a reply, images as placeholders (see the contract). */

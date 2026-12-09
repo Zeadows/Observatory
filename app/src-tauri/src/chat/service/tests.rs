@@ -529,9 +529,18 @@ fn deleting_a_chat_stops_its_reply_first() {
     let rest = until_type(&rx, "turn_finished");
     assert_eq!(rest.last().unwrap()["reason"], "cancelled");
     wait_until_free(&svc, &chat_id);
-    // There is no chat left to save into, so no `saved` and no resurrected file.
+    // S3: delete waits for the stopped reply to save its partial text, then moves the whole
+    // chat to the trash, so a restored chat keeps it. Nothing comes after, and nothing is
+    // resurrected here.
+    let saved = rx.recv_timeout(Duration::from_millis(300)).unwrap();
+    assert_eq!(saved["type"], "saved");
+    assert_eq!(saved["message"]["stopped"], true);
     assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
     assert_eq!(stored_chat(&svc, &chat_id), Value::Null);
+    let trashed = svc.trash().list();
+    assert_eq!(trashed.len(), 1);
+    assert_eq!(trashed[0].chat_id, chat_id);
+    assert_eq!(trashed[0].messages, 2, "the question and the partial reply");
     assert_eq!(svc.delete(&chat_id), Ok(false));
 }
 
@@ -1119,6 +1128,26 @@ fn list_get_create_rename_and_delete() {
     assert_eq!(svc.delete(&id), Ok(true));
     assert_eq!(svc.delete(&id), Ok(false));
     assert_eq!(svc.list(None).unwrap().len(), 1);
+}
+
+#[test]
+fn delete_refuses_while_the_reply_is_still_stopping() {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 9)); // never contacted
+    let dir = TempDir::new();
+    let svc = service(addr, &dir);
+    let id = seeded(&svc, vec![user("Still answering")]).id().to_owned();
+    // A turn that does not end when stopped (its guard is held here).
+    let guard = svc.claim(&id).unwrap();
+    assert_eq!(
+        svc.delete_within(&id, Duration::from_millis(60)),
+        Err(STILL_STOPPING.to_owned())
+    );
+    assert!(guard.cancel.is_cancelled(), "the reply was asked to stop");
+    assert_ne!(stored_chat(&svc, &id), Value::Null, "the chat stays put");
+    assert!(svc.trash().list().is_empty());
+    drop(guard);
+    assert_eq!(svc.delete(&id), Ok(true));
+    assert_eq!(svc.trash().list().len(), 1);
 }
 
 // ---- Pin, export, delete all, request bodies -------------------------------------------------

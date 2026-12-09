@@ -36,8 +36,39 @@ export function settingsApi(tauri) {
     importDefaultPath: () => invoke('import_default_path'),
     /** A dry run: what an import would do, file by file. `winner`: 'observatory' | 'local'. */
     importPreview: (path, winner) => invoke('import_preview', { path, winner }),
-    /** Imports for real; resolves the same report. */
-    importRun: (path, winner) => invoke('import_run', { path, winner }),
+    /** Imports for real; resolves the same report. `onEvent` gets progress events
+     *  ({ type: 'progress', phase: 'backup' | 'chats' | 'uploads' | 'settings', done, total }). */
+    importRun: (path, winner, onEvent = () => {}) => {
+      const ch = new tauri.core.Channel();
+      ch.onmessage = onEvent;
+      return invoke('import_run', { path, winner, onEvent: ch });
+    },
+    /** Stops a running import after the chat it is on. Resolves whether one was running. */
+    importCancel: () => invoke('import_cancel'),
+    // ---- S3: backup, restore and the trash (contract doc, section "Stage S3") ----
+    /** { automaticBackups, pendingRestore, trashDays, emptyConfirm }. */
+    backupStatus: () => invoke('backup_status'),
+    /** Opens the system folder dialog (in Rust); { cancelled: true } or the verified backup. */
+    backupCreate: () => invoke('backup_create'),
+    /** Opens the folder dialog, checks the backup; { cancelled: true } or the dry-run report. */
+    restoreCheck: () => invoke('restore_check'),
+    /**
+     * Stages the backup the last check passed, for the next start. `manifest` is that check's
+     * manifestSha256: the core refuses if the backup is no longer what the owner saw (a hash,
+     * not a path). Resolves the pending restore.
+     */
+    restoreStage: (manifest) => invoke('restore_stage', { manifest }),
+    /** { cancelled }: whether a staged restore was dropped. */
+    restoreCancel: () => invoke('restore_cancel'),
+    /** { items: [{ id, chatId, title, deletedAt, daysLeft, messages, uploads, bytes }], days, folder }. */
+    trashList: () => invoke('trash_list'),
+    /** { chatId }; refused (with the reason) when a chat with that id is here. */
+    trashRestore: (id) => invoke('trash_restore', { id }),
+    trashDelete: (id) => invoke('trash_delete', { id }),
+    /** { restored, refused: ["title: reason"] }. */
+    trashRestoreAll: () => invoke('trash_restore_all'),
+    /** `confirm` must be "EMPTY TRASH". { deleted }. */
+    trashEmpty: (confirm) => invoke('trash_empty', { confirm }),
     // ---- 2d-3/4: skills and Developer mode (see the contract doc, section 2d-3/4) ----
     /** Every skill, CORE.md, the switches and what skills cost per message. */
     skills: () => invoke('skills_list'),

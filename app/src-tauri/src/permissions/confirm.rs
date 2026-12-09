@@ -6,9 +6,10 @@
 //!   owner confirms, issues a one-time [`RaiseToken`] bound to that action
 //!   ([`super::engine::PermissionEngine::request_raise`]). The change is applied only by
 //!   redeeming the token for the same action, once. A confirmation for X can't be used for Y.
-//! - [`Confirmer`] shows the dialog. Tests inject answers; the app's is
-//!   [`NativeDialogPending`] until stage S3 lands `tauri-plugin-dialog` (D3/D3a), and it
-//!   refuses every raise until then.
+//! - [`Confirmer`] shows the dialog. The app's is [`NativeConfirmer`]: a Windows task dialog
+//!   from the official `tauri-plugin-dialog`, opened from Rust only (the webview has no dialog
+//!   permission), with Cancel as the default button. Tests inject answers; the self-tests and
+//!   anything without a window use [`NoDialog`], which refuses every raise.
 //!
 //! Lowering a permission (a narrower profile, removing a folder or a saved rule, asking again)
 //! never needs a dialog.
@@ -52,9 +53,6 @@ pub struct ConfirmPrompt {
 
 /// The owner's answer to a native confirmation.
 #[derive(Clone, Debug, PartialEq, Eq)]
-// `Confirmed` and `Declined` come from the native dialog, which lands with stage S3; until
-// then only the tests' confirmer gives them.
-#[cfg_attr(not(test), allow(dead_code))]
 pub enum Confirmation {
     Confirmed,
     Declined,
@@ -72,22 +70,82 @@ pub trait Confirmer: Send + Sync {
     }
 }
 
-/// What the app uses until stage S3 has added `tauri-plugin-dialog`: refuses every raise and
-/// says why. Lowering still works.
-// TODO(S3): replace with a Confirmer that shows `tauri_plugin_dialog::MessageDialogBuilder`
-// (OkCancelCustom with `confirm_label` / "Cancel", kind Warning) from Rust with
-// `blocking_show()`, parented to the main window. The webview gets no dialog permission.
-pub struct NativeDialogPending;
+/// Where no confirmation window can be shown (the self-tests, services built without a
+/// window): refuses every raise and says why. Lowering still works.
+pub struct NoDialog;
 
-pub const CONFIRM_PENDING: &str = "Raising a permission needs a Windows confirmation dialog, which arrives with the next update. Until then nothing can be raised from the app; lowering still works.";
+pub const CONFIRM_PENDING: &str = "Raising a permission needs a Windows confirmation window, which can't be shown here. Nothing was changed; lowering still works.";
 
-impl Confirmer for NativeDialogPending {
+impl Confirmer for NoDialog {
     fn confirm(&self, _prompt: &ConfirmPrompt) -> Confirmation {
         Confirmation::Unavailable(CONFIRM_PENDING.to_owned())
     }
 
     fn unavailable(&self) -> Option<&'static str> {
         Some(CONFIRM_PENDING)
+    }
+}
+
+/// The label of the dialog's Cancel button. It must differ from every confirm label, because
+/// the answer is matched on the pressed button's label.
+pub const CANCEL_LABEL: &str = "Cancel";
+
+/// The buttons of a confirmation, in dialog order: `(first, second)`. Cancel comes first
+/// because the Windows task dialog (rfd with common controls v6) makes its first custom button
+/// the default, so Enter or a stray click on the focused button never raises anything. The
+/// confirm label goes in the second slot.
+pub fn dialog_buttons(prompt: &ConfirmPrompt) -> (String, String) {
+    (CANCEL_LABEL.to_owned(), prompt.confirm_label.clone())
+}
+
+/// Reads the pressed button. Only the confirm label counts as a yes; Cancel, Escape, closing
+/// the window or anything unexpected is a no.
+pub fn answer_from(prompt: &ConfirmPrompt, pressed: Option<&str>) -> Confirmation {
+    match pressed {
+        Some(label) if label == prompt.confirm_label && label != CANCEL_LABEL => {
+            Confirmation::Confirmed
+        }
+        _ => Confirmation::Declined,
+    }
+}
+
+/// The app's confirmation: a native warning dialog over the main window, shown from Rust with
+/// `tauri-plugin-dialog` (`MessageDialogBuilder::blocking_show_with_result`). Its text is
+/// [`RaiseAction::prompt`]: the exact action and scope. Buttons: Cancel (default) and the
+/// action's confirm label. Called on a command's blocking thread, never the main thread.
+/// NOT TESTED automatically: it needs a real window (the wording and the answer mapping are).
+pub struct NativeConfirmer<R: tauri::Runtime> {
+    app: tauri::AppHandle<R>,
+}
+
+impl<R: tauri::Runtime> NativeConfirmer<R> {
+    pub fn new(app: tauri::AppHandle<R>) -> Self {
+        Self { app }
+    }
+}
+
+impl<R: tauri::Runtime> Confirmer for NativeConfirmer<R> {
+    fn confirm(&self, prompt: &ConfirmPrompt) -> Confirmation {
+        use tauri::Manager;
+        use tauri_plugin_dialog::{
+            DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+        };
+        let (first, second) = dialog_buttons(prompt);
+        let mut dialog = self
+            .app
+            .dialog()
+            .message(prompt.message.clone())
+            .title(prompt.title.clone())
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(first, second));
+        if let Some(window) = self.app.get_webview_window("main") {
+            dialog = dialog.parent(&window);
+        }
+        let pressed = match dialog.blocking_show_with_result() {
+            MessageDialogResult::Custom(label) => Some(label),
+            _ => None,
+        };
+        answer_from(prompt, pressed.as_deref())
     }
 }
 

@@ -2,7 +2,9 @@
 //! confirmation, the commands, the turn (revocation mid-reply, ask scopes, the audit trail),
 //! self-elevation attempts, and grants that can only narrow.
 
-use super::confirm::{CONFIRM_PENDING, ConfirmPrompt, Confirmer, RaiseAction, Scripted};
+use super::confirm::{
+    CONFIRM_PENDING, ConfirmPrompt, Confirmation, Confirmer, RaiseAction, Scripted,
+};
 use super::engine::{
     CallFacts, CallScope, NOT_CONFIRMED, PermissionEngine, PolicyState, Verdict, call_scope,
     default_profile, evaluate,
@@ -452,7 +454,7 @@ fn declined_or_unavailable_confirmation_changes_nothing() {
     assert_eq!(r.unwrap_err(), NOT_CONFIRMED);
     assert!(!applied);
     // The app's confirmer until S3: refuses every raise and says why.
-    let engine = PermissionEngine::new(Arc::new(super::confirm::NativeDialogPending));
+    let engine = PermissionEngine::new(Arc::new(super::confirm::NoDialog));
     let r = engine.raise(&RaiseAction::StopAsking, || {
         applied = true;
         Ok(())
@@ -499,7 +501,36 @@ fn every_raise_prompt_names_its_exact_scope() {
             assert!(all.contains(w), "{action:?} lacks {w:?}: {all}");
         }
         assert!(all.contains("Only confirm if you asked for this yourself"));
+        // The native dialog: Cancel first (the task dialog's default button), the action's
+        // own label second, and only that label counts as a yes.
+        let (first, second) = super::confirm::dialog_buttons(&p);
+        assert_eq!(first, super::confirm::CANCEL_LABEL);
+        assert_eq!(second, p.confirm_label);
+        assert_ne!(p.confirm_label, super::confirm::CANCEL_LABEL);
+        let answer = |pressed| super::confirm::answer_from(&p, pressed);
+        assert_eq!(
+            answer(Some(p.confirm_label.as_str())),
+            Confirmation::Confirmed
+        );
+        assert_eq!(answer(Some("Cancel")), Confirmation::Declined);
+        assert_eq!(
+            answer(None),
+            Confirmation::Declined,
+            "Escape or closing the window"
+        );
+        assert_eq!(answer(Some("Ok")), Confirmation::Declined);
+        assert_eq!(answer(Some("")), Confirmation::Declined);
     }
+    // A prompt whose confirm label were "Cancel" could never be confirmed.
+    let odd = ConfirmPrompt {
+        title: "t".into(),
+        message: "m".into(),
+        confirm_label: "Cancel".into(),
+    };
+    assert_eq!(
+        super::confirm::answer_from(&odd, Some("Cancel")),
+        Confirmation::Declined
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

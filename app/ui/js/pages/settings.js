@@ -27,6 +27,8 @@ import { buildAskCard } from '../settings/askcard.js';
 import { buildPermRulesCard } from '../settings/permrules.js';
 import { buildChatData } from '../settings/chatdata.js';
 import { buildDataHealth } from '../settings/datahealth.js';
+import { buildBackup } from '../settings/backup.js';
+import { buildTrash } from '../settings/trash.js';
 import { navigate } from '../shell.js';
 
 const TAB_KEY = 'settings.tab';
@@ -655,6 +657,8 @@ export function startSettings(settings) {
       window.dispatchEvent(new Event('observatory:chats-changed'));
     },
   });
+  const backupCard = buildBackup(panels.get('data'), api); // S3: back up and restore
+  const trashCard = buildTrash(panels.get('data'), api); // S3: deleted chats, kept 30 days
   const chatData = buildChatData(panels.get('data'), api);
   const dataHealth = buildDataHealth(panels.get('data'), api); // S1a: damaged files
 
@@ -663,6 +667,8 @@ export function startSettings(settings) {
     if (tab === 'usage') usageTab.refresh();
     else if (tab === 'data') {
       dataTab.refresh();
+      backupCard.refresh();
+      trashCard.refresh();
       dataHealth.refresh();
     }
     else if (tab === 'model') {

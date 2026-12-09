@@ -211,6 +211,71 @@ impl ChatStore {
         Ok(chat)
     }
 
+    // ---- S3: trash, backup and smart import (all under the chat's lock) -------------------
+
+    /// Every chat id with a file in the folder, in file-name order (readable or not).
+    pub fn ids(&self) -> Result<Vec<String>> {
+        self.all_ids()
+    }
+
+    /// Runs `f` with the chat's file path while holding that chat's lock, so no save of this
+    /// chat (through this store) can happen meanwhile. Used to copy a chat consistently.
+    pub fn with_chat_lock<T>(&self, id: &str, f: impl FnOnce(&Path) -> T) -> Result<T> {
+        let file = self.file(id)?;
+        let _lock = self.locks.lock(id);
+        Ok(f(&file))
+    }
+
+    /// Moves the chat's file to `to` (the trash), under its lock. `false` if there was no such
+    /// chat. Nothing is deleted.
+    pub fn move_out(&self, id: &str, to: &Path) -> Result<bool> {
+        let file = self.file(id)?;
+        let _lock = self.locks.lock(id);
+        if fs::symlink_metadata(&file).is_err() {
+            return Ok(false);
+        }
+        if fs::symlink_metadata(to).is_ok() {
+            return Err(ChatError::io(
+                "move",
+                &file,
+                io::Error::new(io::ErrorKind::AlreadyExists, "the target already exists"),
+            ));
+        }
+        fs::rename(&file, to).map_err(|e| ChatError::io("move", &file, e))?;
+        Ok(true)
+    }
+
+    /// Moves a chat file back from `from` (the trash) as chat `id`, under its lock. Refused
+    /// ([`io::ErrorKind::AlreadyExists`]) when a chat with that id is already here: nothing is
+    /// ever overwritten.
+    pub fn move_in(&self, id: &str, from: &Path) -> Result<()> {
+        let file = self.file(id)?;
+        let _lock = self.locks.lock(id);
+        if fs::symlink_metadata(&file).is_ok() {
+            return Err(ChatError::io(
+                "restore",
+                &file,
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "a chat with this id is already here",
+                ),
+            ));
+        }
+        fs::rename(from, &file).map_err(|e| ChatError::io("restore", &file, e))
+    }
+
+    /// Writes a new chat file with exactly `bytes`, under its lock. `false` (and nothing
+    /// written) when a chat with that id is already here.
+    pub fn insert_new(&self, id: &str, bytes: &[u8]) -> Result<bool> {
+        let file = self.file(id)?;
+        let _lock = self.locks.lock(id);
+        if fs::symlink_metadata(&file).is_ok() {
+            return Ok(false);
+        }
+        write_atomic(&file, bytes)?;
+        Ok(true)
+    }
+
     /// Chat ids with a file in the folder, in file-name order. Other files are ignored.
     fn all_ids(&self) -> Result<Vec<String>> {
         let entries = match fs::read_dir(&self.dir) {

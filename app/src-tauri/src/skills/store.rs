@@ -299,6 +299,13 @@ impl SkillStore {
         &self.dir
     }
 
+    /// Runs `f` while holding the skills lock, so no skill is saved meanwhile (S3: a backup
+    /// copies the files this way).
+    pub fn with_lock<T>(&self, f: impl FnOnce() -> T) -> T {
+        let _guard = self.locked();
+        f()
+    }
+
     fn locked(&self) -> std::sync::MutexGuard<'_, ()> {
         self.lock
             .lock()

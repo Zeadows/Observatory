@@ -10,10 +10,16 @@
 // The folder typed here is kept in settings.json (`localDataFolder`, '' for the default) when
 // it is checked, since S1b; it used to live only in localStorage (moved over once by
 // migrate.js).
+//
+// S3 (owner decision D11): the import is "smart". Each LOCAL chat is new (copied), already
+// here (skipped), longer than ours (its newer messages are added) or different (imported as a
+// separate copy, "… (from LOCAL)"), and importing again adds nothing. The core backs up the data
+// first, reports progress while it runs, and Cancel stops it between chats, so every chat is
+// either imported whole or not at all.
 
 import { formatInt, formatBytes } from './prefs.js';
 import {
-  reportHeadline, partSummary, partFiles, settingsSummary, settingsRows, hasWork,
+  reportHeadline, partSummary, partFiles, settingsSummary, settingsRows, hasWork, progressText, runNotes,
 } from './datafmt.js';
 import { errorText } from '../chat/chatfmt.js';
 import { confirmDialog, toast } from '../chat/dialog.js';
@@ -36,9 +42,11 @@ export function startDataTab(panel, api, { onImported, settings } = {}) {
   let winner = DEFAULT_WINNER;
   let busy = false;
   let checked = null; // the dry run on screen: { path, winner, report }
+  let running = false; // an import (not a check) is running
+  let progress = null; // its newest progress event
 
   const c = card(panel, 'Import from LOCAL',
-    'Copies your chats, attached files and settings from LOCAL into Observatory. LOCAL’s folder is only read, never changed. Anything already here is left alone, so importing twice is safe.');
+    'Copies your chats, attached files and settings from LOCAL into Observatory. LOCAL’s folder is only read, never changed. Nothing here is replaced: a chat that differs comes in as a separate copy, and importing twice adds nothing new. Your data is backed up first.');
 
   // Folder
   const pathRow = row(c, 'LOCAL’s data folder', '');
@@ -78,7 +86,9 @@ export function startDataTab(panel, api, { onImported, settings } = {}) {
   const checkBtn = button('Check first', 'btn');
   checkBtn.title = 'Check what would be imported. Nothing is written.';
   const importBtn = button('Import', 'btn btn-primary');
-  actions.append(actionsHelp, checkBtn, importBtn);
+  const cancelBtn = button('Cancel import');
+  cancelBtn.hidden = true;
+  actions.append(actionsHelp, checkBtn, cancelBtn, importBtn);
   c.append(actions);
   const problem = note(c);
 
@@ -105,7 +115,7 @@ export function startDataTab(panel, api, { onImported, settings } = {}) {
     const dry = fresh && checked.report.dry_run;
     importBtn.disabled = !ready || !dry || !hasWork(checked.report);
     let help = 'Nothing is read until you check, and the check writes nothing.';
-    if (busy) help = 'Working…';
+    if (busy) help = running ? progressText(progress) : 'Working…';
     else if (fresh && !dry) help = 'Imported. Check again to confirm nothing is left to copy.';
     else if (dry) help = hasWork(checked.report) ? 'Ready. Import copies what the check below lists.' : 'Nothing to import: everything is already here.';
     setText(actionsHelp, help);
@@ -142,10 +152,18 @@ export function startDataTab(panel, api, { onImported, settings } = {}) {
   });
   checkBtn.addEventListener('click', () => check());
   importBtn.addEventListener('click', () => runImport());
+  cancelBtn.addEventListener('click', async () => {
+    cancelBtn.disabled = true;
+    cancelBtn.textContent = 'Cancelling…';
+    try { await api.importCancel(); } catch { /* the run's own result says what happened */ }
+  });
 
   // ---- the report ---------------------------------------------------------------------------
   function statusBadge(status) {
-    const words = { imported: 'copied', existing: 'already here', damaged: 'damaged', unsent: 'not sent', ignored: 'ignored' };
+    const words = {
+      imported: 'copied', existing: 'already here', damaged: 'damaged', unsent: 'not sent', ignored: 'ignored',
+      appended: 'added to', copy: 'separate copy',
+    };
     return el('span', `import-badge is-${status}`, words[status] ?? status);
   }
 
@@ -158,6 +176,7 @@ export function startDataTab(panel, api, { onImported, settings } = {}) {
       const li = el('li', `import-file is-${f.status}`);
       const badge = statusBadge(f.status);
       if (dryRun && f.status === 'imported') badge.textContent = 'will copy';
+      if (dryRun && f.status === 'appended') badge.textContent = 'will add to';
       li.append(badge, el('code', 'import-file-name', f.file), el('span', 'import-file-reason', f.reason));
       list.append(li);
     }
@@ -194,7 +213,8 @@ export function startDataTab(panel, api, { onImported, settings } = {}) {
 
     const st = report.settings;
     const settings = section('Settings', settingsSummary(st, dry), st.file);
-    const srows = settingsRows(st, dry);
+    // Settings the run stopped before (cancelled) read as what an import would do.
+    const srows = settingsRows(st, dry || Boolean(st.skipped));
     if (srows.length) {
       const list = el('ul', 'import-settings');
       for (const r of srows) {
@@ -208,7 +228,8 @@ export function startDataTab(panel, api, { onImported, settings } = {}) {
     }
     if (!dry && st.written) settings.append(el('p', 'set-help', 'Your settings file was updated.'));
 
-    reportBody.replaceChildren(head, from, chats, uploads, settings);
+    const notes = dry ? [] : runNotes(report).map((n) => el('p', `set-note set-note-${n.kind}`, n.text));
+    reportBody.replaceChildren(head, from, ...notes, chats, uploads, settings);
     reportCard.hidden = false;
   }
 
@@ -239,22 +260,33 @@ export function startDataTab(panel, api, { onImported, settings } = {}) {
     const t = report.totals;
     const ok = await confirmDialog({
       title: 'Import from LOCAL?',
-      message: `${formatInt(t.imported)} ${t.imported === 1 ? 'item' : 'items'} will be copied into Observatory, as listed in the check. LOCAL's folder is not changed, and nothing already here is replaced${report.settings.changes.some((ch) => ch.action === 'use-local') ? ' except the settings marked "Replaced by LOCAL\'s"' : ''}.`,
+      message: `${formatInt(t.imported)} ${t.imported === 1 ? 'item' : 'items'} will be copied into Observatory, as listed in the check. Your data is backed up first. LOCAL's folder is not changed, and nothing already here is replaced${report.settings.changes.some((ch) => ch.action === 'use-local') ? ' except the settings marked "Replaced by LOCAL\'s"' : ''}.`,
       confirmLabel: 'Import',
     });
     if (!ok) return;
     busy = true;
+    running = true;
+    progress = null;
+    cancelBtn.hidden = false;
+    cancelBtn.disabled = false;
+    cancelBtn.textContent = 'Cancel import';
     syncControls();
     try {
-      const done = await api.importRun(path, winner);
+      const done = await api.importRun(path, winner, (ev) => {
+        if (ev?.type !== 'progress') return;
+        progress = ev;
+        syncControls();
+      });
       checked = { path, winner, report: done };
       showReport(done);
-      toast(`Import finished: ${reportHeadline(done)}.`);
+      toast(done.cancelled ? 'Import cancelled. What was imported is complete.' : `Import finished: ${reportHeadline(done)}.`);
       onImported?.();
     } catch (err) {
       showNote(problem, errorText(err), 'error');
     }
     busy = false;
+    running = false;
+    cancelBtn.hidden = true;
     syncControls();
   }
 

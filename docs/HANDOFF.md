@@ -81,6 +81,144 @@ Decisions D1, D8 and D13; contract doc section "Stage S1b".
 - **Needs the owner (not checkable headlessly):** double-launch focus in a real session,
   pausing on a real minimise/restore, and the fatal error page in a real window.
 
+**2026-12-09: Stage S4 (installer, release plumbing, CI, Sandbox kit) built in a worktree.**
+Decisions D4–D7, D22, D23. Full write-up: `docs/RELEASING.md` (section 8 is the installer design).
+- **Upgrades never delete data.** `app/src-tauri/nsis/hooks.nsh` (bundle.windows.nsis.installerHooks,
+  no custom template). When an installer replaces this version it runs the installed
+  `uninstall.exe` with `_?=` (in place); the uninstaller detects that and acts like `/UPDATE`: no
+  confirmation page, no delete box, data and shortcuts kept. Protects upgrades *from* this build on.
+  Detection rule since the review fixes: only a run from NSIS's own `%TEMP%\~nsuN.tmp` copy is a
+  normal uninstall; anything else (paths normalised, junctions followed, or unrecognised) is in place.
+- **D5 delete box kept**, unticked, new text "Also delete my chats and settings (cannot be undone)"
+  (`nsis/English.nsh`, customLanguageFiles). The hook clears the template's flag so its `RmDir /r`
+  never runs and deletes through `ObsRemoveDataFolder` (`nsis/data-safety.nsh`): refuses links,
+  reparse points, unreadable entries, odd paths, and names the folder to delete by hand.
+  `scripts/test-installer-safety.ps1`: 40 headless cases (temp folders, real junctions, a temp HKCU
+  key; symbolic links skipped, this user may not create them) including the real hooks in a harness.
+- **D4: kept `%LOCALAPPDATA%\Observatory`.** `/S` installs have no hook point early enough;
+  reasons in RELEASING §8.
+- **D6: `embedBootstrapper`** (lead decision in the S4 review; the stock download mode uses NSISdl,
+  plain HTTP only, and runs the file unverified). The bundler fetched Microsoft's bootstrapper once
+  over HTTPS into `%LOCALAPPDATA%\tauri`; source, SHA-256 and signer are in RELEASING §9, and
+  `check-installer.ps1` fails unless it carries a valid Microsoft signature. A hook section repairs
+  a runtime registered as `0.0.0.0` (stock counts it as installed) before the stock WebView2 section;
+  the decision is tested, running the bootstrapper is not (needs a PC without a working runtime).
+- **D7:** version only in `[workspace.package]`; `tauri.conf.json` has none
+  (`src/release_tests.rs` checks). `THIRD-PARTY-LICENSES.txt` (39 distinct texts, copyright lines,
+  pdf.js) ships with the installer; `scripts/update-third-party.ps1` regenerates it and the notices
+  (`-Check` in the gate and CI). `scripts/checksums.ps1` writes `SHA256SUMS.txt`;
+  `scripts/check-installer.ps1` checks the generated `installer.nsi` and recompiles it with warnings
+  as errors.
+- **Tests not embedded:** `frontendDist` is `app/src-tauri/gen/ui`, a copy of `app/ui` minus `tests/`
+  made by `build.rs` on every build (plain `cargo build` too); `app/ui/tests` stays where it is.
+- **D22 CI:** `.github/workflows/ci.yml` (windows-latest, rustc 1.100.1 via `RUSTUP_TOOLCHAIN`,
+  actions pinned by SHA, `contents: read`). Not pushed, never run. No `rust-toolchain.toml`: it would
+  make every local offline build fail until the owner installs a toolchain named `1.100.1` (§1).
+  Local equivalent: `scripts/check.ps1`.
+- **D23:** `tools/sandbox/` (`observatory-test.wsb`, `CHECKLIST.md`, synthetic `fixtures/`,
+  `prepare-kit.ps1`, `commands/`). The owner runs it; nothing was started. Every command step of the
+  checklist is a double-click `.cmd` in the kit's `commands\` folder (the Sandbox has no clipboard).
+
+**2026-12-09: S4 review fixes** (coordinator's verdict: merge after these).
+- In-place detection normalises both paths (full, long, no trailing backslash, case-insensitive)
+  and also compares final paths through junctions. The asked-for "`_?=` on the command line"
+  fallback cannot work: NSIS cuts `_?=` off `$CMDLINE` before any code runs (the harness records
+  `$CMDLINE` to show it). Instead only NSIS's temp copy counts as a normal uninstall and anything
+  unrecognised fails safe (keeps data). Tested: trailing backslash, letter case, 8.3 names both ways,
+  launch through a junction, a copy elsewhere.
+- Folder listing uses FindFirstFileW/FindNextFileW and refuses on any error except
+  ERROR_NO_MORE_FILES (tested with a forced error build and a folder the user may not list).
+- The registry keys are removed even when a data folder is refused: documented (RELEASING §8,
+  CHECKLIST 10.8), no code change.
+- `build.rs` no longer copies the source's modification time into `gen/ui`; a rewritten file gets
+  the current time, so restored older content is always re-embedded (verified: restore with git,
+  rebuild, staged copy updated; builds settle after one extra script run). Residual, as before S4:
+  Cargo only reruns the script when an `app/ui` file's time is newer, so a file put back with an
+  older time needs a touch.
+- D6 switched to `embedBootstrapper` plus the `0.0.0.0` repair hook (see D6 above).
+
+**2026-12-09: Stage S2b (permission engine) built in worktree branch
+`worktree-agent-afbb85c95f0dc1cb4`, S3 and S4 merged in; not merged to `phase0-tauri-spike` yet.**
+Decisions D3, D3a, D17; contract doc section "Stage S2b" (commands, shapes, the old-settings
+mapping). Rust in `app/src-tauri/src/permissions/`; tests in `permissions/tests.rs` (33 tests).
+- **Engine.** Capabilities read/write/execute/network with folder or host scopes; deny > ask >
+  allow, default deny; profiles Chat Only (default for new chats), Chat + Web, Coding (= old
+  Developer mode), Coding + Web. Only read is available; web profiles are greyed out with the
+  reason. Every tool call (file lookups and `load_skill`) is decided in `chat/service/turn.rs`
+  at execution time against fresh settings and the chat's current profile; revoking (profile,
+  folder, rule) refuses the next call, even mid-reply or while an ask card waits.
+- **Profiles are session state** (per chat id, plus the next new chat), never stored in chat
+  files; the default comes from `mode` (read-time mapping, no file change, so not an S3
+  migration; reasons in the contract doc). Restart = every chat back to the default.
+- **Raises** (broader profile or default, adding a folder, "Always for this folder", "Ask before
+  each lookup" off) need the native dialog shown by Rust (`permissions/confirm.rs`
+  `NativeConfirmer`, `tauri-plugin-dialog` task dialog, Cancel first and default) and a one-time
+  token bound to that exact action. `settings_save` refuses those raises. The self-tests use
+  `NoDialog` (refuses every raise). Lowering needs no dialog.
+- **Ask card** answers: Deny / Allow once / Allow for this chat / Always for this folder.
+  Saved rules: settings key `permissionRules`, listed in Settings › Developer › Saved
+  permissions (Remove, Reset all). Developer-mode visibility (the folders bar) follows the
+  chat's profile and grants nothing.
+- **Limits and audit.** 20 s per-tool timeout (cooperative cancel), per-reply caps unchanged;
+  each decision (decision, rule, reason, profile, scope folders, answer, limits) goes in the
+  round's `permissions` record, shown in "What was sent", and in a `permissions decision:` log
+  line without paths or contents. The chat self-test now seeds an old Developer-mode owner
+  (`mode` developer + one workspace folder beside the exe, deleted at exit) and checks a
+  `read_file` lookup end to end through the engine.
+- **Grant** type for future subagents (narrow-only, property-tested); not used yet.
+- **Not tested:** the native confirmation dialog in a real window (wording, button order and
+  the answer mapping are unit-tested; the self-tests never open a dialog); the new UI in a real
+  window (preview bundle and Node tests only).
+- **Residual risks:** the LOCAL import (S3's `data/import.rs`) can still add `allowedFolders`
+  without the permission dialog; it never imports `mode`, so it only widens Coding chats, and
+  only from the owner's own import with a preview. Route it through
+  `permissions::service::add_folder` or ask in the import preview. The per-tool timeout is
+  cooperative (reads are size-bounded, searches already stop at 8 s). "Allow for this chat"
+  needs no dialog (session scope, answering an ask Rust raised).
+
+**2026-12-09: Stage S3 (data safety) built on branch `s3-data`, not merged yet.**
+Decisions D2, D3, D9–D13; contract doc section "Stage S3". Rust in `app/src-tauri/src/data/`
+(`layout`, `manifest`, `backup`, `restore`, `trash`, `smart_import`, `picker`, `safety`), store
+primitives in `crates/observatory-chats` (`store.rs`, `uploads.rs`, `uploads_import.rs`).
+- **Crates.** `sha2 = "=0.11.3"` (D2) and `tauri-plugin-dialog = "=2.9.0"` (D3; owner approved
+  its rfd, tauri-plugin-fs, tauri-plugin and objc2-uniform-type-identifiers dependencies). The
+  dialog is used from Rust only; tauri-plugin-fs is not registered; capabilities grant no
+  `dialog:` or `fs:` permission (a test checks this and that build.rs, main.rs and the
+  capabilities list the same commands). THIRD-PARTY-NOTICES.md regenerated: 248 crates (+rfd,
+  tauri-plugin-dialog, tauri-plugin-fs on Windows).
+- **Data manifest** `observatory-data.json` (a version per store, all 1) and a migration
+  framework: snapshot first, pure per-file migrations, byte-for-byte rollback on failure or an
+  interrupted run. No migration exists yet.
+- **Backup / restore (D9).** Settings › Data › "Back up and restore". Dated folder with a
+  SHA-256 manifest, written as `.partial`, verified by re-hashing, allow-listed contents (logs,
+  exports, lock, temp files and anything unknown, such as a future credential store, left out).
+  Restore: full check and dry-run report, staged, applied at the next start after a
+  `pre-restore` backup, journal-based rollback (tests simulate a crash at every step).
+- **Trash (D10).** Delete and Delete all move chats and their sent files to `<data>/trash` for
+  30 days (purged at start-up); Settings › Data › "Trash" with Restore, Delete permanently,
+  Restore all, Empty trash (type EMPTY TRASH). Never overwrites a chat or file that is here.
+- **Smart import (D11).** new / identical / append / separate copy "(from LOCAL)" / damaged,
+  `importedFrom` provenance, nothing duplicated on repeat, a `pre-import` backup first, progress
+  and Cancel between whole chats, free-space check. Tests use synthetic LOCAL folders only.
+- **Export (D13).** "Export chat…" can save to a folder chosen in the system dialog.
+- **Not tested:** the real native folder dialog and every S3 screen in a real window (preview
+  bundle and hidden self-tests only); the dialog plugin's own `alert`/`confirm` replacement
+  script (the app does not use them; capabilities deny the commands).
+- **Follow-ups.** LOCAL's original files of a diverged chat are also imported under their own
+  ids (owned by the chat with that id here, as before S3) besides the copy's own copies; a
+  restore of one trash entry that loses a race with a new same-id chat leaves its files put
+  back as orphans. The folder dialog blocks one worker thread while open.
+- **S3 review fixes (verdict: merge after fixes).** Restore now has a commit point: the journal
+  is rewritten `committed` before the rollback copy goes and is removed last, so start-up tells
+  "roll back" (`applying`) from "finish tidying" (`committed`); a rollback folder with no journal
+  is moved to `restore/rollback-leftover-<time>` (never deleted or reused) before a new journal
+  is written. Files in replaced folders that are not data are listed by the check and kept in
+  `restore/kept-<time>`. Staging needs the check's `manifestSha256` and refuses if the backup
+  (or the staged copy) no longer has that manifest. A missing or damaged data manifest over
+  existing data counts as the oldest version (`manifest::OLDEST`), so it is migrated;
+  migrations must therefore be safe to re-run. Chat delete refuses if the reply is still
+  running after 3 s. Merged S4; THIRD-PARTY-LICENSES.txt regenerated with
+  `scripts/update-third-party.ps1`.
 
 **2026-12-09: unified app under way.** The owner approved the unified architecture (Tauri 2,
 vanilla JS with no build step, Rust backend, localhost-only Ollama, read-only GPU telemetry)
@@ -338,7 +476,20 @@ are Windows device names (`con`, `nul`, `com1`…) are refused (core and page).
 | D19 logs | structured, aliased and redacted logs, opt-in verbose, retention, `diag_export` (see Log file below); panics keep file, line and kind (`string_slice`, `unwrap_none`…) and the message length, the message only when verbose | `applog::tests` (15 tests, incl. `panics_keep_location_and_kind_but_not_their_text`) |
 | G8 self-test code | stays in release on purpose: the gate runs both self-tests on the binary that ships. It starts only behind `OBSERVATORY_SELFTEST_OUT` (and `_CHAT`) in `main.rs` | `security_tests::self_test_listeners_and_probes_start_only_from_the_self_test_gate` (source-level: every listener, fake server, canary and probe has one entry point) |
 
+**Stage S2b (permission engine, 2026-12-09).** Review 03 F4 (the page could raise permissions
+with one call), R4, R5, R6; 05 rec. 8; D3, D3a, D17.
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| F4 one-call raise | `settings_save` refuses `mode` → developer and `askBeforeLookup` → off; every raise goes through `permissions::service` → native dialog in Rust → one-time token bound to the action | `settings_values_are_checked` (stricter), `permissions::tests` token tests (not reusable, not transferable, declined/unavailable change nothing) |
+| Self-elevation | profiles live in Rust session state, never in chat files; tool output, prompts and models can't reach the commands (a model calling `permission_set_profile` or `settings_save` is an unknown tool → deny) | `nothing_inside_a_chat_file_tool_output_or_a_skill_can_raise_a_profile`, `new_chats_default_to_chat_only_and_never_get_tools` |
+| Execution-time checks | every call re-reads settings and the chat's profile; revoking mid-reply or during an ask refuses the next call | `revoking_mid_reply_refuses_the_next_call`, `removing_a_folder_mid_reply_stops_reads_in_it`, `a_revocation_while_a_lookup_waits_ends_the_wait_as_refused`; chat self-test lookup through the engine |
+| Webview dialog access | none: capabilities grant no `dialog:`/`fs:` permission | `the_page_cannot_reach_a_dialog_or_file_plugin` plus S3's security test |
+| Audit | per-round `permissions` record and log line, no contents | `every_decision_records_its_limits`, `an_existing_developer_mode_owner_keeps_read_in_their_folders_and_every_call_is_recorded`, chat self-test log check (no note text, no workspace path) |
+
 Residual risks left open:
+- S2b: the LOCAL import can add folders without the permission dialog (see the S2b entry); the
+  native dialog is untested in a real window.
 - The search limit now counts folders too, so a very large project stops earlier (4,000 entries).
 - No cap on keys per JSON object beyond the 32 MiB file cap (linear time now, so not needed).
 - Tool calls inside one streamed line are still collected in full before the cap (bounded by the
@@ -407,9 +558,9 @@ Residual risks left open:
 ```
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-cargo test --workspace --locked --offline          # 413 Rust tests, 5 ignored (2026-12-09, S1a + S1b + S2a merged)
+cargo test --workspace --locked --offline          # 514 Rust tests, 5 ignored (2026-12-09, S2b branch with S3 + S4 merged)
 cargo test -p observatory-ollama --locked --offline -- --ignored live --nocapture   # read-only check of the real Ollama
-node --test "app/ui/tests/*.test.js"               # 169 UI tests; a directory arg fails on Node 24
+node --test "app/ui/tests/*.test.js"               # 191 UI tests; a directory arg fails on Node 24
 cargo build -p observatory-app --release --locked --offline
 OBSERVATORY_SELFTEST_OUT=<scratch>/st.json OBSERVATORY_SELFTEST_IDLE_SECS=30 target/release/observatory-app.exe
 ```
@@ -512,18 +663,18 @@ the review and addendum on `unified-architecture` were approved on 2026-12-09.
 - **Stage 6 done 2026-12-09:** MIT OR Apache-2.0, copyright "zead" (the owner wants all
   and only credits to "zead"; the repo stays private for now). `THIRD-PARTY-NOTICES.md` lists
   the shipped crates (generated from `cargo metadata --filter-platform x86_64-pc-windows-msvc`,
-  normal deps of observatory-app) and pdf.js; regenerate it when dependencies change. The
-  installer (later) must ship the full licence texts. Remote: private
+  normal deps of observatory-app) and pdf.js. Since S4 `scripts/update-third-party.ps1` regenerates it
+  and `THIRD-PARTY-LICENSES.txt` (full texts, shipped by the installer). Remote: private
   https://github.com/Zeadows/Observatory (default branch `phase0-tauri-spike`).
 - **Phase 5 decisions** (ACP crate, OpenCode permission config and network opt-outs).
 - **Installer built 2026-12-09** after the clean-up: `cargo tauri build --bundles nsis -- --locked --offline`
   from `app/src-tauri` gives `target/release/bundle/nsis/Observatory_0.0.1_x64-setup.exe` (4.33 MiB;
   per-user, publisher zead, ships LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-NOTICES.md). Not installed
-  or run by an agent.
+  or run by an agent. S4 rebuilt it with the hooks and THIRD-PARTY-LICENSES.txt (see the S4 entry);
+  since the review fixes it embeds the WebView2 bootstrapper (6.18 MiB).
 - **Waiting on the owner:** the first chat against the real Ollama, and a look at the real window
   (every screen since Phase 2 was checked only in the preview bundle and the hidden self-tests).
-- **Small leftovers:** `app/ui/tests` ships inside the app (frontendDist is `app/ui`, ~150 KiB);
-  some width `@media` rules still overlap the width classes; typed errors in Rust (start from
+- **Small leftovers:** some width `@media` rules still overlap the width classes; typed errors in Rust (start from
   `bridge_util.rs`); chat-list index after import (item 8); reply branching; Monitor
   temperature/power history. Residual security risks are listed under Security review.
 

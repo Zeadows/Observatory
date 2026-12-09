@@ -4,11 +4,13 @@
 //! - **Pin** stores Observatory's own `pinned: true` in the chat file (removed again on unpin).
 //!   LOCAL keeps keys it does not know, so a pinned chat stays readable there. Pinning keeps
 //!   `updatedAt`, so it never moves a chat in time.
-//! - **Export** writes into `<app data dir>/exports/` only, under a name made here from the
-//!   title and the time (never a path from the page), and never overwrites a file. JSON is the
-//!   chat file byte for byte; Markdown is the text the page formats (`chat/exportfmt.js`).
-//!   There is no save dialog (the app has no dialog plugin, by design).
-//! - **Delete all** wants LOCAL's confirmation text and refuses while a reply is running.
+//! - **Export** writes into `<app data dir>/exports/` by default, or (S3, D13) into a folder the
+//!   owner picks in the system folder dialog, opened from Rust (the page never sends a path; the
+//!   folder is checked by `data::picker::check_chosen`). The name is made here from the title
+//!   and the time, and a file is never overwritten. JSON is the chat file byte for byte;
+//!   Markdown is the text the page formats (`chat/exportfmt.js`).
+//! - **Delete all** wants LOCAL's confirmation text and refuses while a reply is running. Since
+//!   S3 every chat goes into the trash (each with its files), kept for 30 days.
 
 use super::{ChatService, NOT_FOUND, SummaryDto, check_chat_id, lock, store_error, summary_of};
 use crate::chat::request_body;
@@ -74,8 +76,45 @@ impl ChatService {
     /// Saves an export of a chat into the exports folder. `format` is `json` (the chat file
     /// as stored; `text` must be absent) or `markdown` (`text` is the page's Markdown).
     /// Returns `{ path, folder, name, bytes, text? }`; `text` is the JSON for a JSON export.
+    #[cfg(test)]
     pub fn export(&self, id: &str, format: &str, text: Option<&str>) -> Result<Value, String> {
+        self.export_to(id, format, text, false)
+    }
+
+    /// [`Self::export`]; with `choose`, the owner first picks the folder in the system dialog
+    /// (starting in the exports folder). Cancelling returns `{ cancelled: true }`.
+    pub fn export_to(
+        &self,
+        id: &str,
+        format: &str,
+        text: Option<&str>,
+        choose: bool,
+    ) -> Result<Value, String> {
+        use crate::data::picker::{Purpose, check_chosen, title_for};
         check_chat_id(id)?;
+        let folder = if choose {
+            let picker = self
+                .picker
+                .as_ref()
+                .ok_or("Choosing a folder is not available here")?;
+            let exports = self.exports_dir();
+            let Some(picked) =
+                picker.pick(Purpose::Export, title_for(Purpose::Export), Some(&exports))
+            else {
+                return Ok(json!({ "cancelled": true }));
+            };
+            let ok = check_chosen(
+                &picked,
+                Purpose::Export,
+                &self.data_dir,
+                &exports,
+                &self.backups_dir,
+            )?;
+            self.chosen.add(&ok);
+            ok
+        } else {
+            self.exports_dir()
+        };
         let chat = self
             .store
             .get(id)
@@ -101,9 +140,8 @@ impl ChatService {
             ("markdown", None) => return Err("A Markdown export needs its text".to_owned()),
             _ => return Err("Format must be one of: markdown, json".to_owned()),
         };
-        let folder = self.exports_dir();
         std::fs::create_dir_all(&folder)
-            .map_err(|e| format!("Could not create the exports folder: {e}"))?;
+            .map_err(|e| format!("Could not create the export folder: {e}"))?;
         let base = export_name(chat.title(), &now_iso(), ext);
         let mut path = folder.join(&base);
         let mut n = 2;
@@ -130,11 +168,10 @@ impl ChatService {
         if !lock(&self.running).is_empty() {
             return Err("Stop the running reply first".to_owned());
         }
-        let deleted = self.store.delete_all().map_err(store_error)?;
+        let deleted = self.trash.move_all(&self.store, &self.uploads)?;
+        // S2b: session permissions die with the chats (a restored chat starts from the default).
         self.permissions.forget_all_chats();
-        // The chats are gone either way; a file that could not be removed is only disk space.
-        let _ = self.uploads.delete_all_sent();
-        Ok(json!({ "deleted": deleted }))
+        Ok(json!({ "deleted": deleted, "trashed": true }))
     }
 
     /// Chat files the list had to leave out (S1a, review 02 D5), for Settings › Data:
