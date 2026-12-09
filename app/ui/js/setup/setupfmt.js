@@ -196,6 +196,9 @@ export function modelFit(model, gpu) {
 /** "Balanced" leaves this share of the card for a longer chat (a bigger context). */
 export const BALANCED_SHARE = 0.75;
 
+/** "Light" is clearly smaller than the pick above it: at most this share of its size. */
+export const LIGHT_SHARE = 0.6;
+
 /**
  * The three choices to offer: { cpuOnly, tiers: [{ id, model, fit }], recommended } with the
  * tiers in the order shown (light, balanced in the middle, best or alt) and `recommended` the
@@ -204,7 +207,9 @@ export const BALANCED_SHARE = 0.75;
  *
  * With a graphics card: of the models that fit it (and the computer's memory), Best is the
  * largest; Balanced the largest that still leaves a quarter of the card free, preferring an
- * all-rounder over a light model; Light the largest light model no bigger than Balanced.
+ * all-rounder over a light model; Light the largest light model at most LIGHT_SHARE of
+ * Balanced's size (else any light model smaller than Balanced), so "fast and light" is never
+ * the same size as the recommended one.
  * Without one (no NVIDIA reading): the catalogue's three CPU picks that the memory allows.
  */
 export function pickTiers(catalog, { gpu, ramBytes }) {
@@ -233,7 +238,11 @@ export function pickTiers(catalog, { gpu, ramBytes }) {
   const roomy = (m) => m !== best && needBytes(m) <= card.total * BALANCED_SHARE;
   const balanced = fitting.find((m) => roomy(m) && m.tier !== 'light') ?? fitting.find(roomy) ?? null;
   const top = balanced ?? best;
-  const light = fitting.find((m) => m.tier === 'light' && m !== best && m !== balanced && top && m.sizeBytes <= top.sizeBytes) ?? null;
+  const lightCandidate = (m) => m.tier === 'light' && m !== best && m !== balanced && top;
+  const light =
+    fitting.find((m) => lightCandidate(m) && m.sizeBytes <= top.sizeBytes * LIGHT_SHARE) ??
+    fitting.find((m) => lightCandidate(m) && m.sizeBytes < top.sizeBytes) ??
+    null;
   const tiers = [];
   if (light) tiers.push({ id: 'light', model: light, fit: modelFit(light, gpu) });
   if (balanced) tiers.push({ id: 'balanced', model: balanced, fit: modelFit(balanced, gpu) });

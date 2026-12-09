@@ -165,13 +165,20 @@ test('three tiers follow the graphics card, Balanced in the middle and recommend
   // A 10 GB card (with other models loaded now: judged on the whole card).
   const ten = pickTiers(CATALOG, { gpu: gpu(10, 7.2), ramBytes: 32 * GIB });
   assert.equal(ten.cpuOnly, false);
-  assert.deepEqual(tagsOf(ten), ['light=gemma4:e4b', 'balanced=qwen3.5:9b', 'best=gemma4:12b']);
+  assert.deepEqual(tagsOf(ten), ['light=qwen3.5:4b', 'balanced=qwen3.5:9b', 'best=gemma4:12b']);
   assert.equal(ten.recommended, 'qwen3.5:9b');
   for (const t of ten.tiers) assert.equal(t.fit.level, 'fits', t.model.tag);
+  // "Fast and light" is clearly smaller than the recommended pick on every card.
+  for (const g of [4, 8, 10, 16, 24]) {
+    const p = pickTiers(CATALOG, { gpu: gpu(g), ramBytes: 64 * GIB });
+    const light = p.tiers.find((t) => t.id === 'light');
+    const bal = p.tiers.find((t) => t.id === 'balanced');
+    if (light && bal) assert.ok(light.model.sizeBytes < bal.model.sizeBytes, `${g} GB: light ${light.model.tag} vs ${bal.model.tag}`);
+  }
   const eight = pickTiers(CATALOG, { gpu: gpu(8), ramBytes: 16 * GIB });
-  assert.deepEqual(tagsOf(eight), ['light=qwen3.5:4b', 'balanced=gemma4:e2b', 'best=qwen3.5:9b']);
+  assert.deepEqual(tagsOf(eight), ['light=qwen3.5:2b', 'balanced=gemma4:e2b', 'best=qwen3.5:9b']);
   const sixteen = pickTiers(CATALOG, { gpu: gpu(16), ramBytes: 32 * GIB });
-  assert.deepEqual(tagsOf(sixteen), ['light=gemma4:e4b', 'balanced=gemma4:12b', 'best=gpt-oss:20b']);
+  assert.deepEqual(tagsOf(sixteen), ['light=gemma4:e2b', 'balanced=gemma4:12b', 'best=gpt-oss:20b']);
   const big = pickTiers(CATALOG, { gpu: gpu(24), ramBytes: 64 * GIB });
   assert.equal(big.tiers.at(-1).model.tag, 'gemma4:31b', 'the largest model fits a 24 GB card');
   // The computer's memory limits too: 16 GB of RAM keeps the 32 GB models out.

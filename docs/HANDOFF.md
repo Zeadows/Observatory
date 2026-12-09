@@ -57,8 +57,9 @@ self-test), `37a7a5e` (the UI), `d89bea6` (docs), then the review-fix commits.
   (19 GB). Sizes are the default tag's download ("about"). Licence stated only for gpt-oss
   (Apache 2.0, on its page); the others say "Licence: see the model page" with the link. Never a
   cloud or MLX tag (a test checks). The fit logic (`pickTiers` in `setupfmt.js`, judged on the
-  whole card) offers three: a 10 GB card gets gemma4:e4b / **qwen3.5:9b** / gemma4:12b, 16 GB
-  gemma4:e4b / gemma4:12b / gpt-oss:20b, 24 GB gemma4:e4b / qwen3.6:27b / gemma4:31b; no NVIDIA
+  whole card) offers three: a 10 GB card gets qwen3.5:4b / **qwen3.5:9b** / gemma4:12b, 16 GB
+  gemma4:e2b / gemma4:12b / gpt-oss:20b, 24 GB gemma4:e4b / qwen3.6:27b / gemma4:31b ("light" is
+  at most 60% of the recommended pick's size, so it is never the same size; lead, after merge); no NVIDIA
   card gets qwen3.5:0.8b / **qwen3.5:2b** / llama3.2:3b (the `cpu` roles). Balanced is in the
   middle, marked Recommended and pre-selected.
   **Refresh each release:** open each tag's ollama.com/library page; copy the default size and
