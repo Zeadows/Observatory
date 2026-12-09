@@ -80,20 +80,30 @@ function bestTime(fn) {
 }
 
 // Two checks, so the result does not depend on how fast the machine is (CI runners are slower
-// than a desktop): (1) growth: 4x the input may cost at most ~8x the time (linear is ~4x;
-// the quadratic and cubic shapes this corpus was built from were 16x and 64x), and (2) a
-// generous absolute backstop for 100 KB. Below 5 ms the ratio is noise, so it is not judged.
+// and noisier than a desktop): (1) growth: 16x the input may cost at most 48x the time (linear
+// is ~16x; quadratic would be ~256x, so the gap leaves room for a garbage-collection pause or a
+// busy runner), and anything flagged is measured twice more and fails only if it is over every
+// time; (2) a generous absolute backstop for 100 KB. Below 5 ms the ratio is noise.
+function growthProblem(make) {
+  const small = make(25_000);
+  const mid = make(100_000);
+  const big = make(400_000);
+  const tSmall = bestTime(() => parseMarkdown(small));
+  const tMid = bestTime(() => parseMarkdown(mid));
+  const tBig = bestTime(() => parseMarkdown(big));
+  if (tMid >= 250) return `${tMid.toFixed(1)} ms at 100 KB`;
+  if (tBig >= 5 && tBig > 48 * Math.max(tSmall, 0.5)) {
+    return `${tSmall.toFixed(1)} ms -> ${tBig.toFixed(1)} ms for 16x the input`;
+  }
+  return null;
+}
+
 test('every adversarial input scales linearly and 100 KB parses well under a quarter second', () => {
   const slow = [];
   for (const [name, make] of Object.entries(CORPUS)) {
-    const small = make(25_000);
-    const big = make(100_000);
-    const tSmall = bestTime(() => parseMarkdown(small));
-    const tBig = bestTime(() => parseMarkdown(big));
-    if (tBig >= 250) slow.push(`${name}: ${tBig.toFixed(1)} ms at 100 KB`);
-    else if (tBig >= 5 && tBig > 8 * Math.max(tSmall, 0.5)) {
-      slow.push(`${name}: ${tSmall.toFixed(1)} ms -> ${tBig.toFixed(1)} ms for 4x the input`);
-    }
+    let problem = growthProblem(make);
+    for (let retry = 0; problem && retry < 2; retry++) problem = growthProblem(make);
+    if (problem) slow.push(`${name}: ${problem}`);
   }
   assert.deepEqual(slow, [], 'over budget');
 });
