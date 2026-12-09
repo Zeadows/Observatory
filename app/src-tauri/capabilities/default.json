@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: core events plus Observatory's own commands (telemetry, chat, settings, diagnostics, open_external for checked web links, open_folder for Observatory's own folders, uploads for attachments, skills, Developer mode folders and file picker, the permission engine's commands (profiles, ask, saved rules), and since S3 backup, restore and the trash). Folders are chosen, and permission raises confirmed, in native dialogs opened from Rust, so no dialog or fs permission is granted here. No shell, fs or http plugins.",
+  "description": "Main window: core events plus Observatory's own commands (telemetry, chat, settings, diagnostics, open_external for checked web links, open_folder for Observatory's own folders, uploads for attachments, skills, Developer mode folders and file picker, the permission engine's commands (profiles, ask, saved rules), since S3 backup, restore and the trash, and since S8a the Local AI On/Off control, the setup's system check and model downloads through Ollama's loopback API). Folders are chosen, and permission raises confirmed, in native dialogs opened from Rust, so no dialog or fs permission is granted here. No shell, fs or http plugins.",
   "windows": ["main"],
   "permissions": [
     "core:event:default",
@@ -81,6 +81,12 @@
     "allow-permission-set-profile",
     "allow-permission-set-ask",
     "allow-permission-rule-remove",
-    "allow-permission-rules-reset"
+    "allow-permission-rules-reset",
+    "allow-local-ai-status",
+    "allow-local-ai-start",
+    "allow-local-ai-stop",
+    "allow-setup-check",
+    "allow-models-pull",
+    "allow-models-pull-cancel"
   ]
 }

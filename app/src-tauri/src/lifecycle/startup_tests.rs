@@ -306,6 +306,36 @@ fn every_fault_has_a_log_line_with_its_kind_and_path() {
     );
 }
 
+#[test]
+fn s8a_first_run_means_no_settings_file_and_no_chats() {
+    // A brand-new folder: first run.
+    let case = Case::new();
+    assert!(case.start().status.first_run);
+
+    // A settings file (even one only saying `setup: "skip"`): not a first run.
+    let case = Case::new();
+    fs::create_dir_all(case.data()).unwrap();
+    fs::write(case.paths().settings, r#"{"setup": "skip"}"#).unwrap();
+    assert!(!case.start().status.first_run);
+
+    // Chats but no settings (an older copy or a restore): not a first run.
+    let case = Case::new();
+    fs::create_dir_all(case.paths().chats).unwrap();
+    fs::write(case.paths().chats.join("abc.json"), "{}").unwrap();
+    assert!(!case.start().status.first_run);
+
+    // Other files in the chats folder don't count.
+    let case = Case::new();
+    fs::create_dir_all(case.paths().chats).unwrap();
+    fs::write(case.paths().chats.join("notes.txt"), "x").unwrap();
+    assert!(case.start().status.first_run);
+
+    // A fatal start is never a first run.
+    let case = Case::new();
+    fs::write(case.data(), "not a folder").unwrap();
+    assert!(!case.start().status.first_run);
+}
+
 /// The self-tests and these tests never open a folder dialog.
 fn no_picker() -> std::sync::Arc<dyn crate::data::picker::FolderPicker> {
     std::sync::Arc::new(crate::data::picker::NoPicker)

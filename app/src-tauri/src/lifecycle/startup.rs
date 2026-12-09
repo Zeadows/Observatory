@@ -115,6 +115,23 @@ pub struct StartupStatus {
     pub warnings: Vec<Fault>,
     /// The folder the log is really in (the fallback one when `<data>/logs` could not be used).
     pub log_dir: Option<String>,
+    /// S8a: nothing was here before this start (no settings file and no chats), so the page
+    /// opens the setup. Worked out before anything writes `settings.json`.
+    pub first_run: bool,
+}
+
+/// S8a: a first run has no settings file and no chat files yet. An unreadable chats folder
+/// counts as not a first run (something is there).
+pub fn is_first_run(paths: &AppPaths) -> bool {
+    if fs::symlink_metadata(&paths.settings).is_ok() {
+        return false;
+    }
+    match fs::read_dir(&paths.chats) {
+        Ok(entries) => !entries
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().ends_with(".json")),
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    }
 }
 
 const NOTHING_CHANGED: &str = "Nothing was deleted or changed.";
@@ -325,6 +342,8 @@ pub struct Services {
     pub settings_state: SettingsState,
     pub side: SideChatState,
     pub data: DataState,
+    /// S8a: the settings store, for the Local AI service built in `main.rs`.
+    pub settings: Arc<SettingsStore>,
 }
 
 impl Services {
@@ -400,6 +419,7 @@ impl Services {
             settings_state,
             side,
             data: DataState::new(usage, import, safety),
+            settings,
         })
     }
 }
@@ -481,6 +501,7 @@ pub fn start(
         Err(fatal) => status.fatal = Some(fatal),
     }
     status.warnings.extend(check_settings(&paths.settings));
+    status.first_run = status.fatal.is_none() && is_first_run(&paths);
     let services = if status.fatal.is_none() {
         match Services::open(&paths, client, &logger, home, picker, confirmer) {
             Ok(s) => Some(s),

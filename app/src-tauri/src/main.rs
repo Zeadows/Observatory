@@ -39,6 +39,7 @@ mod diag;
 mod events;
 mod external;
 mod lifecycle;
+mod local_ai;
 mod paths;
 mod permissions;
 mod preview;
@@ -60,7 +61,7 @@ use observatory_ollama::OllamaClient;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{Manager, RunEvent, WindowEvent};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 /// How long self-test waits for the page before giving up (idle measurement time is added).
 /// The chat self-test's page reports after about 10.5 s on the development machine (S5 with
@@ -194,6 +195,13 @@ fn main() {
             permissions::bridge::permission_set_ask,
             permissions::bridge::permission_rule_remove,
             permissions::bridge::permission_rules_reset,
+            // S8a: the Local AI control, the setup's system check and model downloads.
+            local_ai::bridge::local_ai_status,
+            local_ai::bridge::local_ai_start,
+            local_ai::bridge::local_ai_stop,
+            local_ai::bridge::setup_check,
+            local_ai::bridge::models_pull,
+            local_ai::bridge::models_pull_cancel,
         ])
         .register_uri_scheme_protocol(preview::bridge::scheme(), preview::bridge::protocol)
         .on_window_event(|window, event| {
@@ -301,6 +309,26 @@ fn main() {
                         started_up.status.warnings.push(fault);
                     }
                 }
+                // S8a: Local AI. Its state changes reach the page as the `local-ai` event.
+                let emitter = handle.clone();
+                let local_ai = local_ai::build(
+                    client.clone(),
+                    Arc::clone(&services.settings),
+                    app.path().local_data_dir().ok(),
+                    app.path().home_dir().ok(),
+                    setup_env.is_some(),
+                    Box::new(move |status| {
+                        let _ = emitter.emit("local-ai", status);
+                    }),
+                );
+                // "Start local AI when Observatory opens" (never in the self-tests).
+                if setup_env.is_none() && local_ai.start_on_open() {
+                    let starter = Arc::clone(&local_ai);
+                    std::thread::spawn(move || {
+                        starter.start();
+                    });
+                }
+                app.manage(local_ai::bridge::LocalAiState::new(local_ai));
                 app.manage(services.chat);
                 app.manage(services.settings_state);
                 app.manage(services.side);
@@ -379,6 +407,17 @@ fn main() {
                     side.as_ref().map(|s| s.service()).as_deref(),
                     telemetry.as_ref().map(|t| t.inner()),
                 );
+                // S8a: only an Ollama that Observatory started is stopped (or left running).
+                if let Some(local_ai) = app.try_state::<local_ai::bridge::LocalAiState>() {
+                    let service = local_ai.service();
+                    let did = service.supervisor().shutdown(service.stop_on_close());
+                    applog::event(
+                        applog::Level::Info,
+                        "local-ai",
+                        "shutdown",
+                        &[("ollama", did.into())],
+                    );
+                }
                 if let Some(root) = &cleanup_root {
                     diag::selftest::remove_root(root);
                 }

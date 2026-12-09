@@ -92,6 +92,13 @@ const COMMANDS: &[&str] = &[
     "permission_set_ask",
     "permission_rule_remove",
     "permission_rules_reset",
+    // S8a: the Local AI control, the setup's system check and model downloads
+    "local_ai_status",
+    "local_ai_start",
+    "local_ai_stop",
+    "setup_check",
+    "models_pull",
+    "models_pull_cancel",
 ];
 
 /// Copies the page (`app/ui`) into `gen/ui`, leaving out `app/ui/tests`, so the tests and their
