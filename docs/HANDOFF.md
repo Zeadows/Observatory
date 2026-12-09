@@ -1,8 +1,15 @@
 # Handoff — Observatory Rust app
 
-Last updated 2026-12-09. Active branch `phase0-tauri-spike` (see Branches below; `master` is
+Last updated 2026-12-09 (S7a). Active branch `phase0-tauri-spike` (see Branches below; `master` is
 untouched). Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
+
+**Docs map:** how it fits together `docs/ARCHITECTURE.md`; adding a Tauri command
+`docs/ADDING-A-COMMAND.md`; releases `docs/RELEASING.md`; the command shapes
+`docs/architecture/2026-12-09-phase2c-chat-contract.md`; designs not yet built: web search
+`docs/architecture/2026-12-09-d18-search-design.md`, MCP
+`docs/architecture/2026-12-09-d20-mcp-design.md`; the review programme
+`docs/review/2026-12-09/` (plan, decisions, ledger).
 
 ## Done (audit stages 0–3)
 
@@ -80,6 +87,38 @@ Decisions D1, D8 and D13; contract doc section "Stage S1b".
   9.98 % shown (Monitor drawing) / 2.28 % paused. Single runs, WebView noise is large.
 - **Needs the owner (not checkable headlessly):** double-launch focus in a real session,
   pausing on a real minimise/restore, and the fatal error page in a real window.
+
+**2026-12-09: Stage S7a (documentation, design notes, egui retirement) built in a worktree,
+not merged.** Plan section 7, Wave 5; D18, D20, D7. No new crates or npm packages.
+- **New docs:** `docs/ARCHITECTURE.md` (crates, process, webview and bridge, data folder,
+  chat format, permissions, provider, event log and logs, self-tests, gate, installer),
+  `docs/ADDING-A-COMMAND.md` (the eleven steps, checked against `chat_version_switch`),
+  `docs/architecture/2026-12-09-d18-search-design.md` (web search: provider-neutral
+  `SearchBackend`, SearXNG first, off by default, resolve-check-pin against SSRF and DNS
+  rebinding, untrusted content, no tool escalation, "What was sent", settings, tests, 8 open
+  questions) and `docs/architecture/2026-12-09-d20-mcp-design.md` (local MCP: per-server and
+  per-tool approval, hashed executables, cleared environment, job objects, time limits and
+  cancel, capability mapping, D19 logging, tests, 7 open questions). Design only: nothing
+  built.
+- **egui retired** (`docs/architecture/2026-12-09-egui-retirement.md`, "Outcome"). Stage 2
+  moved the core's 30 tests to `crates/observatory-core/tests/` (core 13 → 43 tests); stage 3
+  made the root `Cargo.toml` a virtual workspace and deleted `src/` and `tests/` (23 egui-only
+  tests dropped). Tag `rollback/pre-egui-removal` is the last commit with the egui crate.
+  Rust tests 602 → 579 listed (574 passed, 5 ignored). `Cargo.lock` 655 → 459 packages (lock
+  refreshed with `cargo update --workspace --offline`, no version changed). Shipped list 248 →
+  247 crates (`libm` left; it came in only through a feature the egui crate unified).
+  `release_tests.rs` now checks every workspace member read from the manifest. CI and
+  `check.ps1` needed no change. **Owner note:** the retirement plan gated stage 3 on the
+  owner's acceptance of the Tauri Monitor in the real window; it was done on the lead's
+  instruction for the release stage and is one revertible commit.
+- **RELEASING.md** corrected: the version test now covers every workspace member; the virtual
+  root needs `-p observatory-app`; the offline-installer checksum step (`checksums.ps1`
+  replaces `SHA256SUMS.txt`, so the second line is added by hand).
+- **Open for the owner:** D18 questions (SearXNG only, plain HTTP to a home SearXNG, a paid
+  search API with a key, "always allow" for hosts, a web default profile, proxies, `web_fetch`
+  at all, the strict web-then-read rule) and D20 questions (Read and Network tools only at
+  first, per-tool allow, scripts and package runners, secrets in the environment, `rmcp` or
+  hand-written, real isolation later, remote servers).
 
 **2026-12-09: Stage S6a (performance and history) built in a worktree, not merged.**
 Report 04 F2/R2 and the branching item; contract doc section "Stage S6a". No new crates or npm
@@ -824,9 +863,9 @@ Residual risks left open:
 ```
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-cargo test --workspace --locked --offline          # 520 Rust tests, 5 ignored (2026-12-09, S2b branch with S3 + S4 merged, review fixes)
+cargo test --workspace --locked --offline          # 574 Rust tests pass, 5 ignored (2026-12-09, S7a, after the egui crate was retired)
 cargo test -p observatory-ollama --locked --offline -- --ignored live --nocapture   # read-only check of the real Ollama
-node --test "app/ui/tests/*.test.js"               # 192 UI tests; a directory arg fails on Node 24
+node --test "app/ui/tests/*.test.js"               # 265 UI tests (S7a); a directory arg fails on Node 24
 cargo build -p observatory-app --release --locked --offline
 OBSERVATORY_SELFTEST_OUT=<scratch>/st.json OBSERVATORY_SELFTEST_IDLE_SECS=30 target/release/observatory-app.exe
 ```
