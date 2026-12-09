@@ -13,7 +13,9 @@ pub mod service;
 pub mod supervisor;
 pub mod trust;
 
-#[cfg(test)]
+// S8b's tests need Windows (Authenticode, curl.exe, Microsoft's signed programs). S9: Linux has
+// no one-click install and checks ownership instead; its tests are in `tests.rs` (`mod linux`).
+#[cfg(all(test, windows))]
 mod s8b_tests;
 #[cfg(test)]
 mod tests;
@@ -27,6 +29,9 @@ use supervisor::{Launch, LaunchSpec, OnChange, Supervisor, Timing};
 /// native confirmation, see `permissions::service::set_allow_unsigned_ollama`).
 pub const ALLOW_UNSIGNED: &str = "allowUnsigned";
 
+/// S9: whether this system has the one-click Ollama install (Windows only).
+pub const ONE_CLICK_INSTALL: bool = cfg!(windows);
+
 /// The file in the logs folder that `ollama serve`'s output goes to when Observatory starts it.
 pub const OUTPUT_FILE: &str = "ollama-serve.log";
 
@@ -38,6 +43,9 @@ pub fn selftest_env(root: &std::path::Path) -> detect::Env {
         home: Some(root.join("home")),
         path: None,
         ollama_models: None,
+        // S9: never the real install places or the real service's unit.
+        install_paths: Vec::new(),
+        service: None,
     }
 }
 
@@ -67,6 +75,7 @@ pub fn build(
     };
     // S8b: On starts only an ollama.exe signed by Ollama Inc. (or, with "Allow an unsigned
     // Ollama" on, one with no signature at all). The setting is read at each start.
+    // S9, Linux: an ownership check instead (`trust.rs`); the setting doesn't apply there.
     let gate_settings = Arc::clone(&settings);
     let gate: supervisor::Gate = Box::new(move |exe, file| {
         let allow = gate_settings
@@ -78,7 +87,9 @@ pub fn build(
         Supervisor::new(client.clone(), launch, Timing::default(), on_change).with_gate(gate),
     );
     let service = service::LocalAiService::new(supervisor, client, settings, env);
-    Arc::new(match downloads.filter(|_| !selftest) {
+    // S9: no one-click install on Linux. Ollama's Linux installer needs the owner's password
+    // (sudo); the setup shows its command to copy instead and never runs it.
+    Arc::new(match downloads.filter(|_| !selftest && ONE_CLICK_INSTALL) {
         Some(dir) => service.with_installer(install::Installer::new(dir)),
         None => service,
     })

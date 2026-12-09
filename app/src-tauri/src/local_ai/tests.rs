@@ -28,11 +28,25 @@ use observatory_ollama::{OllamaClient, PullConfig};
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::net::{SocketAddr, TcpListener, TcpStream};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// No console window for helper programs on Windows; nothing to do elsewhere (S9).
+trait Quiet {
+    fn quiet(&mut self) -> &mut Self;
+}
+
+impl Quiet for Command {
+    fn quiet(&mut self) -> &mut Self {
+        #[cfg(windows)]
+        self.creation_flags(0x0800_0000);
+        self
+    }
+}
 
 const MODE: &str = "OBS_STANDIN_MODE";
 const ADDR: &str = "OBS_STANDIN_ADDR";
@@ -92,7 +106,7 @@ fn stand_in_ollama() {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .creation_flags(0x0800_0000)
+                .quiet()
                 .spawn()
                 .unwrap();
             std::fs::write(std::env::var(PIDFILE).unwrap(), child.id().to_string()).unwrap();
@@ -135,6 +149,9 @@ fn stand_in_ollama() {
             assert_eq!(sup.settle(Duration::from_secs(20)).state, "on");
             let pid = sup.child_id().unwrap();
             std::fs::write(std::env::var(PIDFILE).unwrap(), pid.to_string()).unwrap();
+            // S9, Linux: nothing can be left running; this "Observatory" just ends (no
+            // shutdown at all, as in a crash) and the kernel must end its Ollama.
+            #[cfg(not(target_os = "linux"))]
             assert_eq!(sup.shutdown(false), "left running");
             std::process::exit(0);
         }
@@ -151,7 +168,11 @@ fn stand_in_ollama() {
 fn free_addr() -> SocketAddr {
     use std::sync::atomic::{AtomicU32, Ordering};
     static NEXT: AtomicU32 = AtomicU32::new(0);
+    // S9: Linux hands out `:0` ports from 32768 up, so stay below that there.
+    #[cfg(not(target_os = "linux"))]
     let base = 20_000 + std::process::id() % 20_000;
+    #[cfg(target_os = "linux")]
+    let base = 10_000 + std::process::id() % 13_000;
     loop {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let port = u16::try_from(base + n % 9_000).expect("below 49152");
@@ -199,16 +220,59 @@ fn launch_of(spec: LaunchSpec) -> Launch {
     Launch::Find(Box::new(move || Some(spec.clone())))
 }
 
+#[cfg(windows)]
 fn running(pid: u32) -> bool {
     let out = Command::new("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .creation_flags(0x0800_0000)
+        .quiet()
         .output()
         .expect("tasklist");
     String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+}
+
+/// S9, Linux: running unless gone or a zombie (ended, waiting to be reaped).
+#[cfg(target_os = "linux")]
+fn running(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(')')
+            .is_some_and(|(_, rest)| !rest.trim_start().starts_with(['Z', 'X']))
+    })
+}
+
+/// Ends `pid` and every process it started, at once.
+fn kill_tree(pid: u32) {
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .quiet()
+        .status();
+    // Linux: the stand-ins Observatory starts lead their own process group.
+    #[cfg(target_os = "linux")]
+    // SAFETY: killpg only sends a signal.
+    unsafe {
+        libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+    }
+}
+
+/// Ends `pid` alone, at once.
+fn kill_one(pid: u32) {
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .quiet()
+        .status();
+    #[cfg(target_os = "linux")]
+    // SAFETY: kill only sends a signal.
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGKILL);
+    }
 }
 
 fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
@@ -287,7 +351,17 @@ fn an_ollama_started_outside_is_only_unloaded_never_stopped() {
     assert_eq!(off.state, "on", "it keeps running");
     assert_eq!(off.owner, Some("outside"));
     assert_eq!(off.unloaded, 2);
+    #[cfg(not(target_os = "linux"))]
     assert!(off.note.as_deref().unwrap().contains("Quit Ollama"));
+    // S9, Linux: usually the system service; the note says how, Observatory never runs it.
+    #[cfg(target_os = "linux")]
+    assert!(
+        off.note
+            .as_deref()
+            .unwrap()
+            .contains("systemctl stop ollama (it may ask for your password)"),
+        "{off:?}"
+    );
     let unloads: Vec<Value> = fake
         .requests
         .lock()
@@ -407,19 +481,24 @@ fn shutdown_stops_or_leaves_running_only_what_observatory_started() {
     sup.start();
     assert_eq!(sup.settle(Duration::from_secs(20)).state, "on");
     let pid = sup.child_id().unwrap();
-    assert_eq!(sup.shutdown(false), "left running");
-    drop(sup);
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(running(pid), "released: it outlives the supervisor");
-    assert!(answers(addr));
-    // Clean up the released stand-in.
-    let _ = Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(0x0800_0000)
-        .status();
-    wait_until("the released stand-in is cleaned up", || !running(pid));
+    #[cfg(not(target_os = "linux"))]
+    {
+        assert_eq!(sup.shutdown(false), "left running");
+        drop(sup);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(running(pid), "released: it outlives the supervisor");
+        assert!(answers(addr));
+        // Clean up the released stand-in.
+        kill_tree(pid);
+        wait_until("the released stand-in is cleaned up", || !running(pid));
+    }
+    // S9, Linux: it can't outlive Observatory, so "stop on close" off still stops it properly.
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(sup.shutdown(false), "stopped");
+        wait_until("the stand-in ends", || !running(pid));
+        assert!(!answers(addr));
+    }
 }
 
 #[test]
@@ -429,12 +508,7 @@ fn a_crash_after_start_shows_failed() {
     sup.start();
     assert_eq!(sup.settle(Duration::from_secs(20)).state, "on");
     let pid = sup.child_id().unwrap();
-    let _ = Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/F"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(0x0800_0000)
-        .status();
+    kill_one(pid);
     wait_until("the stand-in is gone", || !running(pid));
     let s = sup.status();
     assert_eq!(s.state, "failed", "{s:?}");
@@ -491,6 +565,7 @@ fn an_ollama_that_answers_after_our_start_ended_is_not_claimed_as_ours() {
 }
 
 #[test]
+#[cfg(not(target_os = "linux"))]
 fn an_ollama_left_running_at_exit_outlives_observatory_and_keeps_writing_its_log() {
     let addr = free_addr();
     let dir = TempDir::new();
@@ -504,7 +579,7 @@ fn an_ollama_left_running_at_exit_outlives_observatory_and_keeps_writing_its_log
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(0x0800_0000)
+        .quiet()
         .status()
         .expect("the stand-in app");
     assert!(status.success(), "the stand-in app: {status:?}");
@@ -519,12 +594,7 @@ fn an_ollama_left_running_at_exit_outlives_observatory_and_keeps_writing_its_log
     let alive = running(pid);
     let answering = answers(addr);
     let size_now = std::fs::metadata(&out).unwrap().len();
-    let _ = Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(0x0800_0000)
-        .status();
+    kill_tree(pid);
     wait_until("the left-running stand-in is cleaned up", || !running(pid));
     assert!(alive, "it outlived Observatory");
     assert!(answering, "it still answers");
@@ -534,6 +604,53 @@ fn an_ollama_left_running_at_exit_outlives_observatory_and_keeps_writing_its_log
     );
     let text = std::fs::read_to_string(&out).unwrap();
     assert!(text.contains("chatty line") && text.contains("chatty warning"));
+}
+
+/// S9, Linux: an Ollama Observatory started ends when Observatory ends, even when Observatory
+/// ends without shutting down (here it just exits; a crash is the same to the kernel).
+#[test]
+#[cfg(target_os = "linux")]
+fn an_ollama_observatory_started_ends_with_observatory_on_linux() {
+    let addr = free_addr();
+    let dir = TempDir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let pidfile = dir.0.join("ollama.pid");
+    let out = dir.0.join("logs").join("ollama-serve.log");
+    let status = stand_in_command("app")
+        .env(ADDR, addr.to_string())
+        .env(OUT, &out)
+        .env(PIDFILE, &pidfile)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("the stand-in app");
+    assert!(status.success(), "the stand-in app: {status:?}");
+    let pid: u32 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let gone = {
+        let until = Instant::now() + Duration::from_secs(15);
+        loop {
+            if !running(pid) {
+                break true;
+            }
+            if Instant::now() >= until {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    if !gone {
+        kill_tree(pid);
+    }
+    assert!(
+        gone,
+        "the Ollama of an Observatory that ended is still running"
+    );
+    assert!(!answers(addr));
 }
 
 #[test]
@@ -743,18 +860,23 @@ fn the_check_reports_ollama_the_models_folder_and_no_install_button() {
     assert_eq!(check["ollama"]["version"], "0.9.1");
     assert_eq!(check["ollama"]["owner"], "outside");
     assert_eq!(check["models"]["source"], "default");
+    #[cfg(windows)]
     assert!(
         check["models"]["drive"]
             .as_str()
             .is_some_and(|d| d.len() == 2 && d.ends_with(':')),
         "{check}"
     );
+    // S9: Linux has no drive letters.
+    #[cfg(not(windows))]
+    assert_eq!(check["models"]["drive"], Value::Null, "{check}");
     assert!(
         check["models"]["folder"]
             .as_str()
             .unwrap()
-            .ends_with(r".ollama\models")
+            .ends_with(&format!(".ollama{}models", std::path::MAIN_SEPARATOR))
     );
+    assert_eq!(check["platform"], crate::diag::bridge::PLATFORM);
     assert!(check["models"]["freeBytes"].as_u64().unwrap() > 0);
     assert_eq!(check["canInstallOllama"], false);
     assert_eq!(check["otherApps"], json!([]));
@@ -772,6 +894,7 @@ fn path_of(dirs: &[PathBuf]) -> Option<OsString> {
 }
 
 #[test]
+#[cfg(windows)]
 fn ollama_is_found_in_its_install_folder_first_then_on_path() {
     let dir = TempDir::new();
     let lad = dir.0.join("lad");
@@ -804,6 +927,7 @@ fn ollama_is_found_in_its_install_folder_first_then_on_path() {
 }
 
 #[test]
+#[cfg(windows)]
 fn the_models_folder_is_where_ollama_downloads_ollama_models_then_the_default() {
     let home = PathBuf::from(r"C:\Users\someone");
     let mut env = Env {
@@ -829,6 +953,7 @@ fn the_models_folder_is_where_ollama_downloads_ollama_models_then_the_default() 
 }
 
 #[test]
+#[cfg(windows)]
 fn free_space_asks_the_nearest_existing_folder() {
     let dir = TempDir::new();
     assert!(detect::free_bytes(&dir.0.join("not").join("yet")).unwrap() > 0);
@@ -839,6 +964,7 @@ fn free_space_asks_the_nearest_existing_folder() {
 }
 
 #[test]
+#[cfg(windows)]
 fn other_local_ai_apps_are_found_by_install_path_only() {
     let dir = TempDir::new();
     let lad = dir.0.join("lad");
@@ -856,4 +982,310 @@ fn other_local_ai_apps_are_found_by_install_path_only() {
     env.local_app_data = None;
     std::fs::create_dir_all(dir.0.join("home").join(".lmstudio")).unwrap();
     assert_eq!(detect::other_apps(&env), ["LM Studio", "llama.cpp server"]);
+}
+
+// ---- S9: Linux detection ----
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+    use crate::local_ai::detect::ServiceModels;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn program(p: &Path) {
+        touch(p);
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn ollama_is_found_in_its_install_places_first_then_on_path() {
+        let dir = TempDir::new();
+        let usr_local = dir.0.join("usr-local").join("ollama");
+        let usr = dir.0.join("usr").join("ollama");
+        let on_path = dir.0.join("bin");
+        program(&on_path.join("ollama"));
+        let mut env = Env {
+            // Windows' install folder means nothing here, even when set.
+            local_app_data: Some(dir.0.join("lad")),
+            path: path_of(&[PathBuf::from("."), PathBuf::from("rel"), on_path.clone()]),
+            install_paths: vec![usr_local.clone(), usr.clone()],
+            ..Env::default()
+        };
+        program(
+            &dir.0
+                .join("lad")
+                .join("Programs")
+                .join("Ollama")
+                .join("ollama"),
+        );
+        let found = detect::find_ollama(&env).unwrap();
+        assert_eq!(found.by, detect::FoundBy::Path);
+        assert_eq!(found.exe, on_path.join("ollama").canonicalize().unwrap());
+
+        program(&usr);
+        let found = detect::find_ollama(&env).unwrap();
+        assert_eq!(
+            found,
+            detect::Found {
+                exe: usr.canonicalize().unwrap(),
+                by: detect::FoundBy::InstallFolder
+            }
+        );
+        program(&usr_local);
+        assert_eq!(
+            detect::find_ollama(&env).unwrap().exe,
+            usr_local.canonicalize().unwrap()
+        );
+
+        // A link named ollama to a program with another name is not Ollama; a folder named
+        // ollama, a relative path and nothing at all aren't either. Names are case-sensitive.
+        env.install_paths.clear();
+        std::fs::remove_file(on_path.join("ollama")).unwrap();
+        program(&dir.0.join("other").join("not-ollama"));
+        std::os::unix::fs::symlink(
+            dir.0.join("other").join("not-ollama"),
+            on_path.join("ollama"),
+        )
+        .unwrap();
+        assert_eq!(detect::find_ollama(&env), None);
+        std::fs::remove_file(on_path.join("ollama")).unwrap();
+        program(&on_path.join("Ollama"));
+        assert_eq!(detect::find_ollama(&env), None);
+        std::fs::create_dir_all(on_path.join("ollama")).unwrap();
+        assert_eq!(detect::find_ollama(&env), None);
+        assert_eq!(detect::verify_exe(Path::new("ollama")), None);
+        assert_eq!(detect::EXE, "ollama");
+    }
+
+    fn owner_check(exe: &Path, me: u32) -> Result<(), String> {
+        let file = std::fs::File::open(exe).unwrap();
+        crate::local_ai::trust::check_ollama_owner(exe, &file, me)
+    }
+
+    fn mode(p: &Path, bits: u32) {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(bits)).unwrap();
+    }
+
+    #[test]
+    fn on_starts_only_an_ollama_of_root_or_this_user_that_no_one_else_can_change() {
+        use crate::local_ai::trust;
+        let dir = TempDir::new();
+        let exe = dir.0.join("ollama");
+        program(&exe);
+        // SAFETY: geteuid cannot fail.
+        let me = unsafe { libc::geteuid() };
+        assert_eq!(owner_check(&exe, me), Ok(()));
+        // The real gate says the same, and "Allow an unsigned Ollama" changes nothing.
+        for allow in [false, true] {
+            let file = std::fs::File::open(&exe).unwrap();
+            assert_eq!(trust::check_ollama_exe(&exe, &file, allow), Ok(false));
+        }
+        mode(&exe, 0o700);
+        assert_eq!(owner_check(&exe, me), Ok(()), "read-only to others is fine");
+
+        let refused = |e: String, why: &str| {
+            assert!(e.contains(why), "{e}");
+            assert!(e.contains(trust::OWNERSHIP_RULE), "{e}");
+            assert!(e.contains("ollama.com/download/linux"), "{e}");
+        };
+        for bits in [0o775, 0o757, 0o777, 0o4777] {
+            mode(&exe, bits);
+            refused(
+                owner_check(&exe, me).unwrap_err(),
+                "can be changed by other accounts",
+            );
+            let file = std::fs::File::open(&exe).unwrap();
+            assert!(
+                trust::check_ollama_exe(&exe, &file, true).is_err(),
+                "{bits:o}"
+            );
+        }
+        mode(&exe, 0o755);
+        // Another account's program (seen as another user would see this one). Root's always
+        // passes, so this only means something when the tests don't run as root.
+        if me != 0 {
+            refused(
+                owner_check(&exe, me + 1).unwrap_err(),
+                "belongs to another account",
+            );
+        }
+        // A relative path or something that isn't a regular file is refused.
+        let file = std::fs::File::open(&exe).unwrap();
+        refused(
+            trust::check_ollama_owner(Path::new("ollama"), &file, me).unwrap_err(),
+            "is not a full path",
+        );
+        let folder = dir.0.join("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        refused(
+            owner_check(&folder, me).unwrap_err(),
+            "is not a regular file",
+        );
+    }
+
+    #[test]
+    fn the_supervisor_never_starts_a_program_others_can_change() {
+        use super::super::supervisor::{Launch, LaunchSpec, Supervisor, Timing};
+        let dir = TempDir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let exe = dir.0.join("ollama");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        mode(&exe, 0o777);
+        // Port 9 (discard) on loopback: nothing answers, so On really tries to start it.
+        let addr: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let spec = LaunchSpec::ollama_serve(exe.clone());
+        let sup = Arc::new(
+            Supervisor::new(
+                OllamaClient::new(addr).unwrap(),
+                Launch::Find(Box::new(move || Some(spec.clone()))),
+                Timing::default(),
+                Box::new(|_| {}),
+            )
+            .with_gate(Box::new(|exe, file| {
+                crate::local_ai::trust::check_ollama_exe(exe, file, true).map(|_| ())
+            })),
+        );
+        let status = sup.start();
+        assert_eq!(status.state, "failed", "{status:?}");
+        assert!(
+            status
+                .reason
+                .as_deref()
+                .unwrap()
+                .contains("can be changed by other accounts"),
+            "{status:?}"
+        );
+        assert_eq!(sup.child_id(), None, "nothing was started");
+    }
+
+    /// The checked file itself is what runs (through `/proc/self/fd`), under its real name.
+    #[test]
+    fn on_runs_the_checked_file_under_its_own_name() {
+        let addr = free_addr();
+        let (sup, _) = supervisor(addr, launch_of(spec("serve", addr, None)), fast());
+        sup.start();
+        assert_eq!(sup.settle(Duration::from_secs(20)).state, "on");
+        let pid = sup.child_id().unwrap();
+        let exe = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap();
+        assert_eq!(
+            exe,
+            std::env::current_exe().unwrap().canonicalize().unwrap()
+        );
+        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap();
+        let arg0 = cmdline.split(|b| *b == 0).next().unwrap();
+        assert_eq!(
+            Path::new(std::ffi::OsStr::from_bytes(arg0)),
+            std::env::current_exe().unwrap()
+        );
+        assert_eq!(sup.stop().state, "off");
+    }
+
+    #[test]
+    fn the_service_unit_says_where_its_models_are_or_that_it_cannot_tell() {
+        let t = |texts: &[&str]| {
+            detect::service_models(&texts.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
+        };
+        // Ollama's install script's unit.
+        let unit = "[Unit]\nDescription=Ollama Service\n\n[Service]\nExecStart=/usr/local/bin/ollama serve\nUser=ollama\nGroup=ollama\nRestart=always\nEnvironment=\"PATH=/usr/bin:/bin\"\n";
+        assert_eq!(t(&[unit]), ServiceModels::Default);
+        // A drop-in (systemctl edit ollama) sets the folder; the last one wins.
+        let drop_in = "[Service]\nEnvironment=\"OLLAMA_MODELS=/data/first\"\nEnvironment=\"OLLAMA_HOST=0.0.0.0\" \"OLLAMA_MODELS=/data/my models\"\n";
+        assert_eq!(
+            t(&[unit, drop_in]),
+            ServiceModels::Set(PathBuf::from("/data/my models"))
+        );
+        assert_eq!(
+            t(&[unit, "Environment=OLLAMA_MODELS=/srv/m"]),
+            ServiceModels::Set(PathBuf::from("/srv/m"))
+        );
+        // Can't tell: a relative folder, an EnvironmentFile (never read) or another user.
+        assert_eq!(
+            t(&[unit, "Environment=OLLAMA_MODELS=models"]),
+            ServiceModels::Unknown
+        );
+        assert_eq!(
+            t(&[unit, "EnvironmentFile=/etc/ollama.env"]),
+            ServiceModels::Unknown
+        );
+        assert_eq!(t(&["[Service]\nUser=sam\n"]), ServiceModels::Unknown);
+        // No user line: root's default is not the service's, but the script always sets one;
+        // an empty unit is read as the default service user.
+        assert_eq!(t(&[""]), ServiceModels::Default);
+    }
+
+    #[test]
+    fn the_models_folder_is_the_services_unless_observatory_started_ollama() {
+        let home = PathBuf::from("/home/someone");
+        let mut env = Env {
+            home: Some(home.clone()),
+            ..Env::default()
+        };
+        // No service: the user's own Ollama folder, or OLLAMA_MODELS when absolute.
+        let f = detect::models_folder(&env).unwrap();
+        assert_eq!(
+            (f.path.clone(), f.source),
+            (home.join(".ollama/models"), "default")
+        );
+        assert_eq!(f.drive(), None);
+        env.ollama_models = Some("relative/models".into());
+        assert_eq!(detect::models_folder(&env).unwrap().source, "default");
+        env.ollama_models = Some("/mnt/models".into());
+        assert_eq!(detect::models_folder(&env).unwrap().source, "ollama-models");
+
+        // The service is installed: its folder, unless the Ollama is Observatory's own.
+        env.service = Some(ServiceModels::Default);
+        let f = detect::models_folder(&env).unwrap();
+        assert_eq!(
+            (f.path, f.source),
+            (PathBuf::from(detect::LINUX_SERVICE_MODELS), "service")
+        );
+        assert_eq!(
+            detect::models_folder_for(&env, true).unwrap().source,
+            "ollama-models"
+        );
+        env.service = Some(ServiceModels::Set(PathBuf::from("/data/m")));
+        let f = detect::models_folder(&env).unwrap();
+        assert_eq!(
+            (f.path, f.source),
+            (PathBuf::from("/data/m"), "service-ollama-models")
+        );
+        // Honest when it can't tell.
+        env.service = Some(ServiceModels::Unknown);
+        assert_eq!(detect::models_folder(&env), None);
+        assert!(detect::models_folder_for(&env, true).is_some());
+    }
+
+    #[test]
+    fn free_space_asks_the_nearest_existing_folder() {
+        let dir = TempDir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        assert!(detect::free_bytes(&dir.0.join("not").join("yet")).unwrap() > 0);
+        assert!(detect::free_bytes(Path::new("/")).unwrap() > 0);
+    }
+
+    #[test]
+    fn other_local_ai_apps_are_found_by_install_path_only() {
+        let dir = TempDir::new();
+        let bin = dir.0.join("bin");
+        let env = Env {
+            local_app_data: Some(dir.0.join("lad")),
+            home: Some(dir.0.join("home")),
+            path: path_of(std::slice::from_ref(&bin)),
+            ..Env::default()
+        };
+        // Windows' LM Studio program means nothing here.
+        touch(
+            &dir.0
+                .join("lad")
+                .join("Programs")
+                .join("LM Studio")
+                .join("LM Studio.exe"),
+        );
+        touch(&bin.join("llama-server.exe"));
+        assert!(detect::other_apps(&env).is_empty());
+        touch(&bin.join("llama-server"));
+        std::fs::create_dir_all(dir.0.join("home").join(".lmstudio")).unwrap();
+        assert_eq!(detect::other_apps(&env), ["LM Studio", "llama.cpp server"]);
+    }
 }

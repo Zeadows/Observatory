@@ -338,11 +338,19 @@ fn blocked_roots() -> (Option<PathBuf>, Vec<PathBuf>) {
 
 pub const ADD_TYPE_PATH: &str = "Type or paste a folder path.";
 
+/// S9: why no folder can be allowed for Developer mode on Linux yet.
+pub const DEV_FOLDERS_WINDOWS_ONLY: &str = "Developer mode can’t use folders on Linux yet: its folder safety rules are written for Windows. Nothing was allowed.";
+
 /// Checks a folder the owner wants to allow. Returns its real path, or the reason it can't be
 /// allowed (LOCAL's wording).
 pub fn check_folder_to_allow(input: &str) -> Result<String, String> {
     if input.trim().is_empty() || js_len(input) > 1000 {
         return Err(ADD_TYPE_PATH.to_owned());
+    }
+    // S9: these rules are written for Windows paths (drive letters, Windows' system folders).
+    // Until they are ported, Linux allows no folder at all: refused, never loosened.
+    if !cfg!(windows) {
+        return Err(DEV_FOLDERS_WINDOWS_ONLY.to_owned());
     }
     let raw = unquote(input.trim());
     if is_unc_like(raw) {

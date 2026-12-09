@@ -130,7 +130,7 @@ impl LocalAiService {
     }
 
     fn models_folder(&self) -> Option<detect::ModelsFolder> {
-        detect::models_folder(&self.env)
+        detect::models_folder_for(&self.env, self.supervisor.started_ours())
     }
 
     /// The system check (the Ollama, disk and other-apps rows).
@@ -159,6 +159,9 @@ impl LocalAiService {
             // self-tests); `installingOllama` while one is under way.
             "canInstallOllama": self.installer.is_some(),
             "installingOllama": self.installer.as_ref().is_some_and(Installer::busy),
+            // S9: the page words the manual install, the stop advice and the program check
+            // for the system it runs on.
+            "platform": crate::diag::bridge::PLATFORM,
         })
     }
 
