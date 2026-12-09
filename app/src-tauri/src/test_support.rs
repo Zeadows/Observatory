@@ -56,6 +56,7 @@ pub fn link_test_skipped(what: &str) {
 
 /// A junction at `link` pointing to the folder `target`, made with `mklink /J` (no special
 /// rights needed, unlike a symbolic link). False when it can't be made.
+#[cfg(windows)]
 pub fn junction(link: &std::path::Path, target: &std::path::Path) -> bool {
     std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
@@ -63,6 +64,13 @@ pub fn junction(link: &std::path::Path, target: &std::path::Path) -> bool {
         .arg(target)
         .output()
         .is_ok_and(|o| o.status.success())
+}
+
+/// S9: Linux has no junctions; the nearest thing, a symbolic link to the folder, stands in
+/// (any user may make one).
+#[cfg(unix)]
+pub fn junction(link: &std::path::Path, target: &std::path::Path) -> bool {
+    std::os::unix::fs::symlink(target, link).is_ok()
 }
 
 /// [`junction`] that fails the test when it can't be made under [`links_required`].
@@ -74,10 +82,14 @@ pub fn junction_or_skip(link: &std::path::Path, target: &std::path::Path, what: 
     made
 }
 
-/// A file symbolic link (needs Windows Developer Mode or the symlink privilege). False, after
+/// A file symbolic link (on Windows it needs Developer Mode or the symlink privilege). False, after
 /// [`link_test_skipped`], when it can't be made.
 pub fn file_symlink_or_skip(target: &std::path::Path, link: &std::path::Path, what: &str) -> bool {
-    match std::os::windows::fs::symlink_file(target, link) {
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(target, link);
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link);
+    match made {
         Ok(()) => true,
         Err(e) => {
             link_test_skipped(&format!("{what} ({e})"));

@@ -9,6 +9,11 @@
 //! The browser is started without any shell: `explorer.exe` from the Windows folder, with the
 //! address as its one argument (`std::process::Command`, no `cmd /c start`). Explorer splits
 //! its arguments at commas, so commas are sent as `%2C`.
+//!
+//! S9, Linux: the same checks, then `xdg-open` by its absolute path (`/usr/bin/xdg-open`, else
+//! `/bin/xdg-open`; never looked up on `PATH`), again with the address as its one argument and
+//! no shell. Inside the AppImage, the variables the AppImage sets for its own bundled libraries
+//! are removed first so the browser starts with the system's.
 
 /// The longest address the app will open.
 pub const MAX_URL_CHARS: usize = 2000;
@@ -141,9 +146,60 @@ pub fn launch_explorer(arg: &str) -> std::io::Result<()> {
         .map(drop)
 }
 
-#[cfg(not(windows))]
+/// S9, Linux: `xdg-open` by its absolute path (never one found on PATH or beside the app), with
+/// `arg` (a checked web address or an allowed folder) as its one argument, without a shell.
+/// It is not one of Observatory's supervised children: the browser or file manager it opens
+/// belongs to the owner and must keep running after Observatory closes. A thread waits for it
+/// so it never stays behind as a finished process. Inside the AppImage, the variables that point
+/// at the AppImage's own libraries are removed for it, so the owner's programs use their own.
+#[cfg(target_os = "linux")]
+pub fn launch_explorer(arg: &str) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    let tool = XDG_OPEN
+        .iter()
+        .map(std::path::Path::new)
+        .find(|p| p.is_file())
+        .ok_or_else(|| {
+            std::io::Error::other("xdg-open was not found (it comes with the xdg-utils package)")
+        })?;
+    let mut command = Command::new(tool);
+    command
+        .arg(arg)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if std::env::var_os("APPIMAGE").is_some() {
+        for var in APPIMAGE_ONLY_VARS {
+            command.env_remove(var);
+        }
+    }
+    let mut child = command.spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// Where `xdg-open` is on Linux systems, in order.
+#[cfg(target_os = "linux")]
+const XDG_OPEN: [&str; 2] = ["/usr/bin/xdg-open", "/bin/xdg-open"];
+
+/// Variables the AppImage's start-up script sets for its own bundled GTK libraries.
+#[cfg(target_os = "linux")]
+const APPIMAGE_ONLY_VARS: [&str; 8] = [
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "GTK_PATH",
+    "GTK_DATA_PREFIX",
+    "GTK_EXE_PREFIX",
+    "GTK_IM_MODULE_FILE",
+    "GDK_PIXBUF_MODULE_FILE",
+    "GIO_MODULE_DIR",
+];
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn launch_explorer(_arg: &str) -> std::io::Result<()> {
-    Err(std::io::Error::other("only available on Windows"))
+    Err(std::io::Error::other("only available on Windows and Linux"))
 }
 
 #[cfg(test)]
