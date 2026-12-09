@@ -29,14 +29,7 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 ## Current status
 
-**0.2.0 built and signed (2026-12-10), waiting for the owner.** Installer
-`target/release/bundle/nsis/Observatory_0.2.0_x64-setup.exe` (sha256 `488af4da…`), `.deb` and
-its `.sig` in `target/linux-release/deb/`, `latest.json` and `SHA256SUMS.txt` beside the
-installer; notes `docs/releases/v0.2.0.md`. Next: the owner installs it over 0.1.0 once by hand;
-then, on the owner's say-so, `publish-release.ps1 -Publish -LinuxDir target\linux-release
--NoAppImage` (it signs the `.deb` again, so the key is asked for again via a private prompt);
-then tag `v0.2.0`. The key reached the CLI only through the two environment variables, from
-`request_secret` files; no agent opened the key file. **0.2.0 ships the `.deb` only** (owner's
+**0.2.0 published (2026-12-10)** on https://github.com/Zeadows/Observatory-releases/releases/tag/v0.2.0 after the owner's go-ahead: Windows installer (sha256 `488af4da...`), `.deb` (sha256 `3b734196...`), both `.sig`, `latest.json` (windows-x86_64 and linux-x86_64) and `SHA256SUMS.txt`; the AppImage is not published (GPL question deferred). Source tag `v0.2.0` on `5c8b53c`. Notes `docs/releases/v0.2.0.md`. The key reached the CLI only through the two environment variables, from `request_secret` files; no agent opened the key file. Next: the owner's friend tests the `.deb` on Ubuntu (`docs/LINUX-TESTING.md`); the owner's own checks (Sandbox checklist, live Ollama, a real update to a later version) are still open. **0.2.0 ships the `.deb` only** (owner's
 decision: the AppImage's bundled GPL libraries libjbig0 and Dazzle-1.0 are a deferred question).
 `publish-release.ps1 -LinuxDir <folder> -NoAppImage` attaches and signs only the `.deb`, ignores
 any AppImage, doesn't need `system-libraries-linux.txt`, and points `latest.json`'s
