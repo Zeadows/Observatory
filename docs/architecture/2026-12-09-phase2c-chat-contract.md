@@ -623,3 +623,136 @@ and run while the owner's app is open.
   only the settings. Data saves the folder when "Check first" is pressed and on "Use the
   default".
 - Preview flags: `+startfatal`, `+startinuse`, `+startwarn`.
+
+## Stage S3: data safety (added 2026-12-09)
+
+Review stage S3 (owner decisions D2, D3, D9–D13 in `docs/review/2026-12-09/decisions.md`). Rust:
+`app/src-tauri/src/data/` (`layout`, `manifest`, `backup`, `restore`, `trash`, `smart_import`,
+`picker`, `safety`, `import`), store primitives in `crates/observatory-chats` (`ChatStore::
+with_chat_lock / move_out / move_in / insert_new / ids`, `UploadStore::with_lock /
+take_for_chat / put_back / has / check_candidate / import_candidate`). New crates: `sha2`
+0.11.3 (D2) and `tauri-plugin-dialog` 2.9.0 (D3; brings `rfd` and `tauri-plugin-fs` as
+libraries, the fs plugin is not registered).
+
+### Commands (added)
+
+| Command | Args | Returns | Errors |
+|---|---|---|---|
+| `import_run` (changed) | `{ path, winner, onEvent: Channel }` | the import report (below) | as before |
+| `import_cancel` | none | bool: an import was running | none |
+| `backup_status` | none | `{ automaticBackups, pendingRestore: Pending \| null, trashDays, emptyConfirm }` | none |
+| `backup_create` | none | `{ cancelled: true }` or `{ folder, name, counts, excluded, skipped, verified: true }` | folder refused, no space, write or verify failed (the `.partial` folder is removed) |
+| `restore_check` | none | `{ cancelled: true }` or the dry-run report | the backup is refused, with the reason |
+| `restore_stage` | none | `Pending` | no check first, the backup changed since, a restore is half applied, no space |
+| `restore_cancel` | none | `{ cancelled }` (whether one was staged) | a restore is half applied |
+| `trash_list` | none | `{ items: Item[], days, folder }` | none |
+| `trash_restore` | `{ id }` | `{ chatId }` | not in the trash; a chat with that id is here (never overwritten); a file would replace a different one |
+| `trash_delete` | `{ id }` | `{ deleted: true }` | not in the trash |
+| `trash_restore_all` | none | `{ restored, refused: ["title: reason"] }` | none |
+| `trash_empty` | `{ confirm: "EMPTY TRASH" }` | `{ deleted }` | `Confirmation text missing` |
+| `chat_export` (changed) | `{ id, format, text?, choose? }` | as before, or `{ cancelled: true }` | the chosen folder is refused |
+| `chat_delete`, `chats_delete_all` (changed) | as before | as before (`chats_delete_all` adds `trashed: true`) | as before |
+
+The page never sends a folder path for a backup, a restore or an export: the core opens the
+system folder dialog (`FolderPicker` trait; `NativePicker` uses the dialog plugin's
+`blocking_pick_folder` with the main window as parent; tests inject `FixedPicker`). The folder
+chosen goes through `picker::check_chosen`: a local drive letter only (no UNC, `\\?\UNC`, device
+or relative paths, no network drive), no `..`, no link or junction on any ancestor, never inside
+the data folder (except the exports folder for an export and a folder inside `backups` for a
+restore). Folders chosen this session may be opened with `open_folder`. Capabilities grant no
+`dialog:` or `fs:` permission (a test checks this and that `build.rs`, `main.rs` and the
+capabilities list the same commands).
+
+`Pending` is `{ source, createdAt, stagedAt, files, bytes }`. `Item` is `{ id, chatId, title,
+deletedAt, daysLeft, messages, uploads, bytes }`.
+
+### Data manifest and migrations
+
+`<data>/observatory-data.json`: `{ format: "observatory-data", stores: { chats, settings,
+uploads, skills, trash }, writtenBy, migrations: [{ store, from, to, at, snapshot }] }`. At
+start-up, under the data lock and before any store opens: a pending restore is applied first,
+then `manifest::prepare`. Missing: written with this build's versions (all 1). Damaged: kept as
+`observatory-data.damaged-<stamp>.json` and rewritten. A store newer than this build: a warning
+notice and nothing is converted (each file keeps S1a's read-only guard). Older: a verified
+snapshot (`backups/pre-migration-<stamp>`) is written, then a marker, then each migration (a pure
+function per file, `Transform::Json` or `Text`; a LOCAL v1 file's own `version` may not change;
+a file from a newer version is skipped), then the manifest. A failure, or a marker found at the
+next start, puts every file of the touched stores back from the snapshot byte for byte. Chats
+and upload descriptions in the trash migrate with their stores. No migration exists yet.
+
+### Backups
+
+A folder `Observatory-backup-YYYYMMDD-HHMMSS` (UTC; `-2`… when taken) holding `manifest.json`
+(`{ format: "observatory-backup", formatVersion: 1, app, appVersion, createdAt, kind, stores,
+counts, files: [{ path, bytes, sha256 }], excluded, skipped }`) and `data/…` laid out as the
+data folder. Included by an allow-list (`layout::check_rel_path`): chats (and `chats/damaged`),
+uploads (sent, unsent, orphans), settings (and set-aside copies), skills and the audit log, the
+trash, the data manifest. Everything else (logs, exports, the lock file, temp files, backups,
+the restore folder, and any future credential store) is left out by default. Each file is copied
+under its store's lock (a chat under its chat lock, uploads, settings, skills, audit under
+theirs), chats before uploads, with the trash held for the whole run; saves are atomic renames,
+so every copy is a whole version. Written as `<name>.partial`, verified by re-reading every file
+exactly as a restore checks it, then renamed. Automatic backups (`pre-migration`,
+`pre-restore`, `pre-import`) go to `<data>/backups`, the newest five of each kind kept.
+
+`backup::check` refuses, with a plain reason: a link, a `.partial` folder, no or damaged
+manifest, another format, a newer `formatVersion` or store version, a path outside the
+allow-list (`..`, absolute, `\`, drive letters, UNC, device names, temp names), a path listed
+twice, a bad checksum field, an oversized file, a link or junction inside, a file the manifest
+does not list, a missing file, a size or SHA-256 mismatch, a chat whose inner id differs.
+
+### Restore
+
+`restore_check` runs the full check and compares with the data here (per store: in the backup,
+here, unchanged, replaced, added, removed; chats replaced/added/removed with titles, 20 listed
+each). `restore_stage` checks again, copies the backup into `<data>/restore/staged`, checks the
+copy, and writes `restore/pending.json`. At the next start: the staged copy is checked again, a
+`pre-restore` backup is written, a journal records which state entries existed, each is moved
+into `restore/rollback`, the staged entries are moved in, and every file is re-hashed. A failure
+rolls back at once; a crash leaves the journal, and the next start rolls back (idempotent) and
+says so. Logs, exports and the lock file are never touched.
+
+### Trash
+
+`<data>/trash/<24 hex>/`: `entry.json` (`{ format: "observatory-trash", version: 1, chatId,
+title, deletedAt, messages, uploads: [id] }`), `uploads/` (the files sent in that chat) and
+`chat.json` (the chat file, byte for byte), moved in that order; an entry without `chat.json` is
+unfinished and is undone at start-up. Entries 30 days old are removed at start-up. Deleting a
+chat waits (up to 3 s) for its stopped reply to save, so the trashed chat keeps the partial
+reply. Restoring never overwrites: a chat id already here, or a different file with an upload's
+name, refuses with the reason and the entry stays.
+
+### Smart import (D11)
+
+Each LOCAL chat is compared with the chat of the same id here and with copies an earlier import
+made of it (messages as whole JSON objects; for a copy, attachment ids are not compared):
+
+| Report key | When | What happens |
+|---|---|---|
+| `new` `[{ file, title }]` | no chat with its id and no copy | copied byte for byte |
+| `identical` `[{ file, title, reason }]` | same messages, ours has more, or a copy with the same fingerprint | nothing |
+| `appended` `[{ file, title, messages, into, copy }]` | ours (or the copy) is a prefix of LOCAL's | LOCAL's newer messages added (re-checked under the chat lock); into a copy, their files come as the copy's own |
+| `copies` `[{ file, title, as, id }]` | the histories differ | a new chat "<title> (from LOCAL)" with its own copies of the files |
+| `damaged` `[{ file, reason }]` | unreadable, wrong id, ours unreadable, or a newer format on either side that would need changing | left alone |
+
+Appended chats and copies get `importedFrom: { app: "LOCAL", id, fingerprint: "sha256:…", at }`
+(an additive key; the file stays LOCAL v1). Compatibility keys kept: `chats.imported` (files of
+new, appended and copies), `chats.existing` (identical), `uploads.copies [{ id, as }]`, and the
+top-level `cancelled` and `backup` (the automatic backup's name, or null). `chats.notDone` counts
+chats not reached. Before writing, a run with work checks free space and writes a `pre-import`
+backup; a failed backup stops the import. Each chat is one unit (its files first, the chat file
+last); Cancel is checked between units, and settings are not written after a cancel or an
+error. Progress events: `{ type: "progress", phase: "backup" | "chats" | "uploads" |
+"settings", done, total }`. LOCAL's folder is only read (tests compare bytes and modification
+times).
+
+### UI rules (added)
+
+- `settings/backup.js` ("Back up and restore") and `settings/trash.js` ("Trash"), text helpers
+  in `settings/backupfmt.js`; `settings/data.js` shows progress, Cancel import, the backup name
+  and the new chat categories (`datafmt.js`). Text nodes only, CSS in `tools.css`.
+- "Empty trash…" needs `EMPTY TRASH` typed (the core checks it again); "Delete permanently…"
+  asks first. Delete and Delete all chats now say the chats go to the trash for 30 days.
+- Export dialog: "Save to" Observatory's exports folder (default) or "Choose a folder…".
+- Preview flags: `+backedup`, `+restorechk`, `+restorebad`, `+pending`, `+trashempty`,
+  `+cancelled` (with `+imported`).
