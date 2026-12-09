@@ -91,6 +91,7 @@ LICENCES = {
     "libunistring": "LGPL-3.0-or-later OR GPL-2.0-or-later",
     "libunwind": "MIT",
     "libwebp": "BSD-3-Clause",
+    "libwmf": "LGPL-2.0-or-later",
     "libxau": "MIT (X11 style)",
     "libxcb": "MIT (X11 style)",
     "libxcomposite": "MIT (X11 style)",

@@ -27,7 +27,7 @@ The full licence and copyright text of each binary package is inside the AppImag
 the source package's `debian/copyright`. The licence column below is a summary; where they
 differ, the copyright file is what counts.
 
-## Libraries (94 source packages)
+## Libraries (95 source packages)
 
 | Source package | Binary packages | Licence |
 |---|---|---|
@@ -45,9 +45,9 @@ differ, the copyright file is what counts.
 | `elfutils` | libdw1, libelf1 | LGPL-3.0-or-later OR GPL-2.0-or-later (libraries) |
 | `enchant-2` | libenchant-2-2 | LGPL-2.1-or-later |
 | `gcc-12` | libatomic1 | GPL-3.0-or-later WITH GCC-exception-3.1 (runtime library) |
-| `gdk-pixbuf` | gir1.2-gdkpixbuf-2.0, libgdk-pixbuf-2.0-0 | LGPL-2.1-or-later |
+| `gdk-pixbuf` | gir1.2-gdkpixbuf-2.0, libgdk-pixbuf-2.0-0, libgdk-pixbuf-2.0-dev | LGPL-2.1-or-later |
 | `glib-networking` | glib-networking | LGPL-2.1-or-later |
-| `glib2.0` | libglib2.0-0, libglib2.0-data | LGPL-2.1-or-later |
+| `glib2.0` | libglib2.0-0, libglib2.0-dev | LGPL-2.1-or-later |
 | `gnutls28` | libgnutls30 | LGPL-2.1-or-later (library) |
 | `gobject-introspection` | gir1.2-freedesktop, gir1.2-glib-2.0 | LGPL-2.0-or-later (library and type data) |
 | `graphite2` | libgraphite2-3 | LGPL-2.1-or-later OR MPL-2.0 OR GPL-2.0-or-later |
@@ -80,7 +80,7 @@ differ, the copyright file is what counts.
 | `libpng1.6` | libpng16-16 | libpng-2.0 |
 | `libproxy` | libproxy1v5 | LGPL-2.1-or-later |
 | `libpsl` | libpsl5 | MIT |
-| `librsvg` | gir1.2-rsvg-2.0, librsvg2-2, librsvg2-common | LGPL-2.1-or-later |
+| `librsvg` | gir1.2-rsvg-2.0, librsvg2-2, librsvg2-common, librsvg2-dev | LGPL-2.1-or-later |
 | `libseccomp` | libseccomp2 | LGPL-2.1-only |
 | `libsecret` | gir1.2-secret-1, libsecret-1-0 | LGPL-2.1-or-later |
 | `libselinux` | libselinux1 | public domain |
@@ -90,6 +90,7 @@ differ, the copyright file is what counts.
 | `libunistring` | libunistring2 | LGPL-3.0-or-later OR GPL-2.0-or-later |
 | `libunwind` | libunwind8 | MIT |
 | `libwebp` | libwebp7, libwebpdemux2, libwebpmux3 | BSD-3-Clause |
+| `libwmf` | libwmf-dev | LGPL-2.0-or-later |
 | `libxau` | libxau6 | MIT (X11 style) |
 | `libxcb` | libxcb-randr0, libxcb-render0, libxcb-shm0 | MIT (X11 style) |
 | `libxcomposite` | libxcomposite1 | MIT (X11 style) |
@@ -112,7 +113,7 @@ differ, the copyright file is what counts.
 | `openssl` | libssl3 | Apache-2.0 |
 | `orc` | liborc-0.4-0 | BSD-2-Clause |
 | `p11-kit` | libp11-kit0 | BSD-3-Clause |
-| `pango1.0` | gir1.2-pango-1.0, libpango-1.0-0, libpangocairo-1.0-0, libpangoft2-1.0-0 | LGPL-2.0-or-later |
+| `pango1.0` | gir1.2-pango-1.0, libpango-1.0-0, libpango1.0-dev, libpangocairo-1.0-0, libpangoft2-1.0-0 | LGPL-2.0-or-later |
 | `pcre2` | libpcre2-8-0 | BSD-3-Clause |
 | `pcre3` | libpcre3 | BSD-3-Clause |
 | `pixman` | libpixman-1-0 | MIT |

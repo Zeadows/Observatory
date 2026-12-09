@@ -83,7 +83,8 @@ export async function runChatSelftest({ tauri, mode, monitor }) {
     out.chat_reply_text = reply.querySelector('.msg-body').textContent;
     out.chat_saved = true;
     await waitFor('the composer to be free', () => !send.classList.contains('is-stop'));
-    await waitFor('the chat in the list', () => $('#chat-list .chat-item-title'));
+    // The list already holds the seeded chats, so wait for the new one: it is the active item.
+    await waitFor('the new chat in the list', () => $('#chat-list .chat-item.active .chat-item-title'));
     out.chat_list_titles = [...document.querySelectorAll('#chat-list .chat-item-title')].map((n) => n.textContent);
 
     // 3b. "What was sent" › Copy request (JSON): the core rebuilds the exact body it sent.
