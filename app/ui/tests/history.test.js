@@ -204,3 +204,40 @@ test('the S6a stylesheet is linked and the shell hides only pages', () => {
   assert.ok(shell.includes("querySelectorAll('.page[data-page]')"),
     'navigation hides pages only (.content carries data-page too)');
 });
+
+// ---- After the S6b merge -----------------------------------------------------------------
+
+test('pages find their own root: no loose [data-page] lookups (.content carries it too)', () => {
+  for (const f of ['js/pages/monitor.js', 'js/pages/chat.js', 'js/pages/settings.js', 'js/shell.js']) {
+    const src = read(f);
+    assert.ok(!/\$\(\s*'\[data-page/.test(src) && !/querySelector(All)?\(\s*'\[data-page/.test(src),
+      `${f} uses .page[data-page=…]`);
+  }
+});
+
+test('the preview mock never gives two things the same id', () => {
+  const src = read('../preview/mock.js');
+  const pad = src.match(/const hex = \(n\) => seq\.toString\(16\)\.padStart\(n, '(.)'\);/);
+  assert.ok(pad, 'the id maker is where the test expects it');
+  const ids = new Set();
+  for (let seq = 1; seq <= 25000; seq++) ids.add(seq.toString(16).padStart(24, pad[1]));
+  assert.equal(ids.size, 25000);
+});
+
+test('S6a moments go through the shared announcer, once and keyed (no own live regions)', () => {
+  const turns = read('js/chat/turns.js');
+  assert.ok(!turns.includes('TODO(S6b)'));
+  assert.ok(turns.includes("announce(`Showing ${versionName(v).toLowerCase()}.`, { key: 'chat-version' })"));
+  const find = read('js/chat/find.js');
+  assert.ok(!find.includes("'aria-live'"), 'the find counter speaks through announce, not its own region');
+  assert.ok(find.includes("announce(text, { key: 'chat-find' })") && find.includes('paint({ speak: !quiet })'),
+    'quiet re-counts while a reply streams are not spoken');
+  const list = read('js/chat/list.js');
+  assert.ok(list.includes("{ key: 'chat-search' }") && list.includes('asked !== spokenQuery'), 'a search count is said once');
+  assert.equal(versionName({ index: 2, count: 3 }).toLowerCase(), 'version 2 of 3');
+});
+
+test('chat error cards use the plain wording and "Show details" for cut errors', () => {
+  const view = read('js/chat/view.js');
+  assert.ok(view.includes('const said = plainError(msg.error);') && view.includes('syncErrorDetails(t, said);'));
+});

@@ -113,7 +113,8 @@
   const now = Date.now();
   const iso = (ms) => new Date(ms).toISOString();
   let seq = 0;
-  const hex = (n) => seq.toString(16).padStart(n, 'a');
+  // Zero-padded: padding with 'a' (itself a hex digit) made 0x5 and 0xa5 the same id above ~160 items.
+  const hex = (n) => seq.toString(16).padStart(n, '0');
   const chatId = () => { seq += 1; return hex(24); };
   const msgId = () => { seq += 1; return hex(16); };
   const MODELS = [
