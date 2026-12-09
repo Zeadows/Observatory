@@ -79,12 +79,21 @@ function bestTime(fn) {
   return best;
 }
 
-test('every adversarial input of 100 KB parses within 50 ms', () => {
+// Two checks, so the result does not depend on how fast the machine is (CI runners are slower
+// than a desktop): (1) growth: 4x the input may cost at most ~8x the time (linear is ~4x;
+// the quadratic and cubic shapes this corpus was built from were 16x and 64x), and (2) a
+// generous absolute backstop for 100 KB. Below 5 ms the ratio is noise, so it is not judged.
+test('every adversarial input scales linearly and 100 KB parses well under a quarter second', () => {
   const slow = [];
   for (const [name, make] of Object.entries(CORPUS)) {
-    const text = make(100_000);
-    const ms = bestTime(() => parseMarkdown(text));
-    if (ms >= 50) slow.push(`${name}: ${ms.toFixed(1)} ms`);
+    const small = make(25_000);
+    const big = make(100_000);
+    const tSmall = bestTime(() => parseMarkdown(small));
+    const tBig = bestTime(() => parseMarkdown(big));
+    if (tBig >= 250) slow.push(`${name}: ${tBig.toFixed(1)} ms at 100 KB`);
+    else if (tBig >= 5 && tBig > 8 * Math.max(tSmall, 0.5)) {
+      slow.push(`${name}: ${tSmall.toFixed(1)} ms -> ${tBig.toFixed(1)} ms for 4x the input`);
+    }
   }
   assert.deepEqual(slow, [], 'over budget');
 });
