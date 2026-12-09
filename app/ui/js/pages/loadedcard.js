@@ -16,7 +16,7 @@ const UNLOAD_MESSAGE = 'This frees its memory now. Ollama is shared, so another 
   + 'load it again (a few seconds). Ollama itself keeps running, and other models are not touched.';
 
 /**
- * Adds the card to the Monitor page (before its Sources line). `api` is settingsApi
+ * Adds the card to the Monitor page (right after "Now"). `api` is settingsApi
  * (loaded, unload). Returns { setActive(bool), refresh(), section }.
  */
 export function startLoadedCard(api, page = document.querySelector('.page[data-page="monitor"]')) {

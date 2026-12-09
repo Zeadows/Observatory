@@ -11,7 +11,7 @@ import { failedTo } from '../errorfmt.js';
 export const REFRESH_MS = 3000;
 
 /**
- * Adds the card to the Monitor page, after the "Loaded models" card when there is one.
+ * Adds the card to the Monitor page, after the charts.
  * `invoke(cmd, args)` is the bridge. Returns { setActive(bool), refresh(), section }.
  */
 export function startEventsCard(invoke, page = document.querySelector('.page[data-page="monitor"]')) {
