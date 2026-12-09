@@ -47,8 +47,8 @@ system prompt and tool definitions are still stored in every record (linear, not
 the folder is not fsynced on Windows; the new Settings card has not been looked at in a
 real window.
 
-**2026-12-09: Stage S1b (lifecycle and paths) built in its own worktree, waiting for review
-and merge.** Decisions D1, D8 and D13; contract doc section "Stage S1b".
+**2026-12-09: Stage S1b (lifecycle and paths) merged (tag `milestone/rev-s1b`).**
+Decisions D1, D8 and D13; contract doc section "Stage S1b".
 - **One instance (D1).** `tauri-plugin-single-instance = "=2.5.5"` (Apache-2.0 OR MIT, the
   only new crate; Cargo.lock +17 lines, plugin only). Registered first in the builder; a second
   launch unminimises, shows and focuses the running window, then exits
