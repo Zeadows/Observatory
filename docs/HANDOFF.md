@@ -43,7 +43,13 @@ no maintainer scripts), `appimage/Observatory_0.1.0_amd64.AppImage` (89,008,632 
 `SHA256SUMS-linux.txt`. Release steps: `docs/RELEASING.md` section 14; tester's guide:
 `docs/LINUX-TESTING.md`.
 
-**S9 review fixes (same branch).** (1) Licences: `update-third-party.ps1` now writes the lists
+**S9 review fixes (same branch).** Commits `2a96878` (items 3-6), `dd5ddba` (release script),
+`c8b1e49` (licences, docs), `2995470` (system-library list as CI found it; the chat self-test
+now waits for the new chat instead of reading the seeded list early). **CI run 48357778063
+(commit `2995470`) is green on both jobs**; the local gate passed. Checked in the artifact:
+the AppImage and the .deb ship the Linux crate lists and `THIRD-PARTY-SYSTEM-LIBRARIES.md` in
+`usr/lib/Observatory/`, and `system-libraries-linux.txt` lists 130 binary packages from 95
+source packages with versions. (1) Licences: `update-third-party.ps1` now writes the lists
 for both targets (`-Target all|windows|linux`); Windows' files are byte-for-byte unchanged, and
 `THIRD-PARTY-NOTICES-linux.md` / `THIRD-PARTY-LICENSES-linux.txt` (328 crates, 45 texts) are
 shipped on Linux under the usual names (`tauri.linux.conf.json` swaps the resources; a release
