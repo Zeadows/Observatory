@@ -201,6 +201,14 @@ impl Safety {
         let written = self.write_backup(&parent, &name, "manual")?;
         *lock(&self.last_backup) = Some(parent.clone());
         self.chosen.add(&parent);
+        // S8a: for the backup reminder. Only the time is kept, never the folder. A settings
+        // file that can't be saved (read-only, from a newer version) only means no reminder.
+        let _ = self.stores.settings.update(|s| {
+            s.set(
+                observatory_chats::LAST_BACKUP_AT,
+                observatory_chats::now_iso(),
+            );
+        });
         self.info(
             "backup",
             "written and verified",

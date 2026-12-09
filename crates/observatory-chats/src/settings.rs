@@ -342,9 +342,83 @@ impl Settings {
         o
     }
 
+    /// S8a: the Local AI switches, cleaned: `startOnOpen` (default off) and `stopOnClose`
+    /// (default on; it only ever stops what Observatory started).
+    pub fn local_ai(&self) -> JsonObject {
+        let empty = JsonObject::new();
+        let saved = self
+            .fields
+            .get(LOCAL_AI)
+            .and_then(JsonValue::as_object)
+            .unwrap_or(&empty);
+        let mut o = JsonObject::new();
+        for (key, default) in LOCAL_AI_DEFAULTS {
+            let value = saved
+                .get(key)
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(default);
+            o.insert(key, value);
+        }
+        o
+    }
+
+    /// One Local AI switch (see [`Settings::local_ai`]).
+    pub fn local_ai_flag(&self, key: &str) -> bool {
+        self.local_ai()
+            .get(key)
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// S8a: the setup's saved progress, cleaned. `"skip"` (an advanced owner never wants it),
+    /// `null` when it was never started, or `{ state, step, path, noticeDismissed }` with each
+    /// value one of the allowed ones (an odd value falls back on its own).
+    pub fn setup(&self) -> JsonValue {
+        match self.fields.get(SETUP) {
+            Some(JsonValue::String(s)) if s == SETUP_SKIP => JsonValue::from(SETUP_SKIP),
+            Some(JsonValue::Object(saved)) => {
+                let mut o = JsonObject::new();
+                for (key, allowed, default) in SETUP_CHOICES {
+                    let value = saved
+                        .get(key)
+                        .and_then(JsonValue::as_str)
+                        .filter(|v| allowed.contains(v))
+                        .unwrap_or(default);
+                    o.insert(key, value);
+                }
+                o.insert(
+                    "noticeDismissed",
+                    saved.get("noticeDismissed") == Some(&JsonValue::Bool(true)),
+                );
+                JsonValue::Object(o)
+            }
+            _ => JsonValue::Null,
+        }
+    }
+
+    /// S8a: how often to remind about a backup (`off`, `weekly`, `monthly`; default off).
+    pub fn backup_reminder(&self) -> &str {
+        let saved = self.text(BACKUP_REMINDER);
+        BACKUP_REMINDERS
+            .iter()
+            .copied()
+            .find(|r| *r == saved)
+            .unwrap_or(BACKUP_REMINDERS[0])
+    }
+
+    /// S8a: when "Back up now…" last wrote a backup (an ISO time written by the core), or
+    /// null.
+    pub fn last_backup_at(&self) -> JsonValue {
+        match self.fields.get(LAST_BACKUP_AT) {
+            Some(JsonValue::String(s)) if is_iso_time(s) => JsonValue::from(s.as_str()),
+            _ => JsonValue::Null,
+        }
+    }
+
     /// What the app's pages get: LOCAL's keys ([`Settings::public_value`]) followed by
-    /// Observatory's own (`askBeforeLookup`, `interface`), always present and cleaned. LOCAL
-    /// ignores keys it does not know, so the file stays LOCAL-compatible.
+    /// Observatory's own (`askBeforeLookup`, `interface`, and since S8a `localAi`, `setup`,
+    /// `backupReminder`, `lastBackupAt`), always present and cleaned. LOCAL ignores keys it
+    /// does not know, so the file stays LOCAL-compatible.
     pub fn app_value(&self) -> JsonValue {
         let mut o = match self.public_value() {
             JsonValue::Object(o) => o,
@@ -352,9 +426,49 @@ impl Settings {
         };
         o.insert(ASK_BEFORE_LOOKUP, self.ask_before_lookup());
         o.insert(INTERFACE, self.interface());
+        o.insert(LOCAL_AI, self.local_ai());
+        o.insert(SETUP, self.setup());
+        o.insert(BACKUP_REMINDER, self.backup_reminder());
+        o.insert(LAST_BACKUP_AT, self.last_backup_at());
         JsonValue::Object(o)
     }
 }
+
+/// `2026-12-09T14:32:05.123Z`-shaped text (what `now_iso` writes), checked by shape only.
+fn is_iso_time(s: &str) -> bool {
+    let b = s.as_bytes();
+    (20..=30).contains(&b.len())
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b.last() == Some(&b'Z')
+        && b.iter().all(|c| c.is_ascii_digit() || b"-:.TZ".contains(c))
+}
+
+/// S8a: Observatory's own top-level key: the Local AI switches.
+pub const LOCAL_AI: &str = "localAi";
+/// The Local AI switches and their defaults.
+pub const LOCAL_AI_DEFAULTS: [(&str, bool); 2] = [("startOnOpen", false), ("stopOnClose", true)];
+/// S8a: Observatory's own top-level key: the setup's progress (or `"skip"`).
+pub const SETUP: &str = "setup";
+/// The value an advanced owner can write by hand so the setup never shows.
+pub const SETUP_SKIP: &str = "skip";
+/// The setup's steps, in order.
+pub const SETUP_STEPS: [&str; 8] = [
+    "welcome", "system", "ollama", "model", "find", "prefs", "tour", "done",
+];
+/// The setup object's text keys: `(key, allowed values, default)`.
+pub const SETUP_CHOICES: [(&str, &[&str], &str); 3] = [
+    ("state", &["active", "paused", "done", "skipped"], "paused"),
+    ("step", &SETUP_STEPS, "welcome"),
+    ("path", &["recommended", "custom"], "recommended"),
+];
+/// S8a: Observatory's own top-level key: the backup reminder.
+pub const BACKUP_REMINDER: &str = "backupReminder";
+/// Its values; the first is the default.
+pub const BACKUP_REMINDERS: [&str; 3] = ["off", "weekly", "monthly"];
+/// S8a: Observatory's own top-level key, written only by the core after "Back up now…".
+pub const LAST_BACKUP_AT: &str = "lastBackupAt";
 
 /// Observatory's own top-level key: ask before each lookup (Developer mode).
 pub const ASK_BEFORE_LOOKUP: &str = "askBeforeLookup";
@@ -362,7 +476,7 @@ pub const ASK_BEFORE_LOOKUP: &str = "askBeforeLookup";
 pub const INTERFACE: &str = "interface";
 /// The Interface tab's text choices: `(key, allowed values, default)`. `composerHint` (a
 /// switch, default on) is the one other key.
-pub const INTERFACE_CHOICES: [(&str, &[&str], &str); 3] = [
+pub const INTERFACE_CHOICES: [(&str, &[&str], &str); 4] = [
     (
         "textSize",
         &["small", "default", "large", "larger"],
@@ -370,6 +484,8 @@ pub const INTERFACE_CHOICES: [(&str, &[&str], &str); 3] = [
     ),
     ("density", &["comfortable", "compact"], "comfortable"),
     ("sendKey", &["enter", "ctrl-enter"], "enter"),
+    // S8a: the side chat when the Chat page opens: as it was left, open or closed.
+    ("sideChat", &["remember", "open", "closed"], "remember"),
 ];
 
 /// `<data>/settings.json`. Safe to share between threads; updates never overlap.

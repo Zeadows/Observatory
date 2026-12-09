@@ -402,6 +402,7 @@ fn observatory_keys_are_cleaned_and_kept_out_of_locals_shape() {
             ("textSize", "\"default\"".to_owned()),
             ("density", "\"comfortable\"".to_owned()),
             ("sendKey", "\"enter\"".to_owned()),
+            ("sideChat", "\"remember\"".to_owned()),
             ("composerHint", "true".to_owned()),
         ]
     );
@@ -432,8 +433,80 @@ fn observatory_keys_are_cleaned_and_kept_out_of_locals_shape() {
     );
     let app = s.app_value();
     let keys: Vec<&str> = app.as_object().unwrap().iter().map(|(k, _)| k).collect();
-    assert_eq!(&keys[keys.len() - 2..], ["askBeforeLookup", "interface"]);
+    // Observatory's own keys follow LOCAL's ten, in this order (S8a added the last four).
+    assert_eq!(&keys[..SETTINGS_KEYS.len()], SETTINGS_KEYS);
+    assert_eq!(
+        &keys[SETTINGS_KEYS.len()..],
+        [
+            "askBeforeLookup",
+            "interface",
+            "localAi",
+            "setup",
+            "backupReminder",
+            "lastBackupAt"
+        ]
+    );
     // A non-boolean ask switch is off.
     let s = Settings::clean(&JsonValue::parse(r#"{"askBeforeLookup": "yes"}"#).unwrap());
     assert!(!s.ask_before_lookup());
+}
+
+/// S8a: the Local AI switches, the setup's progress and the backup reminder are cleaned
+/// value by value, and LOCAL's shape never shows them.
+#[test]
+fn s8a_setup_local_ai_and_reminder_keys_are_cleaned() {
+    let s = Settings::default();
+    let ai = s.local_ai();
+    assert_eq!(ai.get("startOnOpen"), Some(&JsonValue::Bool(false)));
+    assert_eq!(ai.get("stopOnClose"), Some(&JsonValue::Bool(true)));
+    assert_eq!(s.setup(), JsonValue::Null, "never started");
+    assert_eq!(s.backup_reminder(), "off");
+    assert_eq!(s.last_backup_at(), JsonValue::Null);
+
+    let s = Settings::clean(
+        &JsonValue::parse(
+            r#"{"localAi": {"startOnOpen": true, "stopOnClose": "no", "x": 1},
+                "setup": {"state": "done", "step": "nowhere", "path": "custom", "noticeDismissed": true, "y": 2},
+                "backupReminder": "monthly", "lastBackupAt": "2026-12-09T14:32:05.123Z"}"#,
+        )
+        .unwrap(),
+    );
+    assert!(s.local_ai_flag("startOnOpen"));
+    assert!(
+        s.local_ai_flag("stopOnClose"),
+        "a non-boolean keeps the default"
+    );
+    assert!(s.local_ai().get("x").is_none());
+    let setup = s.setup().to_serde_json();
+    assert_eq!(
+        setup,
+        serde_json::json!({"state": "done", "step": "welcome", "path": "custom", "noticeDismissed": true})
+    );
+    assert_eq!(s.backup_reminder(), "monthly");
+    assert_eq!(
+        s.last_backup_at().as_str(),
+        Some("2026-12-09T14:32:05.123Z")
+    );
+
+    // The hand-written pre-seed for advanced owners.
+    let skip = Settings::clean(&JsonValue::parse(r#"{"setup": "skip"}"#).unwrap());
+    assert_eq!(skip.setup().as_str(), Some("skip"));
+    // Anything else is "never started".
+    for odd in [
+        r#"{"setup": "SKIP"}"#,
+        r#"{"setup": 1}"#,
+        r#"{"setup": []}"#,
+        r#"{"backupReminder": "daily", "lastBackupAt": "yesterday"}"#,
+        r#"{"lastBackupAt": "2026-12-09T14:32:05Z<script>"}"#,
+    ] {
+        let s = Settings::clean(&JsonValue::parse(odd).unwrap());
+        assert_eq!(s.setup(), JsonValue::Null, "{odd}");
+        assert_eq!(s.backup_reminder(), "off", "{odd}");
+        assert_eq!(s.last_backup_at(), JsonValue::Null, "{odd}");
+    }
+    // LOCAL's own shape is unchanged.
+    let public = s.public_value();
+    for key in ["localAi", "setup", "backupReminder", "lastBackupAt"] {
+        assert!(public.as_object().unwrap().get(key).is_none(), "{key}");
+    }
 }
