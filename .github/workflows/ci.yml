@@ -176,7 +176,11 @@ jobs:
       - name: Build the .deb and .AppImage (unsigned)
         if: ${{ !cancelled() }}
         working-directory: app/src-tauri
-        run: cargo tauri build --bundles deb,appimage -- --locked
+        # The cached target/ can hold packages from an earlier version: start the bundle folder
+        # empty so the artifact has only this version's .deb and .AppImage.
+        run: |
+          rm -rf ../../target/release/bundle
+          cargo tauri build --bundles deb,appimage -- --locked
 
       - name: Self-tests (headless, under xvfb)
         if: ${{ !cancelled() }}
