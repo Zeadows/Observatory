@@ -79,8 +79,19 @@ Per area, what Linux does differently:
   started its own Ollama, `OLLAMA_MODELS` or `~/.ollama/models`. Free space via `statvfs`.
   **No one-click install**: the setup shows `curl -fsSL https://ollama.com/install.sh | sh` with
   Copy, the link `https://ollama.com/download/linux` and a password note; never runs it.
-- **Developer mode**: its path rules are Windows rules, so on Linux **every folder is refused**
-  (`DEV_FOLDERS_WINDOWS_ONLY`), stored ones included. Chat Only and the profiles work.
+- **Developer mode** (`dev/policy.rs`): the same rules in Linux's spelling. A full path starts
+  with `/`; names keep their case (`/a/Proj` is not `/a/proj`, also for stored folders, restore
+  diffs, confirmation bindings and the turn's folder list); `.`/`..` are resolved by their text
+  and every part is still checked for links; only `/` separates. Refused: `/`, `$HOME` and
+  anything holding it (`/home` when `HOME` is unknown), the system folders (`/bin`, `/boot`,
+  `/dev`, `/etc`, `/lib*`, `/opt`, `/proc`, `/root`, `/run`, `/sbin`, `/snap`, `/sys`, `/tmp`,
+  `/usr`, `/var`) and `~/.config`, `~/.local`, `~/.cache`, `~/.var`, `~/snap`, drive folders
+  (`/mnt`, `/mnt/<drive>`, `/media`, `/media/<you>/<drive>`), network file systems (mount
+  table), any dot-named part, links, the secret names as on Windows. Dot-named files and folders
+  are hidden items (never listed or read). Stream, device and trailing-dot rules are
+  Windows-only; the `~digit` short-name refusal stays on both. The skills store's "inside the
+  skills folder" check also uses `/` on Linux. Tests: the Developer-mode suite now runs on
+  Linux, with Linux twins for the Windows-spelling tests.
 - **Updates**: a check only says a newer version exists; the page opens
   `https://github.com/Zeadows/Observatory-releases/releases/latest`. The service and the
   plugin source both refuse downloads; `download` mode only checks. A `latest.json` without a
@@ -96,10 +107,10 @@ Per area, what Linux does differently:
   `scripts/publish-release.ps1 -LinuxDir <folder>` adds both packages to the release and to
   `SHA256SUMS.txt` (tested by `test-publish-release.ps1`).
 
-**Known Linux limits:** no auto-update install; no one-click Ollama install; Developer mode
-folders refused; "Stop on close" can't be turned off; NVIDIA-only GPU readings; Windows-only
-tests are cfg-gated (S8b's signature and installer tests, Developer mode's path tests, the
-release-of-a-tree tests), each with Linux equivalents where the behaviour exists;
+**Known Linux limits:** no auto-update install; no one-click Ollama install; "Stop on close"
+can't be turned off; NVIDIA-only GPU readings; Windows-only tests are cfg-gated (S8b's
+signature and installer tests, the Windows-spelling path tests, the release-of-a-tree tests),
+each with Linux equivalents where the behaviour exists;
 `THIRD-PARTY-NOTICES.md` is generated for the Windows target, so crates only Linux ships
 (gtk-rs, webkit2gtk-rs and their kin) are not listed yet.
 

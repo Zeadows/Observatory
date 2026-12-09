@@ -224,6 +224,9 @@ pub mod gtk_dialog {
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    /// The one answer callback, taken by whichever of "answered" and "destroyed" comes first.
+    type Once = Rc<RefCell<Option<Box<dyn FnOnce(Confirmation)>>>>;
+
     /// The answer of the action's own button: a positive, application-defined id that no GTK
     /// stock answer uses.
     pub const CONFIRM_RESPONSE: u16 = 1;
@@ -274,8 +277,7 @@ pub mod gtk_dialog {
         let _confirm =
             dialog.add_button(&prompt.confirm_label, ResponseType::Other(CONFIRM_RESPONSE));
         dialog.set_default_response(ResponseType::Cancel);
-        let done: Rc<RefCell<Option<Box<dyn FnOnce(Confirmation)>>>> =
-            Rc::new(RefCell::new(Some(Box::new(done))));
+        let done: Once = Rc::new(RefCell::new(Some(Box::new(done))));
         let on_answer = Rc::clone(&done);
         dialog.connect_response(move |d, response| {
             if let Some(f) = on_answer.borrow_mut().take() {
@@ -451,10 +453,13 @@ impl RaiseAction {
     }
 
     /// The exact action as text: what a token is bound to. Two actions share a binding only
-    /// when every field is equal (folder paths compared without case, as Windows does).
+    /// when every field is equal (folder paths compared without case on Windows, with their
+    /// case on Linux: see `dev::policy::fold_case`).
     pub fn binding(&self) -> String {
         match self {
-            Self::AddFolder { folder } => format!("AddFolder({})", folder.to_lowercase()),
+            Self::AddFolder { folder } => {
+                format!("AddFolder({})", crate::dev::policy::fold_case(folder))
+            }
             Self::AlwaysAllow {
                 capability,
                 tool,
@@ -463,7 +468,7 @@ impl RaiseAction {
                 "AlwaysAllow({},{tool},{:?})",
                 capability.id(),
                 match scope {
-                    Scope::Folder(p) => Scope::Folder(p.to_lowercase()),
+                    Scope::Folder(p) => Scope::Folder(crate::dev::policy::fold_case(p)),
                     other => other.clone(),
                 }
             ),

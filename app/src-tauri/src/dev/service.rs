@@ -78,7 +78,7 @@ pub fn folder_add(settings: &SettingsStore, body: &Value) -> Result<Value, Strin
                 s.allowed_folders().into_iter().map(str::to_owned).collect();
             if list
                 .iter()
-                .any(|f| f.to_lowercase() == folder.to_lowercase())
+                .any(|f| super::policy::same_folder_text(f, &folder))
             {
                 return;
             }
@@ -102,13 +102,13 @@ pub fn folder_remove(settings: &SettingsStore, body: &Value) -> Result<Value, St
     only_keys(body, &["path"])?;
     let p = body.get("path").cloned().unwrap_or(Value::Null);
     text(&p, "Folder", 1000, false)?;
-    let p = p.as_str().unwrap_or_default().to_lowercase();
+    let p = p.as_str().unwrap_or_default();
     let saved = settings
         .update(|s| {
             let list: Vec<String> = s
                 .allowed_folders()
                 .into_iter()
-                .filter(|f| f.to_lowercase() != p)
+                .filter(|f| !super::policy::same_folder_text(f, p))
                 .map(str::to_owned)
                 .collect();
             s.set("allowedFolders", folders_value(&list));
@@ -237,44 +237,8 @@ pub fn pdf_bytes(settings: &SettingsStore, path: &str) -> Result<Vec<u8>, String
     Ok(bytes)
 }
 
-// The path rules are Windows rules (drive letters, attributes, junctions); S9: on Linux every
-// folder is refused, which `linux_tests` below proves.
-#[cfg(all(test, windows))]
+// S9: the same tests run on Linux; the ones about Windows-only spellings (drive letters,
+// streams, device names, the hidden attribute) have Linux twins in `tests.rs`.
+#[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
-
-#[cfg(all(test, not(windows)))]
-mod linux_tests {
-    use super::super::policy::{
-        DEV_FOLDERS_WINDOWS_ONLY, check_folder_to_allow, resolve_allowed, split_allowed,
-        usable_folders,
-    };
-    use crate::test_support::TempDir;
-
-    #[test]
-    fn developer_mode_allows_no_folder_on_linux() {
-        let dir = TempDir::in_workspace();
-        let path = dir.0.to_string_lossy().into_owned();
-        for folder in [
-            path.as_str(),
-            "/tmp",
-            "/home",
-            "S:\\PROJECTS\\x",
-            "relative",
-        ] {
-            assert_eq!(
-                check_folder_to_allow(folder),
-                Err(DEV_FOLDERS_WINDOWS_ONLY.to_owned()),
-                "{folder}"
-            );
-        }
-        // Folders stored elsewhere (a settings file from Windows) are refused too.
-        let stored = vec![path.clone(), "C:\\work".to_owned()];
-        let (usable, refused) = split_allowed(&stored);
-        assert!(usable.is_empty(), "{usable:?}");
-        assert_eq!(refused.len(), 2);
-        assert!(usable_folders(&stored).is_empty());
-        std::fs::write(dir.0.join("a.txt"), "x").unwrap();
-        assert!(resolve_allowed(&usable_folders(&stored), &format!("{path}/a.txt")).is_err());
-    }
-}

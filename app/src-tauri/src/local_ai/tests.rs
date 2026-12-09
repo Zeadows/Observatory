@@ -497,7 +497,7 @@ fn shutdown_stops_or_leaves_running_only_what_observatory_started() {
     {
         assert_eq!(sup.shutdown(false), "stopped");
         wait_until("the stand-in ends", || !running(pid));
-        assert!(!answers(addr));
+        wait_until("its port closes", || !answers(addr));
     }
 }
 
@@ -650,7 +650,9 @@ fn an_ollama_observatory_started_ends_with_observatory_on_linux() {
         gone,
         "the Ollama of an Observatory that ended is still running"
     );
-    assert!(!answers(addr));
+    // The main thread can show as ended a moment before its other threads (and the port they
+    // hold) are gone, so wait for the port to close too.
+    wait_until("its port closes", || !answers(addr));
 }
 
 #[test]

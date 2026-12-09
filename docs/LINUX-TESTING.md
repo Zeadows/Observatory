@@ -127,7 +127,11 @@ Neither removes your chats and settings. To remove those too, delete the folder
 - **No automatic updates.** Settings › General › Updates can check whether a newer version
   exists and open the releases page, but you download and install new versions yourself.
 - **No one-click Ollama install** (you run Ollama's own command, as above).
-- **Developer mode can't use folders yet** on Linux; it refuses every folder.
+- **Developer mode** works with folders inside your home folder, such as
+  `/home/you/Projects/MyProject`. It refuses your whole home folder, system folders (`/etc`,
+  `/usr`, `/tmp`…), hidden folders (names starting with a dot, such as `~/.config`), whole
+  drives under `/mnt` or `/media`, and network folders. Files and folders whose names start
+  with a dot are never shown to the model.
 - **"Import from LOCAL"** is hidden: LOCAL is a Windows program.
 - **Only NVIDIA graphics cards** are measured. On other machines the graphics card simply
   isn't shown.

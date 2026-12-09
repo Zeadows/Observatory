@@ -211,8 +211,9 @@ impl Installer {
     }
 
     /// Tests only: a local `http://127.0.0.1` stand-in for ollama.com, another pinned publisher
-    /// and a runner that never runs anything.
+    /// and a runner that never runs anything. (S9: the install tests are Windows-only.)
     #[cfg(test)]
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn for_test(
         dir: PathBuf,
         url: String,
@@ -230,6 +231,7 @@ impl Installer {
 
     /// Tests only: a smaller size limit.
     #[cfg(test)]
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn with_max_bytes(mut self, max: u64) -> Self {
         self.max_bytes = max;
         self

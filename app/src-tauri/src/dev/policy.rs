@@ -12,6 +12,14 @@
 //! - hidden or system items (Windows attributes) and cloud placeholders, which would be
 //!   downloaded when read;
 //! - every reparse point, not only the links Node reports.
+//!
+//! S9, Linux: the same rules with Linux paths. A full path starts with `/`, names compare with
+//! their case, `.` and `..` are resolved by their text (a link on the way is refused anyway),
+//! the home folder is `$HOME`, the system folders are Linux's (`/etc`, `/usr`, `/var`…) and the
+//! hidden folders that hold settings (`~/.config`, `~/.local`, `~/.cache`). A name starting with
+//! a dot counts as hidden, as the Windows hidden attribute does. Stream and device names, a
+//! trailing dot or space and the network-drive check are Windows-only, because Linux has no such
+//! names.
 
 use crate::chat::service::js_len;
 use crate::win_fs;
@@ -28,15 +36,37 @@ impl Refused {
     }
 }
 
-/// A separator on Windows (`\` and `/`).
+/// A separator on Windows (`\` and `/`); on Linux only `/` (a `\` is part of a name there).
 fn is_sep(c: char) -> bool {
-    c == '\\' || c == '/'
+    if cfg!(windows) {
+        c == '\\' || c == '/'
+    } else {
+        c == '/'
+    }
 }
 
+/// The separator in a comparison key ([`key`]).
+const KEY_SEP: char = if cfg!(windows) { '\\' } else { '/' };
+
 /// `path.resolve(p)` with trailing separators removed (Node's `norm`). Windows resolves `.` and
-/// `..` here, exactly as it would when opening the path.
+/// `..` here, exactly as it would when opening the path. S9: elsewhere `std::path::absolute`
+/// keeps `..`, so it is resolved by its text here (never above `/`).
 pub fn norm(p: &Path) -> PathBuf {
     let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    #[cfg(not(windows))]
+    let abs = {
+        let mut out = PathBuf::new();
+        for c in abs.components() {
+            match c {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    out.pop();
+                }
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    };
     let mut s = abs.to_string_lossy().into_owned();
     let root_len = root_len(&s);
     while s.len() > root_len && s.ends_with(is_sep) {
@@ -45,9 +75,12 @@ pub fn norm(p: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Length of `C:\` (3) for a drive path, else 0.
+/// Length of `C:\` (3) for a drive path, else 0. Linux: 1 for a path starting with `/`.
 fn root_len(s: &str) -> usize {
     let b = s.as_bytes();
+    if cfg!(not(windows)) {
+        return usize::from(b.first() == Some(&b'/'));
+    }
     if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && is_sep(b[2] as char) {
         3
     } else {
@@ -55,10 +88,14 @@ fn root_len(s: &str) -> usize {
     }
 }
 
-/// The comparison key: Windows paths compare without case.
+/// The comparison key: Windows paths compare without case. Linux names keep their case.
 fn key(p: &Path) -> String {
-    let s = norm(p).to_string_lossy().replace('/', "\\");
-    if cfg!(windows) { s.to_lowercase() } else { s }
+    let s = norm(p).to_string_lossy().into_owned();
+    if cfg!(windows) {
+        s.replace('/', "\\").to_lowercase()
+    } else {
+        s
+    }
 }
 
 /// True when `child` is `parent` or inside it.
@@ -68,12 +105,34 @@ pub fn is_within(child: &Path, parent: &Path) -> bool {
     if c == p {
         return true;
     }
-    let prefix = if p.ends_with('\\') {
+    let prefix = if p.ends_with(KEY_SEP) {
         p
     } else {
-        format!("{p}\\")
+        format!("{p}{KEY_SEP}")
     };
     c.starts_with(&prefix)
+}
+
+/// A folder path as text with its case folded where the system ignores case: lower case on
+/// Windows, unchanged on Linux (S9: `/a/Proj` and `/a/proj` are two folders there). For
+/// comparing stored folder texts and binding confirmations to them.
+pub fn fold_case(s: &str) -> String {
+    if cfg!(windows) {
+        s.to_lowercase()
+    } else {
+        s.to_owned()
+    }
+}
+
+/// Whether two stored folder texts name the same folder ([`fold_case`] on both).
+pub fn same_folder_text(a: &str, b: &str) -> bool {
+    fold_case(a) == fold_case(b)
+}
+
+/// S9: Linux hides a name that starts with a dot (the Windows hidden attribute is checked
+/// from the file instead, so this is always false there).
+fn is_hidden_name(name: &str) -> bool {
+    cfg!(not(windows)) && name.starts_with('.') && name != "." && name != ".."
 }
 
 // ---------- secrets ----------
@@ -258,6 +317,11 @@ fn odd_component(p: &Path) -> Option<String> {
 }
 
 fn odd_name(name: &str) -> Option<String> {
+    // S9: streams, device names and the dropped trailing dot or space are Windows' own; on
+    // Linux these are ordinary names.
+    if cfg!(not(windows)) {
+        return None;
+    }
     if name.contains(':') {
         return Some("names a hidden data stream".to_owned());
     }
@@ -285,9 +349,9 @@ pub(crate) fn is_unc_like(s: &str) -> bool {
     s.starts_with("\\\\") || s.starts_with("//") || s.starts_with("\\/") || s.starts_with("/\\")
 }
 
-/// `C:\…` or `C:/…` (Observatory: a drive-relative `\folder` is not accepted).
+/// `C:\…` or `C:/…` (Observatory: a drive-relative `\folder` is not accepted). Linux: `/…`.
 fn is_drive_absolute(s: &str) -> bool {
-    root_len(s) == 3
+    root_len(s) != 0
 }
 
 /// LOCAL's `.replace(/^"(.*)"$/, '$1')`.
@@ -316,6 +380,7 @@ pub fn real_path(p: &Path) -> std::io::Result<PathBuf> {
 /// System folders that can never be allowed, and the home folder (LOCAL's `blockedRoots`).
 /// Only these path-locating variables are read, the same ones LOCAL reads; their values are
 /// never logged.
+#[cfg(windows)]
 fn blocked_roots() -> (Option<PathBuf>, Vec<PathBuf>) {
     let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let home = var("USERPROFILE");
@@ -336,10 +401,56 @@ fn blocked_roots() -> (Option<PathBuf>, Vec<PathBuf>) {
     (home, inside)
 }
 
+/// S9, Linux: the home folder (`$HOME`, only when it is a full path) and the folders that can
+/// never be allowed: the system's own and the home folder's settings and caches. Only `HOME`
+/// is read; its value is never logged.
+#[cfg(not(windows))]
+fn blocked_roots() -> (Option<PathBuf>, Vec<PathBuf>) {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute() && h.parent().is_some());
+    let mut inside: Vec<PathBuf> = LINUX_SYSTEM_FOLDERS.iter().map(PathBuf::from).collect();
+    if let Some(h) = &home {
+        inside.extend(
+            [".config", ".local", ".cache", ".var", "snap"]
+                .iter()
+                .map(|d| h.join(d)),
+        );
+    }
+    (home, inside)
+}
+
+/// S9: Linux's system folders (and `/tmp`, which every account can write to).
+#[cfg(not(windows))]
+const LINUX_SYSTEM_FOLDERS: &[&str] = &[
+    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/opt", "/proc",
+    "/root", "/run", "/sbin", "/snap", "/sys", "/tmp", "/usr", "/var",
+];
+
+/// S9: where Linux puts other drives, and how many parts a drive's own folder has there
+/// (`/mnt/<drive>`, `/media/<you>/<drive>`). These folders and the drives themselves are
+/// refused like a whole drive.
+#[cfg(not(windows))]
+const LINUX_DRIVE_FOLDERS: &[(&str, usize)] = &[("/mnt", 3), ("/media", 4)];
+
 pub const ADD_TYPE_PATH: &str = "Type or paste a folder path.";
 
-/// S9: why no folder can be allowed for Developer mode on Linux yet.
-pub const DEV_FOLDERS_WINDOWS_ONLY: &str = "Developer mode can’t use folders on Linux yet: its folder safety rules are written for Windows. Nothing was allowed.";
+/// The refusal for a path that is not a full one, with an example for this system.
+const USE_FULL_PATH: &str = if cfg!(windows) {
+    "Use the full path, for example S:\\PROJECTS\\MyProject."
+} else {
+    "Use the full path, for example /home/you/Projects/MyProject."
+};
+
+/// The refusal for a system folder, naming this system's.
+const SYSTEM_FOLDERS: &str = if cfg!(windows) {
+    "System folders (Windows, Program Files, ProgramData, AppData) can’t be allowed."
+} else {
+    "System folders (/etc, /usr, /var and the like) and the hidden settings folders in your home folder (~/.config, ~/.local, ~/.cache) can’t be allowed."
+};
+
+/// The folder that holds every home folder, refused when `$HOME`/`USERPROFILE` is unknown.
+const HOMES: &str = if cfg!(windows) { "C:\\Users" } else { "/home" };
 
 /// Checks a folder the owner wants to allow. Returns its real path, or the reason it can't be
 /// allowed (LOCAL's wording).
@@ -347,17 +458,12 @@ pub fn check_folder_to_allow(input: &str) -> Result<String, String> {
     if input.trim().is_empty() || js_len(input) > 1000 {
         return Err(ADD_TYPE_PATH.to_owned());
     }
-    // S9: these rules are written for Windows paths (drive letters, Windows' system folders).
-    // Until they are ported, Linux allows no folder at all: refused, never loosened.
-    if !cfg!(windows) {
-        return Err(DEV_FOLDERS_WINDOWS_ONLY.to_owned());
-    }
     let raw = unquote(input.trim());
     if is_unc_like(raw) {
         return Err("Network folders can’t be allowed. Use a folder on this PC.".to_owned());
     }
     if !is_drive_absolute(raw) {
-        return Err("Use the full path, for example S:\\PROJECTS\\MyProject.".to_owned());
+        return Err(USE_FULL_PATH.to_owned());
     }
     let p = norm(Path::new(raw));
     if let Some(why) = odd_text(raw).or_else(|| odd_component(&p)) {
@@ -365,26 +471,36 @@ pub fn check_folder_to_allow(input: &str) -> Result<String, String> {
             "That path {why}, so it can’t be allowed. Use a plain folder path."
         ));
     }
-    if p.parent().is_none() || key(&p).len() <= 3 {
+    #[cfg(windows)]
+    let whole_drive = p.parent().is_none() || key(&p).len() <= 3;
+    #[cfg(not(windows))]
+    let whole_drive = p.parent().is_none()
+        || LINUX_DRIVE_FOLDERS
+            .iter()
+            .any(|(d, parts)| is_within(&p, Path::new(d)) && p.components().count() <= *parts);
+    if whole_drive {
         return Err("A whole drive can’t be allowed. Pick a folder inside it.".to_owned());
+    }
+    // S9: a folder on a network file system (NFS, SMB, SSHFS…) is refused on Linux. The check
+    // reads the local mount table only.
+    #[cfg(not(windows))]
+    if win_fs::is_network_drive(&p) {
+        return Err("Network folders can’t be allowed. Use a folder on this PC.".to_owned());
     }
     let (home, inside) = blocked_roots();
     match &home {
         Some(home) if is_within(home, &p) => {
             return Err("Your whole home folder (or a folder that contains it) can’t be allowed. Pick a smaller folder, like a project folder.".to_owned());
         }
-        // Without a known home folder, refuse C:\Users and anything above it.
-        None if is_within(Path::new("C:\\Users"), &p) => {
+        // Without a known home folder, refuse C:\Users (Linux: /home) and anything above it.
+        None if is_within(Path::new(HOMES), &p) => {
             return Err("Your whole home folder (or a folder that contains it) can’t be allowed. Pick a smaller folder, like a project folder.".to_owned());
         }
         _ => {}
     }
     for b in &inside {
         if is_within(&p, b) || is_within(b, &p) {
-            return Err(
-                "System folders (Windows, Program Files, ProgramData, AppData) can’t be allowed."
-                    .to_owned(),
-            );
+            return Err(SYSTEM_FOLDERS.to_owned());
         }
     }
     for c in p.components() {
@@ -393,6 +509,11 @@ pub fn check_folder_to_allow(input: &str) -> Result<String, String> {
         if is_secret_name(&part, true) || is_secret_name(&part, false) {
             return Err(format!(
                 "“{part}” is a folder that can hold secrets (keys, passwords or browser data), so it can’t be allowed."
+            ));
+        }
+        if is_hidden_name(&part) {
+            return Err(format!(
+                "“{part}” is a hidden folder (its name starts with a dot), so it can’t be allowed."
             ));
         }
     }
@@ -510,7 +631,7 @@ pub fn resolve_allowed(folders: &[String], requested: &str) -> Result<Allowed, R
                 cur.display()
             )));
         }
-        if i > 0 && win_fs::is_hidden_or_system(&st) {
+        if i > 0 && (win_fs::is_hidden_or_system(&st) || is_hidden_name(&parts[i - 1])) {
             return Err(Refused::new(format!(
                 "Refused: {} is a hidden or system item, so it is never read.",
                 cur.display()
@@ -572,7 +693,7 @@ pub(crate) fn check_real_parts(real: &Path, root: &Path) -> Result<(), Refused> 
                 cur.display()
             )));
         }
-        if win_fs::is_hidden_or_system(&st) {
+        if win_fs::is_hidden_or_system(&st) || is_hidden_name(&name) {
             return Err(Refused::new(format!(
                 "Refused: {} is a hidden or system item, so it is never read.",
                 cur.display()

@@ -211,7 +211,10 @@ fn a_chosen_models_folder_is_measured_instead_and_bad_paths_are_refused() {
     );
     assert_eq!(
         svc.usage(false, Some("models")).unwrap_err(),
-        "Use a full folder path, such as D:\\Ollama\\models"
+        format!(
+            "Use a full folder path, such as {}",
+            crate::paths::MODELS_FOLDER_EXAMPLE
+        )
     );
     assert_eq!(
         svc.usage(false, Some("  ")).unwrap_err(),

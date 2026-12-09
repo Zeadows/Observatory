@@ -34,6 +34,10 @@ impl TempDir {
         .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // S9: `absolute` keeps `..` outside Windows; Developer mode stores a folder's real path,
+        // so the tests use that spelling too.
+        #[cfg(not(windows))]
+        let dir = std::fs::canonicalize(&dir).unwrap();
         Self(dir)
     }
 }

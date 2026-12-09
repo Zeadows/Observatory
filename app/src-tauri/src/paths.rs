@@ -29,6 +29,13 @@ pub const DATA_MANIFEST: &str = "observatory-data.json";
 /// to use another folder with an environment variable, which Observatory never reads.
 pub const LOCAL_DEFAULT_DATA_DIR: &str = r"S:\AI\LOCAL\app\data";
 
+/// S9: the example models folder shown when a typed folder is not a full path.
+#[cfg(windows)]
+pub const MODELS_FOLDER_EXAMPLE: &str = r"D:\Ollama\models";
+/// S9: the example models folder shown when a typed folder is not a full path.
+#[cfg(not(windows))]
+pub const MODELS_FOLDER_EXAMPLE: &str = "/home/you/ollama-models";
+
 /// `settings.json` key (Observatory's own): the Ollama models folder the owner chose for
 /// Settings › Usage. Empty or missing means Ollama's default ([`ollama_models_default`]).
 pub const MODELS_FOLDER_KEY: &str = "modelsFolder";
@@ -124,7 +131,8 @@ mod tests {
 
     #[test]
     fn every_path_is_under_the_data_folder() {
-        let p = AppPaths::under(r"C:\data");
+        let root = if cfg!(windows) { r"C:\data" } else { "/data" };
+        let p = AppPaths::under(root);
         for path in [
             &p.chats,
             &p.uploads,
@@ -143,7 +151,7 @@ mod tests {
         ] {
             assert_eq!(path.parent(), Some(p.data.as_path()), "{}", path.display());
         }
-        assert_eq!(p.lock_file, Path::new(r"C:\data\observatory.lock"));
+        assert_eq!(p.lock_file, Path::new(root).join("observatory.lock"));
     }
 
     /// The stores that still build their own sub-path agree with this module.

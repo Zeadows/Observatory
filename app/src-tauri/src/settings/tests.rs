@@ -595,43 +595,50 @@ fn folder_settings_are_saved_checked_and_reset_to_the_default() {
     let fake = fake();
     let dir = TempDir::new();
     let svc = service(fake.addr, &dir);
+    // S9: full folder paths look different on each system; the rules are the same.
+    let models = crate::paths::MODELS_FOLDER_EXAMPLE;
+    let local = if cfg!(windows) {
+        r"E:\LOCAL\data"
+    } else {
+        "/srv/local/data"
+    };
     let s = svc
-        .save(
-            &json!({"modelsFolder": r"  D:\Ollama\models  ", "localDataFolder": r"E:\LOCAL\data"}),
-        )
+        .save(&json!({"modelsFolder": format!("  {models}  "), "localDataFolder": local}))
         .unwrap();
-    assert_eq!(s["modelsFolder"], r"D:\Ollama\models");
-    assert_eq!(s["localDataFolder"], r"E:\LOCAL\data");
+    assert_eq!(s["modelsFolder"], models);
+    assert_eq!(s["localDataFolder"], local);
     // Stored as Observatory's own keys, kept with the rest of the file.
     let stored = std::fs::read_to_string(dir.0.join("settings.json")).unwrap();
     assert!(
-        stored.contains(r#""modelsFolder": "D:\\Ollama\\models""#),
+        stored.contains(&format!(r#""modelsFolder": {}"#, json!(models))),
         "{stored}"
     );
-    assert_eq!(svc.get().unwrap()["modelsFolder"], r"D:\Ollama\models");
+    assert_eq!(svc.get().unwrap()["modelsFolder"], models);
 
     for (body, error) in [
         (
             json!({"modelsFolder": "models"}),
-            r"Use a full folder path, such as D:\Ollama\models",
+            format!("Use a full folder path, such as {models}"),
         ),
-        (json!({"modelsFolder": 7}), "Models folder must be text"),
+        (
+            json!({"modelsFolder": 7}),
+            "Models folder must be text".to_owned(),
+        ),
         (
             json!({"localDataFolder": "relative"}),
-            r"Use a full folder path, such as S:\AI\LOCAL\app\data",
+            format!(
+                "Use a full folder path, such as {}",
+                crate::paths::LOCAL_DEFAULT_DATA_DIR
+            ),
         ),
         (
             json!({"localDataFolder": "C:\\a\u{0}b"}),
-            "That folder path is not valid",
+            "That folder path is not valid".to_owned(),
         ),
     ] {
         assert_eq!(err(svc.save(&body)), error, "{body}");
     }
-    assert_eq!(
-        svc.get().unwrap()["modelsFolder"],
-        r"D:\Ollama\models",
-        "unchanged"
-    );
+    assert_eq!(svc.get().unwrap()["modelsFolder"], models, "unchanged");
 
     let s = svc
         .save(&json!({"modelsFolder": "", "localDataFolder": "  "}))

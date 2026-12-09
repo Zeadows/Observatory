@@ -258,7 +258,7 @@ fn ask_checks_once_shows_version_and_notes_and_downloads_nothing() {
         assert!(!head.contains(leak), "the check sent {leak:?}: {head}");
     }
     assert_eq!(*r.seen.lock().unwrap(), ["checking", "available"]);
-    assert!(s.can_install);
+    assert_eq!(s.can_install, cfg!(windows));
     downloads_when_asked(&r, &github);
 }
 

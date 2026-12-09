@@ -34,8 +34,34 @@ use std::time::{Duration, Instant};
 // The decision table (pure)
 // ---------------------------------------------------------------------------------------------
 
+#[cfg(windows)]
 const DIR_A: &str = "S:\\work\\alpha";
+#[cfg(windows)]
 const DIR_B: &str = "S:\\work\\beta";
+// S9: the same folders in Linux's spelling ([`w`]).
+#[cfg(not(windows))]
+const DIR_A: &str = "/S/work/alpha";
+#[cfg(not(windows))]
+const DIR_B: &str = "/S/work/beta";
+
+/// S9: a Windows test path in this system's spelling. On Linux `S:\work\alpha` becomes
+/// `/S/work/alpha` (the drive letter is just a folder) and a whole drive `C:\` becomes `/`,
+/// so which folder is inside which stays the same.
+fn w(path: &str) -> String {
+    if cfg!(windows) {
+        return path.to_owned();
+    }
+    let b = path.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        let rest = path[2..].replace('\\', "/");
+        let rest = rest.trim_end_matches('/');
+        if rest.is_empty() {
+            return "/".to_owned();
+        }
+        return format!("/{}{rest}", &path[..1]);
+    }
+    path.to_owned()
+}
 
 fn state(profile: ProfileId) -> PolicyState {
     PolicyState {
@@ -170,7 +196,7 @@ fn deny_beats_ask_beats_allow_and_approvals_never_override_a_deny() {
     st.rules.push(allow_rule(Decision::Ask, "read_file", DIR_A));
     assert_eq!(decide(&st, "read_file", &in_a()).rule, "savedAsk");
     st.rules
-        .push(allow_rule(Decision::Deny, "read_file", "S:\\work"));
+        .push(allow_rule(Decision::Deny, "read_file", &w("S:\\work")));
     let v = decide(&st, "read_file", &in_a());
     assert_eq!((v.decision, v.rule), (Decision::Deny, "savedDeny"));
     // A deny rule on a sub-folder still denies a search over the whole folder.
@@ -178,7 +204,7 @@ fn deny_beats_ask_beats_allow_and_approvals_never_override_a_deny() {
     st.rules.push(allow_rule(
         Decision::Deny,
         "search_text",
-        "S:\\work\\alpha\\secret",
+        &w("S:\\work\\alpha\\secret"),
     ));
     assert_eq!(decide(&st, "search_text", &in_a()).decision, Decision::Deny);
     // A saved allow rule answers the ask for its tool and folder only.
@@ -319,6 +345,7 @@ fn write_execute_and_web_exist_as_types_but_nothing_grants_them_yet() {
 }
 
 #[test]
+#[cfg(windows)]
 fn scopes_cover_folders_by_containment_and_hosts_exactly() {
     let a = Scope::folder("S:\\Work\\Alpha");
     assert!(a.covers(&Scope::folder("s:\\work\\alpha")));
@@ -326,6 +353,26 @@ fn scopes_cover_folders_by_containment_and_hosts_exactly() {
     assert!(a.covers(&Scope::folder("S:/work/alpha/src")));
     assert!(!a.covers(&Scope::folder("S:\\work\\alphabet")));
     assert!(!a.covers(&Scope::folder("S:\\work")));
+    assert!(!a.covers(&Scope::host("alpha")));
+    assert!(Scope::host("Example.org").covers(&Scope::host("example.org")));
+    assert!(!Scope::host("example.org").covers(&Scope::host("evil.example.org")));
+}
+
+/// S9: the same on Linux, where names keep their case and only `/` separates them.
+#[test]
+#[cfg(not(windows))]
+fn scopes_cover_folders_by_containment_and_hosts_exactly_on_linux() {
+    let a = Scope::folder("/work/Alpha");
+    assert!(a.covers(&Scope::folder("/work/Alpha")));
+    assert!(a.covers(&Scope::folder("/work/Alpha/")));
+    assert!(a.covers(&Scope::folder("/work/Alpha/src/x.rs")));
+    assert!(a.covers(&Scope::folder("/work/Alpha/src/../lib")));
+    assert!(!a.covers(&Scope::folder("/work/alpha")));
+    assert!(!a.covers(&Scope::folder("/work/Alphabet")));
+    assert!(!a.covers(&Scope::folder("/work/Alpha/../Beta")));
+    assert!(!a.covers(&Scope::folder("/work")));
+    // A `\` is part of a name on Linux, not a way up.
+    assert!(!a.covers(&Scope::folder("/work/Alpha\\..\\..\\etc")));
     assert!(!a.covers(&Scope::host("alpha")));
     assert!(Scope::host("Example.org").covers(&Scope::host("example.org")));
     assert!(!Scope::host("example.org").covers(&Scope::host("evil.example.org")));
@@ -434,8 +481,13 @@ fn a_confirmation_for_one_action_cannot_be_used_for_another_or_twice() {
             .unwrap_err()
             .contains("already used")
     );
-    // Folder paths compare without case, as Windows does.
-    assert_eq!(add("S:\\A").binding(), add("s:\\a").binding());
+    // Folder paths compare without case, as Windows does (S9: Linux keeps the case, so a
+    // confirmation for one folder can't be used for another spelled with other capitals).
+    if cfg!(windows) {
+        assert_eq!(add("S:\\A").binding(), add("s:\\a").binding());
+    } else {
+        assert_ne!(add("/S/A").binding(), add("/S/a").binding());
+    }
     assert_ne!(add("S:\\a").binding(), add("S:\\a\\b").binding());
     // The dialog named exactly what would be granted.
     let seen = scripted.seen.lock().unwrap();
@@ -719,10 +771,16 @@ fn restore_permission_differences_are_split_into_raises_and_lowers() {
         observatory_chats::JsonValue::from(json!([DIR_A])),
     );
     now.set("askBeforeLookup", true);
+    // The same folder in other capitals: the same folder on Windows only.
+    let same_as_a = if cfg!(windows) {
+        DIR_A.to_uppercase()
+    } else {
+        DIR_A.to_owned()
+    };
     let mut then = Settings::default();
     then.set(
         "allowedFolders",
-        observatory_chats::JsonValue::from(json!([DIR_A.to_uppercase(), DIR_B])),
+        observatory_chats::JsonValue::from(json!([same_as_a, DIR_B])),
     );
     then.set(
         super::rules::RULES_KEY,
@@ -753,6 +811,24 @@ fn restore_permission_differences_are_split_into_raises_and_lowers() {
     put_back(&mut then, &keep(&now));
     assert_eq!(diff(&now, &then), super::restore::Diff::default());
     assert_eq!(then.system_prompt(), "from the backup");
+    // S9: on Linux another case is another folder, so restoring it is a raise.
+    if !cfg!(windows) {
+        let mut other = Settings::default();
+        other.set(
+            "allowedFolders",
+            observatory_chats::JsonValue::from(json!([DIR_A.to_uppercase()])),
+        );
+        let mut now = Settings::default();
+        now.set(
+            "allowedFolders",
+            observatory_chats::JsonValue::from(json!([DIR_A])),
+        );
+        let d = diff(&now, &other);
+        assert_eq!(
+            d.raises,
+            vec![format!("Workspace folder added: {}", DIR_A.to_uppercase())]
+        );
+    }
 }
 
 /// S8b review: "Allow an unsigned Ollama" in a backup is a raise like the others; keeping puts
@@ -803,6 +879,9 @@ impl Rng {
 }
 
 const DECISIONS: [Decision; 3] = [Decision::Allow, Decision::Ask, Decision::Deny];
+#[cfg(not(windows))]
+const FOLDERS: [&str; 6] = ["/S/w", "/S/w/a", "/S/w/a/deep", "/S/w/b", "/S/other", "/"];
+#[cfg(windows)]
 const FOLDERS: [&str; 6] = [
     "S:\\w",
     "S:\\w\\a",
@@ -879,7 +958,7 @@ fn no_derivation_ever_widens_a_grant() {
         // Whatever the grants say, a scope outside the root's is denied at every level.
         for g in &chain {
             assert_eq!(
-                g.allows(Capability::Read, &Scope::folder("D:\\elsewhere"), now),
+                g.allows(Capability::Read, &Scope::folder(w("D:\\elsewhere")), now),
                 Decision::Deny
             );
             for c in [Capability::Write, Capability::Execute, Capability::Network] {
@@ -892,10 +971,10 @@ fn no_derivation_ever_widens_a_grant() {
 #[test]
 fn a_parents_deny_and_ask_survive_and_budgets_and_time_are_shared() {
     let now = Instant::now();
-    let root = Grant::root(ProfileId::Coding, &["S:\\w".to_owned()], true, None, 3);
+    let root = Grant::root(ProfileId::Coding, &[w("S:\\w")], true, None, 3);
     assert_eq!(root.decision(Capability::Read), Decision::Ask);
     let mut req = GrantRequest {
-        scopes: vec![Scope::folder("S:\\w\\a"), Scope::folder("S:\\x")],
+        scopes: vec![Scope::folder(w("S:\\w\\a")), Scope::folder(w("S:\\x"))],
         expires_at: Some(now + Duration::from_secs(60)),
         max_calls: Some(10),
         label: "tests".into(),
@@ -916,7 +995,7 @@ fn a_parents_deny_and_ask_survive_and_budgets_and_time_are_shared() {
     );
     assert_eq!(
         child.scopes(),
-        [Scope::folder("S:\\w\\a")],
+        [Scope::folder(w("S:\\w\\a"))],
         "S:\\x is not the parent's"
     );
     assert_eq!(child.max_calls(), 3, "never more than the parent has left");
@@ -924,13 +1003,13 @@ fn a_parents_deny_and_ask_survive_and_budgets_and_time_are_shared() {
     // Expired: denied.
     let later = now + Duration::from_secs(61);
     assert_eq!(
-        child.allows(Capability::Read, &Scope::folder("S:\\w\\a\\f"), later),
+        child.allows(Capability::Read, &Scope::folder(w("S:\\w\\a\\f")), later),
         Decision::Deny
     );
     // The budget is drawn from the parent too.
     let grandchild = child.narrow(&GrantRequest {
         decisions: [(Capability::Read, Decision::Ask)].into(),
-        scopes: vec![Scope::folder("S:\\w\\a")],
+        scopes: vec![Scope::folder(w("S:\\w\\a"))],
         max_calls: Some(2),
         ..GrantRequest::default()
     });
@@ -942,7 +1021,7 @@ fn a_parents_deny_and_ask_survive_and_budgets_and_time_are_shared() {
     assert!(!grandchild.use_call(), "the root's budget is spent");
     assert!(!child.use_call());
     assert_eq!(
-        grandchild.allows(Capability::Read, &Scope::folder("S:\\w\\a"), now),
+        grandchild.allows(Capability::Read, &Scope::folder(w("S:\\w\\a")), now),
         Decision::Deny
     );
 }
@@ -1147,8 +1226,14 @@ fn stop_asking_add_folder_and_rules_need_confirmation_and_lowering_does_not() {
         added["added"].as_str().unwrap().to_lowercase(),
         p.dir.to_lowercase()
     );
-    // The same folder again adds nothing and asks nothing.
-    service::add_folder(&engine, &store, &json!({"path": p.dir.to_uppercase()})).unwrap();
+    // The same folder again adds nothing and asks nothing (any case on Windows; S9: with a
+    // trailing `/` on Linux, where another case is another folder).
+    let same = if cfg!(windows) {
+        p.dir.to_uppercase()
+    } else {
+        format!("{}/", p.dir)
+    };
+    service::add_folder(&engine, &store, &json!({"path": same})).unwrap();
     assert_eq!(scripted.seen.lock().unwrap().len(), 4);
     // Removing a folder is a lowering (no dialog).
     crate::dev::service::folder_remove(&store, &json!({"path": p.dir})).unwrap();

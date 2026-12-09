@@ -61,17 +61,14 @@ fn attrs_offline(attributes: u32) -> bool {
 /// A symbolic link, a junction or any other reparse point (Windows), or a symlink elsewhere.
 /// `meta` must come from `symlink_metadata` (it must not follow the link).
 pub fn is_link(meta: &Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        attrs_link(meta.file_attributes())
+        meta.file_type().is_symlink() || attrs_link(meta.file_attributes())
     }
     #[cfg(not(windows))]
     {
-        false
+        meta.file_type().is_symlink()
     }
 }
 

@@ -207,7 +207,7 @@ pub fn add_folder(
     let stored = current.allowed_folders();
     let already = stored
         .iter()
-        .any(|f| f.to_lowercase() == folder.to_lowercase());
+        .any(|f| crate::dev::policy::same_folder_text(f, &folder));
     if already {
         // Nothing widens: no dialog.
         return crate::dev::service::folder_add(settings, body);

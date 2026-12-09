@@ -386,7 +386,7 @@ impl UsageService {
     /// minute old; `models_dir` is the owner's models folder (`None`: Ollama's default).
     pub fn usage(&self, fresh: bool, models_dir: Option<&str>) -> Result<Value, String> {
         let chosen = models_dir
-            .map(|d| check_folder(d, r"D:\Ollama\models"))
+            .map(|d| check_folder(d, crate::paths::MODELS_FOLDER_EXAMPLE))
             .transpose()?;
         let dir = match (&chosen, &self.default_models_dir) {
             (Some(d), _) => d.clone(),

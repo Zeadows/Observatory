@@ -81,8 +81,16 @@ pub fn diff(now: &Settings, then: &Settings) -> Diff {
         );
         if b { &mut d.raises } else { &mut d.lowers }.push(text);
     }
-    // Workspace folders (compared without case, as Windows does).
-    let has = |list: &[&str], f: &str| list.iter().any(|x| x.eq_ignore_ascii_case(f));
+    // Workspace folders (compared without case on Windows; S9: with their case on Linux, where
+    // `/a/Proj` and `/a/proj` are two folders, so a backup's other folder is a raise).
+    let same = |x: &str, f: &str| {
+        if cfg!(windows) {
+            x.eq_ignore_ascii_case(f)
+        } else {
+            x == f
+        }
+    };
+    let has = |list: &[&str], f: &str| list.iter().any(|x| same(x, f));
     let (fa, fb) = (now.allowed_folders(), then.allowed_folders());
     for f in &fb {
         if !has(&fa, f) {

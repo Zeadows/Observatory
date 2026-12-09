@@ -11,7 +11,9 @@
 //! The webview contract is `docs/architecture/2026-12-09-phase2c-chat-contract.md` (2d-1).
 
 use crate::chat::service::check_model_name;
-use crate::paths::{LOCAL_DEFAULT_DATA_DIR, LOCAL_FOLDER_KEY, MODELS_FOLDER_KEY};
+use crate::paths::{
+    LOCAL_DEFAULT_DATA_DIR, LOCAL_FOLDER_KEY, MODELS_FOLDER_EXAMPLE, MODELS_FOLDER_KEY,
+};
 use observatory_chats::{
     ASK_BEFORE_LOOKUP, BACKUP_REMINDER, BACKUP_REMINDERS, INTERFACE, INTERFACE_CHOICES, JsonObject,
     JsonValue, LOCAL_AI, LOCAL_AI_DEFAULTS, SETUP, SETUP_CHOICES, SETUP_SKIP, Settings,
@@ -311,7 +313,7 @@ fn public(settings: &Settings) -> Value {
 /// The folder settings Observatory keeps for itself (S1b, moved out of the page's
 /// `localStorage`): `(key, label, example)`. Empty text means the default folder.
 const FOLDER_SETTINGS: [(&str, &str, &str); 2] = [
-    (MODELS_FOLDER_KEY, "Models folder", r"D:\Ollama\models"),
+    (MODELS_FOLDER_KEY, "Models folder", MODELS_FOLDER_EXAMPLE),
     (
         LOCAL_FOLDER_KEY,
         "LOCAL’s data folder",
