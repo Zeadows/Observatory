@@ -4,7 +4,7 @@
 //! directly through kernel32 (no sysinfo), so a unit or derivation error cannot hide behind
 //! comparing sysinfo with itself (audit F9, F14).
 
-use observatory::telemetry::{SAMPLE_INTERVAL, validated};
+use observatory_core::telemetry::{SAMPLE_INTERVAL, validated};
 
 #[test]
 fn sample_interval_respects_sysinfo_minimum() {
@@ -38,7 +38,7 @@ fn validation_rejects_impossible_readings() {
 
 #[cfg(windows)]
 mod windows_oracle {
-    use observatory::telemetry::Sampler;
+    use observatory_core::telemetry::Sampler;
     use std::time::{Duration, Instant};
 
     #[repr(C)]
