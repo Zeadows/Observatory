@@ -103,6 +103,12 @@ const COMMANDS: &[&str] = &[
     "ollama_install",
     "ollama_install_cancel",
     "local_ai_allow_unsigned",
+    // S8b: updates, through our own commands only (no updater plugin permission is granted)
+    "updates_status",
+    "updates_check",
+    "updates_download",
+    "updates_cancel",
+    "updates_install",
 ];
 
 /// Copies the page (`app/ui`) into `gen/ui`, leaving out `app/ui/tests`, so the tests and their

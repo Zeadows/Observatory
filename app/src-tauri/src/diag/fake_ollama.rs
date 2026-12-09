@@ -8,6 +8,9 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
 pub struct Request {
+    /// The request line and headers as received (S8b: the update tests read what was sent).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub head: String,
     pub path: String,
     pub body: Value,
 }
@@ -85,7 +88,7 @@ pub fn read_request(stream: &mut TcpStream) -> Request {
                 .unwrap_or("")
                 .to_owned();
             let body = serde_json::from_slice(&data[end + 4..end + 4 + len]).unwrap_or(Value::Null);
-            return Request { path, body };
+            return Request { head, path, body };
         }
         assert!(n > 0, "connection closed before the request was complete");
     }

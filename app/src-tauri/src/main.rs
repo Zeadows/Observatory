@@ -5,7 +5,9 @@
 //! The webview gets data only through the commands registered below, the `telemetry` event and
 //! the chat commands' event channels, all limited by `capabilities/default.json`. Plugins: the
 //! official single-instance plugin (no commands) and, since S3, the official dialog plugin,
-//! used from Rust only for folder pickers (none of its permissions is granted to the webview).
+//! used from Rust only for folder pickers (none of its permissions is granted to the webview),
+//! and since S8b the official updater plugin, also called from Rust only (`updates/`; the
+//! webview gets our narrow `updates_*` commands, never an `updater:*` permission).
 //! No shell, filesystem or HTTP plugin is registered.
 //!
 //! Lifecycle (`lifecycle/`, review stage S1b): one running instance (a second launch focuses
@@ -53,6 +55,7 @@ mod skills;
 mod telemetry;
 #[cfg(test)]
 mod test_support;
+mod updates;
 mod uploads;
 mod win_fs;
 mod worker_csp;
@@ -61,7 +64,7 @@ use observatory_ollama::OllamaClient;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 
 /// How long self-test waits for the page before giving up (idle measurement time is added).
 /// The chat self-test's page reports after about 10.5 s on the development machine (S5 with
@@ -69,6 +72,37 @@ use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 /// compaction and overflow steps ~2 s), so 30 s leaves about three times that; check.ps1
 /// prints the page time and its parts on every run.
 const SELFTEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The orderly shutdown (at exit, and before an update's installer runs, since the updater
+/// plugin then ends the process without an exit event): stop every reply, the side chat and
+/// telemetry, then stop the Ollama Observatory started (or leave it running, as the owner
+/// chose). Runs once.
+fn orderly_shutdown<R: tauri::Runtime>(app: &AppHandle<R>) {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    applog::event(applog::Level::Info, "app", "shutdown", &[]);
+    let chat = app.try_state::<chat::bridge::ChatState>();
+    let side = app.try_state::<side_chat::bridge::SideChatState>();
+    let telemetry = app.try_state::<telemetry::bridge::TelemetryBridge>();
+    lifecycle::shutdown::run(
+        chat.as_ref().map(|c| c.service()).as_deref(),
+        side.as_ref().map(|s| s.service()).as_deref(),
+        telemetry.as_ref().map(|t| t.inner()),
+    );
+    // S8a: only an Ollama that Observatory started is stopped (or left running).
+    if let Some(local_ai) = app.try_state::<local_ai::bridge::LocalAiState>() {
+        let service = local_ai.service();
+        let did = service.supervisor().shutdown(service.stop_on_close());
+        applog::event(
+            applog::Level::Info,
+            "local-ai",
+            "shutdown",
+            &[("ollama", did.into())],
+        );
+    }
+}
 
 fn main() {
     lifecycle::install_early_panic_hook();
@@ -112,6 +146,9 @@ fn main() {
     // the `window.alert`/`confirm` replacements its script installs are refused there.
     // tauri-plugin-fs is a dependency of it and is never registered.
     builder = builder.plugin(tauri_plugin_dialog::init());
+    // S8b: the updater, configured in tauri.conf.json (`plugins.updater`: the endpoint and the
+    // owner's public key) and called from Rust only (`updates/`).
+    builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     let built = builder
         .invoke_handler(tauri::generate_handler![
             lifecycle::startup_status,
@@ -206,6 +243,12 @@ fn main() {
             local_ai::bridge::ollama_install,
             local_ai::bridge::ollama_install_cancel,
             local_ai::bridge::local_ai_allow_unsigned,
+            // S8b: updates (the plugin is called from Rust only).
+            updates::bridge::updates_status,
+            updates::bridge::updates_check,
+            updates::bridge::updates_download,
+            updates::bridge::updates_cancel,
+            updates::bridge::updates_install,
         ])
         .register_uri_scheme_protocol(preview::bridge::scheme(), preview::bridge::protocol)
         .on_window_event(|window, event| {
@@ -342,6 +385,41 @@ fn main() {
                     });
                 }
                 app.manage(local_ai::bridge::LocalAiState::new(local_ai));
+                // S8b: updates. The self-tests never check (their source refuses).
+                let update_emitter = handle.clone();
+                let source: Arc<dyn updates::service::Source> = if setup_env.is_some() {
+                    Arc::new(updates::service::NoSource)
+                } else {
+                    let exiting = handle.clone();
+                    Arc::new(updates::plugin::PluginSource::new(
+                        handle.clone(),
+                        Arc::new(move || orderly_shutdown(&exiting)),
+                    ))
+                };
+                let updates = Arc::new(updates::service::UpdateService::new(
+                    source,
+                    Arc::clone(&services.settings),
+                    app.package_info().version.to_string(),
+                    Box::new(move |status| {
+                        let _ = update_emitter.emit("updates", status);
+                    }),
+                ));
+                if setup_env.is_none() {
+                    // A few seconds after start-up, so the window is up first. Nothing at all
+                    // when updates are off or the owner hasn't been told yet.
+                    let checker = Arc::clone(&updates);
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(5));
+                        let did = checker.on_startup();
+                        applog::event(
+                            applog::Level::Info,
+                            "updates",
+                            "start-up",
+                            &[("did", did.into())],
+                        );
+                    });
+                }
+                app.manage(updates::bridge::UpdatesState::new(updates));
                 app.manage(services.chat);
                 app.manage(services.settings_state);
                 app.manage(services.side);
@@ -411,26 +489,7 @@ fn main() {
                 );
             }
             RunEvent::Exit => {
-                applog::event(applog::Level::Info, "app", "shutdown", &[]);
-                let chat = app.try_state::<chat::bridge::ChatState>();
-                let side = app.try_state::<side_chat::bridge::SideChatState>();
-                let telemetry = app.try_state::<telemetry::bridge::TelemetryBridge>();
-                lifecycle::shutdown::run(
-                    chat.as_ref().map(|c| c.service()).as_deref(),
-                    side.as_ref().map(|s| s.service()).as_deref(),
-                    telemetry.as_ref().map(|t| t.inner()),
-                );
-                // S8a: only an Ollama that Observatory started is stopped (or left running).
-                if let Some(local_ai) = app.try_state::<local_ai::bridge::LocalAiState>() {
-                    let service = local_ai.service();
-                    let did = service.supervisor().shutdown(service.stop_on_close());
-                    applog::event(
-                        applog::Level::Info,
-                        "local-ai",
-                        "shutdown",
-                        &[("ollama", did.into())],
-                    );
-                }
+                orderly_shutdown(app);
                 if let Some(root) = &cleanup_root {
                     diag::selftest::remove_root(root);
                 }

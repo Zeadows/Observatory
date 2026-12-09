@@ -90,6 +90,11 @@
     "allow-models-pull-cancel",
     "allow-ollama-install",
     "allow-ollama-install-cancel",
-    "allow-local-ai-allow-unsigned"
+    "allow-local-ai-allow-unsigned",
+    "allow-updates-status",
+    "allow-updates-check",
+    "allow-updates-download",
+    "allow-updates-cancel",
+    "allow-updates-install"
   ]
 }
