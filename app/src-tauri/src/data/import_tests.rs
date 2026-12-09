@@ -295,9 +295,9 @@ fn import_copies_merges_is_idempotent_and_never_touches_the_source() {
 
     // The log has counts and the folder, never content.
     let text = fs::read_to_string(log.file(0)).unwrap();
-    assert!(text.contains("import from LOCAL (run): source="));
-    assert!(text.contains("chats imported=2 existing=1 damaged=1"));
-    assert!(text.contains("chats imported=0 existing=3 damaged=1"));
+    assert!(text.contains("INFO import from LOCAL run: source="));
+    assert!(text.contains("chats_imported=2 chats_existing=1 chats_damaged=1"));
+    assert!(text.contains("chats_imported=0 chats_existing=3 chats_damaged=1"));
     assert!(!text.contains("SECRET-PROMPT") && !text.contains("From LOCAL A"));
 }
 

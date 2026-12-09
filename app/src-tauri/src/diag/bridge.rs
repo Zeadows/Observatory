@@ -1,15 +1,36 @@
-//! Diagnostics commands: the page reports its own errors into the local log (`log_ui_error`)
-//! and asks where the log lives (`app_info`, shown on the Settings page).
+//! Diagnostics commands: the page reports its own errors into the local log (`log_ui_error`),
+//! asks where the log lives (`app_info`, shown on the Settings page) and saves a cleaned copy of
+//! the log for sharing (`diag_export`).
 
 use crate::applog::Logger;
+use crate::bridge_util::blocking;
 use serde::Serialize;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::State;
 
-/// Managed state: the app's version and its log folder.
+/// Managed state: the app's version, its log folder and its data folder.
 pub struct AppInfo {
     pub version: &'static str,
     pub log_dir: String,
+    /// `<app data dir>`; diagnostics go to its `exports` folder.
+    pub data_dir: PathBuf,
+}
+
+impl AppInfo {
+    pub fn new(logger: &Logger, data_dir: &Path) -> Self {
+        Self {
+            version: env!("CARGO_PKG_VERSION"),
+            log_dir: logger.dir().display().to_string(),
+            data_dir: data_dir.to_path_buf(),
+        }
+    }
+
+    /// `<app data dir>/exports`, the same folder chat exports use.
+    pub fn exports_dir(&self) -> PathBuf {
+        self.data_dir.join("exports")
+    }
 }
 
 #[derive(Serialize)]
@@ -27,8 +48,51 @@ pub fn app_info(info: State<'_, AppInfo>) -> AppInfoDto {
     }
 }
 
-/// An error the page caught. Rate limited and length capped by the logger.
+/// An error the page caught. Rate limited, length capped and reduced to its type and script
+/// location by the logger.
 #[tauri::command]
 pub fn log_ui_error(logger: State<'_, Arc<Logger>>, message: String) {
     logger.ui_error(&message);
+}
+
+/// Writes a diagnostics file (app details plus the log, redacted again) into the exports folder.
+/// Returns `{ path, folder, name, bytes }`.
+pub fn export_diagnostics(
+    logger: &Logger,
+    version: &str,
+    data_dir: &Path,
+    exports: &Path,
+) -> Result<Value, String> {
+    let r = logger.redactor();
+    let header = [
+        ("version", version.to_owned()),
+        (
+            "os",
+            format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        ),
+        ("data_dir", r.path(data_dir, false)),
+        ("log_dir", r.path(logger.dir(), false)),
+        ("verbose_logging", logger.verbose().to_string()),
+    ];
+    let path = logger.export(exports, &header)?;
+    let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
+    Ok(json!({
+        "path": path.display().to_string(),
+        "folder": exports.display().to_string(),
+        "name": path.file_name().map(|n| n.to_string_lossy().into_owned()),
+        "bytes": bytes,
+    }))
+}
+
+#[tauri::command]
+pub async fn diag_export(
+    logger: State<'_, Arc<Logger>>,
+    info: State<'_, AppInfo>,
+) -> Result<Value, String> {
+    let logger = Arc::clone(&logger);
+    let (version, data_dir, exports) = (info.version, info.data_dir.clone(), info.exports_dir());
+    blocking("diag_export", "The diagnostics export failed", move || {
+        export_diagnostics(&logger, version, &data_dir, &exports)
+    })
+    .await
 }

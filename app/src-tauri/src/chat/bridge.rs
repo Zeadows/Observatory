@@ -36,9 +36,12 @@ impl ChatState {
         let _ = service.uploads().clean_unsent();
         // The skills folder starts with LOCAL's starter skills (only when it does not exist).
         if let Err(e) = crate::skills::store::seed_starters(&data_dir.join("skills")) {
-            applog::info(&format!(
-                "skills: could not create the starter skills ({e})"
-            ));
+            applog::event(
+                applog::Level::Warn,
+                "skills",
+                "starter skills not created",
+                &[("error", applog::text(e))],
+            );
         }
         Ok(Self(Arc::new(service)))
     }

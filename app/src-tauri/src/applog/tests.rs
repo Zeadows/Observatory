@@ -1,0 +1,472 @@
+use super::redact::{self, Redactor};
+use super::*;
+use crate::test_support::TempDir;
+use std::time::Duration;
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_default()
+}
+
+/// A fake owner: none of these folders exist, and the real environment is never used.
+fn fake_roots() -> Redactor {
+    Redactor::with_roots([
+        (PathBuf::from(r"C:\Users\Sam Smith"), "%USERPROFILE%"),
+        (
+            PathBuf::from(r"C:\Users\Sam Smith\AppData\Roaming"),
+            "%APPDATA%",
+        ),
+        (
+            PathBuf::from(r"C:\Users\Sam Smith\AppData\Local"),
+            "%LOCALAPPDATA%",
+        ),
+        (
+            PathBuf::from(r"C:\Users\Sam Smith\AppData\Local\Temp"),
+            "%TEMP%",
+        ),
+    ])
+}
+
+fn open(dir: &TempDir, verbose: bool) -> Arc<Logger> {
+    Logger::open_with(&dir.0, MAX_BYTES, fake_roots(), verbose).unwrap()
+}
+
+#[test]
+fn each_line_has_a_timestamp_level_area_event_and_fields() {
+    let dir = TempDir::new();
+    let log = open(&dir, false);
+    log.info(
+        "app",
+        "startup",
+        &[("version", "1.2.3".into()), ("mode", "normal".into())],
+    );
+    log.error("command", "failed", &[("detail", text("it broke badly"))]);
+    let text = read(&log.file(0));
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2);
+    let (stamp, rest) = lines[0].split_once(' ').unwrap();
+    assert!(stamp.ends_with('Z') && stamp.contains('T'), "{stamp}");
+    assert_eq!(rest, "INFO app startup: version=1.2.3 mode=normal");
+    assert!(
+        lines[1].ends_with(" ERROR command failed: detail=\"it broke badly\""),
+        "{}",
+        lines[1]
+    );
+    assert_eq!(log.dir(), dir.0.join("logs"));
+}
+
+#[test]
+fn a_value_cannot_fake_a_second_line_or_a_field_and_long_ones_are_cut() {
+    let dir = TempDir::new();
+    let log = open(&dir, false);
+    log.info(
+        "app",
+        "note",
+        &[("text", "one\nINFO two\r\nthree x=\"y\"".into())],
+    );
+    log.info("app", "note", &[("text", "x".repeat(5000).into())]);
+    let text = read(&log.file(0));
+    assert_eq!(text.lines().count(), 2);
+    let first = text.lines().next().unwrap();
+    assert!(
+        first.ends_with("text=\"one INFO two  three x='y'\""),
+        "{first}"
+    );
+    assert!(text.lines().nth(1).unwrap().chars().count() < 700);
+}
+
+#[test]
+fn rotates_at_the_cap_and_keeps_two_older_files() {
+    let dir = TempDir::new();
+    let log = Logger::open_with(&dir.0, 400, fake_roots(), false).unwrap();
+    for i in 0..40 {
+        log.info(
+            "app",
+            "note",
+            &[
+                ("n", format!("{i:02}").into()),
+                ("pad", "some padding text".into()),
+            ],
+        );
+    }
+    for n in 0..=KEEP {
+        let len = fs::metadata(log.file(n)).unwrap().len();
+        assert!(len <= 400, "file {n} is {len} bytes");
+    }
+    assert!(
+        !log.file(KEEP + 1).exists(),
+        "only two older files are kept"
+    );
+    let all = format!(
+        "{}{}{}",
+        read(&log.file(2)),
+        read(&log.file(1)),
+        read(&log.file(0))
+    );
+    assert!(all.contains("n=39"));
+    assert!(!all.contains("n=00"), "the oldest lines are dropped");
+    let numbers: Vec<u32> = all
+        .lines()
+        .filter_map(|l| l.split(" n=").nth(1)?.split(' ').next()?.parse().ok())
+        .collect();
+    assert!(numbers.windows(2).all(|w| w[0] + 1 == w[1]), "{numbers:?}");
+}
+
+#[test]
+fn retention_deletes_extra_and_old_files_but_never_the_current_log() {
+    let dir = TempDir::new();
+    let logs = dir.0.join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    for name in [
+        "observatory.log",
+        "observatory.1.log",
+        "observatory.2.log",
+        "observatory.3.log",
+        "observatory.9.log",
+        "notes.txt",
+    ] {
+        fs::write(logs.join(name), "x\n").unwrap();
+    }
+    // Opening removes files beyond KEEP.
+    let log = open(&dir, false);
+    for gone in ["observatory.3.log", "observatory.9.log"] {
+        assert!(!logs.join(gone).exists(), "{gone} kept");
+    }
+    for kept in [
+        "observatory.log",
+        "observatory.1.log",
+        "observatory.2.log",
+        "notes.txt",
+    ] {
+        assert!(logs.join(kept).exists(), "{kept} deleted");
+    }
+    // A rotated file older than the retention limit goes; the current log never does.
+    let old = SystemTime::now() - Duration::from_secs((RETENTION_DAYS + 1) * 24 * 3600);
+    for name in ["observatory.log", "observatory.2.log"] {
+        let f = fs::File::options()
+            .write(true)
+            .open(logs.join(name))
+            .unwrap();
+        f.set_modified(old).unwrap();
+    }
+    assert_eq!(log.prune(SystemTime::now()), 1);
+    assert!(!logs.join("observatory.2.log").exists());
+    assert!(
+        logs.join("observatory.1.log").exists(),
+        "a recent rotated file stays"
+    );
+    assert!(
+        logs.join("observatory.log").exists(),
+        "the current log stays"
+    );
+}
+
+#[test]
+fn owner_folders_become_aliases_longest_first_in_every_spelling() {
+    let r = fake_roots();
+    let cases = [
+        (
+            r"C:\Users\Sam Smith\AppData\Roaming\com.zead.observatory",
+            r"%APPDATA%\com.zead.observatory",
+        ),
+        (r"c:/users/sam smith/appdata/local/temp/x", "%TEMP%/x"),
+        (
+            r"\\?\C:\Users\Sam Smith\AppData\Local\Programs",
+            r"%LOCALAPPDATA%\Programs",
+        ),
+        (r"C:\USERS\SAM SMITH\Documents", r"%USERPROFILE%\Documents"),
+        (r"C:\Users\Sam Smith", "%USERPROFILE%"),
+        // Not a prefix of a longer name.
+        (r"C:\Users\Sam Smithers\x", r"C:\Users\Sam Smithers\x"),
+    ];
+    for (input, want) in cases {
+        assert_eq!(r.alias_paths(input), want, "{input}");
+    }
+    // A drive alone is never treated as an owner folder.
+    let drive = Redactor::with_roots([(PathBuf::from(r"C:\"), "%USERPROFILE%")]);
+    assert_eq!(drive.alias_paths(r"C:\x"), r"C:\x");
+}
+
+#[test]
+fn credentials_never_reach_the_log_in_any_mode() {
+    for verbose in [false, true] {
+        let dir = TempDir::new();
+        let log = open(&dir, verbose);
+        log.error(
+            "command",
+            "failed",
+            &[
+                (
+                    "detail",
+                    text("request failed: Authorization: Bearer sk-SECRET-1 (401)"),
+                ),
+                (
+                    "other",
+                    "token=SECRET-2 password: \"SECRET 3\" api_key=SECRET-4".into(),
+                ),
+                ("header", "bearer SECRET-5".into()),
+            ],
+        );
+        log_command_error(
+            &log,
+            "chat_send",
+            "Authorization=Basic SECRET-6, then failed",
+        );
+        let text = read(&log.file(0));
+        for secret in [
+            "SECRET-1", "SECRET-2", "SECRET 3", "SECRET-4", "SECRET-5", "SECRET-6",
+        ] {
+            assert!(
+                !text.contains(secret),
+                "{secret} leaked (verbose={verbose}):\n{text}"
+            );
+        }
+        assert!(text.contains(redact::REDACTED));
+        // Ordinary field names that merely contain "token" are untouched.
+        log.info(
+            "chat",
+            "turn",
+            &[
+                ("prompt_tokens", 12u64.into()),
+                ("tokens_per_sec", "3.5".into()),
+            ],
+        );
+        assert!(read(&log.file(0)).contains("prompt_tokens=12 tokens_per_sec=3.5"));
+    }
+}
+
+#[test]
+fn command_errors_keep_the_command_and_a_code_but_not_paths_or_skill_names() {
+    let dir = TempDir::new();
+    let log = open(&dir, false);
+    log_command_error(
+        &log,
+        "dev_browse",
+        r"The folder C:\Users\Sam Smith\Projects\Secret Plan\src is not allowed: see /tax-helper.",
+    );
+    log_command_error(
+        &log,
+        "dev_attach",
+        r"Could not read D:\clients\acme\ledger.xlsx (os error 5)",
+    );
+    log_command_error(
+        &log,
+        "usage_get",
+        r"\\fileserver\share\private is a network folder",
+    );
+    let text = read(&log.file(0));
+    for private in [
+        "Sam Smith",
+        "Projects",
+        "Secret Plan",
+        "tax-helper",
+        "clients",
+        "acme",
+        "ledger",
+        "fileserver",
+    ] {
+        assert!(!text.contains(private), "{private} leaked:\n{text}");
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines[0].contains("ERROR command failed: command=dev_browse code="),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[0].contains(r"The folder %USERPROFILE%\… is not allowed: see /<skill>."),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[1].contains("Could not read <path> (os error 5)"),
+        "{}",
+        lines[1]
+    );
+    assert!(
+        lines[2].contains("<path> is a network folder"),
+        "{}",
+        lines[2]
+    );
+    // The same failure gets the same code, whatever its numbers.
+    assert_eq!(
+        redact::error_code("x", "failed after 3 tries"),
+        redact::error_code("x", "failed after 40 tries")
+    );
+    assert_ne!(redact::error_code("x", "a"), redact::error_code("y", "a"));
+}
+
+#[test]
+fn verbose_logging_keeps_aliased_paths_and_names_but_still_no_credentials() {
+    let dir = TempDir::new();
+    let log = open(&dir, true);
+    log_command_error(
+        &log,
+        "dev_browse",
+        r"C:\Users\Sam Smith\Projects\x is refused by /helper token=abc",
+    );
+    let text = read(&log.file(0));
+    assert!(text.contains(r"%USERPROFILE%\Projects\x"), "{text}");
+    assert!(text.contains("/helper"), "{text}");
+    assert!(
+        !text.contains("Sam Smith") && !text.contains("abc"),
+        "{text}"
+    );
+}
+
+#[test]
+fn path_fields_are_aliased_or_hidden() {
+    let dir = TempDir::new();
+    let log = open(&dir, false);
+    startup(
+        &log,
+        Path::new(r"C:\Users\Sam Smith\AppData\Roaming\com.zead.observatory"),
+        "normal",
+    );
+    log.info(
+        "import",
+        "from LOCAL run",
+        &[("source", path(Path::new(r"S:\AI\LOCAL\app\data")))],
+    );
+    let text = read(&log.file(0));
+    assert!(text.contains(r"INFO app startup: version="), "{text}");
+    assert!(
+        text.contains(r"mode=normal data_dir=%APPDATA%\com.zead.observatory verbose=false"),
+        "{text}"
+    );
+    assert!(text.contains("source=<path>"), "{text}");
+    assert!(!text.contains("LOCAL\\app"), "{text}");
+}
+
+#[test]
+fn page_errors_keep_only_type_and_location_and_are_limited_per_minute() {
+    let dir = TempDir::new();
+    let log = open(&dir, false);
+    let written = (0..30)
+        .filter(|i| log.ui_error(&format!("boom {i}")))
+        .count();
+    assert_eq!(written, UI_ERRORS_PER_MINUTE as usize);
+    assert_eq!(read(&log.file(0)).lines().count(), written);
+
+    let dir2 = TempDir::new();
+    let log2 = open(&dir2, false);
+    let stack = "TypeError: Cannot read properties of undefined (reading 'my-secret-prompt')\n    at render (http://tauri.localhost/js/chat/stream.js:104:12)\n    at x (http://tauri.localhost/js/chat/view.js:9:1)";
+    assert!(log2.ui_error(stack));
+    assert!(
+        log2.ui_error("Unhandled rejection: Error: C:\\Users\\Sam Smith\\x (js/chat/api.js:7:3)")
+    );
+    assert!(log2.ui_error(&"y".repeat(10_000)));
+    let text = read(&log2.file(0));
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines[0].ends_with("WARN ui page error: type=TypeError at=chat/stream.js:104"),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[1].ends_with("WARN ui page error: type=rejection/Error at=chat/api.js:7"),
+        "{}",
+        lines[1]
+    );
+    assert!(
+        lines[2].ends_with("WARN ui page error: type=unknown at=-"),
+        "{}",
+        lines[2]
+    );
+    assert!(
+        !text.contains("my-secret-prompt") && !text.contains("Sam Smith") && !text.contains("yyy"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_diagnostics_export_is_redacted_again_and_never_overwrites() {
+    let dir = TempDir::new();
+    let log = open(&dir, false);
+    log.info(
+        "chat",
+        "turn",
+        &[("chat", "abc".into()), ("model", "qwen3:8b".into())],
+    );
+    // Lines an older version wrote, unredacted, must be cleaned on the way out too.
+    let legacy = "2026-12-01T10:00:00.000Z ERROR command dev_browse failed: C:\\Users\\Sam Smith\\Projects\\Secret Plan is not allowed /tax-helper Authorization: Bearer sk-LEGACY\n";
+    fs::write(log.file(2), legacy).unwrap();
+    let exports = dir.0.join("exports");
+    let header = [
+        ("version", "1.2.3".to_owned()),
+        (
+            "data_dir",
+            log.redactor().path(
+                Path::new(r"C:\Users\Sam Smith\AppData\Roaming\com.zead.observatory"),
+                false,
+            ),
+        ),
+    ];
+    let first = log.export(&exports, &header).unwrap();
+    let second = log.export(&exports, &header).unwrap();
+    assert_ne!(first, second, "an export never overwrites another");
+    assert!(first.starts_with(&exports));
+    let name = first.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        name.starts_with("observatory-diagnostics-") && name.ends_with(".txt"),
+        "{name}"
+    );
+    let text = read(&first);
+    assert!(
+        text.starts_with("Observatory diagnostics export\n"),
+        "{text}"
+    );
+    assert!(text.contains("version=1.2.3"));
+    assert!(
+        text.contains(r"data_dir=%APPDATA%\com.zead.observatory"),
+        "{text}"
+    );
+    assert!(
+        text.contains("INFO chat turn: chat=abc model=qwen3:8b"),
+        "{text}"
+    );
+    assert!(text.contains("---- observatory.2 ----"), "{text}");
+    for private in ["Sam Smith", "Secret Plan", "tax-helper", "sk-LEGACY"] {
+        assert!(!text.contains(private), "{private} leaked:\n{text}");
+    }
+}
+
+#[test]
+fn an_unwritable_log_never_fails_the_caller() {
+    let dir = TempDir::new();
+    let log = open(&dir, false);
+    fs::remove_dir_all(log.dir()).unwrap();
+    log.info("app", "note", &[("text", "nowhere to go".into())]);
+}
+
+#[test]
+fn every_log_call_uses_a_fixed_area_and_event() {
+    // The area and event are code, never data: no call site formats them.
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut stack = vec![src];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            if p.extension().is_none_or(|e| e != "rs") || p.ends_with("applog/tests.rs") {
+                continue;
+            }
+            let text = read(&p);
+            for bad in [
+                ".info(&format!(",
+                ".warn(&format!(",
+                ".error(&format!(",
+                "log.info(&line",
+                "log.warn(&line",
+            ] {
+                assert!(
+                    !text.contains(bad),
+                    "{} still logs free text: {bad}",
+                    p.display()
+                );
+            }
+        }
+    }
+}
