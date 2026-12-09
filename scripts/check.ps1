@@ -17,6 +17,8 @@
        temporary data folder and a fake Ollama
     8. THIRD-PARTY-NOTICES.md and THIRD-PARTY-LICENSES.txt up to date
     9. the uninstaller's data-safety test (scripts/test-installer-safety.ps1)
+   10. the release script's dry run (scripts/test-publish-release.ps1): no key, no build, no
+       network, never -Publish
 
   The installer itself is built and checked separately (docs/RELEASING.md).
 #>
@@ -91,6 +93,7 @@ try {
     }
     Invoke-Step 'third-party files up to date' { & (Join-Path $PSScriptRoot 'update-third-party.ps1') -Check }
     Invoke-Step 'installer data-safety test' { & (Join-Path $PSScriptRoot 'test-installer-safety.ps1') }
+    Invoke-Step 'publish-release dry run' { & (Join-Path $PSScriptRoot 'test-publish-release.ps1') }
 } finally {
     Pop-Location
 }

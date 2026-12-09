@@ -1,0 +1,168 @@
+<#
+.SYNOPSIS
+  Prepares (and, only with -Publish, publishes) an Observatory release with a signed update.
+
+.DESCRIPTION
+  Three levels, each including the one before:
+
+  (no switch)  DRY RUN. Builds nothing and needs no key. Takes the installer and its .sig
+               (from target\release\bundle\nsis, or -Installer / -Signature), writes
+               SHA256SUMS.txt and latest.json into -OutDir (default: next to the installer),
+               and prints the `gh release create` command it would run. Nothing leaves the PC.
+
+  -Build       Builds the signed installer first:
+                 cargo tauri build --bundles nsis --config app\src-tauri\tauri.updater.conf.json
+               The overlay turns on bundle.createUpdaterArtifacts, so the bundler signs the
+               installer with the updater key and writes <installer>.sig. The key comes only from
+               the environment the owner sets for this one command:
+                 TAURI_SIGNING_PRIVATE_KEY_PATH      the key file's path
+                 TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
+               This script never opens, reads, copies or prints the key or the password: it
+               passes the path on as TAURI_SIGNING_PRIVATE_KEY (the CLI accepts a path there) and
+               checks only that the variables are set. Then it runs scripts\check-installer.ps1
+               and scripts\checksums.ps1.
+
+  -Publish     Also runs, at the end:
+                 gh release create v<version> --repo Zeadows/Observatory-releases ...
+               with the installer, its .sig, latest.json, SHA256SUMS.txt and the notes. Only the
+               owner runs this. Agents never pass -Publish.
+
+  latest.json is the static update file tauri-plugin-updater reads (Observatory asks
+  https://github.com/Zeadows/Observatory-releases/releases/latest/download/latest.json):
+    { version, notes, pub_date, platforms: { windows-x86_64: { signature, url } } }
+  `signature` is the .sig file's text as the bundler wrote it; `url` is the installer's asset on
+  the release. The notes are the "## What changed" section of the notes file (the whole file
+  when it has none).
+
+  Exit 0 = done. Any missing piece stops it with a plain reason before anything is published.
+#>
+[CmdletBinding()]
+param(
+    [switch]$Build,
+    [switch]$Publish,
+    [string]$Notes,
+    [string]$Installer,
+    [string]$Signature,
+    [string]$OutDir,
+    [string]$Version,
+    [string]$PubDate,
+    [string]$Repo = 'Zeadows/Observatory-releases'
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2
+$root = Split-Path -Parent $PSScriptRoot
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+
+function Stop-Release([string]$why) {
+    Write-Host "STOPPED: $why" -ForegroundColor Red
+    exit 1
+}
+
+if ($Publish -and -not $Build -and -not $Installer) {
+    # Publishing what an earlier -Build made is fine; say which files are used.
+    Write-Host 'Publishing the installer built earlier (target\release\bundle\nsis).'
+}
+
+# ---- the version ---------------------------------------------------------------------------
+if (-not $Version) {
+    $cargo = [IO.File]::ReadAllText((Join-Path $root 'Cargo.toml'))
+    $m = [regex]::Match($cargo, '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"')
+    if (-not $m.Success) { Stop-Release 'version not found in [workspace.package] of Cargo.toml' }
+    $Version = $m.Groups[1].Value
+}
+if ($Version -notmatch '^\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$') { Stop-Release "not a semantic version: $Version" }
+$tag = "v$Version"
+
+# ---- the notes -----------------------------------------------------------------------------
+if (-not $Notes) { $Notes = Join-Path $root "docs\releases\$tag.md" }
+if (-not (Test-Path -LiteralPath $Notes -PathType Leaf)) { Stop-Release "release notes not found: $Notes (write docs\releases\$tag.md first, see docs\RELEASING.md)" }
+$notesText = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Notes).Path).Replace("`r`n", "`n")
+$section = [regex]::Match($notesText, '(?ms)^##\s+What changed\s*\n(.*?)(?=^##\s|\z)')
+$updateNotes = if ($section.Success -and $section.Groups[1].Value.Trim()) { $section.Groups[1].Value.Trim() } else { $notesText.Trim() }
+
+# ---- build (signed) ------------------------------------------------------------------------
+$bundleDir = Join-Path $root 'target\release\bundle\nsis'
+if ($Build) {
+    if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PATH) {
+        Stop-Release 'TAURI_SIGNING_PRIVATE_KEY_PATH is not set. Set it (and TAURI_SIGNING_PRIVATE_KEY_PASSWORD) in this window for this build only; see docs\RELEASING.md section 13.'
+    }
+    if (-not (Test-Path -LiteralPath $env:TAURI_SIGNING_PRIVATE_KEY_PATH -PathType Leaf)) {
+        Stop-Release 'TAURI_SIGNING_PRIVATE_KEY_PATH does not name a file.'
+    }
+    if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
+        Write-Warning 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD is not set; the build fails if the key has a password.'
+    }
+    $overlay = Join-Path $root 'app\src-tauri\tauri.updater.conf.json'
+    $saved = $env:TAURI_SIGNING_PRIVATE_KEY
+    $env:TAURI_SIGNING_PRIVATE_KEY = $env:TAURI_SIGNING_PRIVATE_KEY_PATH # a path: the CLI reads it, this script doesn't
+    Push-Location (Join-Path $root 'app\src-tauri')
+    try {
+        & cargo tauri build --bundles nsis --config $overlay -- --locked --offline
+        if ($LASTEXITCODE -ne 0) { Stop-Release "cargo tauri build failed (exit $LASTEXITCODE)" }
+    } finally {
+        Pop-Location
+        $env:TAURI_SIGNING_PRIVATE_KEY = $saved
+    }
+    & (Join-Path $PSScriptRoot 'check-installer.ps1')
+    if ($LASTEXITCODE -ne 0) { Stop-Release 'check-installer.ps1 failed' }
+}
+
+# ---- the files -----------------------------------------------------------------------------
+if (-not $Installer) { $Installer = Join-Path $bundleDir "Observatory_${Version}_x64-setup.exe" }
+if (-not (Test-Path -LiteralPath $Installer -PathType Leaf)) { Stop-Release "installer not found: $Installer (run with -Build, or pass -Installer)" }
+$Installer = (Resolve-Path -LiteralPath $Installer).Path
+if (-not $Signature) { $Signature = "$Installer.sig" }
+if (-not (Test-Path -LiteralPath $Signature -PathType Leaf)) { Stop-Release "update signature not found: $Signature (the -Build step writes it; a plain cargo tauri build does not)" }
+$Signature = (Resolve-Path -LiteralPath $Signature).Path
+$sig = [IO.File]::ReadAllText($Signature).Trim()
+if (-not $sig) { Stop-Release "the signature file is empty: $Signature" }
+try { $decoded = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($sig)) } catch { Stop-Release "the signature file isn't the bundler's base64 minisign signature: $Signature" }
+if ($decoded -notmatch '^untrusted comment:' -or $decoded -notmatch 'trusted comment:') { Stop-Release "the signature file isn't a minisign signature: $Signature" }
+$installerName = [IO.Path]::GetFileName($Installer)
+$sigName = [IO.Path]::GetFileName($Signature)
+if ($sigName -ne "$installerName.sig") { Stop-Release "the signature's name must be $installerName.sig (it is $sigName)" }
+$head = New-Object byte[] 2
+$fs = [IO.File]::OpenRead($Installer)
+try { [void]$fs.Read($head, 0, 2) } finally { $fs.Dispose() }
+if ($head[0] -ne 0x4D -or $head[1] -ne 0x5A) { Stop-Release "not a Windows program: $Installer" }
+
+if (-not $OutDir) { $OutDir = Split-Path -Parent $Installer }
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+$OutDir = (Resolve-Path -LiteralPath $OutDir).Path
+
+# ---- SHA256SUMS.txt ------------------------------------------------------------------------
+$sums = Join-Path $OutDir 'SHA256SUMS.txt'
+& (Join-Path $PSScriptRoot 'checksums.ps1') -Installer $Installer -OutFile $sums
+if (-not $?) { Stop-Release 'checksums.ps1 failed' }
+
+# ---- latest.json ---------------------------------------------------------------------------
+if (-not $PubDate) { $PubDate = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'") }
+$url = "https://github.com/$Repo/releases/download/$tag/$installerName"
+$latest = [ordered]@{
+    version   = $Version
+    notes     = $updateNotes
+    pub_date  = $PubDate
+    platforms = [ordered]@{
+        'windows-x86_64' = [ordered]@{ signature = $sig; url = $url }
+    }
+}
+$latestPath = Join-Path $OutDir 'latest.json'
+[IO.File]::WriteAllText($latestPath, (($latest | ConvertTo-Json -Depth 5) + "`n"), $utf8)
+Write-Host "wrote:     $latestPath"
+Write-Host "version:   $Version (tag $tag)"
+Write-Host "url:       $url"
+
+# ---- publish -------------------------------------------------------------------------------
+$assets = @($Installer, $Signature, $latestPath, $sums)
+$ghArgs = @('release', 'create', $tag, '--repo', $Repo, '--title', "Observatory $Version", '--notes-file', (Resolve-Path -LiteralPath $Notes).Path) + $assets
+if (-not $Publish) {
+    Write-Host ''
+    Write-Host 'DRY RUN: nothing was published. With -Publish this runs:' -ForegroundColor Yellow
+    Write-Host ('  gh ' + (($ghArgs | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) -join ' '))
+    exit 0
+}
+if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Stop-Release 'gh (GitHub CLI) is not installed or not on PATH' }
+& gh @ghArgs
+if ($LASTEXITCODE -ne 0) { Stop-Release "gh release create failed (exit $LASTEXITCODE)" }
+Write-Host "Published $tag on $Repo." -ForegroundColor Green
