@@ -327,6 +327,7 @@ are Windows device names (`con`, `nul`, `com1`…) are refused (core and page).
 | Finding | Fix | Evidence |
 |---|---|---|
 | G1 Markdown quadratic | `chat/markdown.js` inline parser is one scan per call (bracket/paren/backtick tables, closer lists with binary search, nesting ≤ 8); tables capped at 64 columns and 20,000 cells; `LiveMarkdown` (`chat/render.js`) re-parses a streaming reply at most every 1 s once a parse takes over 4 ms | `markdown.test.js`: 36 adversarial inputs, 100 KB each under 50 ms (worst measured ~33 ms; the old parser took 443 ms on 20 KB of `[`), 1 MB each under 1 s (worst ~242 ms); 1,000 live updates of a 200 KB reply under 2 s |
+| G1 review round | the heading regex (cubic) and the hard-break trim `/ +$/` (quadratic) are hand-written scans; a sweep fixed the same end-anchored pattern in the PDF text tidy, chat export, side chat, preview picture address and `url(#id)` check, refused-folder reason and `parentFolder` | `markdown.test.js`: 9 more corpus entries (the old code took over 10 s on three, 6 s on the hard break); `matchHeading` equals the old regex on every string of up to 6 characters and 20,000 random ones; the helpers stay under 50 ms at 100 KB |
 | G5 plain links | bare and `<…>` links go through the same check; look-alike (IDN/punycode) hosts are shown and asked about | `markdown.test.js` look-alike and nested-link tests |
 | F15 link exfiltration | once the conversation has read files (attachments or lookups), every outbound link asks first and names the host (`outboundLinkDialog`, `chatfmt.js`); `external.rs` stays the final check | `security.test.js` (2 tests) |
 | G4 network folders | Usage and import folders refuse `\\server\share`, `\\?\UNC\…` and mapped network drives (`GetDriveTypeW`) before any access | `data::usage::tests::network_folders_are_refused_before_any_access`, `data::import::tests::a_network_folder_is_refused_for_import` |
@@ -334,7 +335,7 @@ are Windows device names (`con`, `nul`, `com1`…) are refused (core and page).
 | F5 worker CSP | the main window is built in code with a resource hook (`worker_csp.rs`) that gives every non-HTML response `default-src 'none'; script-src 'self'; connect-src 'self'; worker-src 'none'; base-uri 'none'; form-action 'none'` | `worker_csp` unit tests; chat self-test `page.preview.worker`: eval, `Function`, fetch to the canary and to IPC blocked, own files reachable, PDF and CJK text extracted, canary saw 0 connections. With the hook off the self-test fails (exit 4) |
 | F7, G10 Developer mode | the core is the only source: every settings reply carries `developer` (`requested`, `active`, `reason`, `usableFolders`, `refusedCount`); chips, the empty-chat screen and the devbar read it; refused folders are no longer chips (Settings › Developer marks them "ignored") | `security_tests::settings_replies_carry_the_cores_developer_state`, `tools.test.js` |
 | F6 TOCTOU | dev tools open each file or folder once without following links, check the open handle, and read only through it | `a_folder_swapped_for_a_junction_between_check_and_read_is_refused`, `dev_reads_only_through_checked_handles`. With `OBSERVATORY_REQUIRE_SYMLINK_TESTS=1`, link tests fail instead of skipping |
-| D19 logs | structured, aliased and redacted logs, opt-in verbose, retention, `diag_export` (see Log file below) | `applog::tests` (13 tests) |
+| D19 logs | structured, aliased and redacted logs, opt-in verbose, retention, `diag_export` (see Log file below); panics keep file, line and kind (`string_slice`, `unwrap_none`…) and the message length, the message only when verbose | `applog::tests` (15 tests, incl. `panics_keep_location_and_kind_but_not_their_text`) |
 | G8 self-test code | stays in release on purpose: the gate runs both self-tests on the binary that ships. It starts only behind `OBSERVATORY_SELFTEST_OUT` (and `_CHAT`) in `main.rs` | `security_tests::self_test_listeners_and_probes_start_only_from_the_self_test_gate` (source-level: every listener, fake server, canary and probe has one entry point) |
 
 Residual risks left open:
@@ -406,9 +407,9 @@ Residual risks left open:
 ```
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-cargo test --workspace --locked --offline          # 411 Rust tests, 5 ignored (2026-12-09, S1a + S1b + S2a merged)
+cargo test --workspace --locked --offline          # 413 Rust tests, 5 ignored (2026-12-09, S1a + S1b + S2a merged)
 cargo test -p observatory-ollama --locked --offline -- --ignored live --nocapture   # read-only check of the real Ollama
-node --test "app/ui/tests/*.test.js"               # 167 UI tests; a directory arg fails on Node 24
+node --test "app/ui/tests/*.test.js"               # 169 UI tests; a directory arg fails on Node 24
 cargo build -p observatory-app --release --locked --offline
 OBSERVATORY_SELFTEST_OUT=<scratch>/st.json OBSERVATORY_SELFTEST_IDLE_SECS=30 target/release/observatory-app.exe
 ```
