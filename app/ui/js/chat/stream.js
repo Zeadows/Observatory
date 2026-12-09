@@ -4,7 +4,8 @@
 //
 // Phases: 'waiting' (sent, nothing back yet) → 'reasoning' (thinking text only) → 'writing'
 // (answer text) → 'finished' (turn_finished seen, waiting for the save) → 'saved' (the stored
-// message arrived and is the truth) or 'interrupted' (it never arrived).
+// message arrived and is the truth), 'notSaved' (the core said why it could not save it) or
+// 'interrupted' (nothing arrived).
 
 /** A fresh turn. `now` is a millisecond clock reading, used only for time to first token. */
 export function newTurn(now = 0) {
@@ -24,6 +25,8 @@ export function newTurn(now = 0) {
     startedAt: now,
     firstTokenAt: null,
     saved: null,
+    saveError: null,
+    unsaved: null,
     skills: [],
     lookups: [],
   };
@@ -32,7 +35,7 @@ export function newTurn(now = 0) {
 /**
  * Applies one channel message to `turn` (mutated and returned as `changed`).
  * Returns the parts the view must update: a Set of 'start' | 'text' | 'thinking' | 'status' |
- * 'finished' | 'saved' | 'tools'. Unknown event types change nothing. 'skill' and 'lookup' (2d-3/4)
+ * 'finished' | 'saved' | 'saveFailed' | 'tools'. Unknown event types change nothing. 'skill' and 'lookup' (2d-3/4)
  * add a chip record; a lookup arrives twice with the same id (running, then done) and is
  * replaced in place.
  */
@@ -119,6 +122,14 @@ export function applyEvent(turn, ev, now = 0) {
       turn.phase = 'saved';
       changed.add('saved');
       break;
+    case 'save_failed':
+      // S1a: the reply was written but could not be saved (disk full, file refused). The page
+      // keeps the reply it has and says why, instead of waiting and showing "interrupted".
+      turn.saveError = ev.reason || 'This reply could not be saved.';
+      turn.unsaved = ev.message && typeof ev.message === 'object' ? ev.message : null;
+      turn.phase = 'notSaved';
+      changed.add('saveFailed');
+      break;
     default:
       break;
   }
@@ -153,6 +164,19 @@ export function liveMessage(turn, { model = null, interrupted = false } = {}) {
     ...(turn.skills.length ? { skills: turn.skills } : {}),
     ...(turn.lookups.length ? { lookups: turn.lookups.filter((l) => l.status !== 'running' && l.status !== 'asking') } : {}),
   };
+}
+
+/**
+ * The reply to show when the core could not save it (`save_failed`): the message the core
+ * built (or the live one), marked `notSaved` with the reason. It is not stored, so it carries
+ * no `createdAt` (the self-test's "stored" mark) and no request record ("What was sent" is
+ * rebuilt from the saved chat, which does not have this reply).
+ */
+export function unsavedMessage(turn, { model = null } = {}) {
+  const base = turn.unsaved ? { ...turn.unsaved } : liveMessage(turn, { model });
+  delete base.createdAt;
+  delete base.request;
+  return { ...base, interrupted: false, notSaved: turn.saveError || 'This reply could not be saved.' };
 }
 
 /**

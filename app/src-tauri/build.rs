@@ -24,6 +24,9 @@ const COMMANDS: &[&str] = &[
     "chats_delete_all",
     "chat_request_body",
     "chat_lookup_answer",
+    // S1a: damaged chat files listed and moved aside (Settings › Data)
+    "chats_damaged",
+    "chat_move_aside",
     "settings_get",
     "settings_save",
     "settings_save_model",

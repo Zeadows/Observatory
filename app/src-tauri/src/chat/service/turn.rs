@@ -88,6 +88,8 @@ impl ChatService {
                 &self.uploads,
                 setup.details.vision,
             ),
+            // Stored instead of the list above, so the chat file grows linearly (S1a, F1).
+            history: Some(request_record::HistoryRef::of(&chat, &history)),
             context_limit: setup.context_limit,
             vision: setup.details.vision,
             slash: skills.slash.as_ref().map(|s| s.name.clone()),
@@ -470,7 +472,8 @@ impl ChatService {
             skills: skills.records.into_iter().map(JsonValue::Object).collect(),
             skill_cost,
         });
-        message.set("request", JsonValue::from(run.record.to_value()));
+        // The compact record (S1a): "What was sent" rebuilds the message list on demand.
+        message.set("request", JsonValue::from(run.record.to_stored_value()));
         let to_save = message.clone();
         let saved = self.store.update(&run.chat_id, move |c| {
             c.messages_mut().push(to_save);
@@ -493,6 +496,13 @@ impl ChatService {
                 if let Some(log) = &self.log {
                     log.error(&text);
                 }
+                // The page keeps the reply it has and shows why it was not saved (S1a; it
+                // used to wait and then say only "interrupted").
+                sink(json!({
+                    "type": "save_failed",
+                    "reason": save_failed_reason(&e),
+                    "message": message_json(&message),
+                }));
             }
         }
     }
@@ -520,6 +530,25 @@ pub const SKILL_NOT_OFFERED: &str =
     "load_skill was not offered for this request (skill limit or budget reached, or skills off)";
 /// How much of a lookup's output the reply keeps.
 pub const LOOKUP_OUTPUT_MAX: usize = 20_000;
+
+/// Why a finished reply could not be saved, in plain words for the page (`save_failed`).
+pub(super) fn save_failed_reason(e: &observatory_chats::ChatError) -> String {
+    use observatory_chats::ChatError;
+    use std::io::ErrorKind;
+    let why = match e {
+        ChatError::Io { source, .. } => match source.kind() {
+            ErrorKind::StorageFull => format!(
+                "the disk is full ({source}). Free some space, then copy the reply or send the message again."
+            ),
+            ErrorKind::PermissionDenied => format!(
+                "Windows refused to write the chat file ({source}). Another program may be holding it, or the folder may be read-only."
+            ),
+            _ => source.to_string(),
+        },
+        other => other.to_string(),
+    };
+    format!("This reply could not be saved: {why}")
+}
 
 pub(super) fn millis(since: Instant) -> u64 {
     u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)

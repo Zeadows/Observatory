@@ -6,13 +6,17 @@
 //! between rounds. **Rebuilt** from the chat: the conversation before the reply, through the
 //! same `expand_history` the reply used (attached text files and PDFs are read again from
 //! `<data>/uploads`, which keeps them while the chat exists). The rebuilt conversation is
-//! checked against the lengths the record kept for each message; anything that does not match
-//! or was not kept is listed in `notes` and makes `exact` false.
+//! checked against the lengths the record kept for each message (records before S1a) or
+//! against the record's fingerprint of the conversation (since S1a); anything that does not
+//! match or was not kept is listed in `notes` and makes `exact` false. The answer also
+//! carries the list of earlier messages for the view (`messages`), since a compact record no
+//! longer lists them itself.
 //!
 //! **Images are never copied.** Each base64 image in the body is replaced by a placeholder
 //! such as `"<image: photo.png, 123 KiB>"` before the text leaves Rust, so the page and the
 //! clipboard never see image data.
 
+use crate::chat::request_record::{describe_messages, fingerprint};
 use crate::chat::service::{en_gb, js_len};
 use crate::dev::tools::js_slice;
 use crate::skills::session::{Slash, strip_slash};
@@ -94,6 +98,7 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
     // The conversation before the reply, as the reply's own turn expanded it.
     let mut model_copy = chat.clone();
     model_copy.messages_mut().truncate(index);
+    let before = model_copy.clone(); // as stored (a `/name` still in place)
     if let Some(name) = text(&record, "slash")
         && let Some(last) = model_copy
             .messages_mut()
@@ -121,7 +126,19 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
         .iter()
         .map(|m| image_names(m, uploads))
         .collect();
-    check_messages(&record, &model_copy, &history, &mut notes);
+    // Records since S1a keep a fingerprint instead of the list (request_record.rs): the list
+    // is rebuilt here and checked against it. Older records keep their own list.
+    let compact = record.get("history").is_some_and(Value::is_object);
+    let messages = if compact {
+        check_history(&record, &model_copy, &history, &mut notes);
+        listed_messages(&record, &before, &history, uploads, vision.unwrap_or(true))
+    } else {
+        check_messages(&record, &model_copy, &history, &mut notes);
+        record
+            .get("messages")
+            .cloned()
+            .unwrap_or_else(|| Value::Array(Vec::new()))
+    };
 
     // The system prompt, options, thinking and tools: as stored.
     let system = record.get("system").cloned().unwrap_or(Value::Null);
@@ -211,19 +228,92 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
         out.push(json!({ "round": i + 1, "chars": js_len(&json), "json": json }));
     }
     notes.dedup();
+    let mut stored = vec![
+        "the model, system prompt, options and thinking switch",
+        "the tools offered in each request",
+        "the tool calls and results sent back between requests",
+    ];
+    let mut rebuilt = vec!["the conversation, from this chat and its attached files"];
+    if compact {
+        stored.push("a fingerprint of the conversation as sent, and the messages new in that turn");
+        rebuilt.push("the list of earlier messages, checked against that fingerprint");
+    } else {
+        stored.push("the list of messages");
+    }
     Ok(json!({
         "messageId": message_id,
         "exact": notes.is_empty(),
         "notes": notes,
-        "stored": [
-            "the model, system prompt, options and thinking switch",
-            "the tools offered in each request",
-            "the tool calls and results sent back between requests",
-        ],
-        "rebuilt": ["the conversation, from this chat and its attached files"],
+        "stored": stored,
+        "rebuilt": rebuilt,
         "imagesHidden": images_hidden,
         "rounds": out,
+        // For the view's Messages section (a compact record does not list them itself).
+        "messages": messages,
+        "messagesLeftOut": if compact { 0 } else { record.get("messagesLeftOut").and_then(Value::as_u64).unwrap_or(0) },
+        "messagesFrom": if compact { "rebuilt" } else { "stored" },
     }))
+}
+
+/// The earlier messages of a compact record, described as the reply's turn described them:
+/// rebuilt from the chat, with the messages the record lists itself (`history.listed`, by
+/// `index`) taken from the record.
+fn listed_messages(
+    record: &Value,
+    before: &Chat,
+    history: &[HistoryMessage],
+    uploads: &UploadStore,
+    vision: bool,
+) -> Value {
+    let mut list = describe_messages(before, history, uploads, vision);
+    let listed = record
+        .pointer("/history/listed")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    for entry in listed {
+        let Some(i) = entry.get("index").and_then(Value::as_u64) else {
+            continue;
+        };
+        if let Some(slot) = usize::try_from(i).ok().and_then(|i| list.get_mut(i))
+            && text(slot, "id") == text(entry, "id")
+        {
+            let mut kept = entry.clone();
+            if let Some(o) = kept.as_object_mut() {
+                o.remove("index");
+            }
+            *slot = kept;
+        }
+    }
+    Value::Array(list)
+}
+
+/// Checks the rebuilt conversation against a compact record's count and fingerprint.
+fn check_history(record: &Value, chat: &Chat, history: &[HistoryMessage], notes: &mut Vec<String>) {
+    let count = record
+        .pointer("/history/count")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    let Some(count) = count else {
+        notes.push(
+            "The record does not say how many messages were sent, so the conversation could not be checked."
+                .to_owned(),
+        );
+        return;
+    };
+    if count != chat.messages().len() {
+        notes.push(format!(
+            "The chat had {count} messages before this reply when it was sent, and has {} now.",
+            chat.messages().len()
+        ));
+        return;
+    }
+    let kept = text(record.get("history").unwrap_or(&Value::Null), "fingerprint");
+    if kept != Some(fingerprint(chat.messages(), history).as_str()) {
+        notes.push(
+            "The conversation before this reply has changed since it was sent (a message was changed, or an attached file changed or went), so the conversation shown may not be exactly what was sent."
+                .to_owned(),
+        );
+    }
 }
 
 /// Compares the rebuilt conversation with the lengths the record kept for each message.

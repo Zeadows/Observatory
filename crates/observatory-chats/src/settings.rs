@@ -11,17 +11,25 @@
 //! - **Unknown top-level keys are kept** in the file (after LOCAL's keys, in their own order)
 //!   instead of being dropped on the next save. [`Settings::public_value`] leaves them out, so
 //!   the app sees exactly LOCAL's shape.
-//! - **A damaged file** (not JSON) reads as the defaults instead of failing every request, and
-//!   is moved to `settings.damaged.json` before the next save replaces it.
+//! - **A damaged file** (not JSON), or one whose values had to be replaced because they were
+//!   of the wrong kind, reads as the defaults instead of failing every request. Before the
+//!   next save replaces it, it is copied to `settings.damaged-<time>.json` (never over an
+//!   earlier copy). [`SettingsStore::file_state`] says so for the Settings page.
+//!
+//! Through the LOCAL v1 layer (`local_v1`): a leading byte-order mark is accepted, and a file
+//! from a newer version is read but never saved over.
 
 use crate::error::{ChatError, Result};
+use crate::ids::iso_timestamp;
 use crate::json::{JsonObject, JsonValue};
+use crate::local_v1::{self, VersionCheck};
 use crate::store::write_atomic;
 use std::collections::HashSet;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 /// LOCAL's `DEFAULT_MODEL` (`server/config.js`).
 pub const DEFAULT_MODEL: &str = "gemma4-e4b-huihui-abliterated-q4_k_s:8k";
@@ -374,8 +382,47 @@ pub struct SettingsStore {
 /// What reading the file found.
 enum Saved {
     Missing,
-    Damaged,
-    Value(JsonValue),
+    /// Not JSON. The bytes, for the set-aside copy.
+    Damaged(Vec<u8>),
+    /// JSON, with the bytes as read.
+    Value(JsonValue, Vec<u8>),
+}
+
+/// The state of `settings.json` itself, for a notice on the Settings page. Everything is
+/// `None` / empty when the file is fine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SettingsFileState {
+    /// Set when the file is from a newer version: it is read but never saved over.
+    pub read_only: Option<String>,
+    /// Set when the file is damaged or has values of the wrong kind (the defaults are used
+    /// for them); the next save keeps a copy of it first.
+    pub problem: Option<String>,
+    /// Earlier copies set aside (`settings.damaged*.json`), oldest name first.
+    pub set_aside: Vec<String>,
+}
+
+impl SettingsFileState {
+    pub fn is_fine(&self) -> bool {
+        self.read_only.is_none() && self.problem.is_none() && self.set_aside.is_empty()
+    }
+}
+
+/// Whether cleaning had to replace something the file holds: it is not an object, or a known
+/// key has a value of the wrong kind or one LOCAL's rules refuse. A key that is simply missing
+/// is not a problem (LOCAL fills in the default too). For `skills`, only a value that is not
+/// an object counts (its lists are tidied quietly, as LOCAL does).
+fn replaced_something(saved: &JsonValue, cleaned: &Settings) -> bool {
+    let Some(saved) = saved.as_object() else {
+        return true;
+    };
+    SETTINGS_KEYS
+        .iter()
+        .any(|&key| match (saved.get(key), cleaned.fields.get(key)) {
+            (None, _) => false,
+            (Some(v), _) if key == "skills" => v.as_object().is_none(),
+            (Some(v), Some(clean)) => v != clean,
+            (Some(_), None) => true,
+        })
 }
 
 impl SettingsStore {
@@ -400,45 +447,151 @@ impl SettingsStore {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Saved::Missing),
             Err(e) => return Err(ChatError::io("read", &self.file, e)),
         };
-        Ok(match JsonValue::parse(&String::from_utf8_lossy(&bytes)) {
-            Ok(value) => Saved::Value(value),
-            Err(_) => Saved::Damaged,
+        // A leading byte-order mark is accepted (local_v1::file_text).
+        Ok(match local_v1::decode_json(&bytes) {
+            Ok(value) => Saved::Value(value, bytes),
+            Err(_) => Saved::Damaged(bytes),
         })
     }
 
-    /// The cleaned settings (the defaults when there is no file yet or it is damaged).
+    /// The cleaned settings (the defaults when there is no file yet or it is damaged). A file
+    /// from a newer version is read the same way; it is only never saved over.
     pub fn get(&self) -> Result<Settings> {
         Ok(match self.read()? {
-            Saved::Value(v) => Settings::clean(&v),
-            Saved::Missing | Saved::Damaged => Settings::default(),
+            Saved::Value(v, _) => Settings::clean(&v),
+            Saved::Missing | Saved::Damaged(_) => Settings::default(),
         })
+    }
+
+    /// What is wrong with the file, if anything (see [`SettingsFileState`]).
+    pub fn file_state(&self) -> Result<SettingsFileState> {
+        let mut state = SettingsFileState {
+            set_aside: self.set_aside_copies(),
+            ..SettingsFileState::default()
+        };
+        match self.read()? {
+            Saved::Missing => {}
+            Saved::Damaged(_) => {
+                state.problem = Some(
+                    "settings.json is damaged (it is not valid JSON), so the defaults are in use. Your next change keeps a copy of it first, named settings.damaged-<time>.json."
+                        .to_owned(),
+                );
+            }
+            Saved::Value(v, _) => {
+                if let VersionCheck::ReadOnly(reason) = settings_version(&v) {
+                    state.read_only = Some(reason);
+                } else if replaced_something(&v, &Settings::clean(&v)) {
+                    state.problem = Some(
+                        "settings.json has values of the wrong kind, so the defaults are used for them. Your next change keeps a copy of it first, named settings.damaged-<time>.json."
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+        Ok(state)
+    }
+
+    /// The names of earlier set-aside copies in the data folder, sorted.
+    fn set_aside_copies(&self) -> Vec<String> {
+        let Some(dir) = self.file.parent() else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .filter(|n| n.starts_with("settings.damaged") && n.ends_with(".json"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    /// Keeps `bytes` (the file as it was) as `settings.damaged-<time>.json`, never over an
+    /// earlier copy, flushed to the disk before anything replaces the original.
+    fn set_aside(&self, bytes: &[u8]) -> Result<PathBuf> {
+        let dir = self.file.parent().unwrap_or(Path::new("."));
+        let stamp = iso_timestamp(SystemTime::now())
+            .replace(['-', ':'], "")
+            .replace('.', "-");
+        let mut n = 1u32;
+        loop {
+            let name = if n == 1 {
+                format!("settings.damaged-{stamp}.json")
+            } else {
+                format!("settings.damaged-{stamp}-{n}.json")
+            };
+            let path = dir.join(name);
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+                    if let Err(e) = written {
+                        drop(file);
+                        let _ = fs::remove_file(&path);
+                        return Err(ChatError::io("keep a copy of", &self.file, e));
+                    }
+                    return Ok(path);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
+                Err(e) => return Err(ChatError::io("keep a copy of", &self.file, e)),
+            }
+        }
     }
 
     /// Reads, changes and saves the settings under one lock, as LOCAL's `update(fn)`. The
     /// change must already be validated. Returns the saved settings.
+    ///
+    /// A damaged file, or one with values of the wrong kind, is copied aside first (see
+    /// [`Self::file_state`]); if the copy fails, nothing is saved. A file from a newer version
+    /// is never saved over ([`ChatError::ReadOnly`]).
     pub fn update(&self, change: impl FnOnce(&mut Settings)) -> Result<Settings> {
         let _guard = self
             .lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut settings = match self.read()? {
-            Saved::Value(v) => Settings::clean(&v),
+            Saved::Value(v, bytes) => {
+                if let VersionCheck::ReadOnly(reason) = settings_version(&v) {
+                    return Err(ChatError::ReadOnly {
+                        path: self.file.clone(),
+                        reason,
+                    });
+                }
+                let settings = Settings::clean(&v);
+                if replaced_something(&v, &settings) {
+                    self.set_aside(&bytes)?;
+                }
+                settings
+            }
             Saved::Missing => Settings::default(),
-            Saved::Damaged => {
+            Saved::Damaged(bytes) => {
                 // Keep the damaged file for a person to look at instead of overwriting it.
-                let backup = self.file.with_file_name("settings.damaged.json");
-                fs::rename(&self.file, &backup)
-                    .map_err(|e| ChatError::io("set aside the damaged", &self.file, e))?;
+                self.set_aside(&bytes)?;
                 Settings::default()
             }
         };
         change(&mut settings);
         write_atomic(
             &self.file,
-            settings.to_value().to_pretty_string().as_bytes(),
+            local_v1::encode_json(&settings.to_value()).as_bytes(),
         )?;
         Ok(settings)
     }
+}
+
+/// Whether a settings value may be saved over by this build.
+fn settings_version(saved: &JsonValue) -> VersionCheck {
+    local_v1::check_version(
+        saved.as_object().and_then(|o| o.get("version")),
+        local_v1::SETTINGS_VERSION,
+        "settings file",
+    )
 }
 
 #[cfg(test)]

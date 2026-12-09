@@ -336,7 +336,19 @@ impl Upload {
     }
 
     fn to_json_string(&self) -> String {
-        self.fields.to_pretty_string()
+        crate::local_v1::encode_json(&JsonValue::Object(self.fields.clone()))
+    }
+
+    /// Why this description must not be saved over here (a newer format), if so.
+    pub fn read_only_reason(&self) -> Option<String> {
+        match crate::local_v1::check_version(
+            self.fields.get("version"),
+            crate::local_v1::UPLOAD_VERSION,
+            "attached file's description",
+        ) {
+            crate::local_v1::VersionCheck::Known => None,
+            crate::local_v1::VersionCheck::ReadOnly(reason) => Some(reason),
+        }
     }
 }
 
@@ -456,8 +468,7 @@ impl UploadStore {
             path: path.clone(),
             reason,
         };
-        let value = JsonValue::parse(&String::from_utf8_lossy(&bytes))
-            .map_err(|e| damaged(e.to_string()))?;
+        let value = crate::local_v1::decode_json(&bytes).map_err(damaged)?;
         Upload::from_value(value).map(Some).map_err(damaged)
     }
 
@@ -483,9 +494,33 @@ impl UploadStore {
             Some(_) => return Ok(SentMark::AlreadySent),
             None => {}
         }
+        let path = self.meta_file(id)?;
+        if let Some(reason) = upload.read_only_reason() {
+            return Err(ChatError::ReadOnly { path, reason });
+        }
         upload.fields.insert("chatId", chat_id);
         write_atomic(&self.meta_file(id)?, upload.to_json_string().as_bytes())?;
         Ok(SentMark::Marked(upload))
+    }
+
+    /// Undoes [`Self::mark_sent`] when the message could not be saved after all, so the file can
+    /// be sent again. Only an upload given to `chat_id` is changed; `false` when there was
+    /// nothing to undo. `chatId` goes back to `null`, as it was, so the bytes are as before.
+    pub fn unmark_sent(&self, id: &str, chat_id: &str) -> Result<bool> {
+        let _guard = self.guard();
+        let Some(mut upload) = self.get(id)? else {
+            return Ok(false);
+        };
+        if upload.chat_id() != Some(chat_id) {
+            return Ok(false);
+        }
+        let path = self.meta_file(id)?;
+        if let Some(reason) = upload.read_only_reason() {
+            return Err(ChatError::ReadOnly { path, reason });
+        }
+        upload.fields.insert("chatId", JsonValue::Null);
+        write_atomic(&path, upload.to_json_string().as_bytes())?;
+        Ok(true)
     }
 
     /// Removes an upload and its file. `false` if there was none.
@@ -563,6 +598,52 @@ impl UploadStore {
             u.chat_id().is_none()
                 && parse_iso_ms(u.created_at()).is_some_and(|t| now_ms - t > UNSENT_MAX_AGE_MS)
         })
+    }
+
+    /// Moves data files that have no description (`<id>.pdf` without `<id>.json`: a save or
+    /// an import cut short between its two writes) into `uploads/orphans/`. They were never
+    /// usable, and nothing is deleted. Files younger than `min_age` are left alone, so a save
+    /// running right now is never disturbed. Returns the names moved.
+    pub fn move_orphans(&self, min_age: std::time::Duration) -> Result<Vec<String>> {
+        let _guard = self.guard();
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(ChatError::io("list", &self.dir, e)),
+        };
+        let now = SystemTime::now();
+        let mut moved = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let Some((id, ext)) = name.split_once('.') else {
+                continue;
+            };
+            if !is_upload_id(id) || !["pdf", "png", "jpg", "txt"].contains(&ext) {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let old_enough = meta
+                .modified()
+                .ok()
+                .and_then(|m| now.duration_since(m).ok())
+                .is_some_and(|age| age >= min_age);
+            if !meta.is_file() || !old_enough || self.meta_file(id)?.exists() {
+                continue;
+            }
+            let aside = self.dir.join("orphans");
+            fs::create_dir_all(&aside)
+                .map_err(|e| ChatError::io("create the folder for orphaned files", &aside, e))?;
+            let target = crate::store::unused_name(&aside, id, ext);
+            fs::rename(&path, &target).map_err(|e| ChatError::io("move aside", &path, e))?;
+            moved.push(name);
+        }
+        moved.sort();
+        Ok(moved)
     }
 
     /// Total bytes in the uploads folder (for Settings > Usage).

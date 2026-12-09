@@ -103,7 +103,25 @@ fn a_reply_with_files_records_them_by_id_and_name_never_their_bytes() {
         !raw.contains(&long_text[..1000]),
         "no whole file text in the record"
     );
-    let user = &request["messages"][0];
+    // S1a: the stored record lists only this turn's messages, by index; "What was sent"
+    // rebuilds the whole list (and the rebuilt list holds no image data or whole file either).
+    let body = svc
+        .request_body(
+            saved["chat"]["id"].as_str().unwrap(),
+            saved["message"]["id"].as_str().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(body["exact"], true, "{:?}", body["notes"]);
+    assert_eq!(body["messagesFrom"], "rebuilt");
+    let shown = body["messages"].to_string();
+    assert!(!shown.contains(&sent_image) && !shown.contains(&long_text[..1000]));
+    assert_eq!(request["history"]["count"], 1);
+    assert_eq!(request["history"]["listed"][0]["index"], 0);
+    let mut listed = request["history"]["listed"][0].clone();
+    listed.as_object_mut().unwrap().remove("index");
+    assert_eq!(listed, body["messages"][0], "stored and rebuilt agree");
+    assert!(request.get("messages").is_none());
+    let user = &body["messages"][0];
     assert_eq!(user["images"], 1);
     let files = user["attachments"].as_array().unwrap();
     assert_eq!(files[0]["id"], text.id());
@@ -187,10 +205,17 @@ fn skipped_and_changed_messages_say_why() {
             break e;
         }
     };
-    let messages = saved["message"]["request"]["messages"]
-        .as_array()
-        .unwrap()
-        .clone();
+    // S1a: the stored record keeps a fingerprint and this turn's message; the list is rebuilt.
+    let request = &saved["message"]["request"];
+    assert_eq!(request["history"]["count"], 5);
+    assert_eq!(request["history"]["listed"].as_array().unwrap().len(), 1);
+    assert_eq!(request["history"]["listed"][0]["index"], 4);
+    assert_eq!(request["history"]["listed"][0]["chars"], 5);
+    let body = svc
+        .request_body(chat.id(), saved["message"]["id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(body["exact"], true, "{:?}", body["notes"]);
+    let messages = body["messages"].as_array().unwrap().clone();
     assert_eq!(messages.len(), 5);
     assert_eq!(messages[0]["same"], true);
     assert!(
@@ -282,4 +307,418 @@ fn nothing_but_a_summary_is_kept_when_even_trimming_is_not_enough() {
     assert_eq!(v["model"], "m");
     assert!(v.get("rounds").is_none());
     assert!(v["trimmed"].as_str().unwrap().contains("only its summary"));
+}
+
+// ---- S1a: compact records (review 04 F1), one-pass trimming (R10), failed saves --------------
+
+use crate::chat::request_body;
+use crate::uploads::service::expand_history;
+use observatory_chats::{AssistantReply, Message, new_message_id, now_iso};
+use observatory_ollama::{FinishReason, TurnStats};
+use std::time::Instant;
+
+/// Builds a chat of `replies` question-and-answer pairs whose replies carry records made by
+/// the real code (expand_history, describe_messages, HistoryRef, to_stored_value), as a turn
+/// makes them. `full` stores the pre-S1a form (every earlier message listed) instead.
+///
+/// To keep the test quick, each message is expanded once (through a one-message chat) and
+/// only the new message is described for compact records: the rest of a compact record's
+/// list is never stored. The rebuild checks in the tests confirm the result matches a full
+/// expansion.
+fn synthetic_chat(store: &ChatStore, uploads: &UploadStore, replies: usize, full: bool) -> Chat {
+    let empty = store.create("qwen3:8b").unwrap();
+    let mut chat = empty.clone();
+    let mut history: Vec<observatory_ollama::HistoryMessage> = Vec::new();
+    let expand_one = |m: &Message| {
+        let mut one = empty.clone();
+        one.messages_mut().push(m.clone());
+        expand_history(uploads, &one, false)
+    };
+    // About the size of CORE.md plus the skills list.
+    let system = "You are a helpful assistant. Answer plainly and check facts. ".repeat(50);
+    for i in 0..replies {
+        let question = Message::user(
+            &format!("Question {i}: {}", "lorem ipsum dolor ".repeat(16)),
+            Vec::new(),
+        );
+        history.extend(expand_one(&question));
+        let mut new_only = empty.clone();
+        new_only.messages_mut().push(question.clone());
+        chat.messages_mut().push(question);
+        let messages = if full {
+            describe_messages(&chat, &history, uploads, false)
+        } else {
+            let mut list = vec![Value::Null; chat.messages().len() - 1];
+            list.extend(describe_messages(
+                &new_only,
+                &history[history.len() - 1..],
+                uploads,
+                false,
+            ));
+            list
+        };
+        let mut options = Map::new();
+        options.insert("num_ctx".into(), json!(8192));
+        options.insert("temperature".into(), json!(0.7));
+        let record = RequestRecord {
+            started_at: now_iso(),
+            model: "qwen3:8b".to_owned(),
+            think: Some(false),
+            options,
+            mode: "chat".to_owned(),
+            system_text: system.clone(),
+            system_parts: vec![("Skills".to_owned(), js_len(&system))],
+            messages,
+            history: (!full).then(|| HistoryRef::of(&chat, &history)),
+            rounds: vec![Round {
+                ms: 1200,
+                stats: Some(TurnStats {
+                    done_reason: Some("stop".to_owned()),
+                    prompt_tokens: Some(4000),
+                    output_tokens: Some(150),
+                    total_ms: Some(1200),
+                    ..TurnStats::default()
+                }),
+                finish: Some(FinishReason::Completed),
+                ..Round::default()
+            }],
+            total_ms: 1200,
+            context_limit: Some(8192),
+            ..RequestRecord::default()
+        };
+        let mut reply = Message::assistant(AssistantReply {
+            id: new_message_id(),
+            content: format!("Answer {i}: {}", "sit amet consectetur ".repeat(28)),
+            model: "qwen3:8b".to_owned(),
+            created_at: now_iso(),
+            ..AssistantReply::default()
+        });
+        let value = if full {
+            record.to_value()
+        } else {
+            record.to_stored_value()
+        };
+        reply.set("request", JsonValue::from(value));
+        history.extend(expand_one(&reply));
+        chat.messages_mut().push(reply);
+    }
+    let messages = chat.messages().to_vec();
+    store
+        .update(chat.id(), move |c| {
+            *c.messages_mut() = messages;
+            true
+        })
+        .unwrap()
+        .unwrap()
+}
+
+fn record_bytes(m: &observatory_chats::Message) -> usize {
+    m.get("request").unwrap().to_pretty_string().len()
+}
+
+#[test]
+fn a_3000_message_chat_stays_under_10_mib_and_opens_fast() {
+    let data = TempDir::new();
+    let store = ChatStore::open(&data.0).unwrap();
+    let uploads = UploadStore::new(&data.0);
+    let built = synthetic_chat(&store, &uploads, 1500, false);
+    assert_eq!(built.messages().len(), 3000);
+    let file = store.dir().join(format!("{}.json", built.id()));
+    let bytes = std::fs::metadata(&file).unwrap().len();
+    eprintln!("3,000 messages: {:.2} MiB", bytes as f64 / 1_048_576.0);
+    assert!(bytes < 10 * 1024 * 1024, "{bytes} bytes");
+
+    // Each record stays the same size however long the chat is (it used to grow with it).
+    let first = record_bytes(&built.messages()[1]);
+    let last = record_bytes(&built.messages()[2999]);
+    assert!(last < first + 200, "first {first} bytes, last {last} bytes");
+
+    // It opens (chat_get's conversion and the list included). The bound is loose for
+    // unoptimised test builds; the measured time is printed.
+    let t = Instant::now();
+    let chat = store.get(built.id()).unwrap().unwrap();
+    let _page = chat.to_value().to_serde_json();
+    let listed = store.list().unwrap();
+    let open = t.elapsed();
+    eprintln!("open + convert + list: {open:?}");
+    assert!(open.as_secs_f64() < 5.0, "{open:?}");
+    assert_eq!(listed[0].message_count, 3000);
+
+    // "What was sent" for the last reply and one in the middle: exact, every message listed.
+    for at in [2999usize, 1501] {
+        let id = chat.messages()[at].id().to_owned();
+        let body = request_body::rebuild(&chat, &id, &uploads).unwrap();
+        assert_eq!(body["exact"], true, "{at}: {:?}", body["notes"]);
+        assert_eq!(body["messages"].as_array().unwrap().len(), at);
+        assert_eq!(
+            body["messages"][at - 1]["chars"],
+            js_len(chat.messages()[at - 1].content())
+        );
+        let request: Value =
+            serde_json::from_str(body["rounds"][0]["json"].as_str().unwrap()).unwrap();
+        // The system prompt and every message before the reply (none is empty here).
+        assert_eq!(request["messages"].as_array().unwrap().len(), at + 1);
+    }
+}
+
+#[test]
+fn growth_is_linear_not_quadratic() {
+    // The stored file per message is about the same at 200 and at 800 messages.
+    let data = TempDir::new();
+    let store = ChatStore::open(&data.0).unwrap();
+    let uploads = UploadStore::new(&data.0);
+    let size = |c: &Chat| {
+        std::fs::metadata(store.dir().join(format!("{}.json", c.id())))
+            .unwrap()
+            .len() as f64
+    };
+    let small = synthetic_chat(&store, &uploads, 100, false);
+    let big = synthetic_chat(&store, &uploads, 400, false);
+    let per_small = size(&small) / 200.0;
+    let per_big = size(&big) / 800.0;
+    assert!(
+        per_big < per_small * 1.1,
+        "{per_small} vs {per_big} bytes per message"
+    );
+    // The old form at 400 replies was already far bigger per message.
+    let old = synthetic_chat(&store, &uploads, 400, true);
+    assert!(size(&old) / 800.0 > per_big * 3.0);
+}
+
+#[test]
+fn records_written_before_s1a_still_show_and_rebuild_exactly() {
+    let data = TempDir::new();
+    let store = ChatStore::open(&data.0).unwrap();
+    let uploads = UploadStore::new(&data.0);
+    let chat = synthetic_chat(&store, &uploads, 4, true);
+    let reply = &chat.messages()[7];
+    let stored = reply.get("request").unwrap().as_object().unwrap();
+    assert!(stored.get("messages").is_some() && stored.get("history").is_none());
+    let body = request_body::rebuild(&chat, reply.id(), &uploads).unwrap();
+    assert_eq!(body["exact"], true, "{:?}", body["notes"]);
+    assert_eq!(body["messagesFrom"], "stored");
+    assert_eq!(body["messages"].as_array().unwrap().len(), 7);
+    assert_eq!(body["messages"][0]["same"], true);
+}
+
+/// A chat file as the pre-S1a build wrote it (full `request.messages`, keys in serde_json's
+/// sorted order), kept as literal bytes so this check never depends on today's writer.
+const PRE_S1A_CHAT: &str = include_str!("fixtures/pre_s1a_chat.json");
+
+#[test]
+fn a_frozen_pre_s1a_chat_file_still_shows_and_rebuilds_exactly() {
+    let data = TempDir::new();
+    let store = ChatStore::open(&data.0).unwrap();
+    let uploads = UploadStore::new(&data.0);
+    let id = "c0ffee00c0ffee00c0ffee00";
+    let file = store.dir().join(format!("{id}.json"));
+    std::fs::write(&file, PRE_S1A_CHAT).unwrap();
+
+    let chat = store.get(id).unwrap().unwrap();
+    assert!(
+        chat.read_only_reason().is_none(),
+        "version 1 is not read-only"
+    );
+    assert_eq!(store.list().unwrap().len(), 1);
+    // Reading it changes nothing, and today's encoder writes the same bytes back.
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), PRE_S1A_CHAT);
+    assert_eq!(chat.to_json_string(), PRE_S1A_CHAT);
+
+    let system = json!({"role": "system", "content": "You are concise."});
+    let rust = json!({"role": "user", "content": "What is Rust?"});
+    let answer = json!({"role": "assistant", "content": "A systems programming language."});
+    let go = json!({"role": "user", "content": "And Go?"});
+    for (reply, listed, sent) in [
+        ("1000000000000002", 1, json!([system, rust])),
+        ("1000000000000004", 3, json!([system, rust, answer, go])),
+    ] {
+        let body = request_body::rebuild(&chat, reply, &uploads).unwrap();
+        assert_eq!(body["exact"], true, "{reply}: {:?}", body["notes"]);
+        assert_eq!(body["messagesFrom"], "stored");
+        assert_eq!(body["messagesLeftOut"], 0);
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), listed);
+        assert!(messages.iter().all(|m| m["same"] == true), "{messages:?}");
+        let rounds = body["rounds"].as_array().unwrap();
+        assert_eq!(rounds.len(), 1);
+        let sent_body: Value = serde_json::from_str(rounds[0]["json"].as_str().unwrap()).unwrap();
+        assert_eq!(sent_body["model"], "qwen3:8b");
+        assert_eq!(sent_body["messages"], sent, "{reply}");
+        assert_eq!(sent_body["options"]["num_ctx"], 8192);
+        assert!(sent_body.get("tools").is_none_or(|t| t == &json!([])));
+    }
+    assert_eq!(messages_entry(&chat, "1000000000000004", 1)["chars"], 31);
+}
+
+/// One entry of a pre-S1a record's stored list.
+fn messages_entry(chat: &observatory_chats::Chat, reply: &str, i: usize) -> Value {
+    let m = chat.messages().iter().find(|m| m.id() == reply).unwrap();
+    m.get("request").unwrap().to_serde_json()["messages"][i].clone()
+}
+
+#[test]
+fn a_changed_earlier_message_is_caught_by_the_fingerprint() {
+    let data = TempDir::new();
+    let store = ChatStore::open(&data.0).unwrap();
+    let uploads = UploadStore::new(&data.0);
+    let mut chat = synthetic_chat(&store, &uploads, 3, false);
+    let id = chat.messages()[5].id().to_owned();
+    assert_eq!(
+        request_body::rebuild(&chat, &id, &uploads).unwrap()["exact"],
+        true
+    );
+    chat.messages_mut()[0].set_content("A different first question");
+    let body = request_body::rebuild(&chat, &id, &uploads).unwrap();
+    assert_eq!(body["exact"], false);
+    assert!(
+        body["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("has changed since it was sent"),
+        "{:?}",
+        body["notes"]
+    );
+    // A message removed before the reply is named as a count change.
+    chat.messages_mut().remove(0);
+    let id = chat.messages()[4].id().to_owned();
+    let body = request_body::rebuild(&chat, &id, &uploads).unwrap();
+    assert!(
+        body["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("had 5 messages"),
+        "{:?}",
+        body["notes"]
+    );
+}
+
+/// The pre-R10 trimming loop, kept here as the reference the one-pass version must match.
+fn old_drop_count(list: &[Value], limit: usize) -> usize {
+    let mut list = list.to_vec();
+    let mut dropped = 0;
+    while list.len() > 1 {
+        list.remove(0);
+        dropped += 1;
+        let probe = serde_json::to_string(&list).map_or(0, |s| s.len());
+        if probe < limit {
+            break;
+        }
+    }
+    dropped
+}
+
+#[test]
+fn trimming_the_oldest_messages_is_one_pass_and_matches_the_old_rule() {
+    for n in [0usize, 1, 2, 3, 50, 400] {
+        let list: Vec<Value> = (0..n)
+            .map(|i| json!({"id": format!("{i:016x}"), "role": "user", "chars": i * 7, "pad": "x".repeat(i % 37)}))
+            .collect();
+        for limit in [0usize, 10, 100, 1000, 5000, 1 << 20] {
+            assert_eq!(
+                super::oldest_to_drop(&list, limit),
+                old_drop_count(&list, limit),
+                "n {n}, limit {limit}"
+            );
+        }
+    }
+    // 10,000 listed messages: a few milliseconds in a release build (it took 404 ms at 4,000
+    // before R10). The bound is loose for unoptimised test builds.
+    let record = RequestRecord {
+        model: "m".to_owned(),
+        messages: (0..10_000)
+            .map(|i| json!({"id": format!("{i:016x}"), "role": "user", "chars": 300, "same": true, "pad": "y".repeat(40)}))
+            .collect(),
+        ..RequestRecord::default()
+    };
+    let t = Instant::now();
+    let v = record.to_value();
+    let took = t.elapsed();
+    eprintln!("bounded at 10,000 messages: {took:?}");
+    assert!(took.as_millis() < 1000, "{took:?}");
+    assert!(serde_json::to_string(&v).unwrap().len() <= MAX_RECORD_BYTES);
+    assert!(v["messagesLeftOut"].as_u64().unwrap() > 0);
+}
+
+/// A chat service whose model answers only once `gate` opens, so a fault can be put in place
+/// between the user's message being saved and the reply being saved.
+fn gated_service(
+    data: &TempDir,
+) -> (
+    FakeOllama,
+    Arc<ChatService>,
+    Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let gate = Arc::new(AtomicBool::new(false));
+    let open = Arc::clone(&gate);
+    let fake = FakeOllama::start(move |req, s| match req.path.as_str() {
+        "/api/show" => json_reply(s, 200, &show_reply_with(&["completion"])),
+        "/api/chat" => {
+            while !open.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stream_lines(
+                s,
+                &[json!({"message": {"role": "assistant", "content": "Kept on the page."}})],
+            );
+        }
+        _ => json_reply(s, 404, &json!({})),
+    });
+    let svc = service(&fake, data);
+    (fake, svc, gate)
+}
+
+#[test]
+fn a_reply_that_cannot_be_saved_reaches_the_page_with_the_reason() {
+    use observatory_chats::fault::{self, Fault};
+    use std::io::ErrorKind;
+    for (kind, words) in [
+        (ErrorKind::StorageFull, "the disk is full"),
+        (
+            ErrorKind::PermissionDenied,
+            "Windows refused to write the chat file",
+        ),
+    ] {
+        let data = TempDir::new();
+        let (_fake, svc, gate) = gated_service(&data);
+        let (tx, rx) = mpsc::channel();
+        svc.send(
+            None,
+            "Hello",
+            "qwen3:8b",
+            Box::new(move |v| {
+                let _ = tx.send(v);
+            }),
+        )
+        .unwrap();
+        let chat_id = loop {
+            let e = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            if e["type"] == "start" {
+                break e["chat"]["id"].as_str().unwrap().to_owned();
+            }
+        };
+        // The user's message is on disk; now the disk "fills up" before the reply is saved.
+        let _fault = fault::inject(&data.0.join("chats"), Fault::WriteFails(kind));
+        gate.store(true, std::sync::atomic::Ordering::SeqCst);
+        let failed = loop {
+            let e = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_ne!(e["type"], "saved", "the save must fail");
+            if e["type"] == "save_failed" {
+                break e;
+            }
+        };
+        let reason = failed["reason"].as_str().unwrap();
+        assert!(
+            reason.starts_with("This reply could not be saved: "),
+            "{reason}"
+        );
+        assert!(reason.contains(words), "{reason}");
+        assert!(!reason.contains("interrupted"));
+        // The page gets the reply itself, to keep showing (and copy).
+        assert_eq!(failed["message"]["content"], "Kept on the page.");
+        // The chat is free again, and on disk it is as before (the user's message only).
+        assert!(!svc.is_busy(&chat_id));
+        let stored = svc.store().get(&chat_id).unwrap().unwrap();
+        assert_eq!(stored.messages().len(), 1);
+    }
 }

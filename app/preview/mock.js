@@ -78,6 +78,10 @@
 //   'deleteall'  with 'sdata': open "Delete all chats" and type DELETE ALL
 //   'shortcuts'  open the palette, pick "Keyboard shortcuts"
 //   'unload'   on the Monitor: press Unload on the first loaded model (the confirmation)
+// S1a (storage integrity):
+//   'readonly' with 'open': the newest chat was saved by a newer version (banner, composer off)
+//   'setfile'  Settings: settings.json was damaged and a copy was set aside (with 'sdata': the
+//              notes under "Files that need attention", which always lists one damaged chat)
 (() => {
   const [MODE, ...FLAGS] = (window.__MOCK_MODE__ || 'live').split('+');
   const has = (f) => FLAGS.includes(f);
@@ -447,12 +451,19 @@
   }) : Promise.resolve(null);
 
   const summary = (c, snippet = null) => ({ id: c.id, title: c.title, model: c.model, updated_at: c.updatedAt, created_at: c.createdAt,
-    message_count: c.messages.length, snippet, pinned: c.pinned === true });
+    message_count: c.messages.length, snippet, pinned: c.pinned === true, ...(c.id === readOnlyId() ? { read_only: true } : {}) });
   if (has('pinned')) {
     for (const c of store.values()) if (['Sourdough starter schedule', 'Budget spreadsheet formulas'].includes(c.title)) c.pinned = true;
   }
   let askWaiting = null; // the paused lookup ('ask'): { chatId, id, answer(allow) }
+  // S1a: chat files the list left out (chats_damaged / chat_move_aside).
+  const mockDamaged = [
+    { file: '5f1e0c2a9b3d4e6f70819a2b.json', reason: 'not valid JSON (EOF while parsing an object at line 212 column 0)', bytes: 18432, modified: '2026-12-08T21:14:05.000Z' },
+  ];
   const sorted = () => [...store.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  // 'readonly': the newest chat is from a newer version (chat_get readOnly, summary read_only).
+  const READ_ONLY = 'This chat was saved by a newer version of Observatory (format 2; this version reads format 1), so it is open read-only and nothing in it is changed.';
+  const readOnlyId = () => (has('readonly') ? sorted()[0]?.id ?? null : null);
   const running = new Map(); // chat id → { cancel() }
 
   class Channel {
@@ -558,7 +569,9 @@
           status: 'asking', askedAt: iso(Date.now() - 95e3), timeoutSecs: 300 }
           : askWaiting && c && askWaiting.chatId === c.id ? { id: askWaiting.id, tool: 'read_file', args: { path: 'crates/core/src/own.rs' }, status: 'asking', askedAt: iso(Date.now() - 12e3), timeoutSecs: 300 }
             : null;
-        return { chat: c ? structuredClone(c) : null, busy, asking };
+        const reply = { chat: c ? structuredClone(c) : null, busy, asking };
+        if (c && c.id === readOnlyId()) reply.readOnly = READ_ONLY;
+        return reply;
       }
       case 'chat_pin': {
         const c = store.get(a.id);
@@ -597,12 +610,33 @@
           stored: ['the model, system prompt, options and thinking switch', 'the tools offered in each request', 'the tool calls and results sent back between requests'],
           rebuilt: ['the conversation, from this chat and its attached files'] };
       }
+      // S1a: damaged chat files (Settings › Data). One synthetic damaged file to show the card.
+      case 'chats_damaged':
+        return {
+          folder: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\chats',
+          damagedFolder: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\chats\\damaged',
+          files: mockDamaged.map((f) => ({ ...f })),
+        };
+      case 'chat_move_aside': {
+        const i = mockDamaged.findIndex((f) => f.file === a.file);
+        if (i < 0) return reject('Could not move aside: the file is no longer there');
+        mockDamaged.splice(i, 1);
+        return { path: `C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\chats\\damaged\\${a.file}`, folder: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\chats\\damaged' };
+      }
       case 'chat_lookup_answer': {
         if (!askWaiting || askWaiting.id !== a.lookupId) return false;
         askWaiting.answer(a.allow);
         return true;
       }
-      case 'settings_get': return clone();
+      case 'settings_get': {
+        const s = clone();
+        // 'setfile': settings.json could not be read; a copy was kept before the defaults.
+        if (has('setfile')) {
+          s.fileState = { readOnly: false, problem: 'settings.json could not be read (not valid JSON), so the defaults are in use.',
+            setAside: ['settings.damaged-20261209T101500-000Z.json'], folder: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory' };
+        }
+        return s;
+      }
       case 'settings_save': return saveSettings(a.changes);
       case 'settings_save_model': return saveModel(a.prefs ?? {});
       case 'models_details':
@@ -648,6 +682,7 @@
         let c = a.chatId ? store.get(a.chatId) : null;
         if (a.chatId && !c) return reject('That chat no longer exists.');
         if (c && running.has(c.id)) return reject('A reply is already being written in this chat.');
+        if (c && c.id === readOnlyId()) return reject(READ_ONLY);
         if (!c) {
           const title = a.content.replace(/\s+/g, ' ').trim();
           c = chat(title.length > 60 ? `${title.slice(0, 57)}...` : title, 0, []);

@@ -2,7 +2,7 @@
 // core stores with the reply (`message.request`). Opened from the reply's actions. Text nodes
 // only; the system prompt and file starts are shown as plain text.
 
-import { sentView, charsText } from './sentfmt.js';
+import { sentView, charsText, rebuiltMessages } from './sentfmt.js';
 import { previewShell, lookupDialog, skillDialog } from './toolchips.js';
 import { el } from '../dom.js';
 
@@ -102,35 +102,10 @@ export function openSentView(msg, { requestBody = null } = {}) {
     }
   }
 
-  const ms = section(body, 'Messages', view.messagesLeftOut
-    ? `${view.messagesLeftOut} older message${view.messagesLeftOut === 1 ? ' is' : 's are'} not listed (the record was too big). Earlier reasoning is never sent again.`
-    : 'The chat so far, oldest first. Earlier reasoning is never sent again.');
-  const list = el('ol', 'sent-messages');
-  for (const m of view.messages) {
-    const li = el('li', `sent-msg${m.sent ? '' : ' is-skipped'}`);
-    const head = el('div', 'sent-msg-head');
-    head.append(el('span', 'sent-who', m.who), el('span', 'sent-line', m.line));
-    li.append(head);
-    for (const d of m.details) li.append(el('p', 'sent-detail', d));
-    for (const f of m.files) {
-      const file = el('div', 'sent-file');
-      file.append(el('span', 'sent-file-name', f.name), el('span', 'sent-line', f.line));
-      li.append(file);
-      if (f.head) li.append(details('Show how it starts', pre(f.head)));
-    }
-    list.append(li);
-  }
-  ms.append(list);
-
-  const rs = section(body, view.rounds.length > 1 ? 'Requests and tool rounds' : 'Request');
+  // The core's rebuilt request bodies (and, for records since S1a, the message list), fetched
+  // once per dialog and shared by the Messages section and the copy buttons.
   let loadBody = null;
   if (requestBody) {
-    rs.append(el('p', 'sent-sub', `“Copy request (JSON)” copies the exact body sent to Ollama’s /api/chat. ${IMAGE_NOTE}`));
-    const how = el('p', 'sent-sub sent-how');
-    how.hidden = true;
-    const warn = el('p', 'set-note set-note-warn');
-    warn.hidden = true;
-    rs.append(how, warn);
     let promise = null;
     loadBody = () => {
       promise ??= Promise.resolve(requestBody()).catch((err) => {
@@ -139,6 +114,62 @@ export function openSentView(msg, { requestBody = null } = {}) {
       });
       return promise;
     };
+  }
+
+  const leftOutText = (n) => `${n} older message${n === 1 ? ' is' : 's are'} not listed (the record was too big). Earlier reasoning is never sent again.`;
+  const ms = section(body, 'Messages', view.messagesLeftOut
+    ? leftOutText(view.messagesLeftOut)
+    : 'The chat so far, oldest first. Earlier reasoning is never sent again.');
+  const list = el('ol', 'sent-messages');
+  const fillMessages = (messages) => {
+    list.replaceChildren();
+    for (const m of messages) {
+      const li = el('li', `sent-msg${m.sent ? '' : ' is-skipped'}`);
+      const head = el('div', 'sent-msg-head');
+      head.append(el('span', 'sent-who', m.who), el('span', 'sent-line', m.line));
+      li.append(head);
+      for (const d of m.details) li.append(el('p', 'sent-detail', d));
+      for (const f of m.files) {
+        const file = el('div', 'sent-file');
+        file.append(el('span', 'sent-file-name', f.name), el('span', 'sent-line', f.line));
+        li.append(file);
+        if (f.head) li.append(details('Show how it starts', pre(f.head)));
+      }
+      list.append(li);
+    }
+  };
+  fillMessages(view.messages);
+  ms.append(list);
+  if (view.messagesPending) {
+    // A compact record: the list is rebuilt from this chat and checked against the record.
+    const status = el('p', 'sent-sub', loadBody
+      ? `Rebuilding the list of ${view.messageCount ?? 'earlier'} message${view.messageCount === 1 ? '' : 's'} from this chat…`
+      : 'The list of messages is rebuilt from the saved chat; it is not available for this reply.');
+    status.setAttribute('role', 'status');
+    ms.append(status);
+    if (loadBody) {
+      loadBody().then((b) => {
+        const rebuilt = rebuiltMessages(b);
+        fillMessages(rebuilt.messages);
+        status.textContent = rebuilt.messagesLeftOut
+          ? leftOutText(rebuilt.messagesLeftOut)
+          : rebuilt.exact
+            ? 'Rebuilt from this chat; it matches what the record kept for this reply.'
+            : 'Rebuilt from this chat; it may not match exactly (see the note under Request).';
+      }).catch((err) => {
+        status.textContent = `Could not rebuild the list: ${typeof err === 'string' ? err : err?.message ?? err}`;
+      });
+    }
+  }
+
+  const rs = section(body, view.rounds.length > 1 ? 'Requests and tool rounds' : 'Request');
+  if (loadBody) {
+    rs.append(el('p', 'sent-sub', `“Copy request (JSON)” copies the exact body sent to Ollama’s /api/chat. ${IMAGE_NOTE}`));
+    const how = el('p', 'sent-sub sent-how');
+    how.hidden = true;
+    const warn = el('p', 'set-note set-note-warn');
+    warn.hidden = true;
+    rs.append(how, warn);
     const showBody = (b) => {
       how.textContent = `Stored with the reply: ${(b.stored ?? []).join('; ')}. Rebuilt now: ${(b.rebuilt ?? []).join('; ')}.`;
       how.hidden = false;
@@ -147,6 +178,8 @@ export function openSentView(msg, { requestBody = null } = {}) {
       warn.hidden = !notes.length;
     };
     view.rounds.forEach((_, i) => { view.rounds[i].copy = () => copyRequestButton(loadBody, i, showBody); });
+    // The list above was rebuilt from the same answer: show what was stored and any notes now.
+    if (view.messagesPending) loadBody().then(showBody).catch(() => {});
   }
   view.rounds.forEach((r, i) => {
     const box = el('div', 'sent-round');

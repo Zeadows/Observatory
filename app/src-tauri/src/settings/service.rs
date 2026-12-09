@@ -200,6 +200,21 @@ fn store_error(e: observatory_chats::ChatError) -> String {
     e.to_string()
 }
 
+/// `fileState` for the page: `readOnly` (why the file is never saved over, or null),
+/// `problem` (what is wrong, or null), `setAside` (earlier copies kept, by name) and `folder`
+/// (the data folder that holds them, for Show folder).
+pub fn file_state_json(
+    state: &observatory_chats::SettingsFileState,
+    file: &std::path::Path,
+) -> Value {
+    json!({
+        "readOnly": state.read_only,
+        "problem": state.problem,
+        "setAside": state.set_aside,
+        "folder": file.parent().map(|p| p.display().to_string()),
+    })
+}
+
 /// The labels the Interface tab uses, for error messages.
 fn interface_label(key: &str) -> &'static str {
     match key {
@@ -308,9 +323,23 @@ impl SettingsService {
         Self { store, client }
     }
 
-    /// The cleaned settings, in LOCAL's shape.
+    /// The cleaned settings, in LOCAL's shape. When something is wrong with `settings.json`
+    /// itself (S1a), `fileState` says what: `{readOnly, problem, setAside}` (see
+    /// [`file_state_json`]). It is left out when the file is fine.
     pub fn get(&self) -> Result<Value, String> {
-        self.store.get().map(|s| public(&s)).map_err(store_error)
+        let mut v = self.store.get().map(|s| public(&s)).map_err(store_error)?;
+        if let Some(state) = self.file_state()?
+            && let Some(o) = v.as_object_mut()
+        {
+            o.insert("fileState".to_owned(), state);
+        }
+        Ok(v)
+    }
+
+    /// `settings.json`'s state for the page, or `None` when it is fine.
+    pub fn file_state(&self) -> Result<Option<Value>, String> {
+        let state = self.store.file_state().map_err(store_error)?;
+        Ok((!state.is_fine()).then(|| file_state_json(&state, self.store.file())))
     }
 
     /// LOCAL's `POST /api/settings`: a partial update. Every field is checked before anything

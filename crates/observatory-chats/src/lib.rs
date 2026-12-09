@@ -16,18 +16,29 @@
 //! - [`JsonValue`]: ordered JSON that writes exactly as `JSON.stringify(value, null, 2)`, so a
 //!   file LOCAL wrote is saved back byte for byte apart from what was changed.
 //!
+//! - [`local_v1`]: the LOCAL v1 compatibility layer (decode, encode, the version guard). The
+//!   stores read and write files only through it (owner decision D12).
+//!
 //! # Safety on disk
 //! Chat ids must match `^[a-f0-9]{24}$` before any path is built, so a file name can never
-//! leave the folder. Every save writes a temporary file and renames it over the chat
-//! (retrying briefly when Windows has the file locked), and writes to one chat are serialised.
+//! leave the folder. Every save writes a temporary file, flushes it to the disk and renames it
+//! over the chat (retrying briefly when Windows has the file locked), and writes to one chat
+//! are serialised. [`sweep_temp_files`] removes temporary files a crash left behind. A file
+//! from a newer version is never saved over ([`ChatError::ReadOnly`]).
+//!
+//! The `fault-injection` feature (tests only) adds [`fault`], which makes writes in a chosen
+//! folder fail or "crash" before the rename.
 //!
 //! Depends only on `serde` and `serde_json`.
 
 pub mod base64;
 mod chat;
 mod error;
+#[cfg(any(test, feature = "fault-injection"))]
+pub mod fault;
 mod ids;
 mod json;
+pub mod local_v1;
 mod settings;
 mod store;
 mod uploads;
@@ -41,9 +52,12 @@ pub use ids::{
 pub use json::{JsonObject, JsonValue};
 pub use settings::{
     ASK_BEFORE_LOOKUP, DEFAULT_MODEL, INTERFACE, INTERFACE_CHOICES, ModelPrefs, SETTINGS_KEYS,
-    Settings, SettingsStore,
+    Settings, SettingsFileState, SettingsStore,
 };
-pub use store::{ChatStore, ImportReport, MAX_CHAT_FILE_BYTES, SkippedFile, write_atomic};
+pub use store::{
+    ChatStore, DamagedChat, ImportReport, MAX_CHAT_FILE_BYTES, SkippedFile, is_temp_name,
+    sweep_temp_files, write_atomic,
+};
 pub use uploads::{
     Format, MAX_ATTACHMENT_TEXT_CHARS, MAX_ATTACHMENTS_PER_MESSAGE, MAX_PDF_PAGES,
     MAX_UPLOAD_BYTES, NewUpload, PDF_TIMEOUT_MS, SentMark, UNSENT_MAX_AGE_MS, Upload,
@@ -53,3 +67,6 @@ pub use uploads::{
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod durability_tests;

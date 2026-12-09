@@ -25,6 +25,7 @@ import { buildDevTab } from '../settings/devtab.js';
 import { buildUiTab } from '../settings/uitab.js';
 import { buildAskCard } from '../settings/askcard.js';
 import { buildChatData } from '../settings/chatdata.js';
+import { buildDataHealth } from '../settings/datahealth.js';
 import { navigate } from '../shell.js';
 
 const TAB_KEY = 'settings.tab';
@@ -652,11 +653,15 @@ export function startSettings(settings) {
     },
   });
   const chatData = buildChatData(panels.get('data'), api);
+  const dataHealth = buildDataHealth(panels.get('data'), api); // S1a: damaged files
 
   /** Loads what the visible tab needs. */
   function refreshTab() {
     if (tab === 'usage') usageTab.refresh();
-    else if (tab === 'data') dataTab.refresh();
+    else if (tab === 'data') {
+      dataTab.refresh();
+      dataHealth.refresh();
+    }
     else if (tab === 'model') {
       syncAbout();
       if (models.reachable) refreshLoaded();

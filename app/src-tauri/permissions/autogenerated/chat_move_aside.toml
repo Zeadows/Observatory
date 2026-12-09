@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-move-aside"
+description = "Enables the chat_move_aside command without any pre-configured scope."
+commands.allow = ["chat_move_aside"]
+
+[[permission]]
+identifier = "deny-chat-move-aside"
+description = "Denies the chat_move_aside command without any pre-configured scope."
+commands.deny = ["chat_move_aside"]

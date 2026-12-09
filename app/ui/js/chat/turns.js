@@ -7,7 +7,7 @@
 // is shown. It catches up when it becomes visible.
 
 import { lastIndexOfRole, errorText } from './chatfmt.js';
-import { newTurn, applyEvent, isLive, measuredFirstToken, liveMessage } from './stream.js';
+import { newTurn, applyEvent, isLive, measuredFirstToken, liveMessage, unsavedMessage } from './stream.js';
 import { attachmentIds } from './attachfmt.js';
 import { toast } from './dialog.js';
 
@@ -159,6 +159,15 @@ export function startTurns(ctx) {
       endTurn(ctl, { message: ctl.turn.saved ?? liveMessage(ctl.turn, { model: ctl.model }) });
       return;
     }
+    if (changed.has('saveFailed')) {
+      // Keep the reply on the page with the reason it was not saved (S1a).
+      const message = unsavedMessage(ctl.turn, { model: ctl.model });
+      endTurn(ctl, { message });
+      if (ctl.view !== state.current) {
+        toast(`A reply in "${ctl.view.chat.title}" was not saved: ${message.notSaved}`, { kind: 'error', timeout: 9000 });
+      }
+      return;
+    }
     if (changed.has('finished')) {
       // The stored message should follow at once. If it never comes, say so.
       clearTimeout(ctl.saveTimer);
@@ -244,6 +253,7 @@ export function startTurns(ctx) {
   }
 
   function editLast(view, msg, text) {
+    if (view.readOnly) return; // S1a: the buttons are hidden; the core would refuse anyway
     if (turns.has(view) || !view.chat.id || !state.selectedModel || !state.models.reachable) {
       if (!state.models.reachable || !state.selectedModel) toast(ctx.sendBlocker() ?? 'Not available right now.', { kind: 'error' });
       return;
@@ -264,6 +274,7 @@ export function startTurns(ctx) {
   }
 
   function regenerate(view) {
+    if (view.readOnly) return;
     if (turns.has(view) || !view.chat.id) return;
     if (!state.models.reachable || !state.selectedModel) {
       toast(ctx.sendBlocker() ?? 'Not available right now.', { kind: 'error' });

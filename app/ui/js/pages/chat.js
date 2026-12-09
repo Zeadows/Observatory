@@ -213,7 +213,7 @@ export function startChat(tauri, settings) {
     let view = views.get(id);
     if (!view) {
       try {
-        const { chat, busy, asking } = (await api.get(id)) ?? {};
+        const { chat, busy, asking, readOnly } = (await api.get(id)) ?? {};
         if (token !== openToken) return;
         if (!chat) {
           toast('That chat no longer exists.', { kind: 'error' });
@@ -222,6 +222,7 @@ export function startChat(tauri, settings) {
         }
         chat.messages = Array.isArray(chat.messages) ? chat.messages : [];
         view = makeView(chat);
+        view.setReadOnly(readOnly ?? null); // a chat from a newer version (S1a)
         views.set(id, view);
         trimCache();
         if (busy) {

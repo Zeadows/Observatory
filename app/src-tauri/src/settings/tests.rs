@@ -487,3 +487,91 @@ fn real_ollama_details_and_loaded() {
     eprintln!("LOADED {:?}", svc.loaded());
     eprintln!("DEFAULT {:?}", svc.model_details(DEFAULT_MODEL));
 }
+
+// ---- S1a: settings.json itself (byte-order mark, damage, wrong shape, newer version) --------
+
+fn copies(dir: &TempDir) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with("settings.damaged"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_settings_file_with_a_byte_order_mark_keeps_its_values() {
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let mut bytes = b"\xEF\xBB\xBF".to_vec();
+    bytes.extend_from_slice(br#"{"version": 1, "theme": "light", "systemPrompt": "Be brief."}"#);
+    std::fs::write(dir.0.join("settings.json"), bytes).unwrap();
+    let s = svc.get().unwrap();
+    assert_eq!(s["theme"], "light");
+    assert_eq!(s["systemPrompt"], "Be brief.");
+    assert!(s.get("fileState").is_none(), "nothing wrong: {s}");
+    svc.save(&json!({"showReasoning": true})).unwrap();
+    assert_eq!(svc.get().unwrap()["theme"], "light");
+    assert!(copies(&dir).is_empty());
+}
+
+#[test]
+fn a_damaged_or_wrong_shape_settings_file_is_named_and_copied_before_the_reset() {
+    let fake = fake();
+    for (i, text) in ["{ not json", "[1,2]", r#"{"perModel": [], "theme": 3}"#]
+        .into_iter()
+        .enumerate()
+    {
+        let dir = TempDir::new();
+        let svc = service(fake.addr, &dir);
+        std::fs::write(dir.0.join("settings.json"), text).unwrap();
+        let state = &svc.get().unwrap()["fileState"];
+        assert!(
+            state["problem"]
+                .as_str()
+                .unwrap()
+                .contains("settings.damaged-"),
+            "{i}: {state}"
+        );
+        assert_eq!(state["readOnly"], Value::Null);
+        assert_eq!(
+            state["folder"].as_str().unwrap(),
+            dir.0.display().to_string()
+        );
+        svc.save(&json!({"theme": "dark"})).unwrap();
+        let kept = copies(&dir);
+        assert_eq!(kept.len(), 1, "{i}: {kept:?}");
+        assert_eq!(std::fs::read_to_string(dir.0.join(&kept[0])).unwrap(), text);
+        // Fixed: only the kept copy is mentioned now.
+        let state = &svc.get().unwrap()["fileState"];
+        assert_eq!(state["problem"], Value::Null);
+        assert_eq!(state["setAside"], json!(kept));
+    }
+}
+
+#[test]
+fn a_settings_file_from_a_newer_version_is_read_but_every_save_is_refused() {
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let text = r#"{"version": 3, "theme": "dark", "perModel": {"x": []}, "newThing": true}"#;
+    std::fs::write(dir.0.join("settings.json"), text).unwrap();
+    let s = svc.get().unwrap();
+    assert_eq!(s["theme"], "dark");
+    assert!(
+        s["fileState"]["readOnly"]
+            .as_str()
+            .unwrap()
+            .contains("newer version")
+    );
+    let e = err(svc.save(&json!({"theme": "light"})));
+    assert!(e.contains("read-only"), "{e}");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("settings.json")).unwrap(),
+        text
+    );
+    assert!(copies(&dir).is_empty());
+}

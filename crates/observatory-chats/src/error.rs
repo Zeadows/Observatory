@@ -12,6 +12,9 @@ pub enum ChatError {
     MessageNotFound { chat_id: String, message_id: String },
     /// The chat file exists but is not a chat LOCAL could have written.
     Damaged { path: PathBuf, reason: String },
+    /// The file was written by a newer version (see `local_v1`) and is never saved over here.
+    /// `reason` is a whole sentence for the owner.
+    ReadOnly { path: PathBuf, reason: String },
     /// Reading or writing the disk failed.
     Io {
         action: &'static str,
@@ -47,6 +50,7 @@ impl fmt::Display for ChatError {
                 "The chat file {} is damaged and could not be read: {reason}",
                 path.display()
             ),
+            Self::ReadOnly { reason, .. } => f.write_str(reason),
             Self::Io {
                 action,
                 path,

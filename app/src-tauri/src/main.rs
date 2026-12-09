@@ -105,6 +105,8 @@ fn main() {
             chat::bridge::chats_delete_all,
             chat::bridge::chat_request_body,
             chat::bridge::chat_lookup_answer,
+            chat::bridge::chats_damaged,
+            chat::bridge::chat_move_aside,
             settings::bridge::settings_get,
             settings::bridge::settings_save,
             settings::bridge::settings_save_model,

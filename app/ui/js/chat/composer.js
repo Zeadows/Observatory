@@ -6,16 +6,26 @@ import { chatIcon } from './view.js';
 import { isSendKey } from '../settings/interfacefmt.js';
 import { sendKeyNow } from '../settings/interface.js';
 
+/** S1a: the open chat was saved by a newer version of Observatory, so it takes no messages. */
+export const READ_ONLY_SEND = 'This chat is read-only: it was saved by a newer version of Observatory, so nothing can be added to it here';
+export const READ_ONLY_PLACEHOLDER = 'Read-only: this chat was saved by a newer version of Observatory';
+
 export function startComposer(ctx) {
   const { formEl, inputEl, sendEl, mainEl, attachBtn, fileInput, dropEl } = ctx.dom;
   const { state, turns, waiting, tray } = ctx;
+  const ATTACH_TITLE = attachBtn.title; // index.html's, restored when a chat is not read-only
 
   function autosize() {
     inputEl.style.height = 'auto';
     inputEl.style.height = `${Math.min(inputEl.scrollHeight, 240)}px`;
   }
 
+  /** Why the open chat takes no messages at all (S1a: saved by a newer version), or null. */
+  const readOnlyNow = () => (state.current?.readOnly ? READ_ONLY_SEND : null);
+
   function sendBlocker() {
+    const readOnly = readOnlyNow();
+    if (readOnly) return readOnly;
     if (state.current && waiting.has(state.current)) return 'A reply is still being written in this chat';
     if (!state.models.reachable) return state.models.reachable === null ? 'Checking Ollama…' : 'Ollama is not running';
     if (!state.selectedModel) return 'Install a model first';
@@ -44,6 +54,17 @@ export function startComposer(ctx) {
       sendEl.disabled = Boolean(blocker);
       sendEl.setAttribute('aria-label', 'Send');
       sendEl.title = blocker ?? 'Send (Enter)';
+    }
+    // A read-only chat switches the box off rather than letting a send fail; the banner above
+    // the messages says why, and the placeholder and button titles repeat it.
+    const readOnly = Boolean(readOnlyNow());
+    if (inputEl.disabled !== readOnly) inputEl.disabled = readOnly;
+    attachBtn.disabled = readOnly;
+    attachBtn.title = readOnly ? READ_ONLY_SEND : ATTACH_TITLE;
+    formEl.classList.toggle('is-readonly', readOnly);
+    if (readOnly) {
+      inputEl.placeholder = READ_ONLY_PLACEHOLDER;
+      return;
     }
     inputEl.placeholder = state.models.reachable === false ? 'Start Ollama to chat' : 'Message your local AI';
   }
@@ -95,13 +116,14 @@ export function startComposer(ctx) {
   mainEl.addEventListener('dragenter', (e) => {
     if (!dragHasFiles(e)) return;
     e.preventDefault();
+    if (readOnlyNow()) return; // nothing can be attached to a read-only chat
     dragDepth += 1;
     showDrop(true);
   });
   mainEl.addEventListener('dragover', (e) => {
     if (!dragHasFiles(e)) return;
     e.preventDefault();
-    e.dataTransfer.dropEffect = 'copy';
+    e.dataTransfer.dropEffect = readOnlyNow() ? 'none' : 'copy';
   });
   mainEl.addEventListener('dragleave', (e) => {
     if (!dragHasFiles(e)) return;
@@ -113,6 +135,7 @@ export function startComposer(ctx) {
     e.preventDefault();
     dragDepth = 0;
     showDrop(false);
+    if (readOnlyNow()) return;
     tray.addFiles(Array.from(e.dataTransfer.files || []));
     inputEl.focus();
   });

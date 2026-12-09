@@ -916,7 +916,13 @@ fn slash_python_loads_that_skill_even_without_tool_support_and_the_saved_message
     assert!(msg["skillCost"]["loaded"].as_u64().unwrap() > 600);
     // "What was sent" shows that the model's copy differs, and the skill as a system part.
     let request = &msg["request"];
-    let last = request["messages"].as_array().unwrap().last().unwrap();
+    // S1a: the stored record lists this turn's message under `history.listed` (by index).
+    let last = request["history"]["listed"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert_eq!(last["index"], 0);
     assert!(last.get("same").is_none());
     assert_eq!(last["sentHead"], "[Skill: python] how do I read a file?");
     assert!(
