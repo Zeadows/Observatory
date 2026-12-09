@@ -30,13 +30,23 @@ impl ChatState {
         settings: Arc<SettingsStore>,
         client: OllamaClient,
         log: Arc<Logger>,
+        picker: Arc<dyn crate::data::picker::FolderPicker>,
+        chosen: Arc<crate::data::picker::ChosenFolders>,
     ) -> Result<Self, String> {
-        let service =
-            ChatService::open(paths, settings, client, StreamConfig::default())?.with_logger(log);
+        let service = ChatService::open(paths, settings, client, StreamConfig::default())?
+            .with_logger(log)
+            .with_picker(picker, chosen);
         // LOCAL's start-up clean-up: attached a day ago and never sent. Not fatal.
         let _ = service.uploads().clean_unsent();
         // S1a: what a crash or a cut-off save left behind. Not fatal either.
         startup_cleanup(paths, &service);
+        // S3: finish or undo trash moves a crash cut short, and remove chats kept 30 days.
+        let (recovered, purged) = service.trash().recover_and_purge(service.uploads());
+        if recovered + purged > 0 {
+            applog::info(&format!(
+                "trash: {recovered} unfinished move(s) undone, {purged} chat(s) past 30 days removed"
+            ));
+        }
         // The skills folder starts with LOCAL's starter skills (only when it does not exist).
         if let Err(e) = crate::skills::store::seed_starters(&paths.skills) {
             applog::info(&format!(
@@ -260,9 +270,10 @@ pub async fn chat_export(
     id: String,
     format: String,
     text: Option<String>,
+    choose: Option<bool>,
 ) -> Result<Value, String> {
     off_main(state.service(), "chat_export", TASK, move |s| {
-        s.export(&id, &format, text.as_deref())
+        s.export_to(&id, &format, text.as_deref(), choose.unwrap_or(false))
     })
     .await
 }

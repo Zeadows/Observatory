@@ -32,7 +32,14 @@ impl Case {
     /// The fake Ollama is never contacted at start-up; any loopback address will do.
     fn start(&self) -> Started {
         let client = OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap();
-        start(Ok(self.data()), &client, None, &self.fallback.0).expect("a log somewhere")
+        start(
+            Ok(self.data()),
+            &client,
+            None,
+            &self.fallback.0,
+            no_picker(),
+        )
+        .expect("a log somewhere")
     }
 
     fn fallback_log(&self) -> String {
@@ -100,7 +107,14 @@ fn a_data_folder_that_cannot_be_created_is_fatal() {
     let blocker = case.root.0.join("blocker");
     fs::write(&blocker, "x").unwrap();
     let client = OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap();
-    let started = start(Ok(blocker.join("data")), &client, None, &case.fallback.0).unwrap();
+    let started = start(
+        Ok(blocker.join("data")),
+        &client,
+        None,
+        &case.fallback.0,
+        no_picker(),
+    )
+    .unwrap();
     let fatal = started.status.fatal.expect("fatal");
     assert_eq!(fatal.kind, "data_folder");
     assert_eq!(fatal.title, "Observatory can’t create its data folder");
@@ -111,7 +125,14 @@ fn a_data_folder_that_cannot_be_created_is_fatal() {
 fn no_data_folder_from_windows_is_fatal() {
     let case = Case::new();
     let client = OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap();
-    let started = start(Err("no profile".into()), &client, None, &case.fallback.0).unwrap();
+    let started = start(
+        Err("no profile".into()),
+        &client,
+        None,
+        &case.fallback.0,
+        no_picker(),
+    )
+    .unwrap();
     let fatal = started.status.fatal.expect("fatal");
     assert_eq!(fatal.title, "Observatory can’t find its data folder");
     assert!(fatal.detail.contains("no profile"));
@@ -280,4 +301,9 @@ fn every_fault_has_a_log_line_with_its_kind_and_path() {
         f.log_line(),
         r"startup fault [chats]: The chats folder is a file (C:\d\chats): Move it."
     );
+}
+
+/// The self-tests and these tests never open a folder dialog.
+fn no_picker() -> std::sync::Arc<dyn crate::data::picker::FolderPicker> {
+    std::sync::Arc::new(crate::data::picker::NoPicker)
 }

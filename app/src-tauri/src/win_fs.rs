@@ -128,3 +128,75 @@ mod windows {
         Ok(u64::from(info.number_of_links))
     }
 }
+
+/// Bytes free for this user on the volume holding `path` (which must exist), or `None` when
+/// Windows can't say. S3 checks this before a backup, a restore or an import writes anything.
+pub fn free_space(path: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        windows_space::free_bytes(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Whether `path` is on a network drive (a mapped letter: `GetDriveTypeW` says
+/// `DRIVE_REMOTE`). UNC paths are refused before this is asked.
+pub fn is_network_drive(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        windows_space::is_remote(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+#[cfg(windows)]
+mod windows_space {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Path};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(
+            dir: *const u16,
+            free_to_caller: *mut u64,
+            total: *mut u64,
+            total_free: *mut u64,
+        ) -> i32;
+        fn GetDriveTypeW(root: *const u16) -> u32;
+    }
+
+    fn wide(p: &Path) -> Vec<u16> {
+        p.as_os_str().encode_wide().chain(Some(0)).collect()
+    }
+
+    pub fn free_bytes(path: &Path) -> Option<u64> {
+        let w = wide(path);
+        let mut free = 0u64;
+        let mut total = 0u64;
+        let mut all_free = 0u64;
+        // SAFETY: `w` is a NUL-terminated UTF-16 string alive for the call; the three outputs
+        // are valid, aligned u64s the call writes into.
+        let ok = unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut free, &mut total, &mut all_free) };
+        (ok != 0).then_some(free)
+    }
+
+    pub fn is_remote(path: &Path) -> bool {
+        const DRIVE_REMOTE: u32 = 4;
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
+            return false;
+        };
+        let mut root = prefix.as_os_str().to_owned();
+        root.push("\\");
+        let w = wide(Path::new(&root));
+        // SAFETY: `w` is a NUL-terminated UTF-16 string alive for the call.
+        unsafe { GetDriveTypeW(w.as_ptr()) == DRIVE_REMOTE }
+    }
+}

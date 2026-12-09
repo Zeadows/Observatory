@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-trash-restore-all"
+description = "Enables the trash_restore_all command without any pre-configured scope."
+commands.allow = ["trash_restore_all"]
+
+[[permission]]
+identifier = "deny-trash-restore-all"
+description = "Denies the trash_restore_all command without any pre-configured scope."
+commands.deny = ["trash_restore_all"]

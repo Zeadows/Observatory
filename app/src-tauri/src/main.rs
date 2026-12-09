@@ -3,9 +3,10 @@
 //! The Rust side owns every privileged operation (native telemetry, chat and settings storage,
 //! Ollama, and opening checked web links in the default browser).
 //! The webview gets data only through the commands registered below, the `telemetry` event and
-//! the chat commands' event channels, all limited by `capabilities/default.json`. The one
-//! plugin is the official single-instance plugin, which has no commands; no shell, filesystem
-//! or HTTP plugin is enabled.
+//! the chat commands' event channels, all limited by `capabilities/default.json`. Plugins: the
+//! official single-instance plugin (no commands) and, since S3, the official dialog plugin,
+//! used from Rust only for folder pickers (none of its permissions is granted to the webview).
+//! No shell, filesystem or HTTP plugin is registered.
 //!
 //! Lifecycle (`lifecycle/`, review stage S1b): one running instance (a second launch focuses
 //! this window and exits), an OS lock on the data folder, start-up faults shown in the window
@@ -94,6 +95,11 @@ fn main() {
             lifecycle::instance::on_second_launch(app);
         }));
     }
+    // D3 (S3): the folder dialog for backup, restore and export, used from Rust only
+    // (`data/picker.rs`). The webview is granted none of its permissions, so its commands and
+    // the `window.alert`/`confirm` replacements its script installs are refused there.
+    // tauri-plugin-fs is a dependency of it and is never registered.
+    builder = builder.plugin(tauri_plugin_dialog::init());
     let built = builder
         .invoke_handler(tauri::generate_handler![
             lifecycle::startup_status,
@@ -140,6 +146,18 @@ fn main() {
             data::bridge::import_preview,
             data::bridge::import_run,
             data::bridge::open_folder,
+            // S3: import cancel, backup, restore and the trash.
+            data::bridge::import_cancel,
+            data::bridge::backup_status,
+            data::bridge::backup_create,
+            data::bridge::restore_check,
+            data::bridge::restore_stage,
+            data::bridge::restore_cancel,
+            data::bridge::trash_list,
+            data::bridge::trash_restore,
+            data::bridge::trash_delete,
+            data::bridge::trash_restore_all,
+            data::bridge::trash_empty,
             // 2d-3/4: skills and Developer mode.
             skills::bridge::skills_list,
             skills::bridge::skills_audit,
@@ -174,11 +192,18 @@ fn main() {
                 Some(env) => env.client.clone(),
                 None => OllamaClient::default_local(),
             };
+            // The folder dialog (Rust only); the self-tests never open one.
+            let picker: Arc<dyn data::picker::FolderPicker> = if setup_env.is_some() {
+                Arc::new(data::picker::NoPicker)
+            } else {
+                Arc::new(data::picker::NativePicker::new(handle.clone()))
+            };
             let started_up = lifecycle::startup::start(
                 data_dir,
                 &client,
                 app.path().home_dir().ok(),
                 &paths::fallback_log_base(),
+                picker,
             );
             let mut started_up = match started_up {
                 Ok(s) => s,

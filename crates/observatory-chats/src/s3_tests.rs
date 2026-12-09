@@ -29,26 +29,46 @@ fn a_chat_and_its_uploads_move_out_and_back_byte_for_byte() {
     let mine = upload(&uploads, "mine");
     let theirs = upload(&uploads, "theirs");
     let unsent = upload(&uploads, "unsent");
-    assert!(matches!(uploads.mark_sent(&mine, chat.id()), Ok(SentMark::Marked(_))));
-    assert!(matches!(uploads.mark_sent(&theirs, other.id()), Ok(SentMark::Marked(_))));
+    assert!(matches!(
+        uploads.mark_sent(&mine, chat.id()),
+        Ok(SentMark::Marked(_))
+    ));
+    assert!(matches!(
+        uploads.mark_sent(&theirs, other.id()),
+        Ok(SentMark::Marked(_))
+    ));
     let chat_bytes = chats.raw_bytes(chat.id()).unwrap().unwrap();
     let meta_before = fs::read(uploads.dir().join(format!("{mine}.json"))).unwrap();
 
     let trash = tmp.0.join("trash-entry");
     fs::create_dir_all(&trash).unwrap();
-    let moved = uploads.take_for_chat(chat.id(), &trash.join("uploads")).unwrap();
+    let moved = uploads
+        .take_for_chat(chat.id(), &trash.join("uploads"))
+        .unwrap();
     assert_eq!(moved, vec![mine.clone()]);
     assert!(chats.move_out(chat.id(), &trash.join("chat.json")).unwrap());
     assert!(chats.get(chat.id()).unwrap().is_none());
     assert!(uploads.has(&theirs) && uploads.has(&unsent) && !uploads.has(&mine));
-    assert!(!chats.move_out(chat.id(), &trash.join("x.json")).unwrap(), "gone already");
+    assert!(
+        !chats.move_out(chat.id(), &trash.join("x.json")).unwrap(),
+        "gone already"
+    );
 
     // Back again: identical bytes.
-    assert_eq!(uploads.put_back(&trash.join("uploads")).unwrap(), vec![mine.clone()]);
+    assert_eq!(
+        uploads.put_back(&trash.join("uploads")).unwrap(),
+        vec![mine.clone()]
+    );
     chats.move_in(chat.id(), &trash.join("chat.json")).unwrap();
     assert_eq!(chats.raw_bytes(chat.id()).unwrap().unwrap(), chat_bytes);
-    assert_eq!(fs::read(uploads.dir().join(format!("{mine}.json"))).unwrap(), meta_before);
-    assert_eq!(fs::read(uploads.dir().join(format!("{mine}.txt"))).unwrap(), b"mine");
+    assert_eq!(
+        fs::read(uploads.dir().join(format!("{mine}.json"))).unwrap(),
+        meta_before
+    );
+    assert_eq!(
+        fs::read(uploads.dir().join(format!("{mine}.txt"))).unwrap(),
+        b"mine"
+    );
 }
 
 #[test]
@@ -62,7 +82,10 @@ fn nothing_is_ever_overwritten_on_the_way_back() {
     assert!(chats.move_out(&id, &aside).unwrap());
     // Another chat with the same id appeared (a restore or an import).
     assert!(chats.insert_new(&id, b"{\"id\":\"x\"}").unwrap());
-    assert!(!chats.insert_new(&id, b"other").unwrap(), "insert_new is create-only");
+    assert!(
+        !chats.insert_new(&id, b"other").unwrap(),
+        "insert_new is create-only"
+    );
     let err = chats.move_in(&id, &aside).unwrap_err().to_string();
     assert!(err.contains("already here"), "{err}");
     assert!(aside.exists(), "the trashed copy is kept");
@@ -70,7 +93,10 @@ fn nothing_is_ever_overwritten_on_the_way_back() {
     // Uploads: a different file with the same name refuses the whole move.
     let up = upload(&uploads, "one");
     let dir = tmp.0.join("u");
-    assert!(matches!(uploads.mark_sent(&up, &id), Ok(SentMark::Marked(_))));
+    assert!(matches!(
+        uploads.mark_sent(&up, &id),
+        Ok(SentMark::Marked(_))
+    ));
     uploads.take_for_chat(&id, &dir).unwrap();
     fs::write(uploads.dir().join(format!("{up}.txt")), b"different").unwrap();
     assert!(uploads.put_back(&dir).is_err());
@@ -100,12 +126,22 @@ fn one_upload_imports_as_is_or_as_a_separate_copy_and_the_source_is_untouched() 
     assert_eq!(c.chat_id.as_deref(), Some(chat));
     let store = UploadStore::new(tmp.0.join("data"));
     assert!(store.import_candidate(&source, &c, None).unwrap());
-    assert!(!store.import_candidate(&source, &c, None).unwrap(), "never twice");
-    assert_eq!(fs::read(store.dir().join(format!("{id}.json"))).unwrap(), meta.as_bytes());
+    assert!(
+        !store.import_candidate(&source, &c, None).unwrap(),
+        "never twice"
+    );
+    assert_eq!(
+        fs::read(store.dir().join(format!("{id}.json"))).unwrap(),
+        meta.as_bytes()
+    );
 
     let copy = "bbbbbbbbbbbbbbbbbbbbbbbb";
     let copy_chat = "cccccccccccccccccccccccc";
-    assert!(store.import_candidate(&source, &c, Some((copy, copy_chat))).unwrap());
+    assert!(
+        store
+            .import_candidate(&source, &c, Some((copy, copy_chat)))
+            .unwrap()
+    );
     let got = store.get(copy).unwrap().unwrap();
     assert_eq!(got.chat_id(), Some(copy_chat));
     assert_eq!(store.read_bytes(&got).unwrap(), b"hello");

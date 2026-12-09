@@ -117,7 +117,10 @@ pub struct UploadCandidate {
 impl UploadStore {
     /// Checks upload `id` in `source` (a LOCAL `uploads` folder, only read). `Err` is the
     /// plain-English reason it can't be imported (link, too big, damaged, file missing).
-    pub fn check_candidate(source: &Path, id: &str) -> std::result::Result<UploadCandidate, String> {
+    pub fn check_candidate(
+        source: &Path,
+        id: &str,
+    ) -> std::result::Result<UploadCandidate, String> {
         if !is_upload_id(id) {
             return Err("not an upload id".to_owned());
         }
@@ -148,12 +151,13 @@ impl UploadStore {
                 if !is_upload_id(new_id) {
                     return Err(ChatError::InvalidId(new_id.to_owned()));
                 }
-                let mut value = crate::local_v1::decode_json(&candidate.meta).map_err(|reason| {
-                    ChatError::Damaged {
-                        path: source.join(format!("{}.json", candidate.id)),
-                        reason,
-                    }
-                })?;
+                let mut value =
+                    crate::local_v1::decode_json(&candidate.meta).map_err(|reason| {
+                        ChatError::Damaged {
+                            path: source.join(format!("{}.json", candidate.id)),
+                            reason,
+                        }
+                    })?;
                 if let Some(o) = value.as_object_mut() {
                     o.insert("id", new_id);
                     o.insert("chatId", chat_id);
@@ -178,7 +182,11 @@ impl UploadStore {
         }
         let data_path = source.join(&candidate.data_name);
         if let Some(reason) = not_plain_file(&data_path) {
-            return Err(ChatError::io("read", &data_path, std::io::Error::other(reason)));
+            return Err(ChatError::io(
+                "read",
+                &data_path,
+                std::io::Error::other(reason),
+            ));
         }
         let data = match read_capped(&data_path, super::MAX_UPLOAD_BYTES as u64) {
             Ok(d) if d.len() as u64 == candidate.size => d,

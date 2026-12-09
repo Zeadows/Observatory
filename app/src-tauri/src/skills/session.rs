@@ -206,6 +206,16 @@ impl SkillAudit {
         &self.file
     }
 
+    /// Runs `f` while holding the audit lock, so no line is half written meanwhile (S3: a
+    /// backup copies the log this way).
+    pub fn with_lock<T>(&self, f: impl FnOnce() -> T) -> T {
+        let _guard = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        f()
+    }
+
     /// Appends one entry (`at` first). Never fails: a full disk must not break a reply.
     pub fn write(&self, entry: &JsonObject) {
         let mut line = JsonObject::new();

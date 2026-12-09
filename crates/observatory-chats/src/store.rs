@@ -255,7 +255,10 @@ impl ChatStore {
             return Err(ChatError::io(
                 "restore",
                 &file,
-                io::Error::new(io::ErrorKind::AlreadyExists, "a chat with this id is already here"),
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "a chat with this id is already here",
+                ),
             ));
         }
         fs::rename(from, &file).map_err(|e| ChatError::io("restore", &file, e))

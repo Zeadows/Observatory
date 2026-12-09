@@ -1051,3 +1051,88 @@ fn held_links_that_are_not_plain_web_addresses_are_never_opened() {
     let ok = check_external_url("https://example.com/a,b?c=d,e#f,g").unwrap();
     assert!(!explorer_argument(&ok).contains(','));
 }
+
+/// S3: every command is declared in `build.rs`, registered in `main.rs` and granted in the
+/// capabilities, and nothing else is granted: in particular no dialog or filesystem permission
+/// (the folder picker runs in Rust only).
+#[test]
+fn commands_match_everywhere_and_the_page_gets_no_dialog_or_fs_permission() {
+    let build = include_str!("../build.rs");
+    let main = include_str!("main.rs");
+    let caps: Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+    let list = build
+        .split("const COMMANDS")
+        .nth(1)
+        .unwrap()
+        .split("];")
+        .next()
+        .unwrap();
+    let declared: Vec<&str> = list
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with('"'))
+        .map(|l| l.trim_end_matches(',').trim_matches('"'))
+        .collect();
+    assert!(declared.len() > 40);
+    let handler = main
+        .split("generate_handler![")
+        .nth(1)
+        .unwrap()
+        .split("])")
+        .next()
+        .unwrap();
+    let handler: String = handler
+        .lines()
+        .map(|l| l.split("//").next().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    let registered: Vec<&str> = handler
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.rsplit("::").next().unwrap())
+        .collect();
+    let mut a = declared.clone();
+    let mut b = registered.clone();
+    a.sort_unstable();
+    b.sort_unstable();
+    assert_eq!(a, b, "build.rs and main.rs list the same commands");
+
+    let granted: Vec<&str> = caps["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap())
+        .collect();
+    for p in &granted {
+        assert!(
+            !p.starts_with("dialog:") && !p.starts_with("fs:"),
+            "{p} must not be granted to the page"
+        );
+        assert!(!p.contains("shell") && !p.contains("http"), "{p}");
+    }
+    let mut want: Vec<String> = declared
+        .iter()
+        .map(|c| format!("allow-{}", c.replace('_', "-")))
+        .collect();
+    want.push("core:event:default".to_owned());
+    want.sort();
+    let mut got: Vec<String> = granted.iter().map(|s| (*s).to_owned()).collect();
+    got.sort();
+    assert_eq!(
+        got, want,
+        "exactly the app's own commands are granted, plus core events"
+    );
+    for c in [
+        "backup_create",
+        "restore_check",
+        "restore_stage",
+        "trash_empty",
+        "import_cancel",
+    ] {
+        assert!(declared.contains(&c), "{c}");
+    }
+}
