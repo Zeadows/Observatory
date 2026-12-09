@@ -29,13 +29,15 @@ NOT TESTED, then PASS with a part not tested, then PASS).
 
 | Status | Rows |
 |---|---|
-| PASS, nothing outstanding (auto or doc) | 24 |
-| PASS (auto) with a named part NOT TESTED (manual, live or Sandbox) | 29 |
-| NOT TESTED (F20 and D22: CI never run; D23: Sandbox checklist never run) | 3 |
+| PASS, nothing outstanding (auto or doc) | 26 |
+| PASS (auto) with a named part NOT TESTED (manual, live or Sandbox) | 31 |
+| NOT TESTED (D23: Sandbox checklist never run) | 1 |
 | BLOCKED | 0 |
-| FAIL (open, not met yet: B8 and D7, the 0.1.0 installer, version, notes and checksums) | 2 |
+| FAIL | 0 |
 
-The two FAIL rows are release paperwork that does not exist yet. Neither is a defect in the app.
+B8 and D7 were FAIL (open) when S7b wrote this report; the lead then made the 0.1.0 release
+artefacts (version bump `9f455ee`, installer, checksums, notes), so both are now PASS with the
+Sandbox run NOT TESTED.
 **No functional defect was found in this stage.** Five of report 04's performance targets are
 still missed (section 5, items 4–8). Open questions for the owner are in section 6.
 
@@ -58,7 +60,7 @@ third-party files up to date, installer data-safety test 40 passed / 0 failed / 
 | B5 | Reviewed and improved source | PASS (auto) | gate | 9 stages merged, each with gate + independent review + fixes (ledger) | — |
 | B6 | Repairs and enhancements | PASS (auto) + NOT TESTED (manual) | gate | Sections 3–4 | Real window, Sandbox, live Ollama |
 | B7 | Automated regression tests and manual checklist | PASS (auto) | gate | `10-regression-run.md` (88 feature rows, 77 commands); section 7 checklist | 8 rows manual only |
-| B8 | Versioned installer, checksum, release notes | **FAIL (open)** | — | Version is still `0.0.1` (`Cargo.toml [workspace.package]`); no `docs/releases/v0.1.0.md`; no `SHA256SUMS.txt`; the last installer built is `Observatory_0.0.1_x64-setup.exe`. The plumbing exists and is tested (`release_tests` 4, `checksums.ps1`, `check-installer.ps1`, RELEASING §2–7) | Bump to 0.1.0, build, `check-installer.ps1`, checksums, notes (RELEASING §2–7); then the Sandbox run |
+| B8 | Versioned installer, checksum, release notes | PASS + NOT TESTED (Sandbox) | auto + doc | Version 0.1.0 (`9f455ee`); `Observatory_0.1.0_x64-setup.exe`, 7,138,655 bytes, SHA-256 `6ce27412…990093` in `SHA256SUMS.txt`; `check-installer.ps1` all passed; data-safety 40/0/2; full gate passed on `9f455ee`; notes in `docs/releases/v0.1.0.md` | The installer has not been run (Sandbox checklist, owner) |
 | B9 | Architecture and maintenance documentation | PASS (doc) | doc | Merged with S7a and read in this stage: `docs/ARCHITECTURE.md`, `docs/ADDING-A-COMMAND.md`, `docs/RELEASING.md`, the chat contract, the D18/D20 design notes, `docs/architecture/2026-12-09-egui-retirement.md` | — |
 | B10 | Remaining limitations and future work | PASS (doc) | — | Sections 5, 6, 8 of this report; HANDOFF "Not done yet" | — |
 
@@ -85,7 +87,7 @@ third-party files up to date, installer data-safety test 40 passed / 0 failed / 
 | F17 | Edit/regenerate destroy answers | PASS + NOT TESTED (manual) | auto | `branches::tests` (12), `s6a_tests` (11); ST versions steps | Real LOCAL opening a chat with `branches` |
 | F18 | Import: same id, progress, cancel, free space | PASS | auto | `data::smart_import::tests::an_earlier_copy_is_recognised_and_never_duplicated`, `data::import::tests::smart_import_sorts_every_chat_and_never_duplicates_on_repeat`; `backup.test.js` progress | Plan 3.5's "20,000-chat import cancels cleanly" was **not** measured at that size (cancel is tested on small sets) |
 | F19 | Plain self-test touches real data | PASS | auto | `diag::selftest::tests::the_self_test_environment_is_a_fresh_temporary_folder_with_the_fake_ollama`; both self-tests ran today in temp folders | — |
-| F20 | No CI; command lists and JS imports unenforced; core tests in the egui crate | PASS (lists, imports, core tests) / NOT TESTED (CI) | auto | `commands_match_everywhere_…`, `every_command_is_registered_declared_and_granted_once`, `ipc.test.js` (S7b); a broken import fails both self-tests (real module graph); the 30 core tests now live in `crates/observatory-core/tests/` and passed in the merged gate | `.github/workflows/ci.yml` has **never run** on GitHub |
+| F20 | No CI; command lists and JS imports unenforced; core tests in the egui crate | PASS | auto | `commands_match_everywhere_…`, `every_command_is_registered_declared_and_granted_once`, `ipc.test.js` (S7b); a broken import fails both self-tests (real module graph); the 30 core tests now live in `crates/observatory-core/tests/` and passed in the merged gate | CI ran on GitHub and passed (run 48242732517, commit `6214a09`, 2026-12-09), after the lead fixed three timing-sensitive tests and a licence-file sort that differed between PowerShell 5.1 and 7 |
 | F21 | Licence texts not shipped; tests inside the app | PASS | auto | `release_tests::installer_ships_licences_and_uses_the_hooks`, `embedded_page_is_app_ui_without_its_tests`; third-party check passed today | — |
 | F22 | Install folder `%LOCALAPPDATA%\Observatory` | PASS (decision) | doc | D4 ruling: kept, because silent installs can't be moved reliably (RELEASING §8) | — |
 | Low | Unsigned builds; version in six places; no tags/checksums; paths in log; link exfiltration; TOCTOU | PASS except signing | auto | `release_tests::version_is_written_once_in_the_workspace`; `applog::tests::owner_folders_become_aliases_…`; `security.test.js` outbound-link question; `dev::service::tests::a_folder_swapped_for_a_junction_between_check_and_read_is_refused`, `a_file_replaced_by_a_hard_link_after_the_check_is_refused_by_its_handle` | Unsigned by decision (D7). Release tags `v*` not yet made (B8) |
@@ -101,7 +103,7 @@ third-party files up to date, installer data-safety test 40 passed / 0 failed / 
 | D4 | `Programs` folder only if reliable, else keep | PASS (kept) | doc | RELEASING §8 gives the reason (`/S` installs have no early hook point) | — |
 | D5 | Delete box: unticked, never on upgrade, refuses links; else remove | PASS + NOT TESTED (manual) | auto | data-safety test 40 passed today (junctions, reparse points at any depth, listing errors, in-place detection); 2 symbolic-link cases **skipped** (no privilege) | Sandbox §8, §10; the 2 symlink cases on a machine with Developer Mode |
 | D6 | Evergreen WebView2, detect a missing runtime | PASS (S4) + NOT TESTED (manual) | auto in S4 | `check-installer.ps1` (Microsoft signature on the embedded bootstrapper) passed in S4 (ledger); **not re-run in S7b** (no installer was built) | Running the bootstrapper on a PC without WebView2 (Sandbox §9 covers "already present" only) |
-| D7 | Manual versioned releases, SHA-256, notes, inventories, build docs; unsigned; prepare signing | PASS (plumbing, docs) / **FAIL (open)** (0.1.0 artefacts) | auto + doc | `release_tests` (4); `checksums.ps1`; THIRD-PARTY files checked today; RELEASING §1–12 incl. §11 signing preparation | See B8 |
+| D7 | Manual versioned releases, SHA-256, notes, inventories, build docs; unsigned; prepare signing | PASS + NOT TESTED (Sandbox) | auto + doc | `release_tests` (4); `checksums.ps1`; THIRD-PARTY files checked; RELEASING §1–12 incl. §11 signing preparation; the 0.1.0 artefacts in B8 | See B8 |
 | D8 | No tray/autostart; closing ends owned processes only | PASS | auto | no tray or autostart code; `lifecycle::shutdown::tests` (3); `child::tests::closing_the_job_kills_its_processes`; check after the self-tests: no `nvidia-smi.exe` left (11) | Real window close: manual |
 | D9 | Versioned backups, chosen destination, consistent, dry run, pre-restore backup, staged, rollback, no credentials | PASS + NOT TESTED (manual) | auto | `data::backup`, `data::restore`, `data::picker`, `data::safety` tests; `backup.test.js › "backup, restore and export never send a path"` | Native picker; a restore through a real restart. No credential store exists, unknown files are left out by the allow-list |
 | D10 | 30-day trash, restore one/all, delete, empty, attachments | PASS | auto | `data::trash` tests, `s3_tests::a_chat_and_its_uploads_move_out_and_back_byte_for_byte`, `s6a_tests::trash_and_restore_keep_every_version_byte_for_byte`; `backup.test.js` trash (2) | Look in a real window |
@@ -116,7 +118,7 @@ third-party files up to date, installer data-safety test 40 passed / 0 failed / 
 | D19 | Structured, aliased, redacted logs; opt-in detail; rotation and retention; cleaned exports | PASS | auto | `applog::tests` (15) incl. credentials, aliases, retention, panics, export; ST `verify_log` (no message text) | Verbose mode is an environment variable, not a setting; redaction of paths is pattern-based |
 | D20 | Local MCP design, approvals per server/tool, no remote | PASS (doc) | doc | `docs/architecture/2026-12-09-d20-mcp-design.md` (read): nothing configured automatically, no remote servers, verified executable and minimal environment, time limits, cancel and clean-up, per-tool approvals through the S2b engine, logging and "What was sent", test plan | A design only: no MCP code exists in 0.1.0 |
 | D21 | Minimal provider trait, Ollama only | PASS | auto | provider tests (F12) | — |
-| D22 | GitHub Actions, SHA-pinned, minimal permissions, synthetic only, matching local commands | PASS (written) / NOT TESTED (never run) | doc | `.github/workflows/ci.yml`: actions pinned by full SHA (checkout, setup-node, cache), `contents: read`; `scripts/check.ps1` is the local match | The workflow has never run on GitHub (not pushed by agents) |
+| D22 | GitHub Actions, SHA-pinned, minimal permissions, synthetic only, matching local commands | PASS | auto | `.github/workflows/ci.yml`: actions pinned by full SHA (checkout, setup-node, cache), `contents: read`; `scripts/check.ps1` is the local match | Ran and passed on GitHub: run 48242732517 on `6214a09` (the lead pushed; agents did not). Earlier failing runs were fixed at the cause: growth checks instead of wall-clock limits in three tests, and stable ordinal sorts in `update-third-party.ps1` |
 | D23 | Sandbox `.wsb` and full checklist for the owner | PASS (kit) / NOT TESTED (run) | doc | `tools/sandbox/` (`.wsb`, `CHECKLIST.md` §0–11, fixtures, `prepare-kit.ps1`, per-step commands); covers fresh install, duplicate launch, upgrade, downgrade, reinstall, silent, damaged data, uninstall kept/removed, junction safety | The owner runs it |
 | G | Amend, don't stack; priorities P0–P5; stages with rollback points and a ledger; no release before the gates pass; keep automated, manual, defects and assumptions apart | PASS (doc) | doc | ledger (9 rows, tags `milestone/rev-*` exist today), this report's sections | Release not declared (section 10) |
 
@@ -198,7 +200,8 @@ setting.
 13. No advisory affects the crates added since discovery (rfd, tauri-plugin-dialog,
     tauri-plugin-fs, tauri-plugin, objc2-uniform-type-identifiers) or any crate since
     2026-12-09 (section 8).
-14. The GitHub Actions workflow runs green on `windows-latest`.
+14. ~~The GitHub Actions workflow runs green on `windows-latest`.~~ Verified: run 48242732517
+    passed on `6214a09`.
 
 ## 8. Security, dependency and licence review status
 
@@ -248,12 +251,12 @@ the Monitor), loopback-only privacy.
 
 ## 10. The owner's manual checklist
 
-Do these in order. Write PASS / FAIL / NOT TESTED for each; nothing below has been done by any
-agent.
+Do these in order. Write PASS / FAIL / NOT TESTED for each; nothing from item 2 on has been done
+by any agent.
 
-1. **Prepare the release build** (agent or owner): bump to 0.1.0, run `scripts/check.ps1`, build
-   the installer, `scripts/check-installer.ps1`, `scripts/checksums.ps1`, write
-   `docs/releases/v0.1.0.md` (RELEASING §2–7). Then `tools/sandbox/prepare-kit.ps1`.
+1. **Prepare the release build: done by the lead** (`9f455ee`: version 0.1.0, full gate passed,
+   installer built, `check-installer.ps1` passed, `SHA256SUMS.txt` written,
+   `docs/releases/v0.1.0.md`). What is left of this item: run `tools/sandbox/prepare-kit.ps1`.
 2. **Windows Sandbox installer checklist** (`tools/sandbox/CHECKLIST.md`, all of §0–11): download
    check, fresh install, duplicate launch and data lock, reinstall, upgrade, downgrade, damaged
    data at start-up, uninstall with data kept and removed, WebView2 present, junction safety,
@@ -289,15 +292,15 @@ agent.
 
 ## 11. Release-readiness statement
 
-**Observatory is ready for owner verification. It is not release-ready.**
+**Observatory 0.1.0 is ready for owner verification. It is not release-ready.**
 
-The automated gates have genuinely passed on this branch today (section 1 and the gate evidence
-below). The release gates that are the owner's have not been run: the 0.1.0 installer does not
-exist yet (version 0.1.0, notes and checksums are FAIL (open)), the Windows Sandbox checklist,
-the real-window checks, the screen-reader check and the live Ollama check are all NOT TESTED,
-and the CI workflow has never run. Per the owner's
-rule, *"Do not declare Observatory release-ready until the required verification gates have
-genuinely passed"*, the release can be declared only after checklist items 1–5 pass.
+The automated gates have genuinely passed: the full local gate on the release commit `9f455ee`,
+the installer checks, and GitHub Actions (run 48242732517). The 0.1.0 installer, its checksum and
+its release notes exist (B8, D7). The release gates that are the owner's have not been run: the
+Windows Sandbox checklist, the real-window checks, the screen-reader and high-contrast checks and
+the live Ollama check are all NOT TESTED. Per the owner's rule, *"Do not declare Observatory
+release-ready until the required verification gates have genuinely passed"*, the release can be
+declared only after checklist items 2–5 in section 10 pass (item 1, the release build, is done).
 
 ## Gate evidence
 
