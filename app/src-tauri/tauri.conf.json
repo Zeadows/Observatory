@@ -1,10 +1,13 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Observatory",
-  "version": "0.0.1",
   "identifier": "com.zead.observatory",
   "build": {
-    "frontendDist": "../ui"
+    "frontendDist": "gen/ui",
+    "beforeBuildCommand": {
+      "script": "if not exist gen\\ui mkdir gen\\ui",
+      "cwd": "."
+    }
   },
   "app": {
     "withGlobalTauri": true,
@@ -45,13 +48,22 @@
     "resources": {
       "../../LICENSE-MIT": "LICENSE-MIT",
       "../../LICENSE-APACHE": "LICENSE-APACHE",
-      "../../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md"
+      "../../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
+      "../../THIRD-PARTY-LICENSES.txt": "THIRD-PARTY-LICENSES.txt"
     },
     "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
       "nsis": {
         "installMode": "currentUser",
         "displayLanguageSelector": false,
-        "installerIcon": "icons/icon.ico"
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "nsis/hooks.nsh",
+        "customLanguageFiles": {
+          "English": "nsis/English.nsh"
+        }
       }
     }
   }
