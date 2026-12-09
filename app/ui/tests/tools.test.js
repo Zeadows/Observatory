@@ -65,14 +65,34 @@ test('the skill editor checks what the core checks', () => {
   assert.equal(estimateTokens('abcdefg'), 2);
 });
 
+/** Settings as the core returns them, with its `developer` answer (dev/policy.rs developer_state). */
+function coreSettings(mode, usable, refused = []) {
+  const requested = mode === 'developer';
+  return {
+    mode,
+    allowedFolders: [...refused, ...usable],
+    ...(refused.length ? { refusedFolders: refused.map((path) => ({ path, reason: 'a whole drive' })) } : {}),
+    developer: {
+      requested,
+      active: requested && usable.length > 0,
+      reason: !requested ? 'chat' : usable.length ? 'on' : refused.length ? 'refusedFolders' : 'noFolders',
+      usableFolders: usable,
+      refusedCount: refused.length,
+    },
+  };
+}
+
 test('Developer mode state, folders and the lookup limit', () => {
-  assert.equal(devState({ mode: 'chat', allowedFolders: ['C:\\p'] }, null).developer, false);
-  const none = devState({ mode: 'developer', allowedFolders: [] }, { tools: true });
+  assert.equal(devState(coreSettings('chat', ['C:\\p']), null).developer, false);
+  const none = devState(coreSettings('developer', []), { tools: true });
   assert.match(none.note, /Until you add a folder/);
-  const noTools = devState({ mode: 'developer', allowedFolders: ['C:\\p'] }, { name: 'gemma', tools: false });
+  const noTools = devState(coreSettings('developer', ['C:\\p']), { name: 'gemma', tools: false });
   assert.equal(noTools.kind, 'warn');
   assert.match(noTools.note, /gemma can’t use tools/);
-  assert.equal(devState({ mode: 'developer', allowedFolders: ['C:\\p'] }, { tools: true }).note, null);
+  assert.equal(noTools.active, false);
+  const on = devState(coreSettings('developer', ['C:\\p']), { tools: true });
+  assert.equal(on.note, null);
+  assert.equal(on.active, true);
   assert.equal(lookupsValue('10'), 10);
   assert.equal(lookupsValue(' 50 '), 50);
   for (const bad of ['0', '51', '2.5', '', 'ten']) assert.equal(lookupsValue(bad), null, bad);
@@ -80,6 +100,38 @@ test('Developer mode state, folders and the lookup limit', () => {
   assert.equal(baseName('C:\\Users\\me\\proj\\'), 'proj');
   assert.equal(sizeText(2048), '2 KiB');
   assert.equal(sizeText(undefined), '');
+});
+
+test('Developer mode comes only from the core: refused folders are never chips or starters (03 F7, 07 G10)', () => {
+  // Every stored folder refused: the bar says off and why, with nothing to show as a chip.
+  const allRefused = devState(coreSettings('developer', [], ['C:\\', 'C:\\Windows']), { tools: true });
+  assert.equal(allRefused.developer, true, 'the switch is still on Developer, so the bar shows');
+  assert.equal(allRefused.active, false);
+  assert.deepEqual(allRefused.folders, []);
+  assert.equal(allRefused.refused, 2);
+  assert.equal(allRefused.kind, 'warn');
+  assert.match(allRefused.note, /^Developer mode is off: no usable folders \(2 refused\)/);
+  // A mix: only the usable folder is a chip.
+  const mixed = devState(coreSettings('developer', ['D:\\proj'], ['C:\\']), { tools: true });
+  assert.deepEqual(mixed.folders, ['D:\\proj']);
+  assert.equal(mixed.active, true);
+  // The stored list is never trusted on its own: without the core's answer, nothing is on.
+  const storedOnly = devState({ mode: 'developer', allowedFolders: ['C:\\'] }, { tools: true });
+  assert.equal(storedOnly.developer, false);
+  assert.deepEqual(storedOnly.folders, []);
+  // The core lists usable folders only in Developer mode.
+  assert.deepEqual(devState(coreSettings('chat', ['D:\\proj']), null).folders, []);
+  // Every place that shows Developer mode goes through devState, never the stored list.
+  const read = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
+  for (const file of ['../js/chat/emptystate.js', '../js/chat/devbar.js']) {
+    const src = read(file);
+    assert.match(src, /devState\(/, file);
+    assert.doesNotMatch(src, /allowedFolders/, `${file} must not read the stored folder list`);
+    assert.doesNotMatch(src, /mode === 'developer'/, `${file} must not decide the mode itself`);
+  }
+  const empty = read('../js/chat/emptystate.js');
+  assert.match(empty, /const dev = st\.developer && !st\.noTools && \(st\.folders\.length > 0 \|\| st\.refused === 0\)/);
+  assert.match(empty, /devSuggestions\(folders\)/);
 });
 
 test('stream: skill and lookup events become chips, a lookup is replaced in place', () => {

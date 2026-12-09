@@ -701,3 +701,36 @@ pub fn split_allowed(stored: &[String]) -> (Vec<String>, Vec<RefusedFolder>) {
 pub fn usable_folders(stored: &[String]) -> Vec<String> {
     split_allowed(stored).0
 }
+
+/// Developer mode as the core decides it, sent with every settings reply as `developer`, so the
+/// page has one source (review 03 F7/R9, 07 G10): the composer bar, its folder chips, the empty
+/// chat screen and Settings › Developer all render this instead of the stored list.
+///
+/// - `requested`: the mode switch is on Developer.
+/// - `usableFolders`: the stored folders the rules accept, the only ones a turn may read
+///   (the same rule as `resolve_setup`).
+/// - `refusedCount`: stored folders the rules refuse (named in `refusedFolders`).
+/// - `active`: a turn would run file lookups if the model can use tools; the page adds the
+///   model's tool support from `models_details`, which the core also answers.
+/// - `reason`: `"chat"`, `"noFolders"`, `"refusedFolders"` (every stored folder is refused)
+///   or `"on"`.
+pub fn developer_state(mode: &str, stored: &[String]) -> serde_json::Value {
+    let (usable, refused) = split_allowed(stored);
+    let requested = mode == "developer";
+    let reason = if !requested {
+        "chat"
+    } else if !usable.is_empty() {
+        "on"
+    } else if refused.is_empty() {
+        "noFolders"
+    } else {
+        "refusedFolders"
+    };
+    serde_json::json!({
+        "requested": requested,
+        "active": requested && !usable.is_empty(),
+        "reason": reason,
+        "usableFolders": usable,
+        "refusedCount": refused.len(),
+    })
+}

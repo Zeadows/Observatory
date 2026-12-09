@@ -118,13 +118,21 @@ export function buildDevTab(panel, settings, { details }) {
     }
     const st = devState(s, details());
     showNote(modeNote, st.note, st.kind === 'warn' ? 'warn' : 'info');
-    const folders = st.folders;
-    const key = folders.join('\n');
+    // This is where folders are managed, so it lists every stored folder in either mode; the
+    // ones the core refuses (`refusedFolders`) are struck through so they can be removed.
+    const folders = Array.isArray(s?.allowedFolders) ? s.allowedFolders : [];
+    const refused = new Map((Array.isArray(s?.refusedFolders) ? s.refusedFolders : []).map((r) => [r?.path, r?.reason]));
+    const key = folders.map((f) => `${refused.has(f) ? '!' : ''}${f}`).join('\n');
     if (key !== folderKey) {
       folderKey = key;
       folderList.replaceChildren(...folders.map((f) => {
-        const li = el('li', 'folder-item');
+        const li = el('li', refused.has(f) ? 'folder-item is-refused' : 'folder-item');
         li.append(el('span', 'set-path', f));
+        if (refused.has(f)) {
+          const tag = el('span', 'folder-refused', 'ignored');
+          tag.title = String(refused.get(f) ?? 'The rules refuse this folder.');
+          li.append(tag);
+        }
         const rm = button('Remove', 'btn btn-small');
         rm.setAttribute('aria-label', `Remove ${f}`);
         rm.addEventListener('click', () => removeFolder(settings, f));

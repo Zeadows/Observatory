@@ -203,21 +203,37 @@ export function coreCountText(text) {
 // ---- Developer mode -------------------------------------------------------------------------
 
 /**
- * What Developer mode can do right now, for the bar above the message box.
- * `details`: the picked model's details (null while unknown).
+ * What Developer mode can do right now: the one place the page decides it (review 03 F7/R9,
+ * 07 G10), used by the bar above the message box, its folder chips, the empty chat screen and
+ * Settings › Developer. It renders only the core's answer, `settings.developer`
+ * (`developer_state` in dev/policy.rs, the rule each turn uses); the stored `allowedFolders`
+ * list is never read here, so a folder the rules refuse is never shown as usable.
+ * `details`: the picked model's details from the core (null while unknown).
+ *
+ * Returns { developer: the switch is on Developer, active: a reply would look things up,
+ * folders: the usable folders, refused: how many stored folders are refused, noTools, note,
+ * kind }.
  */
 export function devState(settings, details) {
-  const developer = settings?.mode === 'developer';
-  const folders = Array.isArray(settings?.allowedFolders) ? settings.allowedFolders : [];
+  const core = settings?.developer;
+  const developer = core?.requested === true;
+  const folders = developer && Array.isArray(core.usableFolders)
+    ? core.usableFolders.filter((f) => typeof f === 'string')
+    : [];
+  const refused = developer && Number.isInteger(core.refusedCount) ? core.refusedCount : 0;
   const noTools = Boolean(details) && !details.tools;
+  const active = developer && core.active === true && folders.length > 0 && !noTools;
   let note = null;
   let kind = 'info';
-  if (developer && !folders.length) note = 'Until you add a folder, Developer mode answers like a normal chat.';
+  if (developer && !folders.length && refused) {
+    note = `Developer mode is off: no usable folders (${refused} refused). Settings › Developer says why; add another folder.`;
+    kind = 'warn';
+  } else if (developer && !folders.length) note = 'Until you add a folder, Developer mode answers like a normal chat.';
   else if (developer && noTools) {
     note = `${details.name || settings?.model || 'This model'} can’t use tools, so it can’t look things up itself. Use Attach from folders to attach files from your folders.`;
     kind = 'warn';
   }
-  return { developer, folders, noTools, note, kind };
+  return { developer, active, folders, refused, noTools, note, kind };
 }
 
 /**
@@ -248,7 +264,7 @@ export function devSuggestions(folders) {
 }
 
 export function folderChipsTitle(settings) {
-  const folders = settings?.allowedFolders ?? [];
+  const { folders } = devState(settings, null);
   return folders.length
     ? `Read-only: the model can list, read, search and find in these folders (up to ${settings.maxLookups ?? DEFAULT_MAX_LOOKUPS} lookups per reply). It can’t change files, run commands or go online.`
     : 'Until you add a folder, Developer mode answers like a normal chat.';

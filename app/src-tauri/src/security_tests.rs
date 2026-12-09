@@ -561,6 +561,57 @@ fn stored_folders_are_checked_again_when_a_turn_starts_and_when_settings_load() 
     assert!(setup.folders.is_empty() && !setup.developer);
 }
 
+/// Review 03 F7/R9 and 07 G10: every settings reply carries the core's own answer to "is
+/// Developer mode on, and with which folders", computed by the rule each turn uses, so the
+/// page never decides it from the stored list.
+#[test]
+fn settings_replies_carry_the_cores_developer_state() {
+    let data = TempDir::new();
+    let good = TempDir::in_workspace();
+    let good_path = good.0.display().to_string();
+    let store = SettingsStore::open(&data.0).unwrap();
+    let set = |mode: &str, folders: &[&str]| {
+        store
+            .update(|s| {
+                s.set("mode", mode);
+                s.set(
+                    "allowedFolders",
+                    JsonValue::Array(folders.iter().map(|f| JsonValue::from(*f)).collect()),
+                );
+            })
+            .unwrap();
+        let settings = store.get().unwrap();
+        let public = crate::settings::service::public_with_refused(&settings);
+        let setup = crate::settings::service::resolve_setup(&settings, tool_details("m"));
+        // The page's answer and the turn's answer agree.
+        assert_eq!(public["developer"]["active"], setup.developer, "{mode} {folders:?}");
+        assert_eq!(
+            public["developer"]["usableFolders"],
+            json!(setup.folders),
+            "{mode} {folders:?}"
+        );
+        public["developer"].clone()
+    };
+    let d = set("chat", &[good_path.as_str()]);
+    assert_eq!(d["requested"], false);
+    assert_eq!(d["reason"], "chat");
+    let d = set("developer", &[]);
+    assert_eq!(d["reason"], "noFolders");
+    assert_eq!(d["active"], false);
+    // Every stored folder refused: off, and the chips get nothing to show.
+    let d = set("developer", &["C:\\", "C:\\Windows"]);
+    assert_eq!(d["requested"], true);
+    assert_eq!(d["active"], false);
+    assert_eq!(d["reason"], "refusedFolders");
+    assert_eq!(d["refusedCount"], 2);
+    assert_eq!(d["usableFolders"], json!([]));
+    // A mix: only the usable folder is listed.
+    let d = set("developer", &["C:\\", good_path.as_str()]);
+    assert_eq!(d["reason"], "on");
+    assert_eq!(d["usableFolders"], json!([good_path]));
+    assert_eq!(d["refusedCount"], 1);
+}
+
 #[test]
 fn import_report_names_every_folder_and_shows_the_start_of_the_prompt() {
     let tmp = TempDir::new();

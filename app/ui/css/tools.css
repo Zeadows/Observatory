@@ -282,6 +282,9 @@
 .folder-item { display: flex; align-items: center; gap: var(--s3); padding: 6px var(--s3); border: 1px solid var(--border); border-radius: var(--r-sm);
   background: var(--bg); }
 .folder-item .set-path { flex: 1; min-width: 0; font-size: var(--t-sm); }
+.folder-item.is-refused { border-style: dashed; }
+.folder-item.is-refused .set-path { color: var(--muted); text-decoration: line-through; }
+.folder-refused { color: var(--warn); font-size: var(--t-xs); }
 .form-dialog { width: min(720px, calc(100vw - 48px)); }
 .form-dialog .dialog-box { max-height: calc(100vh - 64px); overflow: auto; }
 .form-fields { display: grid; gap: var(--s3); }
