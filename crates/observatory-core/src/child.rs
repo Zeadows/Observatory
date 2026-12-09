@@ -858,8 +858,12 @@ mod linux_tests {
         let mut pids = Vec::new();
         for line in BufReader::new(out).lines() {
             let line = line.expect("helper output");
-            if let Some(rest) = line.strip_prefix("OBSERVATORY-CHILD-PIDS ") {
-                pids = rest.split(' ').map(|p| p.parse::<u32>().unwrap()).collect();
+            // The test harness may print "test … ... " on the same line first.
+            if let Some((_, rest)) = line.split_once("OBSERVATORY-CHILD-PIDS ") {
+                pids = rest
+                    .split_whitespace()
+                    .map(|p| p.parse::<u32>().unwrap())
+                    .collect();
                 break;
             }
         }

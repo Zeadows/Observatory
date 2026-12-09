@@ -163,7 +163,8 @@ jobs:
 
       - name: Rust tests
         if: ${{ !cancelled() }}
-        run: cargo test --workspace --locked
+        # Every crate's tests run even when one crate fails, so one run shows every failure.
+        run: cargo test --workspace --locked --no-fail-fast
 
       - name: Build the .deb and .AppImage (unsigned)
         if: ${{ !cancelled() }}

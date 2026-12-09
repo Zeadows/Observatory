@@ -101,6 +101,16 @@ Per area, what Linux does differently:
 - **Page**: `startup_status.platform` → `js/platform.js` (`isLinux()`), set before any page
   starts; Windows until the core says otherwise. LOCAL import shows on Linux only when a LOCAL
   folder is set. Settings search and chat find already feature-detect the CSS Highlight API.
+- **HTML previews**: WebKitGTK spells the custom scheme `preview://localhost` (WebView2:
+  `http://preview.localhost`). `preview::service::ORIGIN` follows the platform, and on Linux
+  `main.rs` rewrites only the app policy's `frame-src` to it at start-up
+  (`app_csp_for_this_webview`, tested); the preview's own policy already allowed
+  `tauri://localhost` as a framer.
+- **Self-tests on Linux** (`scripts/linux-selftest.sh`, CI): WebKitGTK treats the page of a
+  never-shown window as hidden, so the page paused and never reported. The script runs under
+  `xvfb-run` and sets `OBSERVATORY_SELFTEST_SHOW_ON_VIRTUAL_DISPLAY=1`, which (Linux only)
+  shows the window on that virtual display. On a time-out the self-test prints its own
+  temporary, redacted log.
 - **Packages**: `tauri.linux.conf.json` (targets deb and appimage, `mkdir -p gen/ui` as the
   before-build command). No remove script touches user data; uninstalling keeps
   `~/.local/share/com.zead.observatory`. NSIS is Windows only.
