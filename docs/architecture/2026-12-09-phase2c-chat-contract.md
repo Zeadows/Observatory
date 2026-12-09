@@ -1187,3 +1187,57 @@ without versions). Send, edit, regenerate and a reply's save report it like any 
   `chat_version_switch`.
 - Chat self-test (`js/selftest-history.js`, `diag/selftest_history.rs`): 124 chats and an
   80-turn chat; list roles and keys, windowing, find far up, regenerate, switch and edit.
+
+## Stage S8a: setup and the Local AI control (added 2026-12-09)
+
+Rust: `app/src-tauri/src/local_ai/` (`supervisor.rs`, `detect.rs`, `names.rs`, `service.rs`,
+`bridge.rs`), `crates/observatory-ollama/src/pull.rs`, `crates/observatory-core/src/child.rs`
+(`spawn_tree`). Page: `js/localai.js`, `js/setup/*`, `js/settings/localaicard.js`. No new crates.
+
+### Commands (added)
+
+| Command | Args | Returns |
+|---|---|---|
+| `local_ai_status` | — | `Status` (below), after asking `/api/version` (2 s limit) |
+| `local_ai_start` | — | `Status` at once: `starting` while the waiter runs, `on` when Ollama already answers, `not-installed` or `failed` |
+| `local_ai_stop` | — | `Status` after models are unloaded and what Observatory started has ended |
+| `setup_check` | — | `{ ollama: { installed, path, foundBy: "install-folder"\|"path"\|null, running, version, owner }, models: { folder, source: "setting"\|"ollama-models"\|"default", freeBytes }, otherApps: [names], canInstallOllama: false }` |
+| `models_pull` | `name`, `expectedBytes?`, `onProgress: Channel` | `{ outcome: "completed"\|"cancelled", name }`; progress events `{ status, completed, total }` (bytes summed over layers, at most every 200 ms plus each new status) |
+| `models_pull_cancel` | — | whether a download was running |
+
+`Status`: `{ state: "off"|"starting"|"on"|"stopping"|"failed"|"not-installed", owner:
+"observatory"|"outside"|null (only while on), version, reason (failed: plain words), note (what
+the last Off did), unloaded }`. Every change is also emitted as the `local-ai` event with the
+same shape, once per change.
+
+`models_pull` errors (plain words): the name refused by the whitelist (`local_ai/names.rs`:
+`name[:tag]`, `namespace/name[:tag]` lowercase, or `hf.co/<user>/<repo>[:<quant>]`;
+`huggingface.co/` becomes `hf.co/`; cloud names refused with their own sentence), not enough free
+space (`expectedBytes` + 1 GB against the drive of the models folder), another download still
+running, or Ollama's own error ("Ollama could not download {name}: {msg}"). Ollama is asked
+nothing when the name or the space is refused.
+
+### Settings keys (added)
+
+- `localAi: { startOnOpen: false, stopOnClose: true }` (merged on save; unknown fields refused).
+- `setup`: `"skip"` (never show the setup or its notice) or `{ state: "active"|"paused"|"done"|"skipped",
+  step: <one of the 8 steps>, path: "recommended"|"custom", noticeDismissed: bool }`.
+- `backupReminder: "off"|"weekly"|"monthly"` (default off).
+- `lastBackupAt`: ISO time of the last "Back up now…", written by the core only (the page can't
+  save it). It is written before the copy, so the backup holds the same settings.
+- `interface.sideChat: "remember"|"open"|"closed"` (default remember).
+- `startup_status` gains `first_run` (no `settings.json` and no chat files before this start).
+
+### UI rules (added)
+
+- Every outside address is in `js/setup/links.js` and opens through `open_external` only on a
+  click; a test fails if another setup or Local AI file holds a web address.
+- Downloads start only from a button that says who downloads what and how big ("Download: Ollama
+  will download about 5.2 GB from ollama.com").
+- Raising the default profile to Coding goes through `permission_set_profile` (native
+  confirmation); the setup never saves `mode` itself.
+- The context meter is hidden until there is an estimate or a reply's real counts
+  (`chat/context.js` `meterShown`).
+- Chat self-test (`js/selftest-setup.js`, `diag/selftest.rs` `verify_setup`): the Local AI
+  control shows on (the fake answers, started outside), the system check's rows, and a download
+  of `selftest/tiny:1b` through the fake's `/api/pull` with its progress shown to the end.

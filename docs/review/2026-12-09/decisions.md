@@ -143,3 +143,24 @@ apart.
   waiting for their real-window check of the Tauri Monitor. The old egui app is recoverable from
   the tag `rollback/pre-egui-removal` and the branches `master` and `telemetry-stages-0-3`. The
   installer was not affected (it ships only the Tauri app).
+- **2026-12-09, first-run setup (S8a brief).** Goal, in the owner's words: "clean and simple for
+  basically anyone with any experience level to quickly run through the setup and first-run
+  tutorial and be ready to go pretty much right away", and "fairly customizable so that more
+  advanced / experienced users can tailor their experience or ignore all setup". Decisions:
+  1. **Getting Ollama:** both a manual path (a link and a short guide) and a one-click install.
+     S8a builds only the manual path. The one-click install is S8b, after the owner approves how
+     it downloads; until then the app shows no disabled or placeholder install button (the hook
+     is `setup_check`'s `canInstallOllama`, false).
+  2. **Background services:** one "Local AI" On/Off control that starts and stops everything
+     local AI needs (today, Ollama). Observatory never ends a process it did not start; doing so
+     needs separate owner approval later.
+  3. **Models:** a basic recommendation, a link to canirun.ai with a short tutorial on finding a
+     model that fits, then choosing a quantisation or a variant (such as an abliterated model) on
+     Hugging Face.
+  4. **Auto-update:** stage S8b, not S8a.
+  S8a also read two environment variables in `app/src-tauri/src/local_ai/detect.rs` only, because
+  the brief names them: `PATH` (to find `ollama.exe`) and `OLLAMA_MODELS` (Ollama's models
+  folder). VISION principle 5 says "never read … environment variables"; the app already reads a
+  few for its own working (`SystemRoot` for Explorer, the log's verbose switch, the self-test
+  switches), and these two are of the same kind, but this is a recorded exception for the owner
+  to confirm (see HANDOFF, S8a).

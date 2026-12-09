@@ -29,6 +29,48 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 ## Current status
 
+**S8a setup wizard and Local AI On/Off (2026-12-09, branch `worktree-agent-a877d8a7137ca8c66`,
+not merged).** Commits: `d5ca9cb` (process trees in their own Job Object; Ollama pull with
+progress and cancel), `6a1c34f` (settings keys `setup`, `localAi`, `sideChat`,
+`backupReminder`, `lastBackupAt`), `f54a517` (the `local_ai` module: supervisor, system check,
+downloads, six commands), then the UI, self-test and docs commits after it.
+- **Setup wizard** (`app/ui/js/setup/`): opens on first launch only (no settings file and no
+  chats, `startup_status.first_run`). Existing users get a dismissible "Quick setup available"
+  notice; Settings › General has "Run setup again"; `setup: "skip"` hides it for good. Steps:
+  Welcome, System check, Ollama, First model, Find your own model, Preferences, Tour, Done.
+  Each has Back / Skip step / Next; progress is saved in `setup.step`, so reopening resumes.
+- **Local AI On/Off** (`app/src-tauri/src/local_ai/`, button `#local-ai` in the top bar, card
+  in Settings › General, step 3 of the setup). On starts `ollama serve` from a verified path
+  as a child in its own Job Object, no console window, output to the log, waits for
+  `/api/version` (30 s timeout). Off unloads every model, then ends only the tree Observatory
+  started. An Ollama started elsewhere is never killed: Off only unloads and says how to quit
+  it from its tray icon. States: starting, on, stopping, off, failed (reason + Retry),
+  not-installed; each change is emitted as the `local-ai` event and announced once.
+  Settings: start on open (default off; Recommended turns it on), stop on close (default on).
+- **Curated model list** (`app/ui/js/setup/catalog.js`, `CATALOG_CHECKED`): gemma3:1b,
+  llama3.2:3b, qwen3:4b, qwen3:8b, gemma3:12b, qwen3:14b, gemma3:27b, qwen3:32b. Chosen because
+  they are in the official Ollama library under open licences, cover CPU-only to 24 GB cards,
+  and have stable tags. The fit logic (`modelFit`/`pickTiers` in `setupfmt.js`) picks Light,
+  Balanced and Best for the PC. **Refresh each release:** check the tags and sizes on
+  ollama.com/library by hand, update the sizes and `CATALOG_CHECKED`. Sizes are not checked
+  online by the app.
+- **Outside URLs** are all in `app/ui/js/setup/links.js` and open in the browser. Observatory
+  itself still makes no internet connections; Ollama downloads, after a labelled click
+  ("Download: Ollama will download about 5.2 GB from ollama.com"), with a free-disk check
+  (size + 1 GiB) and Cancel.
+- **Fixes:** the empty context meter is hidden (`meterShown`); the "no models" banner now
+  offers "Get a model…" and "Turn on local AI" instead of a terminal command; the backup time
+  is written before the backup copy so the copy matches.
+- **Env-var exception:** detection reads `PATH` and `OLLAMA_MODELS` (to find `ollama.exe` and
+  the models drive). Self-tests use `local_ai::selftest_env` with neither.
+- **S8b hook:** `setup_check` returns `canInstallOllama: false`; the doc comment in
+  `local_ai/mod.rs` says where an installer step goes. No disabled or placeholder button is
+  shown. Auto-update is S8b.
+- **Known limits:** no moving the data folder; "Developer mode" in Preferences means the
+  Coding permission profile; other local AI apps are found by install path only.
+- **NOT TESTED:** the real Ollama (start, stop, a real pull), the real window, a screen
+  reader, the installer. Tests used a fake Ollama and a stand-in program only.
+
 **2026-12-09 (latest): 0.1.0 built; waiting for the owner's checks.** Every stage of the
 comprehensive review (S1a to S7b) is merged, gated and tagged; see the ledger
 `docs/review/2026-12-09/ledger.md` and the final report `docs/review/2026-12-09/12-final-report.md`.

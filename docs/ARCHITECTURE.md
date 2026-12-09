@@ -134,6 +134,12 @@ storage. The chat service builds the request through it, estimates the context b
 retries only temporary failures before the first byte (at most three, shown), and saves the
 stats.
 
+[`local_ai/`](../app/src-tauri/src/local_ai/mod.rs) (S8a) is the Local AI On/Off control and
+the setup's system check: it starts `ollama serve` as a child in its own Job Object, stops only
+what it started (an outside Ollama is only told to unload), and asks Ollama to download a model
+after a labelled click. The setup wizard's UI is in `app/ui/js/setup/`; every outside link is in
+`app/ui/js/setup/links.js`.
+
 ## The event log and the log file
 
 - **Event log** ([`events.rs`](../app/src-tauri/src/events.rs), S5): an in-memory ring of 500
