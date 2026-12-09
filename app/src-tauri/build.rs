@@ -126,7 +126,6 @@ fn sync_dir(from: &Path, to: &Path, skip: &[&str]) -> io::Result<()> {
                 // copied: a restored older file would then look unchanged to the embedding step and
                 // the previous page would stay in the app.
                 fs::write(&target, &bytes)?;
-
             }
         }
         kept.insert(name);
