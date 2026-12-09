@@ -22,6 +22,17 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 ## Current status
 
+**2026-12-09 (latest): comprehensive review under way.** The owner asked for a full review,
+repair and enhancement programme (lifecycle/installer, data integrity, providers/agents/security,
+performance/observability, UX/competitors, dependencies/architecture). Stage 1 is discovery
+only: six read-only reviewers write `docs/review/2026-12-09/01..06-*.md`; the lead then writes
+`docs/review/2026-12-09/00-plan.md` and presents it to the owner BEFORE any substantial change.
+Rules from the owner for this programme: per-user install kept; no real LOCAL import until
+backup/restore/migration tests pass; new crates (e.g. tauri-plugin-single-instance) need
+review and the owner's approval; report every requirement as PASS/FAIL/BLOCKED/NOT TESTED
+with evidence.
+
+
 **2026-12-09: unified app under way.** The owner approved the unified architecture (Tauri 2,
 vanilla JS with no build step, Rust backend, localhost-only Ollama, read-only GPU telemetry)
 and autonomous implementation, provided the originals are preserved, every milestone gets
