@@ -125,3 +125,27 @@ test('the Data card asks before moving a file and never deletes', () => {
   assert.equal(/chat_delete|chatDelete|chatsDeleteAll|delete\w*\(/i.test(src), false);
   assert.equal(src.includes('innerHTML'), false);
 });
+
+test('a read-only chat switches the composer off with the reason, and is styled in both themes', () => {
+  const composer = read('../js/chat/composer.js');
+  assert.match(composer, /export const READ_ONLY_SEND = '[^']*newer version of Observatory/);
+  // The reason is the first send blocker, and the box, attach button and drop zone are off.
+  assert.match(composer, /function sendBlocker\(\) \{\s*const readOnly = readOnlyNow\(\);\s*if \(readOnly\) return readOnly;/);
+  assert.match(composer, /inputEl\.disabled = readOnly/);
+  assert.match(composer, /attachBtn\.disabled = readOnly/);
+  assert.match(composer, /if \(readOnlyNow\(\)\) return;\s*tray\.addFiles/);
+  const view = read('../js/chat/view.js');
+  assert.match(view, /const idle = !this\.busy && !this\.readOnly;/, 'no edit, regenerate or retry');
+  assert.equal(view.includes('innerHTML'), false);
+  const turns = read('../js/chat/turns.js');
+  assert.equal((turns.match(/if \(view\.readOnly\) return;/g) ?? []).length, 2, 'edit and regenerate refuse');
+  // Every new class has a rule, built from theme tokens (so light and dark both follow).
+  const css = read('../css/app.css');
+  for (const cls of ['chat-readonly', 'chat-readonly-title', 'chat-readonly-reason', 'set-damaged', 'set-file-notes']) {
+    assert.match(css, new RegExp(`\\.${cls}[ ,{>.:\\[]`), cls);
+  }
+  assert.match(css, /\.composer\.is-readonly \.composer-box/);
+  const rule = css.match(/\.chat-readonly \{[^}]*\}/)[0];
+  assert.match(rule, /var\(--warn\)/);
+  assert.match(rule, /var\(--surface\)/);
+});

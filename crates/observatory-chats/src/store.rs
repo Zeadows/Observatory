@@ -71,19 +71,20 @@ impl ChatStore {
     }
 
     /// Reads, changes and saves a chat under its lock, setting `updatedAt`. `change` may return
-    /// `false` to skip saving; the chat is still returned. `None` if there is no such chat.
+    /// `false` to skip saving; the chat is still returned. `None` if there is no such chat. A
+    /// chat from a newer Observatory is refused ([`ChatError::ReadOnly`]) before `change` runs.
     pub fn update(&self, id: &str, change: impl FnOnce(&mut Chat) -> bool) -> Result<Option<Chat>> {
         let file = self.file(id)?;
         let _lock = self.locks.lock(id);
         let Some(mut chat) = read_chat(&file)? else {
             return Ok(None);
         };
-        // Checked on the chat as read: one from a newer Observatory is never saved over.
-        let version = local_v1::chat_version(&chat);
+        // A chat from a newer Observatory is refused before the change runs, so it is never
+        // changed (or saved over), and the caller learns why.
+        refuse_read_only(local_v1::chat_version(&chat), &file)?;
         if !change(&mut chat) {
             return Ok(Some(chat));
         }
-        refuse_read_only(version, &file)?;
         chat.set_updated_at(&now_iso());
         write_atomic(&file, chat.to_json_string().as_bytes())?;
         Ok(Some(chat))

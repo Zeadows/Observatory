@@ -501,6 +501,61 @@ fn records_written_before_s1a_still_show_and_rebuild_exactly() {
     assert_eq!(body["messages"][0]["same"], true);
 }
 
+/// A chat file as the pre-S1a build wrote it (full `request.messages`, keys in serde_json's
+/// sorted order), kept as literal bytes so this check never depends on today's writer.
+const PRE_S1A_CHAT: &str = include_str!("fixtures/pre_s1a_chat.json");
+
+#[test]
+fn a_frozen_pre_s1a_chat_file_still_shows_and_rebuilds_exactly() {
+    let data = TempDir::new();
+    let store = ChatStore::open(&data.0).unwrap();
+    let uploads = UploadStore::new(&data.0);
+    let id = "c0ffee00c0ffee00c0ffee00";
+    let file = store.dir().join(format!("{id}.json"));
+    std::fs::write(&file, PRE_S1A_CHAT).unwrap();
+
+    let chat = store.get(id).unwrap().unwrap();
+    assert!(
+        chat.read_only_reason().is_none(),
+        "version 1 is not read-only"
+    );
+    assert_eq!(store.list().unwrap().len(), 1);
+    // Reading it changes nothing, and today's encoder writes the same bytes back.
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), PRE_S1A_CHAT);
+    assert_eq!(chat.to_json_string(), PRE_S1A_CHAT);
+
+    let system = json!({"role": "system", "content": "You are concise."});
+    let rust = json!({"role": "user", "content": "What is Rust?"});
+    let answer = json!({"role": "assistant", "content": "A systems programming language."});
+    let go = json!({"role": "user", "content": "And Go?"});
+    for (reply, listed, sent) in [
+        ("1000000000000002", 1, json!([system, rust])),
+        ("1000000000000004", 3, json!([system, rust, answer, go])),
+    ] {
+        let body = request_body::rebuild(&chat, reply, &uploads).unwrap();
+        assert_eq!(body["exact"], true, "{reply}: {:?}", body["notes"]);
+        assert_eq!(body["messagesFrom"], "stored");
+        assert_eq!(body["messagesLeftOut"], 0);
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), listed);
+        assert!(messages.iter().all(|m| m["same"] == true), "{messages:?}");
+        let rounds = body["rounds"].as_array().unwrap();
+        assert_eq!(rounds.len(), 1);
+        let sent_body: Value = serde_json::from_str(rounds[0]["json"].as_str().unwrap()).unwrap();
+        assert_eq!(sent_body["model"], "qwen3:8b");
+        assert_eq!(sent_body["messages"], sent, "{reply}");
+        assert_eq!(sent_body["options"]["num_ctx"], 8192);
+        assert!(sent_body.get("tools").is_none_or(|t| t == &json!([])));
+    }
+    assert_eq!(messages_entry(&chat, "1000000000000004", 1)["chars"], 31);
+}
+
+/// One entry of a pre-S1a record's stored list.
+fn messages_entry(chat: &observatory_chats::Chat, reply: &str, i: usize) -> Value {
+    let m = chat.messages().iter().find(|m| m.id() == reply).unwrap();
+    m.get("request").unwrap().to_serde_json()["messages"][i].clone()
+}
+
 #[test]
 fn a_changed_earlier_message_is_caught_by_the_fingerprint() {
     let data = TempDir::new();

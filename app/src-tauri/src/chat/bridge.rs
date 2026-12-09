@@ -57,7 +57,8 @@ impl ChatState {
 const STALE_AFTER: Duration = Duration::from_secs(60);
 
 /// Removes temporary files that interrupted saves left in the data folder (settings), the
-/// chats, uploads and exports folders, and moves upload data files that never got their
+/// chats, uploads, exports and skills folders (skills: two levels down, never through a
+/// link), and moves upload data files that never got their
 /// description into `uploads/orphans/` (review 02 D7, D12). Each step is logged by count.
 pub(crate) fn startup_cleanup(data_dir: &Path, service: &ChatService) -> Vec<String> {
     let mut notes = Vec::new();
@@ -77,6 +78,17 @@ pub(crate) fn startup_cleanup(data_dir: &Path, service: &ChatService) -> Vec<Str
             ));
         }
     }
+    // Skills save `CORE.md` at the top and `<group>/<skill>/SKILL.md` below it, through the
+    // same atomic write; the same rule applies in each of those folders.
+    let skills: usize = skill_folders(&data_dir.join("skills"))
+        .iter()
+        .map(|dir| observatory_chats::sweep_temp_files(dir, STALE_AFTER).len())
+        .sum();
+    if skills > 0 {
+        notes.push(format!(
+            "start-up: removed {skills} temporary file(s) left by an interrupted save in skills"
+        ));
+    }
     match service.uploads().move_orphans(STALE_AFTER) {
         Ok(moved) if !moved.is_empty() => notes.push(format!(
             "start-up: moved {} attached file(s) with no description into uploads/orphans",
@@ -91,6 +103,34 @@ pub(crate) fn startup_cleanup(data_dir: &Path, service: &ChatService) -> Vec<Str
         applog::info(note);
     }
     notes
+}
+
+/// The skills folder, its group folders and their skill folders (two levels, as the skills
+/// store lays them out). Links and junctions are never followed, at any level, and a folder
+/// that can't be read is skipped.
+fn skill_folders(root: &Path) -> Vec<std::path::PathBuf> {
+    fn real_dir(path: &Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !crate::win_fs::is_link(&m))
+    }
+    fn subfolders(dir: &Path) -> Vec<std::path::PathBuf> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| real_dir(p))
+            .collect()
+    }
+    if !real_dir(root) {
+        return Vec::new();
+    }
+    let mut out = vec![root.to_path_buf()];
+    for group in subfolders(root) {
+        out.extend(subfolders(&group));
+        out.push(group);
+    }
+    out
 }
 
 const TASK: &str = "The chat task failed";

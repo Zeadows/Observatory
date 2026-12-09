@@ -253,6 +253,7 @@ export function startTurns(ctx) {
   }
 
   function editLast(view, msg, text) {
+    if (view.readOnly) return; // S1a: the buttons are hidden; the core would refuse anyway
     if (turns.has(view) || !view.chat.id || !state.selectedModel || !state.models.reachable) {
       if (!state.models.reachable || !state.selectedModel) toast(ctx.sendBlocker() ?? 'Not available right now.', { kind: 'error' });
       return;
@@ -273,6 +274,7 @@ export function startTurns(ctx) {
   }
 
   function regenerate(view) {
+    if (view.readOnly) return;
     if (turns.has(view) || !view.chat.id) return;
     if (!state.models.reachable || !state.selectedModel) {
       toast(ctx.sendBlocker() ?? 'Not available right now.', { kind: 'error' });

@@ -64,6 +64,75 @@ fn a_chat_from_a_newer_version_opens_read_only_and_is_never_rewritten() {
     assert_eq!(fs::read_to_string(&file).unwrap(), text);
 }
 
+/// Adds a small text upload and returns its id.
+fn text_upload(svc: &ChatService) -> String {
+    let data = observatory_chats::base64::encode(b"hello");
+    let added = crate::uploads::service::add(svc.uploads(), "notes.txt", &data, None).unwrap();
+    added["attachment"]["id"].as_str().unwrap().to_owned()
+}
+
+fn upload_chat_id(svc: &ChatService, id: &str) -> Option<String> {
+    let upload = svc.uploads().get(id).unwrap().unwrap();
+    upload.chat_id().map(str::to_owned)
+}
+
+/// S1a review: a file attached to a message that could not be saved is not left marked as
+/// sent, so trying again never meets "That file was already sent".
+#[test]
+fn attachments_of_a_refused_message_can_be_sent_again() {
+    let data = TempDir::new();
+    let (_fake, svc) = service(&data);
+    fs::write(
+        data.0.join("chats").join(format!("{ID}.json")),
+        newer_chat(),
+    )
+    .unwrap();
+
+    // A read-only chat is refused before the file is given to it.
+    let upload = text_upload(&svc);
+    let e = svc
+        .send_with_files(
+            Some(ID),
+            "read this",
+            "qwen3:8b",
+            std::slice::from_ref(&upload),
+            Box::new(|_| {}),
+        )
+        .expect_err("a read-only chat takes no message");
+    assert!(e.contains("read-only"), "{e}");
+    assert_eq!(upload_chat_id(&svc, &upload), None);
+
+    // A chat that can't be saved (disk full) gives the file back too.
+    let chat = svc.create("qwen3:8b").unwrap();
+    let chat_id = chat["id"].as_str().unwrap().to_owned();
+    for kind in [
+        std::io::ErrorKind::StorageFull,
+        std::io::ErrorKind::PermissionDenied,
+    ] {
+        let _fault = observatory_chats::fault::inject(
+            &data.0.join("chats"),
+            observatory_chats::fault::Fault::WriteFails(kind),
+        );
+        let e = svc
+            .send_with_files(
+                Some(&chat_id),
+                "read this",
+                "qwen3:8b",
+                std::slice::from_ref(&upload),
+                Box::new(|_| {}),
+            )
+            .expect_err("the save fails");
+        assert!(!e.contains("already sent"), "{e}");
+        assert_eq!(upload_chat_id(&svc, &upload), None, "{kind:?}");
+    }
+    // Nothing was saved in the chat, and the upload is still free to send.
+    assert_eq!(svc.get(&chat_id).unwrap()["chat"]["messages"], json!([]));
+    assert!(
+        crate::uploads::service::resolve_new(svc.uploads(), &[upload]).is_ok(),
+        "the file can be attached again"
+    );
+}
+
 #[test]
 fn damaged_chat_files_are_listed_and_moved_aside_never_deleted() {
     let data = TempDir::new();
@@ -144,19 +213,44 @@ fn start_up_removes_left_over_temporary_files_and_moves_orphaned_uploads() {
     let keep = data.0.join("notes.tmp");
     fs::write(&keep, "x").unwrap();
     age(&keep);
+    // Skills: CORE.md at the top, SKILL.md two folders down; deeper folders are not the
+    // skills store's, so they are left alone.
+    let skill = data.0.join("skills").join("general").join("notes");
+    fs::create_dir_all(skill.join("deeper")).unwrap();
+    let skill_temps = [
+        data.0.join("skills").join("CORE.md.11111111.tmp"),
+        skill.join("SKILL.md.22222222.tmp"),
+    ];
+    for p in &skill_temps {
+        fs::write(p, "half").unwrap();
+        age(p);
+    }
+    let fresh_skill = skill.join("SKILL.md.33333333.tmp");
+    fs::write(&fresh_skill, "in progress").unwrap();
+    let deeper = skill.join("deeper").join("SKILL.md.44444444.tmp");
+    fs::write(&deeper, "not ours").unwrap();
+    age(&deeper);
 
     let notes = startup_cleanup(&data.0, &svc);
-    for p in &stale {
+    for p in stale.iter().chain(&skill_temps) {
         assert!(!p.exists(), "{}", p.display());
     }
     assert!(fresh.exists());
+    assert!(fresh_skill.exists());
+    assert!(deeper.exists());
     assert!(keep.exists());
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("2 temporary file(s)") && n.ends_with("in skills")),
+        "{notes:?}"
+    );
     assert!(!orphan.exists());
     assert_eq!(
         fs::read(uploads.join("orphans").join("1123456789abcdef01234567.pdf")).unwrap(),
         b"%PDF"
     );
-    assert_eq!(notes.len(), 5, "{notes:?}");
+    assert_eq!(notes.len(), 6, "{notes:?}");
     assert!(
         notes
             .iter()

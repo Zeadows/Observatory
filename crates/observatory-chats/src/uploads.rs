@@ -503,6 +503,26 @@ impl UploadStore {
         Ok(SentMark::Marked(upload))
     }
 
+    /// Undoes [`Self::mark_sent`] when the message could not be saved after all, so the file can
+    /// be sent again. Only an upload given to `chat_id` is changed; `false` when there was
+    /// nothing to undo. `chatId` goes back to `null`, as it was, so the bytes are as before.
+    pub fn unmark_sent(&self, id: &str, chat_id: &str) -> Result<bool> {
+        let _guard = self.guard();
+        let Some(mut upload) = self.get(id)? else {
+            return Ok(false);
+        };
+        if upload.chat_id() != Some(chat_id) {
+            return Ok(false);
+        }
+        let path = self.meta_file(id)?;
+        if let Some(reason) = upload.read_only_reason() {
+            return Err(ChatError::ReadOnly { path, reason });
+        }
+        upload.fields.insert("chatId", JsonValue::Null);
+        write_atomic(&path, upload.to_json_string().as_bytes())?;
+        Ok(true)
+    }
+
     /// Removes an upload and its file. `false` if there was none.
     pub fn delete(&self, id: &str) -> Result<bool> {
         let _guard = self.guard();

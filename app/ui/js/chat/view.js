@@ -160,6 +160,8 @@ export class ChatView {
     this.editing = null;
     this.scrollTop = null; // restored when the chat is shown again
     this.model = null; // the model picked while this chat was shown
+    this.readOnly = null; // why the chat can't be changed (S1a), see setReadOnly
+    this.readOnlyEl = null;
     this.retryRow = div('msg msg-assistant msg-retry');
     const retryActions = div('msg-actions');
     const retry = document.createElement('button');
@@ -182,15 +184,25 @@ export class ChatView {
 
   /**
    * S1a: the chat file is from a newer version of Observatory, so it is shown but never saved
-   * over (`chat_get`'s `readOnly`). Says so above the messages; sending is refused by the core.
+   * over (`chat_get`'s `readOnly`). Says so above the messages, hides edit, regenerate and
+   * retry, and the composer is switched off for it (`composer.js`); the core refuses anyway.
    */
   setReadOnly(reason) {
     this.readOnlyEl?.remove();
     this.readOnlyEl = null;
-    if (!reason) return;
-    this.readOnlyEl = div('set-note set-note-warn chat-readonly', reason);
-    this.readOnlyEl.setAttribute('role', 'status');
-    this.el.prepend(this.readOnlyEl);
+    this.readOnly = reason || null;
+    this.el.classList.toggle('is-readonly', Boolean(this.readOnly));
+    if (this.readOnly) {
+      this.cancelEdit();
+      const box = div('chat-readonly');
+      box.setAttribute('role', 'status');
+      const text = div('chat-readonly-text');
+      text.append(div('chat-readonly-title', 'Read-only chat'), div('chat-readonly-reason', this.readOnly));
+      box.append(chatIcon('alert', 'md'), text);
+      this.readOnlyEl = box;
+      this.el.prepend(box);
+    }
+    this.refresh();
   }
 
   #rowFor(msg) {
@@ -298,7 +310,8 @@ export class ChatView {
     const msgs = this.rows.map((r) => r.msg);
     const lastUser = lastIndexOfRole(msgs, 'user');
     const lastIdx = msgs.length - 1;
-    const idle = !this.busy;
+    // A read-only chat (S1a) offers no edit, regenerate or retry: the core would refuse them.
+    const idle = !this.busy && !this.readOnly;
     this.rows.forEach((row, i) => {
       // Edit needs a stored id (not the optimistic copy) and the last question.
       setHidden(row.edit, !(idle && i === lastUser && !row.msg.pending));

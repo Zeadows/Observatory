@@ -512,7 +512,12 @@ Both folders are inside the app data dir, so `open_folder` accepts them (Show fo
   build knows is opened **read-only**. It is read and shown; every change is refused with
   "This chat was saved by a newer version of Observatory (format N; …), so it is open read-only
   and nothing in it is changed."; its bytes are never rewritten. An import from LOCAL copies it
-  verbatim. A missing `version` counts as known.
+  verbatim. A missing `version` counts as known. `ChatStore::update` refuses before its change
+  runs. `chat_send` checks this before any attachment is given to the chat, and if the message
+  still can't be saved (disk full, access denied) its attachments are given back
+  (`UploadStore::unmark_sent`), so a retry never meets "That file was already sent".
+- The page shows a sticky "Read-only chat" banner, hides edit, regenerate and retry, and
+  switches the message box, attach button and drop zone off with the reason.
 - `chats_list` summaries gain `read_only: true`, and `chat_get` gains `readOnly: "<reason>"`
   next to `chat`/`busy`/`asking`, each only when it applies. The page shows a banner.
 - `settings_get` gains `fileState: { readOnly, problem, setAside, folder }`, only when the
@@ -529,6 +534,7 @@ Both folders are inside the app data dir, so `open_folder` accepts them (Show fo
   `settings.damaged-<YYYYMMDDTHHMMSS-mmmZ>.json` (`-2`, `-3`… if taken) before it is replaced.
   Copies are never overwritten.
 - At start-up, temp files (`<name>.<8 hex>.tmp`) older than 60 s are removed from the data,
-  chats, uploads and exports folders. Upload data files with no description (a cut-short import
+  chats, uploads and exports folders, and from `skills/` and its group and skill folders (two
+  levels, never through a link or junction). Upload data files with no description (a cut-short import
   or attach) older than 60 s are moved to `uploads/orphans/`, and an import no longer treats a
   data file without its description as already copied. The log gives counts, never full paths.

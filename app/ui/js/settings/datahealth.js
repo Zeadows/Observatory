@@ -22,7 +22,7 @@ export function buildDataHealth(panel, api) {
   headline.setAttribute('role', 'status');
   const list = el('div', 'set-damaged');
   list.setAttribute('role', 'list');
-  const settingsNotes = el('div');
+  const settingsNotes = el('div', 'set-file-notes');
   const result = note(box);
   box.append(headline, list, settingsNotes);
   let folder = null;

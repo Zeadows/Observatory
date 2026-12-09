@@ -213,8 +213,13 @@ fn a_newer_chat_is_listed_read_only_and_never_rewritten() {
     refused(store.rename(ID, "x"));
     refused(store.append_message(ID, Message::user("x", Vec::new())));
     refused(store.update_last_message(ID, |m| m.set_content("x")));
-    // An update that decides not to save is still allowed (it only reads).
-    assert!(store.update(ID, |_| false).unwrap().is_some());
+    // Refused before the change runs: the closure never sees the chat.
+    let mut ran = false;
+    refused(store.update(ID, |_| {
+        ran = true;
+        false
+    }));
+    assert!(!ran, "the change must not run on a read-only chat");
     assert_eq!(fs::read_to_string(&file).unwrap(), text, "byte-identical");
 
     // Import copies a newer chat as it is (a copy, not a rewrite).
@@ -227,6 +232,29 @@ fn a_newer_chat_is_listed_read_only_and_never_rewritten() {
         fs::read_to_string(store.dir().join(format!("{other}.json"))).unwrap(),
         text.replace(ID, other)
     );
+}
+
+#[test]
+fn giving_an_upload_back_restores_its_bytes() {
+    let tmp = TempDir::new("unmark");
+    let uploads = UploadStore::open(tmp.path()).unwrap();
+    let id = "0123456789abcdef01234567";
+    let meta = uploads.dir().join(format!("{id}.json"));
+    fs::write(&meta, UPLOAD_FIXTURE).unwrap();
+    fs::write(uploads.dir().join(format!("{id}.txt")), "hello").unwrap();
+    assert!(matches!(
+        uploads.mark_sent(id, ID).unwrap(),
+        crate::SentMark::Marked(_)
+    ));
+    // Only the chat it was given to can give it back.
+    assert!(!uploads.unmark_sent(id, "ffffffffffffffffffffffff").unwrap());
+    assert!(uploads.unmark_sent(id, ID).unwrap());
+    assert_eq!(fs::read_to_string(&meta).unwrap(), UPLOAD_FIXTURE);
+    assert!(
+        !uploads.unmark_sent(id, ID).unwrap(),
+        "nothing left to undo"
+    );
+    assert!(!uploads.unmark_sent("aaaaaaaaaaaaaaaaaaaaaaaa", ID).unwrap());
 }
 
 #[test]
