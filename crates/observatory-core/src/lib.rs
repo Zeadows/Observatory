@@ -3,7 +3,8 @@
 //!
 //! - [`telemetry`]: native CPU/RAM sampling on an owned background thread.
 //! - [`gpu`]: read-only NVIDIA GPU readings from a supervised `nvidia-smi` loop.
-//! - [`child`]: child processes that cannot outlive Observatory (Windows job object).
+//! - [`child`]: child processes that cannot outlive Observatory (Windows job object), and
+//!   (S8a) a service with children of its own in a job of its own ([`child::spawn_tree`]).
 //! - [`history`]: in-session ring buffer of samples and pure chart/summary helpers.
 //! - [`readings`]: pure display rules for telemetry (freshness, units).
 //!

@@ -358,13 +358,25 @@ pub fn overflow_detail(e: &OllamaError) -> Option<Value> {
 
 /// Splits a byte stream into newline-delimited JSON values, across arbitrary piece boundaries
 /// (including inside a multi-byte UTF-8 character).
-struct LineSplitter {
+pub(crate) struct LineSplitter {
     pending: Vec<u8>,
     max: usize,
 }
 
 impl LineSplitter {
-    fn push(&mut self, piece: &[u8], mut on_line: impl FnMut(Value) -> Result<()>) -> Result<()> {
+    /// A splitter that refuses any line longer than `max` bytes.
+    pub(crate) fn new(max: usize) -> Self {
+        Self {
+            pending: Vec::new(),
+            max,
+        }
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        piece: &[u8],
+        mut on_line: impl FnMut(Value) -> Result<()>,
+    ) -> Result<()> {
         self.pending.extend_from_slice(piece);
         while let Some(nl) = self.pending.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = self.pending.drain(..=nl).collect();
@@ -378,7 +390,7 @@ impl LineSplitter {
         Ok(())
     }
 
-    fn finish(&mut self, mut on_line: impl FnMut(Value) -> Result<()>) -> Result<()> {
+    pub(crate) fn finish(&mut self, mut on_line: impl FnMut(Value) -> Result<()>) -> Result<()> {
         let rest = std::mem::take(&mut self.pending);
         Self::parse(&rest, &mut on_line)
     }
