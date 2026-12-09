@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import {
   STEPS, setupOf, setupMode, noticeText, visibleSteps, stepFrom, systemRows, pickTiers, modelFit,
   pullButtonText, diskProblem, pullProgressText, localAiView, localAiAnnouncement, backupDue, downloadSize,
-  setupSaveAllowed, profileChoices,
+  setupSaveAllowed, profileChoices, INSTALL_OLLAMA_LABEL, installProgressText, installOutcomeText,
 } from '../js/setup/setupfmt.js';
 import { pullNameFrom, checkPullName, quantFromFile, MAX_NAME_CHARS } from '../js/setup/modelref.js';
 import { CATALOG } from '../js/setup/catalog.js';
@@ -347,14 +347,17 @@ test('the context meter hides when there is nothing to measure', () => {
 // ---- page rules --------------------------------------------------------------------------------
 
 const NEW_FILES = ['setup/links.js', 'setup/catalog.js', 'setup/modelref.js', 'setup/setupfmt.js', 'setup/pulls.js', 'setup/wizard.js', 'setup/tour.js',
-  'setup/notices.js', 'localai.js', 'settings/localaicard.js'];
+  'setup/notices.js', 'localai.js', 'settings/localaicard.js',
+  // S8b
+  'updatesfmt.js', 'updates.js', 'settings/updatescard.js'];
 
 test('every outside address is in links.js, and each opens only through the core', () => {
   for (const url of Object.values(LINKS)) assert.match(url, /^https:\/\/(ollama\.com|canirun\.ai|huggingface\.co)\//, url);
   assert.equal(libraryPage('qwen3:8b'), 'https://ollama.com/library/qwen3');
   assert.equal(libraryPage('hf.co/a/b'), null);
   const setupDir = join(ui, 'js', 'setup');
-  const files = [...readdirSync(setupDir).map((f) => `setup/${f}`), 'localai.js', 'settings/localaicard.js', 'chat/models.js', 'main.js'];
+  const files = [...readdirSync(setupDir).map((f) => `setup/${f}`), 'localai.js', 'settings/localaicard.js', 'chat/models.js', 'main.js',
+    'updatesfmt.js', 'updates.js', 'settings/updatescard.js'];
   for (const f of files) {
     if (f === 'setup/links.js') continue;
     assert.doesNotMatch(read(`js/${f}`), /https?:\/\//, `${f} has a web address outside links.js`);
@@ -388,10 +391,37 @@ test('the tour has four marks, each with a page, a target and words', () => {
   assert.match(read('index.html'), /id="local-ai"/);
 });
 
-test('no disabled or placeholder install button: the S8b hook is a flag only', () => {
+test('S8b: "Install Ollama for me" shows only when the core offers it, says what and where, and keeps the manual way', () => {
   const wizard = read('js/setup/wizard.js');
-  assert.doesNotMatch(wizard, /canInstallOllama/);
-  assert.doesNotMatch(wizard, /Install Ollama for me|One-click/i);
+  // Never a disabled or placeholder button: the row is hidden unless the core can install
+  // (or an installation is running), and never once Ollama is installed or running.
+  assert.match(wizard, /setHidden\(installBox, Boolean\(o\.installed\) \|\| ollamaReady\(\) \|\| !\(check\?\.canInstallOllama === true \|\| running\)\)/);
+  assert.doesNotMatch(wizard, /go\.disabled/);
+  // The label says what is downloaded, from where, the signature check, and what happens next.
+  assert.match(INSTALL_OLLAMA_LABEL, /OllamaSetup\.exe/);
+  assert.match(INSTALL_OLLAMA_LABEL, /ollama\.com/);
+  assert.match(INSTALL_OLLAMA_LABEL, /signed by Ollama Inc\./);
+  assert.match(INSTALL_OLLAMA_LABEL, /installer/);
+  // Only through the core's command; Cancel only while downloading; the manual link stays.
+  assert.match(wizard, /api\.ollamaInstall\(/);
+  assert.match(wizard, /setHidden\(cancel, !running \|\| install\.phase === 'installing' \|\| install\.phase === 'checking'\)/);
+  assert.match(wizard, /api\.openExternal\(LINKS\.ollamaDownload\)/);
+  assert.doesNotMatch(wizard, /One-click/i);
+});
+
+test('S8b: the install progress and outcome in plain words', () => {
+  assert.match(installProgressText(null).text, /Asking ollama\.com/);
+  const half = installProgressText({ phase: 'downloading', received: 5e8, total: 1e9 });
+  assert.equal(half.pct, 50);
+  assert.match(half.text, /500 MB of 1\.0 GB \(50%\)/);
+  assert.equal(installProgressText({ phase: 'downloading', received: 3e6, total: null }).pct, null);
+  assert.match(installProgressText({ phase: 'checking' }).text, /signature/);
+  assert.match(installProgressText({ phase: 'installing' }).text, /its own window/);
+  assert.equal(installOutcomeText({ outcome: 'installed' }).ok, true);
+  assert.match(installOutcomeText({ outcome: 'cancelled' }).text, /deleted/);
+  assert.match(installOutcomeText({ outcome: 'not-installed', exitCode: 2 }).text, /code 2/);
+  assert.doesNotMatch(installOutcomeText({ outcome: 'not-installed', exitCode: null }).text, /code/);
+  assert.match(installOutcomeText({}).text, /Check again/);
 });
 
 test('the preview bundle and mock know the S8a modules and commands', () => {
@@ -404,7 +434,11 @@ test('the preview bundle and mock know the S8a modules and commands', () => {
   assert.ok(at('setup/setupfmt.js') < at('localai.js') && at('setup/wizard.js') < at('setup/notices.js'));
   assert.ok(at('settings/localaicard.js') < at('pages/settings.js') && at('setup/wizard.js') < at('main.js'));
   const mock = readFileSync(fileURLToPath(new URL('../../preview/mock.js', import.meta.url)), 'utf8');
-  for (const c of ['local_ai_status', 'local_ai_start', 'local_ai_stop', 'setup_check', 'models_pull', 'models_pull_cancel']) {
+  assert.ok(at('updatesfmt.js') < at('updates.js') && at('updates.js') < at('settings/updatescard.js'));
+  assert.ok(at('updatesfmt.js') < at('setup/wizard.js') && at('settings/updatescard.js') < at('pages/settings.js'));
+  for (const c of ['local_ai_status', 'local_ai_start', 'local_ai_stop', 'setup_check', 'models_pull', 'models_pull_cancel',
+    'ollama_install', 'ollama_install_cancel', 'local_ai_allow_unsigned', 'updates_status', 'updates_check', 'updates_download',
+    'updates_cancel', 'updates_install']) {
     assert.match(mock, new RegExp(`case '${c}'`), c);
   }
 });

@@ -1,5 +1,6 @@
 // S8a: Settings › General › Local AI (the On/Off control, "Start local AI when Observatory
-// opens", "Stop local AI when Observatory closes", Run setup again, Find your own model) and
+// opens", "Stop local AI when Observatory closes", S8b's "Allow an unsigned Ollama", Run setup
+// again, Find your own model) and
 // Settings › Data › Backup reminder. Every switch says its default and has its own Reset.
 
 import { el, setText } from '../dom.js';
@@ -9,7 +10,7 @@ import { toast } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
 import { localAiView } from '../setup/setupfmt.js';
 
-const LOCAL_AI_DEFAULTS = { startOnOpen: false, stopOnClose: true };
+const LOCAL_AI_DEFAULTS = { startOnOpen: false, stopOnClose: true, allowUnsigned: false };
 const REMINDER_CHOICES = [['off', 'Off'], ['weekly', 'Every week'], ['monthly', 'Every month']];
 
 const flag = (s, key) => (typeof s?.localAi?.[key] === 'boolean' ? s.localAi[key] : LOCAL_AI_DEFAULTS[key]);
@@ -46,14 +47,15 @@ export function buildLocalAiCard(panel, settings, localAi, { openSetup }) {
   localAi.onChange(drawState);
   drawState(localAi.status);
 
-  function switchRow(key, label, help, hint) {
-    const t = toggle(label, (on, input) => save({ localAi: { [key]: on } }).then(() => {
+  /** `set(on)` saves the switch (by default an ordinary settings save). */
+  function switchRow(key, label, help, hint, set = (on) => save({ localAi: { [key]: on } })) {
+    const t = toggle(label, (on, input) => set(on).then(() => {
       if (flag(settings.current, key) !== on) input.checked = !on;
     }));
     const r = row(c, label, help);
     r.row.dataset.setting = `local-ai-${key}`;
     const def = LOCAL_AI_DEFAULTS[key];
-    const line = resetLine(label, def ? 'On' : 'Off', () => save({ localAi: { [key]: def } }));
+    const line = resetLine(label, def ? 'On' : 'Off', () => set(def));
     r.text.append(line.el);
     r.control.append(t.el);
     syncs.push((s) => {
@@ -70,6 +72,17 @@ export function buildLocalAiCard(panel, settings, localAi, { openSetup }) {
       'Starts Ollama for you when the app opens, if it isn’t already running.', 'Start Ollama with Observatory'),
     switchRow('stopOnClose', 'Stop local AI when Observatory closes',
       'Unloads models and stops Ollama when the app closes. Applies only to an Ollama that Observatory started.', 'Stop Ollama when Observatory closes'),
+    // S8b: turning this on is a raise: Windows asks first (the core's permission engine). A
+    // program signed by someone other than Ollama Inc. is refused whatever this says.
+    switchRow('allowUnsigned', 'Allow an unsigned Ollama',
+      'Before starting ollama.exe, Observatory checks that Ollama Inc. signed it. Turn this on only for an Ollama you built yourself: Windows asks you to confirm. A program signed by anyone else is still refused.',
+      'Start an ollama.exe that has no signature', async (on) => {
+        try {
+          settings.adopt(await settings.api.localAiAllowUnsigned(on));
+        } catch (err) {
+          toast(errorText(err), { kind: 'error' });
+        }
+      }),
   ];
 
   const setupRow = row(c, 'Setup', 'Check this PC again, switch local AI on, or get another model. Your settings are kept.');

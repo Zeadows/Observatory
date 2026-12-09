@@ -23,6 +23,7 @@ import { createPulls, mountPullIndicator } from './setup/pulls.js';
 import { runTour } from './setup/tour.js';
 import { setupMode } from './setup/setupfmt.js';
 import { startSetupNotice, startBackupReminder } from './setup/notices.js';
+import { createUpdates, startUpdateNotice } from './updates.js';
 
 const tauri = window.__TAURI__;
 
@@ -90,6 +91,11 @@ async function start() {
   });
   mountLocalAiButton(document.querySelector('#local-ai'), localAi);
   localAi.refresh();
+  // S8b: updates (the core checks at start-up, by the saved setting; the page only shows it).
+  const updates = createUpdates(settings.api, {
+    listen: (name, fn) => Promise.resolve(tauri.event?.listen?.(name, fn)).catch(() => null),
+  });
+  updates.refresh();
   // The running model download, shared by the setup and the top bar (Cancel works from both).
   const pulls = createPulls(settings.api);
   mountPullIndicator(document.querySelector('#pull-indicator'), pulls, { setupOpen: () => setup?.isOpen() ?? false });
@@ -116,6 +122,7 @@ async function start() {
   addActions([
     { id: 'local-ai:on', label: 'Local AI: turn on', hint: 'Start Ollama so chats can run', run: () => localAi.start() },
     { id: 'local-ai:off', label: 'Local AI: turn off', hint: 'Unload models and stop the Ollama Observatory started', run: () => localAi.stop() },
+    { id: 'updates:check', label: 'Check for updates now', hint: 'Ask github.com once for a newer Observatory', run: () => updates.check() },
   ]);
   try {
     const chat = startChat(tauri, settings);
@@ -126,7 +133,7 @@ async function start() {
     showError(PAGE_FAILED('Chat', err), { reload: true });
   }
   try {
-    const page = startSettings(settings, { localAi, openSetup });
+    const page = startSettings(settings, { localAi, openSetup, updates });
     registerPage('settings', page);
     addActions(page.actions);
   } catch (err) {
@@ -142,6 +149,15 @@ async function start() {
     goBackup: () => navigate('settings', () => {
       document.querySelector('#settings-tab-data')?.click();
       document.querySelector('#settings-panel-data')?.scrollIntoView({ block: 'start' });
+    }),
+  });
+  startUpdateNotice(document.querySelector('#update-notice'), {
+    updates,
+    settings,
+    isSetupOpen: () => setup.isOpen(),
+    goSettings: () => navigate('settings', () => {
+      document.querySelector('#settings-tab-general')?.click();
+      document.querySelector('#updates-card')?.scrollIntoView({ block: 'start' });
     }),
   });
   if (mode0 === 'wizard') setup.open('welcome');

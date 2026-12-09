@@ -118,6 +118,14 @@
 //   'paste'      with 'setupat=find': paste a Hugging Face link (shows the Ollama name)
 //   'tour'       with 'setupat=tour': press Start the tour (the first coach mark)
 //   'backupdue'  the weekly backup reminder is due (last backup 9 days ago)
+// S8b (installing Ollama, updates; shapes from the "Stage S8b" section of the contract):
+//   'aicaninstall'  with 'ainone': the Ollama step offers "Install Ollama for me" (the mock
+//                download stops at 60% until Cancel with 'installhalt'; 'installbad' ends with
+//                the signature refusal; with 'setupat=ollama', 'install' presses the button)
+//   'updnew'     updates not yet disclosed: the one-time notice at the top
+//   'updoff'     updates are off
+//   'updavail'   a check found Observatory 0.2.0 (the notice and Settings show it);
+//                'updready' it is downloaded; 'updnotes' opens the release notes dialog
 (() => {
   const [MODE, ...FLAGS] = (window.__MOCK_MODE__ || 'live').split('+');
   const has = (f) => FLAGS.includes(f);
@@ -126,6 +134,7 @@
   const iso = (ms) => new Date(ms).toISOString();
   let seq = 0;
   let pullDone = null; // S8a: ends the running mock download as cancelled
+  let installDone = null; // S8b: ends the running mock installer download as cancelled
   // Zero-padded: padding with 'a' (itself a hex digit) made 0x5 and 0xa5 the same id above ~160 items.
   const hex = (n) => seq.toString(16).padStart(n, '0');
   const chatId = () => { seq += 1; return hex(24); };
@@ -248,7 +257,9 @@
       sideChat: 'remember',
     },
     // S8a
-    localAi: { startOnOpen: false, stopOnClose: true },
+    localAi: { startOnOpen: false, stopOnClose: true, allowUnsigned: false },
+    // S8b
+    updates: { mode: has('updoff') ? 'off' : 'ask', disclosed: !has('updnew') },
     setup: has('firstrun') || FLAGS.some((f) => f.startsWith('setupat=')) ? null : has('setupnote') ? null : { state: 'done', step: 'done', path: 'recommended', noticeDismissed: false },
     backupReminder: has('backupdue') ? 'weekly' : 'off',
     lastBackupAt: has('backupdue') ? new Date(Date.now() - 9 * 24 * 3600e3).toISOString() : null,
@@ -384,12 +395,14 @@
   }
   function saveSettings(changes) {
     for (const [k, v] of Object.entries(changes ?? {})) {
-      if (!['theme', 'systemPrompt', 'showReasoning', 'model', 'mode', 'maxLookups', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder'].includes(k)) return reject(`Unknown field: ${k}`);
+      if (!['theme', 'systemPrompt', 'showReasoning', 'model', 'mode', 'maxLookups', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates'].includes(k)) return reject(`Unknown field: ${k}`);
+      if (k === 'localAi' && v?.allowUnsigned === true) return reject('Allowing an unsigned Ollama lets Observatory start a program it can’t confirm is Ollama’s, so it needs your confirmation: use the switch in Settings › General › Local AI.');
       if ((k === 'modelsFolder' || k === 'localDataFolder') && typeof v === 'string' && v.trim() && !/^[A-Za-z]:\\/.test(v.trim())) {
         return reject(k === 'modelsFolder' ? 'Use a full folder path, such as D:\\Ollama\\models' : 'Use a full folder path, such as S:\\AI\\LOCAL\\app\\data');
       }
       if (k === 'interface') settings.interface = { ...settings.interface, ...v };
       else if (k === 'localAi') settings.localAi = { ...settings.localAi, ...v };
+      else if (k === 'updates') settings.updates = { ...settings.updates, ...v };
       else settings[k] = v;
     }
     return clone();
@@ -551,6 +564,16 @@
   const READ_ONLY = 'This chat was saved by a newer version of Observatory (format 2; this version reads format 1), so it is open read-only and nothing in it is changed.';
   const readOnlyId = () => (has('readonly') ? sorted()[0]?.id ?? null : null);
   const running = new Map(); // chat id → { cancel() }
+
+  // S8b: the update state the mock reports (flags 'updavail', 'updready').
+  const RELEASE = { version: '0.2.0', notes: 'What’s new in 0.2.0\n\n- Updates: Observatory can check GitHub for a new version and asks before installing it.\n- Setup: “Install Ollama for me” downloads Ollama’s installer and checks its signature first.\n- Fixes: the context meter no longer flickers on long replies.', date: '2026-12-09T10:00:00Z' };
+  const update = {
+    state: has('updready') ? 'ready' : has('updavail') ? 'available' : 'idle',
+    release: has('updready') || has('updavail') ? RELEASE : null,
+    received: 0, total: null, reason: null, checkedAt: has('updready') || has('updavail') ? new Date().toISOString() : null,
+  };
+  const updateStatus = () => ({ ...update, mode: settings.updates.mode, disclosed: settings.updates.disclosed, current: '0.1.0', host: 'github.com' });
+  let updateCancel = null;
 
   // S8a: the Local AI state the mock reports (flags 'aioff', 'ainone', 'aiout', 'aifail').
   const localAi = has('ainone') ? { state: 'not-installed', owner: null, version: null, reason: null, note: null, unloaded: 0 }
@@ -933,8 +956,81 @@
         ollama: { installed: !has('ainone'), path: has('ainone') ? null : 'C:\\Users\\you\\AppData\\Local\\Programs\\Ollama\\ollama.exe', foundBy: has('ainone') ? null : 'install-folder',
           running: localAi.state === 'on', version: localAi.version, owner: localAi.owner },
         models: { folder: 'C:\\Users\\you\\.ollama\\models', source: 'default', drive: 'C:', freeBytes: 182e9 },
-        otherApps: ['LM Studio'], canInstallOllama: false,
+        otherApps: ['LM Studio'], canInstallOllama: has('aicaninstall'), installingOllama: Boolean(installDone),
       };
+      // ---- S8b: installing Ollama, signature checks, updates ----
+      case 'ollama_install': {
+        const ch = a.onProgress;
+        const total = 1.12e9;
+        return new Promise((resolve, rejectInstall) => {
+          installDone = () => resolve({ outcome: 'cancelled', exitCode: null, check: null });
+          let pct = 0;
+          const tick = () => {
+            if (!installDone) return;
+            if (pct <= 100 && !(has('installhalt') && pct >= 60)) {
+              ch?.onmessage?.({ phase: 'downloading', received: total * pct / 100, total });
+              pct += 10;
+              setTimeout(tick, 150);
+              return;
+            }
+            if (has('installhalt')) return;
+            installDone = null;
+            ch?.onmessage?.({ phase: 'checking', received: total, total });
+            if (has('installbad')) {
+              rejectInstall('The downloaded Ollama installer was not run because it is signed by Example Corp, not by Ollama Inc. It was deleted. Try again later, or download Ollama yourself from ollama.com.');
+              return;
+            }
+            ch?.onmessage?.({ phase: 'installing' });
+            setTimeout(() => resolve({ outcome: 'installed', exitCode: 0, check: null }), 600);
+          };
+          tick();
+        });
+      }
+      case 'ollama_install_cancel': {
+        const done = installDone;
+        installDone = null;
+        done?.();
+        return Boolean(done);
+      }
+      case 'local_ai_allow_unsigned':
+        if (a.allow && has('noconfirm')) return reject('Windows couldn’t show the confirmation, so nothing changed.');
+        settings.localAi = { ...settings.localAi, allowUnsigned: Boolean(a.allow) };
+        return clone();
+      case 'updates_status': return updateStatus();
+      case 'updates_check':
+        Object.assign(update, has('updavail') || has('updready') ? {} : { state: 'none' }, { checkedAt: new Date().toISOString() });
+        return updateStatus();
+      case 'updates_download': {
+        if (!update.release) return reject('There is no update to download. Check for updates first.');
+        const ch = a.onProgress;
+        const total = 9.8e6;
+        update.state = 'downloading';
+        return new Promise((resolve) => {
+          let got = 0;
+          updateCancel = () => { Object.assign(update, { state: 'available', received: 0, total: null }); resolve(updateStatus()); };
+          const tick = () => {
+            if (!updateCancel) return;
+            got = Math.min(total, got + total / 8);
+            Object.assign(update, { received: got, total });
+            ch?.onmessage?.({ received: got, total });
+            if (got < total) { setTimeout(tick, 150); return; }
+            updateCancel = null;
+            update.state = 'ready';
+            resolve(updateStatus());
+          };
+          tick();
+        });
+      }
+      case 'updates_cancel': {
+        const done = updateCancel;
+        updateCancel = null;
+        done?.();
+        return Boolean(done);
+      }
+      case 'updates_install':
+        if (update.state !== 'ready') return reject('The update isn’t downloaded yet. Download it first, then restart.');
+        update.state = 'installing';
+        return updateStatus();
       case 'models_pull': {
         const total = a.expectedBytes || 5.2e9;
         const ch = a.onProgress;
@@ -1292,6 +1388,9 @@
       if (!i) return;
       i.value = 'https://huggingface.co/bartowski/Qwen_Qwen3-8B-GGUF/blob/main/Qwen_Qwen3-8B-Q5_K_M.gguf';
       i.dispatchEvent(new Event('input', { bubbles: true })); });
+    // S8b: press Install Ollama for me; open the release notes from the update notice.
+    if (setupAt === 'ollama' && has('aicaninstall') && (has('installhalt') || has('installbad') || has('install'))) later(600, () => document.querySelector('.setup-install .btn-primary')?.click());
+    if (has('updnotes')) later(500, () => document.querySelector('#update-notice .btn-primary')?.click());
     if (setupAt === 'tour' && has('tour')) later(600, () => [...document.querySelectorAll('.setup-dialog .btn-primary')].find((b) => b.textContent === 'Start the tour')?.click());
     const first = () => document.querySelector('.chat-item .chat-open');
     // The list may wait for the sample files ('files'): click once it is there.

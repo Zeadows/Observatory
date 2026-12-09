@@ -32,6 +32,7 @@ import { buildTrash } from '../settings/trash.js';
 import { navigate } from '../shell.js';
 import { buildSettingsSearch } from '../settings/search.js';
 import { buildLocalAiCard } from '../settings/localaicard.js';
+import { buildUpdatesCard } from '../settings/updatescard.js';
 
 const TAB_KEY = 'settings.tab';
 const TABS = [
@@ -74,7 +75,7 @@ function fillSelect(select, names, { label = (n) => n, missing = null, empty = '
  * Starts the Settings page. `settings` is the shared store (settings/store.js). Returns
  * { setActive(bool), actions } for the shell.
  */
-export function startSettings(settings, { localAi = null, openSetup = () => {} } = {}) {
+export function startSettings(settings, { localAi = null, openSetup = () => {}, updates = null } = {}) {
   const api = settings.api;
   // .page: the shell also writes data-page on .content, which comes first in the document.
   const page = $('.page[data-page="settings"]');
@@ -230,6 +231,8 @@ export function startSettings(settings, { localAi = null, openSetup = () => {} }
 
   // S8a: Local AI (On/Off and its two switches), Run setup again, Find your own model.
   const localAiCard = localAi ? buildLocalAiCard(general, settings, localAi, { openSetup }) : null;
+  // S8b: updates (mode, what a check sends, Check for updates now, Restart and update).
+  const updatesCard = updates ? buildUpdatesCard(general, settings, updates) : null;
 
   // About: where the log lives, with Open folder (Explorer, through the core's folder check)
   // and Copy path.
@@ -711,6 +714,7 @@ export function startSettings(settings, { localAi = null, openSetup = () => {} }
     syncPrompt();
     uiTab.sync();
     localAiCard?.sync();
+    updatesCard?.sync();
     askCard.sync();
     rulesCard.sync();
     syncModelPanel();
@@ -795,6 +799,10 @@ export function startSettings(settings, { localAi = null, openSetup = () => {} }
       ...(localAiCard?.rows ?? []).map((r) => ({
         id: `settings:${r.id}`, label: `Settings: ${r.label.charAt(0).toLowerCase()}${r.label.slice(1)}`, hint: r.hint,
         route: 'settings', run: go(r.id === 'backup-reminder' ? 'data' : 'general', r.focus),
+      })),
+      ...(updatesCard?.rows ?? []).map((r) => ({
+        id: `settings:${r.id}`, label: `Settings: ${r.label.charAt(0).toLowerCase()}${r.label.slice(1)}`, hint: r.hint,
+        route: 'settings', run: go('general', r.focus),
       })),
       { id: 'setup:open', label: 'Run setup again', hint: 'Check this PC, switch on local AI, get a model',
         run: () => openSetup('welcome') },
