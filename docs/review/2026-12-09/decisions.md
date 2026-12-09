@@ -1,0 +1,133 @@
+# Owner decisions (2026-12-09)
+
+These are the owner's rulings on decisions D1–D23 in `00-plan.md` section 5. They are recorded here
+as given and **bind every stage**. Approvals cover only what each decision describes. Every other
+project safety rule still applies: no new crates beyond these, no expanded permissions, no
+undisclosed outbound connections, no windows opened without asking, no real LOCAL import
+until backup, restore and migration pass.
+
+## A. Libraries
+- **D1, approved.** Use Tauri's official single-instance plugin. Register it first, restore
+  and focus the existing window correctly, and test concurrent launches. **Keep independent
+  protection against concurrent data writes** (an OS lock on the data directory as well as the
+  plugin).
+- **D2, approved.** Use `sha2` for SHA-256 checks. Reuse the version already locked where
+  possible. No custom cryptography.
+- **D3, approved with amendments.** Use Tauri's official native dialog plugin, from Rust only.
+  Raising a permission needs explicit confirmation. Approvals are bound to specific scopes and
+  actions. Nothing the page or the model controls can bypass them. The native dialog adds
+  security; it is not the whole security boundary.
+
+## B. Installer and updates
+- **D4, amended.** Use `%LOCALAPPDATA%\Programs\Observatory` for fresh installs only if it
+  works reliably for interactive, silent and upgrade installs. Otherwise keep the existing
+  location. No fragile installer workarounds.
+- **D5, approved conditionally.** Keep the optional app-data deletion, unchecked by default.
+  Never offer it during upgrades. Refuse junctions, symlinks, unexpected reparse points and
+  unsafe paths. **Remove the deletion feature entirely if safe behaviour cannot be
+  demonstrated.**
+- **D6, approved.** Keep the small installer with Evergreen WebView2. Detect a missing runtime
+  properly. Defer a separate offline installer, but keep the ability to build one later.
+- **D7, approved.** Manual, versioned releases with SHA-256 checksums, release notes, dependency
+  inventories and documented build instructions. Unsigned, for private use only. Prepare for
+  Authenticode signing and cryptographically signed updates before wider distribution.
+- **D8, deferral approved.** No tray, autostart or background running in 0.1.0. Closing
+  Observatory must end the processes, tasks and connections it owns, without stopping
+  unrelated services.
+
+## C. Data and storage
+- **D9, approved with amendments.** Versioned folder backups with a manifest and SHA-256 checks.
+  Required: a backup destination the user chooses, consistent snapshots, a dry-run check before
+  restore, a backup taken before restore, restore staged and applied on restart, and rollback.
+  Include everything needed to rebuild the app's state. Exclude credentials by default.
+- **D10, approved.** A 30-day internal trash with single restore, bulk restore, permanent
+  deletion and "empty trash". Explain how long items are kept. Attachments are handled
+  correctly.
+- **D11, amended.** Smart imports that never destroy anything and only bring in what changed:
+  - skip identical conversations
+  - append verified new messages when both histories share an identical prefix
+  - keep histories that have diverged as separate copies
+  - show a preview before committing
+  - never create needless duplicates when the same import is repeated
+- **D12, approved conditionally.** Keep verified LOCAL v1 compatibility through a dedicated
+  compatibility layer. Preserve unknown fields and test the round trip. Don't tie
+  Observatory's internals to LOCAL for good.
+- **D13, deferral approved.** Keep the current data location. Centralise path resolution so
+  other locations can be added safely later. **Let the user choose backup and export
+  destinations now.**
+
+## D. AI behaviour and architecture
+- **D14, approved.** One bounded local Ollama experiment: synthetic data, an existing small
+  model, prompts below, near and above the context limit. Record the version, effective
+  context, token counts, truncation and errors. No cloud, no downloads, no personal data.
+- **D15, amended.** Manual compaction by default; an optional automatic mode may come later.
+  - Original messages are kept for good unless explicitly deleted.
+  - Summaries are derived context, not replacements for the history.
+  - Show context used, room reserved for the reply, active summaries and excluded messages.
+  - Warn before the context overflows. Never discard history silently.
+- **D16, approved with amendments.** At most three visible retries, with bounded exponential
+  backoff.
+  - Retry only failures that are temporary, and only when that is safe.
+  - Provide cancel, useful errors and a manual retry.
+  - Never duplicate a message or repeat a tool call.
+- **D17, approved with stronger enforcement.** Four profiles: Chat Only (default), Chat + Web,
+  Coding and Coding + Web.
+  - Rust enforces them at the moment a tool runs.
+  - Workspace scopes are explicit; read, write and execute are separate permissions; approvals
+    last for the session; the default is deny.
+  - Models, prompts, skills, plugins and web content can never change their own permissions.
+  - Unrestricted shell execution is never described as limited to a folder unless real
+    OS-level isolation exists.
+- **D18, deferral approved.** Design a search and retrieval interface that isn't tied to one
+  provider; prefer optional self-hosted SearXNG.
+  - Web access is off by default, and sending data off the machine is explicit.
+  - Protect against SSRF and DNS rebinding.
+  - Treat retrieved content as untrusted.
+- **D19, amended.** Structured logs that protect privacy.
+  - Swap paths for %USERPROFILE%, %APPDATA%, workspace aliases or relative paths.
+  - Redact credentials, authorisation headers, prompts and personal data by default.
+  - More detailed logging is opt-in; logs rotate and have retention limits.
+  - Diagnostic exports are cleaned before they are saved.
+- **D20, deferral approved, with stronger requirements.** Local MCP first.
+  - Explicit approval for each server and each tool; nothing installed or switched on
+    automatically; no remote servers at first.
+  - Verified executable paths, a minimal environment, time limits, cancellation and process
+    clean-up.
+  - MCP servers are treated as potentially privileged third-party programs, never called
+    sandboxed without OS-level isolation.
+- **D21, approved.** A minimal inference-provider abstraction with Ollama as the only real
+  implementation.
+  - Its capabilities: streaming, cancel, context limits, model discovery, tool calls,
+    reasoning, errors and health.
+  - Kept separate from agent harnesses, tools and storage.
+  - No speculative providers.
+
+## E. Engineering and release
+- **D22, approved conditionally.** GitHub Actions on the private repo.
+  - Run: fmt, lint, compile, unit and integration tests, and a Windows build check.
+  - Pin third-party actions to full commit SHAs and keep workflow permissions minimal.
+  - Synthetic fixtures only. Never upload personal data, local config, credentials or private
+    logs.
+  - Keep matching local commands.
+- **D23, amended.** Prepare an isolated Windows Sandbox configuration (`.wsb`) and a full
+  installer checklist **for the owner to run**.
+  - In the Sandbox: networking and clipboard off where practical; read-only mappings that hold
+    only test artifacts.
+  - The checklist covers: fresh install, duplicate launch, upgrade, downgrade, reinstall,
+    silent install, corrupted data, uninstall and data kept.
+  - Agents must not turn on Windows features, ask for admin rights or launch GUI apps without
+    separate approval.
+
+## General instruction
+Amend the existing plan; don't stack new systems on top. Priorities:
+- P0: security, data loss, permission enforcement
+- P1: persistence, backup, restore, crash recovery, integrity
+- P2: installer, upgrades, process lifecycle, compatibility
+- P3: context, inference reliability, error handling
+- P4: UI consistency, accessibility, responsiveness, usability
+- P5: extensibility, readiness for future integrations
+
+Work in stages that can each be tested on its own, with rollback points and an implementation
+ledger (`ledger.md`). Don't declare a release ready until the gates have genuinely passed.
+Keep automated checks, manual checks, unresolved defects and untested assumptions clearly
+apart.
