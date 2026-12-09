@@ -14,6 +14,7 @@ import { confirmDialog, toast } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
 import {
   backupDoneText, storeRows, chatChanges, restoreHeadline, restoreChangesAnything, pendingText, whenText,
+  keptAside,
 } from './backupfmt.js';
 
 /** Adds the card to the Data panel. Returns { refresh() } (called when the tab is shown). */
@@ -112,6 +113,16 @@ export function buildBackup(panel, api) {
       const ul = el('ul', 'backup-titles');
       for (const t of g.titles) ul.append(el('li', '', t));
       if (g.more) ul.append(el('li', 'set-help', `and ${g.more.toLocaleString('en-GB')} more`));
+      d.append(ul);
+      parts.push(d);
+    }
+    const kept = keptAside(r);
+    if (kept) {
+      const d = el('details', 'import-files');
+      d.append(el('summary', '', kept.heading));
+      const ul = el('ul', 'backup-titles');
+      for (const f of kept.files) ul.append(el('li', '', f));
+      if (kept.more) ul.append(el('li', 'set-help', `and ${kept.more.toLocaleString('en-GB')} more`));
       d.append(ul);
       parts.push(d);
     }

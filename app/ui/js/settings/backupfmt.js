@@ -76,6 +76,22 @@ export function chatChanges(report) {
     .filter((g) => g.total > 0);
 }
 
+/**
+ * Files in the folders a restore replaces that are not Observatory's data (so in no backup):
+ * the restore keeps them in the data folder's restore\kept-<time> instead of removing them.
+ * null when there are none.
+ */
+export function keptAside(report) {
+  const g = report?.keptAside ?? { total: 0, items: [] };
+  if (!(g.total > 0)) return null;
+  const files = (g.items ?? []).map(String);
+  return {
+    heading: `${plural(g.total, 'other file')} in these folders ${g.total === 1 ? 'is' : 'are'} not Observatory’s data: kept in the restore\\kept folder, not removed`,
+    files,
+    more: g.total > files.length ? g.total - files.length : 0,
+  };
+}
+
 /** The headline of a restore check. */
 export function restoreHeadline(report) {
   const kind = {

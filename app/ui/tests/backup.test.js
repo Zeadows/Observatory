@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   countsText, backupDoneText, storeRows, chatChanges, restoreHeadline, restoreChangesAnything,
-  pendingText, daysLeftText, trashDetail, restoreAllText, trashExplain,
+  pendingText, daysLeftText, trashDetail, restoreAllText, trashExplain, keptAside,
 } from '../js/settings/backupfmt.js';
 import { partSummary, partFiles, progressText, runNotes, hasWork, settingsSummary } from '../js/settings/datafmt.js';
 
@@ -55,6 +55,18 @@ test('a restore check reads as what would change, store by store and chat by cha
   assert.equal(restoreChangesAnything(REPORT), true);
   assert.equal(restoreChangesAnything({ stores: [{ store: 'chats', same: 3 }] }), false);
   assert.deepEqual(chatChanges({ chats: {} }), []);
+});
+
+test('files that are not data are listed as kept by the restore, not removed', () => {
+  assert.equal(keptAside(REPORT), null);
+  assert.equal(keptAside({ keptAside: { total: 0, items: [] } }), null);
+  const one = keptAside({ keptAside: { total: 1, items: ['chats/notes.txt'] } });
+  assert.equal(one.heading, '1 other file in these folders is not Observatory’s data: kept in the restore\\kept folder, not removed');
+  assert.deepEqual(one.files, ['chats/notes.txt']);
+  assert.equal(one.more, 0);
+  const many = keptAside({ keptAside: { total: 22, items: Array.from({ length: 20 }, (_, i) => `uploads/x${i}.md`) } });
+  assert.match(many.heading, /^22 other files in these folders are not/);
+  assert.equal(many.more, 2);
 });
 
 test('a staged restore says when it happens and that the data is backed up first', () => {

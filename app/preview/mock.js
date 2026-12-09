@@ -872,7 +872,7 @@
             added: { total: 1, items: [{ id: '8c1d2e3f4a5b6c7d8e9f0a13', title: 'Garden layout ideas' }] },
             removed: { total: 3, items: [{ id: 'a1', title: 'Today’s notes' }, { id: 'a2', title: 'GPU drivers' }, { id: 'a3', title: 'Recipe scaling' }] },
           },
-          excludedHere: ['logs', 'exports', 'observatory.lock'], manifestSha256: '9f2c'.repeat(16) };
+          excludedHere: ['logs', 'exports', 'observatory.lock'], keptAside: { total: 2, items: ['chats/my notes.txt', 'uploads/readme.md'] }, manifestSha256: '9f2c'.repeat(16) };
       case 'restore_stage':
         if (a?.manifest !== '9f2c'.repeat(16)) return reject('The report shown is not from the last check. Choose Restore from backup… again.');
         pendingRestore = { source: 'D:\\Backups\\Observatory-backup-20261201-090000', createdAt: '2026-12-01T09:00:00.000Z', stagedAt: iso(Date.now()), files: 64, bytes: 3_210_000 };

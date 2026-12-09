@@ -181,6 +181,7 @@ fn a_failure_while_applying_rolls_everything_back() {
         Step::Place("settings.json".into()),
         Step::Place("uploads".into()),
         Step::Verified,
+        Step::Commit,
     ] {
         let (_tmp, paths, folder, _backed, now) = changed_since_backup();
         let (checked, _) = dry_run(&paths, &folder).unwrap();
@@ -222,7 +223,20 @@ fn a_crash_at_any_step_is_rolled_back_at_the_next_start() {
         seen.into_inner()
     };
     assert!(steps.len() >= 8, "{steps:?}");
-    for at in steps {
+    assert_eq!(
+        steps[steps.len() - 4..],
+        [
+            Step::Verified,
+            Step::Commit,
+            Step::Committed,
+            Step::RollbackRemoved
+        ],
+        "the commit point and the tidying come last, in this order"
+    );
+    // Up to the commit point a crash rolls back; after it, the next start finishes the
+    // tidying (see `a_crash_after_the_commit_point_finishes_the_restore`).
+    let before_commit = steps.iter().position(|s| *s == Step::Committed).unwrap();
+    for at in steps.into_iter().take(before_commit) {
         let (_tmp, paths, folder, _backed, now) = changed_since_backup();
         let (checked, _) = dry_run(&paths, &folder).unwrap();
         stage(&paths, &checked, &checked.manifest_sha256).unwrap();
@@ -396,4 +410,211 @@ fn only_the_backup_the_owner_saw_is_staged_and_applied() {
     assert_eq!(fx::state(&paths.data), before);
     assert_ne!(before, now, "settings were changed above");
     assert!(pre_restore_backups(&paths).is_empty());
+}
+
+fn names_in(dir: &Path, prefix: &str) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .map(|es| {
+            es.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with(prefix))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+#[test]
+fn a_crash_after_the_commit_point_finishes_the_restore() {
+    for at in [Step::Committed, Step::RollbackRemoved] {
+        let (_tmp, paths, folder, backed, _now) = changed_since_backup();
+        let (checked, _) = dry_run(&paths, &folder).unwrap();
+        stage(&paths, &checked, &checked.manifest_sha256).unwrap();
+        let hook = |s: &Step| if *s == at { Err(Stop::Crash) } else { Ok(()) };
+        assert_eq!(apply_with(&paths, &hook), vec![], "{at:?}");
+        let journal: Value =
+            serde_json::from_slice(&fs::read(paths.restore.join("journal.json")).unwrap()).unwrap();
+        assert_eq!(journal["phase"], "committed", "{at:?}");
+        // The rollback copy is gone only after the commit point, and before the journal.
+        assert_eq!(
+            paths.restore.join("rollback").exists(),
+            at == Step::Committed,
+            "{at:?}"
+        );
+        // Staging or cancelling waits for the start that finishes it.
+        assert!(stage(&paths, &checked, &checked.manifest_sha256).is_err());
+        assert!(cancel(&paths).is_err());
+
+        let notices = apply_at_start(&paths);
+        assert!(notices[0].title.contains("finished"), "{at:?}: {notices:?}");
+        fx::same(&fx::state(&paths.data), &backed); // the restore stands, nothing rolled back
+        assert!(!paths.restore.join("journal.json").exists());
+        assert!(!paths.restore.join("rollback").exists());
+        assert!(!paths.restore.join("staged").exists());
+        assert!(names_in(&paths.restore, LEFTOVER_PREFIX).is_empty());
+        assert_eq!(apply_at_start(&paths), vec![], "{at:?}: settled");
+    }
+}
+
+/// Review S3: a rollback folder left without a journal (an older build removed the journal
+/// first and was cut off, or deleting the folder failed). A later restore that fails must put
+/// back the data from just before *it*, not the leftover's older data.
+#[test]
+fn a_leftover_rollback_folder_is_set_aside_never_used_or_deleted() {
+    for outcome in ["fail", "crash"] {
+        let (_tmp, paths, folder, _backed, now) = changed_since_backup();
+        // The leftover: an older copy of the chats and settings, and no journal.
+        let leftover = paths.restore.join("rollback");
+        fx::write(
+            &leftover.join(format!("chats/{CHAT3}.json")),
+            fx::chat_text(CHAT3, "Old leftover chat", &[]),
+        );
+        fx::write(
+            &leftover.join("settings.json"),
+            "{\"version\":1,\"theme\":\"old\"}",
+        );
+        let leftover_files = fx::snapshot(&leftover, &[]);
+        assert!(!paths.restore.join("journal.json").exists());
+
+        let (checked, _) = dry_run(&paths, &folder).unwrap();
+        stage(&paths, &checked, &checked.manifest_sha256).unwrap();
+        let at = Step::Place("settings.json".into());
+        let notices = apply_with(&paths, &|s: &Step| {
+            if *s != at {
+                Ok(())
+            } else if outcome == "fail" {
+                Err(Stop::Fail("simulated failure".into()))
+            } else {
+                Err(Stop::Crash)
+            }
+        });
+        // Set aside before the journal was written, and said so.
+        assert!(notices[0].title.contains("earlier restore"), "{notices:?}");
+        if outcome == "crash" {
+            assert_eq!(notices.len(), 1);
+            assert!(apply_at_start(&paths)[0].title.contains("interrupted"));
+        } else {
+            assert!(
+                notices[1].title.contains("could not be finished"),
+                "{notices:?}"
+            );
+        }
+        // The data is exactly as before this restore: nothing of the leftover came back.
+        fx::same(&fx::state(&paths.data), &now);
+        assert!(!paths.restore.join("journal.json").exists());
+        assert!(!paths.restore.join("rollback").exists());
+        let set_aside = names_in(&paths.restore, LEFTOVER_PREFIX);
+        assert_eq!(set_aside.len(), 1, "{set_aside:?}");
+        fx::same(
+            &fx::snapshot(&paths.restore.join(&set_aside[0]), &[]),
+            &leftover_files,
+        );
+        // Later starts leave it alone.
+        assert_eq!(apply_at_start(&paths), vec![]);
+        assert_eq!(names_in(&paths.restore, LEFTOVER_PREFIX), set_aside);
+    }
+}
+
+#[test]
+fn a_leftover_rollback_folder_is_set_aside_at_a_plain_start_and_a_restore_still_works() {
+    let (_tmp, paths, folder, backed, _now) = changed_since_backup();
+    fx::write(&paths.restore.join("rollback/chats/note.txt"), "keep me");
+    let notices = apply_at_start(&paths);
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].title.contains("earlier restore"), "{notices:?}");
+    let set_aside = names_in(&paths.restore, LEFTOVER_PREFIX);
+    assert_eq!(
+        fs::read(paths.restore.join(&set_aside[0]).join("chats/note.txt")).unwrap(),
+        b"keep me"
+    );
+    // Another leftover later gets its own folder; the first is untouched.
+    fx::write(&paths.restore.join("rollback/x.txt"), "second");
+    let (checked, _) = dry_run(&paths, &folder).unwrap();
+    stage(&paths, &checked, &checked.manifest_sha256).unwrap();
+    let notices = apply_at_start(&paths);
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(notices[1].title.contains("Restored"), "{notices:?}");
+    fx::same(&fx::state(&paths.data), &backed);
+    assert_eq!(names_in(&paths.restore, LEFTOVER_PREFIX).len(), 2);
+}
+
+/// Review S3: files in the replaced folders that are not Observatory's data are not in any
+/// backup, so the restore keeps them in restore\kept-<time> and the check lists them first.
+#[test]
+fn files_that_are_not_data_are_listed_by_the_check_and_kept_by_the_restore() {
+    let (_tmp, paths, folder, backed, _now) = changed_since_backup();
+    fx::write(&paths.chats.join("my notes.txt"), "notes");
+    fx::write(&paths.data.join("uploads/extra/readme.md"), "readme");
+    let tmp_name = format!("chats/{CHAT1}.json.0a1b2c3d.tmp"); // from the fixture
+    let (checked, report) = dry_run(&paths, &folder).unwrap();
+    let listed: Vec<&str> = report["keptAside"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        listed,
+        vec![
+            tmp_name.as_str(),
+            "chats/my notes.txt",
+            "uploads/extra/readme.md"
+        ]
+    );
+    assert_eq!(report["keptAside"]["total"], 3);
+
+    stage(&paths, &checked, &checked.manifest_sha256).unwrap();
+    let notices = apply_at_start(&paths);
+    assert!(notices[0].title.contains("Restored"), "{notices:?}");
+    assert!(notices[0].detail.contains("3 other files"), "{notices:?}");
+    fx::same(&fx::state(&paths.data), &backed);
+    let kept = names_in(&paths.restore, KEPT_PREFIX);
+    assert_eq!(kept.len(), 1);
+    assert!(notices[0].detail.contains(&kept[0]));
+    let dir = paths.restore.join(&kept[0]);
+    assert_eq!(fs::read(dir.join("chats/my notes.txt")).unwrap(), b"notes");
+    assert_eq!(
+        fs::read(dir.join("uploads/extra/readme.md")).unwrap(),
+        b"readme"
+    );
+    assert_eq!(fs::read(join_rel(&dir, &tmp_name)).unwrap(), b"half");
+    assert!(!paths.chats.join("my notes.txt").exists());
+    assert!(!paths.restore.join("rollback").exists());
+}
+
+/// A rollback copy that can't be removed or set aside (a file in it held open): the journal
+/// stays `committed`, so the next start finishes the tidying instead of leaving the folder
+/// behind with no journal.
+#[cfg(windows)]
+#[test]
+fn a_rollback_copy_that_cannot_be_removed_keeps_the_journal_until_it_can() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_tmp, paths, folder, backed, _now) = changed_since_backup();
+    let (checked, _) = dry_run(&paths, &folder).unwrap();
+    stage(&paths, &checked, &checked.manifest_sha256).unwrap();
+    let held = RefCell::new(None);
+    let notices = apply_with(&paths, &|s: &Step| {
+        if *s == Step::Committed {
+            let f = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(paths.restore.join("rollback").join("settings.json"))
+                .unwrap();
+            *held.borrow_mut() = Some(f);
+        }
+        Ok(())
+    });
+    assert!(notices[0].title.contains("Restored"), "{notices:?}");
+    assert!(notices[0].detail.contains("tries again"), "{notices:?}");
+    assert!(paths.restore.join("journal.json").exists());
+    assert!(paths.restore.join("rollback").exists());
+    drop(held.into_inner());
+    fx::same(&fx::state(&paths.data), &backed);
+
+    let notices = apply_at_start(&paths);
+    assert!(notices[0].title.contains("finished"), "{notices:?}");
+    fx::same(&fx::state(&paths.data), &backed);
+    assert!(!paths.restore.join("journal.json").exists());
+    assert!(!paths.restore.join("rollback").exists());
 }

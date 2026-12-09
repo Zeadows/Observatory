@@ -771,11 +771,23 @@ here, unchanged, replaced, added, removed; chats replaced/added/removed with tit
 each) and carries `manifestSha256`, the SHA-256 of the backup's manifest (which names every
 file's hash). `restore_stage` takes that value back: it must be the last check's, the backup is
 checked again and must still have that manifest, and so must the copy in `<data>/restore/staged`;
-`restore/pending.json` records it and the start-up step refuses a staged copy that differs. At the next start: the staged copy is checked again, a
-`pre-restore` backup is written, a journal records which state entries existed, each is moved
-into `restore/rollback`, the staged entries are moved in, and every file is re-hashed. A failure
-rolls back at once; a crash leaves the journal, and the next start rolls back (idempotent) and
-says so. Logs, exports and the lock file are never touched.
+`restore/pending.json` records it and the start-up step refuses a staged copy that differs.
+The check also lists `keptAside` (`{ total, items }`, 20 listed): files inside the folders a
+restore replaces that are not Observatory's data (not on the allow-list, so in no backup).
+
+At the next start: the staged copy is checked again, a `pre-restore` backup is written, a journal
+(`phase: "applying"`) records which state entries existed, each is moved into `restore/rollback`,
+the staged entries are moved in, and every file is re-hashed. Then the journal is rewritten as
+`phase: "committed"` (the commit point); the `keptAside` files are moved from the rollback copy to
+`restore/kept-<time>` (same relative paths); the rollback copy is removed (or, if that fails,
+moved to `restore/rollback-leftover-<time>`); then the staging; the journal last. A failure
+before the commit point rolls back at once; a crash before it leaves an `applying` journal and
+the next start rolls back (idempotent) and says so. A crash after it leaves a `committed`
+journal and the next start only finishes the tidying. A rollback folder found with no journal is
+a leftover: before anything else (and before a new journal is written) it is moved to
+`restore/rollback-leftover-<time>`, never deleted or reused, and start-up says so. The rollback
+itself only removes the rollback folder when it is empty. Logs, exports and the lock file are
+never touched.
 
 ### Trash
 
@@ -784,7 +796,8 @@ title, deletedAt, messages, uploads: [id] }`), `uploads/` (the files sent in tha
 `chat.json` (the chat file, byte for byte), moved in that order; an entry without `chat.json` is
 unfinished and is undone at start-up. Entries 30 days old are removed at start-up. Deleting a
 chat waits (up to 3 s) for its stopped reply to save, so the trashed chat keeps the partial
-reply. Restoring never overwrites: a chat id already here, or a different file with an upload's
+reply; if the reply is still running after that, the delete is refused with a message saying so
+and the chat stays. Restoring never overwrites: a chat id already here, or a different file with an upload's
 name, refuses with the reason and the entry stays.
 
 ### Smart import (D11)
