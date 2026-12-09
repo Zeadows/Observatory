@@ -90,6 +90,9 @@ enum Serve {
     Cut { promised: usize, sent: usize },
     /// A redirect to another path on the same server, then the file.
     Redirect(Arc<Vec<u8>>),
+    /// No Content-Length: `size` bytes in pieces, then the connection closes (curl can't
+    /// apply --max-filesize up front).
+    Unsized { size: usize },
 }
 
 fn serve(how: Serve) -> FakeOllama {
@@ -111,6 +114,23 @@ fn serve(how: Serve) -> FakeOllama {
                 "HTTP/1.1 200 OK\r\nContent-Length: {promised}\r\nConnection: close\r\n\r\n"
             );
             let _ = s.write_all(&vec![b'M'; *sent]);
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+        Serve::Unsized { size } => {
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n"
+            );
+            let piece = vec![b'M'; 16 * 1024];
+            let mut sent = 0;
+            while sent < *size {
+                if s.write_all(&piece).is_err() {
+                    return;
+                }
+                let _ = s.flush();
+                sent += piece.len();
+                std::thread::sleep(Duration::from_millis(20));
+            }
             let _ = s.shutdown(std::net::Shutdown::Both);
         }
         Serve::Redirect(bytes) => {
@@ -152,6 +172,12 @@ struct Setup {
     installer: Installer,
     runner: Arc<Recorder>,
     _server: FakeOllama,
+}
+
+impl Setup {
+    fn installer_url(&self) -> String {
+        url(&self._server)
+    }
 }
 
 fn setup(how: Serve, publisher: Publisher) -> Setup {
@@ -310,6 +336,90 @@ fn a_cut_connection_deletes_the_partial_file() {
     );
 }
 
+/// S8b review: without a Content-Length, Observatory watches the growing file and stops
+/// curl past the limit; nothing is kept or run.
+#[test]
+fn a_download_without_a_size_is_stopped_past_the_limit() {
+    let s = setup(Serve::Unsized { size: 4_000_000 }, MICROSOFT);
+    let installer = Installer::for_test(
+        s.downloads.clone(),
+        s.installer_url(),
+        MICROSOFT,
+        s.runner.clone() as Arc<dyn Runner>,
+    )
+    .with_max_bytes(200_000);
+    let started = std::time::Instant::now();
+    let err = installer.install(|_| {}).unwrap_err();
+    assert!(err.contains("larger than any Ollama installer"), "{err}");
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "stopped early, not after the whole file: {:?}",
+        started.elapsed()
+    );
+    assert!(s.runner.ran.lock().unwrap().is_empty());
+    assert!(
+        left_behind(&s.downloads).is_empty(),
+        "{:?}",
+        left_behind(&s.downloads)
+    );
+}
+
+/// S8b review: curl gets an empty environment but SystemRoot, so no CA bundle, proxy or
+/// config file comes from variables.
+#[test]
+fn curl_runs_with_a_plain_environment() {
+    // What the app's own curl command is given: SystemRoot only, from Windows itself.
+    let s = setup(Serve::Status(404), MICROSOFT);
+    let c = s.installer.curl_command();
+    let envs: Vec<_> = c.get_envs().collect();
+    assert_eq!(envs.len(), 1, "{envs:?}");
+    assert_eq!(envs[0].0, "SystemRoot");
+    let win = observatory_core::sysdirs::windows_directory().unwrap();
+    assert_eq!(envs[0].1, Some(win.as_os_str()));
+    assert_eq!(c.get_args().next().unwrap(), "-q", "-q must come first");
+    // And that it really clears what the parent has: a child given the same treatment sees
+    // neither inherited variables (PATH, USERPROFILE) nor ones set for it earlier.
+    let cmd = observatory_core::sysdirs::system_directory()
+        .unwrap()
+        .join("cmd.exe");
+    let mut probe = std::process::Command::new(cmd);
+    probe
+        .env("HTTPS_PROXY", "http://127.0.0.1:9")
+        .env("CURL_CA_BUNDLE", "C:\\x.pem");
+    install::plain_env(&mut probe);
+    let out = probe.args(["/d", "/c", "set"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_ascii_uppercase();
+    for gone in [
+        "HTTPS_PROXY=",
+        "CURL_CA_BUNDLE=",
+        "\nPATH=",
+        "USERPROFILE=",
+        "APPDATA=",
+    ] {
+        assert!(!format!("\n{text}").contains(gone), "{gone} leaked: {text}");
+    }
+    assert!(text.contains("SYSTEMROOT="), "{text}");
+}
+
+/// S8b review: an installer left by an install that never finished is deleted at start-up;
+/// other files in the folder are not touched.
+#[test]
+fn leftovers_of_an_unfinished_install_are_swept_at_start_up() {
+    let dir = TempDir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    for name in [
+        "OllamaSetup.exe",
+        "OllamaSetup.exe.part",
+        "OllamaSetup.exe.headers",
+        "keep.txt",
+    ] {
+        std::fs::write(dir.0.join(name), "x").unwrap();
+    }
+    assert_eq!(install::sweep_leftovers(&dir.0), 3);
+    assert_eq!(left_behind(&dir.0), vec!["keep.txt".to_owned()]);
+    assert_eq!(install::sweep_leftovers(&dir.0.join("missing")), 0);
+}
+
 #[test]
 fn an_unsigned_download_is_deleted_and_never_run() {
     let s = setup(
@@ -423,8 +533,20 @@ fn release_builds_download_only_from_ollama_com_over_https() {
         install::OLLAMA_SETUP_URL,
         "https://ollama.com/download/OllamaSetup.exe"
     );
-    let curl = install::system_curl().expect("SystemRoot is set");
-    assert!(curl.ends_with(r"System32\curl.exe"));
+    let curl = install::system_curl().expect("Windows names System32");
+    assert!(
+        curl.to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(r"\system32\curl.exe"),
+        "{}",
+        curl.display()
+    );
+    assert_eq!(
+        curl.parent(),
+        observatory_core::sysdirs::system_directory().as_deref(),
+        "from GetSystemDirectoryW, not the SystemRoot variable"
+    );
+    assert!(!include_str!("install.rs").contains("var_os(\"SystemRoot\")"));
     assert!(curl.is_absolute());
     // The test-only address and plain HTTP exist only in test builds.
     let source = include_str!("install.rs");

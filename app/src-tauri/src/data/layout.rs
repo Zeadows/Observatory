@@ -332,7 +332,10 @@ mod tests {
         fs::create_dir_all(d.join("chats/damaged")).unwrap();
         fs::create_dir_all(d.join("logs")).unwrap();
         fs::create_dir_all(d.join("exports")).unwrap();
+        fs::create_dir_all(d.join("downloads")).unwrap();
         fs::create_dir_all(d.join("skills/g/s")).unwrap();
+        // S8b: the one-click install's download is never state (nor in a backup).
+        fs::write(d.join("downloads/OllamaSetup.exe"), "MZ").unwrap();
         fs::write(d.join(format!("chats/{ID}.json")), "{}").unwrap();
         fs::write(d.join(format!("chats/{ID}.json.0badcafe.tmp")), "x").unwrap();
         fs::write(d.join("chats/damaged/bad.json"), "x").unwrap();
@@ -354,7 +357,13 @@ mod tests {
             ]
         );
         assert!(c.skipped.iter().any(|(r, _)| r == "chats/notes.txt"));
-        for ex in ["credentials.json", "logs", "exports", "observatory.lock"] {
+        for ex in [
+            "credentials.json",
+            "logs",
+            "exports",
+            "observatory.lock",
+            "downloads",
+        ] {
             assert!(c.excluded.iter().any(|e| e == ex), "{ex}");
         }
     }

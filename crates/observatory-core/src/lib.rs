@@ -17,4 +17,5 @@ pub mod gpu;
 pub mod history;
 pub mod readings;
 pub mod signature;
+pub mod sysdirs;
 pub mod telemetry;

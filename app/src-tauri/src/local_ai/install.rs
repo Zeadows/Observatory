@@ -2,9 +2,12 @@
 //! the labelled button.
 //!
 //! 1. **Download** Ollama's Windows installer from [`OLLAMA_SETUP_URL`] with Windows' own
-//!    `curl.exe` (`%SystemRoot%\System32\curl.exe`, by absolute path; no new library): HTTPS only,
-//!    also for redirects (`--proto =https --proto-redir =https`), at most [`MAX_BYTES`], no
-//!    `.curlrc` (`-q`), into `<data>\downloads\OllamaSetup.exe.part`. Progress is the part file's
+//!    `curl.exe` (in the folder `GetSystemDirectoryW` names, by absolute path; no new library):
+//!    HTTPS only, also for redirects (`--proto =https --proto-redir =https`), no `.curlrc`
+//!    (`-q`), and an empty environment but `SystemRoot` (so no CA bundle, proxy or config from
+//!    variables: [`plain_env`]), into `<data>\downloads\OllamaSetup.exe.part`. At most
+//!    [`MAX_BYTES`]: curl's `--max-filesize` when the size is announced, and Observatory watches
+//!    the growing file and stops curl past the limit when it isn't. Progress is the part file's
 //!    size against the `Content-Length` curl writes to its header file. Cancel ends curl; a
 //!    cancelled or failed download leaves nothing behind.
 //! 2. **Verify** it: the finished file is opened so nobody can change it
@@ -88,17 +91,30 @@ pub struct Installer {
     dir: PathBuf,
     publisher: Publisher,
     runner: Arc<dyn Runner>,
+    /// The largest download accepted ([`MAX_BYTES`]; smaller in tests).
+    max_bytes: u64,
     /// Tests only: allow plain HTTP to the local stand-in server, and no proxy.
     #[cfg(test)]
     local_http: bool,
     running: Mutex<Option<Arc<AtomicBool>>>,
 }
 
-/// `%SystemRoot%\System32\curl.exe`, or `None` when Windows doesn't say where it is.
+/// `<System32>\curl.exe`, with the folder from Windows itself (`GetSystemDirectoryW`, not the
+/// `SystemRoot` variable), or `None` when Windows doesn't say where it is.
 pub fn system_curl() -> Option<PathBuf> {
-    let root = std::env::var_os("SystemRoot").map(PathBuf::from)?;
-    root.is_absolute()
-        .then(|| root.join("System32").join("curl.exe"))
+    observatory_core::sysdirs::system_directory().map(|dir| dir.join("curl.exe"))
+}
+
+/// Gives `c` an empty environment but `SystemRoot` (Windows' networking needs it), so nothing
+/// curl reads from variables applies: `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
+/// `HTTPS_PROXY`/`https_proxy`, `ALL_PROXY`, `NO_PROXY`, `CURL_HOME`, `HOME`, `APPDATA` (where a
+/// `.curlrc` would be), `SSLKEYLOGFILE`, `CURL_SSL_BACKEND`, and any others. A proxy set only
+/// through variables is therefore not used: the manual download still works then.
+pub fn plain_env(c: &mut Command) {
+    c.env_clear();
+    if let Some(windows) = observatory_core::sysdirs::windows_directory() {
+        c.env("SystemRoot", windows);
+    }
 }
 
 /// How the install ended (the page shows it; `check` is the fresh system check).
@@ -153,6 +169,27 @@ pub fn curl_failure(code: Option<i32>, status: Option<u16>) -> String {
     )
 }
 
+/// Start-up: deletes what an install interrupted by a crash or power cut left in `dir` (the
+/// installer, its part file and curl's header file; nothing else). No install runs yet then.
+/// Returns how many files were removed.
+pub fn sweep_leftovers(dir: &Path) -> usize {
+    [
+        FILE_NAME.to_owned(),
+        format!("{FILE_NAME}.part"),
+        format!("{FILE_NAME}.headers"),
+    ]
+    .iter()
+    .map(|name| dir.join(name))
+    .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
+    .filter(|p| std::fs::remove_file(p).is_ok())
+    .count()
+}
+
+/// The download grew past [`MAX_BYTES`].
+fn too_large() -> String {
+    "The download from ollama.com was larger than any Ollama installer should be, so it was stopped and deleted. Nothing was installed. Try again later, or download Ollama yourself from ollama.com.".to_owned()
+}
+
 fn remove(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
@@ -166,6 +203,7 @@ impl Installer {
             dir,
             publisher: signature::OLLAMA,
             runner: Arc::new(VisibleRunner),
+            max_bytes: MAX_BYTES,
             #[cfg(test)]
             local_http: false,
             running: Mutex::new(None),
@@ -190,6 +228,13 @@ impl Installer {
         }
     }
 
+    /// Tests only: a smaller size limit.
+    #[cfg(test)]
+    pub fn with_max_bytes(mut self, max: u64) -> Self {
+        self.max_bytes = max;
+        self
+    }
+
     pub fn part_path(&self) -> PathBuf {
         self.dir.join(format!("{FILE_NAME}.part"))
     }
@@ -208,8 +253,9 @@ impl Installer {
         remove(&self.file_path());
     }
 
-    fn curl_command(&self) -> Command {
+    pub(crate) fn curl_command(&self) -> Command {
         let mut c = Command::new(&self.curl);
+        plain_env(&mut c);
         // `-q` must come first: no .curlrc.
         c.arg("-q");
         #[cfg(test)]
@@ -237,7 +283,7 @@ impl Installer {
             "60",
             "--max-filesize",
         ])
-        .arg(MAX_BYTES.to_string())
+        .arg(self.max_bytes.to_string())
         .arg("--dump-header")
         .arg(self.headers_path())
         .arg("--output")
@@ -352,13 +398,18 @@ impl Installer {
                 ));
                 cancel.store(true, Ordering::Release);
             }
+            // Without a Content-Length curl can't apply --max-filesize up front: watch the file.
+            let received = std::fs::metadata(self.part_path()).map_or(0, |m| m.len());
+            if too_big.is_none() && received > self.max_bytes {
+                too_big = Some(too_large());
+                cancel.store(true, Ordering::Release);
+            }
             if cancel.load(Ordering::Acquire) {
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
             }
             if last_sent.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) {
-                let received = std::fs::metadata(self.part_path()).map_or(0, |m| m.len());
                 progress(json!({"phase": "downloading", "received": received, "total": total}));
                 last_sent = Some(Instant::now());
             }
@@ -384,9 +435,16 @@ impl Installer {
                 ],
             );
             remove(&self.part_path());
+            if status.code() == Some(63) {
+                return Err(too_large());
+            }
             return Err(curl_failure(status.code(), last_status(&headers)));
         }
         let received = std::fs::metadata(self.part_path()).map_or(0, |m| m.len());
+        if received > self.max_bytes {
+            remove(&self.part_path());
+            return Err(too_large());
+        }
         progress(json!({"phase": "checking", "received": received, "total": received}));
         std::fs::rename(self.part_path(), self.file_path())
             .map_err(|e| format!("Observatory could not finish the download: {e}."))?;
