@@ -138,7 +138,15 @@ stats.
 the setup's system check: it starts `ollama serve` as a child in its own Job Object, stops only
 what it started (an outside Ollama is only told to unload), and asks Ollama to download a model
 after a labelled click. The setup wizard's UI is in `app/ui/js/setup/`; every outside link is in
-`app/ui/js/setup/links.js`.
+`app/ui/js/setup/links.js`. Since S8b it checks `ollama.exe`'s Authenticode signature
+(publisher pinned to Ollama Inc., `observatory_core::signature`) before every start, and can
+download and run Ollama's installer (`local_ai/install.rs`, Windows' own `curl.exe`) after the
+same check.
+
+[`updates/`](../app/src-tauri/src/updates/mod.rs) (S8b) checks GitHub for a newer Observatory
+through `tauri-plugin-updater`, from Rust only (the page has no `updater:*` permission), by the
+`updates.mode` setting, and installs a minisign-verified installer in NSIS update mode after the
+owner says so. What a check sends is in the module docs and the contract's "Stage S8b".
 
 ## The event log and the log file
 

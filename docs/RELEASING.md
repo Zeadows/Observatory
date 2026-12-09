@@ -301,13 +301,7 @@ With signing configured the bundler also signs the uninstaller and the NSIS plug
 identifier `com.zead.observatory` and the product name unchanged forever: the data folder,
 single-instance mutex, uninstall key and shortcut identity all derive from them.
 
-**Signed updates.** An in-app updater would use `tauri-plugin-updater` (a new crate: needs the
-owner's approval), a minisign key pair (`cargo tauri signer generate`; losing the private key means
-installed copies can never update again; never commit it), `createUpdaterArtifacts: true`, the
-public key in `tauri.conf.json` and an HTTPS endpoint. It makes the app contact the internet,
-which conflicts with the local-first principle, so if it is ever added it should be a manual
-"Check for updates" button, off by default and shown in the transparency log. Until then:
-versioned installers with `SHA256SUMS.txt`.
+**Signed updates.** Built in S8b: see section 13.
 
 ## 12. CI
 
@@ -328,3 +322,83 @@ Third-party actions are pinned to full commit SHAs (looked up 2026-12-09):
 
 To update one, look up the new tag's commit (`https://api.github.com/repos/<owner>/<repo>/commits/<tag>`),
 prefer a release at least two weeks old, and change the SHA and the comment together.
+
+## 13. Signed updates (S8b)
+
+Observatory checks `https://github.com/Zeadows/Observatory-releases/releases/latest/download/latest.json`
+(`app/src-tauri/src/updates/mod.rs` `ENDPOINT`) and installs only an installer whose minisign
+signature matches the public key in `tauri.conf.json` (`plugins.updater.pubkey`, key ID
+`FED2AEFFE05C5DF1`). The private key is the owner's alone: agents never read, copy or print it.
+**Losing it means installed copies can never update again** (they would need a manual install
+of a build with a new key). Keep a backup of the key file and its password somewhere safe.
+
+The page never talks to the plugin (no `updater:*` permission); Observatory's own `updates_*`
+commands do, from Rust.
+
+### What the owner does at release time
+
+1. Do sections 2 (version), 3 (gate) and 7.1 (release notes `docs/releases/vX.Y.Z.md`, with a
+   `## What changed` section: its text becomes the notes shown in the app before installing).
+2. In a new PowerShell window, for this one build only:
+
+   ```
+   $env:TAURI_SIGNING_PRIVATE_KEY_PATH = "$env:USERPROFILE\.tauri\observatory-updater.key"
+   $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = '<the key password>'
+   powershell -ExecutionPolicy Bypass -File scripts\publish-release.ps1 -Build
+   ```
+
+   It builds with `--config app\src-tauri\tauri.updater.conf.json` (the release-only overlay that
+   turns on `bundle.createUpdaterArtifacts`; the normal config leaves it off so every keyless
+   build and the gate keep working), passes the key path to the Tauri CLI as
+   `TAURI_SIGNING_PRIVATE_KEY`, runs `scripts\check-installer.ps1` and `scripts\checksums.ps1`,
+   and writes `latest.json` next to the installer. It prints the `gh release create` command it
+   would run. Nothing is sent. Close the window afterwards (the password was only in it).
+3. Check the output: `target\release\bundle\nsis\` holds `Observatory_X.Y.Z_x64-setup.exe`, its
+   `.sig`, `SHA256SUMS.txt` and `latest.json` (version, notes, `pub_date`, and
+   `platforms.windows-x86_64` with the signature and the release URL).
+4. Install it over the current version on a test PC (or the Sandbox) once by hand.
+5. Publish (needs `gh auth login` once, with rights on `Zeadows/Observatory-releases`; the repo
+   needs at least one commit so a tag can be made):
+
+   ```
+   powershell -ExecutionPolicy Bypass -File scripts\publish-release.ps1 -Publish
+   ```
+
+   This runs `gh release create vX.Y.Z --repo Zeadows/Observatory-releases --title "Observatory
+   X.Y.Z" --notes-file docs\releases\vX.Y.Z.md` with the installer, `.sig`, `latest.json` and
+   `SHA256SUMS.txt`. GitHub marks it as the latest release, which is what
+   `/releases/latest/download/latest.json` points at, so every copy with checks on sees it at its
+   next start. Agents never run `-Publish`.
+6. Tag the source commit as in section 7.
+
+`scripts\test-publish-release.ps1` (part of the gate) tests the dry run with a stand-in
+installer and the test signature: `latest.json`, `SHA256SUMS.txt`, every refusal, and that the
+script only checks and passes on the key variables.
+
+### How an update installs (NSIS update mode)
+
+"Restart and update" (only after a download whose signature matched):
+
+1. Observatory runs its orderly shutdown (`orderly_shutdown` in `main.rs`: sampler, chats,
+   Local AI per "Stop local AI when Observatory closes") through the plugin's `on_before_exit`.
+2. The plugin writes the installer to a temporary file and starts it with
+   `/P /R /UPDATE` (`plugins.updater.windows.installMode: "passive"`: a progress window, no
+   questions), then Observatory exits.
+3. In `/UPDATE` mode tauri-bundler 2.11.0's template skips the "reinstall" page and does **not**
+   run the old uninstaller, so our uninstall hooks (`nsis/hooks.nsh`) and the "Delete app data"
+   box never appear: the data folder (`%APPDATA%\com.zead.observatory`) is never touched. The
+   files are written over the old ones in the same folder; shortcuts are not recreated (the old
+   ones still point at the same exe); the WebView2 step is skipped (it was done by the first
+   install). If Observatory were still running, passive mode closes it through the Restart
+   Manager without asking.
+4. `/R` starts Observatory again when the installer finishes.
+
+No hook changes were needed: `check-installer.ps1` and `test-installer-safety.ps1` already
+cover the in-place (upgrade) path, including `/UPDATE` with `/DELETEAPPDATA` deleting nothing.
+
+### Rotating the key (only if it is lost or leaked)
+
+`cargo tauri signer generate -w <new key file>`; put the new public key in `tauri.conf.json` and
+`updates/mod.rs` (`PUBKEY`; a test checks they match); release. Copies with the old key cannot
+verify the new release: their owners must install it by hand once.
+
