@@ -85,21 +85,24 @@ Decisions D1, D8 and D13; contract doc section "Stage S1b".
 Decisions D4–D7, D22, D23. Full write-up: `docs/RELEASING.md` (section 8 is the installer design).
 - **Upgrades never delete data.** `app/src-tauri/nsis/hooks.nsh` (bundle.windows.nsis.installerHooks,
   no custom template). When an installer replaces this version it runs the installed
-  `uninstall.exe` with `_?=` (in place); the uninstaller detects that (`$EXEDIR == $INSTDIR`, NSIS
-  never runs an uninstaller in place otherwise) and acts like `/UPDATE`: no confirmation page, no
-  delete box, data and shortcuts kept. Protects upgrades *from* this build on.
+  `uninstall.exe` with `_?=` (in place); the uninstaller detects that and acts like `/UPDATE`: no
+  confirmation page, no delete box, data and shortcuts kept. Protects upgrades *from* this build on.
+  Detection rule since the review fixes: only a run from NSIS's own `%TEMP%\~nsuN.tmp` copy is a
+  normal uninstall; anything else (paths normalised, junctions followed, or unrecognised) is in place.
 - **D5 delete box kept**, unticked, new text "Also delete my chats and settings (cannot be undone)"
   (`nsis/English.nsh`, customLanguageFiles). The hook clears the template's flag so its `RmDir /r`
   never runs and deletes through `ObsRemoveDataFolder` (`nsis/data-safety.nsh`): refuses links,
   reparse points, unreadable entries, odd paths, and names the folder to delete by hand.
-  `scripts/test-installer-safety.ps1`: 22 headless cases (temp folders, real junctions; symbolic
-  links skipped, this user may not create them) plus the real hooks in a harness.
+  `scripts/test-installer-safety.ps1`: 40 headless cases (temp folders, real junctions, a temp HKCU
+  key; symbolic links skipped, this user may not create them) including the real hooks in a harness.
 - **D4: kept `%LOCALAPPDATA%\Observatory`.** `/S` installs have no hook point early enough;
   reasons in RELEASING §8.
-- **D6:** downloadBootstrapper kept and stated in config. Found (not tested): the stock template
-  downloads the bootstrapper with NSISdl, which is plain-HTTP only, and runs it unverified; `pv`
-  `0.0.0.0` counts as installed. Recommendation `embedBootstrapper` (owner's call, one online
-  build). Offline variant: RELEASING §9.
+- **D6: `embedBootstrapper`** (lead decision in the S4 review; the stock download mode uses NSISdl,
+  plain HTTP only, and runs the file unverified). The bundler fetched Microsoft's bootstrapper once
+  over HTTPS into `%LOCALAPPDATA%\tauri`; source, SHA-256 and signer are in RELEASING §9, and
+  `check-installer.ps1` fails unless it carries a valid Microsoft signature. A hook section repairs
+  a runtime registered as `0.0.0.0` (stock counts it as installed) before the stock WebView2 section;
+  the decision is tested, running the bootstrapper is not (needs a PC without a working runtime).
 - **D7:** version only in `[workspace.package]`; `tauri.conf.json` has none
   (`src/release_tests.rs` checks). `THIRD-PARTY-LICENSES.txt` (39 distinct texts, copyright lines,
   pdf.js) ships with the installer; `scripts/update-third-party.ps1` regenerates it and the notices
@@ -113,7 +116,26 @@ Decisions D4–D7, D22, D23. Full write-up: `docs/RELEASING.md` (section 8 is th
   make every local offline build fail until the owner installs a toolchain named `1.100.1` (§1).
   Local equivalent: `scripts/check.ps1`.
 - **D23:** `tools/sandbox/` (`observatory-test.wsb`, `CHECKLIST.md`, synthetic `fixtures/`,
-  `prepare-kit.ps1`). The owner runs it; nothing was started.
+  `prepare-kit.ps1`, `commands/`). The owner runs it; nothing was started. Every command step of the
+  checklist is a double-click `.cmd` in the kit's `commands\` folder (the Sandbox has no clipboard).
+
+**2026-12-09: S4 review fixes** (coordinator's verdict: merge after these).
+- In-place detection normalises both paths (full, long, no trailing backslash, case-insensitive)
+  and also compares final paths through junctions. The asked-for "`_?=` on the command line"
+  fallback cannot work: NSIS cuts `_?=` off `$CMDLINE` before any code runs (the harness records
+  `$CMDLINE` to show it). Instead only NSIS's temp copy counts as a normal uninstall and anything
+  unrecognised fails safe (keeps data). Tested: trailing backslash, letter case, 8.3 names both ways,
+  launch through a junction, a copy elsewhere.
+- Folder listing uses FindFirstFileW/FindNextFileW and refuses on any error except
+  ERROR_NO_MORE_FILES (tested with a forced error build and a folder the user may not list).
+- The registry keys are removed even when a data folder is refused: documented (RELEASING §8,
+  CHECKLIST 10.8), no code change.
+- `build.rs` no longer copies the source's modification time into `gen/ui`; a rewritten file gets
+  the current time, so restored older content is always re-embedded (verified: restore with git,
+  rebuild, staged copy updated; builds settle after one extra script run). Residual, as before S4:
+  Cargo only reruns the script when an `app/ui` file's time is newer, so a file put back with an
+  older time needs a touch.
+- D6 switched to `embedBootstrapper` plus the `0.0.0.0` repair hook (see D6 above).
 
 
 **2026-12-09: unified app under way.** The owner approved the unified architecture (Tauri 2,
@@ -509,7 +531,8 @@ the review and addendum on `unified-architecture` were approved on 2026-12-09.
 - **Installer built 2026-12-09** after the clean-up: `cargo tauri build --bundles nsis -- --locked --offline`
   from `app/src-tauri` gives `target/release/bundle/nsis/Observatory_0.0.1_x64-setup.exe` (4.33 MiB;
   per-user, publisher zead, ships LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-NOTICES.md). Not installed
-  or run by an agent. S4 rebuilt it with the hooks and THIRD-PARTY-LICENSES.txt (see the S4 entry).
+  or run by an agent. S4 rebuilt it with the hooks and THIRD-PARTY-LICENSES.txt (see the S4 entry);
+  since the review fixes it embeds the WebView2 bootstrapper (6.18 MiB).
 - **Waiting on the owner:** the first chat against the real Ollama, and a look at the real window
   (every screen since Phase 2 was checked only in the preview bundle and the hidden self-tests).
 - **Small leftovers:** some width `@media` rules still overlap the width classes; typed errors in Rust (start from
