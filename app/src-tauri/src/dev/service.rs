@@ -9,7 +9,9 @@
 //! server; here the page reads them ([`pdf_bytes`] hands it the bytes of a PDF inside the
 //! allowed folders, and [`attach`] takes the text it read, as the upload command does).
 
-use crate::dev::policy::{Refused, check_folder_to_allow, is_secret_name, resolve_allowed};
+use crate::dev::policy::{
+    OpenFail, Refused, check_folder_to_allow, is_secret_name, open_allowed, resolve_allowed,
+};
 use crate::dev::tools::name_order;
 use crate::settings::service::{body_object, only_keys, text};
 use crate::uploads::service::{PdfText, read_attachment, too_big};
@@ -17,7 +19,6 @@ use observatory_chats::{
     Format, JsonValue, MAX_UPLOAD_BYTES, Settings, SettingsStore, UploadStore, detect_format,
 };
 use serde_json::{Value, json};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// LOCAL's `MAX_FOLDERS`.
@@ -41,6 +42,13 @@ fn io_text(e: &std::io::Error, path: &Path) -> String {
     }
 }
 
+fn open_text(e: OpenFail, path: &Path) -> String {
+    match e {
+        OpenFail::Refused(r) => r.0,
+        OpenFail::Io(e) => io_text(&e, path),
+    }
+}
+
 fn public(settings: &Settings) -> Value {
     crate::settings::service::public_with_refused(settings)
 }
@@ -55,13 +63,6 @@ fn allowed(settings: &SettingsStore) -> Result<Vec<String>, String> {
     Ok(crate::dev::policy::usable_folders(
         &crate::settings::service::stored_folders(&s),
     ))
-}
-
-/// Never shown or attached: links, hidden or system items and cloud placeholders.
-fn is_private(meta: &fs::Metadata) -> bool {
-    crate::win_fs::is_link(meta)
-        || crate::win_fs::is_hidden_or_system(meta)
-        || crate::win_fs::is_offline(meta)
 }
 
 /// LOCAL's `POST /api/dev/folders/add {path}`. Returns `{settings, added}`.
@@ -128,25 +129,22 @@ pub fn browse(settings: &SettingsStore, requested: Option<&str>) -> Result<Value
         return Ok(json!({ "path": null, "parent": null, "entries": entries }));
     };
     let place = resolve_allowed(&folders, requested).map_err(refused)?;
+    // Opened once and checked by handle (03 F6); the listing comes from the same handle.
+    let opened = open_allowed(&place).map_err(|e| open_text(e, &place.abs))?;
     let dir = place.abs;
-    let st = fs::metadata(&dir).map_err(|e| io_text(&e, &dir))?;
-    if !st.is_dir() {
+    if !opened.dir {
         return Err("That is a file, not a folder.".to_owned());
     }
     let mut entries: Vec<(bool, String, PathBuf, Option<u64>)> = Vec::new();
-    for e in fs::read_dir(&dir).map_err(|e| io_text(&e, &dir))? {
-        let Ok(e) = e else { continue };
-        let Ok(meta) = fs::symlink_metadata(e.path()) else {
-            continue;
-        };
-        if is_private(&meta) {
+    for e in crate::win_fs::list_dir(&opened).map_err(|e| io_text(&e, &dir))? {
+        if e.is_private() {
             continue;
         }
-        let name = e.file_name().to_string_lossy().into_owned();
-        if meta.is_dir() && !is_secret_name(&name, true) {
-            entries.push((true, name, e.path(), None));
-        } else if meta.is_file() && !is_secret_name(&name, false) {
-            entries.push((false, name, e.path(), Some(meta.len())));
+        let path = dir.join(&e.name);
+        if e.dir && !is_secret_name(&e.name, true) {
+            entries.push((true, e.name, path, None));
+        } else if !e.dir && !is_secret_name(&e.name, false) {
+            entries.push((false, e.name, path, Some(e.size)));
         }
     }
     entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| name_order(&a.1, &b.1)));
@@ -177,27 +175,27 @@ pub fn browse(settings: &SettingsStore, requested: Option<&str>) -> Result<Value
 /// the upload limit. Returns its path and bytes.
 fn read_allowed_file(folders: &[String], requested: &Value) -> Result<(PathBuf, Vec<u8>), String> {
     text(requested, "Path", 1000, false)?;
-    let abs = resolve_allowed(folders, requested.as_str().unwrap_or_default())
-        .map_err(refused)?
-        .abs;
-    let st = fs::symlink_metadata(&abs).map_err(|e| io_text(&e, &abs))?;
-    if !st.is_file() || is_private(&st) {
+    let place =
+        resolve_allowed(folders, requested.as_str().unwrap_or_default()).map_err(refused)?;
+    // Opened once; the checks below are on the open handle and the bytes come from it (03 F6).
+    let mut opened = open_allowed(&place).map_err(|e| open_text(e, &place.abs))?;
+    let abs = place.abs;
+    if opened.dir || opened.link || opened.hidden_or_system || opened.offline {
         return Err("That is not a file.".to_owned());
     }
-    if st.len() > MAX_UPLOAD_BYTES as u64 {
+    let max = MAX_UPLOAD_BYTES as u64;
+    if opened.size > max {
         return Err(too_big());
     }
-    match crate::win_fs::hard_link_count(&abs) {
-        Ok(1) => {}
-        Ok(_) => {
-            return Err(format!(
-                "Refused: {} is a hard link (it may be a file outside the allowed folders), so it is never read.",
-                abs.display()
-            ));
-        }
-        Err(e) => return Err(io_text(&e, &abs)),
+    if opened.links != 1 {
+        return Err(format!(
+            "Refused: {} is a hard link (it may be a file outside the allowed folders), so it is never read.",
+            abs.display()
+        ));
     }
-    let bytes = fs::read(&abs).map_err(|e| io_text(&e, &abs))?;
+    let bytes = crate::dev::tools::read_capped(&mut opened, max)
+        .map_err(|e| io_text(&e, &abs))?
+        .ok_or_else(too_big)?;
     Ok((abs, bytes))
 }
 

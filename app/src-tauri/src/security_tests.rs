@@ -619,27 +619,22 @@ fn import_report_names_every_folder_and_shows_the_start_of_the_prompt() {
     assert_eq!(here.max_lookups(), 10);
 }
 
-/// A junction at `link` to `target` (no special privilege needed). False when it can't be made.
-fn junction(link: &Path, target: &Path) -> bool {
-    std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
 #[test]
 fn import_never_follows_links() {
+    use crate::test_support::{file_symlink_or_skip, junction_or_skip};
     let tmp = TempDir::new();
     let elsewhere = tmp.0.join("elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();
     let source = tmp.0.join("LOCAL").join("data");
     fs::create_dir_all(&source).unwrap();
-    if !junction(&source.join("chats"), &elsewhere)
-        || !junction(&source.join("uploads"), &elsewhere)
+    // A failure instead of a skip under OBSERVATORY_REQUIRE_SYMLINK_TESTS=1.
+    if !junction_or_skip(&source.join("chats"), &elsewhere, "import: chats junction")
+        || !junction_or_skip(
+            &source.join("uploads"),
+            &elsewhere,
+            "import: uploads junction",
+        )
     {
-        println!("SKIPPED: could not make a junction here");
         return;
     }
     let data = tmp.0.join("observatory");
@@ -661,21 +656,22 @@ fn import_never_follows_links() {
             report[part]
         );
     }
-    // A link to a chat file inside a real folder: skipped as damaged (file symlinks need a
-    // privilege, so this part may not run).
+    // A link to a chat file inside a real folder: skipped as damaged. File symlinks need
+    // Windows Developer Mode or a privilege; without them this part is skipped, except under
+    // OBSERVATORY_REQUIRE_SYMLINK_TESTS=1, where it fails.
     let real_chats = tmp.0.join("LOCAL2").join("chats");
     fs::create_dir_all(&real_chats).unwrap();
     let target = elsewhere.join("x.json");
     fs::write(&target, "{}").unwrap();
-    if std::os::windows::fs::symlink_file(&target, real_chats.join("aaaaaaaaaaaaaaaaaaaaaaaa.json"))
-        .is_ok()
-    {
+    if file_symlink_or_skip(
+        &target,
+        &real_chats.join("aaaaaaaaaaaaaaaaaaaaaaaa.json"),
+        "import: chat file symlink",
+    ) {
         let store = ChatStore::open(tmp.0.join("o2")).unwrap();
         let r = store.import_dry_run(&real_chats).unwrap();
         assert_eq!(r.skipped_damaged.len(), 1);
         assert!(r.skipped_damaged[0].reason.contains("link"));
-    } else {
-        println!("file symlink part SKIPPED: no privilege to make one");
     }
 }
 
