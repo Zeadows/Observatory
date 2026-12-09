@@ -187,3 +187,27 @@ test('the VRAM card says why it is empty, like the GPU card', () => {
   assert.equal(gpuView({ state: 'unavailable' }).vramDetail, 'No VRAM readings: no GPU found');
   assert.equal(gpuView({ state: 'starting' }).vramDetail, 'Looking for an NVIDIA GPU');
 });
+
+test('Monitor card errors say what failed, why and that they retry by themselves', async () => {
+  const { loadedErrorText } = await import('../js/pages/loadedfmt.js');
+  assert.equal(loadedErrorText('Ollama is not running. (os error 10061)'),
+    'Couldn\'t ask Ollama which models are loaded. Ollama is not running. If Ollama is not running, start it; this card checks again every 5 s.');
+});
+
+test('no page code puts a raw error object into text (S6b wording rules)', async () => {
+  const { readdirSync, readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const root = fileURLToPath(new URL('../js/', import.meta.url));
+  const files = [];
+  const walk = (dir) => {
+    for (const d of readdirSync(dir, { withFileTypes: true })) {
+      if (d.isDirectory()) walk(join(dir, d.name));
+      else if (d.name.endsWith('.js') && !d.name.startsWith('selftest') && d.name !== 'errorfmt.js') files.push(join(dir, d.name)); // errorfmt is the cleaner
+    }
+  };
+  walk(root);
+  const raw = /\$\{\s*(?:err|error|e|reason)\s*\}|\$\{\s*(?:err|e)\.message\s*\}|\$\{\s*String\((?:err|e)\)\s*\}/;
+  const offenders = files.filter((f) => raw.test(readFileSync(f, 'utf8'))).map((f) => f.slice(root.length));
+  assert.deepEqual(offenders, [], 'pass errors through plainError / errorText / failedTo (js/errorfmt.js)');
+});

@@ -8,7 +8,7 @@ import { el, setText } from '../dom.js';
 import { button } from '../settings/ui.js';
 import { confirmDialog, toast } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
-import { untilUnloadText, vramText } from './loadedfmt.js';
+import { untilUnloadText, vramText, loadedErrorText } from './loadedfmt.js';
 
 export const REFRESH_MS = 5000;
 
@@ -111,7 +111,7 @@ export function startLoadedCard(api, page = document.querySelector('.page[data-p
       if (mine !== seq) return;
       models = [];
       render();
-      showEmpty(`Couldn't ask Ollama what is loaded: ${errorText(err)}`, 'error');
+      showEmpty(loadedErrorText(err), 'error');
     }
     setText(checked, `Checked ${new Date().toLocaleTimeString('en-GB')} · every 5 s while shown`);
   }

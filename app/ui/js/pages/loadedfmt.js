@@ -1,5 +1,12 @@
 // Text for the Monitor's "Loaded models" card. Pure: runs under `node --test`.
 
+import { failedTo } from '../errorfmt.js';
+
+/** The card's line when Ollama cannot be asked: what, why, and that it tries again by itself. */
+export function loadedErrorText(err) {
+  return `${failedTo('ask Ollama which models are loaded', err)} If Ollama is not running, start it; this card checks again every 5 s.`;
+}
+
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
 

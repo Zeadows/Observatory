@@ -6,6 +6,7 @@
 
 import { el, setText, setHidden } from '../dom.js';
 import { filterChoices, eventRows, mergeEvents, emptyText } from './eventsfmt.js';
+import { failedTo } from '../errorfmt.js';
 
 export const REFRESH_MS = 3000;
 
@@ -99,7 +100,7 @@ export function startEventsCard(invoke, page = document.querySelector('.page[dat
       droppedCount = typeof got?.dropped === 'number' ? got.dropped : droppedCount;
       setText(checked, `Checked ${new Date().toLocaleTimeString('en-GB')} · this session only`);
     } catch (err) {
-      setText(checked, `Couldn't read the events: ${typeof err === 'string' ? err : err?.message ?? err}`);
+      setText(checked, `${failedTo('read the events', err)} Trying again in 3 s.`);
     }
     render();
   }
