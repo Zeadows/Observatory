@@ -7,7 +7,7 @@
 ;   test.exe /MODE=uninstaller /OUT=<folder>
 ;       writes <folder>\uninstall.exe
 ;   uninstall.exe /S /OUT=<result file> [_?=<folder>]
-;       writes "<in place 0 or 1>|<$EXEDIR>|<$INSTDIR>"
+;       writes "<in place 0 or 1>|<$EXEDIR>|<$INSTDIR>|<$CMDLINE>"
 
 Unicode true
 Target x86-unicode
@@ -61,6 +61,6 @@ Section Uninstall
   Call un.ObsIsInPlaceUninstall
   Pop $Status
   FileOpen $Handle $Out w
-  FileWriteUTF16LE $Handle "$Status|$EXEDIR|$INSTDIR"
+  FileWriteUTF16LE $Handle "$Status|$EXEDIR|$INSTDIR|$CMDLINE"
   FileClose $Handle
 SectionEnd

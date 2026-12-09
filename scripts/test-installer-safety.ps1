@@ -85,10 +85,19 @@ if ($compileExit -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
     $log | Write-Host
     Write-Error 'makensis failed to compile the test harness (warnings count as errors).'
 }
+# The same harness with every FindNextFileW forced to fail with ERROR_ACCESS_DENIED (5), to prove
+# the walk fails closed. The define exists only in test builds.
+$exeFindNextFails = Join-Path $root 'data-safety-test-findnext.exe'
+$ErrorActionPreference = 'Continue'
+$log = & $makensis -V2 -WX -INPUTCHARSET UTF8 "/DOUTFILE=$exeFindNextFails" "/DOBS_NSIS_DIR=$nsisDir" '/DOBS_TEST_FORCE_FINDNEXT_ERROR=5' $nsi 2>&1
+$compileExit = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($compileExit -ne 0) { $log | Write-Host; Write-Error 'makensis failed to compile the FindNext test harness.' }
+$script:removeExe = $exe
 
 function Invoke-Remove([string]$target, [string]$expectedLeaf = $leaf) {
     $out = Join-Path $root ('result-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.txt')
-    $p = Start-Process -FilePath $exe -ArgumentList @('/MODE=remove', "/TARGET=$target", "/LEAF=$expectedLeaf", "/OUT=$out") -Wait -PassThru -WindowStyle Hidden
+    $p = Start-Process -FilePath $script:removeExe -ArgumentList @('/MODE=remove', "/TARGET=$target", "/LEAF=$expectedLeaf", "/OUT=$out") -Wait -PassThru -WindowStyle Hidden
     if ($p.ExitCode -ne 0) { return @('error', "exit code $($p.ExitCode)") }
     if (-not (Test-Path -LiteralPath $out)) { return @('error', 'no result file') }
     $text = [IO.File]::ReadAllText($out, [Text.Encoding]::Unicode).TrimStart([char]0xFEFF)
@@ -197,37 +206,67 @@ try {
     try { Test-Case 'locked file is reported as partial' $d 'partial' @($lockedFile) @((Join-Path $d 'settings.json')) }
     finally { $handle.Dispose() }
 
-    # 11. Upgrade detection: in place only with _?= (how the installer's reinstall page runs it).
+    # 10b. Listing failures fail closed.
+    $c = Join-Path $root 'findnext'; $d = Join-Path $c $leaf; New-FileTree $d
+    $script:removeExe = $exeFindNextFails
+    Test-Case 'FindNext error (forced, access denied) is refused' $d 'refused' @((Join-Path $d 'settings.json'), (Join-Path $d 'chats\c1.json')) @()
+    $script:removeExe = $exe
+    $c = Join-Path $root 'unlistable'; $d = Join-Path $c $leaf; New-FileTree $d
+    $locked = Join-Path $d 'chats'
+    $who = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $r = Invoke-Cmd @('icacls', $locked, '/deny', "${who}:(RD)")
+    if ($r[0] -eq 0) {
+        try { Test-Case 'folder that cannot be listed is refused' $d 'refused' @((Join-Path $d 'settings.json')) @() }
+        finally { $null = Invoke-Cmd @('icacls', $locked, '/remove:d', $who) }
+    } else {
+        Write-Result 'folder that cannot be listed is refused' 'SKIPPED' "icacls failed: $($r[1])"
+    }
+
+    # 11. Upgrade detection (see OBS_UPGRADE_DETECT_FUNCTION in data-safety.nsh).
     $inst = Join-Path $root 'inst'; New-Item -ItemType Directory -Path $inst | Out-Null
     $p = Start-Process -FilePath $exe -ArgumentList @('/MODE=uninstaller', "/OUT=$inst") -Wait -PassThru -WindowStyle Hidden
     $un = Join-Path $inst 'uninstall.exe'
+    $script:detectIndex = 0
+    function Invoke-Detect([string]$name, [string]$exePath, [string[]]$extra, [string]$expected) {
+        $script:detectIndex++
+        $out = Join-Path $root ("detect-$($script:detectIndex).txt")
+        Start-Process -FilePath $exePath -ArgumentList (@('/S', "/OUT=$out") + $extra) -Wait -WindowStyle Hidden | Out-Null
+        # Without _?= the stub copies itself to %TEMP% and exits at once; wait for the copy.
+        for ($i = 0; $i -lt 100 -and -not (Test-Path -LiteralPath $out); $i++) { Start-Sleep -Milliseconds 100 }
+        Start-Sleep -Milliseconds 300
+        if (-not (Test-Path -LiteralPath $out)) { Write-Result "detect: $name" 'FAIL' 'no result file'; return }
+        $t = [IO.File]::ReadAllText($out, [Text.Encoding]::Unicode).TrimStart([char]0xFEFF)
+        $problems = @()
+        if (-not $t.StartsWith("$expected|")) { $problems += "expected $expected" }
+        if ($t.Split('|')[3] -like '*_?=*') { $problems += '$CMDLINE unexpectedly contains _?=' }
+        if ($problems.Count -eq 0) { Write-Result "detect: $name" 'PASS' $t } else { Write-Result "detect: $name" 'FAIL' (($problems -join '; ') + ": $t") }
+    }
     if ($p.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $un)) {
         Write-Result 'uninstaller written' 'FAIL' "exit $($p.ExitCode)"
     } else {
-        $outNormal = Join-Path $root 'un-normal.txt'
-        Start-Process -FilePath $un -ArgumentList @('/S', "/OUT=$outNormal") -Wait -WindowStyle Hidden | Out-Null
-        # The stub copies itself to %TEMP% and exits at once; wait for the copy to finish.
-        for ($i = 0; $i -lt 100 -and -not (Test-Path -LiteralPath $outNormal); $i++) { Start-Sleep -Milliseconds 100 }
-        Start-Sleep -Milliseconds 300
-        if (Test-Path -LiteralPath $outNormal) {
-            $t = [IO.File]::ReadAllText($outNormal, [Text.Encoding]::Unicode).TrimStart([char]0xFEFF)
-            if ($t.StartsWith('0|')) { Write-Result 'normal uninstall is not "in place"' 'PASS' $t }
-            else { Write-Result 'normal uninstall is not "in place"' 'FAIL' $t }
+        Invoke-Detect 'normal uninstall (NSIS temp copy) is not in place' $un @() '0'
+        Invoke-Detect 'started with _?= is in place' $un @("_?=$inst") '1'
+        Invoke-Detect '_?= with a trailing backslash is in place' $un @("_?=$inst\") '1'
+        Invoke-Detect '_?= in different letter case is in place' $un @("_?=$($inst.ToUpperInvariant())") '1'
+
+        $r = Invoke-Cmd @('for', '%I', 'in', "(`"$inst`")", 'do', '@echo', '%~sI')
+        $short = $r[1].Trim()
+        if ($r[0] -eq 0 -and $short -and $short -ne $inst) {
+            Invoke-Detect '8.3 short path to the uninstaller, long _?= is in place' (Join-Path $short 'uninstall.exe') @("_?=$inst") '1'
+            Invoke-Detect 'long path to the uninstaller, 8.3 short _?= is in place' $un @("_?=$short") '1'
         } else {
-            Write-Result 'normal uninstall is not "in place"' 'FAIL' 'no result file'
+            Write-Result 'detect: 8.3 short paths' 'SKIPPED' 'no 8.3 name on this volume'
         }
 
-        $outInPlace = Join-Path $root 'un-inplace.txt'
-        Start-Process -FilePath $un -ArgumentList @('/S', "/OUT=$outInPlace", "_?=$inst") -Wait -WindowStyle Hidden | Out-Null
-        if (Test-Path -LiteralPath $outInPlace) {
-            $t = [IO.File]::ReadAllText($outInPlace, [Text.Encoding]::Unicode).TrimStart([char]0xFEFF)
-            if ($t.StartsWith('1|')) { Write-Result 'uninstall started with _?= is "in place"' 'PASS' $t }
-            else { Write-Result 'uninstall started with _?= is "in place"' 'FAIL' $t }
-        } else {
-            Write-Result 'uninstall started with _?= is "in place"' 'FAIL' 'no result file'
-        }
+        $j = Join-Path $root 'inst-junction'
+        New-Junction $j $inst
+        Invoke-Detect 'started through a junction to the install folder is in place' (Join-Path $j 'uninstall.exe') @("_?=$inst") '1'
+
+        $other = Join-Path $root 'elsewhere-un'; New-Item -ItemType Directory -Path $other | Out-Null
+        Copy-Item -LiteralPath $un -Destination $other
+        Invoke-Detect 'unrecognised location with _?= counts as in place (fails safe)' (Join-Path $other 'uninstall.exe') @("_?=$inst") '1'
+        Invoke-Detect 'copy elsewhere started normally is not in place' (Join-Path $other 'uninstall.exe') @() '0'
     }
-
     # 12. The real hooks.nsh, around a stand-in for the template's delete block.
     $hooksExe = Join-Path $root 'hooks-test.exe'
     $ErrorActionPreference = 'Continue'
