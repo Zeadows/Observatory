@@ -31,6 +31,7 @@ export function newTurn(now = 0) {
     lookups: [],
     retries: [],
     overflow: null,
+    versions: null, // S6a: the chat's versions map, from `start` and `saved` (versionfmt.js)
   };
 }
 
@@ -54,6 +55,7 @@ export function applyEvent(turn, ev, now = 0) {
       turn.userMessage = ev.userMessage ?? null;
       turn.replacedId = ev.replacedId ?? null;
       turn.assistantId = ev.assistantId ?? null;
+      if (ev.versions && typeof ev.versions === 'object') turn.versions = ev.versions;
       changed.add('start');
       break;
     case 'turn_started':
@@ -131,6 +133,7 @@ export function applyEvent(turn, ev, now = 0) {
     case 'saved':
       turn.saved = ev.message ?? null;
       turn.summary = ev.chat ?? turn.summary;
+      if (ev.versions && typeof ev.versions === 'object') turn.versions = ev.versions;
       turn.phase = 'saved';
       changed.add('saved');
       break;

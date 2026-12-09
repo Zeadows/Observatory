@@ -538,7 +538,7 @@
   // Plays the scripted stream on `ch`: start, reasoning, Markdown text, turn_finished, saved.
   function play(c, ch, { userMessage, replacedId }) {
     const assistantId = msgId();
-    const events = [{ type: 'start', chat: summary(c), userMessage, replacedId, assistantId }, { type: 'turn_started' }];
+    const events = [{ type: 'start', chat: summary(c), userMessage, replacedId, assistantId, versions: versionsOf(c) }, { type: 'turn_started' }];
     if (has('retry') || has('retrywait')) {
       events.push({ type: 'retry', attempt: 1, max_attempts: 3, wait_ms: 1000, message: 'Ollama is busy, retrying (2 of 3)…' });
       if (has('retrywait')) events.push({ type: 'halt-retry' });
@@ -577,7 +577,7 @@
         ...(overflow ? { errorKind: 'context_overflow', errorDetail: overflow } : {}) };
       c.messages.push(message);
       c.updatedAt = iso(Date.now());
-      setTimeout(() => ch.onmessage({ type: 'saved', message, chat: summary(c) }), 20);
+      setTimeout(() => ch.onmessage({ type: 'saved', message, chat: summary(c), versions: versionsOf(c) }), 20);
     };
     // Several events per tick, so a screenshot taken soon after load already shows the state;
     // streams that do not halt are delivered in one go.
@@ -624,6 +624,56 @@
   }
 
   const reject = (msg) => Promise.reject(msg);
+
+  // ---- S6a: versions of a message (a small copy of observatory-chats/src/branches.rs) ----------
+  // The conversation shown is `messages`; earlier versions are kept as `branches`.
+  function forkAt(c, i) {
+    const moved = c.messages.splice(i);
+    let parent = c.messages[i - 1]?.id ?? null;
+    c.branches = c.branches ?? [];
+    for (const m of moved) {
+      c.branches.push({ parent, message: m });
+      parent = m.id;
+    }
+    if (!c.branches.length) delete c.branches;
+  }
+  function versionsOf(c) {
+    const out = {};
+    const list = c.branches ?? [];
+    const shown = new Set(c.messages.map((m) => m.id));
+    let parent = null;
+    for (const m of c.messages) {
+      const others = list.filter((b) => b.parent === parent && !shown.has(b.message.id)).map((b) => b.message);
+      if (others.length) {
+        const all = [...others, m].sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.id.localeCompare(b.id));
+        out[m.id] = { index: all.indexOf(m) + 1, count: all.length, ids: all.map((x) => x.id) };
+      }
+      parent = m.id;
+    }
+    return out;
+  }
+  function switchVersion(c, id) {
+    if (c.messages.some((m) => m.id === id)) return null;
+    const entry = (c.branches ?? []).find((b) => b.message.id === id);
+    if (!entry) return 'That version is no longer in this chat';
+    const at = entry.parent === null ? 0 : c.messages.findIndex((m) => m.id === entry.parent) + 1;
+    if (entry.parent !== null && at === 0) return "That version belongs to a part of the chat that isn't shown";
+    forkAt(c, at);
+    let next = entry;
+    while (next) {
+      c.branches.splice(c.branches.indexOf(next), 1);
+      c.messages.push(next.message);
+      const kids = c.branches.filter((b) => b.parent === next.message.id);
+      next = kids[kids.length - 1] ?? null;
+    }
+    if (!c.branches.length) delete c.branches;
+    return null;
+  }
+  function chatReply(c, busy = false, asking = null) {
+    const chat = c ? structuredClone(c) : null;
+    if (chat) delete chat.branches;
+    return { chat, busy, asking, versions: c ? versionsOf(c) : {} };
+  }
 
   // ---- S5 -----------------------------------------------------------------------------------
   const SUMMARY_TEXT = 'The user asked how Rust ownership works. The assistant explained that each value has one owner, '
@@ -726,7 +776,7 @@
           status: 'asking', askedAt: iso(Date.now() - 95e3), timeoutSecs: 300 }
           : askWaiting && c && askWaiting.chatId === c.id ? { id: askWaiting.id, tool: 'read_file', args: { path: 'crates/core/src/own.rs' }, status: 'asking', askedAt: iso(Date.now() - 12e3), timeoutSecs: 300 }
             : null;
-        const reply = { chat: c ? structuredClone(c) : null, busy, asking };
+        const reply = chatReply(c, busy, asking);
         if (c && c.id === readOnlyId()) reply.readOnly = READ_ONLY;
         return reply;
       }
@@ -873,6 +923,15 @@
         return store.delete(a.id);
       }
       case 'chat_stop': { const r = running.get(a.chatId); r?.cancel(); return Boolean(r); }
+      case 'chat_version_switch': {
+        const c = store.get(a.chatId);
+        if (!c) return reject('That chat no longer exists.');
+        if (running.has(c.id)) return reject('A reply is already being written in this chat');
+        if (c.id === readOnlyId()) return reject(READ_ONLY);
+        const problem = switchVersion(c, a.messageId);
+        if (problem) return reject(problem);
+        return chatReply(c);
+      }
       case 'chat_send': case 'chat_edit': case 'chat_regenerate': {
         if (has('reject')) return reject('No such model: qwen3:8b. Pick another model or install it with "ollama pull qwen3:8b".');
         let c = a.chatId ? store.get(a.chatId) : null;
@@ -888,12 +947,18 @@
         let userMessage = null;
         let replacedId = null;
         if (cmd === 'chat_edit') {
+          // S6a: any of your messages; it and what followed are kept as a version.
           const i = c.messages.findIndex((m) => m.id === a.messageId);
-          replacedId = c.messages[i + 1]?.id ?? null;
-          c.messages.splice(i);
+          if (i < 0) return reject('That message is no longer in this chat');
+          if (c.messages[i].role !== 'user') return reject('Only your own messages can be edited');
+          replacedId = a.messageId;
+          forkAt(c, i);
         }
         if (cmd === 'chat_regenerate') {
-          if (c.messages.at(-1)?.role === 'assistant') c.messages.pop();
+          if (c.messages.at(-1)?.role === 'assistant') {
+            replacedId = c.messages.at(-1).id;
+            forkAt(c, c.messages.length - 1);
+          }
         } else {
           userMessage = user(a.content, Date.now());
           const files = (a.attachments ?? []).map((id) => uploads.get(id)).filter(Boolean);

@@ -1,12 +1,12 @@
-// The Chat page's replies (pages/chat.js is the coordinator): running a turn (send, edit the
-// last message, regenerate), its stream events, stop, and watching a reply this page did not
-// start (one that was running before a reload).
+// The Chat page's replies (pages/chat.js is the coordinator): running a turn (send, edit one of
+// your messages, regenerate), its stream events, stop, switching between versions of a message
+// (S6a), and watching a reply this page did not start (one that was running before a reload).
 //
 // Live-view rule: stream events only update the turn's state; the reply is drawn at most once
 // per animation frame, and not at all while the page or the window is hidden or another chat
 // is shown. It catches up when it becomes visible.
 
-import { lastIndexOfRole, errorText } from './chatfmt.js';
+import { errorText } from './chatfmt.js';
 import { newTurn, applyEvent, isLive, measuredFirstToken, liveMessage, unsavedMessage } from './stream.js';
 import { attachmentIds } from './attachfmt.js';
 import { toast } from './dialog.js';
@@ -74,7 +74,7 @@ export function startTurns(ctx) {
         if (view === state.current) ctx.newChat();
       } else {
         reply.chat.messages = Array.isArray(reply.chat.messages) ? reply.chat.messages : [];
-        const fresh = ctx.makeView(reply.chat);
+        const fresh = ctx.makeView(reply.chat, reply.versions);
         views.set(id, fresh);
         if (view === state.current) ctx.show(fresh, { focus: false });
       }
@@ -117,6 +117,7 @@ export function startTurns(ctx) {
     if (turn.summary?.title) view.chat.title = turn.summary.title;
     if (turn.userMessage && ctl.pendingId) view.replace(ctl.pendingId, turn.userMessage);
     ctl.pendingId = null;
+    if (turn.versions) view.setVersions(turn.versions); // S6a: an edit's question now has versions
     ctl.live.setId(turn.assistantId);
     if (view === state.current) ctx.renderHead();
     if (ctl.stopRequested) stop(view);
@@ -135,6 +136,7 @@ export function startTurns(ctx) {
     const extra = { firstTokenMs: turn.stats?.time_to_first_token_ms ?? measuredFirstToken(turn) };
     const stick = view === state.current && ctx.nearBottom();
     view.finishLive(message ?? liveMessage(turn, { model: ctl.model, interrupted: true }), extra);
+    if (turn.versions) view.setVersions(turn.versions); // S6a: a regenerated reply has versions
     if (turn.summary?.title) view.chat.title = turn.summary.title;
     view.chat.model = ctl.model;
     view.setBusy(false);
@@ -253,14 +255,18 @@ export function startTurns(ctx) {
     });
   }
 
-  function editLast(view, msg, text) {
+  /**
+   * Sends an edited version of one of your messages (S6a: any of them, not only the last).
+   * The page drops the old message and what followed it; the core keeps them as a version.
+   */
+  function editMessage(view, msg, text) {
     if (view.readOnly) return; // S1a: the buttons are hidden; the core would refuse anyway
     if (turns.has(view) || !view.chat.id || !state.selectedModel || !state.models.reachable) {
       if (!state.models.reachable || !state.selectedModel) toast(ctx.sendBlocker() ?? 'Not available right now.', { kind: 'error' });
       return;
     }
     const i = view.chat.messages.indexOf(msg);
-    if (i < 0 || i !== lastIndexOfRole(view.chat.messages, 'user')) return;
+    if (i < 0 || msg.role !== 'user') return;
     const before = view.chat.messages.slice();
     view.truncate(i);
     const pendingId = `pending-${++pendingIds}`;
@@ -322,8 +328,63 @@ export function startTurns(ctx) {
   }
   const replyRunning = () => Boolean(state.current && (turns.has(state.current) || waiting.has(state.current)));
 
+  /**
+   * S6a: shows another version of a message (`otherId`) in place of `shownId`. The core keeps
+   * the conversation shown now as a version; nothing is deleted. The message stays where it
+   * was on screen, and the focus stays on the same arrow for keyboard users.
+   */
+  let switching = false;
+  async function switchVersion(view, shownId, otherId, dir = 0) {
+    if (view.readOnly || switching || !otherId || !view.chat.id || turns.has(view) || waiting.has(view)) return;
+    const i = view.chat.messages.findIndex((m) => m.id === shownId);
+    if (i < 0) return;
+    const hadFocus = view.el.contains(document.activeElement);
+    const at = ctx.rowOffset(view, shownId);
+    switching = true;
+    view.setBusy(true);
+    let reply = null;
+    try {
+      reply = await api.switchVersion(view.chat.id, otherId);
+    } catch (err) {
+      view.setBusy(false);
+      toast(errorText(err), { kind: 'error' });
+      return;
+    } finally {
+      switching = false;
+    }
+    if (!reply?.chat) {
+      view.setBusy(false);
+      toast('That chat no longer exists.', { kind: 'error' });
+      ctx.refreshList();
+      return;
+    }
+    view.busy = false;
+    view.load(Array.isArray(reply.chat.messages) ? reply.chat.messages : [], reply.versions);
+    if (reply.chat.summaries) view.chat.summaries = reply.chat.summaries;
+    else delete view.chat.summaries;
+    view.refresh();
+    const shown = reply.chat.messages?.[i]?.id ?? null;
+    if (view === state.current) {
+      ctx.renderStage();
+      ctx.keepRowAt(view, shown, at);
+      ctx.renderComposer();
+      ctx.renderMeter();
+      ctx.refreshEstimate?.();
+      ctx.updateJump();
+      ctx.find?.refresh({ quiet: true });
+      // TODO(S6b): announce "Showing version 2 of 3" through the shared live region.
+      if (hadFocus && shown) {
+        const el = view.ensure(shown);
+        const arrow = el?.querySelector(`.msg-versions [data-dir="${dir}"]:not(:disabled)`)
+          ?? el?.querySelector('.msg-versions button:not(:disabled)');
+        arrow?.focus({ preventScroll: true });
+      }
+    }
+    ctx.refreshList(); // the message count may have changed (the place in the list does not)
+  }
+
   return {
-    busyIds, drawTurn, schedule, endTurn, send, editLast, regenerate, stop, replyRunning,
-    watchBusy, stopWatching,
+    busyIds, drawTurn, schedule, endTurn, send, editMessage, regenerate, stop, replyRunning,
+    watchBusy, stopWatching, switchVersion,
   };
 }

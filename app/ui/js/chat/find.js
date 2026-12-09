@@ -3,8 +3,12 @@
 // DOM is never changed. Enter / Shift+Enter (or the arrows) go to the next / previous match,
 // Esc closes. Matching is in findfmt.js. Words split by formatting (a **bold** part in the
 // middle of the search term) are not found as one match.
+//
+// S6a: in a long chat most messages are placeholders (msgwindow.js). Their matches are counted
+// from the message text (findfmt.messagePieces); going to one draws that message in full first,
+// and only drawn messages are highlighted. The counter covers the whole chat.
 
-import { findMatches, stepIndex, counterText, MAX_MATCHES } from './findfmt.js';
+import { findMatches, stepIndex, counterText, MAX_MATCHES, messagePieces } from './findfmt.js';
 import { chatIcon } from './view.js';
 
 const SKIP = '.msg-actions, .tool-chips, .ask-card, .edit-box, button, svg, .msg-status, .md-code-head';
@@ -21,8 +25,8 @@ function btn(icon, label, onClick) {
 }
 
 /**
- * `host`: the element the bar sits in (the conversation column). `root()`: the element holding
- * the open chat's messages (null when none). `scroller`: the scrolling element.
+ * `host`: the element the bar sits in (the conversation column). `root()`: the open chat's
+ * ChatView (null when none). `scroller`: the scrolling element.
  */
 export function startFind({ host, root, scroller }) {
   const bar = document.createElement('div');
@@ -45,12 +49,14 @@ export function startFind({ host, root, scroller }) {
   host.append(bar);
 
   const supported = typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight === 'function';
-  let ranges = [];
+  // Each match is { range } (a drawn message) or { stub, id } (a placeholder's).
+  let matches = [];
   let index = -1;
   let capped = false;
+  // A placeholder's text pieces, kept per message object (they never change).
+  const pieces = new WeakMap();
 
-  function textNodes(el) {
-    const hideReasoning = Boolean(el.closest('.hide-reasoning'));
+  function textNodes(el, hideReasoning) {
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
       acceptNode(n) {
         const p = n.parentElement;
@@ -66,47 +72,94 @@ export function startFind({ host, root, scroller }) {
     return out;
   }
 
-  function paint() {
-    if (supported) {
-      CSS.highlights.set('find-match', new Highlight(...ranges));
-      if (ranges[index]) CSS.highlights.set('find-current', new Highlight(ranges[index]));
-      else CSS.highlights.delete('find-current');
+  function piecesOf(msg, reasoning) {
+    let p = pieces.get(msg);
+    if (!p || p.reasoning !== reasoning) {
+      p = { reasoning, list: messagePieces(msg, { reasoning }) };
+      pieces.set(msg, p);
     }
-    const text = counterText(index, ranges.length, input.value, capped);
-    if (count.textContent !== text) count.textContent = text;
-    count.classList.toggle('is-none', Boolean(input.value.trim()) && !ranges.length);
-    prev.disabled = ranges.length < 2;
-    next.disabled = ranges.length < 2;
+    return p.list;
   }
 
-  function search({ keepIndex = false } = {}) {
-    const el = root();
+  const ranges = () => matches.filter((m) => m.range).map((m) => m.range);
+
+  function paint() {
+    const current = matches[index]?.range;
+    if (supported) {
+      CSS.highlights.set('find-match', new Highlight(...ranges()));
+      if (current) CSS.highlights.set('find-current', new Highlight(current));
+      else CSS.highlights.delete('find-current');
+    }
+    // S6a: the message with the current match stays drawn while it is current.
+    const holder = current?.startContainer.parentElement?.closest('.msg[data-id]');
+    root()?.hold?.(holder?.dataset.id ?? matches[index]?.id ?? null);
+    const text = counterText(index, matches.length, input.value, capped);
+    if (count.textContent !== text) count.textContent = text;
+    count.classList.toggle('is-none', Boolean(input.value.trim()) && !matches.length);
+    prev.disabled = matches.length < 2;
+    next.disabled = matches.length < 2;
+  }
+
+  /** Finds every match in the open chat, in order. `quiet`: keep the place, do not scroll. */
+  function search({ keepIndex = false, quiet = false } = {}) {
+    const view = root();
+    const el = view?.el;
     const q = input.value;
-    ranges = [];
+    matches = [];
     capped = false;
     if (el && q.trim()) {
-      for (const node of textNodes(el)) {
-        for (const m of findMatches(node.data, q, MAX_MATCHES - ranges.length)) {
-          const r = new Range();
-          r.setStart(node, m.start);
-          r.setEnd(node, m.end);
-          ranges.push(r);
+      const hideReasoning = Boolean(el.closest('.hide-reasoning'));
+      for (const child of el.children) {
+        if (child.hidden) continue;
+        const room = MAX_MATCHES - matches.length;
+        const msg = view.stubMessage?.(child);
+        if (msg) {
+          for (const piece of piecesOf(msg, !hideReasoning)) {
+            for (let k = findMatches(piece, q, MAX_MATCHES - matches.length).length; k > 0; k--) {
+              matches.push({ stub: child, id: msg.id });
+            }
+          }
+        } else {
+          for (const node of textNodes(child, hideReasoning)) {
+            for (const m of findMatches(node.data, q, MAX_MATCHES - matches.length)) {
+              const r = new Range();
+              r.setStart(node, m.start);
+              r.setEnd(node, m.end);
+              matches.push({ range: r });
+            }
+            if (matches.length >= MAX_MATCHES) break;
+          }
         }
-        if (ranges.length >= MAX_MATCHES) {
+        if (room > 0 && matches.length >= MAX_MATCHES) {
           capped = true;
           break;
         }
       }
     }
-    index = ranges.length ? (keepIndex ? Math.min(Math.max(index, 0), ranges.length - 1) : 0) : -1;
+    index = matches.length ? (keepIndex ? Math.min(Math.max(index, 0), matches.length - 1) : 0) : -1;
     paint();
-    reveal();
+    if (!quiet) reveal();
   }
 
-  /** Scrolls the current match into the middle of the conversation (opening folded reasoning). */
+  /**
+   * Scrolls the current match into the middle of the conversation (opening folded reasoning).
+   * A placeholder's match draws its message first, then finds the matches again.
+   */
   function reveal() {
-    const r = ranges[index];
-    if (!r) return;
+    const m = matches[index];
+    if (!m) return;
+    if (m.stub) {
+      const view = root();
+      view?.ensure(m.id);
+      search({ keepIndex: true, quiet: true });
+      const again = matches[index];
+      if (!again?.range) {
+        // The drawn message matched differently: show the message itself.
+        view?.el.querySelector(`.msg[data-id="${CSS.escape(m.id)}"]`)?.scrollIntoView({ block: 'center' });
+        return;
+      }
+    }
+    const r = matches[index].range;
     const details = r.startContainer.parentElement?.closest('details:not([open])');
     if (details) details.open = true;
     const box = r.getBoundingClientRect();
@@ -117,16 +170,20 @@ export function startFind({ host, root, scroller }) {
   }
 
   function go(dir) {
-    // The chat may have changed since (a reply arrived): search again before moving.
-    if (ranges.some((r) => !r.startContainer.isConnected)) search({ keepIndex: true });
-    index = stepIndex(index, ranges.length, dir);
+    // The chat may have changed since (a reply arrived, a message was drawn or dropped):
+    // search again before moving.
+    if (matches.some((m) => (m.range ? !m.range.startContainer.isConnected : !m.stub.isConnected))) {
+      search({ keepIndex: true, quiet: true });
+    }
+    index = stepIndex(index, matches.length, dir);
     paint();
     reveal();
   }
 
   function clear() {
-    ranges = [];
+    matches = [];
     index = -1;
+    root()?.hold?.(null);
     if (supported) {
       CSS.highlights.delete('find-match');
       CSS.highlights.delete('find-current');
@@ -153,6 +210,9 @@ export function startFind({ host, root, scroller }) {
     }
   });
 
+  // Drawing or dropping messages while scrolling (S6a) re-finds at most once per frame.
+  let frame = 0;
+
   return {
     bar,
     get isOpen() { return !bar.hidden; },
@@ -165,9 +225,21 @@ export function startFind({ host, root, scroller }) {
       search();
     },
     hide,
-    /** Another chat is shown, or the chat changed: search again if the bar is open. */
-    refresh() {
-      if (!bar.hidden) search();
+    /**
+     * Another chat is shown, or the chat changed: search again if the bar is open. `quiet`
+     * (messages were drawn or dropped while scrolling): keep the place and do not scroll.
+     */
+    refresh({ quiet = false } = {}) {
+      if (bar.hidden) return;
+      if (!quiet) {
+        search();
+        return;
+      }
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (!bar.hidden) search({ keepIndex: true, quiet: true });
+      });
     },
   };
 }
