@@ -37,6 +37,7 @@ mod telemetry;
 mod test_support;
 mod uploads;
 mod win_fs;
+mod worker_csp;
 
 use observatory_ollama::OllamaClient;
 use std::path::PathBuf;
@@ -141,6 +142,8 @@ fn main() {
         ])
         .register_uri_scheme_protocol(preview::bridge::scheme(), preview::bridge::protocol)
         .setup(move |app| {
+            // Built here, not by Tauri, so every worker gets its own strict CSP (03 F5).
+            worker_csp::create_main_window(app)?;
             let handle = app.handle().clone();
             // Chats, settings and the log live in Observatory's own data folder, never in
             // LOCAL's. The chat self-test uses a temporary folder and its own fake Ollama.
