@@ -3716,22 +3716,22 @@ Crates that ship text 2.20:
       Copyright (c) 2017 Ivan Dubrov
   - jsonptr 0.8.2 (MIT OR Apache-2.0), file LICENSE-MIT
       Copyright (c) 2022 Chance Dinkins
-  - miniz_oxide 0.8.9 (MIT OR Zlib OR Apache-2.0), file LICENSE-MIT.md
-      Copyright 2013-2014 RAD Game Tools and Valve Software
-      Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
-      Copyright (c) 2017 Frommi
-      Copyright (c) 2017-2024 oyvindln
   - miniz_oxide 0.8.9 (MIT OR Zlib OR Apache-2.0), file LICENSE
       Copyright 2013-2014 RAD Game Tools and Valve Software
       Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
       Copyright (c) 2017 Frommi
       Copyright (c) 2017-2024 oyvindln
-  - miniz_oxide 0.9.1 (MIT OR Zlib OR Apache-2.0), file LICENSE-MIT.md
+  - miniz_oxide 0.8.9 (MIT OR Zlib OR Apache-2.0), file LICENSE-MIT.md
       Copyright 2013-2014 RAD Game Tools and Valve Software
       Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
       Copyright (c) 2017 Frommi
       Copyright (c) 2017-2024 oyvindln
   - miniz_oxide 0.9.1 (MIT OR Zlib OR Apache-2.0), file LICENSE
+      Copyright 2013-2014 RAD Game Tools and Valve Software
+      Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+      Copyright (c) 2017 Frommi
+      Copyright (c) 2017-2024 oyvindln
+  - miniz_oxide 0.9.1 (MIT OR Zlib OR Apache-2.0), file LICENSE-MIT.md
       Copyright 2013-2014 RAD Game Tools and Valve Software
       Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
       Copyright (c) 2017 Frommi
