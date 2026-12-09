@@ -261,6 +261,8 @@ pub struct SelfTestMode {
     canary_port: Option<u16>,
     /// S5: what the context steps type (see `js/selftest-context.js`).
     context: Option<serde_json::Value>,
+    /// S6a: the history steps' chats and texts (see `js/selftest-history.js`).
+    history: Option<serde_json::Value>,
 }
 
 #[tauri::command]
@@ -274,6 +276,7 @@ pub fn selftest_mode(selftest: State<'_, SelfTest>) -> SelfTestMode {
         side_prompt: chat.then_some(crate::diag::selftest_preview::SIDE_PROMPT),
         canary_port: selftest.chat_env().map(|c| c.canary.port),
         context: chat.then(crate::diag::selftest_context::mode),
+        history: chat.then(crate::diag::selftest_history::mode),
     }
 }
 
@@ -315,6 +318,9 @@ pub struct PageReport {
     /// S5: the retry, context overflow and compaction steps (`js/selftest-context.js`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<serde_json::Value>,
+    /// S6a: the virtualised list, windowed messages and versions steps (`js/selftest-history.js`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<serde_json::Value>,
     /// How long each part of the chat self-test took on the page, in milliseconds (to see
     /// where the time goes against `SELFTEST_TIMEOUT`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

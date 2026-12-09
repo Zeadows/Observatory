@@ -10,6 +10,7 @@ import { navigate } from './shell.js';
 import { caught } from './diag.js';
 import { runPreviewSelftest } from './selftest-preview.js';
 import { runContextSelftest } from './selftest-context.js';
+import { runHistorySelftest } from './selftest-history.js';
 import { $ } from './dom.js';
 
 const STEP_MS = 8000;
@@ -112,6 +113,11 @@ export async function runChatSelftest({ tauri, mode, monitor }) {
     // (js/selftest-context.js).
     out.context = await runContextSelftest({ mode, waitFor, open });
     lap('context');
+
+    // 7. S6a: the virtualised list, a windowed long chat and versions of a message
+    // (js/selftest-history.js).
+    out.history = await runHistorySelftest({ mode, waitFor, open });
+    lap('history');
   } catch (err) {
     out.chat_error = String(err?.message ?? err);
   }

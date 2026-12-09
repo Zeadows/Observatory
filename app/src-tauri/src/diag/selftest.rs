@@ -21,6 +21,7 @@ use crate::diag::fake_ollama::{
     prompt_tokens_of, show_reply_with, stream_head, tool_call_line,
 };
 use crate::diag::selftest_context;
+use crate::diag::selftest_history;
 use crate::diag::selftest_preview::{self, Canary};
 use crate::telemetry::bridge::PageReport;
 use observatory_chats::{ChatStore, default_title};
@@ -256,6 +257,9 @@ impl ChatSelfTest {
                 settings.to_string(),
             )
             .map_err(|e| format!("could not write the self-test settings: {e}"))?;
+            // S6a: a long chat and many more chats, for the history steps.
+            selftest_history::seed(&data_dir)
+                .map_err(|e| format!("could not write the self-test chats: {e}"))?;
             Some(PathBuf::from(allowed))
         } else {
             None
@@ -325,10 +329,13 @@ impl ChatSelfTest {
         };
         // S5: the retry, overflow and compaction steps make two more chats.
         selftest_context::verify(report, &store, problems);
+        // S6a: the long chat (edited and regenerated in the page) and the filler chats.
+        selftest_history::verify(report, &store, problems);
         let list = store.list().unwrap_or_default();
-        if list.len() != 3 {
+        if list.len() != selftest_history::chats() {
             problems.push(format!(
-                "expected three chats in the temporary store, found {}",
+                "expected {} chats in the temporary store, found {}",
+                selftest_history::chats(),
                 list.len()
             ));
         }
@@ -468,6 +475,7 @@ impl ChatSelfTest {
         ]
         .into_iter()
         .chain(selftest_context::SECRETS)
+        .chain(selftest_history::SECRETS)
         {
             if text.contains(secret) {
                 problems.push(format!("the log contains message text: {secret:?}"));
