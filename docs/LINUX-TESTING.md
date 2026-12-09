@@ -136,4 +136,12 @@ Neither removes your chats and settings. To remove those too, delete the folder
 - **Only NVIDIA graphics cards** are measured. On other machines the graphics card simply
   isn't shown.
 - Observatory checks Ollama's program before starting it: it must belong to you or to the
-  system, and no other account may be able to change it. Ollama's normal installer passes this.
+  system, no other account may be able to change it, and it must be Ollama's own program (not
+  a script that starts it). Ollama's normal installer passes this.
+- **"Stop local AI when Observatory closes" is always on.** An Ollama that Observatory started
+  always stops when Observatory closes (Settings › Local AI shows "Always on" and why). An
+  Ollama that runs as a system service is never stopped by Observatory.
+- **Licences:** the AppImage carries system libraries (GTK, WebKitGTK and others, several
+  under the LGPL). Their list, licences and where to get their source are in
+  `THIRD-PARTY-SYSTEM-LIBRARIES.md`, inside the AppImage under `usr/lib/Observatory/` (the
+  .deb installs it in `/usr/lib/Observatory/` too, but uses your system's libraries).

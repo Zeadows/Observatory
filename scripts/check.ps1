@@ -15,7 +15,8 @@
     6. release build of observatory-app
     7. both headless self-tests (skip with -NoSelfTests); they never open a window, use a
        temporary data folder and a fake Ollama
-    8. THIRD-PARTY-NOTICES.md and THIRD-PARTY-LICENSES.txt up to date
+    8. THIRD-PARTY-NOTICES.md and THIRD-PARTY-LICENSES.txt up to date, and their Linux twins
+       (THIRD-PARTY-*-linux.*; the AppImage's system-library list is checked by CI's Linux job)
     9. the uninstaller's data-safety test (scripts/test-installer-safety.ps1)
    10. the release script's dry run (scripts/test-publish-release.ps1): no key, no build, no
        network, never -Publish

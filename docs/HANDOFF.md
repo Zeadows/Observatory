@@ -43,14 +43,41 @@ no maintainer scripts), `appimage/Observatory_0.1.0_amd64.AppImage` (89,008,632 
 `SHA256SUMS-linux.txt`. Release steps: `docs/RELEASING.md` section 14; tester's guide:
 `docs/LINUX-TESTING.md`.
 
+**S9 review fixes (same branch).** (1) Licences: `update-third-party.ps1` now writes the lists
+for both targets (`-Target all|windows|linux`); Windows' files are byte-for-byte unchanged, and
+`THIRD-PARTY-NOTICES-linux.md` / `THIRD-PARTY-LICENSES-linux.txt` (328 crates, 45 texts) are
+shipped on Linux under the usual names (`tauri.linux.conf.json` swaps the resources; a release
+test applies the overlay as Tauri does). `THIRD-PARTY-SYSTEM-LIBRARIES-linux.md` (shipped as
+`THIRD-PARTY-SYSTEM-LIBRARIES.md`) lists the ~94 Ubuntu 22.04 source packages whose libraries
+the AppImage carries, their licences and where to get the source; it is generated and checked
+by `scripts/linux-system-libraries.py` in CI's Linux job (dpkg's file lists → binary →
+source package; licences from the script's table), which also writes the exact versions to
+`system-libraries-linux.txt` in the artifact. Both CI jobs and the gate check the crate lists
+for drift. (2) Updates: `publish-release.ps1 -LinuxDir` signs the AppImage on the owner's PC
+(`cargo tauri signer sign --app-version`, key only through `TAURI_SIGNING_PRIVATE_KEY_PATH` /
+`_PASSWORD`; `TAURI_SIGNING_PRIVATE_KEY` is cleared for that call), checks the signature is
+minisign and by the installer's key, and adds `linux-x86_64` to `latest.json`; it also finds the
+packages inside the artifact's `deb/` and `appimage/` folders (it looked only at the top before,
+so `-LinuxDir` on a real `gh run download` folder would have stopped) and publishes
+`system-libraries-linux.txt`. A Linux test proves a signed Linux entry is only announced: no
+download, no install, only `latest.json` fetched, in every mode. CI never has the key (the dry
+run test checks the workflow). (3) Developer mode's "up" from a folder compares names
+case-sensitively on Linux. (4) A Linux listing skips an entry that vanishes or whose metadata
+fails, as Windows does (test with a hook between reading the names and their metadata).
+(5) Linux refuses `local_ai_allow_unsigned` with a plain error and no dialog, and through
+Settings; "Stop local AI when Observatory closes" is reported as fixed (`localAi.fixed` in the
+settings payload carries the reason; the page shows "Always on" and that reason).
+(6) Before the `/proc/self/fd` start, a file that isn't an ELF program (a script wrapper, say)
+is refused in plain words; Linux test with a `#!/bin/sh` wrapper, an empty and a short file.
+
 Per area, what Linux does differently:
 - **Started programs** (`observatory_core::child`): each leads its own process group and gets
   `PR_SET_PDEATHSIG` = SIGKILL, set from one long-lived spawner thread (the signal follows the
   *thread* that forked). Stop = SIGTERM to the group, half the wait, then SIGKILL; exits are
   checked with `waitid(WNOWAIT)` so the group id can't be reused before the reap. A tree can't
-  be released (`OwnedTree::CAN_RELEASE` false), so **"Stop local AI when Observatory closes" has
-  no effect on Linux**: an Ollama Observatory started always stops with it (the switch is
-  hidden). Linux tests prove clean-up after stop, drop, a SIGTERM-ignoring child and a crash.
+  be released (`OwnedTree::CAN_RELEASE` false), so **"Stop local AI when Observatory closes" is
+  fixed on Linux**: an Ollama Observatory started always stops with it (Settings shows
+  "Always on" with the reason; `local_ai::FIXED_SWITCHES`). Linux tests prove clean-up after stop, drop, a SIGTERM-ignoring child and a crash.
   `libc` 0.2.191 (already locked) is a Linux-only dependency of core and app.
 - **GPU**: NVIDIA only, through `nvidia-smi` as before; with none the Monitor and the setup say
   so (no AMD or Intel readings). The fake-tool tests run on Linux too.
@@ -77,7 +104,9 @@ Per area, what Linux does differently:
   start the **ownership check** (`trust::check_ollama_owner`, on the open file): absolute path,
   regular file, owned by root or this user, not group- or world-writable; the program then runs
   through `/proc/self/fd/N`, so what was checked is what runs (argv[0] stays the real path).
-  "Allow an unsigned Ollama" doesn't apply and is hidden; Settings explains the check. An
+  "Allow an unsigned Ollama" doesn't apply: hidden, and refused with a plain error (no dialog)
+  if asked for anyway; Settings explains the check. A file that isn't an ELF program is refused
+  before the start. An
   Ollama already answering (usually the `ollama` systemd service) is "started outside": Off
   unloads models and says `systemctl stop ollama` (may ask for a password); Observatory never
   runs it. The models folder follows the service's unit and drop-ins (`User=`,
@@ -103,8 +132,8 @@ Per area, what Linux does differently:
   `https://github.com/Zeadows/Observatory-releases/releases/latest`. The service and the
   plugin source both refuse downloads; `download` mode only checks. A `latest.json` without a
   Linux entry is "no update" (the plugin looks for the entry before comparing versions).
-  `latest.json` stays Windows only, so **Linux copies are never told about new versions** until
-  a `linux-x86_64` entry is added (owner decision).
+  A release made with `-LinuxDir` lists `linux-x86_64` (the AppImage signed with the updater
+  key), so Linux copies are told about it; they still never download or install it.
 - **Page**: `startup_status.platform` → `js/platform.js` (`isLinux()`), set before any page
   starts; Windows until the core says otherwise. LOCAL import shows on Linux only when a LOCAL
   folder is set. Settings search and chat find already feature-detect the CSS Highlight API.
@@ -122,14 +151,16 @@ Per area, what Linux does differently:
   before-build command). No remove script touches user data; uninstalling keeps
   `~/.local/share/com.zead.observatory`. NSIS is Windows only.
   `scripts/publish-release.ps1 -LinuxDir <folder>` adds both packages to the release and to
-  `SHA256SUMS.txt` (tested by `test-publish-release.ps1`).
+  `SHA256SUMS.txt`, signs the AppImage for the update notice and publishes the system-library
+  versions (tested by `test-publish-release.ps1`). Licences: see the review fixes above.
 
 **Known Linux limits:** no auto-update install; no one-click Ollama install; "Stop on close"
 can't be turned off; NVIDIA-only GPU readings; Windows-only tests are cfg-gated (S8b's
 signature and installer tests, the Windows-spelling path tests, the release-of-a-tree tests),
-each with Linux equivalents where the behaviour exists;
-`THIRD-PARTY-NOTICES.md` is generated for the Windows target, so crates only Linux ships
-(gtk-rs, webkit2gtk-rs and their kin) are not listed yet.
+each with Linux equivalents where the behaviour exists. The AppImage carries GPL-licensed
+files besides the LGPL ones: `libjbig0` (jbigkit, GPL-2.0-or-later, pulled in by libtiff) and
+the `Dazzle-1.0` type data (libdazzle, GPL-3.0-or-later), plus GPL-or-other dual licences; see
+`THIRD-PARTY-SYSTEM-LIBRARIES-linux.md` (owner decision whether to keep them).
 
 **NOT TESTED** (no Linux desktop here; CI is headless):
 - the real window on a Linux desktop (layout, fonts, WebKitGTK rendering, CSP and the pdf.js
@@ -141,7 +172,8 @@ each with Linux equivalents where the behaviour exists;
 - a real Ollama on Linux: the systemd service, `systemctl`, the ownership check against the
   installed `/usr/local/bin/ollama`, the service's models folder, a real download;
 - `statvfs` and the mount-table network check on real network mounts (NFS, SMB);
-- the update check against the real GitHub release;
+- the update check against the real GitHub release; signing a real AppImage with the owner's
+  key (the CLI call was tried with a throwaway key; the release-script test uses a stand-in);
 - Wayland (CI used X11 under xvfb);
 - Developer mode on a real Linux desktop (CI ran its tests and the chat self-test's lookup in
   a folder under the runner's home), and HTML previews seen by a person (the chat self-test

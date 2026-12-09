@@ -117,8 +117,20 @@ regenerates `THIRD-PARTY-NOTICES.md` (crate, version, licence, source; plus pdf.
 `THIRD-PARTY-LICENSES.txt` (every distinct licence text once, the crates under it with their
 copyright lines, crates without a licence file, and pdf.js's two LICENSE files), offline, from
 `cargo metadata --filter-platform x86_64-pc-windows-msvc` and the crate sources in the cargo
-registry. Both files ship in the installer. `-Check` only reports whether they are current; the
-gate and CI run it, so a dependency change without regenerated files fails.
+registry. Both files ship in the installer. It writes the same two lists for Linux
+(`--filter-platform x86_64-unknown-linux-gnu`) as `THIRD-PARTY-NOTICES-linux.md` and
+`THIRD-PARTY-LICENSES-linux.txt`, which the Linux packages ship under the usual names
+(`tauri.linux.conf.json`). `-Target windows|linux` limits it to one. `-Check` only reports
+whether they are current; the gate and both CI jobs run it, so a dependency change without
+regenerated files fails.
+
+The AppImage also carries system libraries (GTK, WebKitGTK and others, several LGPL).
+`THIRD-PARTY-SYSTEM-LIBRARIES-linux.md` lists their Ubuntu 22.04 source packages, licences and
+where to get the source; it ships inside both Linux packages. CI's Linux job checks it against
+the AppImage it built (`scripts/linux-system-libraries.py`) and fails when a library is added or
+gone; the log then shows the new text: copy it into the file (and add a licence to the script's
+table for a new source package). The job also writes the exact versions to
+`system-libraries-linux.txt` in its artifact, which the release publishes.
 
 ## 7. Release notes, tag, publish
 
@@ -440,23 +452,35 @@ checked. They are built only by CI's Linux job (an agent's Windows PC can't buil
    gh run download <run id> --name observatory-linux-x86_64 --dir target\linux-release
    ```
 
-   It holds `Observatory_X.Y.Z_amd64.deb`, `Observatory_X.Y.Z_amd64.AppImage` and
-   `SHA256SUMS-linux.txt` (compare those hashes with what the next step prints).
+   It holds `deb/Observatory_X.Y.Z_amd64.deb`, `appimage/Observatory_X.Y.Z_amd64.AppImage`,
+   `SHA256SUMS-linux.txt` (compare those hashes with what the next step prints) and
+   `system-libraries-linux.txt`.
 3. Build and publish the Windows release as in section 13, adding `-LinuxDir`:
 
    ```
    powershell -ExecutionPolicy Bypass -File scripts\publish-release.ps1 -Build -LinuxDir target\linux-release
    ```
 
-   The script checks there is exactly one `.deb` and one `.AppImage`, named for this version,
-   and that each really is one (the `!<arch>` and ELF headers); adds both to `SHA256SUMS.txt`
-   and to the release's files. Without `-LinuxDir` the release is Windows only, as before.
-4. **latest.json stays Windows only.** Observatory on Linux never downloads or installs an
-   update: a check only says when a newer version exists and opens the releases page. A
-   `latest.json` without a Linux entry is "no update" there, not a failure, so as long as it
-   lists Windows only, the Linux app says "No newer version for Linux was found" and points at
-   the releases page. (To have Linux copies told about new versions, add a `linux-x86_64` entry;
-   it is never installed. Owner decision, not done.)
+   The script checks there is exactly one `.deb` and one `.AppImage` in the folder (its
+   subfolders included), named for this version, and that each really is one (the `!<arch>`
+   and ELF headers), and that `system-libraries-linux.txt` is there; adds both packages to
+   `SHA256SUMS.txt` and the packages, the AppImage's `.sig` and the versions list to the
+   release's files. Without `-LinuxDir` the release is Windows only, as before.
+4. **The AppImage is signed for the update notice.** With `-LinuxDir` the script runs, in the
+   same window and with the same two variables as the Windows build:
+
+   ```
+   cargo tauri signer sign --app-version X.Y.Z <the AppImage>
+   ```
+
+   The CLI reads the key from `TAURI_SIGNING_PRIVATE_KEY_PATH` and its password from
+   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; the script never opens either (it clears
+   `TAURI_SIGNING_PRIVATE_KEY` for that one call, since the CLI refuses both set). It writes
+   `<AppImage>.sig`, checks it is a minisign signature made with the same key as the
+   installer's, and adds `platforms.linux-x86_64` (that signature and the AppImage's release
+   URL) to `latest.json`. Linux copies are then told a new version exists; Observatory on Linux
+   still never downloads or installs it, it opens the releases page. CI never signs anything and
+   never has the key. Without the key variables `-LinuxDir` stops before writing anything.
 
 ### How it installs and uninstalls
 

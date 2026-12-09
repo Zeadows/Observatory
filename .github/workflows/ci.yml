@@ -84,6 +84,7 @@ jobs:
       - name: Release build of the app
         run: cargo build -p observatory-app --release --locked
 
+      # Both targets' lists: Windows' (shipped by the installer) and Linux's (S9).
       - name: Third-party notices and licence texts are up to date
         shell: pwsh
         run: ./scripts/update-third-party.ps1 -Check
@@ -155,6 +156,12 @@ jobs:
       - name: Formatting
         run: cargo fmt --all --check
 
+      # The same check as the Windows job, run here too so Linux's own PowerShell agrees.
+      - name: Third-party notices and licence texts are up to date
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./scripts/update-third-party.ps1 -Check
+
       # Each check below runs even when an earlier one failed, so one run reports every
       # failure; the job still fails if any of them did.
       - name: Clippy (warnings are errors)
@@ -175,6 +182,16 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/linux-selftest.sh target/release/observatory-app
 
+      # The AppImage carries system libraries (some LGPL): the committed notice must list
+      # exactly the source packages in this AppImage, each with its licence. Also writes the
+      # exact versions for the release page.
+      - name: The AppImage's system libraries are listed
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -I scripts/linux-system-libraries.py target/release/bundle/appimage/*.AppImage \
+            --notice THIRD-PARTY-SYSTEM-LIBRARIES-linux.md \
+            --versions-out target/release/bundle/system-libraries-linux.txt
+
       - name: Checksums of the packages
         if: ${{ !cancelled() }}
         working-directory: target/release/bundle
@@ -191,5 +208,6 @@ jobs:
             target/release/bundle/deb/*.deb
             target/release/bundle/appimage/*.AppImage
             target/release/bundle/SHA256SUMS-linux.txt
+            target/release/bundle/system-libraries-linux.txt
           if-no-files-found: error
           retention-days: 14

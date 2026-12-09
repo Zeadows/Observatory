@@ -11,6 +11,13 @@
       "deb",
       "appimage"
     ],
+    "resources": {
+      "../../THIRD-PARTY-NOTICES.md": null,
+      "../../THIRD-PARTY-LICENSES.txt": null,
+      "../../THIRD-PARTY-NOTICES-linux.md": "THIRD-PARTY-NOTICES.md",
+      "../../THIRD-PARTY-LICENSES-linux.txt": "THIRD-PARTY-LICENSES.txt",
+      "../../THIRD-PARTY-SYSTEM-LIBRARIES-linux.md": "THIRD-PARTY-SYSTEM-LIBRARIES.md"
+    },
     "linux": {
       "deb": {
         "section": "utils",
