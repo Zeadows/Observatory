@@ -1,9 +1,9 @@
 [package]
 name = "observatory-chats"
-version = "0.0.1"
-edition = "2024"
-license = "MIT OR Apache-2.0"
-authors = ["zead"]
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
 publish = false
 description = "Chat storage on disk in LOCAL's v1 JSON format: one file per chat, atomic writes, lossless import."
 

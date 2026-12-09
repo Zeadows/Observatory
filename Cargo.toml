@@ -1,14 +1,22 @@
 [package]
 name = "observatory"
-version = "0.0.1"
-edition = "2024"
-license = "MIT OR Apache-2.0"
-authors = ["zead"]
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
 publish = false
 
 [workspace]
 members = [".", "crates/observatory-core", "crates/observatory-ollama", "crates/observatory-chats", "app/src-tauri"]
 resolver = "3"
+
+# The one place the version is written (D7). Every crate inherits it, and tauri.conf.json has
+# no version, so the installer uses observatory-app's. A test in the app crate checks that.
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["zead"]
 
 [dependencies]
 observatory-core = { path = "crates/observatory-core" }
