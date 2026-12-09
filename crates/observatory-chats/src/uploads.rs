@@ -646,6 +646,89 @@ impl UploadStore {
         Ok(moved)
     }
 
+    // ---- S3: backup, trash and smart import ---------------------------------------------
+
+    /// Runs `f` with the uploads folder while holding the store's lock, so no description is
+    /// changed meanwhile (a backup copies files this way).
+    pub fn with_lock<T>(&self, f: impl FnOnce(&Path) -> T) -> T {
+        let _guard = self.guard();
+        f(&self.dir)
+    }
+
+    /// Moves every upload sent in `chat_id` (data file first, then its description) into
+    /// `to_dir`, under the lock. Returns the ids moved. A description is never left without
+    /// its data file in the uploads folder, so a crash part way never makes an orphan here.
+    pub fn take_for_chat(&self, chat_id: &str, to_dir: &Path) -> Result<Vec<String>> {
+        let _guard = self.guard();
+        let mut moved = Vec::new();
+        for upload in self.all()? {
+            if upload.chat_id() != Some(chat_id) {
+                continue;
+            }
+            fs::create_dir_all(to_dir).map_err(|e| ChatError::io("create", to_dir, e))?;
+            let id = upload.id().to_owned();
+            if let Some(format) = upload.format() {
+                let data = self.data_file(&id, format)?;
+                if data.exists() {
+                    let target = to_dir.join(data.file_name().unwrap_or_default());
+                    fs::rename(&data, &target).map_err(|e| ChatError::io("move", &data, e))?;
+                }
+            }
+            let meta = self.meta_file(&id)?;
+            let target = to_dir.join(format!("{id}.json"));
+            fs::rename(&meta, &target).map_err(|e| ChatError::io("move", &meta, e))?;
+            moved.push(id);
+        }
+        moved.sort();
+        Ok(moved)
+    }
+
+    /// Moves upload files back from `from_dir` (descriptions first, then data files), under the
+    /// lock. A file already here with the same bytes counts as back (a restore cut short is
+    /// finished); a different file with the same name refuses the whole move before anything
+    /// moves ([`io::ErrorKind::AlreadyExists`]). Only upload file names are touched. Returns
+    /// the ids moved back.
+    pub fn put_back(&self, from_dir: &Path) -> Result<Vec<String>> {
+        let _guard = self.guard();
+        let names = upload_names_in(from_dir)?;
+        for name in &names {
+            let here = self.dir.join(name);
+            if fs::symlink_metadata(&here).is_ok() && !same_bytes(&here, &from_dir.join(name)) {
+                return Err(ChatError::io(
+                    "restore",
+                    &here,
+                    io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "a different file with this name is already here",
+                    ),
+                ));
+            }
+        }
+        fs::create_dir_all(&self.dir).map_err(|e| ChatError::io("create", &self.dir, e))?;
+        let (metas, datas): (Vec<&String>, Vec<&String>) =
+            names.iter().partition(|n| n.ends_with(".json"));
+        let mut ids = Vec::new();
+        for name in metas.into_iter().chain(datas) {
+            let from = from_dir.join(name);
+            let here = self.dir.join(name);
+            if fs::symlink_metadata(&here).is_ok() {
+                remove_if_there(&from)?;
+            } else {
+                fs::rename(&from, &here).map_err(|e| ChatError::io("restore", &here, e))?;
+            }
+            if let Some(id) = name.strip_suffix(".json") {
+                ids.push(id.to_owned());
+            }
+        }
+        ids.sort();
+        Ok(ids)
+    }
+
+    /// Whether an upload description with this id is here.
+    pub fn has(&self, id: &str) -> bool {
+        self.meta_file(id).is_ok_and(|p| p.exists())
+    }
+
     /// Total bytes in the uploads folder (for Settings > Usage).
     pub fn total_bytes(&self) -> u64 {
         fs::read_dir(&self.dir)
@@ -661,6 +744,35 @@ impl UploadStore {
     }
 }
 
+/// Upload file names (`<id>.json`, `<id>.<pdf|png|jpg|txt>`) in `dir`; nothing else.
+fn upload_names_in(dir: &Path) -> Result<Vec<String>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(ChatError::io("list", dir, e)),
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| {
+            n.split_once('.').is_some_and(|(id, ext)| {
+                is_upload_id(id) && ["json", "pdf", "png", "jpg", "txt"].contains(&ext)
+            })
+        })
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// Whether two files have the same bytes (`false` when either can't be read).
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    match (fs::read(a), fs::read(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+
 fn remove_if_there(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -671,7 +783,7 @@ fn remove_if_there(path: &Path) -> Result<()> {
 
 #[path = "uploads_import.rs"]
 mod import;
-pub use import::UploadImportReport;
+pub use import::{UploadCandidate, UploadImportReport};
 
 #[cfg(test)]
 #[path = "uploads_tests.rs"]
