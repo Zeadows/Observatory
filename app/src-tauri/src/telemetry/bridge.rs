@@ -321,6 +321,10 @@ pub struct PageReport {
     /// S6a: the virtualised list, windowed messages and versions steps (`js/selftest-history.js`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<serde_json::Value>,
+    /// S8a: the setup step (`js/selftest-setup.js`): the system check, the Local AI control and
+    /// a download through the fake Ollama.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<serde_json::Value>,
     /// How long each part of the chat self-test took on the page, in milliseconds (to see
     /// where the time goes against `SELFTEST_TIMEOUT`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

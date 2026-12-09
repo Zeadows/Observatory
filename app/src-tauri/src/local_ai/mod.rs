@@ -17,21 +17,31 @@ mod tests;
 
 use observatory_chats::SettingsStore;
 use observatory_ollama::OllamaClient;
-use std::path::PathBuf;
 use std::sync::Arc;
 use supervisor::{Launch, LaunchSpec, OnChange, Supervisor, Timing};
 
-/// The app's Local AI service. `selftest` turns starting off (the self-tests never start a
-/// program); `on_change` is told every state change (the app emits it as the `local-ai` event).
+/// Where the self-tests look instead of the real machine: empty folders in their temporary
+/// root, and no `PATH` or `OLLAMA_MODELS`.
+pub fn selftest_env(root: &std::path::Path) -> detect::Env {
+    detect::Env {
+        local_app_data: Some(root.join("local-app-data")),
+        home: Some(root.join("home")),
+        path: None,
+        ollama_models: None,
+    }
+}
+
+/// The app's Local AI service, looking at `env` (`detect::Env::from_process` normally,
+/// [`selftest_env`] in the self-tests). `selftest` turns starting off (the self-tests never
+/// start a program); `on_change` is told every state change (the app emits it as the
+/// `local-ai` event).
 pub fn build(
     client: OllamaClient,
     settings: Arc<SettingsStore>,
-    local_app_data: Option<PathBuf>,
-    home: Option<PathBuf>,
+    env: detect::Env,
     selftest: bool,
     on_change: OnChange,
 ) -> Arc<service::LocalAiService> {
-    let env = detect::Env::from_process(local_app_data, home);
     let launch = if selftest {
         Launch::Disabled("The self-test never starts Ollama.")
     } else {

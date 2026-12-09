@@ -311,11 +311,19 @@ fn main() {
                 }
                 // S8a: Local AI. Its state changes reach the page as the `local-ai` event.
                 let emitter = handle.clone();
+                // The self-tests look only in their temporary folder, never at this PC's
+                // install folders.
+                let env = match &setup_env {
+                    Some(env) => local_ai::selftest_env(&env.root),
+                    None => local_ai::detect::Env::from_process(
+                        app.path().local_data_dir().ok(),
+                        app.path().home_dir().ok(),
+                    ),
+                };
                 let local_ai = local_ai::build(
                     client.clone(),
                     Arc::clone(&services.settings),
-                    app.path().local_data_dir().ok(),
-                    app.path().home_dir().ok(),
+                    env,
                     setup_env.is_some(),
                     Box::new(move |status| {
                         let _ = emitter.emit("local-ai", status);
