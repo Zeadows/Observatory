@@ -90,7 +90,7 @@ export function startSideChat({ api, mainChatId, reachable, isVisible, onCopy, o
     use.append(chatIcon('arrowDown'), document.createTextNode('Use in message box'));
     use.addEventListener('click', () => {
       const before = mainInput.value;
-      mainInput.value = before.trim() ? `${before.replace(/\s+$/, '')}\n\n${m.content}` : m.content;
+      mainInput.value = before.trim() ? `${before.trimEnd()}\n\n${m.content}` : m.content;
       mainInput.dispatchEvent(new Event('input', { bubbles: true }));
       mainInput.focus();
       mainInput.setSelectionRange(mainInput.value.length, mainInput.value.length);

@@ -240,11 +240,18 @@ export function devState(settings, details) {
  * Settings › Developer's note for stored folders the rules refuse (`settings.refusedFolders`,
  * `[{path, reason}]`): they are ignored. Null when there are none. Security review 2026-12-09.
  */
+/** Without trailing full stops (`.` or `。`); by hand, as `/[.。]+$/` is quadratic. */
+function trimFullStops(s) {
+  let e = s.length;
+  while (e > 0 && (s[e - 1] === '.' || s[e - 1] === '。')) e--;
+  return s.slice(0, e);
+}
+
 export function refusedFoldersText(refused) {
   const list = Array.isArray(refused) ? refused.filter((r) => r && typeof r.path === 'string') : [];
   if (!list.length) return null;
   const one = list.length === 1;
-  const items = list.map((r) => `${r.path} (${String(r.reason ?? 'refused').replace(/[.。]+$/, '')})`);
+  const items = list.map((r) => `${r.path} (${trimFullStops(String(r.reason ?? 'refused'))})`);
   return `${one ? 'This folder is' : 'These folders are'} ignored, so the model never reads ${one ? 'it' : 'them'}: ${items.join('; ')}. Remove ${one ? 'it' : 'them'} from the list.`;
 }
 

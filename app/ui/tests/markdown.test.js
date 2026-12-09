@@ -4,7 +4,12 @@
 // The ordinary rendering cases stay in chat.test.js and security.test.js, unchanged.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseMarkdown, parseInline } from '../js/chat/markdown.js';
+import { parseMarkdown, parseInline, matchHeading } from '../js/chat/markdown.js';
+import { pageText } from '../js/chat/attachfmt.js';
+import { chatMarkdown } from '../js/chat/exportfmt.js';
+import { attrAllowed } from '../js/chat/preview-allowlist.js';
+import { refusedFoldersText } from '../js/chat/toolfmt.js';
+import { parentFolder } from '../js/settings/datafmt.js';
 
 const repeat = (unit, size) => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
 
@@ -43,6 +48,17 @@ const CORPUS = {
   'a table of empty rows': (n) => 'a|b\n-|-\n' + repeat('|\n', n),
   'a very wide table': (n) => repeat('a|', n / 3) + '\n' + repeat('-|', n / 3) + '\n' + repeat('|\n', n / 3),
   'heading of spaces': (n) => '# ' + ' '.repeat(n) + 'x',
+  // S2a review: the old HEADING regex was cubic on these (3,200 spaces took 8 s; 100,000
+  // hashes 18 s), and the hard-break trim `/ +$/` quadratic (100,000 spaces took 6 s).
+  'heading text, a run of spaces, more text': (n) => '# a' + ' '.repeat(n) + 'b',
+  'heading text, a run of tabs, more text': (n) => '## a' + '\t'.repeat(n) + 'b',
+  'heading then a run of hashes': (n) => '# ' + '#'.repeat(n) + 'x',
+  'seven hashes then spaces': (n) => '#######' + ' '.repeat(n) + 'x',
+  'heading closing hashes then text': (n) => '# a ' + repeat('# ', n) + 'x',
+  'many headings of spaces': (n) => repeat('# a' + ' '.repeat(200) + 'b\n', n),
+  'hard break after a run of spaces': (n) => 'x' + ' '.repeat(n) + 'x  \nx',
+  'many hard breaks after spaces': (n) => repeat('x' + ' '.repeat(100) + 'x  \n', n),
+  'a hard break after only spaces': (n) => ' '.repeat(n) + '  \nx',
   'heading of hashes': (n) => '# ' + repeat('# ', n) + 'x',
   'rule-like line': (n) => '-' + repeat(' -', n) + 'x',
   'deep list': (n) => repeat('- ', n) + 'x',
@@ -251,4 +267,80 @@ test('a link inside link words is flattened: one link node, opening the real tar
   const img = parseInline('[![i](https://a.example/c.png)](https://b.example)')[0].children[0];
   assert.equal(img.type, 'image');
   assert.equal(img.href, null);
+});
+
+test('the heading scan matches exactly what the old heading regex matched', () => {
+  // The old pattern (cubic on long lines), run here only on short strings.
+  const OLD = /^ {0,3}(#{1,6})(?:\s+(.*?))?\s*#*\s*$/;
+  const old = (line) => {
+    const m = line.match(OLD);
+    return m ? { level: m[1].length, text: m[2] || '' } : null;
+  };
+  // Every string of up to 6 characters over an alphabet with the interesting cases, plus
+  // random longer ones.
+  const alphabet = [' ', '#', 'a', '\t', '\u00a0', '\u2028', '\\'];
+  let checked = 0;
+  const check = (s) => {
+    assert.deepEqual(matchHeading(s), old(s), JSON.stringify(s));
+    checked++;
+  };
+  const walk = (prefix, left) => {
+    check(prefix);
+    if (left) for (const c of alphabet) walk(prefix + c, left - 1);
+  };
+  walk('', 6);
+  let seed = 7;
+  const rand = (k) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) % k);
+  for (let k = 0; k < 20000; k++) {
+    let s = ' '.repeat(rand(5)) + '#'.repeat(rand(9));
+    for (let len = rand(24); len > 0; len--) s += alphabet[rand(alphabet.length)];
+    check(s);
+  }
+  assert.ok(checked > 100000);
+  for (const [line, want] of [
+    ['# Title', { level: 1, text: 'Title' }],
+    ['###### six ###', { level: 6, text: 'six' }],
+    ['####### seven', null],
+    ['#######', { level: 6, text: '' }],
+    ['####### ', { level: 6, text: '' }],
+    ['####### #', null],
+    ['#hash', null],
+    ['    # code', null],
+    ['# foo#', { level: 1, text: 'foo' }],
+    ['# a # b', { level: 1, text: 'a # b' }],
+  ]) assert.deepEqual(matchHeading(line), want, line);
+});
+
+test('the other text helpers that read model or imported text are linear too', () => {
+  // S2a review sweep: each was a `run+$`-style regex that restarted at every character of a
+  // long inner run (quadratic: 100,000 characters took 5-7 s each).
+  const n = 100_000;
+  const sp = ' '.repeat(n);
+  const cases = {
+    'PDF page text (trailing spaces before a break)': () => pageText([{ str: `a${sp}x`, hasEOL: true }, { str: 'b' }]),
+    'chat export (a run of blank lines)': () =>
+      chatMarkdown({ title: 't', messages: [{ role: 'assistant', content: `a${'\n'.repeat(n)}x` }] }),
+    'preview picture address (spaces inside)': () => attrAllowed('img', 'src', `data:${sp}x`),
+    'preview url(#id) reference (spaces before junk)': () => attrAllowed('path', 'fill', `url(#a)${sp}!`, true),
+    'refused folder reason (full stops inside)': () =>
+      refusedFoldersText([{ path: 'C:\\x', reason: `a${'.'.repeat(n)}x` }]),
+    'parent folder (separators inside)': () => parentFolder(`C:${'\\'.repeat(n)}x\\`),
+  };
+  const slow = [];
+  for (const [name, run] of Object.entries(cases)) {
+    const ms = bestTime(run);
+    if (ms >= 50) slow.push(`${name}: ${ms.toFixed(1)} ms`);
+  }
+  assert.deepEqual(slow, [], 'over budget');
+  // Same results as before.
+  assert.equal(pageText([{ str: 'a \t ', hasEOL: true }, { str: 'b  ' }]), 'a\nb');
+  assert.equal(pageText([{ str: 'a', hasEOL: true }, { str: '', hasEOL: true }, { str: '', hasEOL: true }, { str: 'b' }]), 'a\n\nb');
+  assert.ok(chatMarkdown({ title: 't', messages: [{ role: 'user', content: 'hi\n\n\n' }] }).endsWith('hi\n'));
+  assert.equal(attrAllowed('img', 'src', ' \u0001data:image/png;base64,AA \t'), true);
+  assert.equal(attrAllowed('img', 'src', '\u00a0data:image/png;base64,AA'), false);
+  assert.equal(attrAllowed('path', 'fill', 'url(#a) none', true), true);
+  assert.equal(attrAllowed('path', 'fill', 'url(#a) no-repeat', true), false);
+  assert.equal(attrAllowed('path', 'fill', 'url(#a)  !', true), false);
+  assert.match(refusedFoldersText([{ path: 'C:\\x', reason: 'Not allowed。.' }]), /\(Not allowed\)/);
+  assert.equal(parentFolder('C:\\data\\settings.json\\\\'), 'C:\\data');
 });

@@ -317,7 +317,13 @@ export function parseInline(src, depth = 0, inLink = false) {
     }
 
     if (c === '\n') {
-      if (buf.endsWith('  ')) buf = buf.replace(/ +$/, '');
+      if (buf.endsWith('  ')) {
+        // A hard break: drop the trailing spaces. By hand: `/ +$/` restarts at every space of
+        // a long inner run and was quadratic (`x` + 100,000 spaces + `x  ` took 6 s).
+        let e = buf.length;
+        while (e > 0 && buf.charCodeAt(e - 1) === 32) e--;
+        buf = buf.slice(0, e);
+      }
       push({ type: 'br' });
       i++;
       continue;
@@ -450,9 +456,11 @@ export function parseInline(src, depth = 0, inLink = false) {
 
 // ---------- blocks ----------
 
-// Fences and table separators are matched by hand: the old FENCE and TABLE_SEP regexes had
-// overlapping `\s*` / `[^`]*` parts that backtracked quadratically on long lines (review 07 G1).
-const HEADING = /^ {0,3}(#{1,6})(?:\s+(.*?))?\s*#*\s*$/;
+// Fences, table separators and headings are matched by hand: the old FENCE, TABLE_SEP and
+// HEADING regexes had overlapping `\s*` / `[^`]*` / `.*?` parts that backtracked quadratically
+// or worse on long lines (review 07 G1; HEADING was cubic: `# a` + 3,200 spaces + `b` took 8 s).
+// The regexes left here are anchored at the start and have no overlapping quantifiers; their
+// worst cases are in the adversarial corpus of tests/markdown.test.js.
 const HR = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
 const LIST_ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const QUOTE = /^ {0,3}>\s?(.*)$/;
@@ -474,6 +482,41 @@ function matchFence(line) {
   const rest = line.slice(j);
   if (rest.includes('`')) return null;
   return { marker: line.slice(i, j), lang: /^\S*/.exec(rest.trimStart())[0] };
+}
+
+/** Characters JS's `\s` matches. */
+const isWs = (c) => c !== undefined && SPACE.test(c);
+
+/**
+ * An ATX heading: { level, text } or null. Exactly what the old regex
+ * `/^ {0,3}(#{1,6})(?:\s+(.*?))?\s*#*\s*$/` matched (tests/markdown.test.js compares them), in
+ * one pass: up to 3 spaces, a run of `#`, then either nothing but a closing sequence
+ * (`\s*#*\s*`), or whitespace, the text, and an optional closing sequence. A run of more than
+ * six `#` is a heading (level 6, no text) only when everything after the sixth is one closing
+ * sequence: `####### ` is, `####### #` is not.
+ */
+export function matchHeading(line) {
+  let i = 0;
+  while (i < 3 && line[i] === ' ') i++;
+  let j = i;
+  while (line[j] === '#') j++;
+  const run = j - i;
+  if (run === 0) return null;
+  // The level's hashes end at k; extra hashes (a run over six) belong to the closing sequence.
+  const k = i + Math.min(run, 6);
+  // The longest tail of the form \s* #* \s*, scanned from the end (never past k).
+  let e = line.length;
+  while (e > k && isWs(line[e - 1])) e--;
+  while (e > k && line[e - 1] === '#') e--;
+  while (e > k && isWs(line[e - 1])) e--;
+  if (e === k) return { level: k - i, text: '' };
+  if (run > 6 || !isWs(line[j])) return null;
+  let s = j;
+  while (isWs(line[s])) s++;
+  const text = line.slice(s, e);
+  // `.` never matched a line terminator.
+  if (/[\n\r\u2028\u2029]/.test(text)) return null;
+  return { level: run, text };
 }
 
 /** A table separator row such as `|---|:--:|`. */
@@ -512,7 +555,7 @@ function splitRow(line) {
 function isBlockStart(line, next) {
   return (
     matchFence(line) !== null ||
-    HEADING.test(line) ||
+    matchHeading(line) !== null ||
     HR.test(line) ||
     LIST_ITEM.test(line) ||
     QUOTE.test(line) ||
@@ -556,9 +599,9 @@ export function parseMarkdown(text, depth = 0) {
       continue;
     }
 
-    const heading = line.match(HEADING);
+    const heading = matchHeading(line);
     if (heading) {
-      blocks.push({ type: 'heading', level: heading[1].length, children: parseInline(heading[2] || '') });
+      blocks.push({ type: 'heading', level: heading.level, children: parseInline(heading.text) });
       i++;
       continue;
     }

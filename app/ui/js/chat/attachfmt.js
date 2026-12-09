@@ -231,7 +231,16 @@ export function pageText(items) {
     text += item.str;
     if (item.hasEOL) text += '\n';
   }
-  return text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  // Spaces and tabs before each line break go, by hand: `/[ \t]+\n/g` restarted at every space
+  // of a long run and was quadratic on a PDF's text (100,000 spaces took 5 s).
+  const lines = text.split('\n');
+  for (let k = 0; k < lines.length - 1; k++) {
+    const l = lines[k];
+    let e = l.length;
+    while (e > 0 && (l[e - 1] === ' ' || l[e - 1] === '\t')) e--;
+    lines[k] = l.slice(0, e);
+  }
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /**
