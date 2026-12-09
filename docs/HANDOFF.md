@@ -801,6 +801,7 @@ Residual risks left open:
 | tag `milestone/review-polish` | final-review polish items 1–15, 18, 21 |
 | tag `milestone/review-features` | final-review feature items 16, 17, 19, 20, 22, 23, 26 |
 | tag `milestone/code-cleanup` | module folders, chat split, shared helpers, README, egui retirement plan |
+| tag `rollback/pre-egui-removal` | last commit with the egui root crate (its core tests already moved; S7a) |
 
 ### Rules that bind this work
 
@@ -953,22 +954,12 @@ the review and addendum on `unified-architecture` were approved on 2026-12-09.
 
 ## Conventions for the next agent
 
-- Add a metric source by implementing `telemetry::Collector`; never query hardware on the
-  UI thread. Format every value through `readings` (dash for missing, GiB = 1024³).
-- `ObservatoryApp::new` must stay offline; use `ObservatoryApp::with_collector` with a
-  scripted collector to test live behaviour deterministically.
-- Tests use eframe's `#[doc(hidden)]` `CreationContext::_new_kittest` / `Frame::_new_kittest`.
-  They are stable only because eframe is pinned to `=0.33.3`; re-check them on any upgrade.
-- Pages are identified by `navigation::PageId`; `pages::render` dispatches on it. To build a
-  page: give it a body function, add its arm to `pages::render`, and change its `status` in
-  `SECTIONS` (the badge and `tests/catalogue.rs` keep status and screen in agreement).
-  Never dispatch on a title or a section index.
-- Unimplemented pages go through `pages::planned`; parts of a working page that are still
-  planned use `widgets::planned_section`. Never draw an enabled button without a handler:
-  `tests/placeholders.rs` walks all 49 pages through egui's AccessKit tree and fails on one.
-- Visual check without a window: an off-screen software rasterizer renders pages to PNG
-  (scratch crate, not in the repo; it depends on this crate by path plus `image =0.25.10`).
-  Re-create it if needed: tessellate `FullOutput.shapes`, rasterize the meshes with the font
-  atlas from `textures_delta`.
-- Write the failing test first, keep it in `tests/`, and record the red output in the
-  commit message.
+- Add a metric source by implementing `observatory_core::telemetry::Collector`; never query
+  hardware on the UI thread. Format every value through `readings` (dash for missing,
+  GiB = 1024³). The core's tests are in `crates/observatory-core/tests/`.
+- Adding a Tauri command: follow `docs/ADDING-A-COMMAND.md`. How the parts fit:
+  `docs/ARCHITECTURE.md`.
+- Write the failing test first and record the red output in the commit message.
+- The egui conventions that used to be here (`PageId`, `pages::planned`, the kittest notes, the
+  off-screen rasterizer) applied only to the egui app, retired in S7a (tag
+  `rollback/pre-egui-removal`; code on `telemetry-stages-0-3`).
