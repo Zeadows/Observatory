@@ -43,6 +43,7 @@ import { startComposer } from '../chat/composer.js';
 import { startReplyActions } from '../chat/replyactions.js';
 import { chatCommands } from '../chat/commands.js';
 import { $ } from '../dom.js';
+import { interfaceOf } from '../settings/interfacefmt.js';
 
 const MAX_CACHED_VIEWS = 12;
 // The conversation's own width (not the window's: the chat list and the side chat take room):
@@ -427,6 +428,15 @@ export function startChat(tauri, settings) {
     for (const ctl of turns.values()) ctx.schedule(ctl);
   }
   settings.onChange(applySettings);
+  // S8a: "Side chat when Chat opens" (Settings › Interface), applied once when the settings
+  // first arrive; "As I left it" keeps what side.js remembered.
+  let sideApplied = false;
+  settings.onChange((s) => {
+    if (sideApplied || !s) return;
+    sideApplied = true;
+    const want = interfaceOf(s).sideChat;
+    if (want !== 'remember' && ctx.side.isOpen() !== (want === 'open')) ctx.side.setOpen(want === 'open');
+  });
 
   function catchUp() {
     if (!visible()) return;
@@ -441,6 +451,8 @@ export function startChat(tauri, settings) {
   }
   document.addEventListener('visibilitychange', catchUp);
   window.addEventListener('observatory:chats-changed', () => ctx.refreshList()); // after an import
+  // S8a: a model was downloaded, or Local AI was switched on or off: ask Ollama again.
+  window.addEventListener('observatory:models-changed', () => ctx.loadModels());
   // Settings › Data › Delete all chats: forget every open chat and start afresh.
   window.addEventListener('observatory:chats-deleted', () => {
     for (const view of [...waiting.keys()]) ctx.stopWatching(view);

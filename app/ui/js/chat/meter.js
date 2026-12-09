@@ -10,7 +10,7 @@
 // (Ollama then refuses; nothing is ever cut silently). Without an estimate (Ollama off, no
 // model) it falls back to LOCAL's meter: the real counts of the last reply.
 
-import { contextUsage, contextLevel, meterText, meterLabel, bannerText, contextDetails, growthRows } from './context.js';
+import { contextUsage, contextLevel, meterText, meterLabel, bannerText, contextDetails, growthRows, meterShown } from './context.js';
 import {
   estimateUsage, estimateMeterLevel, estimateMeterText, estimateHeadline, estimateLabel, estimateRows,
   estimateBanner, overBlocker, estimateKey,
@@ -162,7 +162,7 @@ export function startMeter(ctx) {
     scheduleEstimate();
     const u = current();
     const real = usage();
-    const show = Boolean(state.current) && (Boolean(u) || Boolean(real.last) || Boolean(real.limit));
+    const show = meterShown(state.current, u, real); // S8a: hidden when there is nothing to measure
     setHidden(meterEl, !show);
     if (show) {
       const level = u ? estimateMeterLevel(u) : contextLevel(real.pct);

@@ -106,6 +106,16 @@
 //   'rules'    two saved "Always for this folder" rules (Settings › Developer › Saved permissions)
 //   'picker'   open the chat's profile picker
 //   'noconfirm'  native confirmation unavailable (the production stub until S3): raises refused
+// S8a (setup and Local AI; shapes from the "Stage S8a" section of the contract):
+//   'firstrun'   a first run: the setup opens at Welcome ('setupat=<step>' opens it at a step,
+//                e.g. 'setupat=model', 'setupat=system', 'setupat=find', 'setupat=prefs')
+//   'setupnote'  an existing user who never ran the setup: the "Quick setup available" notice
+//   'aioff'      Local AI is off (Ollama installed, not running); 'ainone' Ollama not installed;
+//                'aiout' running, started outside Observatory; 'aifail' the last start failed
+//   'pulling'    with 'setupat=model': press the recommended Download (progress halts at 40%)
+//   'paste'      with 'setupat=find': paste a Hugging Face link (shows the Ollama name)
+//   'tour'       with 'setupat=tour': press Start the tour (the first coach mark)
+//   'backupdue'  the weekly backup reminder is due (last backup 9 days ago)
 (() => {
   const [MODE, ...FLAGS] = (window.__MOCK_MODE__ || 'live').split('+');
   const has = (f) => FLAGS.includes(f);
@@ -232,7 +242,13 @@
       density: has('compact') ? 'compact' : 'comfortable',
       sendKey: has('ctrlenter') ? 'ctrl-enter' : 'enter',
       composerHint: !has('nohint'),
+      sideChat: 'remember',
     },
+    // S8a
+    localAi: { startOnOpen: false, stopOnClose: true },
+    setup: has('firstrun') || FLAGS.some((f) => f.startsWith('setupat=')) ? null : has('setupnote') ? null : { state: 'done', step: 'done', path: 'recommended', noticeDismissed: false },
+    backupReminder: has('backupdue') ? 'weekly' : 'off',
+    lastBackupAt: has('backupdue') ? new Date(Date.now() - 9 * 24 * 3600e3).toISOString() : null,
     // S1b: folder settings kept in settings.json ('' = the default folder).
     modelsFolder: '',
     localDataFolder: '',
@@ -361,15 +377,16 @@
         detail: 'It isn’t a settings file Observatory understands (it may be damaged or edited by hand). Observatory is using the default settings for now. Nothing was deleted or changed.',
         path: `${DATA}\\settings.json` },
     ] : [];
-    return { fatal: null, warnings, log_dir: logs };
+    return { fatal: null, warnings, log_dir: logs, first_run: has('firstrun') || FLAGS.some((f) => f.startsWith('setupat=')) };
   }
   function saveSettings(changes) {
     for (const [k, v] of Object.entries(changes ?? {})) {
-      if (!['theme', 'systemPrompt', 'showReasoning', 'model', 'mode', 'maxLookups', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder'].includes(k)) return reject(`Unknown field: ${k}`);
+      if (!['theme', 'systemPrompt', 'showReasoning', 'model', 'mode', 'maxLookups', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder'].includes(k)) return reject(`Unknown field: ${k}`);
       if ((k === 'modelsFolder' || k === 'localDataFolder') && typeof v === 'string' && v.trim() && !/^[A-Za-z]:\\/.test(v.trim())) {
         return reject(k === 'modelsFolder' ? 'Use a full folder path, such as D:\\Ollama\\models' : 'Use a full folder path, such as S:\\AI\\LOCAL\\app\\data');
       }
       if (k === 'interface') settings.interface = { ...settings.interface, ...v };
+      else if (k === 'localAi') settings.localAi = { ...settings.localAi, ...v };
       else settings[k] = v;
     }
     return clone();
@@ -531,6 +548,12 @@
   const READ_ONLY = 'This chat was saved by a newer version of Observatory (format 2; this version reads format 1), so it is open read-only and nothing in it is changed.';
   const readOnlyId = () => (has('readonly') ? sorted()[0]?.id ?? null : null);
   const running = new Map(); // chat id → { cancel() }
+
+  // S8a: the Local AI state the mock reports (flags 'aioff', 'ainone', 'aiout', 'aifail').
+  const localAi = has('ainone') ? { state: 'not-installed', owner: null, version: null, reason: null, note: null, unloaded: 0 }
+    : has('aioff') ? { state: 'off', owner: null, version: null, reason: null, note: null, unloaded: 0 }
+      : has('aifail') ? { state: 'failed', owner: null, version: null, reason: 'Ollama did not answer within 30 seconds, so it was stopped again. Another program may be using its port (11434); the log file has Ollama’s messages.', note: null, unloaded: 0 }
+        : { state: 'on', owner: has('aiout') ? 'outside' : 'observatory', version: '0.12.3', reason: null, note: null, unloaded: 0 };
 
   class Channel {
     constructor() { this.onmessage = null; }
@@ -893,6 +916,37 @@
       case 'open_folder': return null; // the core opens Explorer; nothing to show in the preview
       case 'selftest_mode': return { enabled: false, chat: false, prompt: null, model: null };
       case 'startup_status': return startupStatus();
+      // ---- S8a: Local AI and the setup ----
+      case 'local_ai_status': return { ...localAi };
+      case 'local_ai_start':
+        if (has('ainone')) return { ...localAi, state: 'not-installed', reason: 'Ollama isn’t installed (or Observatory can’t find it), so Local AI can’t start.' };
+        Object.assign(localAi, { state: 'on', owner: localAi.owner ?? 'observatory', version: '0.12.3', reason: null, note: null });
+        return { ...localAi };
+      case 'local_ai_stop':
+        if (localAi.owner === 'outside') return { ...localAi, note: 'Models were unloaded to free memory. Ollama was started outside Observatory, so it keeps running: to quit it, right-click the Ollama icon in the notification area (beside the clock) and choose Quit Ollama.', unloaded: 1 };
+        Object.assign(localAi, { state: 'off', owner: null, version: null, note: 'Local AI is off: models were unloaded and the Ollama that Observatory started was stopped.' });
+        return { ...localAi };
+      case 'setup_check': return {
+        ollama: { installed: !has('ainone'), path: has('ainone') ? null : 'C:\\Users\\you\\AppData\\Local\\Programs\\Ollama\\ollama.exe', foundBy: has('ainone') ? null : 'install-folder',
+          running: localAi.state === 'on', version: localAi.version, owner: localAi.owner },
+        models: { folder: 'C:\\Users\\you\\.ollama\\models', source: 'default', freeBytes: 182e9 },
+        otherApps: ['LM Studio'], canInstallOllama: false,
+      };
+      case 'models_pull': {
+        const total = a.expectedBytes || 5.2e9;
+        const ch = a.onProgress;
+        const steps = [{ status: 'pulling manifest' }, ...[10, 25, 40].map((p) => ({ status: 'pulling abc', completed: total * p / 100, total }))];
+        if (!has('pulling')) steps.push({ status: 'pulling abc', completed: total, total }, { status: 'success' });
+        return new Promise((resolve) => {
+          let i = 0;
+          const tick = () => {
+            if (i < steps.length) { ch?.onmessage?.(steps[i]); i += 1; setTimeout(tick, 120); return; }
+            if (!has('pulling')) resolve({ outcome: 'completed', name: a.name });
+          };
+          tick();
+        });
+      }
+      case 'models_pull_cancel': return true;
       case 'app_info': return { version: '0.1.0', log_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\logs' };
       case 'log_ui_error': return null;
       case 'upload_add': return addUpload(a);
@@ -1219,6 +1273,15 @@
   // Drives the page like a person would, after it has started.
   function autoplay() {
     const later = (ms, fn) => setTimeout(fn, ms);
+    // S8a: open the setup at a step ('setupat=model'), then press or type what the flags ask.
+    const setupAt = FLAGS.find((f) => f.startsWith('setupat='))?.slice('setupat='.length);
+    if (setupAt) later(200, () => window.dispatchEvent(new CustomEvent('observatory:open-setup', { detail: { step: setupAt } })));
+    if (setupAt === 'model' && has('pulling')) later(600, () => document.querySelector('.setup-tier-rec .setup-pull .btn-primary')?.click());
+    if (setupAt === 'find' && has('paste')) later(600, () => { const i = document.querySelector('.setup-input');
+      if (!i) return;
+      i.value = 'https://huggingface.co/bartowski/Qwen_Qwen3-8B-GGUF/blob/main/Qwen_Qwen3-8B-Q5_K_M.gguf';
+      i.dispatchEvent(new Event('input', { bubbles: true })); });
+    if (setupAt === 'tour' && has('tour')) later(600, () => [...document.querySelectorAll('.setup-dialog .btn-primary')].find((b) => b.textContent === 'Start the tour')?.click());
     const first = () => document.querySelector('.chat-item .chat-open');
     // The list may wait for the sample files ('files'): click once it is there.
     const openFirst = (tries = 40) => (first() ? first().click() : tries > 0 && later(10, () => openFirst(tries - 1)));

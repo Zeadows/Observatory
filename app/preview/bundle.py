@@ -23,9 +23,11 @@ ORDER = ['js/diag.js', 'js/dom.js', 'js/errorfmt.js', 'js/errorview.js', 'js/ann
          'js/chat/composer.js', 'js/chat/replyactions.js', 'js/chat/commands.js',
          'js/pages/chat.js', 'js/settings/skillstab.js', 'js/settings/devtab.js',
          'js/settings/resetrow.js', 'js/settings/uitab.js', 'js/settings/askcard.js', 'js/settings/permrules.js', 'js/settings/chatdata.js', 'js/settings/datahealthfmt.js', 'js/settings/datahealth.js',
-         'js/settings/backupfmt.js', 'js/settings/backup.js', 'js/settings/trash.js', 'js/settings/searchfmt.js', 'js/settings/search.js', 'js/pages/settings.js',
+         'js/settings/backupfmt.js', 'js/settings/backup.js', 'js/settings/trash.js', 'js/settings/searchfmt.js', 'js/settings/search.js',
+         'js/setup/links.js', 'js/setup/catalog.js', 'js/setup/modelref.js', 'js/setup/setupfmt.js', 'js/localai.js', 'js/setup/tour.js', 'js/setup/wizard.js', 'js/setup/notices.js', 'js/settings/localaicard.js',
+         'js/pages/settings.js',
          'js/pages/loadedfmt.js', 'js/pages/loadedcard.js', 'js/pages/eventsfmt.js', 'js/pages/eventscard.js',
-         'js/selftest-preview.js', 'js/selftest-context.js', 'js/selftest-history.js', 'js/selftest.js', 'js/main.js']
+         'js/selftest-preview.js', 'js/selftest-context.js', 'js/selftest-history.js', 'js/selftest-setup.js', 'js/selftest.js', 'js/main.js']
 h = open(f'{ui}/index.html', encoding='utf-8').read()
 h = re.sub(r'<link rel="stylesheet" href="([^"]+)">',
            lambda m: '<style>' + open(f'{ui}/{m.group(1)}', encoding='utf-8').read().replace('100vh', '820px') + '</style>', h)

@@ -116,15 +116,24 @@ export function startModelPicker(ctx) {
 
   // ---- "can't reach Ollama" and "no models" ------------------------------------------
 
-  const PULL_COMMAND = 'ollama pull llama3.2';
+  // S8a: both problems point at the fix in the app (the Local AI switch, the setup's model
+  // step) instead of a terminal command.
+  function bannerButton(label, onClick, primary = false) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = primary ? 'btn btn-small btn-primary' : 'btn btn-small';
+    b.textContent = label;
+    b.addEventListener('click', onClick);
+    return b;
+  }
   function renderBanner() {
     let text = null;
     const noModels = Boolean(state.models.reachable && !state.models.models?.length);
     if (state.models.reachable === false) {
-      text = "Can't reach Ollama. Start Ollama, then try again.";
+      text = "Can't reach Ollama, the program that runs the models. Turn on local AI, then try again.";
       if (state.models.error) text += ` (${state.models.error})`;
     } else if (noModels) {
-      text = 'No local models are installed. Install one in a terminal, then try again:';
+      text = 'No local models are installed yet. The setup helps you pick one that fits this PC.';
     }
     bannerEl.hidden = !text;
     if (!text) {
@@ -133,31 +142,16 @@ export function startModelPicker(ctx) {
     }
     const span = document.createElement('span');
     span.textContent = text;
-    if (noModels) {
-      // The command on its own, with a Copy button, so it can go straight into a terminal.
-      const code = document.createElement('code');
-      code.className = 'banner-command';
-      code.textContent = PULL_COMMAND;
-      const copy = document.createElement('button');
-      copy.type = 'button';
-      copy.className = 'btn btn-small';
-      copy.textContent = 'Copy';
-      copy.title = `Copy "${PULL_COMMAND}"`;
-      copy.addEventListener('click', () => {
-        navigator.clipboard.writeText(PULL_COMMAND).then(
-          () => toast('Command copied. Paste it into a terminal.'),
-          () => toast('Could not copy. Select the command and press Ctrl+C instead.', { kind: 'error' }),
-        );
-      });
-      span.append(' ', code, ' ', copy);
-    }
+    const fix = noModels
+      ? bannerButton('Get a model…', () => window.dispatchEvent(new CustomEvent('observatory:open-setup', { detail: { step: 'model' } })), true)
+      : bannerButton('Turn on local AI', () => window.dispatchEvent(new CustomEvent('observatory:local-ai-on')), true);
     const retry = document.createElement('button');
     retry.type = 'button';
     retry.className = 'btn btn-small';
     retry.textContent = modelsLoading ? 'Checking…' : 'Try again';
     retry.disabled = modelsLoading;
     retry.addEventListener('click', loadModels);
-    bannerEl.replaceChildren(chatIcon('alert', 'md'), span, retry);
+    bannerEl.replaceChildren(chatIcon('alert', 'md'), span, fix, retry);
   }
 
   async function loadModels() {

@@ -110,6 +110,31 @@ export function settingsApi(tauri) {
     chatsDamaged: () => invoke('chats_damaged'),
     /** S1a: moves one damaged chat file into chats\damaged (never deletes). { path, folder }. */
     chatMoveAside: (file) => invoke('chat_move_aside', { file }),
+    // ---- S8a: Local AI and the setup (the contract's "Stage S8a" section) ----
+    /** { state, owner, version, reason, note, unloaded }. Also sent as the `local-ai` event. */
+    localAiStatus: () => invoke('local_ai_status'),
+    /** On: starts Ollama (or finds it already running). Resolves at once, often `starting`. */
+    localAiStart: () => invoke('local_ai_start'),
+    /** Off: unloads models, then stops only an Ollama that Observatory started. */
+    localAiStop: () => invoke('local_ai_stop'),
+    /** { ollama: {installed, path, foundBy, running, version, owner}, models: {folder, source, freeBytes}, otherApps, canInstallOllama }. */
+    setupCheck: () => invoke('setup_check'),
+    /**
+     * Ollama downloads `name` (checked again in Rust). `expectedBytes` (the curated size) is
+     * checked against the free space first. `onEvent` gets progress: { status, completed, total }.
+     * Resolves { outcome: 'completed' | 'cancelled', name }.
+     */
+    modelsPull: (name, expectedBytes, onEvent = () => {}) => {
+      const ch = new tauri.core.Channel();
+      ch.onmessage = onEvent;
+      return invoke('models_pull', { name, expectedBytes: expectedBytes ?? null, onProgress: ch });
+    },
+    /** Resolves whether a download was running. */
+    modelsPullCancel: () => invoke('models_pull_cancel'),
+    /** Opens one of the setup's outside links (js/setup/links.js) in the browser, after the core's checks. */
+    openExternal: (url) => invoke('open_external', { url }),
+    /** { first_run, ... }: what start-up found (the setup opens on a first run). */
+    startupStatus: () => invoke('startup_status'),
   };
 }
 

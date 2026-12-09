@@ -182,3 +182,98 @@
   .settings-tabs { padding-right: 32px; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
     mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); }
 }
+
+/* ---- S8a: the Local AI control in the top bar --------------------------------------------- */
+.local-ai { display: inline-flex; align-items: center; gap: var(--s2); font: inherit; font-size: var(--t-sm); color: var(--text-2);
+  background: none; border: 1px solid var(--border-strong); border-radius: 999px; padding: 2px 10px; cursor: pointer; }
+.local-ai:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.local-ai:focus-visible { outline: none; box-shadow: var(--focus); }
+.local-ai:disabled { cursor: progress; }
+.local-ai[hidden] { display: none; }
+.local-ai[data-dot="on"] .dot { background: var(--ok); }
+.local-ai[data-dot="busy"] .dot { background: var(--warn); }
+.local-ai[data-dot="error"] .dot { background: var(--bad); }
+.local-ai[data-dot="error"] { color: var(--bad); }
+.status[hidden] + .local-ai { margin-left: auto; }
+.status[hidden] + .local-ai[hidden] + .palette-trigger { margin-left: auto; }
+
+/* ---- S8a: notices at the top of the window ------------------------------------------------ */
+.content > .setup-notice { max-width: 1120px; margin: 0 auto var(--s4); display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap;
+  padding: var(--s2) var(--s3); border: 1px solid var(--border-strong); border-radius: var(--r); background: var(--accent-soft); }
+.content > .setup-notice[hidden] { display: none; }
+.setup-notice-text { flex: 1 1 260px; }
+
+/* ---- S8a: the setup dialog -------------------------------------------------------------- */
+.dialog.setup-dialog { width: min(760px, calc(100vw - 32px)); }
+.setup-box { max-height: calc(100vh - 64px); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.setup-head { display: flex; align-items: baseline; gap: var(--s3); flex-wrap: wrap; }
+.setup-head .setup-title { margin: 0; }
+.setup-progress { margin: 0; color: var(--muted); font-size: var(--t-sm); flex: 1; }
+.setup-body { overflow: auto; display: flex; flex-direction: column; gap: var(--s3); padding: 2px; }
+.setup-body:focus { outline: none; }
+.setup-foot { display: flex; align-items: center; gap: var(--s2); }
+.setup-foot .spacer { flex: 1; }
+.setup-foot .btn[hidden], .setup-foot .btn-link[hidden] { display: none; }
+.setup-p { margin: 0; color: var(--text-2); }
+.setup-muted { color: var(--muted); font-size: var(--t-sm); }
+.setup-warn { color: var(--warn); }
+.setup-ok { color: var(--ok); }
+.setup-choices { display: grid; gap: var(--s2); }
+.setup-choice { display: grid; gap: 2px; text-align: left; font: inherit; color: var(--text); background: var(--surface); cursor: pointer;
+  border: 1px solid var(--border-strong); border-radius: var(--r); padding: var(--s3); }
+.setup-choice span { color: var(--text-2); font-size: var(--t-sm); }
+.setup-choice:hover { border-color: var(--accent); }
+.setup-choice:focus-visible { outline: none; box-shadow: var(--focus); }
+.setup-choice-primary { border-color: var(--accent); background: var(--accent-soft); }
+.setup-rows { display: grid; grid-template-columns: minmax(120px, max-content) 1fr; gap: var(--s2) var(--s4); margin: 0; }
+.setup-rows dt { color: var(--muted); }
+.setup-rows dd { margin: 0; overflow-wrap: anywhere; }
+.setup-rows dd { display: flex; gap: var(--s2); align-items: baseline; }
+.setup-badge { flex: none; font-size: var(--t-xs); font-weight: 600; padding: 0 6px; border-radius: 999px; border: 1px solid currentColor; }
+.setup-badge-ok { color: var(--ok); }
+.setup-badge-warn { color: var(--warn); }
+.setup-badge-missing { color: var(--bad); }
+.setup-badge-unknown { color: var(--muted); }
+.setup-row-text { color: var(--text); }
+.setup-steps { margin: 0; padding-left: 1.4em; display: grid; gap: var(--s1); color: var(--text-2); }
+.setup-ollama { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: flex-start; }
+.setup-ollama .setup-steps { flex-basis: 100%; }
+.setup-status { margin: 0; color: var(--text-2); }
+.setup-tiers { display: grid; gap: var(--s3); grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+.setup-tier { border: 1px solid var(--border-strong); border-radius: var(--r); padding: var(--s3); display: flex; flex-direction: column; gap: var(--s2); background: var(--surface); }
+.setup-tier-rec { border-color: var(--accent); }
+.setup-tier-title { margin: 0; font: 600 var(--t-md) var(--font-display); }
+.setup-tier-name { margin: 0; display: flex; gap: var(--s2); align-items: baseline; flex-wrap: wrap; }
+.setup-tag { font: 500 var(--t-xs) var(--font-mono); padding: 1px 6px; border-radius: 4px; background: var(--surface-3); }
+.setup-facts { margin: 0; padding-left: 1.1em; display: grid; gap: var(--s1); color: var(--text-2); font-size: var(--t-sm); }
+.setup-fit-fits { color: var(--ok); }
+.setup-fit-tight { color: var(--warn); }
+.setup-fit-no { color: var(--bad); }
+.setup-pull { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; margin-top: auto; }
+.setup-pull .btn { white-space: normal; text-align: left; }
+.setup-bar { flex: 1 1 100%; height: 8px; accent-color: var(--accent); }
+.setup-bar[hidden], .setup-pull .btn[hidden] { display: none; }
+.setup-pull-text { flex: 1 1 auto; font-size: var(--t-sm); color: var(--text-2); }
+.setup-links { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.setup-form { display: grid; gap: var(--s3); }
+.setup-field { display: grid; gap: var(--s1); }
+.setup-field-label { font-weight: 600; }
+.setup-field-help { color: var(--muted); font-size: var(--t-sm); }
+.setup-check { display: flex; gap: var(--s2); align-items: flex-start; }
+.setup-check input { margin-top: 3px; }
+.setup-check-text { display: grid; gap: 2px; }
+.setup-input { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border-field); border-radius: var(--r-sm); padding: 6px 8px; }
+.setup-input:focus { outline: none; border-color: var(--accent); box-shadow: var(--focus); }
+.setup-ref { overflow-wrap: anywhere; }
+
+/* ---- S8a: the tour's coach marks ---------------------------------------------------------- */
+.coach { position: fixed; z-index: 50; background: var(--surface-2); color: var(--text); border: 1px solid var(--accent); border-radius: var(--r);
+  box-shadow: 0 16px 48px rgb(0 0 0 / .4); padding: var(--s3); display: grid; gap: var(--s2); }
+.coach:focus { outline: none; box-shadow: 0 16px 48px rgb(0 0 0 / .4), var(--focus); }
+.coach-count { margin: 0; color: var(--muted); font-size: var(--t-xs); }
+.coach-title { margin: 0; font: 600 var(--t-md) var(--font-display); }
+.coach-text { margin: 0; color: var(--text-2); }
+.coach-bar { display: flex; gap: var(--s2); justify-content: flex-end; align-items: center; }
+.coach-bar .btn[hidden] { display: none; }
+.coach-target { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: var(--r-sm); }
+@media (prefers-reduced-motion: no-preference) { .coach { transition: top var(--dur) var(--ease), left var(--dur) var(--ease); } }
