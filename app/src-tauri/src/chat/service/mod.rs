@@ -51,6 +51,9 @@ pub const MAX_SEARCH_CHARS: usize = 200;
 
 pub const BUSY: &str = "A reply is already being written in this chat";
 pub const NOT_FOUND: &str = "Chat not found";
+/// The chat's reply did not stop in time, so the chat was not moved to the trash.
+pub const STILL_STOPPING: &str =
+    "The reply in this chat is still stopping, so the chat was not deleted. Try again in a moment.";
 pub const ONLY_LAST: &str = "Only your last message can be edited";
 pub const NOTHING_TO_REGENERATE: &str = "Nothing to regenerate";
 
@@ -405,12 +408,22 @@ impl ChatService {
     /// Moves a chat into the trash (S3, D10), stopping its reply first if one is running.
     /// `false` if it did not exist. The files sent in it go with it, and come back with it.
     pub fn delete(&self, id: &str) -> Result<bool, String> {
+        self.delete_within(id, std::time::Duration::from_secs(3))
+    }
+
+    /// [`Self::delete`] with the wait for a stopped reply as a parameter (tests shorten it).
+    /// A reply still running when the wait runs out refuses the delete: moving the chat then
+    /// would race the reply's own save, which could bring the chat back or lose its text.
+    fn delete_within(&self, id: &str, wait: std::time::Duration) -> Result<bool, String> {
         check_chat_id(id)?;
         self.stop(id);
         // Wait for the stopped reply to save (or drop) its partial text, so the chat file is
         // final before it moves.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while self.is_busy(id) && std::time::Instant::now() < deadline {
+        let deadline = std::time::Instant::now() + wait;
+        while self.is_busy(id) {
+            if std::time::Instant::now() >= deadline {
+                return Err(STILL_STOPPING.to_owned());
+            }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         self.trash.move_chat(&self.store, &self.uploads, id)

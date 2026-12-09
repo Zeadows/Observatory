@@ -1130,6 +1130,26 @@ fn list_get_create_rename_and_delete() {
     assert_eq!(svc.list(None).unwrap().len(), 1);
 }
 
+#[test]
+fn delete_refuses_while_the_reply_is_still_stopping() {
+    let addr = SocketAddr::from(([127, 0, 0, 1], 9)); // never contacted
+    let dir = TempDir::new();
+    let svc = service(addr, &dir);
+    let id = seeded(&svc, vec![user("Still answering")]).id().to_owned();
+    // A turn that does not end when stopped (its guard is held here).
+    let guard = svc.claim(&id).unwrap();
+    assert_eq!(
+        svc.delete_within(&id, Duration::from_millis(60)),
+        Err(STILL_STOPPING.to_owned())
+    );
+    assert!(guard.cancel.is_cancelled(), "the reply was asked to stop");
+    assert_ne!(stored_chat(&svc, &id), Value::Null, "the chat stays put");
+    assert!(svc.trash().list().is_empty());
+    drop(guard);
+    assert_eq!(svc.delete(&id), Ok(true));
+    assert_eq!(svc.trash().list().len(), 1);
+}
+
 // ---- Pin, export, delete all, request bodies -------------------------------------------------
 
 #[test]
