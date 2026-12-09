@@ -352,7 +352,9 @@ export function startChat(tauri, settings) {
   }, { passive: true });
   jumpEl.append(chatIcon('arrowDown'), document.createTextNode('Latest'));
   jumpEl.addEventListener('click', () => {
-    scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: 'smooth' });
+    // Reduced motion (S6b): jump at once instead of gliding.
+    const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: still ? 'auto' : 'smooth' });
   });
 
   ctx.wireListFold();

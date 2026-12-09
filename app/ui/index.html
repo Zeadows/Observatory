@@ -23,7 +23,7 @@
     <header class="topbar">
       <h1 id="page-title">Monitor</h1>
       <span class="badge implemented" id="page-badge">Implemented</span>
-      <span class="status" id="status" data-state="none" role="status" aria-live="polite">
+      <span class="status" id="status" data-state="none">
         <span class="dot" aria-hidden="true"></span><span id="status-text">Waiting for the first measurement</span>
       </span>
       <button class="palette-trigger" id="palette-open" type="button" aria-keyshortcuts="Control+K" title="Command palette (Ctrl+K)">
@@ -36,8 +36,12 @@
       <div class="error-banner" id="error" hidden></div>
 
       <!-- Monitor -->
-      <div class="page" data-page="monitor">
-        <section aria-labelledby="now-title">
+      <div class="page monitor-page" data-page="monitor">
+        <!-- S6b: one column when narrow: Now, Loaded models, charts, Recent events, Sources (the two
+             cards come from js/pages/loadedcard.js and eventscard.js). From 1400 px of page width
+             they form a column beside Now and the charts (css/app.css, "Monitor layout"). -->
+        <div class="monitor-layout">
+        <section class="monitor-now" aria-labelledby="now-title">
           <h2 class="section-title" id="now-title">Now</h2>
           <div class="cards">
             <article class="card" id="card-cpu">
@@ -67,7 +71,7 @@
           </div>
         </section>
 
-        <section aria-labelledby="trend-title">
+        <section class="monitor-trend" aria-labelledby="trend-title">
           <div class="section-head">
             <h2 class="section-title" id="trend-title">Last 5 minutes</h2>
             <div class="segmented" role="group" aria-label="History window" id="window-picker">
@@ -106,6 +110,7 @@
           <span><b>Memory</b> · <span id="src-ram">—</span></span>
           <span><b>GPU</b> · <span id="src-gpu">—</span></span>
         </section>
+        </div>
       </div>
 
       <!-- Chat -->
@@ -219,6 +224,6 @@
     <div class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span></div>
   </div>
 </dialog>
-<div class="toasts" id="toasts" aria-live="polite"></div>
+<div class="toasts" id="toasts"></div>
 </body>
 </html>

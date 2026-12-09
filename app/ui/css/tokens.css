@@ -30,20 +30,27 @@
   --border-strong: #313842;
   --text: #e6e8eb;
   --text-2: #b4bac3;
-  --muted: #838b97;
+  --muted: #8f97a3;
   --accent: #5fd1bf;
   --accent-soft: rgb(95 209 191 / 0.12);
   --on-accent: #06201c;
   --ok: #57d68d;
   --warn: #f2b84b;
   --bad: #ff7a7a;
+  --on-bad: #2a0a0a;
   --info: #8ea2ff;
   --series-1: #5fd1bf;
   --series-2: #8ea2ff;
   --series-3: #d59cf0;
   --series-4: #f2a46b;
   --grid: rgb(255 255 255 / 0.06);
-  --focus: 0 0 0 3px rgb(95 209 191 / 0.35);
+  /* S6b: --focus-ring is solid and at least 3:1 against every surface; --border-field marks
+     text boxes and lists at 3:1 or more (WCAG 1.4.11). tests/contrast.test.js checks both, and
+     every text colour, in both themes. --focus is the same ring as a box-shadow, for controls
+     that show focus on a wrapper (the message box, switches). */
+  --focus-ring: #5fd1bf;
+  --border-field: #6b7482;
+  --focus: 0 0 0 2px var(--focus-ring);
   color-scheme: dark;
 }
 
@@ -58,20 +65,23 @@
     --border-strong: #cdd2da;
     --text: #1b1f24;
     --text-2: #4b5360;
-    --muted: #6f7884;
-    --accent: #0f8f7f;
-    --accent-soft: rgb(15 143 127 / 0.1);
+    --muted: #5a6270;
+    --accent: #0a7466;
+    --accent-soft: rgb(10 116 102 / 0.1);
     --on-accent: #ffffff;
-    --ok: #1f9d55;
-    --warn: #b7791f;
-    --bad: #c93a3a;
+    --ok: #157a45;
+    --warn: #8f5c12;
+    --bad: #b83232;
+    --on-bad: #ffffff;
     --info: #4a5ae8;
-    --series-1: #0f8f7f;
+    --series-1: #0a7466;
     --series-2: #4a5ae8;
     --series-3: #9a46c4;
     --series-4: #c0621f;
     --grid: rgb(0 0 0 / 0.07);
-    --focus: 0 0 0 3px rgb(15 143 127 / 0.28);
+    --focus-ring: #0a7466;
+    --border-field: #7a8390;
+    --focus: 0 0 0 2px var(--focus-ring);
     color-scheme: light;
   }
 }
@@ -87,25 +97,32 @@
   --border-strong: #cdd2da;
   --text: #1b1f24;
   --text-2: #4b5360;
-  --muted: #6f7884;
-  --accent: #0f8f7f;
-  --accent-soft: rgb(15 143 127 / 0.1);
+  --muted: #5a6270;
+  --accent: #0a7466;
+  --accent-soft: rgb(10 116 102 / 0.1);
   --on-accent: #ffffff;
-  --ok: #1f9d55;
-  --warn: #b7791f;
-  --bad: #c93a3a;
+  --ok: #157a45;
+  --warn: #8f5c12;
+  --bad: #b83232;
+  --on-bad: #ffffff;
   --info: #4a5ae8;
-  --series-1: #0f8f7f;
+  --series-1: #0a7466;
   --series-2: #4a5ae8;
   --series-3: #9a46c4;
   --series-4: #c0621f;
   --grid: rgb(0 0 0 / 0.07);
-  --focus: 0 0 0 3px rgb(15 143 127 / 0.28);
+  --focus-ring: #0a7466;
+  --border-field: #7a8390;
+  --focus: 0 0 0 2px var(--focus-ring);
   color-scheme: light;
 }
 
+/* Reduced motion: transitions take no time, and every animation and smooth scroll stops
+   (spinners and pulses stay still at a readable opacity). */
 @media (prefers-reduced-motion: reduce) {
   :root { --dur: 0ms; }
+  html:focus-within { scroll-behavior: auto; }
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; }
 }
 
 /* Settings › Interface: text size and density (set on <html> by js/settings/interface.js). */

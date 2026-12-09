@@ -72,5 +72,10 @@ export function shortcutList(sendKey = 'enter') {
       ['Ctrl+Shift+S', 'Open or close the side chat'],
       ['Esc', 'Stop the reply being written'],
     ]],
+    ['In Settings', [
+      ['Ctrl+F / /', 'Search all settings'],
+      ['Enter', 'Go to the first match (in the search box)'],
+      ['Esc', 'Clear the search'],
+    ]],
   ];
 }

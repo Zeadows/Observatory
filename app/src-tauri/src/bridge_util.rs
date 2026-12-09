@@ -16,7 +16,11 @@ pub async fn blocking<T: Send + 'static>(
 ) -> Result<T, String> {
     let result = tauri::async_runtime::spawn_blocking(f)
         .await
-        .map_err(|e| format!("{failed}: {e}"))
+        // The page gets a plain sentence (S6b wording rules); the panic itself is already in
+        // the log through the panic hook, with its file, line and kind.
+        .map_err(|_| {
+            format!("{failed}: it stopped unexpectedly. Try again; the log file has the details.")
+        })
         .and_then(|r| r);
     applog::logged(command, result)
 }

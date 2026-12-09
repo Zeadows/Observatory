@@ -10,6 +10,7 @@
 import { el, setHidden } from '../dom.js';
 import { card, row, button, note, showNote } from './ui.js';
 import { openFolder } from './paths.js';
+import { announce } from '../announce.js';
 import { confirmDialog, toast } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
 import {
@@ -77,6 +78,7 @@ export function buildBackup(panel, api) {
     setBusy(true);
     backupBtn.textContent = 'Backing up…';
     showNote(backupResult, '');
+    announce('Backing up. Choose a folder if Windows asks; the backup is then written and checked.');
     try {
       const w = await api.backupCreate();
       if (!w?.cancelled) {
@@ -159,7 +161,10 @@ export function buildBackup(panel, api) {
     showNote(restoreProblem, '');
     try {
       const r = await api.restoreCheck();
-      if (!r?.cancelled) renderReport(r);
+      if (!r?.cancelled) {
+        renderReport(r);
+        announce('The backup was checked. Its report is shown under Restore from backup.');
+      }
     } catch (err) {
       report.hidden = true;
       showNote(restoreProblem, `This backup can't be restored: ${errorText(err)}`, 'error');

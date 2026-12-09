@@ -9,12 +9,21 @@
 import { askToolLabel, askArgRows, secondsLeft, countdownText } from './askfmt.js';
 import { askScopeText, askScopeButtons, answeredText } from './permfmt.js';
 import { el } from '../dom.js';
+import { announce } from '../announce.js';
+import { askAnnouncement } from '../announcefmt.js';
+
+const announcedAsks = new Set();
 
 /**
  * The card for a lookup record `{ id, tool, args, status: 'asking', askedAt, timeoutSecs,
  * scope: { folders, canAlways, … } }`.
  */
 export function askCard(lookup) {
+  // S6b: said once per ask (the card is rebuilt on redraws), at once: the reply waits for it.
+  if (lookup.id && !announcedAsks.has(lookup.id)) {
+    announcedAsks.add(lookup.id);
+    announce(askAnnouncement(askToolLabel(lookup.tool)), { priority: 'assertive' });
+  }
   const card = el('div', 'ask-card');
   card.setAttribute('role', 'group');
   card.setAttribute('aria-label', `Allow ${askToolLabel(lookup.tool)}?`);

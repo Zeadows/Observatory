@@ -8,7 +8,7 @@ import { el, setText } from '../dom.js';
 import { button } from '../settings/ui.js';
 import { confirmDialog, toast } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
-import { untilUnloadText, vramText } from './loadedfmt.js';
+import { untilUnloadText, vramText, loadedErrorText } from './loadedfmt.js';
 
 export const REFRESH_MS = 5000;
 
@@ -16,7 +16,7 @@ const UNLOAD_MESSAGE = 'This frees its memory now. Ollama is shared, so another 
   + 'load it again (a few seconds). Ollama itself keeps running, and other models are not touched.';
 
 /**
- * Adds the card to the Monitor page (before its Sources line). `api` is settingsApi
+ * Adds the card to the Monitor page (right after "Now"). `api` is settingsApi
  * (loaded, unload). Returns { setActive(bool), refresh(), section }.
  */
 export function startLoadedCard(api, page = document.querySelector('.page[data-page="monitor"]')) {
@@ -34,8 +34,11 @@ export function startLoadedCard(api, page = document.querySelector('.page[data-p
   empty.hidden = true;
   box.append(list, empty);
   section.append(head, box);
+  // S6b (review 05 M1): at the top, right after "Now", so it is visible without scrolling.
+  const now = page?.querySelector('.monitor-now');
   const sources = page?.querySelector('.sources');
-  if (sources) sources.before(section);
+  if (now) now.after(section);
+  else if (sources) sources.before(section);
   else page?.append(section);
 
   const rows = new Map(); // name → { row, vram, until, ctx, unload }
@@ -108,7 +111,7 @@ export function startLoadedCard(api, page = document.querySelector('.page[data-p
       if (mine !== seq) return;
       models = [];
       render();
-      showEmpty(`Couldn't ask Ollama what is loaded: ${errorText(err)}`, 'error');
+      showEmpty(loadedErrorText(err), 'error');
     }
     setText(checked, `Checked ${new Date().toLocaleTimeString('en-GB')} · every 5 s while shown`);
   }

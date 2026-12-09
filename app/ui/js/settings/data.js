@@ -25,6 +25,8 @@ import { errorText } from '../chat/chatfmt.js';
 import { confirmDialog, toast } from '../chat/dialog.js';
 import { el, setText, setHidden } from '../dom.js';
 import { card, row, button, note, showNote } from './ui.js';
+import { announce } from '../announce.js';
+import { progressMilestone } from '../announcefmt.js';
 
 const WINNERS = [
   ['observatory', 'Keep Observatory’s'],
@@ -271,11 +273,18 @@ export function startDataTab(panel, api, { onImported, settings } = {}) {
     cancelBtn.disabled = false;
     cancelBtn.textContent = 'Cancel import';
     syncControls();
+    announce('Import started. Progress is read out as it goes; Cancel import stops it between chats.');
+    let lastMark = null;
     try {
       const done = await api.importRun(path, winner, (ev) => {
         if (ev?.type !== 'progress') return;
         progress = ev;
         syncControls();
+        const m = progressMilestone(ev); // S6b: milestones only, not every chat
+        if (m && m.mark !== lastMark) {
+          lastMark = m.mark;
+          announce(m.text, { key: 'import' });
+        }
       });
       checked = { path, winner, report: done };
       showReport(done);
