@@ -11,6 +11,7 @@
 // kept when the list changes.
 
 import { groupChats, resultsLabel, errorText } from './chatfmt.js';
+import { announce } from '../announce.js';
 import { iconButton } from './view.js';
 import { svgIcon } from '../icons.js';
 import { confirmDialog, promptDialog, toast } from './dialog.js';
@@ -341,20 +342,30 @@ export function startChatList(ctx) {
   });
 
   let listSeq = 0;
+  let spokenQuery = ''; // the search whose result count was last announced
   async function refreshList() {
     const seq = ++listSeq;
+    const asked = query;
+    let found = null;
     try {
       const result = await api.list(query || undefined);
       if (seq !== listSeq) return;
       summaries = Array.isArray(result) ? result : [];
       if (!query) recentChats = summaries;
       listError = null;
+      found = summaries.length;
     } catch (err) {
       if (seq !== listSeq) return;
       listError = errorText(err);
     }
     listLoaded = true;
     renderList();
+    // S6b's announcer: the count once per new search (not on every refresh while it is shown).
+    if (!asked) spokenQuery = '';
+    else if (found !== null && asked !== spokenQuery) {
+      spokenQuery = asked;
+      announce(found ? `${resultsLabel(found)} in your chats.` : `No chats match "${asked}".`, { key: 'chat-search' });
+    }
   }
 
   let searchTimer = 0;

@@ -20,6 +20,8 @@ import { OVERFLOW_ACTIONS, overflowLine } from './estimatefmt.js';
 import { activeSummaries, activeKey, dividerText } from './compactfmt.js';
 import { WINDOW_MIN, MARGIN_PX, estimateHeight, tailStart, makeStub } from './msgwindow.js';
 import { versionOf, versionLabel, versionName, versionNeighbour, versionKey } from './versionfmt.js';
+import { plainError } from '../errorfmt.js';
+import { syncErrorDetails } from '../errorview.js';
 
 /** Outline icons for the chat page (24 × 24 paths, LOCAL's set). */
 export const CHAT_ICONS = {
@@ -409,8 +411,12 @@ export class ChatView {
       err.setAttribute('role', 'alert');
       const text = div('msg-error-text');
       const t = document.createElement('span');
-      t.textContent = msg.error;
+      // S6b wording: the same cleaning as every other error; a long one is cut, with the whole
+      // text behind "Show details".
+      const said = plainError(msg.error);
+      t.textContent = said;
       text.append(t);
+      syncErrorDetails(t, said);
       if (msg.errorKind === 'context_overflow') {
         // S5: Ollama refused a chat too long for the model's memory; nothing was cut.
         err.classList.add('is-overflow');

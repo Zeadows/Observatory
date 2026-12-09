@@ -83,7 +83,8 @@ Decisions D1, D8 and D13; contract doc section "Stage S1b".
 
 **2026-12-09: Stage S6a (performance and history) built in a worktree, not merged.**
 Report 04 F2/R2 and the branching item; contract doc section "Stage S6a". No new crates or npm
-packages. Branch `worktree-agent-afa1351f5d0464c6e` (based on phase0-tauri-spike before S6b).
+packages. Branch `worktree-agent-afa1351f5d0464c6e`; phase0-tauri-spike (with S6b) merged into it
+in `4a6ef9c` with no conflicts.
 - **Chat index** (`crates/observatory-chats/src/index.rs`). `<data>/chat-index.json` keeps each
   chat's list row with its file's size and modified time; a list reads only the folder's
   metadata and re-reads changed, new or "racy" (changed within 2 s of indexing) files. It is a
@@ -113,18 +114,25 @@ packages. Branch `worktree-agent-afa1351f5d0464c6e` (based on phase0-tauri-spike
   excluded markers and the read-files link rule keep working. Find counts matches in
   placeholders from the stored text (`findfmt.messagePieces`) and draws the one you go to. A
   `‹ 2 / 3 ›` control on messages with versions (`versionfmt.js`). New styles only in
-  `css/virtual.css`. `TODO(S6b)` in `chat/turns.js`: announce "Showing version 2 of 3".
+  `css/virtual.css`.
+- **With S6b (after the merge).** Spoken through S6b's `announce` (polite, keyed so a quick run
+  keeps only the newest): "Showing version 2 of 3." after a switch; the chat-list search count
+  once per new search ("3 results in your chats." / "No chats match …"); the find counter when
+  you type or step (its own `aria-live` is gone, and the quiet re-counts while a reply streams
+  are not spoken). Chat error cards now use `plainError` and S6b's "Show details" disclosure
+  for a cut error (`errorview.syncErrorDetails`).
 - **Also fixed (shared file, separate commit):** `shell.js` hid every `[data-page]`, which
   includes `.content`, so after the first page change the whole content area got `hidden`
-  (present since Phase 2c). It now hides only `.page[data-page]`. `monitor.js` and
-  `settings.js` still use `$('[data-page=...]')` selectors that could match `.content`: not
-  changed, worth a look.
+  (present since Phase 2c). It now hides only `.page[data-page]`, and so do `monitor.js` (fixed
+  after the merge) and `settings.js` (fixed by S6b); a test keeps loose lookups out. The preview
+  mock padded ids with `a`, a hex digit, so ids collided above ~160 items; now zero-padded.
 - **Measurements.** Rust (release, 2,001 chats incl. one 3,000-message chat of 107 MB, list =
   `chats_list` with no query): before ~613 ms and 342 MiB peak on every list; after, first list
   without an index 825 ms / 48 MiB, then 2.8 ms warm and 12–16 ms / 8 MiB in a new process
   with the saved index (639 KB). Search still reads every file: 513–677 ms, but 48 MiB peak
-  instead of 342. UI (headless Edge, preview bundle with the mock; the mock's ids collide
-  above ~160 chats so 2,000 requested = 1,885 listed):
+  instead of 342. UI (headless Edge, preview bundle with the mock; measured before the mock's
+  id fix, so 2,000 requested = 1,885 listed; after the fix 2,008 list with 822 list nodes and a
+  68 ms re-render):
 
   | Case | Before | After |
   |---|---|---|
@@ -137,7 +145,7 @@ packages. Branch `worktree-agent-afa1351f5d0464c6e` (based on phase0-tauri-spike
   `chat/service/s6a_tests.rs` (9: edit earlier question, switching keeps "What was sent"
   right, repeated regenerate, editing within a version, summaries, trash/restore byte for byte,
   LOCAL v1 export of the shown path, refusals, no-versions chats unchanged), two smart import
-  tests, the self-test seed test. JS: `tests/history.test.js` (17). Chat self-test
+  tests, the self-test seed test. JS: `tests/history.test.js` (21). Chat self-test
   (`js/selftest-history.js`, `diag/selftest_history.rs`): 124 chats and an 80-turn chat; list
   roles, one tab stop, End/ArrowUp/Home; the long chat windowed and at the end; find far up
   counts and draws the match; regenerate "2 / 2", switch "1 / 2", edit an earlier question
@@ -145,15 +153,15 @@ packages. Branch `worktree-agent-afa1351f5d0464c6e` (based on phase0-tauri-spike
 - **Known limits.** Search still reads every chat file (the index holds no text). Placeholder
   heights are estimates until drawn, so the scrollbar can shift a little while scrolling a long
   chat (browser scroll anchoring keeps the view still). "Jump to message" exists only through
-  find and the version switch. A version switch does not announce itself yet (S6b).
+  find and the version switch.
 - **NOT TESTED.** Anything that needs a visible window: real scrolling feel, the self-test's
   scroll checks run in a hidden WebView; a real screen reader; very slow disks or FAT/network
   drives for the index's racy rule (unit-tested only); the real LOCAL app opening a chat with
   `branches` (the LOCAL v1 encoder keeps the key and tests decode it; LOCAL itself not run).
-- **Shared files touched** (keep in mind when merging with S6b): `main.rs`, `build.rs`,
-  `capabilities/default.json`, `lifecycle/shutdown.rs`, `data/smart_import.rs`, `ui/index.html`
-  (one stylesheet link), `preview/mock.js`, `preview/bundle.py`, `js/shell.js`, `js/selftest.js`,
-  `telemetry/bridge.rs`, `diag/selftest.rs`, `diag/mod.rs`.
+- **Shared files touched** (S6b is merged in): `main.rs`, `build.rs`, `capabilities/default.json`,
+  `lifecycle/shutdown.rs`, `data/smart_import.rs`, `ui/index.html` (one stylesheet link),
+  `preview/mock.js`, `preview/bundle.py`, `js/shell.js`, `js/selftest.js`, `js/pages/monitor.js`
+  (one selector), `telemetry/bridge.rs`, `diag/selftest.rs`, `diag/mod.rs`.
 
 **2026-12-09: Stage S5 (context and inference reliability) built in a worktree, not merged.**
 Decisions D15, D16, D21; evidence 09-d14; contract doc section "Stage S5". No new crates.

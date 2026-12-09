@@ -12,6 +12,7 @@ import { attachmentIds } from './attachfmt.js';
 import { toast } from './dialog.js';
 import { announce } from '../announce.js';
 import { createTurnAnnouncements } from '../announcefmt.js';
+import { versionOf, versionName } from './versionfmt.js';
 
 const BUSY_POLL_MS = 1500; // re-check a chat whose reply this page did not start
 const SAVE_WAIT_MS = 15000; // after turn_finished; then the reply shows as interrupted
@@ -378,7 +379,10 @@ export function startTurns(ctx) {
       ctx.refreshEstimate?.();
       ctx.updateJump();
       ctx.find?.refresh({ quiet: true });
-      // TODO(S6b): announce "Showing version 2 of 3" through the shared live region.
+      // S6a + S6b: say which version is shown now (polite; a quick run of switches keeps only
+      // the newest, through the shared key).
+      const v = shown ? versionOf(reply.versions, shown) : null;
+      if (v) announce(`Showing ${versionName(v).toLowerCase()}.`, { key: 'chat-version' });
       if (hadFocus && shown) {
         const el = view.ensure(shown);
         const arrow = el?.querySelector(`.msg-versions [data-dir="${dir}"]:not(:disabled)`)

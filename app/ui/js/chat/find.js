@@ -10,6 +10,7 @@
 
 import { findMatches, stepIndex, counterText, MAX_MATCHES, messagePieces } from './findfmt.js';
 import { chatIcon } from './view.js';
+import { announce } from '../announce.js';
 
 const SKIP = '.msg-actions, .tool-chips, .ask-card, .edit-box, button, svg, .msg-status, .md-code-head';
 
@@ -41,7 +42,8 @@ export function startFind({ host, root, scroller }) {
   input.spellcheck = false;
   const count = document.createElement('span');
   count.className = 'find-count num';
-  count.setAttribute('aria-live', 'polite');
+  // Spoken through the shared announcer (S6b), only when you search or move, never on the quiet
+  // re-counts while a reply streams.
   const prev = btn('up', 'Previous match (Shift+Enter)', () => go(-1));
   const next = btn('arrowDown', 'Next match (Enter)', () => go(1));
   const close = btn('close', 'Close (Esc)', () => hide());
@@ -83,7 +85,7 @@ export function startFind({ host, root, scroller }) {
 
   const ranges = () => matches.filter((m) => m.range).map((m) => m.range);
 
-  function paint() {
+  function paint({ speak = false } = {}) {
     const current = matches[index]?.range;
     if (supported) {
       CSS.highlights.set('find-match', new Highlight(...ranges()));
@@ -94,7 +96,10 @@ export function startFind({ host, root, scroller }) {
     const holder = current?.startContainer.parentElement?.closest('.msg[data-id]');
     root()?.hold?.(holder?.dataset.id ?? matches[index]?.id ?? null);
     const text = counterText(index, matches.length, input.value, capped);
-    if (count.textContent !== text) count.textContent = text;
+    if (count.textContent !== text) {
+      count.textContent = text;
+      if (speak) announce(text, { key: 'chat-find' });
+    }
     count.classList.toggle('is-none', Boolean(input.value.trim()) && !matches.length);
     prev.disabled = matches.length < 2;
     next.disabled = matches.length < 2;
@@ -137,7 +142,7 @@ export function startFind({ host, root, scroller }) {
       }
     }
     index = matches.length ? (keepIndex ? Math.min(Math.max(index, 0), matches.length - 1) : 0) : -1;
-    paint();
+    paint({ speak: !quiet });
     if (!quiet) reveal();
   }
 
@@ -176,7 +181,7 @@ export function startFind({ host, root, scroller }) {
       search({ keepIndex: true, quiet: true });
     }
     index = stepIndex(index, matches.length, dir);
-    paint();
+    paint({ speak: true });
     reveal();
   }
 

@@ -1166,6 +1166,10 @@ its place in the list.
   same pieces the drawn message would have) and draws a placeholder when its match is reached.
 - `chat/view.js` + `versionfmt.js`: a message with versions shows a `‹ 2 / 3 ›` control
   (`role="group"`, named "Version 2 of 3"); Edit appears on every one of your messages when idle.
+- Announcements go through S6b's `announce` (polite, keyed): "Showing version 2 of 3." after a
+  switch (`chat-version`), the search count once per new search (`chat-search`), and the find
+  counter when you type or step (`chat-find`; quiet re-counts are not spoken).
+- Chat error cards show `plainError(msg.error)`, with S6b's "Show details" for a cut error.
 - Preview: the mock's `chat_edit` and `chat_regenerate` keep versions, and it answers
   `chat_version_switch`.
 - Chat self-test (`js/selftest-history.js`, `diag/selftest_history.rs`): 124 chats and an
