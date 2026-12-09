@@ -1901,3 +1901,108 @@ fn the_page_cannot_reach_a_dialog_or_file_plugin() {
         assert!(!caps.contains(p), "the webview must not get {p}");
     }
 }
+
+/// S9: the Linux confirmation (a GTK dialog, `confirm::gtk_dialog`).
+#[cfg(target_os = "linux")]
+mod linux_confirmation {
+    use super::*;
+    use crate::permissions::confirm::gtk_dialog::{self, CONFIRM_RESPONSE};
+    use gtk::ResponseType as G;
+
+    #[test]
+    fn only_the_action_button_is_a_yes() {
+        assert_eq!(
+            gtk_dialog::answer_from_gtk(G::Other(CONFIRM_RESPONSE)),
+            Confirmation::Confirmed
+        );
+        // Cancel, Escape and the close button (DeleteEvent), a dialog destroyed while open
+        // (None), every stock answer and any other custom answer: no.
+        for no in [
+            G::Cancel,
+            G::DeleteEvent,
+            G::None,
+            G::Ok,
+            G::Yes,
+            G::No,
+            G::Accept,
+            G::Reject,
+            G::Close,
+            G::Apply,
+            G::Help,
+            G::Other(0),
+            G::Other(CONFIRM_RESPONSE + 1),
+            G::Other(u16::MAX),
+        ] {
+            assert_eq!(
+                gtk_dialog::answer_from_gtk(no),
+                Confirmation::Declined,
+                "{no:?}"
+            );
+        }
+    }
+
+    /// A confirmer that goes through the real GTK path, as `NativeConfirmer` does on the main
+    /// thread, but on a test thread where GTK is not running (as with no display at all).
+    struct GtkWithoutDisplay;
+
+    impl Confirmer for GtkWithoutDisplay {
+        fn confirm(&self, prompt: &ConfirmPrompt) -> Confirmation {
+            let (tx, rx) = mpsc::channel();
+            let answer = tx.clone();
+            if let Err(unavailable) = gtk_dialog::show(prompt, None, move |c| {
+                let _ = answer.send(c);
+            }) {
+                let _ = tx.send(unavailable);
+            }
+            drop(tx);
+            rx.recv().unwrap_or_else(|_| {
+                Confirmation::Unavailable(super::super::confirm::DIALOG_FAILED.to_owned())
+            })
+        }
+    }
+
+    #[test]
+    fn with_no_dialog_possible_every_raise_fails_closed() {
+        assert!(!gtk::is_initialized_main_thread());
+        let prompt = RaiseAction::StopAsking.prompt();
+        assert!(matches!(
+            gtk_dialog::show(&prompt, None, |_| panic!("no answer can come")),
+            Err(Confirmation::Unavailable(_))
+        ));
+        let engine = PermissionEngine::new(Arc::new(GtkWithoutDisplay));
+        for action in [
+            RaiseAction::StopAsking,
+            RaiseAction::AllowUnsignedOllama,
+            RaiseAction::AddFolder {
+                folder: "/home/sam/project".into(),
+            },
+            RaiseAction::DefaultProfile {
+                profile: ProfileId::Coding,
+                workspace: vec![],
+            },
+        ] {
+            let mut applied = false;
+            let r = engine.raise(&action, || {
+                applied = true;
+                Ok(())
+            });
+            assert!(r.is_err(), "{action:?} was raised without a dialog");
+            assert!(!applied, "{action:?} was applied without a dialog");
+        }
+    }
+
+    #[test]
+    fn the_linux_dialog_is_built_with_gtk_not_rfd() {
+        let src = include_str!("confirm.rs");
+        let code = src.split("#[cfg(test)]").next().unwrap();
+        let linux = code.split("pub mod gtk_dialog").nth(1).unwrap();
+        assert!(linux.contains("MessageDialog::new("));
+        assert!(linux.contains("set_default_response(ResponseType::Cancel)"));
+        assert!(!linux.contains("rfd::"));
+        assert!(!linux.contains("use_markup"));
+        // Cancel is added before the action's button.
+        let cancel = linux.find("add_button(CANCEL_LABEL").unwrap();
+        let confirm = linux.find("ResponseType::Other(CONFIRM_RESPONSE)").unwrap();
+        assert!(cancel < confirm);
+    }
+}

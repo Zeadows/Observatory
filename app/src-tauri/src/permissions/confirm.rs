@@ -79,7 +79,10 @@ pub trait Confirmer: Send + Sync {
 /// window): refuses every raise and says why. Lowering still works.
 pub struct NoDialog;
 
+#[cfg(windows)]
 pub const CONFIRM_PENDING: &str = "Raising a permission needs a Windows confirmation window, which can't be shown here. Nothing was changed; lowering still works.";
+#[cfg(not(windows))]
+pub const CONFIRM_PENDING: &str = "Raising a permission needs a confirmation window, which can't be shown here. Nothing was changed; lowering still works.";
 
 impl Confirmer for NoDialog {
     fn confirm(&self, _prompt: &ConfirmPrompt) -> Confirmation {
@@ -101,6 +104,8 @@ pub const CANCEL_LABEL: &str = "Cancel";
 /// (`nDefaultButton: 0`), so Enter and a click on the focused button press Cancel. Each custom
 /// button answers `Custom(<its own label>)`; Escape, the X button, Alt+F4 and a dialog that
 /// failed to open answer `Cancel`.
+/// (Linux uses its own GTK dialog, [`gtk_dialog`]; this mapping stays tested there too.)
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub fn dialog_buttons(prompt: &ConfirmPrompt) -> (String, String) {
     (CANCEL_LABEL.to_owned(), prompt.confirm_label.clone())
 }
@@ -109,6 +114,7 @@ pub fn dialog_buttons(prompt: &ConfirmPrompt) -> (String, String) {
 /// confirm label is a yes. `Ok`, `Yes`, `No`, `Cancel` (Escape, close, Alt+F4, failure),
 /// `Custom("Cancel")` and any other label are a no. The plugin's own mapping is not used: it
 /// turns a dismissed `OkCancelCustom` dialog into the second button's label.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub fn answer_from_rfd(prompt: &ConfirmPrompt, result: rfd::MessageDialogResult) -> Confirmation {
     use rfd::MessageDialogResult as R;
     match result {
@@ -141,6 +147,36 @@ pub const DIALOG_FAILED: &str =
     "The confirmation window could not be shown, so nothing was changed.";
 
 impl<R: tauri::Runtime> Confirmer for NativeConfirmer<R> {
+    /// S9, Linux: a GTK message dialog built on GTK's main thread ([`gtk_dialog`]), not rfd's.
+    #[cfg(target_os = "linux")]
+    fn confirm(&self, prompt: &ConfirmPrompt) -> Confirmation {
+        use tauri::Manager;
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let app = self.app.clone();
+        let prompt = prompt.clone();
+        let started = self.app.run_on_main_thread(move || {
+            use gtk::prelude::Cast;
+            let parent: Option<gtk::Window> = app
+                .get_webview_window("main")
+                .and_then(|w| w.gtk_window().ok())
+                .map(|w| w.upcast());
+            let answer = tx.clone();
+            let shown = gtk_dialog::show(&prompt, parent.as_ref(), move |c| {
+                let _ = answer.send(c);
+            });
+            if let Err(unavailable) = shown {
+                let _ = tx.send(unavailable);
+            }
+        });
+        if started.is_err() {
+            return Confirmation::Unavailable(DIALOG_FAILED.to_owned());
+        }
+        // A dialog destroyed without an answer drops its sender: that is "unavailable" too.
+        rx.recv()
+            .unwrap_or_else(|_| Confirmation::Unavailable(DIALOG_FAILED.to_owned()))
+    }
+
+    #[cfg(not(target_os = "linux"))]
     fn confirm(&self, prompt: &ConfirmPrompt) -> Confirmation {
         use tauri::Manager;
         let (first, second) = dialog_buttons(prompt);
@@ -165,6 +201,98 @@ impl<R: tauri::Runtime> Confirmer for NativeConfirmer<R> {
             Ok(shown) => answer_from_rfd(prompt, tauri::async_runtime::block_on(shown)),
             Err(_) => Confirmation::Unavailable(DIALOG_FAILED.to_owned()),
         }
+    }
+}
+
+/// S9, Linux: the confirmation as a GTK message dialog, built on GTK's main thread (where Tauri
+/// runs GTK). Not rfd's: rfd's GTK message dialog gives custom buttons the stock OK and Cancel
+/// answers, so neither the button order nor the answer could be read exactly.
+///
+/// - Cancel is the first button and the default (Enter presses it, and it has the focus); the
+///   action's button comes second.
+/// - Only the action's own button answers [`gtk_dialog::CONFIRM_RESPONSE`]; that alone is a yes
+///   ([`gtk_dialog::answer_from_gtk`], exhaustive). Cancel, Escape, the close button, a dialog
+///   destroyed with its window and any other answer are a no.
+/// - Fails closed: when GTK is not running on this thread (no display, or called from the wrong
+///   thread) no dialog is built and the answer is `Unavailable`; a dialog that goes away
+///   without an answer drops its callback, which the caller reads as `Unavailable`.
+#[cfg(target_os = "linux")]
+pub mod gtk_dialog {
+    use super::{CANCEL_LABEL, ConfirmPrompt, Confirmation, DIALOG_FAILED};
+    use gtk::prelude::*;
+    use gtk::{ButtonsType, DialogFlags, MessageDialog, MessageType, ResponseType};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// The answer of the action's own button: a positive, application-defined id that no GTK
+    /// stock answer uses.
+    pub const CONFIRM_RESPONSE: u16 = 1;
+
+    /// GTK's answer read exhaustively: ONLY [`CONFIRM_RESPONSE`] is a yes.
+    pub fn answer_from_gtk(response: ResponseType) -> Confirmation {
+        match response {
+            ResponseType::Other(id) if id == CONFIRM_RESPONSE => Confirmation::Confirmed,
+            ResponseType::Other(_)
+            | ResponseType::None
+            | ResponseType::Reject
+            | ResponseType::Accept
+            | ResponseType::DeleteEvent
+            | ResponseType::Ok
+            | ResponseType::Cancel
+            | ResponseType::Close
+            | ResponseType::Yes
+            | ResponseType::No
+            | ResponseType::Apply
+            | ResponseType::Help => Confirmation::Declined,
+            _ => Confirmation::Declined,
+        }
+    }
+
+    /// Shows the dialog over `parent` and calls `done` once with the answer. Must run on GTK's
+    /// main thread: anywhere else (or without GTK) nothing is shown and `Err(Unavailable)`
+    /// comes back at once.
+    pub fn show(
+        prompt: &ConfirmPrompt,
+        parent: Option<&gtk::Window>,
+        done: impl FnOnce(Confirmation) + 'static,
+    ) -> Result<(), Confirmation> {
+        if !gtk::is_initialized_main_thread() {
+            return Err(Confirmation::Unavailable(DIALOG_FAILED.to_owned()));
+        }
+        let dialog = MessageDialog::new(
+            parent,
+            DialogFlags::MODAL | DialogFlags::DESTROY_WITH_PARENT,
+            MessageType::Warning,
+            ButtonsType::None,
+            &prompt.title,
+        );
+        dialog.set_title(&prompt.title);
+        // Plain text, never markup (the secondary text's markup switch stays off), so a chat
+        // title or a path can't style or hide parts of the dialog.
+        dialog.set_secondary_text(Some(&prompt.message));
+        let cancel = dialog.add_button(CANCEL_LABEL, ResponseType::Cancel);
+        let _confirm =
+            dialog.add_button(&prompt.confirm_label, ResponseType::Other(CONFIRM_RESPONSE));
+        dialog.set_default_response(ResponseType::Cancel);
+        let done: Rc<RefCell<Option<Box<dyn FnOnce(Confirmation)>>>> =
+            Rc::new(RefCell::new(Some(Box::new(done))));
+        let on_answer = Rc::clone(&done);
+        dialog.connect_response(move |d, response| {
+            if let Some(f) = on_answer.borrow_mut().take() {
+                f(answer_from_gtk(response));
+            }
+            // SAFETY: the dialog is ours and nothing uses it after this answer.
+            unsafe { d.destroy() };
+        });
+        // Destroyed without an answer (its window closed): a no, never a yes.
+        dialog.connect_destroy(move |_| {
+            if let Some(f) = done.borrow_mut().take() {
+                f(Confirmation::Declined);
+            }
+        });
+        dialog.show_all();
+        cancel.grab_focus();
+        Ok(())
     }
 }
 
