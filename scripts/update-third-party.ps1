@@ -342,7 +342,21 @@ foreach ($t in $targets) {
     $current = if (Test-Path -LiteralPath $t.Path) { [IO.File]::ReadAllText($t.Path, $utf8) } else { '' }
     if ($current -ne $t.Text) {
         $stale++
-        if ($Check) { Write-Host "out of date: $(Split-Path -Leaf $t.Path)" }
+        if ($Check) {
+            Write-Host "out of date: $(Split-Path -Leaf $t.Path)"
+            # Show where it differs, so a machine-specific difference can be diagnosed from a log
+            $a = $current.Split("`n"); $b = $t.Text.Split("`n")
+            for ($i = 0; $i -lt [Math]::Max($a.Count, $b.Count); $i++) {
+                $x = if ($i -lt $a.Count) { $a[$i] } else { '<end of file>' }
+                $y = if ($i -lt $b.Count) { $b[$i] } else { '<end of file>' }
+                if ($x -cne $y) {
+                    Write-Host "  first difference at line $($i + 1):"
+                    Write-Host "    committed: $x"
+                    Write-Host "    generated: $y"
+                    break
+                }
+            }
+        }
         else { [IO.File]::WriteAllText($t.Path, $t.Text, $utf8); Write-Host "wrote $(Split-Path -Leaf $t.Path)" }
     } else {
         Write-Host "up to date: $(Split-Path -Leaf $t.Path)"
