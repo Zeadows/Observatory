@@ -364,3 +364,73 @@ fn an_upload_cut_short_never_blocks_a_reimport_and_its_file_is_moved_aside() {
     assert!(uploads.dir().join(format!("{id}.txt")).exists());
     assert!(uploads.get(id).unwrap().is_some());
 }
+
+#[test]
+fn a_save_that_would_pass_the_read_limit_is_refused_and_the_file_is_unchanged() {
+    // S6a review: versions make files grow; a file over MAX_CHAT_FILE_BYTES would read as
+    // damaged, drop off the list and be refused by backups, so it is never written.
+    let tmp = TempDir::new("toolarge");
+    let store = ChatStore::open(tmp.path()).unwrap();
+    let id = store.create("m").unwrap().id().to_owned();
+    let mib = 1024 * 1024;
+    store
+        .append_message(&id, Message::user(&"a".repeat(20 * mib), Vec::new()))
+        .unwrap();
+    let before = store.raw_bytes(&id).unwrap().unwrap();
+
+    // Every save path goes through the check: a plain update…
+    let err = store
+        .append_message(&id, Message::user(&"b".repeat(13 * mib), Vec::new()))
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ChatError::TooLarge {
+                versions: false,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    let text = err.to_string();
+    assert!(
+        text.starts_with("This chat is too large to save more: it would be 34 MB")
+            && text.contains("over the 32 MB limit for one chat. Start a new chat to carry on."),
+        "{text}"
+    );
+    assert!(text.ends_with("Nothing in this chat was changed."));
+    assert_eq!(store.raw_bytes(&id).unwrap().unwrap(), before);
+
+    // …and a change that keeps a version (an edit).
+    let err = store
+        .update(&id, |c| {
+            c.fork_at(0).unwrap();
+            c.messages_mut()
+                .push(Message::user(&"c".repeat(13 * mib), Vec::new()));
+            true
+        })
+        .unwrap_err();
+    assert!(
+        matches!(err, ChatError::TooLarge { versions: true, .. }),
+        "{err:?}"
+    );
+    assert!(
+        err.to_string()
+            .starts_with("This chat is too large to keep more versions")
+    );
+    assert_eq!(store.raw_bytes(&id).unwrap().unwrap(), before);
+
+    // The chat still reads, lists and can be pinned (a small change still fits).
+    assert!(store.get(&id).unwrap().is_some());
+    assert!(store.list().unwrap().iter().any(|s| s.id == id));
+    store.set_pinned(&id, true).unwrap();
+
+    // An import never writes a file this build could not read back.
+    let big = vec![b' '; (MAX_CHAT_FILE_BYTES + 1) as usize];
+    let other = format!("{:024x}", 7);
+    assert!(matches!(
+        store.insert_new(&other, &big),
+        Err(ChatError::TooLarge { .. })
+    ));
+    assert!(store.raw_bytes(&other).unwrap().is_none());
+}

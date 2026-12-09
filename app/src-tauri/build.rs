@@ -26,6 +26,8 @@ const COMMANDS: &[&str] = &[
     "chat_edit",
     "chat_regenerate",
     "chat_stop",
+    // S6a: show another version of a message (edit and regenerate keep the old one)
+    "chat_version_switch",
     // Pin, export, delete all, "Copy request (JSON)", "Ask before each lookup"
     "chat_pin",
     "chat_export",

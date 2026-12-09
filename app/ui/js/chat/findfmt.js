@@ -1,6 +1,8 @@
 // Find in the open chat (Ctrl+F): where a search term appears in a piece of text, and the
 // "3 of 12" counter. Pure: no DOM, so it runs under `node --test`. The DOM side is find.js.
 
+import { parseMarkdown } from './markdown.js';
+
 /** Up to this many matches are highlighted; past it the counter says "1,000+". */
 export const MAX_MATCHES = 1000;
 
@@ -53,4 +55,50 @@ export function counterText(current, count, query, capped = false) {
   if (!count) return 'No matches';
   const total = `${count.toLocaleString('en-GB')}${capped ? '+' : ''}`;
   return `${(current + 1).toLocaleString('en-GB')} of ${total}`;
+}
+
+/**
+ * S6a: the text of a message that is not drawn (a placeholder in a long chat), in the pieces
+ * the drawn message would have (one per run of plain text), so a search counts its matches the
+ * same way before and after it is drawn. `reasoning`: include the reasoning (when shown).
+ */
+export function messagePieces(msg, { reasoning = true } = {}) {
+  const out = [];
+  if (!msg || typeof msg !== 'object') return out;
+  if (msg.role === 'user') {
+    for (const a of msg.attachments ?? []) if (a?.name) out.push(String(a.name));
+    if (msg.content) out.push(String(msg.content));
+    return out.filter((t) => t.trim());
+  }
+  if (reasoning && msg.thinking) piecesOf(parseMarkdown(String(msg.thinking)), out);
+  if (msg.content) piecesOf(parseMarkdown(String(msg.content)), out);
+  return out.filter((t) => t.trim());
+}
+
+function piecesOf(nodes, out) {
+  for (const n of nodes ?? []) {
+    if (!n) continue;
+    if (n.type === 'table') {
+      for (const cell of n.head ?? []) piecesOf(cell, out);
+      for (const row of n.rows ?? []) for (const cell of row) piecesOf(cell, out);
+    } else if (n.type === 'list') {
+      for (const item of n.items ?? []) piecesOf(item.children, out);
+    } else if (Array.isArray(n.children)) {
+      piecesOf(n.children, out);
+    } else if (typeof n.text === 'string') {
+      out.push(n.text);
+    } else if (n.type === 'image' && n.alt) {
+      out.push(n.alt);
+    }
+  }
+}
+
+/** How many times `query` appears in `pieces` (a match never spans two pieces). */
+export function countMatches(pieces, query, limit = MAX_MATCHES) {
+  let n = 0;
+  for (const p of pieces) {
+    if (n >= limit) break;
+    n += findMatches(p, query, limit - n).length;
+  }
+  return n;
 }

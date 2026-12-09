@@ -54,6 +54,28 @@ const NARROW_BELOW = 620;
 const TIGHT_BELOW = 520;
 
 /**
+ * The open chats' views by chat id. A view that leaves the cache (dropped, replaced or
+ * cleared) is disposed, so its windowing observer lets go of its rows (S6a review).
+ */
+class ViewCache extends Map {
+  set(id, view) {
+    const old = this.get(id);
+    if (old && old !== view) old.dispose?.();
+    return super.set(id, view);
+  }
+
+  delete(id) {
+    this.get(id)?.dispose?.();
+    return super.delete(id);
+  }
+
+  clear() {
+    for (const view of this.values()) view.dispose?.();
+    super.clear();
+  }
+}
+
+/**
  * Starts the Chat page against the Tauri bridge and the shared settings (settings/store.js).
  * Returns { setActive(bool), actions, recentChats } for the shell. Never throws for "Ollama is
  * off": that is a state the page shows.
@@ -61,7 +83,7 @@ const TIGHT_BELOW = 520;
 export function startChat(tauri, settings) {
   const api = chatApi(tauri);
   const dom = {
-    page: $('[data-page="chat"]'),
+    page: $('.page[data-page="chat"]'), // not .content, which carries data-page too
     listEl: $('#chat-list'),
     searchEl: $('#chat-search'),
     titleEl: $('#chat-title'),
@@ -92,7 +114,7 @@ export function startChat(tauri, settings) {
     models: { reachable: null, version: null, models: [], error: null },
     selectedModel: null,
   };
-  const views = new Map(); // chat id → ChatView (built once)
+  const views = new ViewCache(); // chat id → ChatView (built once)
   const turns = new Map(); // ChatView → running turn controller
   const waiting = new Map(); // ChatView → { timer, stopping } for replies this page did not start
   const details = new Map(); // model → its details (thinking, context) or null when unknown
@@ -162,7 +184,7 @@ export function startChat(tauri, settings) {
 
   const handlers = {
     copy: (text, button) => ctx.copyText(text, button),
-    edit: (view, msg, text) => ctx.editLast(view, msg, text),
+    edit: (view, msg, text) => ctx.editMessage(view, msg, text),
     regenerate: (view) => ctx.regenerate(view),
     retry: (view) => ctx.regenerate(view),
     fileChip: (meta) => sentChip(api, meta, openAttachment),
@@ -171,23 +193,47 @@ export function startChat(tauri, settings) {
     overflow: (view, id) => ctx.overflowAction(view, id),
     summaryView: (view, a) => ctx.summaryView(view, a),
     summaryUndo: (view, a) => ctx.summaryUndo(view, a),
+    // S6a: versions of a message, and windowed rendering of long chats.
+    switchVersion: (view, shownId, otherId, dir) => ctx.switchVersion(view, shownId, otherId, dir),
+    scroller: () => scrollEl,
+    windowChanged: (view) => { if (view === state.current) ctx.find?.refresh({ quiet: true }); },
   };
 
-  const makeView = (chat) => new ChatView(chat, handlers);
+  const makeView = (chat, versions = null) => new ChatView(chat, handlers, { versions });
   const newDraft = () => makeView({ id: null, title: 'New chat', messages: [] });
+
+  /** S6a: how far the message `id` is from the top of the conversation's view (px), or null. */
+  function rowOffset(view, id) {
+    const el = id ? view.el.querySelector(`.msg[data-id="${CSS.escape(id)}"]`) : null;
+    return el ? el.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top : null;
+  }
+
+  /** S6a: scrolls so the message `id` is `offset` px from the top of the view (as before a switch). */
+  function keepRowAt(view, id, offset) {
+    const el = id ? view.ensure(id) : null;
+    if (!el) return;
+    if (offset === null) {
+      el.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    scrollEl.scrollTop += el.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - offset;
+  }
 
   function show(view, { focus = true } = {}) {
     const { current } = state;
     if (current && current !== view) current.scrollTop = scrollEl.scrollTop;
     current?.cancelEdit();
     state.current = view;
+    const atEnd = view.scrollTop === null || turns.has(view) || waiting.has(view);
+    // S6a: a long chat opening at its end draws its last screenfuls in full first.
+    if (atEnd) view.prepareTail((scrollEl.clientHeight || 900) * 2);
     renderStage();
     renderHead();
     ctx.renderModels();
     ctx.markList();
     const ctl = turns.get(view);
     if (ctl) ctx.drawTurn(ctl);
-    if (view.scrollTop === null || ctl || waiting.has(view)) scrollToBottom();
+    if (atEnd) scrollToBottom();
     else scrollEl.scrollTop = view.scrollTop;
     updateJump();
     ctx.renderMeter();
@@ -221,7 +267,7 @@ export function startChat(tauri, settings) {
     let view = views.get(id);
     if (!view) {
       try {
-        const { chat, busy, asking, readOnly } = (await api.get(id)) ?? {};
+        const { chat, busy, asking, readOnly, versions, versionsNotice } = (await api.get(id)) ?? {};
         if (token !== openToken) return;
         if (!chat) {
           toast('That chat no longer exists.', { kind: 'error' });
@@ -229,8 +275,9 @@ export function startChat(tauri, settings) {
           return;
         }
         chat.messages = Array.isArray(chat.messages) ? chat.messages : [];
-        view = makeView(chat);
+        view = makeView(chat, versions ?? null);
         view.setReadOnly(readOnly ?? null); // a chat from a newer version (S1a)
+        view.setVersionsNotice(versionsNotice ?? null); // saved versions set aside (S6a review)
         views.set(id, view);
         trimCache();
         if (busy) {
@@ -259,7 +306,7 @@ export function startChat(tauri, settings) {
   };
 
   Object.assign(ctx, {
-    visible, shown, nearBottom, scrollToBottom, showReasoning, renderStage, renderHead, makeView,
+    visible, shown, nearBottom, scrollToBottom, showReasoning, renderStage, renderHead, makeView, rowOffset, keepRowAt,
     show, newChat, openChat, updateJump, searchAll,
   });
 
@@ -327,7 +374,7 @@ export function startChat(tauri, settings) {
   // ---- find in this chat (Ctrl+F) and search all chats (Ctrl+Shift+F): chat/find.js ------
   ctx.find = startFind({
     host: mainEl,
-    root: () => (state.current && !state.current.isEmpty ? state.current.el : null),
+    root: () => (state.current && !state.current.isEmpty ? state.current : null),
     scroller: scrollEl,
   });
   document.addEventListener('keydown', (e) => {

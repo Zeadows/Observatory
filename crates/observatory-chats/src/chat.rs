@@ -388,6 +388,11 @@ impl Message {
     pub fn fields(&self) -> &JsonObject {
         &self.fields
     }
+
+    /// The message's fields, in file order (to store it elsewhere, e.g. as a version).
+    pub fn into_fields(self) -> JsonObject {
+        self.fields
+    }
 }
 
 /// What a finished assistant reply records; see [`Message::assistant`].

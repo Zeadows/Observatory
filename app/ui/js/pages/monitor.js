@@ -56,7 +56,7 @@ function savedWindow() {
  * { setActive(bool), setWindow(secs), actions, selfTest } for the shell.
  */
 export async function startMonitor(tauri, { onError, autoReport = true }) {
-  const page = $('[data-page="monitor"]');
+  const page = $('.page[data-page="monitor"]'); // not .content, which carries data-page too
   let active = false;
   let windowSecs = savedWindow();
   let lastSample = null;

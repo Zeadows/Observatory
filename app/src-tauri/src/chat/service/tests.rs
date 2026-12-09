@@ -85,7 +85,7 @@ fn service(addr: SocketAddr, dir: &TempDir) -> Arc<ChatService> {
 /// The chat as `chat_get` returns it (without the busy flag).
 fn stored_chat(svc: &ChatService, id: &str) -> Value {
     let reply = svc.get(id).unwrap();
-    assert_eq!(keys(&reply), ["asking", "busy", "chat"]);
+    assert_eq!(keys(&reply), ["asking", "busy", "chat", "versions"]);
     reply["chat"].clone()
 }
 
@@ -288,7 +288,14 @@ fn send_creates_a_chat_titles_it_streams_and_saves_locals_shape() {
     assert_eq!(events[0], start, "the command returns the start event");
     assert_eq!(
         keys(&start),
-        ["assistantId", "chat", "replacedId", "type", "userMessage"]
+        [
+            "assistantId",
+            "chat",
+            "replacedId",
+            "type",
+            "userMessage",
+            "versions"
+        ]
     );
     let chat_id = start["chat"]["id"].as_str().unwrap().to_owned();
     assert_eq!(start["chat"]["title"], "Hello, how are you?");
@@ -612,8 +619,10 @@ fn ollama_stopping_mid_turn_is_a_failed_reply_not_a_rejection() {
 
 // ---- Edit and regenerate -----------------------------------------------------------------
 
+/// S6a: any of your messages can be edited (it used to be only the last one); what followed it
+/// is kept as a version, never dropped (see `s6a_tests.rs` for switching back).
 #[test]
-fn edit_works_only_on_the_last_user_message_and_drops_its_reply() {
+fn edit_works_on_your_messages_and_keeps_the_old_reply_as_a_version() {
     let fake = ollama(true, happy_chat);
     let dir = TempDir::new();
     let svc = service(fake.addr, &dir);
@@ -628,13 +637,13 @@ fn edit_works_only_on_the_last_user_message_and_drops_its_reply() {
 
     let (sink, _rx) = channel();
     assert_eq!(
-        svc.edit(&id, u1.id(), "Changed", "qwen3:8b", sink),
-        Err(ONLY_LAST.to_owned())
+        svc.edit(&id, a1.id(), "Changed", "qwen3:8b", sink),
+        Err(ONLY_YOURS.to_owned())
     );
     let (sink, _rx) = channel();
     assert_eq!(
-        svc.edit(&id, a1.id(), "Changed", "qwen3:8b", sink),
-        Err(ONLY_LAST.to_owned())
+        svc.edit(&id, &new_message_id(), "Changed", "qwen3:8b", sink),
+        Err(EDIT_GONE.to_owned())
     );
     let (sink, _rx) = channel();
     assert_eq!(
@@ -657,6 +666,18 @@ fn edit_works_only_on_the_last_user_message_and_drops_its_reply() {
         .unwrap();
     let events = until_saved(&rx);
     show(&events[..1]);
+    // The old question and its reply are kept as a version of the edited one.
+    let kept = svc.store().get(&id).unwrap().unwrap();
+    assert_eq!(
+        kept.branch_messages()
+            .iter()
+            .map(|m| m.content().to_owned())
+            .collect::<Vec<_>>(),
+        ["Second question", "Second answer"]
+    );
+    let new_id = start["userMessage"]["id"].as_str().unwrap();
+    assert_eq!(start["versions"][new_id]["count"], 2);
+    assert_eq!(start["versions"][new_id]["index"], 2);
     assert_eq!(start["replacedId"], u2.id());
     assert_eq!(start["userMessage"]["content"], "Second question, better");
     assert_ne!(start["userMessage"]["id"], u2.id());

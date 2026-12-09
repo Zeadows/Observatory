@@ -17,8 +17,13 @@ export function chatApi(tauri) {
     models: () => invoke('chat_models'),
     /** ChatSummary[] newest first; with a query, search results with snippets. */
     list: (query) => invoke('chats_list', query ? { query } : {}),
-    /** { chat: Chat (LOCAL v1 format) | null, busy: bool } — busy while a reply is written. */
+    /**
+     * { chat: Chat (LOCAL v1 format) | null, busy: bool, asking, versions, readOnly? } — busy while
+     * a reply is written; `versions` (S6a): the messages that have other versions.
+     */
     get: (id) => invoke('chat_get', { id }),
+    /** S6a: shows another version of a message; answers what `get` answers. */
+    switchVersion: (chatId, messageId) => invoke('chat_version_switch', { chatId, messageId }),
     rename: (id, title) => invoke('chat_rename', { id, title }),
     remove: (id) => invoke('chat_delete', { id }),
     /**

@@ -32,23 +32,27 @@
 //! Depends only on `serde` and `serde_json`.
 
 pub mod base64;
+mod branches;
 mod chat;
 mod error;
 #[cfg(any(test, feature = "fault-injection"))]
 pub mod fault;
 mod ids;
+mod index;
 mod json;
 pub mod local_v1;
 mod settings;
 mod store;
 mod uploads;
 
+pub use branches::{BRANCHES, BRANCHES_DAMAGED, VERSIONS_SET_ASIDE, VERSIONS_UNREADABLE, Versions};
 pub use chat::{AssistantReply, Chat, ChatSummary, Message};
 pub use error::{ChatError, Result};
 pub use ids::{
     default_title, is_valid_chat_id, is_valid_message_id, iso_timestamp, new_chat_id,
     new_message_id, now_iso, parse_iso_ms,
 };
+pub use index::{INDEX_FILE, INDEX_VERSION, IndexHealth};
 pub use json::{JsonObject, JsonValue};
 pub use settings::{
     ASK_BEFORE_LOOKUP, DEFAULT_MODEL, INTERFACE, INTERFACE_CHOICES, ModelPrefs, SETTINGS_KEYS,
@@ -73,3 +77,6 @@ mod durability_tests;
 
 #[cfg(test)]
 mod s3_tests;
+
+#[cfg(test)]
+mod index_tests;

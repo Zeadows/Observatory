@@ -254,6 +254,19 @@ pub async fn chat_regenerate(
     .await
 }
 
+/// S6a: shows another version of a message; answers as `chat_get` does.
+#[tauri::command]
+pub async fn chat_version_switch(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    message_id: String,
+) -> Result<Value, String> {
+    off_main(state.service(), "chat_version_switch", TASK, move |s| {
+        s.switch_version(&chat_id, &message_id)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn chat_stop(state: State<'_, ChatState>, chat_id: String) -> Result<bool, String> {
     off_main(state.service(), "chat_stop", TASK, move |s| {

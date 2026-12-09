@@ -1,0 +1,28 @@
+/* S6a: the virtualised chat list, windowed messages in long chats, and message versions.
+   Theme tokens only (tokens.css), so light and dark both follow. */
+
+/* The chat list draws only the rows in view; its spacers stand in for the rest. A heading's
+   space is padding, not margin, so its measured height is all the room it takes. */
+.chat-list .chat-group { margin: 0; padding: var(--s4) var(--s2) var(--s1); }
+.chat-list .chat-group.is-first { padding-top: var(--s2); }
+.chat-group-list { display: block; }
+.vlist-pad { pointer-events: none; }
+
+/* A message not drawn in full (far from the view in a long chat): the same height, no content. */
+.msg.is-stub { padding: 0; overflow: hidden; contain: strict; }
+
+/* "‹ 2 / 3 ›": the versions of a message (an edit or a regenerate kept the old one). Always
+   visible, so the actions row of such a message stays shown. */
+.msg.has-versions .msg-actions { opacity: 1; }
+.msg-versions { display: inline-flex; align-items: center; gap: 2px; margin-right: var(--s1); color: var(--muted);
+  font-size: var(--t-xs); }
+.msg-versions-label { min-width: 3.4em; text-align: center; font-variant-numeric: tabular-nums; }
+.msg-versions .icon-btn:disabled { opacity: .35; cursor: default; }
+.msg-user .msg-versions { order: -1; }
+
+/* S6a review: one line when saved versions could not be read and were set aside. */
+.chat-versions-notice { display: flex; align-items: flex-start; gap: var(--s2); padding: var(--s2) var(--s3); border-radius: var(--r);
+  border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text-2); font-size: var(--t-sm); }
+.chat-versions-notice svg.icon { flex: none; color: var(--warn); margin-top: 1px; }
+/* "Show the earlier reply" sits beside "Get a reply". */
+.msg-retry .msg-actions { gap: var(--s2); }

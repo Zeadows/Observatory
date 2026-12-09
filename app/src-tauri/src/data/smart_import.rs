@@ -20,6 +20,21 @@
 //!
 //! A copy gets its own copies of the files its messages attach (new upload ids, belonging to
 //! the copy), so deleting either chat never takes the other's attachments.
+//!
+//! **Versions (S6a).** A chat here may keep earlier versions of messages under `branches`
+//! (edits and regenerations). LOCAL's chat is compared with every path through them, not only
+//! the conversation shown:
+//! - LOCAL's messages are one of those paths, or the start of one: **identical** ("already here
+//!   as another version"). This is what happens after the owner edits or regenerates an
+//!   imported chat here: importing again must not make a copy of the old version.
+//! - Ours (the conversation shown) is the start of LOCAL's: **append**, as before.
+//! - LOCAL continued from a version that is not shown: **copy**, as for any other divergence.
+//!   Adding LOCAL's new messages to a hidden version would put them where the owner can't see
+//!   them; a visible copy is clearer, and its `importedFrom` keeps the next import from
+//!   copying it again.
+//!
+//! A LOCAL file that itself carries `branches` (a chat exported from Observatory) keeps them:
+//! a new chat is copied byte for byte, and a copy renames the files its versions attach too.
 
 use observatory_chats::{Chat, JsonValue, Message};
 
@@ -89,6 +104,18 @@ fn against(local: &Chat, ours: &Chat, fingerprint: &str, is_copy: bool) -> Optio
             ours.title()
         )));
     }
+    // S6a: one of our hidden versions (a path through `branches`) already has LOCAL's messages.
+    if !is_prefix_by(l, o, is_copy) && ours.has_path_starting_with(l, |a, b| same(a, b, is_copy)) {
+        return Some(Action::Identical(if is_copy {
+            format!(
+                "Imported before as “{}”: already there as another version",
+                ours.title()
+            )
+        } else {
+            "Already here as another version of this chat (it was edited or regenerated here)"
+                .to_owned()
+        }));
+    }
     if is_prefix_by(l, o, is_copy) {
         return Some(Action::Identical(if l.len() == o.len() {
             if is_copy {
@@ -139,10 +166,16 @@ pub fn classify(local: &Chat, here: Option<&Chat>, copies: &[Chat], fingerprint:
     Action::Copy
 }
 
-/// The upload ids the messages from `from` onwards attach.
+/// The upload ids the messages from `from` onwards attach. From the start (`from` 0) this
+/// includes the versions not shown (S6a), since the whole chat comes in.
 pub fn attached_ids(chat: &Chat, from: usize) -> Vec<String> {
     let mut ids = Vec::new();
-    for m in chat.messages().iter().skip(from) {
+    let versions = if from == 0 {
+        chat.branch_messages()
+    } else {
+        Vec::new()
+    };
+    for m in chat.messages().iter().skip(from).chain(versions.iter()) {
         for a in m.attachments() {
             if let Some(id) = a
                 .as_object()
@@ -186,6 +219,8 @@ pub fn make_copy(
     let mut copy = Chat::from_value(value)?;
     copy.set_title(&format!("{} (from LOCAL)", local.title()));
     rename_attachments(copy.messages_mut(), renamed);
+    // S6a: the versions not shown attach files too.
+    copy.map_branch_messages(|m| rename_attachments(std::slice::from_mut(m), renamed));
     copy.set(
         "importedFrom",
         provenance_value(local.id(), fingerprint, at),
@@ -322,5 +357,82 @@ mod tests {
         );
         assert_eq!(copy.get("extra"), l.get("extra"));
         assert_eq!(copy.get("version"), l.get("version"), "still LOCAL v1");
+    }
+
+    /// Ours after the owner edited `at` here: the old message and what followed it become a
+    /// version, and `text` is shown in its place.
+    fn edited_here(l: &Chat, at: usize, mid: &str, text: &str) -> Chat {
+        let mut ours = l.clone();
+        ours.fork_at(at).unwrap();
+        let shown = chat(ID, &[(mid, text)]);
+        ours.messages_mut().push(shown.messages()[0].clone());
+        ours
+    }
+
+    #[test]
+    fn s6a_an_old_version_here_is_never_imported_again() {
+        let l = chat(ID, &[("m1", "a"), ("m2", "b")]);
+        // The owner edited the second message here after importing: LOCAL's chat is now a
+        // version that is not shown. Importing again skips it (no copy of the old version).
+        let ours = edited_here(&l, 1, "n2", "B");
+        assert_eq!(ours.branch_count(), 1);
+        assert!(matches!(
+            classify(&l, Some(&ours), &[], "fp"),
+            Action::Identical(r) if r.contains("another version")
+        ));
+        // The start of a hidden version, too.
+        let first = chat(ID, &[("m1", "a")]);
+        assert!(matches!(
+            classify(&first, Some(&ours), &[], "fp"),
+            Action::Identical(_)
+        ));
+        // LOCAL went on from the shown one: appended as before.
+        let mut on = ours.clone();
+        on.messages_mut()
+            .push(chat(ID, &[("m3", "c")]).messages()[0].clone());
+        assert_eq!(
+            classify(&on, Some(&ours), &[], "fp"),
+            Action::Append {
+                target: ID.into(),
+                from: 2
+            }
+        );
+        // LOCAL went on from the hidden version: a visible copy, once.
+        let more = chat(ID, &[("m1", "a"), ("m2", "b"), ("m3", "c")]);
+        assert_eq!(classify(&more, Some(&ours), &[], "fp2"), Action::Copy);
+        let copy = make_copy(&more, COPY, &[], "fp2", "t").unwrap();
+        assert!(matches!(
+            classify(&more, Some(&ours), std::slice::from_ref(&copy), "fp2"),
+            Action::Identical(_)
+        ));
+        // An edit in an earlier copy is recognised the same way.
+        let copy_edited = {
+            let mut c = copy.clone();
+            c.fork_at(2).unwrap();
+            c
+        };
+        assert!(matches!(
+            classify(&more, Some(&ours), std::slice::from_ref(&copy_edited), "fp3"),
+            Action::Identical(r) if r.contains("another version")
+        ));
+    }
+
+    #[test]
+    fn s6a_the_files_of_versions_not_shown_come_in_and_are_renamed_in_a_copy() {
+        let old = "d4d4d4d4d4d4d4d4d4d4d4d4";
+        let new = "e5e5e5e5e5e5e5e5e5e5e5e5";
+        let l = Chat::parse(&format!(
+            "{{\"version\":1,\"id\":\"{ID}\",\"title\":\"T\",\"messages\":[{{\"id\":\"m1\",\"role\":\"user\",\"content\":\"x\",\"attachments\":[{{\"id\":\"{old}\",\"name\":\"n\"}}]}}]}}"
+        ))
+        .unwrap();
+        // Exported from Observatory after an edit: the file is attached only by the version
+        // that is not shown.
+        let exported = edited_here(&l, 0, "n1", "y");
+        assert!(exported.messages()[0].attachments().is_empty());
+        assert_eq!(attached_ids(&exported, 0), vec![old.to_owned()]);
+        assert!(attached_ids(&exported, 1).is_empty());
+        let copy = make_copy(&exported, COPY, &[(old.into(), new.into())], "fp", "t").unwrap();
+        assert_eq!(attached_ids(&copy, 0), vec![new.to_owned()]);
+        assert_eq!(copy.branch_count(), 1, "the version comes along");
     }
 }

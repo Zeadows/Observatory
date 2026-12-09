@@ -23,6 +23,7 @@
     "allow-chat-edit",
     "allow-chat-regenerate",
     "allow-chat-stop",
+    "allow-chat-version-switch",
     "allow-chat-pin",
     "allow-chat-export",
     "allow-chats-delete-all",

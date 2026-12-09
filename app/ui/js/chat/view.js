@@ -1,11 +1,15 @@
 // One chat's messages as DOM, ported from LOCAL's chat.js message elements. A ChatView is built
 // once per chat and then patched: messages are appended, replaced or cut from the end, and the
-// buttons that depend on position (Edit on the last question, Regenerate on the last reply) are
-// toggled, never rebuilt. The reply being written is a LiveReply that follows the stream.
+// buttons that depend on position (Regenerate on the last reply) are toggled, never rebuilt.
+// The reply being written is a LiveReply that follows the stream.
+//
+// S6a: any of your messages can be edited, and a message with other versions (an edit or a
+// regenerate kept the old one) shows "‹ 2 / 3 ›" to switch between them. Long chats are
+// windowed (msgwindow.js): only the messages near the view are drawn in full.
 
 import { svgIcon } from '../icons.js';
 import { renderMarkdown, LiveMarkdown } from './render.js';
-import { statsLine, lastIndexOfRole } from './chatfmt.js';
+import { statsLine } from './chatfmt.js';
 import { liveStatusText } from './stream.js';
 import { chipsRow, LiveChips, lookupChip } from './toolchips.js';
 import { openSentView } from './sentview.js';
@@ -14,6 +18,10 @@ import { sendKeyNow } from '../settings/interface.js';
 import { setHidden } from '../dom.js';
 import { OVERFLOW_ACTIONS, overflowLine } from './estimatefmt.js';
 import { activeSummaries, activeKey, dividerText } from './compactfmt.js';
+import { WINDOW_MIN, MARGIN_PX, estimateHeight, tailStart, makeStub } from './msgwindow.js';
+import { versionOf, versionLabel, versionName, versionNeighbour, versionKey, endVersions } from './versionfmt.js';
+import { plainError } from '../errorfmt.js';
+import { syncErrorDetails } from '../errorview.js';
 
 /** Outline icons for the chat page (24 × 24 paths, LOCAL's set). */
 export const CHAT_ICONS = {
@@ -31,6 +39,7 @@ export const CHAT_ICONS = {
   chat: ['M4 5h16v11H9l-5 4z'],
   arrowDown: ['M12 5v14', 'M6 13l6 6 6-6'],
   chevron: ['M9 6l6 6-6 6'],
+  chevronLeft: ['M15 6l-6 6 6 6'],
   close: ['M6 6l12 12', 'M18 6 6 18'],
   gauge: ['M4 17a8 8 0 1 1 16 0', 'M12 17l4-5', 'M12 17h.01'],
   external: ['M14 4h6v6', 'M20 4l-9 9', 'M18 14v5H5V6h5'],
@@ -159,22 +168,34 @@ export class LiveReply {
 /**
  * A chat's messages. `handlers`: { copy(text, button), edit(view, msg), regenerate(view),
  * retry(view), fileChip(meta) → element, overflow(view, actionId), summaryView(view, active),
- * summaryUndo(view, active) }. `chat` is the stored Chat (LOCAL v1); this view
- * keeps chat.messages in step with what it shows.
+ * summaryUndo(view, active), switchVersion(view, shownId, otherId), scroller() → the scrolling
+ * element, windowChanged(view) }. `chat` is the stored Chat (LOCAL v1); this view keeps
+ * chat.messages in step with what it shows. `versions` (S6a): chat_get's map of the messages
+ * that have other versions (versionfmt.js).
+ *
+ * S6a: a chat longer than WINDOW_MIN messages is windowed (msgwindow.js): every message has a
+ * row, but only the rows near the view are drawn in full; the others are placeholders of the
+ * same height. A row is drawn in full before anything needs its buttons (editing, find).
  */
 export class ChatView {
-  constructor(chat, handlers) {
+  constructor(chat, handlers, { versions = null } = {}) {
     this.chat = chat;
     this.handlers = handlers;
     this.el = div('chat-column');
-    this.rows = []; // { msg, el, edit?, regen? } in chat.messages order
+    this.rows = []; // { msg, el, full, edit?, regen?, retry?, fixes?, actions?, ver? } in chat.messages order
     this.extra = new Map(); // message id → measured stats the stored message lacks (this session)
+    this.heights = new Map(); // message id → its height when last drawn in full (windowing)
+    this.byEl = new WeakMap(); // row element → row
+    this.versions = versions && typeof versions === 'object' ? versions : {};
+    this.windowed = false;
+    this.io = null;
     this.busy = false;
     this.editing = null;
     this.scrollTop = null; // restored when the chat is shown again
     this.model = null; // the model picked while this chat was shown
     this.readOnly = null; // why the chat can't be changed (S1a), see setReadOnly
     this.readOnlyEl = null;
+    this.noticeEl = null; // S6a review: saved versions that could not be read (setVersionsNotice)
     this.retryRow = div('msg msg-assistant msg-retry');
     const retryActions = div('msg-actions');
     const retry = document.createElement('button');
@@ -182,14 +203,34 @@ export class ChatView {
     retry.className = 'btn';
     retry.append(chatIcon('refresh'), document.createTextNode('Get a reply'));
     retry.addEventListener('click', () => this.handlers.retry(this));
-    retryActions.append(retry);
+    // S6a review: a regenerate that never produced a reply left the old one as a version after
+    // the end; it is offered here (nothing is restored on its own).
+    this.endBtn = document.createElement('button');
+    this.endBtn.type = 'button';
+    this.endBtn.className = 'btn';
+    this.endBtn.append(chatIcon('chevronLeft'), document.createTextNode('Show the earlier reply'));
+    this.endBtn.title = 'The reply before the last regenerate was kept as a version';
+    this.endBtn.hidden = true;
+    this.endBtn.addEventListener('click', () => {
+      const msgs = this.chat.messages;
+      const ids = endVersions(this.versions, msgs[msgs.length - 1]?.id ?? null);
+      if (ids) this.handlers.switchVersion?.(this, msgs[msgs.length - 1]?.id ?? null, ids[ids.length - 1], 0);
+    });
+    this.getReplyBtn = retry;
+    retryActions.append(retry, this.endBtn);
     this.retryRow.append(retryActions);
     this.retryRow.hidden = true;
     this.el.append(this.retryRow);
     this.waitingRow = null; // "a reply is still being written" (one this page did not start)
     this.dividers = new Map(); // S5: summary key → the line above the messages it replaces
-    for (const msg of chat.messages ?? []) this.#push(msg);
+    this.#fill(chat.messages ?? []);
     this.refresh();
+  }
+
+  /** Builds the rows for `messages` (placeholders when the chat is long enough to window). */
+  #fill(messages) {
+    this.windowed = messages.length > WINDOW_MIN && typeof IntersectionObserver === 'function';
+    for (const msg of messages) this.#push(msg, { stub: this.windowed });
   }
 
   /** S5: the summaries applied now ([{ summary, first, last }], see compactfmt.js). */
@@ -201,6 +242,12 @@ export class ChatView {
   setSummaries(list) {
     if (Array.isArray(list) && list.length) this.chat.summaries = list;
     else delete this.chat.summaries;
+    this.refresh();
+  }
+
+  /** S6a: the versions map from chat_get, or a `start` / `saved` event. */
+  setVersions(versions) {
+    this.versions = versions && typeof versions === 'object' ? versions : {};
     this.refresh();
   }
 
@@ -260,6 +307,17 @@ export class ChatView {
    * over (`chat_get`'s `readOnly`). Says so above the messages, hides edit, regenerate and
    * retry, and the composer is switched off for it (`composer.js`); the core refuses anyway.
    */
+  /** S6a review: one line when this chat's saved versions could not be read (null removes it). */
+  setVersionsNotice(text) {
+    this.noticeEl?.remove();
+    this.noticeEl = null;
+    if (!text) return;
+    const box = div('chat-versions-notice');
+    box.append(chatIcon('alert'), div('chat-versions-notice-text', String(text)));
+    this.noticeEl = box;
+    this.el.prepend(box);
+  }
+
   setReadOnly(reason) {
     this.readOnlyEl?.remove();
     this.readOnlyEl = null;
@@ -278,18 +336,36 @@ export class ChatView {
     this.refresh();
   }
 
-  #rowFor(msg) {
-    return msg.role === 'user' ? this.#userRow(msg) : this.#assistantRow(msg);
+  /** Fills `row` (its msg set) with the full message: element and buttons. */
+  #build(row) {
+    if (row.msg.role === 'user') this.#userRow(row);
+    else this.#assistantRow(row);
+    row.full = true;
+    this.byEl.set(row.el, row);
   }
 
-  #push(msg) {
-    const row = this.#rowFor(msg);
-    this.rows.push(row);
-    this.el.insertBefore(row.el, this.liveEl ?? this.retryRow);
+  /** A new row for `msg`: in full, or as a placeholder (`stub`). */
+  #rowFor(msg, { stub = false } = {}) {
+    const row = { msg, el: null, full: false };
+    if (stub) {
+      row.el = this.#stub(row, this.heights.get(msg.id) ?? estimateHeight(msg), this.rows.length + 1);
+      this.byEl.set(row.el, row);
+    } else {
+      this.#build(row);
+    }
     return row;
   }
 
-  #userRow(msg) {
+  #push(msg, { stub = false } = {}) {
+    const row = this.#rowFor(msg, { stub });
+    this.rows.push(row);
+    this.el.insertBefore(row.el, this.liveEl ?? this.retryRow);
+    if (this.windowed) this.#observer()?.observe(row.el);
+    return row;
+  }
+
+  #userRow(row) {
+    const { msg } = row;
     const el = document.createElement('article');
     el.className = 'msg msg-user';
     if (msg.id) el.dataset.id = msg.id;
@@ -310,11 +386,11 @@ export class ChatView {
     actions.append(edit);
     if (msg.content) el.append(bubble);
     el.append(actions);
-    const row = { msg, el, edit };
-    return row;
+    Object.assign(row, { el, edit, actions, ver: null, verKey: '' });
   }
 
-  #assistantRow(msg) {
+  #assistantRow(row) {
+    const { msg } = row;
     const el = document.createElement('article');
     el.className = 'msg msg-assistant';
     if (msg.id) el.dataset.id = msg.id;
@@ -361,8 +437,12 @@ export class ChatView {
       err.setAttribute('role', 'alert');
       const text = div('msg-error-text');
       const t = document.createElement('span');
-      t.textContent = msg.error;
+      // S6b wording: the same cleaning as every other error; a long one is cut, with the whole
+      // text behind "Show details".
+      const said = plainError(msg.error);
+      t.textContent = said;
       text.append(t);
+      syncErrorDetails(t, said);
       if (msg.errorKind === 'context_overflow') {
         // S5: Ollama refused a chat too long for the model's memory; nothing was cut.
         err.classList.add('is-overflow');
@@ -414,26 +494,202 @@ export class ChatView {
       actions.append(meta);
     }
     el.append(actions);
-    return { msg, el, regen, retry, fixes };
+    Object.assign(row, { el, regen, retry, fixes, actions, ver: null, verKey: '' });
   }
 
-  /** Shows Edit / Regenerate / Get a reply only where LOCAL allows them. */
+  /**
+   * S6a: "‹ 2 / 3 ›" in the message's actions when it has other versions (an edit or a
+   * regenerate kept the old one). Redrawn only when its versions change.
+   */
+  #syncVersion(row, idle) {
+    const v = versionOf(this.versions, row.msg.id);
+    row.el.classList.toggle('has-versions', Boolean(v));
+    if (!row.full) return;
+    const key = v ? `${versionKey(v)}|${idle}` : '';
+    if (key === row.verKey) return;
+    row.verKey = key;
+    row.ver?.remove();
+    row.ver = null;
+    if (!v) return;
+    const box = div('msg-versions');
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-label', versionName(v));
+    const step = (dir) => {
+      const other = versionNeighbour(v, dir);
+      const b = iconButton(dir < 0 ? 'chevronLeft' : 'chevron', dir < 0 ? 'Previous version' : 'Next version',
+        () => this.handlers.switchVersion?.(this, row.msg.id, other, dir));
+      b.dataset.dir = String(dir);
+      b.disabled = !other || !idle;
+      return b;
+    };
+    const label = document.createElement('span');
+    label.className = 'msg-versions-label num';
+    label.textContent = versionLabel(v);
+    label.title = 'Edits and regenerations keep the earlier versions. Switching shows the conversation that followed that version.';
+    box.append(step(-1), label, step(1));
+    row.actions.prepend(box);
+    row.ver = box;
+  }
+
+  /** Shows Edit / Regenerate / Get a reply only where they apply. */
   refresh() {
     const msgs = this.rows.map((r) => r.msg);
-    const lastUser = lastIndexOfRole(msgs, 'user');
     const lastIdx = msgs.length - 1;
     // A read-only chat (S1a) offers no edit, regenerate or retry: the core would refuse them.
     const idle = !this.busy && !this.readOnly;
-    this.rows.forEach((row, i) => {
-      // Edit needs a stored id (not the optimistic copy) and the last question.
-      setHidden(row.edit, !(idle && i === lastUser && !row.msg.pending));
-      setHidden(row.regen, !(idle && i === lastIdx && this.chat.id));
-      setHidden(row.retry, !(idle && i === lastIdx && this.chat.id));
-      setHidden(row.fixes, !(idle && i === lastIdx && this.chat.id));
-      row.el.classList.toggle('is-last', i === lastIdx);
-    });
+    if (!this.windowed && this.rows.length > WINDOW_MIN && typeof IntersectionObserver === 'function') {
+      // The chat grew long in this session: window it from now on.
+      this.windowed = true;
+      for (const row of this.rows) this.#observer()?.observe(row.el);
+    }
+    this.rows.forEach((row, i) => this.#apply(row, i === lastIdx, idle));
     this.#syncSummaries();
-    setHidden(this.retryRow, !(idle && msgs[lastIdx]?.role === 'user' && !msgs[lastIdx].pending && this.chat.id));
+    const endIds = idle && this.chat.id ? endVersions(this.versions, msgs[lastIdx]?.id ?? null) : null;
+    const unanswered = Boolean(idle && msgs[lastIdx]?.role === 'user' && !msgs[lastIdx].pending && this.chat.id);
+    setHidden(this.endBtn, !endIds);
+    setHidden(this.getReplyBtn, !unanswered);
+    setHidden(this.retryRow, !(unanswered || endIds));
+  }
+
+  /** The position-dependent parts of one row (S6a: any of your stored messages can be edited). */
+  #apply(row, last, idle) {
+    row.el.classList.toggle('is-last', last);
+    this.#syncVersion(row, idle);
+    if (!row.full) return;
+    // Edit needs a stored id (not the optimistic copy).
+    setHidden(row.edit, !(idle && !row.msg.pending && this.chat.id));
+    setHidden(row.regen, !(idle && last && this.chat.id));
+    setHidden(row.retry, !(idle && last && this.chat.id));
+    setHidden(row.fixes, !(idle && last && this.chat.id));
+  }
+
+  // ---- windowing (S6a) -------------------------------------------------------------------
+
+  /** The view is dropped (pages/chat.js's cache): the observer lets go of its rows. */
+  dispose() {
+    this.disposed = true;
+    this.io?.disconnect();
+    this.io = null;
+  }
+
+  #observer() {
+    if (this.disposed) return null;
+    if (this.io || typeof IntersectionObserver !== 'function') return this.io;
+    this.io = new IntersectionObserver((entries) => this.#onIntersect(entries), {
+      root: this.handlers.scroller?.() ?? null,
+      rootMargin: `${MARGIN_PX}px 0px`,
+    });
+    return this.io;
+  }
+
+  #onIntersect(entries) {
+    // Not on screen (another chat is shown): nothing is near the view, and nothing changes.
+    if (!this.el.isConnected) return;
+    let changed = false;
+    for (const e of entries) {
+      const row = this.byEl.get(e.target);
+      if (!row || row.el !== e.target) continue;
+      if (e.isIntersecting && !row.full) {
+        this.#hydrate(row);
+        changed = true;
+      } else if (!e.isIntersecting && row.full && this.#canDrop(row)) {
+        this.#dehydrate(row);
+        changed = true;
+      }
+    }
+    if (changed) this.handlers.windowChanged?.(this);
+  }
+
+  /**
+   * Keeps the message `id` drawn while it holds something the page points at (find's current
+   * match); null lets it go again.
+   */
+  hold(id) {
+    this.held = id ?? null;
+  }
+
+  /**
+   * A row stays drawn while it is being edited, holds the focus or find's current match, or
+   * has open reasoning.
+   */
+  #canDrop(row) {
+    if (!this.windowed || this.editing?.row === row) return false;
+    if (this.held && row.msg.id === this.held) return false;
+    if (row.el.contains(document.activeElement)) return false;
+    if (row.el.querySelector('details[open]')) return false;
+    return row !== this.rows[this.rows.length - 1];
+  }
+
+  #swap(row, old) {
+    old.replaceWith(row.el);
+    if (this.io) {
+      this.io.unobserve(old);
+      this.io.observe(row.el);
+    }
+    // The summary marks follow the element.
+    if (old.classList.contains('is-summarised')) row.el.classList.add('is-summarised');
+  }
+
+  /**
+   * A placeholder for `row` (at `position`, 1-based). Focus (a screen reader or a script moving
+   * there) draws it in full and moves the focus onto the drawn message.
+   */
+  #stub(row, height, position) {
+    const el = makeStub(row.msg, height, position);
+    el.addEventListener('focus', () => {
+      if (row.el !== el) return;
+      const full = this.#hydrate(row);
+      full.tabIndex = -1;
+      full.addEventListener('blur', () => full.removeAttribute('tabindex'), { once: true });
+      full.focus({ preventScroll: true });
+      this.handlers.windowChanged?.(this);
+    });
+    return el;
+  }
+
+  #hydrate(row) {
+    if (row.full) return row.el;
+    const old = row.el;
+    this.#build(row);
+    this.#swap(row, old);
+    const i = this.rows.indexOf(row);
+    this.#apply(row, i === this.rows.length - 1, !this.busy && !this.readOnly);
+    return row.el;
+  }
+
+  #dehydrate(row) {
+    const h = row.el.offsetHeight;
+    if (h) this.heights.set(row.msg.id, h);
+    const old = row.el;
+    Object.assign(row, { el: this.#stub(row, h || estimateHeight(row.msg), this.rows.indexOf(row) + 1), full: false,
+      edit: null, regen: null, retry: null, fixes: null, actions: null, ver: null, verKey: '' });
+    this.byEl.set(row.el, row);
+    this.#swap(row, old);
+    row.el.classList.toggle('is-last', row === this.rows[this.rows.length - 1]);
+    row.el.classList.toggle('has-versions', Boolean(versionOf(this.versions, row.msg.id)));
+  }
+
+  /** Draws the message with `id` in full (if it is a placeholder) and returns its element. */
+  ensure(id) {
+    const row = this.rows.find((r) => r.msg.id === id);
+    return row ? this.#hydrate(row) : null;
+  }
+
+  /** The message behind a placeholder element, or null (a full row, or not a row). */
+  stubMessage(el) {
+    const row = this.byEl.get(el);
+    return row && !row.full && row.el === el ? row.msg : null;
+  }
+
+  /**
+   * Before the chat is shown at its end: draws the last `px` worth of messages in full, so the
+   * end is right at once (the rest follow as they come near the view).
+   */
+  prepareTail(px) {
+    if (!this.windowed) return;
+    const heights = this.rows.map((r) => (r.full ? r.el.offsetHeight || estimateHeight(r.msg)
+      : this.heights.get(r.msg.id) ?? estimateHeight(r.msg)));
+    for (let i = tailStart(heights, px); i < this.rows.length; i++) this.#hydrate(this.rows[i]);
   }
 
   setBusy(busy) {
@@ -476,8 +732,9 @@ export class ChatView {
   replace(id, msg) {
     const i = this.rows.findIndex((r) => r.msg.id === id);
     if (i < 0) return;
+    const old = this.rows[i].el;
     const row = this.#rowFor(msg);
-    this.rows[i].el.replaceWith(row.el);
+    this.#swap(row, old);
     this.rows[i] = row;
     this.chat.messages[i] = msg;
     this.refresh();
@@ -485,7 +742,10 @@ export class ChatView {
 
   /** Removes messages from index `i` to the end. */
   truncate(i) {
-    for (const row of this.rows.splice(i)) row.el.remove();
+    for (const row of this.rows.splice(i)) {
+      this.io?.unobserve(row.el);
+      row.el.remove();
+    }
     this.chat.messages.splice(i);
     this.refresh();
   }
@@ -494,6 +754,16 @@ export class ChatView {
   restore(messages) {
     this.truncate(0);
     for (const msg of messages) this.append(msg);
+  }
+
+  /** S6a: shows another conversation (after switching versions): `messages` and `versions`. */
+  load(messages, versions) {
+    this.cancelEdit();
+    this.truncate(0);
+    this.versions = versions && typeof versions === 'object' ? versions : {};
+    this.#fill(messages);
+    this.chat.messages.push(...messages);
+    this.refresh();
   }
 
   startLive(options) {
@@ -513,9 +783,10 @@ export class ChatView {
   /** Swaps the live reply for the stored message. `extra`: measured stats to show with it. */
   finishLive(msg, extra) {
     if (extra && msg.id) this.extra.set(msg.id, extra);
-    const row = this.#assistantRow(msg);
+    const row = this.#rowFor(msg);
     if (this.liveEl) this.liveEl.replaceWith(row.el);
     else this.el.insertBefore(row.el, this.retryRow);
+    if (this.windowed) this.#observer()?.observe(row.el);
     this.live = null;
     this.liveEl = null;
     this.rows.push(row);
@@ -538,18 +809,21 @@ export class ChatView {
     this.waitingRow.append(this.askingEl);
   }
 
-  // ---- editing the last question (LOCAL: only the last user message) ----
+  // ---- editing one of your messages (S6a: any of them; the old one is kept as a version) ----
 
   /** Up arrow in an empty message box: edit the last question when Edit is offered. */
   editLast() {
-    const row = [...this.rows].reverse().find((r) => r.edit);
-    if (!row || row.edit.hidden) return false;
+    const row = [...this.rows].reverse().find((r) => r.msg.role === 'user');
+    if (!row) return false;
+    this.#hydrate(row);
+    if (!row.edit || row.edit.hidden) return false;
     this.startEdit(row);
     return true;
   }
 
   startEdit(row) {
     if (this.busy || this.editing) return;
+    this.#hydrate(row);
     const msg = row.msg;
     const box = div('edit-box');
     const ta = document.createElement('textarea');
@@ -559,7 +833,9 @@ export class ChatView {
     const actions = div('edit-actions');
     const hint = document.createElement('span');
     hint.className = 'edit-hint';
-    hint.textContent = `${sendKeyNow() === 'ctrl-enter' ? 'Ctrl+Enter' : 'Enter'} to send · Esc to cancel`;
+    const later = this.rows.indexOf(row) < this.rows.length - 2;
+    hint.textContent = `${sendKeyNow() === 'ctrl-enter' ? 'Ctrl+Enter' : 'Enter'} to send · Esc to cancel`
+      + (later ? ' · the conversation after it is kept as a version' : '');
     const cancel = document.createElement('button');
     cancel.type = 'button';
     cancel.className = 'btn';

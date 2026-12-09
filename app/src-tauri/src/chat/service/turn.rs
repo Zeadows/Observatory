@@ -2,7 +2,10 @@
 //! again), the caps on tool calls and reply size, the stored stats, saving and the log line.
 
 use super::request::{Prepared, chars_of_extra};
-use super::{ChatService, Sink, TurnGuard, TurnPlan, ask, en_gb, js_len, message_json, summary_of};
+use super::{
+    ChatService, Sink, TurnGuard, TurnPlan, ask, en_gb, js_len, message_json, summary_of,
+    versions_json,
+};
 use crate::applog;
 use crate::chat::context::{self, Active};
 use crate::chat::request_record::{self, RequestRecord, Round};
@@ -109,6 +112,8 @@ impl ChatService {
             "userMessage": user_message.as_ref().map(message_json),
             "replacedId": replaced_id,
             "assistantId": run.assistant_id,
+            // S6a: the versions of the messages shown (an edit or a regenerate adds one).
+            "versions": versions_json(&chat),
         });
         sink(start.clone());
         for record in &run.skills.records {
@@ -673,6 +678,7 @@ impl ChatService {
                 "type": "saved",
                 "message": message_json(&message),
                 "chat": summary_of(&chat),
+                "versions": versions_json(&chat),
             })),
             // Deleted while the reply was being written: there is nothing to save it into.
             Ok(None) => {}
