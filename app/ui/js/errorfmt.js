@@ -32,12 +32,17 @@ const ALIASES = [
   [new RegExp(USER, 'gi'), '%USERPROFILE%'],
 ];
 
-/** Folders under the user's profile in their %ALIAS% form (as in the log and "What was sent"). */
+// S9, Linux: a home folder (/home/<name>, or /root) becomes ~, as in the log. It must start a
+// path (start of text, after a space, quote, bracket, = or :) and end at a / or the path's end.
+const LINUX_HOME = /(^|[\s"'`(<[=:,;])\/(?:home\/[^/\s"'`<>|:;,()[\]]+|root)(?=$|[/\s"'`<>|:;,.)\]])/g;
+
+/** Folders under the user's profile in their %ALIAS% form (as in the log and "What was sent"),
+ * and on Linux the home folder as ~. */
 export function aliasPaths(text) {
   // Windows' long-path prefix (\\?\C:\…) goes first, so the folder underneath is recognised.
   let out = String(text).replace(/\\\\\?\\(?=[A-Za-z]:[\\/])/g, '');
   for (const [re, alias] of ALIASES) out = out.replace(re, alias);
-  return out;
+  return out.replace(LINUX_HOME, '$1~');
 }
 
 /** The core's sentence without developer-only parts; '' when nothing readable is left. */

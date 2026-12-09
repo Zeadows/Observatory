@@ -574,3 +574,86 @@ fn every_panic_hook_uses_the_redacting_logger() {
         "the early hook reads no payload itself"
     );
 }
+
+/// S9: on Linux the home folder is aliased as `~` (Windows keeps `%USERPROFILE%` and friends).
+#[cfg(not(windows))]
+mod linux_paths {
+    use super::*;
+
+    fn home() -> Redactor {
+        Redactor::with_roots([(PathBuf::from("/home/sam"), redact::HOME_ALIAS)])
+    }
+
+    #[test]
+    fn the_home_folder_becomes_a_tilde() {
+        let r = home();
+        let cases = [
+            (
+                "/home/sam/.local/share/com.zead.observatory",
+                "~/.local/share/com.zead.observatory",
+            ),
+            ("/home/sam", "~"),
+            ("/home/sam/", "~/"),
+            // Not a prefix of a longer name, and not a folder inside another path.
+            ("/home/samuel/x", "/home/samuel/x"),
+            ("/srv/home/sam/x", "/srv/home/sam/x"),
+        ];
+        for (input, want) in cases {
+            assert_eq!(r.alias_paths(input), want, "{input}");
+        }
+        // The root folder and one-letter folders are never treated as an owner's folder.
+        for root in ["/", "/h"] {
+            let r = Redactor::with_roots([(PathBuf::from(root), redact::HOME_ALIAS)]);
+            assert_eq!(r.alias_paths("/h/x"), "/h/x", "{root}");
+        }
+    }
+
+    #[test]
+    fn a_home_path_is_named_by_its_alias_and_other_paths_are_hidden() {
+        let r = home();
+        assert_eq!(
+            r.path(
+                Path::new("/home/sam/.local/share/com.zead.observatory"),
+                false
+            ),
+            "~/.local/share/com.zead.observatory"
+        );
+        assert_eq!(r.path(Path::new("/opt/secret/project"), false), "<path>");
+        assert_eq!(
+            r.path(Path::new("/opt/secret/project"), true),
+            "/opt/secret/project"
+        );
+    }
+
+    #[test]
+    fn free_text_keeps_the_alias_and_cuts_every_path() {
+        let dir = TempDir::new();
+        let log = Logger::open_with(&dir.0, MAX_BYTES, home(), false).unwrap();
+        log_command_error(
+            &log,
+            "dev_browse",
+            "The folder /home/sam/Projects/Secret Plan is not allowed; /opt/data/x too; see /helper. token=abc",
+        );
+        let text = read(&log.file(0));
+        assert!(text.contains("~/…"), "{text}");
+        assert!(text.contains("<path>"), "{text}");
+        assert!(text.contains("/<skill>"), "{text}");
+        for leaked in ["sam", "Secret", "Projects", "/opt", "abc"] {
+            assert!(!text.contains(leaked), "{leaked} leaked: {text}");
+        }
+    }
+
+    #[test]
+    fn the_real_environment_aliases_home_only() {
+        // `from_env` reads HOME on Linux; whatever it is, the result never names it.
+        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+            return;
+        };
+        if home.as_os_str().len() < 3 {
+            return;
+        }
+        let r = Redactor::from_env();
+        let p = home.join("x");
+        assert_eq!(r.path(&p, false), "~/x");
+    }
+}

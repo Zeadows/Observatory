@@ -201,6 +201,19 @@ test('error text: profile folders are aliased as in the log (D19)', () => {
   assert.equal(errorText('That folder is not allowed: C:\\Users\\zed\\.ssh'), 'That folder is not allowed: %USERPROFILE%\\.ssh');
 });
 
+test('error text: Linux home folders become ~ as in the log (S9)', () => {
+  assert.equal(aliasPaths('/home/sam/.local/share/com.zead.observatory/chats'), '~/.local/share/com.zead.observatory/chats');
+  assert.equal(aliasPaths('Missing: /home/sam is gone'), 'Missing: ~ is gone');
+  assert.equal(aliasPaths('Couldn\'t open "/home/sam/notes.txt".'), 'Couldn\'t open "~/notes.txt".');
+  assert.equal(aliasPaths('path=/root/.ollama/models'), 'path=~/.ollama/models');
+  assert.equal(plainError('Could not read /home/sam/x (os error 13)'), 'Could not read ~/x');
+  // Not a home folder: other places, and /home inside another path or word, stay.
+  assert.equal(aliasPaths('/usr/share/ollama/.ollama/models'), '/usr/share/ollama/.ollama/models');
+  assert.equal(aliasPaths('/srv/home/sam/x'), '/srv/home/sam/x');
+  assert.equal(aliasPaths('/rooted/x'), '/rooted/x');
+  assert.equal(aliasPaths('a/home/sam'), 'a/home/sam');
+});
+
 test('error text: a fault in the page\'s own code becomes one plain sentence with a next step', () => {
   assert.equal(plainError(new TypeError('Cannot read properties of undefined (reading \'id\')')), INTERNAL_ERROR);
   assert.match(INTERNAL_ERROR, /Try again\. If it keeps happening, the log file has the details/);
