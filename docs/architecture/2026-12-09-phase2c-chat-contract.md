@@ -258,7 +258,7 @@ which logs the command name and the error, never content).
 | `side_chat_send` | `{ messages: [{ role, content }], mainChatId: string \| null, onEvent: Channel }` | the `start` event | "messages must be a list of 1 to 60", "Each message needs role user or assistant", "Message must be text", "The last message must be your question", "Unknown field: X", "Invalid chat id", "Main chat not found", "A side reply is already being written. Stop it or wait for it to finish.", plus the model and Ollama errors of `chat_send` |
 | `side_chat_stop` | none | `bool` (whether a side reply was running) | none |
 | `preview_create` | `{ html }` (the sanitiser's output only) | `{ id: 32 hex, url: "http://preview.localhost/<id>" }` | "Nothing to preview", "This page is too big to preview (max 512 KB)", "This page wasn't prepared for a safe preview (reason).", "Too many previews in a minute. Wait a moment and try again." |
-| `usage_get` | `{ fresh: bool, modelsDir: string \| null }` | see below | "Type a folder path", "That folder path is not valid", "Use a full folder path, such as D:\Ollama\models" |
+| `usage_get` | `{ fresh: bool }` (S1b: the models folder is the saved `modelsFolder` setting, no longer an argument) | see below | none for the folder (a saved folder that is no longer a full path is ignored and the default measured) |
 | `import_default_path` | none | `{ path, exists }` (LOCAL's default data folder; nothing inside it is read) | none |
 | `import_preview` | `{ path, winner: "observatory" \| "local" }` | an import report with `dry_run: true`; writes nothing | the folder errors above with LOCAL's folder as the example, "That folder does not exist", "That is a file, not a folder", "That is Observatory's own data folder. Choose LOCAL's data folder.", "No LOCAL data in that folder: …", "An import is already running" |
 | `import_run` | as `import_preview` | the same report with `dry_run: false` | as `import_preview` |
@@ -426,6 +426,12 @@ page can show the card again.
   sendKey: "enter"|"ctrl-enter", composerHint: bool }` (defaults `default`, `comfortable`,
   `enter`, `true`). `settings_save` takes a partial `interface` and merges it.
 - Both are returned by `settings_get` and every save. An import from LOCAL never touches them.
+- S1b: `modelsFolder: string` and `localDataFolder: string` (default `""`, meaning Ollama's
+  default models folder and LOCAL's default data folder). Always returned; `settings_save`
+  takes either, `""` (or blanks) resets it, anything else must be a full folder path
+  ("Use a full folder path, such as D:\Ollama\models" / "… S:\AI\LOCAL\app\data",
+  "That folder path is not valid", "Models folder must be text"). A stored value that is no
+  longer a full path reads as `""`.
 
 ### Ask before each lookup (stream, added)
 
@@ -453,3 +459,82 @@ The model picker's fit check uses it for the KV-cache estimate.
   loads a model.
 - The Monitor's "Loaded models" card calls `models_loaded` every 5 s, only while the Monitor is
   shown and the window is visible.
+
+## Stage S1b: lifecycle and paths (added 2026-12-09)
+
+Review stage S1b (`docs/review/2026-12-09/00-plan.md` section 7). Rust: `app/src-tauri/src/paths.rs`
+and `app/src-tauri/src/lifecycle/` (`instance`, `lock`, `startup`, `shutdown`).
+
+### Command (added)
+
+| Command | Args | Returns | Errors |
+|---|---|---|---|
+| `startup_status` | none | `{ fatal: Fault \| null, warnings: Fault[], log_dir: string \| null }` | none |
+
+`Fault` is `{ kind, title, detail, path: string | null }`. `kind` is one of `data_folder`,
+`in_use`, `chats`, `log`, `settings`, `folder`, `services`, `telemetry`. The page asks this
+first (`js/startup.js`). With `fatal`, no other service exists: every other command fails with
+Tauri's "state not managed" error, so the page shows only the error page (title, detail, where,
+the log folder, "Nothing was deleted or changed."). Warnings are notices above the page.
+
+| Fault | Fatal? | What happens |
+|---|---|---|
+| data folder is a file, can't be created or read | yes | log goes to `%TEMP%\Observatory\logs`; nothing in the data folder is touched |
+| another process holds `observatory.lock` | yes ("Observatory is already using this data folder") | as above |
+| `chats` is a file | yes | the file is kept |
+| a store fails to open | yes (`services`) | the error text is shown |
+| `logs` is a file / unwritable | no (`log`) | log in `%TEMP%\Observatory\logs` |
+| `settings.json` is a folder, unreadable, not JSON or not an object | no (`settings`) | defaults in use; the file is left as it is (a UTF-8 BOM is not damage) |
+| `uploads`, `skills` or `exports` is a file | no (`folder`) | that feature fails until fixed |
+| the sampler thread can't start | no (`telemetry`) | the Monitor stays empty |
+
+### Paths (D13)
+
+`AppPaths::under(data)`: `chats/`, `uploads/`, `skills/`, `skills-audit.jsonl` (+ `.old`),
+`settings.json`, `logs/`, `exports/`, `observatory.lock`. The data folder is still Tauri's
+`app_data_dir` (`%APPDATA%\com.zead.observatory`). `observatory-chats` and `applog` still build
+their own sub-paths from the data folder; tests pin them to `paths.rs`.
+
+### One instance and the data lock (D1)
+
+- `tauri-plugin-single-instance` 2.5.5 is registered first (not in the self-tests). A second
+  launch hands over and exits before setup; the first instance unminimises, shows and focuses
+  its window. Forwarded arguments are ignored and never logged. No capability is needed (the
+  plugin has no commands).
+- `observatory.lock` in the data folder is held with an exclusive `File::try_lock` for the
+  process's life. The OS releases it when the process ends; the file itself stays.
+
+### Shutdown (D8)
+
+On `RunEvent::Exit`: every running chat reply is stopped as Stop does and saved with
+`stopped: true` (waits up to 3 s), the side chat is stopped, the telemetry sampler is joined and
+nvidia-smi ended and joined, then `shutdown: stopped N replies (…), side chat …, telemetry …,
+took N ms` is logged. Ollama and windows Observatory opened (browser, Explorer) are left alone.
+`exit requested (code N)` is logged on `ExitRequested`. A panic before the log is open goes to
+`%TEMP%\Observatory\logs\observatory.log`.
+
+### Telemetry while hidden
+
+While the main window is hidden or minimised (Windows reports both as a resize), the sampler and
+nvidia-smi are stopped, not only the drawing; no `telemetry` events are sent. On show they
+restart (a fresh CPU baseline, the GPU reads `starting` until its first line). The history has a
+gap for that time (the charts already break the line at gaps). The self-tests keep sampling;
+`OBSERVATORY_SELFTEST_HIDDEN_IDLE=1` pauses telemetry before the idle measurement and the
+report's `idle.telemetry_paused` says so.
+
+### Self-tests
+
+Both self-tests (plain and chat) now use a temporary data folder, a temporary WebView profile
+and the fake Ollama, and skip the single-instance plugin, so they never touch the owner's data
+and run while the owner's app is open.
+
+### UI rules (added)
+
+- `js/startup.js` builds the error page and notices with `textContent` only; CSS classes
+  `startup-*` in `app.css`.
+- `js/settings/migrate.js` moves `observatory.usage.modelsDir` and `observatory.import.path`
+  from localStorage into `modelsFolder` / `localDataFolder` once after the settings load
+  (unless the settings already hold a value), then removes the old keys. Usage and Data read
+  only the settings. Data saves the folder when "Check first" is pressed and on "Use the
+  default".
+- Preview flags: `+startfatal`, `+startinuse`, `+startwarn`.

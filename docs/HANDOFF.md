@@ -32,6 +32,40 @@ backup/restore/migration tests pass; new crates (e.g. tauri-plugin-single-instan
 review and the owner's approval; report every requirement as PASS/FAIL/BLOCKED/NOT TESTED
 with evidence.
 
+**2026-12-09: Stage S1b (lifecycle and paths) built in its own worktree, waiting for review
+and merge.** Decisions D1, D8 and D13; contract doc section "Stage S1b".
+- **One instance (D1).** `tauri-plugin-single-instance = "=2.5.5"` (Apache-2.0 OR MIT, the
+  only new crate; Cargo.lock +17 lines, plugin only). Registered first in the builder; a second
+  launch unminimises, shows and focuses the running window, then exits
+  (`lifecycle/instance.rs`). Never registered in self-test mode. THIRD-PARTY-NOTICES.md
+  regenerated (245 crates) from `cargo metadata --filter-platform x86_64-pc-windows-msvc`,
+  normal deps of observatory-app.
+- **Data lock.** `observatory.lock` in the data folder, held with `File::try_lock` for the
+  whole run (`lifecycle/lock.rs`, tested across two processes). If it is taken the app touches
+  nothing and shows "Observatory is already using this data folder".
+- **Start-up faults** (`lifecycle/startup.rs`, 13 temp-folder tests). Data folder a file /
+  unreadable / not creatable, chats a file, settings garbage, logs a file, uploads/skills/exports
+  a file: the window shows an error page (fatal) or notices (warnings) through the new
+  `startup_status` command and `js/startup.js`. Nothing is ever deleted. Preview flags:
+  `?startfatal`, `?startinuse`, `?startwarn`.
+- **Paths (D13).** `src/paths.rs` (`AppPaths`) is the one place that names folders; a test fails
+  if another module builds them. The models folder and the LOCAL folder moved from
+  localStorage into settings.json (`modelsFolder`, `localDataFolder`, "" = default); old
+  localStorage values move once (`js/settings/migrate.js`) and are then removed.
+- **Shutdown** (`lifecycle/shutdown.rs`). On exit: stop every reply (partial text saved as
+  stopped, waits up to 3 s), stop the side chat, stop telemetry and nvidia-smi, log one summary
+  line. A panic hook writes to the log (or `%TEMP%\Observatory\logs` before the log opens).
+- **Telemetry while hidden.** Hidden or minimised main window pauses the sampler and ends
+  nvidia-smi; showing it resumes both (`Sampler::pause/resume`, `GpuMonitor::pause/resume`).
+- **Self-tests.** The plain self-test now also runs in a fresh temp folder with the fake
+  Ollama (it never touches real data). New env flag `OBSERVATORY_SELFTEST_HIDDEN_IDLE=1`
+  pauses telemetry before the idle measurement, as for a hidden window.
+- **Idle CPU** (30 s idle, share of one core, process tree): before S1b chat self-test 0.89 %
+  (a second run 2.13 %); after, chat self-test 0.73 % shown / 0.47 % paused; plain self-test
+  9.98 % shown (Monitor drawing) / 2.28 % paused. Single runs, WebView noise is large.
+- **Needs the owner (not checkable headlessly):** double-launch focus in a real session,
+  pausing on a real minimise/restore, and the fatal error page in a real window.
+
 
 **2026-12-09: unified app under way.** The owner approved the unified architecture (Tauri 2,
 vanilla JS with no build step, Rust backend, localhost-only Ollama, read-only GPU telemetry)
