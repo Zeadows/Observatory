@@ -180,6 +180,19 @@ export class ChatView {
     return this.rows.length === 0 && !this.live;
   }
 
+  /**
+   * S1a: the chat file is from a newer version of Observatory, so it is shown but never saved
+   * over (`chat_get`'s `readOnly`). Says so above the messages; sending is refused by the core.
+   */
+  setReadOnly(reason) {
+    this.readOnlyEl?.remove();
+    this.readOnlyEl = null;
+    if (!reason) return;
+    this.readOnlyEl = div('set-note set-note-warn chat-readonly', reason);
+    this.readOnlyEl.setAttribute('role', 'status');
+    this.el.prepend(this.readOnlyEl);
+  }
+
   #rowFor(msg) {
     return msg.role === 'user' ? this.#userRow(msg) : this.#assistantRow(msg);
   }
@@ -234,7 +247,16 @@ export class ChatView {
     el.append(body);
 
     const status = div('msg-status');
-    if (msg.interrupted) {
+    if (msg.notSaved) {
+      // S1a: the core said why it could not save this reply. It is shown, but not on disk.
+      status.append(div('tag', 'Not saved: copy it before you leave this chat'));
+      const err = div('msg-error');
+      err.setAttribute('role', 'alert');
+      const t = document.createElement('span');
+      t.textContent = msg.notSaved;
+      err.append(chatIcon('alert', 'md'), t);
+      status.append(err);
+    } else if (msg.interrupted) {
       status.append(div('tag', 'Interrupted: this reply may not have been saved'));
     } else if (msg.stopped) {
       status.append(div('tag', msg.content ? 'Stopped' : 'Stopped before it answered'));

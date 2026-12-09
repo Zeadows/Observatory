@@ -10,10 +10,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 
 /// A fresh folder under the temp folder, removed again when the test ends.
-struct TempDir(PathBuf);
+pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
-    fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
             "observatory-chats-{name}-{}-{}-{:016x}",
@@ -25,7 +25,7 @@ impl TempDir {
         Self(path)
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -38,7 +38,7 @@ impl Drop for TempDir {
 
 /// What LOCAL's `ChatStore.create({ model: 'm' })` writes, by hand from `chats.js`:
 /// `JSON.stringify(chat, null, 2)`, two-space indent, no trailing newline.
-const NEW_CHAT_FIXTURE: &str = r#"{
+pub(crate) const NEW_CHAT_FIXTURE: &str = r#"{
   "version": 1,
   "id": "0123456789abcdef01234567",
   "title": "New chat",
@@ -130,7 +130,7 @@ const FULL_FIXTURE: &str = r#"{
   "meta": {}
 }"#;
 
-fn full_fixture() -> String {
+pub(crate) fn full_fixture() -> String {
     FULL_FIXTURE.replace("<LS>", "\u{2028}")
 }
 
@@ -139,12 +139,12 @@ fn chat_file(store: &ChatStore, id: &str) -> PathBuf {
 }
 
 /// Puts a chat file into a folder as LOCAL would have.
-fn put(dir: &Path, id: &str, text: &str) {
+pub(crate) fn put(dir: &Path, id: &str, text: &str) {
     fs::write(dir.join(format!("{id}.json")), text).unwrap();
 }
 
 /// A minimal valid chat file with a chosen id and update time.
-fn chat_text(id: &str, updated_at: &str, title: &str) -> String {
+pub(crate) fn chat_text(id: &str, updated_at: &str, title: &str) -> String {
     format!(
         "{{\n  \"version\": 1,\n  \"id\": \"{id}\",\n  \"title\": \"{title}\",\n  \"titleSetByUser\": false,\n  \"model\": \"m\",\n  \"createdAt\": \"2026-01-01T00:00:00.000Z\",\n  \"updatedAt\": \"{updated_at}\",\n  \"messages\": []\n}}"
     )

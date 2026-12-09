@@ -147,6 +147,19 @@ export function roundView(r, i, total) {
   };
 }
 
+/**
+ * The Messages section from `chat_request_body`'s answer (a compact record's list, rebuilt
+ * from the chat): the message views, how many were left out, and the core's own notes.
+ */
+export function rebuiltMessages(body) {
+  const list = Array.isArray(body?.messages) ? body.messages : [];
+  return {
+    messages: list.map(messageView),
+    messagesLeftOut: typeof body?.messagesLeftOut === 'number' ? body.messagesLeftOut : 0,
+    exact: body?.exact === true,
+  };
+}
+
 /** Everything the view shows, in order. `null` when the reply has no record (older replies). */
 export function sentView(req) {
   if (!req || typeof req !== 'object') return null;
@@ -162,8 +175,12 @@ export function sentView(req) {
       note: system.note ?? null,
       partial: Boolean(system.textTrimmed),
     },
-    messages: (req.messages ?? []).map(messageView),
+    messages: (Array.isArray(req.messages) ? req.messages : []).map(messageView),
     messagesLeftOut: req.messagesLeftOut ?? 0,
+    // Records since S1a keep a fingerprint instead of the list (`history`): the view asks the
+    // core to rebuild the list (chat_request_body's `messages`).
+    messagesPending: !Array.isArray(req.messages) && Boolean(req.history) && typeof req.history === 'object',
+    messageCount: typeof req.history?.count === 'number' ? req.history.count : null,
     rounds: rounds.map((r, i) => roundView(r, i, rounds.length)),
     trimmed: req.trimmed ?? null,
   };

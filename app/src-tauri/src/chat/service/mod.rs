@@ -68,11 +68,16 @@ pub struct SummaryDto {
     pub snippet: Option<String>,
     /// Observatory's own: pinned to the top of the list (`pinned: true` in the chat file).
     pub pinned: bool,
+    /// S1a: the file is from a newer version and is never saved over here. Sent only when
+    /// true, so the usual row is unchanged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 impl From<ChatSummary> for SummaryDto {
     fn from(s: ChatSummary) -> Self {
         Self {
+            read_only: s.read_only,
             id: s.id,
             title: s.title,
             model: s.model,
@@ -267,12 +272,16 @@ impl ChatService {
     /// in it right now (LOCAL's `GET /api/chats/:id`).
     pub fn get(&self, id: &str) -> Result<Value, String> {
         check_chat_id(id)?;
-        let chat = self
-            .store
-            .get(id)
-            .map_err(store_error)?
-            .map_or(Value::Null, |c| c.to_value().to_serde_json());
-        Ok(json!({ "chat": chat, "busy": self.is_busy(id), "asking": self.asking(id) }))
+        let chat = self.store.get(id).map_err(store_error)?;
+        let read_only = chat.as_ref().and_then(Chat::read_only_reason);
+        let chat = chat.map_or(Value::Null, |c| c.to_value().to_serde_json());
+        let mut reply =
+            json!({ "chat": chat, "busy": self.is_busy(id), "asking": self.asking(id) });
+        // S1a: a chat from a newer version opens read-only; the page says why. Only when so.
+        if let Some(reason) = read_only {
+            reply["readOnly"] = Value::from(reason);
+        }
+        Ok(reply)
     }
 
     /// Whether a reply is being written in this chat.

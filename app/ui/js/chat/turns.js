@@ -7,7 +7,7 @@
 // is shown. It catches up when it becomes visible.
 
 import { lastIndexOfRole, errorText } from './chatfmt.js';
-import { newTurn, applyEvent, isLive, measuredFirstToken, liveMessage } from './stream.js';
+import { newTurn, applyEvent, isLive, measuredFirstToken, liveMessage, unsavedMessage } from './stream.js';
 import { attachmentIds } from './attachfmt.js';
 import { toast } from './dialog.js';
 
@@ -157,6 +157,15 @@ export function startTurns(ctx) {
     if (changed.has('start')) onStart(ctl);
     if (changed.has('saved')) {
       endTurn(ctl, { message: ctl.turn.saved ?? liveMessage(ctl.turn, { model: ctl.model }) });
+      return;
+    }
+    if (changed.has('saveFailed')) {
+      // Keep the reply on the page with the reason it was not saved (S1a).
+      const message = unsavedMessage(ctl.turn, { model: ctl.model });
+      endTurn(ctl, { message });
+      if (ctl.view !== state.current) {
+        toast(`A reply in "${ctl.view.chat.title}" was not saved: ${message.notSaved}`, { kind: 'error', timeout: 9000 });
+      }
       return;
     }
     if (changed.has('finished')) {

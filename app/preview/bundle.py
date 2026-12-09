@@ -22,7 +22,7 @@ ORDER = ['js/diag.js', 'js/dom.js', 'js/format.js', 'js/chartmath.js', 'js/chart
          'js/chat/list.js', 'js/chat/models.js', 'js/chat/meter.js', 'js/chat/emptystate.js', 'js/chat/turns.js',
          'js/chat/composer.js', 'js/chat/replyactions.js', 'js/chat/commands.js',
          'js/pages/chat.js', 'js/settings/skillstab.js', 'js/settings/devtab.js',
-         'js/settings/resetrow.js', 'js/settings/uitab.js', 'js/settings/askcard.js', 'js/settings/chatdata.js', 'js/pages/settings.js',
+         'js/settings/resetrow.js', 'js/settings/uitab.js', 'js/settings/askcard.js', 'js/settings/chatdata.js', 'js/settings/datahealthfmt.js', 'js/settings/datahealth.js', 'js/pages/settings.js',
          'js/pages/loadedfmt.js', 'js/pages/loadedcard.js',
          'js/selftest-preview.js', 'js/selftest.js', 'js/main.js']
 h = open(f'{ui}/index.html', encoding='utf-8').read()

@@ -452,6 +452,10 @@
     for (const c of store.values()) if (['Sourdough starter schedule', 'Budget spreadsheet formulas'].includes(c.title)) c.pinned = true;
   }
   let askWaiting = null; // the paused lookup ('ask'): { chatId, id, answer(allow) }
+  // S1a: chat files the list left out (chats_damaged / chat_move_aside).
+  const mockDamaged = [
+    { file: '5f1e0c2a9b3d4e6f70819a2b.json', reason: 'not valid JSON (EOF while parsing an object at line 212 column 0)', bytes: 18432, modified: '2026-12-08T21:14:05.000Z' },
+  ];
   const sorted = () => [...store.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const running = new Map(); // chat id → { cancel() }
 
@@ -596,6 +600,19 @@
         return { messageId: m.id, exact: true, notes: [], imagesHidden: 1, rounds,
           stored: ['the model, system prompt, options and thinking switch', 'the tools offered in each request', 'the tool calls and results sent back between requests'],
           rebuilt: ['the conversation, from this chat and its attached files'] };
+      }
+      // S1a: damaged chat files (Settings › Data). One synthetic damaged file to show the card.
+      case 'chats_damaged':
+        return {
+          folder: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\chats',
+          damagedFolder: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\chats\\damaged',
+          files: mockDamaged.map((f) => ({ ...f })),
+        };
+      case 'chat_move_aside': {
+        const i = mockDamaged.findIndex((f) => f.file === a.file);
+        if (i < 0) return reject('Could not move aside: the file is no longer there');
+        mockDamaged.splice(i, 1);
+        return { path: `C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\chats\\damaged\\${a.file}`, folder: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\chats\\damaged' };
       }
       case 'chat_lookup_answer': {
         if (!askWaiting || askWaiting.id !== a.lookupId) return false;

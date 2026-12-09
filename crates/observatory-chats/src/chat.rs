@@ -85,7 +85,15 @@ impl Chat {
 
     /// The exact file text LOCAL would write for this chat (`JSON.stringify(chat, null, 2)`).
     pub fn to_json_string(&self) -> String {
-        self.to_value().to_pretty_string()
+        crate::local_v1::encode_chat(self)
+    }
+
+    /// Why this chat must not be saved over here (it is from a newer Observatory), if so.
+    pub fn read_only_reason(&self) -> Option<String> {
+        match crate::local_v1::chat_version(self) {
+            crate::local_v1::VersionCheck::Known => None,
+            crate::local_v1::VersionCheck::ReadOnly(reason) => Some(reason),
+        }
     }
 
     fn text(&self, key: &str) -> &str {
@@ -187,6 +195,7 @@ impl Chat {
             message_count: self.messages.len(),
             snippet: None,
             pinned: self.pinned(),
+            read_only: self.read_only_reason().is_some(),
         }
     }
 
@@ -421,4 +430,6 @@ pub struct ChatSummary {
     pub snippet: Option<String>,
     /// Observatory's own: the chat is pinned to the top of the list.
     pub pinned: bool,
+    /// Observatory's own: the file is from a newer version and is never saved over here.
+    pub read_only: bool,
 }

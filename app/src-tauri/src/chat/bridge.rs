@@ -13,6 +13,7 @@ use observatory_ollama::{OllamaClient, StreamConfig};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::State;
 use tauri::ipc::Channel;
 
@@ -34,6 +35,8 @@ impl ChatState {
             ChatService::new(store, settings, client, StreamConfig::default()).with_logger(log);
         // LOCAL's start-up clean-up: attached a day ago and never sent. Not fatal.
         let _ = service.uploads().clean_unsent();
+        // S1a: what a crash or a cut-off save left behind. Not fatal either.
+        startup_cleanup(data_dir, &service);
         // The skills folder starts with LOCAL's starter skills (only when it does not exist).
         if let Err(e) = crate::skills::store::seed_starters(&data_dir.join("skills")) {
             applog::info(&format!(
@@ -47,6 +50,47 @@ impl ChatState {
     pub(crate) fn service(&self) -> Arc<ChatService> {
         Arc::clone(&self.0)
     }
+}
+
+/// Temporary files and orphaned upload files younger than this are left alone at start-up:
+/// a save that is running right now (another store instance) is never disturbed.
+const STALE_AFTER: Duration = Duration::from_secs(60);
+
+/// Removes temporary files that interrupted saves left in the data folder (settings), the
+/// chats, uploads and exports folders, and moves upload data files that never got their
+/// description into `uploads/orphans/` (review 02 D7, D12). Each step is logged by count.
+pub(crate) fn startup_cleanup(data_dir: &Path, service: &ChatService) -> Vec<String> {
+    let mut notes = Vec::new();
+    for dir in [
+        data_dir.to_path_buf(),
+        data_dir.join("chats"),
+        service.uploads().dir().to_path_buf(),
+        data_dir.join("exports"),
+    ] {
+        let removed = observatory_chats::sweep_temp_files(&dir, STALE_AFTER);
+        if !removed.is_empty() {
+            notes.push(format!(
+                "start-up: removed {} temporary file(s) left by an interrupted save in {}",
+                removed.len(),
+                dir.file_name()
+                    .map_or_else(|| "the data folder".into(), |n| n.to_string_lossy())
+            ));
+        }
+    }
+    match service.uploads().move_orphans(STALE_AFTER) {
+        Ok(moved) if !moved.is_empty() => notes.push(format!(
+            "start-up: moved {} attached file(s) with no description into uploads/orphans",
+            moved.len()
+        )),
+        Ok(_) => {}
+        Err(e) => notes.push(format!(
+            "start-up: could not check the uploads folder ({e})"
+        )),
+    }
+    for note in &notes {
+        applog::info(note);
+    }
+    notes
 }
 
 const TASK: &str = "The chat task failed";
@@ -202,6 +246,22 @@ pub async fn chat_request_body(
 ) -> Result<Value, String> {
     off_main(state.service(), "chat_request_body", TASK, move |s| {
         s.request_body(&chat_id, &message_id)
+    })
+    .await
+}
+
+/// S1a: chat files the list had to leave out, with the reason (Settings › Data).
+#[tauri::command]
+pub async fn chats_damaged(state: State<'_, ChatState>) -> Result<Value, String> {
+    off_main(state.service(), "chats_damaged", TASK, |s| s.damaged()).await
+}
+
+/// S1a: moves one damaged chat file into `chats/damaged/` (never deletes it). The page asks
+/// for confirmation first.
+#[tauri::command]
+pub async fn chat_move_aside(state: State<'_, ChatState>, file: String) -> Result<Value, String> {
+    off_main(state.service(), "chat_move_aside", TASK, move |s| {
+        s.move_aside(&file)
     })
     .await
 }

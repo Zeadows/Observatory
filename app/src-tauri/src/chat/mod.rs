@@ -7,3 +7,6 @@ pub mod request_body;
 pub mod request_record;
 pub mod service;
 pub mod tool_permissions;
+
+#[cfg(test)]
+mod storage_tests;

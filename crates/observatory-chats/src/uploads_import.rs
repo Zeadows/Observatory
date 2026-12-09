@@ -59,8 +59,7 @@ fn check_one(source: &Path, id: &str) -> std::result::Result<Found, String> {
         Err(CappedError::Io(e)) => return Err(format!("could not be read ({e})")),
         Err(CappedError::TooBig(_)) => return Err("its description is too big".to_owned()),
     };
-    let value = JsonValue::parse(&String::from_utf8_lossy(&meta))
-        .map_err(|e| format!("not valid JSON ({e})"))?;
+    let value = crate::local_v1::decode_json(&meta).map_err(|e| format!("not valid JSON ({e})"))?;
     let upload = super::Upload::from_value(value)?;
     if upload.id() != id {
         return Err("the id inside does not match the file name".to_owned());
@@ -163,7 +162,10 @@ impl UploadStore {
             }
             let meta_target = self.meta_file(&found.id)?;
             let data_target = self.dir.join(&found.data_name);
-            if meta_target.exists() || data_target.exists() {
+            // An upload is here when its description is. A data file without one was left by
+            // an import or a save cut short (it was never usable), so it is written again
+            // instead of blocking the import for good (review 02 D7).
+            if meta_target.exists() {
                 report.skipped_existing.push(found.id);
                 continue;
             }
