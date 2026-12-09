@@ -29,7 +29,7 @@ const read = (f) => readFileSync(`${dir}${f}`, 'utf8');
 test('a retry is a visible pause with its attempt; the reply then continues as normal', () => {
   const t = newTurn(0);
   applyEvent(t, { type: 'start', chat: { id: 'c1' }, assistantId: 'a1' });
-  const changed = applyEvent(t, { type: 'retry', attempt: 1, maxAttempts: 3, waitMs: 1000, message: 'Ollama is busy, retrying (2 of 3)…' });
+  const changed = applyEvent(t, { type: 'retry', attempt: 1, max_attempts: 3, wait_ms: 1000, message: 'Ollama is busy, retrying (2 of 3)…' });
   assert.ok(changed.has('status'));
   assert.equal(liveStatusText(t), 'Ollama is busy, retrying (2 of 3)…');
   assert.deepEqual(t.retries, [{ attempt: 1, maxAttempts: 3, waitMs: 1000 }]);

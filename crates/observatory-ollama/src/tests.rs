@@ -1114,3 +1114,61 @@ fn live_read_only_smoke() {
         Err(e) => println!("Ollama not answering: {e} ({:?})", e.kind),
     }
 }
+
+/// The page reads these exact names (app/ui/js/chat/stream.js, snake_case like every
+/// `ChatEvent`); renaming a field here must fail this test, not silently become null there.
+#[test]
+fn the_retry_event_keeps_its_wire_field_names() {
+    let event = serde_json::to_value(ChatEvent::Retry {
+        attempt: 2,
+        max_attempts: 3,
+        wait_ms: 1000,
+        message: "Ollama is busy, retrying (2 of 3)…".to_owned(),
+    })
+    .unwrap();
+    assert_eq!(
+        event,
+        json!({
+            "type": "retry",
+            "attempt": 2,
+            "max_attempts": 3,
+            "wait_ms": 1000,
+            "message": "Ollama is busy, retrying (2 of 3)…",
+        })
+    );
+}
+
+#[test]
+fn a_first_byte_timeout_is_retried_only_once() {
+    // Each timed-out attempt costs a whole first_byte_timeout (120 s by default), so a turn
+    // that never starts gets two attempts, not three. The fake serves exactly two silent
+    // connections; a third attempt would find nothing listening and fail as NotRunning.
+    let config = StreamConfig {
+        first_byte_timeout: Duration::from_millis(300),
+        ..fast_config()
+    };
+    let silent = || -> Handler { Box::new(|_| thread::sleep(Duration::from_millis(350))) };
+    let (addr, server) = serve(vec![silent(), silent()]);
+    let (outcome, events) = run(addr, &config);
+    assert_eq!(outcome.error.unwrap().kind, ErrorKind::Timeout);
+    assert_eq!(outcome.retries.len(), MAX_TIMEOUT_RETRIES as usize);
+    let notices: Vec<(u32, &str)> = events
+        .iter()
+        .filter_map(|e| match e {
+            ChatEvent::Retry {
+                max_attempts,
+                message,
+                ..
+            } => Some((*max_attempts, message.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices,
+        [(
+            2,
+            "Ollama did not start answering in time, retrying (2 of 2)…"
+        )]
+    );
+    assert_eq!(server.join().unwrap().len(), 2);
+}

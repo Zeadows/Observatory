@@ -13,7 +13,7 @@ use crate::skills::session::{
 };
 use crate::uploads::service as upload_service;
 use observatory_chats::{Chat, is_valid_chat_id};
-use observatory_ollama::{ChatRequestInput, HistoryMessage, SummarySpan, build_chat_request};
+use observatory_ollama::{ChatRequestInput, HistoryMessage, InferenceProvider, SummarySpan};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -120,12 +120,14 @@ impl ChatService {
 
     /// One request of a reply (LOCAL's `makeRequest`), checked against what the mode allows.
     pub(super) fn make_request(
+        &self,
         run: &TurnRun,
         extra: &[Value],
         dev_tools: bool,
         skill_tool: bool,
     ) -> Result<Value, String> {
         build_request(
+            self.provider.as_ref(),
             &run.setup,
             &run.history,
             &run.system_prompt,
@@ -142,6 +144,7 @@ impl ChatService {
 /// for a running reply; the S5 estimate builds the first request the same way).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_request(
+    provider: &dyn InferenceProvider,
     setup: &Setup,
     history: &[HistoryMessage],
     system_prompt: &str,
@@ -159,7 +162,7 @@ pub(super) fn build_request(
     if skill_tool {
         tools.push(load_skill_definition(&skills.names()));
     }
-    let request = build_chat_request(&ChatRequestInput {
+    let request = provider.build_request(&ChatRequestInput {
         model: setup.details.name.clone(),
         history: history.to_vec(),
         system_prompt: Some(system_prompt.to_owned()),

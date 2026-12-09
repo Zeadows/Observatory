@@ -74,6 +74,7 @@ impl ChatService {
             ..
         } = self.prepare(&chat, &setup, &mut skills, false);
         let request = build_request(
+            self.provider.as_ref(),
             &setup,
             &history,
             &system_prompt,

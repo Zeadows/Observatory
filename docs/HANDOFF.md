@@ -104,12 +104,24 @@ Decisions D15, D16, D21; evidence 09-d14; contract doc section "Stage S5". No ne
 - **Pre-send estimate** (`chat_estimate`) drives the meter, a warning from 85 % and a hold above
   100 % with "Send anyway". **Manual compaction**: `chat_summarise` (review/edit) →
   `chat_summary_save` (additive `summaries` key; originals untouched) → requests send the summary
-  in place of the covered messages → `chat_summary_remove` (Undo; the key goes when empty).
+  in place of the covered messages → `chat_summary_remove` (Undo; the key goes when empty;
+  messages identical, `updatedAt` changes, so the file is not byte-identical).
 - **Retries (D16)**: at most 3 attempts (1 s, 2 s, 4 s cap), only before the first byte, for
-  not running / timeout / 503 / 429; visible "Ollama is busy, retrying (2 of 3)…" with Cancel;
-  "Retry" on a failed reply (regenerate, no duplicate question); attempts in What was sent.
+  not running (connection refused) / 503 / 429; a first-byte timeout is retried **once** per
+  turn (`MAX_TIMEOUT_RETRIES`), since each costs a full 120 s: worst case ~241 s, not ~363 s.
+  A connection reset is an I/O error and is not retried. Visible "Ollama is busy, retrying
+  (2 of 3)…" with Cancel; "Retry" on a failed reply (regenerate, no duplicate question);
+  attempts in What was sent.
+- **Known behaviour, kept on purpose:** manual "Retry" after a reply that failed during a tool
+  round regenerates the whole reply: the model is asked again from the question, so it may
+  call tools again (each call goes through the permission engine again). Earlier rounds'
+  results are not replayed.
 - **Provider (D21)**: `InferenceProvider` trait (local only, cloud refused at construction),
-  `OllamaProvider` is the only implementation; the chat service and the fake-Ollama tests use it.
+  `OllamaProvider` is the only implementation. The main chat (request body, reply stream,
+  summaries, details, context) and the side chat go through it; Settings and the Skills page
+  keep the loopback client for model management (commented in their services).
+- **Side chat context**: sized by the same effective context as the main chat (was LOCAL's
+  8192 guess); a refused side question gets side-chat wording (no summarise/new chat actions).
 - **Event log**: `src/events.rs` ring (500, no content) → `diag_events` → Monitor "Recent events"
   card with a kind filter. What was sent gains a measured/estimated timeline.
 - **Overlap with S2b** (merge with care): `chat/service/turn.rs` (request building, the post-round

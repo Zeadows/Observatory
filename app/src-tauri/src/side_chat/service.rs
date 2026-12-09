@@ -25,8 +25,8 @@ use crate::chat::service::{
 use crate::settings::service::{Setup, resolve_setup};
 use observatory_chats::{ChatStore, JsonValue, SettingsStore, is_valid_chat_id, now_iso};
 use observatory_ollama::{
-    CancelToken, ChatEvent, ChatRequestInput, FinishReason, HistoryMessage, InferenceProvider,
-    OllamaClient, OllamaProvider, StreamConfig,
+    CancelToken, ChatEvent, ChatRequestInput, ErrorKind, FinishReason, HistoryMessage,
+    InferenceProvider, OllamaClient, OllamaProvider, StreamConfig, grouped,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -38,8 +38,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 pub const MAX_SIDE_MESSAGES: usize = 60;
 /// LOCAL's `CHARS_PER_TOKEN`: a rough English average, only used to size the copy.
 const CHARS_PER_TOKEN: usize = 4;
-/// LOCAL's fallback when the model's context is unknown.
-const FALLBACK_CONTEXT: u64 = 8192;
 
 pub const BUSY: &str = "A side reply is already being written. Stop it or wait for it to finish.";
 pub const INTRO_ALONE: &str =
@@ -165,6 +163,24 @@ fn main_chat_copy(chat: &observatory_chats::Chat) -> Vec<HistoryMessage> {
 
 /// LOCAL's trim: the newest messages of `all` that fit in about half the model's memory, minus
 /// what the side chat itself uses. Stops at the first (from the newest) that does not fit.
+/// A side question that Ollama refused because it did not fit (nothing was cut).
+pub fn side_overflow_text(needed: Option<u64>, available: Option<u64>) -> String {
+    let sizes = match (needed, available) {
+        (Some(n), Some(a)) => format!(
+            " It needs about {} tokens and the model has room for {}.",
+            grouped(n),
+            grouped(a)
+        ),
+        (None, Some(a)) => format!(" The model has room for {} tokens.", grouped(a)),
+        _ => String::new(),
+    };
+    format!(
+        "This side question doesn't fit the model's memory.{sizes} Nothing was cut: Ollama \
+         refused it. Ask something shorter, clear the side chat, or turn off “Can see main \
+         chat”; Settings › Model can give the model more context."
+    )
+}
+
 fn fit_background(all: Vec<HistoryMessage>, limit: u64, side_chars: usize) -> Vec<HistoryMessage> {
     let half = (limit as usize) / 2;
     let mut budget = (half * CHARS_PER_TOKEN).saturating_sub(side_chars);
@@ -249,7 +265,13 @@ impl SideChatService {
     ) -> Result<Value, String> {
         let side = side_messages(messages)?;
         let setup = self.resolve()?;
-        let limit = setup.context_limit.unwrap_or(FALLBACK_CONTEXT);
+        // S5: the same effective context as the main chat (num_ctx, the model's own, what is
+        // loaded, else Ollama's 4096; never the trained length). LOCAL assumed 8192 when the
+        // model set nothing, which could be twice what Ollama really gives it.
+        let limit = self
+            .provider
+            .context_limits(&setup.details, &setup.options)
+            .effective;
         let mut background = Vec::new();
         let mut main_total = 0;
         if let Some(id) = main_chat_id {
@@ -327,7 +349,7 @@ impl SideChatService {
         let service = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("side-chat-turn".to_owned())
-            .spawn(move || service.run(&request, setup, &cancel, saw_main, sink));
+            .spawn(move || service.run(&request, setup, limit, &cancel, saw_main, sink));
         if let Err(e) = spawned {
             *relock(&self.running) = None;
             return Err(format!("Could not start the reply: {e}"));
@@ -339,6 +361,7 @@ impl SideChatService {
         &self,
         request: &Value,
         setup: Setup,
+        limit: u64,
         cancel: &CancelToken,
         saw_main: Option<Value>,
         mut sink: Sink,
@@ -375,7 +398,7 @@ impl SideChatService {
         let (stopped, error, stats) = match outcome.reason {
             FinishReason::Completed | FinishReason::MaxTokens => {
                 let mut o = stats_object(s);
-                o.insert("contextLimit", setup.context_limit);
+                o.insert("contextLimit", limit);
                 for (k, v) in extra_stats_object(s).iter() {
                     o.insert(k, v.clone());
                 }
@@ -394,7 +417,14 @@ impl SideChatService {
                     outcome
                         .error
                         .as_ref()
-                        .map(|e| e.message.clone())
+                        .map(|e| match e.kind {
+                            // The chat's wording offers summaries and a new chat, which the
+                            // side chat does not have.
+                            ErrorKind::ContextOverflow { needed, available } => {
+                                side_overflow_text(needed, available)
+                            }
+                            _ => e.message.clone(),
+                        })
                         .filter(|m| !m.is_empty())
                         .unwrap_or_else(|| "Something went wrong".to_owned()),
                 ),

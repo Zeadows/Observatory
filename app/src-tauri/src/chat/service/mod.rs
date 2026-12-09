@@ -180,8 +180,12 @@ pub struct ChatService {
     data_dir: std::path::PathBuf,
     backups_dir: std::path::PathBuf,
     settings: Arc<SettingsStore>,
+    /// Not used for inference: only handed to the Skills page (see [`ChatService::client`]).
     client: OllamaClient,
-    /// S5 (D21): the main chat reaches the model server only through this (Ollama, local).
+    /// S5 (D21): everything the main chat asks of the model server goes through this (Ollama,
+    /// local): health, the model list, model details and the effective context, the request
+    /// body, the reply stream and summaries. ("What was sent" rebuilds a body offline with the
+    /// same Ollama wire builder, `build_chat_request`, that `OllamaProvider` uses.)
     provider: Arc<dyn InferenceProvider>,
     config: StreamConfig,
     /// S5: estimate, warning and truncation thresholds.
@@ -381,6 +385,8 @@ impl ChatService {
         Arc::clone(&self.settings)
     }
 
+    /// The loopback client for the Skills page, which only reads one model's details to size
+    /// the skills memory (no inference; see `skills::service`).
     pub fn client(&self) -> OllamaClient {
         self.client.clone()
     }

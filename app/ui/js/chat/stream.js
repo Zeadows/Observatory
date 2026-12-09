@@ -106,7 +106,8 @@ export function applyEvent(turn, ev, now = 0) {
     case 'retry':
       // S5 (D16): Ollama is busy or not answering yet; the core waits and tries again (at
       // most 3 attempts, only before anything arrived). Shown with Cancel; nothing is lost.
-      turn.retries.push({ attempt: ev.attempt ?? null, maxAttempts: ev.maxAttempts ?? null, waitMs: ev.waitMs ?? null });
+      // The core's event fields are snake_case like every ChatEvent (pinned by a Rust test).
+      turn.retries.push({ attempt: ev.attempt ?? null, maxAttempts: ev.max_attempts ?? null, waitMs: ev.wait_ms ?? null });
       turn.notice = ev.message || 'Ollama is busy, retrying…';
       changed.add('status');
       break;

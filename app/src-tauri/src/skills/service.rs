@@ -63,6 +63,9 @@ pub struct SkillsService {
     store: Arc<SkillStore>,
     audit: Arc<SkillAudit>,
     settings: Arc<SettingsStore>,
+    /// The loopback client directly, not `InferenceProvider`: the Skills page only reads the
+    /// current model's details (tool support, context size) to show what a reply would offer;
+    /// it never runs inference. Replies go through the chat service's provider (D21).
     client: OllamaClient,
 }
 

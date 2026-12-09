@@ -107,7 +107,7 @@ fn numbers_before(text: &str, suffix: &str) -> Vec<u64> {
 }
 
 /// `8192` as `8,192`.
-fn grouped(n: u64) -> String {
+pub fn grouped(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {

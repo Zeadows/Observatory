@@ -1033,14 +1033,21 @@ request. The original messages are not included.]` followed by the text. Origina
 never changed or deleted. `Active` is `{ id, firstIndex, lastIndex, firstId, lastId, count, model,
 createdAt, chars, text }`. The record (`request.summaries`) keeps each applied summary; the
 fingerprint covers the summary text, and `chat_request_body` marks covered messages `skipped: "not
-sent: the summary of messages X–Y was sent instead"` with `summarised: id`.
+sent: the summary of messages X–Y was sent instead"` with `summarised: id`. Undo
+(`chat_summary_remove`) removes the entry, and the `summaries` key when it was the last: the
+messages are identical to before, but the file is not byte-identical, because the save moves
+`updatedAt` on like any change (the store is not changed for this).
 
 ### Retries (D16)
 
 At most 3 attempts, waits 1 s, 2 s (4 s cap), only before the first byte of a reply and only
 for: connection refused / not running, a timeout before the first byte, HTTP 503 and 429. A
-failed model load (500), a 400, and anything after content or a tool call are never retried, so
-nothing is duplicated. Stream: `{ type: "retry", attempt, maxAttempts, waitMs, message }` (e.g.
+first-byte timeout is retried at most once per turn (`MAX_TIMEOUT_RETRIES`): each one already
+waited `first_byte_timeout` (120 s), so a reply that never starts fails after about 241 s, not
+363 s; its notice reads "(2 of 2)". A connection reset or abort is an I/O error and is not
+retried. A failed model load (500), a 400, and anything after content or a tool call are never
+retried, so nothing is duplicated. Stream (snake_case like every chat event; a Rust test pins
+the names): `{ type: "retry", attempt, max_attempts, wait_ms, message }` (e.g.
 "Ollama is busy, retrying (2 of 3)…"); `error.retryable` is always false now. Each record round
 gains `retries: [{ attempt, error (≤200 chars), waitedMs }]`. This replaces the earlier silent
 10-retry loop.
@@ -1051,8 +1058,12 @@ gains `retries: [{ attempt, error (≤200 chars), waitedMs }]`. This replaces th
 `loaded_models`, `context_limits`, `build_request`, `chat_stream(body, cancel, config, on_event)
 -> TurnOutcome`, `unload`. Errors are the typed `OllamaError`. `OllamaProvider::new` (the only
 implementation) goes through `provider::checked`, which refuses `Locality::Cloud`. The chat
-service holds `Arc<dyn InferenceProvider>`; tools, permissions, skills and storage stay outside
-it. The side chat holds one too (`SideChatService::new` still takes the loopback `OllamaClient`
+service holds `Arc<dyn InferenceProvider>` and asks everything of the model through it: health,
+models, details, effective context, the request body, the reply stream and summaries. Tools,
+permissions, skills and storage stay outside it. Settings (model checks, loaded models, unload)
+and the Skills page (one model's details) keep the plain loopback client: model management, not
+inference. "What was sent" rebuilds bodies offline with `build_chat_request`, the same builder
+`OllamaProvider::build_request` uses. The side chat holds one too (`SideChatService::new` still takes the loopback `OllamaClient`
 and wraps it, as the chat service does): model details, the request body and the stream go
 through the trait. Request bodies are Ollama wire JSON.
 

@@ -452,3 +452,102 @@ fn finished_side_replies_are_counted_in_memory_and_logged_without_text() {
     assert!(!text.contains("secret side question"));
     assert!(!text.contains("Side answer"));
 }
+
+/// `/api/show` for a model that sets no `num_ctx` of its own (trained for 40,960).
+fn show_without_num_ctx() -> Value {
+    let mut show = show_reply(false);
+    show["parameters"] = json!("stop \"<|im_end|>\"");
+    show
+}
+
+/// A fake whose model sets no context; `/api/ps` reports `loaded_ctx` for it when given.
+fn fake_without_num_ctx(loaded_ctx: Option<u64>) -> FakeOllama {
+    FakeOllama::start(move |req, s| match req.path.as_str() {
+        "/api/show" => json_reply(s, 200, &show_without_num_ctx()),
+        "/api/ps" => {
+            let models = loaded_ctx.map_or_else(Vec::new, |n| {
+                vec![json!({"name": observatory_chats::DEFAULT_MODEL, "context_length": n})]
+            });
+            json_reply(s, 200, &json!({ "models": models }));
+        }
+        "/api/chat" => answer(s, "Side answer"),
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    })
+}
+
+/// Six 6,000-character questions with short replies; returns the main chat's id.
+fn long_main_chat(dir: &TempDir) -> String {
+    let filler = "x".repeat(6000);
+    let mut messages = Vec::new();
+    for i in 0..6 {
+        messages.push(Message::user(&format!("message {i} {filler}"), Vec::new()));
+        messages.push(reply(&format!("reply {i}")));
+    }
+    main_chat(dir, messages)
+}
+
+#[test]
+fn the_copy_is_sized_by_the_effective_context_never_a_guess_or_the_trained_length() {
+    // Nothing sets the context and nothing is loaded: Ollama's 4096, not LOCAL's 8192 guess
+    // and not the 40,960 the model was trained for. Half of it (2,048 tokens, ~8,192
+    // characters) is the copy's budget: the newest question with the replies on either side
+    // of it (3 messages); the old 8192 guess would have copied 5.
+    let fake = fake_without_num_ctx(None);
+    let dir = TempDir::new();
+    let id = long_main_chat(&dir);
+    let svc = service(&fake, &dir);
+    let question = json!([{ "role": "user", "content": "latest?" }]);
+    let events = ask(&svc, question.clone(), Some(&id));
+    let done = events.last().unwrap();
+    assert_eq!(done["message"]["stats"]["contextLimit"], 4096, "{done}");
+    assert_eq!(events[0]["sawMainChat"]["included"], 3, "{}", events[0]);
+    let chars: usize = contents(&sent(&fake)).iter().map(|c| c.len()).sum();
+    assert!(
+        chars / 4 <= 4096 / 2 + 200,
+        "copy too big for 4096: {chars}"
+    );
+
+    // The model is loaded with a bigger context: that is what it really has, so all of it fits.
+    let fake = fake_without_num_ctx(Some(32768));
+    let svc = service(&fake, &dir);
+    let events = ask(&svc, question, Some(&id));
+    let done = events.last().unwrap();
+    assert_eq!(done["message"]["stats"]["contextLimit"], 32768, "{done}");
+    assert_eq!(events[0]["sawMainChat"]["included"], 12, "{}", events[0]);
+}
+
+#[test]
+fn a_side_question_that_does_not_fit_says_so_in_side_chat_words() {
+    let fake = FakeOllama::start(|req, s| match req.path.as_str() {
+        "/api/show" => json_reply(s, 200, &show_reply(false)),
+        "/api/chat" => json_reply(
+            s,
+            400,
+            &json!({"error": "request (9500 tokens) exceeds the available context size (8192 tokens), try increasing it"}),
+        ),
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    });
+    let dir = TempDir::new();
+    let svc = service(&fake, &dir);
+    let events = ask(&svc, json!([{ "role": "user", "content": "big?" }]), None);
+    let error = events.last().unwrap()["message"]["error"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        error.starts_with("This side question doesn't fit the model's memory."),
+        "{error}"
+    );
+    assert!(
+        error.contains("about 9,500 tokens") && error.contains("room for 8,192"),
+        "{error}"
+    );
+    assert!(error.contains("Nothing was cut"), "{error}");
+    // Not the main chat's actions, which the side chat does not have.
+    assert!(
+        !error.contains("Summarise") && !error.contains("new chat"),
+        "{error}"
+    );
+    // Never retried: a refusal is not a temporary failure.
+    assert_eq!(fake.chat_bodies().len(), 1);
+}

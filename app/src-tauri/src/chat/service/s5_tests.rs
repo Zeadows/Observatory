@@ -205,6 +205,10 @@ fn a_busy_ollama_is_retried_visibly_and_the_message_is_not_duplicated() {
     assert_eq!(retries.as_array().unwrap().len(), 1);
     assert_eq!(retries[0]["attempt"], 1);
     assert_eq!(retries[0]["error"], "server busy, please try again");
+    // The stored record is camelCase (js/chat/sentfmt.js reads `waitedMs`); the stream event
+    // above is snake_case like every ChatEvent.
+    assert!(retries[0]["waitedMs"].is_u64(), "{retries}");
+    assert!(events[2]["wait_ms"].is_u64() && events[2].get("waitMs").is_none());
     // Both attempts carried the same body; the chat holds one question and one answer.
     let bodies = fake.chat_bodies();
     assert_eq!(bodies.len(), 2);
@@ -534,8 +538,22 @@ fn a_summary_round_trip_never_touches_the_original_messages() {
     );
     assert!(rebuilt["messages"][2].get("summarised").is_none());
 
-    // 4. Undo: the originals are sent again, and the old reply's record still rebuilds.
+    // 4. Undo: the originals are sent again, and the old reply's record still rebuilds. On
+    // disk the messages are identical and the key is gone; `updatedAt` moves on, as with any
+    // saved change (not byte-identical, by design: the store owns `updatedAt`).
+    let before_undo = svc.store().get(chat.id()).unwrap().unwrap();
     let undone = svc.summary_remove(chat.id(), &summary_id).unwrap();
+    let after_undo = svc.store().get(chat.id()).unwrap().unwrap();
+    assert_eq!(
+        after_undo.messages(),
+        before_undo.messages(),
+        "messages identical"
+    );
+    assert!(after_undo.get("summaries").is_none());
+    assert!(
+        after_undo.updated_at() >= before_undo.updated_at(),
+        "updatedAt changes"
+    );
     assert_eq!(undone["active"], json!([]));
     assert!(svc.summary_remove(chat.id(), &summary_id).is_err());
     let (sink, rx) = channel();

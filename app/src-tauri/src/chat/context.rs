@@ -419,8 +419,10 @@ pub fn add_summary(
     entry.to_serde_json()
 }
 
-/// Removes the summary `id` (undo). The key itself goes when the list becomes empty, so an
-/// undone chat is byte-identical to one that never had a summary. `false` if there was none.
+/// Removes the summary `id` (undo). The key itself goes when the list becomes empty, so the
+/// chat's JSON is as before the summary. Saving it through `ChatStore::update` then moves
+/// `updatedAt` on, like any change: on disk the messages are identical, `updatedAt` changes.
+/// `false` if there was none.
 pub fn remove_summary(chat: &mut Chat, id: &str) -> bool {
     let Some(JsonValue::Array(list)) = chat.get(SUMMARIES) else {
         return false;
@@ -601,7 +603,7 @@ mod tests {
     }
 
     #[test]
-    fn summaries_cover_whole_turns_and_undo_restores_the_chat_exactly() {
+    fn summaries_cover_whole_turns_and_undo_removes_every_trace_in_memory() {
         let mut chat = chat_with(&["user", "assistant", "user", "assistant", "user"]);
         let original = chat.to_json_string();
         assert!(
@@ -641,6 +643,7 @@ mod tests {
         assert!(chat.to_json_string().contains("\"m0\""));
         assert!(remove_summary(&mut chat, "00000000000000aa"));
         assert!(!remove_summary(&mut chat, "00000000000000aa"));
+        // In memory, before the store saves it (which moves updatedAt on; see s5_tests).
         assert_eq!(chat.to_json_string(), original, "undo leaves no trace");
     }
 

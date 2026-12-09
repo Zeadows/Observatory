@@ -88,7 +88,7 @@ impl ChatService {
             estimated_tokens: None,
         };
         // Built up front so a refused request fails before streaming.
-        run.request = Self::make_request(&run, &[], dev, skill_tool)?;
+        run.request = self.make_request(&run, &[], dev, skill_tool)?;
         run.record.note_tools(&run.request);
         // S5: the pre-send estimate, kept with the record (the truncation check and the next
         // reply's calibration read it).
@@ -199,9 +199,11 @@ impl ChatService {
                 ..Round::default()
             };
             let mut calls: Vec<(String, Value)> = Vec::new();
-            let outcome = self
-                .client
-                .stream_chat(&current, &cancel, &self.config, |event| match &event {
+            let outcome = self.provider.chat_stream(
+                &current,
+                &cancel,
+                &self.config,
+                &mut |event| match &event {
                     // One turn for the page, however many requests it takes.
                     ChatEvent::TurnStarted if round_no > 0 => {}
                     ChatEvent::TurnFinished { .. } => {}
@@ -216,7 +218,8 @@ impl ChatService {
                         }
                         sink(serde_json::to_value(&event).unwrap_or(Value::Null));
                     }
-                });
+                },
+            );
             self.log_turn(
                 &run.chat_id,
                 &run.setup.details.name,
@@ -582,7 +585,7 @@ impl ChatService {
                 && lookups.len() < max_lookups
                 && self.read_still_granted(&run.chat_id);
             let skill_next = known_count > 0 && run.skills.can_offer_tool();
-            match Self::make_request(&run, &extra, dev_next, skill_next) {
+            match self.make_request(&run, &extra, dev_next, skill_next) {
                 Ok(next) => {
                     run.record.note_tools(&next);
                     current = next;

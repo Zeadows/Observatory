@@ -27,11 +27,11 @@ mod provider;
 
 pub use chat::{
     ChatEvent, ChatRequestInput, FinishReason, HistoryMessage, MAX_ATTEMPTS, MAX_REPLY_BYTES,
-    OPTION_LIMITS, RetryPolicy, RetryRecord, StreamConfig, SummarySpan, TurnOutcome, TurnStats,
-    build_chat_request, filter_options, overflow_detail,
+    MAX_TIMEOUT_RETRIES, OPTION_LIMITS, RetryPolicy, RetryRecord, StreamConfig, SummarySpan,
+    TurnOutcome, TurnStats, build_chat_request, filter_options, overflow_detail,
 };
 pub use client::{DEFAULT_ADDR, OllamaClient};
-pub use error::{ErrorKind, OllamaError, Result, overflow_text};
+pub use error::{ErrorKind, OllamaError, Result, grouped, overflow_text};
 pub use http::CancelToken;
 pub use models::{
     LoadedModel, ModelDetails, ModelShape, ModelSummary, is_cloud_model, parse_parameters,

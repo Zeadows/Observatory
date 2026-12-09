@@ -540,7 +540,7 @@
     const assistantId = msgId();
     const events = [{ type: 'start', chat: summary(c), userMessage, replacedId, assistantId }, { type: 'turn_started' }];
     if (has('retry') || has('retrywait')) {
-      events.push({ type: 'retry', attempt: 1, maxAttempts: 3, waitMs: 1000, message: 'Ollama is busy, retrying (2 of 3)…' });
+      events.push({ type: 'retry', attempt: 1, max_attempts: 3, wait_ms: 1000, message: 'Ollama is busy, retrying (2 of 3)…' });
       if (has('retrywait')) events.push({ type: 'halt-retry' });
     }
     const overflow = has('overflow') ? { needed: 9412, available: 8192 } : null;

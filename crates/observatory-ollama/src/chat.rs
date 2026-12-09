@@ -10,7 +10,10 @@
 //! - *retry* (D16, S5): at most [`RetryPolicy::max_attempts`] (3) attempts with bounded
 //!   exponential backoff (1 s, 2 s, capped at 4 s), only for temporary failures **before**
 //!   anything was streamed: nothing listening yet (Ollama starting), no first byte in time, or
-//!   "busy" (HTTP 429 or 503). Never after content or a tool call, so a reply or a tool call
+//!   "busy" (HTTP 429 or 503). A first-byte timeout is retried at most once per turn
+//!   ([`MAX_TIMEOUT_RETRIES`]): each costs a whole `first_byte_timeout`, so two attempts bound
+//!   a turn that never starts at about 2 × 120 s instead of 3 × 120 s, while a model that was
+//!   still loading gets a second chance. Never after content or a tool call, so a reply or a tool call
 //!   is never repeated. Each retry is announced with [`ChatEvent::Retry`] before its wait, and
 //!   recorded in [`TurnOutcome::retries`].
 //!
@@ -325,6 +328,12 @@ pub struct RetryRecord {
 /// The most attempts any policy may make (D16).
 pub const MAX_ATTEMPTS: u32 = 3;
 
+/// The most retries after a first-byte timeout in one turn. Each timed-out attempt already
+/// waited `first_byte_timeout` (120 s by default, long enough for a model to load), so a
+/// third wait of that length would only keep the owner waiting; refused connections and
+/// "busy" replies fail fast and keep all [`MAX_ATTEMPTS`].
+pub const MAX_TIMEOUT_RETRIES: u32 = 1;
+
 /// The result of a turn, matching its `TurnFinished` event.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TurnOutcome {
@@ -495,6 +504,7 @@ impl OllamaClient {
         let body = serde_json::to_vec(request).expect("JSON values always serialise");
         let max_attempts = config.retry.max_attempts.clamp(1, MAX_ATTEMPTS);
         let mut attempt = 1;
+        let mut timeout_retries = 0;
         // Only this loop retries, and it ends before the first streamed byte is read, so no
         // content or tool call can ever be received twice (D16).
         let mut conn = loop {
@@ -502,9 +512,22 @@ impl OllamaClient {
                 Ok(conn) => break conn,
                 Err(e) => e,
             };
-            if !error.retryable() || attempt >= max_attempts || cancel.is_cancelled() {
+            let timed_out = error.kind == ErrorKind::Timeout;
+            if !error.retryable()
+                || attempt >= max_attempts
+                || (timed_out && timeout_retries >= MAX_TIMEOUT_RETRIES)
+                || cancel.is_cancelled()
+            {
                 return Err(error);
             }
+            // After a timeout, the attempt about to be made is the last unless the next
+            // failure is a different, fast one; the notice says so ("2 of 2").
+            let of = if timed_out {
+                timeout_retries += 1;
+                (attempt + 1).min(max_attempts)
+            } else {
+                max_attempts
+            };
             let wait = config.retry.delay_after(attempt);
             let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
             retries.push(RetryRecord {
@@ -514,9 +537,9 @@ impl OllamaClient {
             });
             on_event(ChatEvent::Retry {
                 attempt: attempt + 1,
-                max_attempts,
+                max_attempts: of,
                 wait_ms,
-                message: retry_text(&error, attempt + 1, max_attempts),
+                message: retry_text(&error, attempt + 1, of),
             });
             if !wait_unless_cancelled(wait, cancel) {
                 return Err(OllamaError::cancelled());
