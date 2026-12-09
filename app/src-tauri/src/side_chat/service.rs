@@ -356,14 +356,18 @@ impl SideChatService {
         let s = &outcome.stats;
         if let Some(log) = &self.log {
             let n = |v: Option<u64>| v.map_or_else(|| "-".to_owned(), |v| v.to_string());
-            log.info(&format!(
-                "side chat turn: model={model} finish={:?} saw_main_chat={} total_ms={} prompt_tokens={} output_tokens={}",
-                outcome.reason,
-                saw_main.is_some(),
-                n(s.total_ms),
-                n(s.prompt_tokens),
-                n(s.output_tokens),
-            ));
+            log.info(
+                "side",
+                "chat turn",
+                &[
+                    ("model", model.as_str().into()),
+                    ("finish", format!("{:?}", outcome.reason).into()),
+                    ("saw_main_chat", saw_main.is_some().into()),
+                    ("total_ms", n(s.total_ms).into()),
+                    ("prompt_tokens", n(s.prompt_tokens).into()),
+                    ("output_tokens", n(s.output_tokens).into()),
+                ],
+            );
         }
         let (stopped, error, stats) = match outcome.reason {
             FinishReason::Completed | FinishReason::MaxTokens => {

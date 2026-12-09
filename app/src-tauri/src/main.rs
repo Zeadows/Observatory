@@ -90,6 +90,7 @@ fn main() {
             telemetry::bridge::selftest_mode,
             diag::bridge::app_info,
             diag::bridge::log_ui_error,
+            diag::bridge::diag_export,
             chat::bridge::chat_models,
             chat::bridge::chats_list,
             chat::bridge::chat_get,
@@ -151,22 +152,15 @@ fn main() {
             let logger = applog::Logger::open(&log_base)?;
             applog::install(&logger);
             applog::install_panic_hook(&logger);
-            logger.info(&format!(
-                "startup: Observatory {} (data dir {}){}",
-                env!("CARGO_PKG_VERSION"),
-                data_dir.display(),
-                if setup_chat.is_some() {
-                    " [chat self-test]"
-                } else if log_scratch.is_some() {
-                    " [self-test]"
-                } else {
-                    ""
-                }
-            ));
-            app.manage(diag::bridge::AppInfo {
-                version: env!("CARGO_PKG_VERSION"),
-                log_dir: logger.dir().display().to_string(),
-            });
+            let mode = if setup_chat.is_some() {
+                "chat-self-test"
+            } else if log_scratch.is_some() {
+                "self-test"
+            } else {
+                "normal"
+            };
+            applog::startup(&logger, &data_dir, mode);
+            app.manage(diag::bridge::AppInfo::new(&logger, &data_dir));
             app.manage(Arc::clone(&logger));
 
             let bridge = telemetry::bridge::TelemetryBridge::start(handle.clone())?;
@@ -245,7 +239,7 @@ fn main() {
     match built {
         Ok(app) => app.run(move |_, event| {
             if let RunEvent::Exit = event {
-                applog::info("shutdown");
+                applog::event(applog::Level::Info, "app", "shutdown", &[]);
                 if let Some(root) = &cleanup_root {
                     diag::selftest::remove_root(root);
                 }
