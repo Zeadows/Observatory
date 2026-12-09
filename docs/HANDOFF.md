@@ -138,6 +138,50 @@ Decisions D4–D7, D22, D23. Full write-up: `docs/RELEASING.md` (section 8 is th
 - D6 switched to `embedBootstrapper` plus the `0.0.0.0` repair hook (see D6 above).
 
 
+**2026-12-09: Stage S3 (data safety) built on branch `s3-data`, not merged yet.**
+Decisions D2, D3, D9–D13; contract doc section "Stage S3". Rust in `app/src-tauri/src/data/`
+(`layout`, `manifest`, `backup`, `restore`, `trash`, `smart_import`, `picker`, `safety`), store
+primitives in `crates/observatory-chats` (`store.rs`, `uploads.rs`, `uploads_import.rs`).
+- **Crates.** `sha2 = "=0.11.3"` (D2) and `tauri-plugin-dialog = "=2.9.0"` (D3; owner approved
+  its rfd, tauri-plugin-fs, tauri-plugin and objc2-uniform-type-identifiers dependencies). The
+  dialog is used from Rust only; tauri-plugin-fs is not registered; capabilities grant no
+  `dialog:` or `fs:` permission (a test checks this and that build.rs, main.rs and the
+  capabilities list the same commands). THIRD-PARTY-NOTICES.md regenerated: 248 crates (+rfd,
+  tauri-plugin-dialog, tauri-plugin-fs on Windows).
+- **Data manifest** `observatory-data.json` (a version per store, all 1) and a migration
+  framework: snapshot first, pure per-file migrations, byte-for-byte rollback on failure or an
+  interrupted run. No migration exists yet.
+- **Backup / restore (D9).** Settings › Data › "Back up and restore". Dated folder with a
+  SHA-256 manifest, written as `.partial`, verified by re-hashing, allow-listed contents (logs,
+  exports, lock, temp files and anything unknown, such as a future credential store, left out).
+  Restore: full check and dry-run report, staged, applied at the next start after a
+  `pre-restore` backup, journal-based rollback (tests simulate a crash at every step).
+- **Trash (D10).** Delete and Delete all move chats and their sent files to `<data>/trash` for
+  30 days (purged at start-up); Settings › Data › "Trash" with Restore, Delete permanently,
+  Restore all, Empty trash (type EMPTY TRASH). Never overwrites a chat or file that is here.
+- **Smart import (D11).** new / identical / append / separate copy "(from LOCAL)" / damaged,
+  `importedFrom` provenance, nothing duplicated on repeat, a `pre-import` backup first, progress
+  and Cancel between whole chats, free-space check. Tests use synthetic LOCAL folders only.
+- **Export (D13).** "Export chat…" can save to a folder chosen in the system dialog.
+- **Not tested:** the real native folder dialog and every S3 screen in a real window (preview
+  bundle and hidden self-tests only); the dialog plugin's own `alert`/`confirm` replacement
+  script (the app does not use them; capabilities deny the commands).
+- **Follow-ups.** LOCAL's original files of a diverged chat are also imported under their own
+  ids (owned by the chat with that id here, as before S3) besides the copy's own copies; a
+  restore of one trash entry that loses a race with a new same-id chat leaves its files put
+  back as orphans. The folder dialog blocks one worker thread while open.
+- **S3 review fixes (verdict: merge after fixes).** Restore now has a commit point: the journal
+  is rewritten `committed` before the rollback copy goes and is removed last, so start-up tells
+  "roll back" (`applying`) from "finish tidying" (`committed`); a rollback folder with no journal
+  is moved to `restore/rollback-leftover-<time>` (never deleted or reused) before a new journal
+  is written. Files in replaced folders that are not data are listed by the check and kept in
+  `restore/kept-<time>`. Staging needs the check's `manifestSha256` and refuses if the backup
+  (or the staged copy) no longer has that manifest. A missing or damaged data manifest over
+  existing data counts as the oldest version (`manifest::OLDEST`), so it is migrated;
+  migrations must therefore be safe to re-run. Chat delete refuses if the reply is still
+  running after 3 s. Merged S4; THIRD-PARTY-LICENSES.txt regenerated with
+  `scripts/update-third-party.ps1`.
+
 **2026-12-09: unified app under way.** The owner approved the unified architecture (Tauri 2,
 vanilla JS with no build step, Rust backend, localhost-only Ollama, read-only GPU telemetry)
 and autonomous implementation, provided the originals are preserved, every milestone gets

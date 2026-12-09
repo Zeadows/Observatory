@@ -54,6 +54,18 @@ const COMMANDS: &[&str] = &[
     "import_preview",
     "import_run",
     "open_folder",
+    // S3: import cancel, backup, restore and the trash (folders are picked in Rust)
+    "import_cancel",
+    "backup_status",
+    "backup_create",
+    "restore_check",
+    "restore_stage",
+    "restore_cancel",
+    "trash_list",
+    "trash_restore",
+    "trash_delete",
+    "trash_restore_all",
+    "trash_empty",
     // 2d-3/4: skills and Developer mode
     "skills_list",
     "skills_audit",

@@ -51,6 +51,9 @@ pub const MAX_SEARCH_CHARS: usize = 200;
 
 pub const BUSY: &str = "A reply is already being written in this chat";
 pub const NOT_FOUND: &str = "Chat not found";
+/// The chat's reply did not stop in time, so the chat was not moved to the trash.
+pub const STILL_STOPPING: &str =
+    "The reply in this chat is still stopping, so the chat was not deleted. Try again in a moment.";
 pub const ONLY_LAST: &str = "Only your last message can be edited";
 pub const NOTHING_TO_REGENERATE: &str = "Nothing to regenerate";
 
@@ -147,8 +150,18 @@ struct TurnPlan {
 }
 
 pub struct ChatService {
-    store: ChatStore,
-    uploads: UploadStore,
+    /// Shared with the import and backup services (one store instance per kind, review 02 R2),
+    /// so their per-chat and upload locks are the same locks.
+    store: Arc<ChatStore>,
+    uploads: Arc<UploadStore>,
+    /// S3: deleted chats go here for 30 days (`data/trash.rs`).
+    trash: Arc<crate::data::trash::Trash>,
+    /// S3 (D13): where "Export chat…" asks for a folder, and the folders chosen this session.
+    picker: Option<Arc<dyn crate::data::picker::FolderPicker>>,
+    chosen: Arc<crate::data::picker::ChosenFolders>,
+    /// The data folder (exports chosen inside it must be the exports folder).
+    data_dir: std::path::PathBuf,
+    backups_dir: std::path::PathBuf,
     settings: Arc<SettingsStore>,
     client: OllamaClient,
     config: StreamConfig,
@@ -201,10 +214,15 @@ impl ChatService {
     ) -> Self {
         // LOCAL keeps uploads beside the chats; the crate derives `uploads/` from the data
         // folder exactly as `paths.rs` does (pinned by a test there).
-        let uploads = UploadStore::new(&paths.data);
+        let uploads = Arc::new(UploadStore::new(&paths.data));
         Self {
-            store,
+            store: Arc::new(store),
             uploads,
+            trash: Arc::new(crate::data::trash::Trash::new(paths.trash.clone())),
+            picker: None,
+            chosen: Arc::default(),
+            data_dir: paths.data.clone(),
+            backups_dir: paths.backups.clone(),
             skills: Arc::new(SkillStore::new(paths.skills.clone())),
             audit: Arc::new(SkillAudit::new(paths)),
             exports: paths.exports.clone(),
@@ -224,9 +242,39 @@ impl ChatService {
         self
     }
 
+    /// The folder picker "Export chat…" uses, and the session's list of chosen folders.
+    pub fn with_picker(
+        mut self,
+        picker: Arc<dyn crate::data::picker::FolderPicker>,
+        chosen: Arc<crate::data::picker::ChosenFolders>,
+    ) -> Self {
+        self.picker = Some(picker);
+        self.chosen = chosen;
+        self
+    }
+
     #[cfg(test)]
     pub fn store(&self) -> &ChatStore {
         &self.store
+    }
+
+    /// The chat store, upload store and trash, shared with the import and backup services.
+    pub fn shared(
+        &self,
+    ) -> (
+        Arc<ChatStore>,
+        Arc<UploadStore>,
+        Arc<crate::data::trash::Trash>,
+    ) {
+        (
+            Arc::clone(&self.store),
+            Arc::clone(&self.uploads),
+            Arc::clone(&self.trash),
+        )
+    }
+
+    pub fn trash(&self) -> &crate::data::trash::Trash {
+        &self.trash
     }
 
     /// Attached files (the upload commands use the same store).
@@ -357,15 +405,28 @@ impl ChatService {
             .ok_or_else(|| NOT_FOUND.to_owned())
     }
 
-    /// Deletes a chat, stopping its reply first if one is running. `false` if it did not exist.
-    /// Its attached files go with it (LOCAL's `deleteForChat`).
+    /// Moves a chat into the trash (S3, D10), stopping its reply first if one is running.
+    /// `false` if it did not exist. The files sent in it go with it, and come back with it.
     pub fn delete(&self, id: &str) -> Result<bool, String> {
+        self.delete_within(id, std::time::Duration::from_secs(3))
+    }
+
+    /// [`Self::delete`] with the wait for a stopped reply as a parameter (tests shorten it).
+    /// A reply still running when the wait runs out refuses the delete: moving the chat then
+    /// would race the reply's own save, which could bring the chat back or lose its text.
+    fn delete_within(&self, id: &str, wait: std::time::Duration) -> Result<bool, String> {
         check_chat_id(id)?;
         self.stop(id);
-        let deleted = self.store.delete(id).map_err(store_error)?;
-        // The chat is gone either way; a file that could not be removed is only disk space.
-        let _ = self.uploads.delete_for_chat(id);
-        Ok(deleted)
+        // Wait for the stopped reply to save (or drop) its partial text, so the chat file is
+        // final before it moves.
+        let deadline = std::time::Instant::now() + wait;
+        while self.is_busy(id) {
+            if std::time::Instant::now() >= deadline {
+                return Err(STILL_STOPPING.to_owned());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        self.trash.move_chat(&self.store, &self.uploads, id)
     }
 
     /// Stops the chat's running reply. `true` if one was running.

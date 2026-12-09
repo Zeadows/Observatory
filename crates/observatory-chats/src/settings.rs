@@ -441,6 +441,16 @@ impl SettingsStore {
         &self.file
     }
 
+    /// Runs `f` while holding the settings lock, so no save happens meanwhile (S3: a backup
+    /// copies the file this way).
+    pub fn with_lock<T>(&self, f: impl FnOnce(&Path) -> T) -> T {
+        let _guard = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(&self.file)
+    }
+
     fn read(&self) -> Result<Saved> {
         let bytes = match fs::read(&self.file) {
             Ok(bytes) => bytes,

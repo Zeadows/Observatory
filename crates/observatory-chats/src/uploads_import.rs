@@ -45,6 +45,7 @@ struct Found {
     data_name: String,
     size: u64,
     unsent: bool,
+    chat_id: Option<String>,
 }
 
 /// Reads and checks one `<id>.json` and its file. `Err` carries the plain-English reason.
@@ -95,10 +96,117 @@ fn check_one(source: &Path, id: &str) -> std::result::Result<Found, String> {
         data_name,
         size: data.len(),
         unsent: upload.chat_id().is_none(),
+        chat_id: upload.chat_id().map(str::to_owned),
     })
 }
 
+/// One upload in a LOCAL `uploads` folder, checked as [`UploadStore::import_from`] checks it
+/// (S3 smart import plans per chat with these).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadCandidate {
+    pub id: String,
+    /// The description's bytes as read.
+    pub meta: Vec<u8>,
+    /// `<id>.<ext>` of its data file.
+    pub data_name: String,
+    pub size: u64,
+    /// The chat it was sent in (`None`: never sent).
+    pub chat_id: Option<String>,
+}
+
 impl UploadStore {
+    /// Checks upload `id` in `source` (a LOCAL `uploads` folder, only read). `Err` is the
+    /// plain-English reason it can't be imported (link, too big, damaged, file missing).
+    pub fn check_candidate(
+        source: &Path,
+        id: &str,
+    ) -> std::result::Result<UploadCandidate, String> {
+        if !is_upload_id(id) {
+            return Err("not an upload id".to_owned());
+        }
+        let found = check_one(source, id)?;
+        Ok(UploadCandidate {
+            id: found.id,
+            meta: found.meta,
+            data_name: found.data_name,
+            size: found.size,
+            chat_id: found.chat_id,
+        })
+    }
+
+    /// Copies one checked upload in (data file first, then its description), under the lock.
+    /// With `as_copy = Some((new_id, chat_id))` it is stored under `new_id` and belongs to
+    /// `chat_id` (the separate copy of a chat whose history diverged); otherwise byte for byte.
+    /// Never overwrites: `false` when its description is already here. The data file is read
+    /// with a size cap and must still have the size that was checked.
+    pub fn import_candidate(
+        &self,
+        source: &Path,
+        candidate: &UploadCandidate,
+        as_copy: Option<(&str, &str)>,
+    ) -> Result<bool> {
+        let (id, meta) = match as_copy {
+            None => (candidate.id.clone(), candidate.meta.clone()),
+            Some((new_id, chat_id)) => {
+                if !is_upload_id(new_id) {
+                    return Err(ChatError::InvalidId(new_id.to_owned()));
+                }
+                let mut value =
+                    crate::local_v1::decode_json(&candidate.meta).map_err(|reason| {
+                        ChatError::Damaged {
+                            path: source.join(format!("{}.json", candidate.id)),
+                            reason,
+                        }
+                    })?;
+                if let Some(o) = value.as_object_mut() {
+                    o.insert("id", new_id);
+                    o.insert("chatId", chat_id);
+                }
+                (
+                    new_id.to_owned(),
+                    crate::local_v1::encode_json(&value).into_bytes(),
+                )
+            }
+        };
+        let ext = candidate
+            .data_name
+            .rsplit_once('.')
+            .map_or("txt", |(_, e)| e)
+            .to_owned();
+        fs::create_dir_all(&self.dir)
+            .map_err(|e| ChatError::io("create the uploads folder", &self.dir, e))?;
+        let _guard = self.guard();
+        let meta_target = self.meta_file(&id)?;
+        if meta_target.exists() {
+            return Ok(false);
+        }
+        let data_path = source.join(&candidate.data_name);
+        if let Some(reason) = not_plain_file(&data_path) {
+            return Err(ChatError::io(
+                "read",
+                &data_path,
+                std::io::Error::other(reason),
+            ));
+        }
+        let data = match read_capped(&data_path, super::MAX_UPLOAD_BYTES as u64) {
+            Ok(d) if d.len() as u64 == candidate.size => d,
+            Ok(_) | Err(CappedError::TooBig(_)) => {
+                return Err(ChatError::Damaged {
+                    path: data_path,
+                    reason: "its size changed after it was checked".to_owned(),
+                });
+            }
+            Err(CappedError::Io(e)) => return Err(ChatError::io("read", &data_path, e)),
+        };
+        let data_target = self.dir.join(format!("{id}.{ext}"));
+        write_atomic(&data_target, &data)?;
+        if let Err(e) = write_atomic(&meta_target, &meta) {
+            let _ = fs::remove_file(&data_target);
+            return Err(e);
+        }
+        Ok(true)
+    }
+
     /// Copies uploads from `source_dir` (a LOCAL `uploads` folder) into this store.
     pub fn import_from(&self, source_dir: impl AsRef<Path>) -> Result<UploadImportReport> {
         self.import_with(source_dir.as_ref(), false)

@@ -22,6 +22,9 @@ use std::path::{Path, PathBuf};
 /// empty; deleting it while the app is closed is harmless.
 pub const LOCK_FILE: &str = "observatory.lock";
 
+/// S3: the data manifest's file name (store schema versions and the migrations applied).
+pub const DATA_MANIFEST: &str = "observatory-data.json";
+
 /// LOCAL's default data folder (`APP_ROOT/data` in its `server/config.js`). LOCAL can be told
 /// to use another folder with an environment variable, which Observatory never reads.
 pub const LOCAL_DEFAULT_DATA_DIR: &str = r"S:\AI\LOCAL\app\data";
@@ -55,6 +58,14 @@ pub struct AppPaths {
     pub exports: PathBuf,
     /// Held locked while the app runs, so a second process never writes the same data.
     pub lock_file: PathBuf,
+    /// S3: the data manifest, one schema version per store (`data/manifest.rs`).
+    pub manifest: PathBuf,
+    /// S3: deleted chats kept for 30 days, one folder per chat (`data/trash.rs`).
+    pub trash: PathBuf,
+    /// S3: automatic backups taken before a migration, a restore or an import.
+    pub backups: PathBuf,
+    /// S3: a restore waiting for the next start, and its working folders (`data/restore.rs`).
+    pub restore: PathBuf,
 }
 
 impl AppPaths {
@@ -71,6 +82,10 @@ impl AppPaths {
             logs: data.join("logs"),
             exports: data.join("exports"),
             lock_file: data.join(LOCK_FILE),
+            manifest: data.join(DATA_MANIFEST),
+            trash: data.join("trash"),
+            backups: data.join("backups"),
+            restore: data.join("restore"),
             data,
         }
     }
@@ -117,6 +132,10 @@ mod tests {
             &p.logs,
             &p.exports,
             &p.lock_file,
+            &p.manifest,
+            &p.trash,
+            &p.backups,
+            &p.restore,
         ] {
             assert_eq!(path.parent(), Some(p.data.as_path()), "{}", path.display());
         }
@@ -157,6 +176,10 @@ mod tests {
             "\"skills-audit",
             "\"webview\"",
             "observatory.lock",
+            "observatory-data.json",
+            "\"trash\"",
+            "\"backups\"",
+            "\"restore\"",
         ];
         let folders = [
             "chats",

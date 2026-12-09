@@ -1,5 +1,6 @@
 // Settings › Data › "Delete all chats", with LOCAL's typed confirmation: the button only works
 // once "DELETE ALL" is typed, and the core checks the same text again (chats_delete_all).
+// Since S3 the chats move to the trash (kept 30 days) instead of being deleted at once.
 
 import { el } from '../dom.js';
 import { card, row, button, note, showNote } from './ui.js';
@@ -55,7 +56,7 @@ export function typedConfirmDialog({ title, message, phrase, confirmLabel }) {
 /** Adds the card to the Data panel. `api.chatsDeleteAll(confirm)`. Returns { run, focus }. */
 export function buildChatData(panel, api) {
   const box = card(panel, 'Delete all chats',
-    'Removes every chat and the files attached to them from this PC. Settings, skills and folders are kept. This cannot be undone; export a chat first to keep it.');
+    'Moves every chat, with the files sent in it, into the trash, where it is kept for 30 days before it is deleted for good. Settings, skills and folders are kept.');
   const r = row(box, 'Delete all chats', 'You will be asked to type DELETE ALL.');
   const btn = button('Delete all chats…', 'btn btn-danger');
   r.control.append(btn);
@@ -64,7 +65,7 @@ export function buildChatData(panel, api) {
   async function run() {
     const ok = await typedConfirmDialog({
       title: 'Delete all chats?',
-      message: 'Every chat and every file attached to one is deleted from this PC. This cannot be undone.',
+      message: 'Every chat and the files sent in it move to the trash. You can restore them from the Trash below for 30 days; after that they are deleted for good.',
       phrase: DELETE_ALL_CONFIRM,
       confirmLabel: 'Delete all chats',
     });
@@ -72,7 +73,7 @@ export function buildChatData(panel, api) {
     btn.disabled = true;
     try {
       const { deleted } = await api.chatsDeleteAll(DELETE_ALL_CONFIRM);
-      const text = deleted === 1 ? '1 chat deleted.' : `${Number(deleted || 0).toLocaleString('en-GB')} chats deleted.`;
+      const text = deleted === 1 ? '1 chat moved to the trash.' : `${Number(deleted || 0).toLocaleString('en-GB')} chats moved to the trash.`;
       showNote(result, text);
       toast(text);
       window.dispatchEvent(new Event('observatory:chats-deleted'));

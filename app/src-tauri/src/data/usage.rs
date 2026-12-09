@@ -293,6 +293,8 @@ pub struct UsageService {
     side: Option<Arc<SideChatService>>,
     settings: Option<Arc<SettingsStore>>,
     cache: Mutex<Option<Cached>>,
+    /// S3: folders the owner chose this session (backups, exports), which Open folder may show.
+    chosen: Option<Arc<crate::data::picker::ChosenFolders>>,
 }
 
 impl UsageService {
@@ -307,7 +309,14 @@ impl UsageService {
             side: None,
             settings: None,
             cache: Mutex::new(None),
+            chosen: None,
         }
+    }
+
+    /// Folders chosen in the folder dialog this session can be opened too.
+    pub fn with_chosen(mut self, chosen: Arc<crate::data::picker::ChosenFolders>) -> Self {
+        self.chosen = Some(chosen);
+        self
     }
 
     /// The models folder the owner chose is read from these settings ([`Self::usage_saved`]).
@@ -339,6 +348,9 @@ impl UsageService {
     pub fn open_roots(&self) -> Vec<PathBuf> {
         let mut roots = vec![self.paths.data.clone(), self.log_dir.clone()];
         roots.extend(self.default_models_dir.clone());
+        if let Some(chosen) = &self.chosen {
+            roots.extend(chosen.all());
+        }
         let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(c) = cache
             .as_ref()

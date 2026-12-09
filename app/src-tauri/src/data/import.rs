@@ -10,9 +10,17 @@
 //!   asks whether the default folder exists.
 //! - A dry run ([`ImportService::preview`]) does every check and reports exactly what the
 //!   import would do, file by file, without writing anything.
-//! - Chats are copied byte for byte by `ChatStore::import_from`, attached files in LOCAL's own
-//!   layout by `UploadStore::import_from`. Anything already here is left alone, so a second
-//!   import copies nothing.
+//! - S3 (D11), smart import: each LOCAL chat is new (copied byte for byte), identical
+//!   (skipped), has newer messages after an identical shared part (they are appended), has
+//!   diverged (imported as a separate copy "… (from LOCAL)") or is damaged; see
+//!   `smart_import.rs`. Appended chats and copies record `importedFrom` (LOCAL's id and the
+//!   file's SHA-256) so a repeated import recognises them and creates nothing new. Attached files
+//!   come with their chat (a copy gets copies of its files under new ids); sent files an earlier
+//!   import missed come too. Never-sent files are not imported.
+//! - Before an import writes anything: a free-space check, then an automatic backup of the
+//!   current data (`backups/pre-import-<time>/`). A chat is imported whole or not at all (its
+//!   files first, the chat file last), so cancelling (between chats) or a failure leaves only
+//!   complete chats; progress events report each step.
 //! - Settings: only keys LOCAL's file has, and only values this app would accept. A setting
 //!   still at its default here takes LOCAL's value. A setting changed in both apps is a
 //!   conflict: the owner chooses "Keep Observatory's" or "Use LOCAL's". Per-model settings are
@@ -26,16 +34,24 @@
 
 use crate::applog::Logger;
 use crate::chat::service::check_model_name;
+use crate::data::backup::sha256_hex;
+use crate::data::safety::Safety;
+use crate::data::smart_import::{
+    Action, attached_ids, classify, is_prefix_by, make_copy, provenance, provenance_value,
+    rename_attachments,
+};
 use crate::data::usage::check_folder;
 use crate::dev::policy::check_folder_to_allow;
 use observatory_chats::{
-    ChatStore, ImportReport, JsonObject, JsonValue, SETTINGS_KEYS, Settings, SettingsStore,
-    SkippedFile, UploadImportReport, UploadStore,
+    Chat, ChatStore, JsonObject, JsonValue, SETTINGS_KEYS, Settings, SettingsStore,
+    UploadCandidate, UploadStore, is_upload_id, is_valid_chat_id, local_v1, new_chat_id, now_iso,
 };
 use observatory_ollama::filter_options;
 use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// LOCAL's default data folder; defined with every other path in `paths.rs`.
@@ -428,40 +444,6 @@ fn plan_folders(raw: &JsonValue, here: &Settings, winner: Winner) -> Change {
     change(action, Some(local_v), &lines)
 }
 
-fn skipped_json(list: &[SkippedFile]) -> Vec<Value> {
-    list.iter()
-        .map(|s| json!({ "file": s.file, "reason": s.reason }))
-        .collect()
-}
-
-fn chats_json(folder: &Path, r: &ImportReport) -> Value {
-    let files =
-        |ids: &[String]| -> Vec<String> { ids.iter().map(|i| format!("{i}.json")).collect() };
-    json!({
-        "folder": folder.display().to_string(),
-        "found": true,
-        "error": null,
-        "imported": files(&r.imported),
-        "existing": files(&r.skipped_existing),
-        "damaged": skipped_json(&r.skipped_damaged),
-        "ignored": r.ignored,
-    })
-}
-
-fn uploads_json(folder: &Path, r: &UploadImportReport) -> Value {
-    json!({
-        "folder": folder.display().to_string(),
-        "found": true,
-        "error": null,
-        "imported": r.imported,
-        "existing": r.skipped_existing,
-        "unsent": r.skipped_unsent,
-        "damaged": skipped_json(&r.skipped_damaged),
-        "ignored": r.ignored,
-        "bytes": r.bytes,
-    })
-}
-
 fn missing_part(folder: &Path) -> Value {
     json!({ "folder": folder.display().to_string(), "found": false, "error": null })
 }
@@ -470,25 +452,140 @@ fn failed_part(folder: &Path, error: String) -> Value {
     json!({ "folder": folder.display().to_string(), "found": true, "error": error })
 }
 
+/// A LOCAL chat file bigger than this counts as damaged (the store's own limit).
+const MAX_CHAT_BYTES: u64 = observatory_chats::MAX_CHAT_FILE_BYTES;
+
+/// Reads a file in LOCAL's folder: never through a link, never more than `max` bytes. The
+/// file is opened read-only.
+fn read_local(path: &Path, max: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    match fs::symlink_metadata(path) {
+        Ok(m) if crate::win_fs::is_link(&m) => {
+            return Err("it is a link (shortcut), and links are never followed".to_owned());
+        }
+        Ok(m) if !m.is_file() => return Err("it is not a file".to_owned()),
+        Ok(_) => {}
+        Err(e) => return Err(format!("could not be read ({e})")),
+    }
+    let file = fs::File::open(path).map_err(|e| format!("could not be read ({e})"))?;
+    let mut bytes = Vec::new();
+    file.take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("could not be read ({e})"))?;
+    if bytes.len() as u64 > max {
+        return Err(format!(
+            "it is over the {} MB limit for one chat",
+            max / (1024 * 1024)
+        ));
+    }
+    Ok(bytes)
+}
+
+/// One LOCAL chat, read and decided.
+struct ChatUnit {
+    file: String,
+    id: String,
+    title: String,
+    action: Action,
+    local: Option<Chat>,
+    raw: Vec<u8>,
+    fingerprint: String,
+}
+
+/// Everything an import would do, decided before anything is written.
+struct Plan {
+    chats_dir: PathBuf,
+    chats_found: bool,
+    chats_error: Option<String>,
+    units: Vec<ChatUnit>,
+    chats_ignored: Vec<String>,
+    uploads_dir: PathBuf,
+    uploads_found: bool,
+    uploads_error: Option<String>,
+    /// Every upload description in LOCAL's folder, checked (`Err`: why it can't come in).
+    candidates: BTreeMap<String, Result<UploadCandidate, String>>,
+    uploads_ignored: Vec<String>,
+}
+
+impl Plan {
+    fn sent(&self) -> impl Iterator<Item = &UploadCandidate> {
+        self.candidates
+            .values()
+            .filter_map(|c| c.as_ref().ok())
+            .filter(|c| c.chat_id.is_some())
+    }
+
+    fn actionable(&self) -> impl Iterator<Item = &ChatUnit> {
+        self.units
+            .iter()
+            .filter(|u| matches!(u.action, Action::New | Action::Append { .. } | Action::Copy))
+    }
+}
+
+/// What a run did (a dry run fills it with what it would do).
+#[derive(Default)]
+struct Outcome {
+    new: Vec<Value>,
+    identical: Vec<Value>,
+    appended: Vec<Value>,
+    copies: Vec<Value>,
+    damaged: Vec<Value>,
+    uploads_imported: Vec<String>,
+    uploads_existing: Vec<String>,
+    upload_copies: Vec<Value>,
+    upload_bytes: u64,
+    /// Chats not imported because the import was cancelled first.
+    not_done: usize,
+    cancelled: bool,
+    error: Option<String>,
+}
+
+fn files(list: &[Value]) -> Vec<Value> {
+    list.iter().map(|v| v["file"].clone()).collect()
+}
+
 pub struct ImportService {
     data_dir: PathBuf,
-    chats: ChatStore,
-    uploads: UploadStore,
+    chats: Arc<ChatStore>,
+    uploads: Arc<UploadStore>,
     settings: Arc<SettingsStore>,
+    /// S3: the automatic backup before an import commits (always set in the app).
+    safety: Option<Arc<Safety>>,
     busy: Mutex<()>,
+    cancel: AtomicBool,
     log: Option<Arc<Logger>>,
 }
 
+/// Receives progress events while an import runs.
+pub type Progress<'a> = &'a mut dyn FnMut(Value);
+
 impl ImportService {
+    /// An import service with its own store instances (tests). The app uses
+    /// [`Self::with_stores`] so the chat service's locks are shared.
     pub fn new(data_dir: &Path, settings: Arc<SettingsStore>) -> Result<Self, String> {
         Ok(Self {
             data_dir: data_dir.to_owned(),
-            chats: ChatStore::open(data_dir).map_err(|e| e.to_string())?,
-            uploads: UploadStore::new(data_dir),
+            chats: Arc::new(ChatStore::open(data_dir).map_err(|e| e.to_string())?),
+            uploads: Arc::new(UploadStore::new(data_dir)),
             settings,
+            safety: None,
             busy: Mutex::new(()),
+            cancel: AtomicBool::new(false),
             log: None,
         })
+    }
+
+    /// Uses the app's shared chat and upload stores (review 02 R2).
+    pub fn with_stores(mut self, chats: Arc<ChatStore>, uploads: Arc<UploadStore>) -> Self {
+        self.chats = chats;
+        self.uploads = uploads;
+        self
+    }
+
+    /// Takes an automatic backup through `safety` before an import writes anything.
+    pub fn with_safety(mut self, safety: Arc<Safety>) -> Self {
+        self.safety = Some(safety);
+        self
     }
 
     pub fn with_logger(mut self, log: Arc<Logger>) -> Self {
@@ -526,69 +623,588 @@ impl ImportService {
         Ok(path)
     }
 
-    /// A dry run: what an import would do, file by file. Writes nothing.
+    /// A dry run: what an import would do, chat by chat and file by file. Writes nothing.
     pub fn preview(&self, path: &str, winner: Winner) -> Result<Value, String> {
-        self.import(path, winner, true)
+        self.import(path, winner, true, &mut |_| {})
     }
 
     /// Imports chats, attached files and settings. Safe to repeat: a second run imports nothing.
+    #[cfg(test)]
     pub fn run(&self, path: &str, winner: Winner) -> Result<Value, String> {
-        self.import(path, winner, false)
+        self.import(path, winner, false, &mut |_| {})
     }
 
-    fn import(&self, path: &str, winner: Winner, dry_run: bool) -> Result<Value, String> {
+    /// [`Self::run`] with progress events: `{ type: "progress", phase, done, total }`.
+    pub fn run_with(
+        &self,
+        path: &str,
+        winner: Winner,
+        progress: Progress<'_>,
+    ) -> Result<Value, String> {
+        self.import(path, winner, false, progress)
+    }
+
+    /// Asks a running import to stop after the chat it is on. `false` when none is running.
+    pub fn cancel(&self) -> bool {
+        let running = self.busy.try_lock().is_err();
+        if running {
+            self.cancel.store(true, Ordering::SeqCst);
+        }
+        running
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// Our chats that an earlier import made as separate copies, by LOCAL's id.
+    fn copies_by_source(&self) -> BTreeMap<String, Vec<Chat>> {
+        let mut map: BTreeMap<String, Vec<Chat>> = BTreeMap::new();
+        for id in self.chats.ids().unwrap_or_default() {
+            if let Ok(Some(chat)) = self.chats.get(&id)
+                && let Some((source, _)) = provenance(&chat)
+                && source != id
+            {
+                map.entry(source).or_default().push(chat);
+            }
+        }
+        map
+    }
+
+    fn plan(&self, source: &Path) -> Plan {
+        let chats_dir = source.join("chats");
+        let uploads_dir = source.join("uploads");
+        let mut plan = Plan {
+            chats_found: chats_dir.is_dir(),
+            chats_error: None,
+            units: Vec::new(),
+            chats_ignored: Vec::new(),
+            uploads_found: uploads_dir.is_dir(),
+            uploads_error: None,
+            candidates: BTreeMap::new(),
+            uploads_ignored: Vec::new(),
+            chats_dir,
+            uploads_dir,
+        };
+        if plan.chats_found {
+            match self.plan_chats(&plan.chats_dir) {
+                Ok((units, ignored)) => {
+                    plan.units = units;
+                    plan.chats_ignored = ignored;
+                }
+                Err(e) => plan.chats_error = Some(e),
+            }
+        }
+        if plan.uploads_found {
+            match self.plan_uploads(&plan.uploads_dir) {
+                Ok((candidates, ignored)) => {
+                    plan.candidates = candidates;
+                    plan.uploads_ignored = ignored;
+                }
+                Err(e) => plan.uploads_error = Some(e),
+            }
+        }
+        plan
+    }
+
+    fn list_names(dir: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+        if fs::symlink_metadata(dir).is_ok_and(|m| crate::win_fs::is_link(&m)) {
+            return Err(format!(
+                "Could not read the folder to import from {}: it is a link (shortcut), and links are never followed",
+                dir.display()
+            ));
+        }
+        let entries = fs::read_dir(dir).map_err(|e| {
+            format!(
+                "Could not read the folder to import from {} ({e})",
+                dir.display()
+            )
+        })?;
+        let mut names = Vec::new();
+        let mut odd = Vec::new();
+        for entry in entries.flatten() {
+            match entry.file_name().into_string() {
+                Ok(n) => names.push(n),
+                Err(n) => odd.push(n.to_string_lossy().into_owned()),
+            }
+        }
+        names.sort();
+        Ok((names, odd))
+    }
+
+    fn plan_chats(&self, dir: &Path) -> Result<(Vec<ChatUnit>, Vec<String>), String> {
+        let (names, mut ignored) = Self::list_names(dir)?;
+        let copies = self.copies_by_source();
+        let mut units = Vec::new();
+        for name in names {
+            let Some(id) = name
+                .strip_suffix(".json")
+                .filter(|id| is_valid_chat_id(id))
+                .map(str::to_owned)
+            else {
+                ignored.push(name);
+                continue;
+            };
+            let damaged = |reason: String| ChatUnit {
+                file: name.clone(),
+                id: id.clone(),
+                title: String::new(),
+                action: Action::Damaged(reason),
+                local: None,
+                raw: Vec::new(),
+                fingerprint: String::new(),
+            };
+            let raw = match read_local(&dir.join(&name), MAX_CHAT_BYTES) {
+                Ok(b) => b,
+                Err(reason) => {
+                    units.push(damaged(reason));
+                    continue;
+                }
+            };
+            let local = match local_v1::decode_chat(&raw) {
+                Ok(c) if c.id() == id => c,
+                Ok(_) => {
+                    units.push(damaged(
+                        "the id inside does not match the file name".to_owned(),
+                    ));
+                    continue;
+                }
+                Err(reason) => {
+                    units.push(damaged(reason));
+                    continue;
+                }
+            };
+            let fingerprint = format!("sha256:{}", sha256_hex(&raw));
+            let action = match self.chats.get(&id) {
+                Err(_) => Action::Damaged(
+                    "Observatory's own copy of this chat can't be read; see Files that need attention"
+                        .to_owned(),
+                ),
+                Ok(here) => classify(
+                    &local,
+                    here.as_ref(),
+                    copies.get(&id).map(Vec::as_slice).unwrap_or_default(),
+                    &fingerprint,
+                ),
+            };
+            units.push(ChatUnit {
+                file: name,
+                title: local.title().to_owned(),
+                id,
+                action,
+                local: Some(local),
+                raw,
+                fingerprint,
+            });
+        }
+        Ok((units, ignored))
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn plan_uploads(
+        &self,
+        dir: &Path,
+    ) -> Result<
+        (
+            BTreeMap<String, Result<UploadCandidate, String>>,
+            Vec<String>,
+        ),
+        String,
+    > {
+        let (names, mut ignored) = Self::list_names(dir)?;
+        let set: BTreeSet<&String> = names.iter().collect();
+        let mut claimed = BTreeSet::new();
+        let mut candidates = BTreeMap::new();
+        for name in &names {
+            let Some(id) = name.strip_suffix(".json").filter(|id| is_upload_id(id)) else {
+                continue;
+            };
+            claimed.insert(name.clone());
+            for ext in ["pdf", "png", "jpg", "txt"] {
+                let data = format!("{id}.{ext}");
+                if set.contains(&data) {
+                    claimed.insert(data);
+                }
+            }
+            candidates.insert(id.to_owned(), UploadStore::check_candidate(dir, id));
+        }
+        ignored.extend(names.into_iter().filter(|n| !claimed.contains(n)));
+        Ok((candidates, ignored))
+    }
+
+    /// Imports upload `id` from LOCAL under its own id if it was sent and is not here yet.
+    fn bring_upload(
+        &self,
+        plan: &Plan,
+        id: &str,
+        out: &mut Outcome,
+        dry_run: bool,
+    ) -> Result<(), String> {
+        let Some(Ok(c)) = plan.candidates.get(id) else {
+            return Ok(());
+        };
+        if c.chat_id.is_none()
+            || self.uploads.has(id)
+            || out.uploads_imported.iter().any(|x| x == id)
+        {
+            return Ok(());
+        }
+        if !dry_run {
+            self.uploads
+                .import_candidate(&plan.uploads_dir, c, None)
+                .map_err(|e| e.to_string())?;
+        }
+        out.uploads_imported.push(id.to_owned());
+        out.upload_bytes += c.size;
+        Ok(())
+    }
+
+    /// Commits (or, in a dry run, only lists) one chat and the files it needs.
+    fn do_unit(
+        &self,
+        plan: &Plan,
+        unit: &ChatUnit,
+        out: &mut Outcome,
+        dry_run: bool,
+    ) -> Result<(), String> {
+        let Some(local) = &unit.local else {
+            // Only a file that couldn't be read has no chat; it is reported and left alone.
+            if let Action::Damaged(reason) = &unit.action {
+                out.damaged
+                    .push(json!({ "file": unit.file, "reason": reason }));
+            }
+            return Ok(());
+        };
+        let at = now_iso();
+        match &unit.action {
+            Action::New => {
+                for id in attached_ids(local, 0) {
+                    self.bring_upload(plan, &id, out, dry_run)?;
+                }
+                if !dry_run
+                    && !self
+                        .chats
+                        .insert_new(&unit.id, &unit.raw)
+                        .map_err(|e| e.to_string())?
+                {
+                    out.identical
+                        .push(json!({ "file": unit.file, "title": unit.title,
+                        "reason": "A chat with this id appeared here meanwhile: left alone" }));
+                    return Ok(());
+                }
+                out.new
+                    .push(json!({ "file": unit.file, "title": unit.title }));
+            }
+            Action::Append { target, from } => {
+                let into_copy = target != &unit.id;
+                let mut newer: Vec<_> = local.messages()[*from..].to_vec();
+                // Files sent in the new messages. Into a copy they come as the copy's own
+                // files (new ids), as when the copy was made, so deleting either chat never
+                // takes the other's files.
+                let mut fresh_files = Vec::new();
+                if into_copy {
+                    let mut renamed = Vec::new();
+                    for old in attached_ids(local, *from) {
+                        if let Some(Ok(c)) = plan.candidates.get(&old) {
+                            let fresh = new_chat_id();
+                            if !dry_run {
+                                self.uploads
+                                    .import_candidate(&plan.uploads_dir, c, Some((&fresh, target)))
+                                    .map_err(|e| e.to_string())?;
+                            }
+                            out.upload_copies.push(json!({ "id": old, "as": fresh }));
+                            out.upload_bytes += c.size;
+                            renamed.push((old, fresh.clone()));
+                            fresh_files.push(fresh);
+                        }
+                    }
+                    rename_attachments(&mut newer, &renamed);
+                } else {
+                    for id in attached_ids(local, *from) {
+                        self.bring_upload(plan, &id, out, dry_run)?;
+                    }
+                }
+                let added = newer.len();
+                if !dry_run {
+                    let mut changed_meanwhile = false;
+                    let prefix: Vec<_> = local.messages()[..*from].to_vec();
+                    let provenance = provenance_value(&unit.id, &unit.fingerprint, &at);
+                    self.chats
+                        .update(target, |c| {
+                            // Checked again under the chat's lock: the shared part must still be
+                            // identical, or nothing is added.
+                            if c.messages().len() != prefix.len()
+                                || !is_prefix_by(c.messages(), &prefix, into_copy)
+                            {
+                                changed_meanwhile = true;
+                                return false;
+                            }
+                            c.messages_mut().extend(newer);
+                            c.set("importedFrom", provenance);
+                            true
+                        })
+                        .map_err(|e| e.to_string())?;
+                    if changed_meanwhile {
+                        // The copy's new files are not attached to anything: take them out again.
+                        for id in &fresh_files {
+                            let _ = self.uploads.delete(id);
+                        }
+                        out.damaged.push(json!({ "file": unit.file,
+                            "reason": "The chat here changed while importing; nothing was added. Import again to check it." }));
+                        return Ok(());
+                    }
+                }
+                out.appended.push(
+                    json!({ "file": unit.file, "title": unit.title, "messages": added,
+                    "into": target, "copy": target != &unit.id }),
+                );
+            }
+            Action::Copy => {
+                let new_id = loop {
+                    let id = new_chat_id();
+                    if self.chats.get(&id).ok().flatten().is_none() {
+                        break id;
+                    }
+                };
+                // The copy is built first, so nothing is written if it can't be.
+                let mut files = Vec::new();
+                for old in attached_ids(local, 0) {
+                    if let Some(Ok(c)) = plan.candidates.get(&old) {
+                        files.push((old, new_chat_id(), c));
+                    }
+                }
+                let renamed: Vec<(String, String)> = files
+                    .iter()
+                    .map(|(old, fresh, _)| (old.clone(), fresh.clone()))
+                    .collect();
+                let copy = make_copy(local, &new_id, &renamed, &unit.fingerprint, &at)?;
+                for (old, fresh, c) in &files {
+                    if !dry_run {
+                        self.uploads
+                            .import_candidate(&plan.uploads_dir, c, Some((fresh, &new_id)))
+                            .map_err(|e| e.to_string())?;
+                    }
+                    out.upload_copies.push(json!({ "id": old, "as": fresh }));
+                    out.upload_bytes += c.size;
+                }
+                if !dry_run {
+                    self.chats
+                        .insert_new(&new_id, copy.to_json_string().as_bytes())
+                        .map_err(|e| e.to_string())?;
+                }
+                out.copies.push(
+                    json!({ "file": unit.file, "title": unit.title, "as": copy.title(),
+                    "id": if dry_run { Value::Null } else { json!(new_id) } }),
+                );
+            }
+            Action::Identical(reason) => {
+                out.identical
+                    .push(json!({ "file": unit.file, "title": unit.title, "reason": reason }));
+            }
+            Action::Damaged(reason) => {
+                out.damaged
+                    .push(json!({ "file": unit.file, "reason": reason }));
+            }
+        }
+        Ok(())
+    }
+
+    /// Bytes an import would write (chats, files and copies of files), before backing up.
+    fn bytes_to_write(plan: &Plan) -> u64 {
+        let chats: u64 = plan.actionable().map(|u| u.raw.len() as u64).sum();
+        let uploads: u64 = plan.sent().map(|c| c.size).sum();
+        chats + uploads * 2
+    }
+
+    fn import(
+        &self,
+        path: &str,
+        winner: Winner,
+        dry_run: bool,
+        progress: Progress<'_>,
+    ) -> Result<Value, String> {
         let source = self.source(path)?;
         let Ok(_busy) = self.busy.try_lock() else {
             return Err("An import is already running".to_owned());
         };
-
-        let chats_dir = source.join("chats");
-        let chats = if !chats_dir.is_dir() {
-            missing_part(&chats_dir)
-        } else {
-            let r = if dry_run {
-                self.chats.import_dry_run(&chats_dir)
-            } else {
-                self.chats.import_from(&chats_dir)
-            };
-            match r {
-                Ok(r) => chats_json(&chats_dir, &r),
-                Err(e) => failed_part(&chats_dir, e.to_string()),
+        self.cancel.store(false, Ordering::SeqCst);
+        let plan = self.plan(&source);
+        let settings_file = source.join("settings.json");
+        let mut backup_name = Value::Null;
+        if !dry_run {
+            let settings_preview = self.import_settings(&settings_file, winner, true);
+            let settings_work = settings_preview["changes"].as_array().is_some_and(|l| {
+                l.iter()
+                    .any(|c| matches!(c["action"].as_str(), Some("import" | "use-local")))
+            });
+            let uploads_work = plan.sent().any(|c| !self.uploads.has(&c.id));
+            if plan.actionable().next().is_some() || uploads_work || settings_work {
+                let current: u64 = crate::data::layout::collect(&self.data_dir)
+                    .map(|c| c.files.iter().map(|f| f.bytes).sum())
+                    .unwrap_or(0);
+                let need = Self::bytes_to_write(&plan)
+                    + if self.safety.is_some() { current } else { 0 }
+                    + crate::data::backup::SPACE_MARGIN;
+                if let Some(free) = crate::win_fs::free_space(&self.data_dir)
+                    && free < need
+                {
+                    return Err(format!(
+                        "There is not enough free space to import: it needs about {} (the import, plus a backup of your current data first) and {} is free. Nothing was changed.",
+                        crate::data::backup::human_bytes(need),
+                        crate::data::backup::human_bytes(free)
+                    ));
+                }
+                if let Some(safety) = &self.safety {
+                    progress(
+                        json!({ "type": "progress", "phase": "backup", "done": 0, "total": 1 }),
+                    );
+                    let written = safety.backup_before_import().map_err(|e| {
+                        format!("Observatory backs up your data before an import, and the backup failed: {e} Nothing was imported.")
+                    })?;
+                    backup_name = json!(written.name);
+                }
             }
+        }
+
+        let mut out = Outcome::default();
+        let total = plan.units.len() + plan.sent().count();
+        let mut done = 0;
+        for unit in &plan.units {
+            if !dry_run && self.cancelled() {
+                out.cancelled = true;
+                out.not_done += 1;
+                continue;
+            }
+            if out.error.is_some() {
+                out.not_done += 1;
+                continue;
+            }
+            if let Err(e) = self.do_unit(&plan, unit, &mut out, dry_run) {
+                out.error = Some(format!("{}: {e}", unit.file));
+                out.not_done += 1;
+            }
+            done += 1;
+            if !dry_run {
+                progress(
+                    json!({ "type": "progress", "phase": "chats", "done": done, "total": total }),
+                );
+            }
+        }
+        // Then every other sent file that is not here yet (one an earlier import missed).
+        let mut unsent = Vec::new();
+        let mut upload_damaged = Vec::new();
+        for (id, c) in &plan.candidates {
+            match c {
+                Err(reason) => {
+                    upload_damaged.push(json!({ "file": format!("{id}.json"), "reason": reason }))
+                }
+                Ok(c) if c.chat_id.is_none() => unsent.push(id.clone()),
+                Ok(_) => {
+                    if out.cancelled || out.error.is_some() || (!dry_run && self.cancelled()) {
+                        out.cancelled |= !dry_run && self.cancelled();
+                        continue;
+                    }
+                    let before = out.uploads_imported.len();
+                    if let Err(e) = self.bring_upload(&plan, id, &mut out, dry_run) {
+                        out.error = Some(format!("{id}: {e}"));
+                        continue;
+                    }
+                    if out.uploads_imported.len() == before
+                        && !out.uploads_imported.iter().any(|x| x == id)
+                    {
+                        out.uploads_existing.push(id.clone());
+                    }
+                    done += 1;
+                    if !dry_run {
+                        progress(
+                            json!({ "type": "progress", "phase": "uploads", "done": done, "total": total }),
+                        );
+                    }
+                }
+            }
+        }
+        let settings = if out.cancelled || out.error.is_some() {
+            let mut s = self.import_settings(&settings_file, winner, true);
+            s["written"] = json!(false);
+            s["skipped"] = json!(if out.cancelled {
+                "The import was cancelled before the settings."
+            } else {
+                "The import stopped before the settings."
+            });
+            s
+        } else {
+            if !dry_run {
+                progress(
+                    json!({ "type": "progress", "phase": "settings", "done": total, "total": total }),
+                );
+            }
+            self.import_settings(&settings_file, winner, dry_run)
         };
 
-        let uploads_dir = source.join("uploads");
-        let uploads = if !uploads_dir.is_dir() {
-            missing_part(&uploads_dir)
+        let imported_files: Vec<Value> = [&out.new, &out.appended, &out.copies]
+            .into_iter()
+            .flat_map(|l| files(l))
+            .collect();
+        let chats = if !plan.chats_found {
+            missing_part(&plan.chats_dir)
+        } else if let Some(e) = &plan.chats_error {
+            failed_part(&plan.chats_dir, e.clone())
         } else {
-            let r = if dry_run {
-                self.uploads.import_dry_run(&uploads_dir)
-            } else {
-                self.uploads.import_from(&uploads_dir)
-            };
-            match r {
-                Ok(r) => uploads_json(&uploads_dir, &r),
-                Err(e) => failed_part(&uploads_dir, e.to_string()),
-            }
+            json!({
+                "folder": plan.chats_dir.display().to_string(),
+                "found": true,
+                "error": out.error,
+                "new": out.new,
+                "identical": out.identical,
+                "appended": out.appended,
+                "copies": out.copies,
+                "damaged": out.damaged,
+                "ignored": plan.chats_ignored,
+                "imported": imported_files,
+                "existing": files(&out.identical),
+                "notDone": out.not_done,
+            })
         };
-
-        let settings = self.import_settings(&source.join("settings.json"), winner, dry_run);
-
+        let uploads = if !plan.uploads_found {
+            missing_part(&plan.uploads_dir)
+        } else if let Some(e) = &plan.uploads_error {
+            failed_part(&plan.uploads_dir, e.clone())
+        } else {
+            json!({
+                "folder": plan.uploads_dir.display().to_string(),
+                "found": true,
+                "error": null,
+                "imported": out.uploads_imported,
+                "existing": out.uploads_existing,
+                "copies": out.upload_copies,
+                "unsent": unsent,
+                "damaged": upload_damaged,
+                "ignored": plan.uploads_ignored,
+                "bytes": out.upload_bytes,
+            })
+        };
         let count = |part: &Value, key: &str| part[key].as_array().map_or(0, Vec::len);
         let changed = settings["changes"].as_array().map_or(0, |l| {
             l.iter()
                 .filter(|c| matches!(c["action"].as_str(), Some("import" | "use-local")))
                 .count()
         });
+        let changed = if settings["written"] == true || dry_run {
+            changed
+        } else {
+            0
+        };
         let report = json!({
             "source": source.display().to_string(),
             "dry_run": dry_run,
             "winner": winner.name(),
+            "cancelled": out.cancelled,
+            "backup": backup_name,
             "chats": chats,
             "uploads": uploads,
             "settings": settings,
             "totals": {
-                "imported": count(&chats, "imported") + count(&uploads, "imported") + changed,
+                "imported": count(&chats, "imported") + count(&uploads, "imported") + count(&uploads, "copies") + changed,
                 "existing": count(&chats, "existing") + count(&uploads, "existing"),
                 "damaged": count(&chats, "damaged") + count(&uploads, "damaged"),
             },
@@ -606,12 +1222,19 @@ impl ImportService {
                     ("chats_imported", count(&chats, "imported").into()),
                     ("chats_existing", count(&chats, "existing").into()),
                     ("chats_damaged", count(&chats, "damaged").into()),
+                    ("chats_new", count(&chats, "new").into()),
+                    ("chats_appended", count(&chats, "appended").into()),
+                    ("chats_copies", count(&chats, "copies").into()),
+                    ("chats_not_done", out.not_done.into()),
                     ("uploads_imported", count(&uploads, "imported").into()),
                     ("uploads_existing", count(&uploads, "existing").into()),
                     ("uploads_unsent", count(&uploads, "unsent").into()),
                     ("uploads_damaged", count(&uploads, "damaged").into()),
+                    ("uploads_copies", count(&uploads, "copies").into()),
                     ("settings_changed", changed.into()),
                     ("winner", winner.name().into()),
+                    ("cancelled", out.cancelled.into()),
+                    ("backup", backup_name.as_str().unwrap_or("-").into()),
                 ],
             );
         }

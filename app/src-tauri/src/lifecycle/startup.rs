@@ -17,6 +17,9 @@ use crate::applog::Logger;
 use crate::chat::bridge::ChatState;
 use crate::data::bridge::DataState;
 use crate::data::import::ImportService;
+use crate::data::manifest;
+use crate::data::picker::{ChosenFolders, FolderPicker};
+use crate::data::safety::{Safety, Stores};
 use crate::data::usage::UsageService;
 use crate::lifecycle::lock::{DataLock, LockError};
 use crate::paths::AppPaths;
@@ -34,7 +37,7 @@ use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Fault {
     /// Stable id: `data_folder`, `in_use`, `chats`, `log`, `settings`, `folder`, `services`,
-    /// `telemetry`.
+    /// `telemetry`, `data` (S3: restore, migrations, the data manifest).
     pub kind: &'static str,
     /// What is wrong, in one sentence.
     pub title: String,
@@ -57,6 +60,11 @@ impl Fault {
     fn at(mut self, path: &Path) -> Self {
         self.path = Some(path.display().to_string());
         self
+    }
+
+    /// S3: something the data manifest, a migration or a restore did or could not do.
+    pub fn data(title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self::new("data", title, detail)
     }
 
     /// Live measurements could not start (the sampler thread was refused).
@@ -324,6 +332,7 @@ impl Services {
         client: &OllamaClient,
         logger: &Arc<Logger>,
         home: Option<PathBuf>,
+        picker: Arc<dyn FolderPicker>,
     ) -> Result<Self, Fault> {
         let failed = |e: String| {
             Fault::new(
@@ -335,13 +344,36 @@ impl Services {
         };
         let settings =
             Arc::new(SettingsStore::open(&paths.data).map_err(|e| failed(e.to_string()))?);
+        let chosen = Arc::new(ChosenFolders::default());
         let chat = ChatState::open(
             paths,
             Arc::clone(&settings),
             client.clone(),
             Arc::clone(logger),
+            Arc::clone(&picker),
+            Arc::clone(&chosen),
         )
         .map_err(failed)?;
+        // S3: one chat store, upload store and trash, shared by chat, import and backup.
+        let service = chat.service();
+        let (chats, uploads, trash) = service.shared();
+        let (skills, audit) = service.skills_parts();
+        let safety = Arc::new(
+            Safety::new(
+                paths,
+                Stores {
+                    chats: Arc::clone(&chats),
+                    uploads: Arc::clone(&uploads),
+                    settings: Arc::clone(&settings),
+                    skills,
+                    audit,
+                    trash,
+                },
+                picker,
+                Arc::clone(&chosen),
+            )
+            .with_logger(Arc::clone(logger)),
+        );
         let settings_state = SettingsState::new(Arc::clone(&settings), client.clone());
         let side = SideChatState::open(
             &paths.data,
@@ -352,15 +384,18 @@ impl Services {
         .map_err(failed)?;
         let usage = UsageService::new(paths, logger.dir(), home)
             .with_side(side.service())
-            .with_settings(Arc::clone(&settings));
+            .with_settings(Arc::clone(&settings))
+            .with_chosen(chosen);
         let import = ImportService::new(&paths.data, Arc::clone(&settings))
             .map_err(failed)?
+            .with_stores(chats, uploads)
+            .with_safety(Arc::clone(&safety))
             .with_logger(Arc::clone(logger));
         Ok(Self {
             chat,
             settings_state,
             side,
-            data: DataState::new(usage, import),
+            data: DataState::new(usage, import, safety),
         })
     }
 }
@@ -383,6 +418,7 @@ pub fn start(
     client: &OllamaClient,
     home: Option<PathBuf>,
     fallback: &Path,
+    picker: Arc<dyn FolderPicker>,
 ) -> Result<Started, Fault> {
     let mut status = StartupStatus::default();
     let paths = match data_dir {
@@ -422,13 +458,26 @@ pub fn start(
     let (logger, log_warning) = open_logger(&paths, true, fallback)?;
     status.log_dir = Some(logger.dir().display().to_string());
     status.warnings.extend(log_warning);
+    // S3: a restore staged last time is applied (or one cut off is rolled back) first, then the
+    // data manifest is checked and any migration runs, all before a store opens.
+    for n in crate::data::restore::apply_at_start(&paths)
+        .into_iter()
+        .chain(manifest::prepare(
+            &paths,
+            &manifest::known(),
+            manifest::MIGRATIONS,
+        ))
+    {
+        // Logged with the other warnings once the app has started (main.rs).
+        status.warnings.push(Fault::data(n.title, n.detail));
+    }
     match check_folders(&paths) {
         Ok(warnings) => status.warnings.extend(warnings),
         Err(fatal) => status.fatal = Some(fatal),
     }
     status.warnings.extend(check_settings(&paths.settings));
     let services = if status.fatal.is_none() {
-        match Services::open(&paths, client, &logger, home) {
+        match Services::open(&paths, client, &logger, home, picker) {
             Ok(s) => Some(s),
             Err(fault) => {
                 status.fatal = Some(fault);
