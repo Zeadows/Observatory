@@ -143,3 +143,15 @@ apart.
   waiting for their real-window check of the Tauri Monitor. The old egui app is recoverable from
   the tag `rollback/pre-egui-removal` and the branches `master` and `telemetry-stages-0-3`. The
   installer was not affected (it ships only the Tauri app).
+- **2026-12-09, first-run setup (owner, after testing 0.1.0).** The app needs a first-launch
+  setup that anyone can finish quickly and advanced users can customise or skip entirely.
+  1. **Getting Ollama:** offer both a manual path (link and short guide) and a one-click
+     install.
+  2. **Background services:** Observatory gets one On/Off control that starts and stops
+     everything local AI needs (today: Ollama).
+  3. **Models:** a basic recommendation, plus a link to https://canirun.ai/ (or similar) and a
+     short tutorial on finding a model that fits, then choosing a quant (or a variant such as
+     an abliterated model) on Hugging Face.
+  4. **Updates:** the owner is considering an auto-update toggle, possibly via GitHub.
+  Goal: "clean and simple for basically anyone with any experience level to quickly run
+  through the setup and first-run tutorial and be ready to go pretty much right away."
