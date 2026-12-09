@@ -1,7 +1,8 @@
 //! Permissions and S3's restore (review S2b, item 2). A restore brings `settings.json` back
 //! whole, and with it the permission settings: `mode` (the default profile), `allowedFolders`
-//! (the workspace), `askBeforeLookup` and `permissionRules`. Taking broader ones from a backup
-//! is a raise, so:
+//! (the workspace), `askBeforeLookup` and `permissionRules`, and since S8b
+//! `localAi.allowUnsigned` ("Allow an unsigned Ollama", itself a raise). Taking broader ones
+//! from a backup is a raise, so:
 //!
 //! - the restore check lists every permission difference ([`diff`], in plain words, raises and
 //!   lowerings apart);
@@ -18,6 +19,11 @@ use std::path::Path;
 
 /// The settings keys that carry permissions.
 pub const KEYS: [&str; 4] = ["mode", "allowedFolders", "askBeforeLookup", RULES_KEY];
+
+/// S8b: "Allow an unsigned Ollama" lives inside `localAi` (with switches that are not
+/// permissions), so it is kept on its own: this is its name in [`keep`]'s value.
+pub const KEEP_ALLOW_UNSIGNED: &str = "localAi.allowUnsigned";
+const ALLOW_UNSIGNED: &str = "allowUnsigned";
 
 /// The permission differences between the settings in use and a backup's.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -94,6 +100,19 @@ pub fn diff(now: &Settings, then: &Settings) -> Diff {
         (false, true) => d.lowers.push("Ask before each lookup: off → on".to_owned()),
         _ => {}
     }
+    // S8b: "Allow an unsigned Ollama" (starting an ollama.exe with no signature).
+    match (
+        now.local_ai_flag(ALLOW_UNSIGNED),
+        then.local_ai_flag(ALLOW_UNSIGNED),
+    ) {
+        (false, true) => d
+            .raises
+            .push("Allow an unsigned Ollama: off → on".to_owned()),
+        (true, false) => d
+            .lowers
+            .push("Allow an unsigned Ollama: on → off".to_owned()),
+        _ => {}
+    }
     // Saved rules: an added "always allow" is a raise; an added ask or deny, or a removed
     // allow, narrows; a removed ask or deny widens.
     let (ra, rb) = (saved_rules(now), saved_rules(then));
@@ -135,6 +154,7 @@ pub fn keep(now: &Settings) -> Value {
         "allowedFolders": folders,
         "askBeforeLookup": now.ask_before_lookup(),
         RULES_KEY: rules,
+        KEEP_ALLOW_UNSIGNED: now.local_ai_flag(ALLOW_UNSIGNED),
     })
 }
 
@@ -144,5 +164,11 @@ pub fn put_back(settings: &mut Settings, kept: &Value) {
         if let Some(v) = kept.get(key) {
             settings.set(key, JsonValue::from(v.clone()));
         }
+    }
+    // Only this switch: the backup's other Local AI switches stay restored.
+    if let Some(allow) = kept.get(KEEP_ALLOW_UNSIGNED).and_then(Value::as_bool) {
+        let mut ai = settings.local_ai();
+        ai.insert(ALLOW_UNSIGNED, allow);
+        settings.set(observatory_chats::LOCAL_AI, ai);
     }
 }

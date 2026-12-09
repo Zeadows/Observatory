@@ -755,6 +755,38 @@ fn restore_permission_differences_are_split_into_raises_and_lowers() {
     assert_eq!(then.system_prompt(), "from the backup");
 }
 
+/// S8b review: "Allow an unsigned Ollama" in a backup is a raise like the others; keeping puts
+/// only that switch back, not the backup's other Local AI switches.
+#[test]
+fn restore_treats_allow_unsigned_ollama_as_a_permission() {
+    use super::restore::{diff, keep, put_back};
+    let now = Settings::default();
+    let mut then = Settings::default();
+    then.set(
+        observatory_chats::LOCAL_AI,
+        observatory_chats::JsonValue::from(json!({"allowUnsigned": true, "stopOnClose": false})),
+    );
+    let d = diff(&now, &then);
+    assert_eq!(
+        d.raises,
+        vec!["Allow an unsigned Ollama: off → on".to_owned()]
+    );
+    assert!(d.lowers.is_empty());
+    let back = diff(&then, &now);
+    assert_eq!(
+        back.lowers,
+        vec!["Allow an unsigned Ollama: on → off".to_owned()]
+    );
+    assert!(back.raises.is_empty());
+    put_back(&mut then, &keep(&now));
+    assert!(!then.local_ai_flag("allowUnsigned"));
+    assert!(
+        !then.local_ai_flag("stopOnClose"),
+        "the backup's other switch is kept"
+    );
+    assert_eq!(diff(&now, &then), super::restore::Diff::default());
+}
+
 // ---------------------------------------------------------------------------------------------
 // Grants for subagents: narrowing never widens
 // ---------------------------------------------------------------------------------------------

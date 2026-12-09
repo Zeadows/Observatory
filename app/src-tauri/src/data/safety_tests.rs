@@ -215,6 +215,13 @@ fn a_restore_keeps_the_current_permissions_unless_their_raise_is_confirmed() {
                         "scopeKind": "folder", "scope": ws_text, "addedAt": "2026-12-09T00:00:00Z",
                     }]),
                 );
+                // S8b review: "Allow an unsigned Ollama" on in the backup (with another
+                // Local AI switch that is not a permission and must come back as it is).
+                set_json(
+                    s,
+                    "localAi",
+                    json!({"allowUnsigned": true, "startOnOpen": true}),
+                );
             })
             .unwrap();
         let written = first.backup_now().unwrap();
@@ -226,6 +233,7 @@ fn a_restore_keeps_the_current_permissions_unless_their_raise_is_confirmed() {
                 set_json(s, "allowedFolders", json!([]));
                 set_json(s, "askBeforeLookup", json!(true));
                 set_json(s, "permissionRules", json!([]));
+                set_json(s, "localAi", json!({}));
             })
             .unwrap();
         fs::write(
@@ -246,7 +254,8 @@ fn a_restore_keeps_the_current_permissions_unless_their_raise_is_confirmed() {
             .iter()
             .map(|v| v.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(raises.len(), 4, "{raises:?}");
+        assert_eq!(raises.len(), 5, "{raises:?}");
+        assert!(raises.contains(&"Allow an unsigned Ollama: off → on".to_owned()));
         assert!(raises.iter().any(|r| r.contains("Chat Only → Coding")));
         assert!(raises.iter().any(|r| r.contains(&ws_text)));
         assert!(raises.iter().any(|r| r.contains("on → off")));
@@ -277,12 +286,21 @@ fn a_restore_keeps_the_current_permissions_unless_their_raise_is_confirmed() {
             assert!(now.allowed_folders().is_empty());
             assert!(now.ask_before_lookup());
             assert!(crate::permissions::rules::saved_rules(&now).is_empty());
+            assert!(
+                !now.local_ai_flag("allowUnsigned"),
+                "not restored without a yes"
+            );
         } else {
             assert_eq!(now.mode(), "developer");
             assert_eq!(now.allowed_folders(), vec![ws_text.as_str()]);
             assert!(!now.ask_before_lookup());
             assert_eq!(crate::permissions::rules::saved_rules(&now).len(), 1);
+            assert!(now.local_ai_flag("allowUnsigned"), "confirmed: restored");
         }
+        assert!(
+            now.local_ai_flag("startOnOpen"),
+            "the other Local AI switches come from the backup"
+        );
     }
 }
 
