@@ -99,6 +99,18 @@ fn stand_in_ollama() {
             serve_forever(&std::env::var(ADDR).unwrap());
         }
         "exit" => std::process::exit(3),
+        "mark-exit" => {
+            // Tells the fake at ADDR it is ending and waits for its reply, then ends at once,
+            // so the fake knows before this process is gone, never after.
+            use std::io::{Read, Write};
+            if let Ok(mut s) = TcpStream::connect(std::env::var(ADDR).unwrap()) {
+                let _ = s.write_all(b"GET /mark HTTP/1.1\r\nHost: stand-in\r\n\r\n");
+                let _ = s.flush();
+                let mut answer = [0u8; 256];
+                let _ = s.read(&mut answer);
+            }
+            std::process::exit(3)
+        }
         "chatty" => {
             std::thread::spawn(|| {
                 use std::io::Write;
@@ -435,11 +447,21 @@ fn a_crash_after_start_shows_failed() {
 
 #[test]
 fn an_ollama_that_answers_after_our_start_ended_is_not_claimed_as_ours() {
-    // The fake answers only once Observatory has looked for the program, as if another Ollama
-    // took the port while ours was starting; ours ends at once (exit code 3).
+    // Another Ollama takes the port as ours ends (exit code 3). Our stand-in tells the fake
+    // "ending now" and waits for its reply before it exits, so the fake answers from then on:
+    // never while ours could still be starting up, and always before ours is gone. (It used
+    // to answer as soon as Observatory looked for the program; on a busy PC the stand-in was
+    // then often still starting one poll later and was claimed as ours: 20 failures in 30
+    // runs beside a parallel test run.) The one step left to timing, from the reply to the
+    // process ending, gets the production poll (250 ms) instead of the tests' 50 ms.
     let answering = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let gate = Arc::clone(&answering);
     let fake = FakeOllama::start(move |req, s: &mut TcpStream| {
+        if req.path == "/mark" {
+            gate.store(true, std::sync::atomic::Ordering::SeqCst);
+            json_reply(s, 200, &json!({}));
+            return;
+        }
         match (
             req.path.as_str(),
             gate.load(std::sync::atomic::Ordering::SeqCst),
@@ -449,13 +471,13 @@ fn an_ollama_that_answers_after_our_start_ended_is_not_claimed_as_ours() {
         }
     });
     let addr = fake.addr;
-    let flag = Arc::clone(&answering);
-    let exit_spec = spec("exit", free_addr(), None);
-    let launch = Launch::Find(Box::new(move || {
-        flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        Some(exit_spec.clone())
-    }));
-    let (sup, _) = supervisor(addr, launch, fast());
+    let exit_spec = spec("mark-exit", addr, None);
+    let launch = Launch::Find(Box::new(move || Some(exit_spec.clone())));
+    let timing = Timing {
+        poll: Timing::default().poll,
+        ..fast()
+    };
+    let (sup, _) = supervisor(addr, launch, timing);
     assert_eq!(sup.start().state, "starting");
     let on = sup.settle(Duration::from_secs(20));
     assert_eq!(on.state, "on", "{on:?}");
