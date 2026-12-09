@@ -15,6 +15,14 @@ pub enum ChatError {
     /// The file was written by a newer version (see `local_v1`) and is never saved over here.
     /// `reason` is a whole sentence for the owner.
     ReadOnly { path: PathBuf, reason: String },
+    /// S6a: saving would make the file larger than a chat can be read back
+    /// ([`crate::MAX_CHAT_FILE_BYTES`]), so nothing was written. `versions`: the chat keeps
+    /// versions of messages (they take room too).
+    TooLarge {
+        path: PathBuf,
+        len: u64,
+        versions: bool,
+    },
     /// Reading or writing the disk failed.
     Io {
         action: &'static str,
@@ -51,6 +59,19 @@ impl fmt::Display for ChatError {
                 path.display()
             ),
             Self::ReadOnly { reason, .. } => f.write_str(reason),
+            Self::TooLarge { len, versions, .. } => {
+                let what = if *versions {
+                    "This chat is too large to keep more versions"
+                } else {
+                    "This chat is too large to save more"
+                };
+                write!(
+                    f,
+                    "{what}: it would be {} MB, over the {} MB limit for one chat. Start a new chat to carry on. Nothing in this chat was changed.",
+                    len.div_ceil(1024 * 1024),
+                    crate::MAX_CHAT_FILE_BYTES / (1024 * 1024)
+                )
+            }
             Self::Io {
                 action,
                 path,

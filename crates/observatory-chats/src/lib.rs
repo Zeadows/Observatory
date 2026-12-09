@@ -45,7 +45,7 @@ mod settings;
 mod store;
 mod uploads;
 
-pub use branches::{BRANCHES, Versions};
+pub use branches::{BRANCHES, BRANCHES_DAMAGED, VERSIONS_SET_ASIDE, VERSIONS_UNREADABLE, Versions};
 pub use chat::{AssistantReply, Chat, ChatSummary, Message};
 pub use error::{ChatError, Result};
 pub use ids::{

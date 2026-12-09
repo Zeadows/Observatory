@@ -122,7 +122,8 @@ fn summary_of(chat: &Chat) -> SummaryDto {
 }
 
 /// S6a: `{ <message id>: { index, count, ids } }` for every shown message that has other
-/// versions (index is 1-based; ids are every version's id, oldest first). Empty when none.
+/// versions (index is 1-based; ids are every version's id, oldest first), and `end`:
+/// `{ after, ids }` for versions stored after the last message shown. Empty when none.
 pub(crate) fn versions_json(chat: &Chat) -> Value {
     let mut map = serde_json::Map::new();
     for v in chat.versions() {
@@ -130,6 +131,11 @@ pub(crate) fn versions_json(chat: &Chat) -> Value {
             v.message_id.clone(),
             json!({ "index": v.index, "count": v.count, "ids": v.ids }),
         );
+    }
+    // Versions after the last message shown (a regenerate that never produced a reply), under
+    // a key no message id can have: the page offers to show one again.
+    if let Some((after, ids)) = chat.hidden_after_end() {
+        map.insert("end".to_owned(), json!({ "after": after, "ids": ids }));
     }
     Value::Object(map)
 }
@@ -492,6 +498,7 @@ impl ChatService {
     }
 
     fn get_reply(&self, id: &str, chat: Option<&Chat>) -> Value {
+        let chat_ref = chat;
         let read_only = chat.and_then(Chat::read_only_reason);
         let versions = chat.map_or(json!({}), versions_json);
         let chat = chat.map_or(Value::Null, page_chat);
@@ -500,6 +507,10 @@ impl ChatService {
         // S1a: a chat from a newer version opens read-only; the page says why. Only when so.
         if let Some(reason) = read_only {
             reply["readOnly"] = Value::from(reason);
+        }
+        // S6a review: saved versions that could not be read are set aside, never lost; one line.
+        if let Some(notice) = chat_ref.and_then(Chat::versions_notice) {
+            reply["versionsNotice"] = Value::from(notice);
         }
         reply
     }
@@ -825,10 +836,6 @@ impl ChatService {
                 };
                 if c.messages()[index].role() != "user" {
                     problem = Some(ONLY_YOURS.to_owned());
-                    return false;
-                }
-                if let Err(e) = c.can_branch() {
-                    problem = Some(e);
                     return false;
                 }
                 // The edited message keeps the files that were attached to it.

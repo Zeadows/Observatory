@@ -562,3 +562,78 @@ fn a_chat_without_versions_reads_and_saves_exactly_as_before() {
     assert_eq!(svc.get(&id).unwrap()["versions"], json!({}));
     assert_eq!(start["versions"], json!({}));
 }
+
+#[test]
+fn a_reply_kept_by_an_unfinished_regenerate_is_offered_and_can_be_shown_again() {
+    // S6a review: regenerate moved the old reply aside, then the app closed before a new one
+    // was saved. The old reply must not become unreachable.
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let (start, saved) = send(&svc, None, "Question");
+    let id = start["chat"]["id"].as_str().unwrap().to_owned();
+    let user_id = start["userMessage"]["id"].as_str().unwrap().to_owned();
+    let reply_id = saved["message"]["id"].as_str().unwrap().to_owned();
+    // What regenerate saves before the model answers (see `regenerate`).
+    svc.store()
+        .update(&id, |c| {
+            c.fork_at(1).unwrap();
+            true
+        })
+        .unwrap();
+    let got = svc.get(&id).unwrap();
+    assert_eq!(got["chat"]["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        got["versions"]["end"],
+        json!({ "after": user_id, "ids": [reply_id] })
+    );
+    let back = svc.switch_version(&id, &reply_id).unwrap();
+    assert_eq!(back["chat"]["messages"][1]["id"], json!(reply_id));
+    assert_eq!(back["versions"], json!({}));
+    assert!(back["chat"].get(BRANCHES).is_none());
+}
+
+#[test]
+fn damaged_versions_are_set_aside_with_a_notice_and_editing_still_works() {
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let (start, _) = send(&svc, None, "Question");
+    let id = start["chat"]["id"].as_str().unwrap().to_owned();
+    let user_id = start["userMessage"]["id"].as_str().unwrap().to_owned();
+    svc.store()
+        .update(&id, |c| {
+            c.set(BRANCHES, "damaged by hand");
+            true
+        })
+        .unwrap();
+    let got = svc.get(&id).unwrap();
+    assert_eq!(
+        got["versionsNotice"],
+        json!(observatory_chats::VERSIONS_UNREADABLE)
+    );
+    // The edit is not refused: the damaged value is set aside untouched, then versions work.
+    let (_, saved) = edit(&svc, &id, &user_id, "Question, edited");
+    assert_eq!(saved["message"]["content"], json!("Reply 2"));
+    let chat = stored(&svc, &id);
+    assert_eq!(
+        chat.get(observatory_chats::BRANCHES_DAMAGED)
+            .and_then(|v| v.as_str()),
+        Some("damaged by hand")
+    );
+    assert_eq!(
+        chat.branch_count(),
+        2,
+        "the old question and reply are a version"
+    );
+    let got = svc.get(&id).unwrap();
+    assert_eq!(
+        got["versionsNotice"],
+        json!(observatory_chats::VERSIONS_SET_ASIDE)
+    );
+    assert_eq!(got["versions"].as_object().unwrap().len(), 1);
+    // A chat without damage has no notice.
+    let (other, _) = send(&svc, None, "Another");
+    let other = other["chat"]["id"].as_str().unwrap().to_owned();
+    assert!(svc.get(&other).unwrap().get("versionsNotice").is_none());
+}

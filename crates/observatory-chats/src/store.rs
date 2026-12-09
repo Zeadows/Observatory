@@ -94,7 +94,7 @@ impl ChatStore {
                 continue;
             }
             let chat = Chat::new(&id, model, &now_iso());
-            write_atomic(&file, chat.to_json_string().as_bytes())?;
+            write_atomic(&file, chat_text_to_save(&file, &chat)?.as_bytes())?;
             self.note_saved(&file, &chat);
             return Ok(chat);
         }
@@ -142,7 +142,7 @@ impl ChatStore {
         if touch {
             chat.set_updated_at(&now_iso());
         }
-        write_atomic(&file, chat.to_json_string().as_bytes())?;
+        write_atomic(&file, chat_text_to_save(&file, &chat)?.as_bytes())?;
         self.note_saved(&file, &chat);
         Ok(Some(chat))
     }
@@ -165,7 +165,7 @@ impl ChatStore {
         } else {
             chat.remove("pinned");
         }
-        write_atomic(&file, chat.to_json_string().as_bytes())?;
+        write_atomic(&file, chat_text_to_save(&file, &chat)?.as_bytes())?;
         self.note_saved(&file, &chat);
         Ok(Some(chat))
     }
@@ -335,6 +335,13 @@ impl ChatStore {
         let _lock = self.locks.lock(id);
         if fs::symlink_metadata(&file).is_ok() {
             return Ok(false);
+        }
+        if bytes.len() as u64 > MAX_CHAT_FILE_BYTES {
+            return Err(ChatError::TooLarge {
+                path: file,
+                len: bytes.len() as u64,
+                versions: false,
+            });
         }
         let written = write_atomic(&file, bytes);
         self.index.forget(id);
@@ -760,6 +767,21 @@ pub(crate) fn read_capped(path: &Path, max: u64) -> std::result::Result<Vec<u8>,
         return Err(CappedError::TooBig(bytes.len() as u64));
     }
     Ok(bytes)
+}
+
+/// S6a: the text to save for `chat`, or [`ChatError::TooLarge`] (nothing written) when the file
+/// would pass [`MAX_CHAT_FILE_BYTES`] and so could not be read back. Every save goes through here.
+fn chat_text_to_save(file: &Path, chat: &Chat) -> Result<String> {
+    let text = chat.to_json_string();
+    let len = text.len() as u64;
+    if len > MAX_CHAT_FILE_BYTES {
+        return Err(ChatError::TooLarge {
+            path: file.to_owned(),
+            len,
+            versions: chat.branch_count() > 0,
+        });
+    }
+    Ok(text)
 }
 
 /// The reason given for a chat file over [`MAX_CHAT_FILE_BYTES`].

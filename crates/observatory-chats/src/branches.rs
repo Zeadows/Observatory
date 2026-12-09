@@ -21,8 +21,14 @@
 //! - **No branches = no key.** A chat that never had a version has no `branches` key, so its
 //!   file is byte-for-byte what it was; the key is removed again when it empties.
 //! - Entries that are not well formed are kept as they are and ignored. If `branches` is
-//!   present but not a list, nothing is branched (the chat is not changed) rather than risk
-//!   overwriting data this build does not understand.
+//!   present but not a list (damaged by hand or by another tool; a newer Observatory's chats are
+//!   read-only before this runs), the next edit, regenerate or switch first moves that value,
+//!   untouched, to `branchesDamaged` (`branchesDamaged2`, … if taken) and then carries on, so
+//!   nothing is lost and the chat is not locked. [`Chat::versions_notice`] says so in one line.
+//! - **A version after the end.** If a regenerate never produced a new reply (the app closed
+//!   mid-way), the old reply is stored as a child of the last message shown, with nothing shown
+//!   in its place. [`Chat::hidden_after_end`] lists such versions so the page can offer them
+//!   ([`Chat::switch_version`] brings one back); nothing is restored on its own.
 //!
 //! LOCAL keeps keys it does not know, so a chat with versions stays readable there (it sees the
 //! active path). The trash and backups move the whole file, so versions go with it.
@@ -35,8 +41,13 @@ use std::collections::{HashMap, HashSet};
 /// The top-level key that holds the versions not shown.
 pub const BRANCHES: &str = "branches";
 
-/// The reason a change is refused when `branches` exists but is not a list.
-const UNREADABLE: &str = "This chat's saved versions are in a form this version of Observatory can't read, so it was not changed.";
+/// Where a `branches` value that is not a list is kept (S6a review: never lost, never locking).
+pub const BRANCHES_DAMAGED: &str = "branchesDamaged";
+
+/// The one-line notice while `branches` is not a list (nothing has been moved yet).
+pub const VERSIONS_UNREADABLE: &str = "Saved versions in this chat could not be read. They are kept in the file and set aside the next time you edit, regenerate or switch.";
+/// The one-line notice once such a value has been set aside.
+pub const VERSIONS_SET_ASIDE: &str = "Some saved versions in this chat could not be read, so they were set aside in the file (under \"branchesDamaged\"). New versions work as usual.";
 
 /// One message of the active path that has other versions: which one is shown (`index`,
 /// 1-based) of how many (`count`), and every version's message id in order (`ids`).
@@ -81,13 +92,64 @@ fn new_entry(parent: Option<&str>, message: Message) -> JsonValue {
 }
 
 impl Chat {
-    /// The stored list, or `Err` when the key is there but is not a list.
-    fn branch_list(&self) -> Result<Vec<JsonValue>, String> {
+    /// The stored list. A `branches` value that is not a list is first moved, untouched, to
+    /// [`BRANCHES_DAMAGED`] (or `branchesDamaged2`, … when that is taken), so it is never lost
+    /// or overwritten and versions carry on from an empty list.
+    fn branch_list(&mut self) -> Result<Vec<JsonValue>, String> {
         match self.get(BRANCHES) {
             None => Ok(Vec::new()),
             Some(JsonValue::Array(list)) => Ok(list.clone()),
-            Some(_) => Err(UNREADABLE.to_owned()),
+            Some(other) => {
+                let value = other.clone();
+                let mut key = BRANCHES_DAMAGED.to_owned();
+                let mut n = 2;
+                while self.get(&key).is_some() {
+                    key = format!("{BRANCHES_DAMAGED}{n}");
+                    n += 1;
+                }
+                self.set(&key, value);
+                self.remove(BRANCHES);
+                Ok(Vec::new())
+            }
         }
+    }
+
+    /// A one-line notice for the page when this chat's saved versions could not be read
+    /// (see the module notes), else `None`.
+    pub fn versions_notice(&self) -> Option<&'static str> {
+        match self.get(BRANCHES) {
+            Some(JsonValue::Array(_)) | None => {
+                self.get(BRANCHES_DAMAGED).map(|_| VERSIONS_SET_ASIDE)
+            }
+            Some(_) => Some(VERSIONS_UNREADABLE),
+        }
+    }
+
+    /// Versions stored after the last message shown (a regenerate that never produced a reply):
+    /// the last shown message's id (`None` for an empty chat) and their ids, oldest first.
+    /// `None` when there are none.
+    pub fn hidden_after_end(&self) -> Option<(Option<String>, Vec<String>)> {
+        let Some(JsonValue::Array(list)) = self.get(BRANCHES) else {
+            return None;
+        };
+        let last = self.messages().last().map(Message::id);
+        let shown: HashSet<&str> = self.messages().iter().map(Message::id).collect();
+        let mut found: Vec<(&str, &str)> = list
+            .iter()
+            .filter_map(|e| {
+                let (parent, id) = entry_parts(e)?;
+                (parent == last && !shown.contains(id)).then(|| (entry_created(e), id))
+            })
+            .collect();
+        if found.is_empty() {
+            return None;
+        }
+        found.sort_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(b.1)));
+        found.dedup_by(|a, b| a.1 == b.1);
+        Some((
+            last.map(str::to_owned),
+            found.into_iter().map(|(_, id)| id.to_owned()).collect(),
+        ))
     }
 
     fn put_branch_list(&mut self, list: Vec<JsonValue>) {
@@ -106,20 +168,14 @@ impl Chat {
         }
     }
 
-    /// Whether [`Chat::fork_at`] can keep versions in this chat (`branches` is absent or a list).
-    /// `Err` says why not.
-    pub fn can_branch(&self) -> Result<(), String> {
-        self.branch_list().map(|_| ())
-    }
-
     /// Moves `messages[index..]` into `branches` (keeping them as versions), so a new version can
-    /// follow `messages[..index]`. Nothing happens when `index` is at or past the end. Refused,
-    /// with nothing changed, when `branches` cannot be read.
+    /// follow `messages[..index]`. Nothing happens when `index` is at or past the end. A
+    /// `branches` value that is not a list is set aside first (see [`BRANCHES_DAMAGED`]).
     pub fn fork_at(&mut self, index: usize) -> Result<(), String> {
-        let mut list = self.branch_list()?;
         if index >= self.messages().len() {
             return Ok(());
         }
+        let mut list = self.branch_list()?;
         let tail = self.messages_mut().split_off(index);
         let mut parent = index
             .checked_sub(1)

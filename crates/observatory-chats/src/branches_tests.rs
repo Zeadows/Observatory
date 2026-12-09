@@ -250,14 +250,68 @@ fn switching_to_an_unknown_or_unreachable_version_changes_nothing() {
 }
 
 #[test]
-fn unreadable_branches_are_never_overwritten() {
+fn unreadable_branches_are_set_aside_untouched_and_do_not_lock_the_chat() {
     let mut c = base();
-    c.set(BRANCHES, "something a newer build wrote");
-    let before = c.to_json_string();
-    assert!(c.fork_at(1).is_err());
-    assert!(c.can_branch().is_err());
-    assert_eq!(c.to_json_string(), before);
+    c.set(BRANCHES, "something damaged by hand");
     assert!(c.versions().is_empty());
+    assert!(c.hidden_after_end().is_none());
+    assert_eq!(c.versions_notice(), Some(crate::VERSIONS_UNREADABLE));
+    // Reading changes nothing; the next edit sets the value aside, then branches as usual.
+    c.fork_at(3).unwrap();
+    assert_eq!(
+        c.get(crate::BRANCHES_DAMAGED).and_then(JsonValue::as_str),
+        Some("something damaged by hand")
+    );
+    assert_eq!(c.branch_count(), 1);
+    assert_eq!(c.versions_notice(), Some(crate::VERSIONS_SET_ASIDE));
+    c.messages_mut().push(msg(
+        "00000000000000b2",
+        "assistant",
+        "r2 again",
+        "2026-01-01T00:00:05.000Z",
+    ));
+    assert_eq!(c.versions().len(), 1, "versions work again");
+    // A second damaged value never overwrites the first.
+    c.set(BRANCHES, JsonValue::parse("7").unwrap());
+    c.fork_at(3).unwrap();
+    assert_eq!(
+        c.get(crate::BRANCHES_DAMAGED).and_then(JsonValue::as_str),
+        Some("something damaged by hand")
+    );
+    assert_eq!(
+        c.get("branchesDamaged2").and_then(JsonValue::as_u64),
+        Some(7)
+    );
+    // It survives LOCAL v1 (an unknown key is kept).
+    let round = Chat::parse(&c.to_json_string()).unwrap();
+    assert!(round.get(crate::BRANCHES_DAMAGED).is_some());
+}
+
+#[test]
+fn a_reply_kept_by_a_regenerate_that_never_finished_can_be_shown_again() {
+    let mut c = base();
+    // Regenerate moved a2 aside, then the app closed before a new reply was saved.
+    c.fork_at(3).unwrap();
+    assert_eq!(ids(&c).last(), Some(&"00000000000000u2"));
+    assert!(c.versions().is_empty(), "no shown message has versions");
+    let (after, hidden) = c.hidden_after_end().expect("the old reply is listed");
+    assert_eq!(after.as_deref(), Some("00000000000000u2"));
+    assert_eq!(hidden, ["00000000000000a2"]);
+    // Showing it again puts it back where it was; nothing else changes.
+    c.switch_version("00000000000000a2").unwrap();
+    assert_eq!(ids(&base()), ids(&c));
+    assert!(c.hidden_after_end().is_none());
+    assert!(c.get(BRANCHES).is_none(), "the key goes when empty");
+    // A finished regenerate is a normal version, not an end one.
+    c.fork_at(3).unwrap();
+    c.messages_mut().push(msg(
+        "00000000000000b2",
+        "assistant",
+        "r2 again",
+        "2026-01-01T00:00:05.000Z",
+    ));
+    assert!(c.hidden_after_end().is_none());
+    assert_eq!(c.versions().len(), 1);
 }
 
 #[test]
