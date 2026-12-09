@@ -6,6 +6,7 @@
 //! therefore happens here, explicitly, in this order:
 //! 1. every running chat reply is stopped as Stop does, and its partial text is saved with
 //!    `stopped: true` (bounded wait, [`REPLY_SAVE_WAIT`]);
+//!    S6a: the chat index is then saved, so the next start lists chats without reading them;
 //! 2. the side chat is stopped (it is never saved, by design);
 //! 3. the telemetry sampler is stopped and joined, and nvidia-smi is ended and its reader
 //!    joined (the kill-on-close Job Object in `observatory-core/src/child.rs` stays as the
@@ -78,6 +79,8 @@ pub fn run(
         let (stopped, unsaved) = stop_replies(chat, REPLY_SAVE_WAIT);
         report.replies_stopped = stopped;
         report.replies_unsaved = unsaved;
+        // S6a: a cache only; a failure costs the next start some time, never data.
+        chat.flush_index();
     }
     if let Some(side) = side {
         report.side_chat_stopped = side.stop();

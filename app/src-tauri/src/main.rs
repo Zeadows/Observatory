@@ -132,6 +132,7 @@ fn main() {
             chat::bridge::chat_edit,
             chat::bridge::chat_regenerate,
             chat::bridge::chat_stop,
+            chat::bridge::chat_version_switch,
             chat::bridge::chat_pin,
             chat::bridge::chat_export,
             chat::bridge::chats_delete_all,

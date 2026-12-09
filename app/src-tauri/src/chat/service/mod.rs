@@ -19,6 +19,11 @@
 //! ([`crate::uploads::service::expand_history`]). Uploads live beside the chats, in
 //! `<data>/uploads`.
 //!
+//! Since S6a editing and regenerating keep the old version (`observatory_chats::branches`): the
+//! chat's `messages` stay the conversation shown, and the versions not shown live under the
+//! additive `branches` key. Any of your messages can be edited; [`ChatService::switch_version`]
+//! shows another version. `chat_get`, `start` and `saved` carry `versions` for the page.
+//!
 //! Since S5 the model server is reached through the [`InferenceProvider`] trait (D21; Ollama
 //! is its only implementation), each reply knows its effective context
 //! ([`observatory_ollama::ContextLimits`]), records a pre-send estimate, flags a possible
@@ -69,7 +74,10 @@ pub const NOT_FOUND: &str = "Chat not found";
 /// The chat's reply did not stop in time, so the chat was not moved to the trash.
 pub const STILL_STOPPING: &str =
     "The reply in this chat is still stopping, so the chat was not deleted. Try again in a moment.";
-pub const ONLY_LAST: &str = "Only your last message can be edited";
+/// S6a: any of your messages can be edited; this one is no longer in the conversation shown.
+pub const EDIT_GONE: &str = "That message is no longer in this chat";
+/// Only your own messages can be edited (a reply is regenerated instead).
+pub const ONLY_YOURS: &str = "Only your own messages can be edited";
 pub const NOTHING_TO_REGENERATE: &str = "Nothing to regenerate";
 
 /// Receives the turn's stream events (`start`, Ollama's turn events, `saved`), in order.
@@ -111,6 +119,29 @@ impl From<ChatSummary> for SummaryDto {
 
 fn summary_of(chat: &Chat) -> SummaryDto {
     chat.summary().into()
+}
+
+/// S6a: `{ <message id>: { index, count, ids } }` for every shown message that has other
+/// versions (index is 1-based; ids are every version's id, oldest first). Empty when none.
+pub(crate) fn versions_json(chat: &Chat) -> Value {
+    let mut map = serde_json::Map::new();
+    for v in chat.versions() {
+        map.insert(
+            v.message_id.clone(),
+            json!({ "index": v.index, "count": v.count, "ids": v.ids }),
+        );
+    }
+    Value::Object(map)
+}
+
+/// The chat as the page gets it: the stored chat without the versions not shown (they can be
+/// large and the page only needs `versions`).
+fn page_chat(chat: &Chat) -> Value {
+    let mut value = chat.to_value().to_serde_json();
+    if let Some(o) = value.as_object_mut() {
+        o.remove(observatory_chats::BRANCHES);
+    }
+    value
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -428,11 +459,17 @@ impl ChatService {
     }
 
     /// Every chat newest first, or with a query, LOCAL's search (title or message text).
+    ///
+    /// S6a: the list comes from the chat index (only changed files are read). A search that a
+    /// newer search overtakes stops early and answers an empty list; the page only shows the
+    /// answer to its latest request.
     pub fn list(&self, query: Option<&str>) -> Result<Vec<SummaryDto>, String> {
         let list = match query {
             Some(q) => {
                 check_text(q, "Search", MAX_SEARCH_CHARS, true)?;
-                self.store.search(q)
+                self.store
+                    .search_cancellable(q)
+                    .map(Option::unwrap_or_default)
             }
             None => self.store.list(),
         }
@@ -440,20 +477,67 @@ impl ChatService {
         Ok(list.into_iter().map(Into::into).collect())
     }
 
-    /// `{ chat, busy }`: the chat as stored (or `null`) and whether a reply is being written
-    /// in it right now (LOCAL's `GET /api/chats/:id`).
+    /// S6a: saves the chat index now (at exit; lists save it at most every 30 s).
+    pub fn flush_index(&self) {
+        self.store.flush_index();
+    }
+
+    /// `{ chat, busy, asking, versions }`: the chat as stored (or `null`; without the versions
+    /// not shown), whether a reply is being written in it right now (LOCAL's
+    /// `GET /api/chats/:id`), and S6a's `versions` (see [`versions_json`]).
     pub fn get(&self, id: &str) -> Result<Value, String> {
         check_chat_id(id)?;
         let chat = self.store.get(id).map_err(store_error)?;
-        let read_only = chat.as_ref().and_then(Chat::read_only_reason);
-        let chat = chat.map_or(Value::Null, |c| c.to_value().to_serde_json());
-        let mut reply =
-            json!({ "chat": chat, "busy": self.is_busy(id), "asking": self.asking(id) });
+        Ok(self.get_reply(id, chat.as_ref()))
+    }
+
+    fn get_reply(&self, id: &str, chat: Option<&Chat>) -> Value {
+        let read_only = chat.and_then(Chat::read_only_reason);
+        let versions = chat.map_or(json!({}), versions_json);
+        let chat = chat.map_or(Value::Null, page_chat);
+        let mut reply = json!({ "chat": chat, "busy": self.is_busy(id), "asking": self.asking(id),
+            "versions": versions });
         // S1a: a chat from a newer version opens read-only; the page says why. Only when so.
         if let Some(reason) = read_only {
             reply["readOnly"] = Value::from(reason);
         }
-        Ok(reply)
+        reply
+    }
+
+    /// S6a: shows another version of a message (`message_id`, one of the ids in `versions`). The
+    /// conversation shown from that point is kept as a version; nothing is deleted, and the
+    /// chat keeps its place in the list (`updatedAt` does not move). Refused while a reply is
+    /// being written in the chat, and for a read-only chat. Returns what `chat_get` returns.
+    pub fn switch_version(&self, chat_id: &str, message_id: &str) -> Result<Value, String> {
+        check_chat_id(chat_id)?;
+        if !is_valid_message_id(message_id) {
+            return Err("Invalid message id".to_owned());
+        }
+        // Holds the chat like a reply does, so no turn can start meanwhile.
+        let guard = self.claim(chat_id)?;
+        let mut problem: Option<String> = None;
+        let chat = self
+            .store
+            .update_keep_time(chat_id, |c| {
+                if let Some(reason) = c.read_only_reason() {
+                    problem = Some(reason);
+                    return false;
+                }
+                match c.switch_version(message_id) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        problem = Some(e);
+                        false
+                    }
+                }
+            })
+            .map_err(store_error)?
+            .ok_or_else(|| NOT_FOUND.to_owned())?;
+        drop(guard);
+        if let Some(problem) = problem {
+            return Err(problem);
+        }
+        Ok(self.get_reply(chat_id, Some(&chat)))
     }
 
     /// Gives uploads back after a message that held them could not be saved (best effort: a
@@ -707,7 +791,9 @@ impl ChatService {
         )
     }
 
-    /// Replaces the last user message (dropping its reply) and answers it again.
+    /// Replaces one of your messages and answers it again. S6a: any of your messages in the
+    /// conversation shown can be edited; the old message and everything after it are kept as a
+    /// version (`branches`), never deleted.
     pub fn edit(
         self: &Arc<Self>,
         chat_id: &str,
@@ -729,11 +815,22 @@ impl ChatService {
         let chat = self
             .store
             .update(chat_id, |c| {
-                let last_user = c.messages().iter().rposition(|m| m.role() == "user");
-                let Some(index) = last_user.filter(|&i| c.messages()[i].id() == message_id) else {
-                    problem = Some(ONLY_LAST.to_owned());
+                if let Some(reason) = c.read_only_reason() {
+                    problem = Some(reason);
+                    return false;
+                }
+                let Some(index) = c.messages().iter().position(|m| m.id() == message_id) else {
+                    problem = Some(EDIT_GONE.to_owned());
                     return false;
                 };
+                if c.messages()[index].role() != "user" {
+                    problem = Some(ONLY_YOURS.to_owned());
+                    return false;
+                }
+                if let Err(e) = c.can_branch() {
+                    problem = Some(e);
+                    return false;
+                }
                 // The edited message keeps the files that were attached to it.
                 let files = c.messages()[index].attachments().to_vec();
                 if let Err(e) = check_message(content, !files.is_empty()) {
@@ -741,7 +838,11 @@ impl ChatService {
                     return false;
                 }
                 let message = Message::user(content, files.clone());
-                c.messages_mut().truncate(index);
+                // The old message and what followed it stay as a version (checked above).
+                if let Err(e) = c.fork_at(index) {
+                    problem = Some(e);
+                    return false;
+                }
                 c.messages_mut().push(message.clone());
                 if !c.title_set_by_user() && index == 0 {
                     c.set_title(&default_title(&title_source(content, &files)));
@@ -768,7 +869,8 @@ impl ChatService {
         )
     }
 
-    /// Drops a trailing reply and answers the last user message again.
+    /// Answers the last user message again. S6a: a trailing reply is kept as a version
+    /// (`branches`), never deleted.
     pub fn regenerate(
         self: &Arc<Self>,
         chat_id: &str,
@@ -792,29 +894,37 @@ impl ChatService {
             .unwrap_or_default();
         let skills = self.skills_for(&setup, &last_user_text, Some(chat_id))?;
         let guard = self.claim(chat_id)?;
-        let mut problem = false;
+        let mut problem: Option<String> = None;
         let mut removed_id: Option<String> = None;
         let chat = self
             .store
             .update(chat_id, |c| {
                 let Some(last) = c.messages().last() else {
-                    problem = true;
+                    problem = Some(NOTHING_TO_REGENERATE.to_owned());
                     return false;
                 };
                 if last.role() == "assistant" {
+                    if let Some(reason) = c.read_only_reason() {
+                        problem = Some(reason);
+                        return false;
+                    }
                     removed_id = Some(last.id().to_owned());
-                    c.messages_mut().pop();
+                    let at = c.messages().len() - 1;
+                    if let Err(e) = c.fork_at(at) {
+                        problem = Some(e);
+                        return false;
+                    }
                 }
                 if c.messages().last().map(Message::role) != Some("user") {
-                    problem = true;
+                    problem = Some(NOTHING_TO_REGENERATE.to_owned());
                     return false;
                 }
                 true
             })
             .map_err(store_error)?
             .ok_or_else(|| NOT_FOUND.to_owned())?;
-        if problem {
-            return Err(NOTHING_TO_REGENERATE.to_owned());
+        if let Some(problem) = problem {
+            return Err(problem);
         }
         self.start_turn(
             TurnPlan {
@@ -846,3 +956,6 @@ mod tests;
 
 #[cfg(test)]
 mod s5_tests;
+
+#[cfg(test)]
+mod s6a_tests;
