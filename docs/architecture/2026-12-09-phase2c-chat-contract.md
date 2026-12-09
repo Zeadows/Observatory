@@ -1201,21 +1201,35 @@ Rust: `app/src-tauri/src/local_ai/` (`supervisor.rs`, `detect.rs`, `names.rs`, `
 | `local_ai_status` | — | `Status` (below), after asking `/api/version` (2 s limit) |
 | `local_ai_start` | — | `Status` at once: `starting` while the waiter runs, `on` when Ollama already answers, `not-installed` or `failed` |
 | `local_ai_stop` | — | `Status` after models are unloaded and what Observatory started has ended |
-| `setup_check` | — | `{ ollama: { installed, path, foundBy: "install-folder"\|"path"\|null, running, version, owner }, models: { folder, source: "setting"\|"ollama-models"\|"default", freeBytes }, otherApps: [names], canInstallOllama: false }` |
+| `setup_check` | — | `{ ollama: { installed, path, foundBy: "install-folder"\|"path"\|null, running, version, owner }, models: { folder, source: "ollama-models"\|"default", drive: "C:"\|null, freeBytes }, otherApps: [names], canInstallOllama: false }` |
 | `models_pull` | `name`, `expectedBytes?`, `onProgress: Channel` | `{ outcome: "completed"\|"cancelled", name }`; progress events `{ status, completed, total }` (bytes summed over layers, at most every 200 ms plus each new status) |
 | `models_pull_cancel` | — | whether a download was running |
 
 `Status`: `{ state: "off"|"starting"|"on"|"stopping"|"failed"|"not-installed", owner:
 "observatory"|"outside"|null (only while on), version, reason (failed: plain words), note (what
 the last Off did), unloaded }`. Every change is also emitted as the `local-ai` event with the
-same shape, once per change.
+same shape, once per change. `owner: "observatory"` only when the process Observatory started is
+still running after Ollama answered (checked again one poll later); if it ended and another
+Ollama answers, `owner: "outside"` with a note, and Off never stops that one.
+
+The models folder (`setup_check` and the disk checks) is the one Ollama really downloads into:
+`OLLAMA_MODELS` when it is an absolute path, else `<home>\.ollama\models`. Settings › Usage's
+own models folder is not used: Observatory does not pass it to Ollama.
+
+`ollama serve` started by Observatory writes its output to `logs/ollama-serve.log` (emptied at
+each start, never exported with diagnostics), not to pipes, so an Ollama left running at exit
+("Stop local AI when Observatory closes" off) keeps working after Observatory has gone. Its
+warnings and errors (everything with verbose logging) are copied to `observatory.log` under the
+D19 rules.
 
 `models_pull` errors (plain words): the name refused by the whitelist (`local_ai/names.rs`:
 `name[:tag]`, `namespace/name[:tag]` lowercase, or `hf.co/<user>/<repo>[:<quant>]`;
 `huggingface.co/` becomes `hf.co/`; cloud names refused with their own sentence), not enough free
-space (`expectedBytes` + 1 GB against the drive of the models folder), another download still
-running, or Ollama's own error ("Ollama could not download {name}: {msg}"). Ollama is asked
-nothing when the name or the space is refused.
+space (`expectedBytes` + 1 GB against the drive of the models folder, before Ollama is asked;
+and for every download, also a pasted name, the size Ollama reports as soon as it reports it:
+a download that won't fit is stopped and returns this error), another download still running,
+or Ollama's own error ("Ollama could not download {name}: {msg}"). Ollama is asked nothing when
+the name or a known size is refused.
 
 ### Settings keys (added)
 
@@ -1233,7 +1247,15 @@ nothing when the name or the space is refused.
 - Every outside address is in `js/setup/links.js` and opens through `open_external` only on a
   click; a test fails if another setup or Local AI file holds a web address.
 - Downloads start only from a button that says who downloads what and how big ("Download: Ollama
-  will download about 5.2 GB from ollama.com").
+  will download about 6.6 GB from ollama.com").
+- The running download is shared state (`js/setup/pulls.js`): the top bar shows it with Cancel
+  (`#pull-indicator`) whatever opened it, and the setup shows its progress and Cancel again when
+  it is reopened.
+- First model step: three cards (Light, Balanced in the middle and pre-selected as Recommended,
+  Best; without an NVIDIA card the catalogue's three CPU picks), each short with a More
+  disclosure (about, features, licence only where the model page states one, the page link), and
+  one Download button for the selected card. Fits an 800×500 window without scrolling.
+- Running the setup by hand while `setup` is `"skip"` keeps the skip unless it is finished.
 - Raising the default profile to Coding goes through `permission_set_profile` (native
   confirmation); the setup never saves `mode` itself.
 - The context meter is hidden until there is an estimate or a reply's real counts
