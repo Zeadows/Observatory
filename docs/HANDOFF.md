@@ -81,6 +81,34 @@ Decisions D1, D8 and D13; contract doc section "Stage S1b".
 - **Needs the owner (not checkable headlessly):** double-launch focus in a real session,
   pausing on a real minimise/restore, and the fatal error page in a real window.
 
+**2026-12-09: Stage S5 (context and inference reliability) built in a worktree, not merged.**
+Decisions D15, D16, D21; evidence 09-d14; contract doc section "Stage S5". No new crates.
+- **Never truncate silently.** Every `/api/chat` sends `truncate: false`; Ollama's 400 "exceeds
+  the available context size" becomes a typed `ContextOverflow { needed, available }` with a
+  plain message and three actions in the chat (summarise older messages, new chat with a
+  summary, increase context in Settings › Generation). Backstop: `possibleTruncation` when
+  `prompt_eval_count` is >30 % below the estimate (`ContextPolicy`, code-only setting).
+- **Effective context** = num_ctx option → model num_ctx → /api/ps → 4096; never the trained
+  length (shown only as "model supports up to").
+- **Pre-send estimate** (`chat_estimate`) drives the meter, a warning from 85 % and a hold above
+  100 % with "Send anyway". **Manual compaction**: `chat_summarise` (review/edit) →
+  `chat_summary_save` (additive `summaries` key; originals untouched) → requests send the summary
+  in place of the covered messages → `chat_summary_remove` (Undo; the key goes when empty).
+- **Retries (D16)**: at most 3 attempts (1 s, 2 s, 4 s cap), only before the first byte, for
+  not running / timeout / 503 / 429; visible "Ollama is busy, retrying (2 of 3)…" with Cancel;
+  "Retry" on a failed reply (regenerate, no duplicate question); attempts in What was sent.
+- **Provider (D21)**: `InferenceProvider` trait (local only, cloud refused at construction),
+  `OllamaProvider` is the only implementation; the chat service and the fake-Ollama tests use it.
+- **Event log**: `src/events.rs` ring (500, no content) → `diag_events` → Monitor "Recent events"
+  card with a kind filter. What was sent gains a measured/estimated timeline.
+- **Overlap with S2b** (merge with care): `chat/service/turn.rs` (request building, the post-round
+  bookkeeping after `run_turn`'s stream, failure handling; the tool loop itself untouched),
+  `chat/service/mod.rs` (`resolve_model` now returns `(Setup, ContextLimits)`, `TurnPlan.limits`),
+  `settings/bridge.rs` (`models_unload` records an event), `pages/settings.js` (a listener for
+  `observatory:open-setting`).
+- **Needs a live check (agents must not contact the real Ollama):** see "S5 live check" under
+  Not done yet.
+
 **2026-12-09: Stage S4 (installer, release plumbing, CI, Sandbox kit) built in a worktree.**
 Decisions D4–D7, D22, D23. Full write-up: `docs/RELEASING.md` (section 8 is the installer design).
 - **Upgrades never delete data.** `app/src-tauri/nsis/hooks.nsh` (bundle.windows.nsis.installerHooks,
@@ -621,6 +649,14 @@ the review and addendum on `unified-architecture` were approved on 2026-12-09.
   per-user, publisher zead, ships LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-NOTICES.md). Not installed
   or run by an agent. S4 rebuilt it with the hooks and THIRD-PARTY-LICENSES.txt (see the S4 entry);
   since the review fixes it embeds the WebView2 bootstrapper (6.18 MiB).
+- **S5 live check (owner, one bounded session against the real Ollama):** that streaming
+  `/api/chat` honours `truncate: false` (a 400, not a silent cut, for an oversized chat); the
+  exact 400 wording still parses; `/api/ps` reports `context_length` for a loaded model; what a
+  busy Ollama really returns (503 body? 429?) and that a cold start ("connection refused" while
+  Ollama starts) is retried; how close the calibrated estimate is to `prompt_eval_count` on a
+  few models (the 30 % backstop must not fire on normal replies); that chat templates accept
+  the summary as a user message; Ollama's default context on the installed version (4096
+  assumed).
 - **Waiting on the owner:** the first chat against the real Ollama, and a look at the real window
   (every screen since Phase 2 was checked only in the preview bundle and the hidden self-tests).
 - **Small leftovers:** some width `@media` rules still overlap the width classes; typed errors in Rust (start from

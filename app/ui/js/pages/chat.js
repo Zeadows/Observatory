@@ -14,6 +14,7 @@
 //   chat/meter.js         the context meter, its banner and details dialog
 //   chat/emptystate.js    the empty state with starter questions
 //   chat/turns.js         running a reply, its stream, stop, replies started before a reload
+//   chat/compact.js       S5: summarise older messages, a new chat with a summary, undo
 //   chat/composer.js      the message box, Send/Stop and attaching files
 //   chat/replyactions.js  copy, preview and links inside replies
 //   chat/commands.js      the Ctrl+K palette commands
@@ -37,6 +38,7 @@ import { startModelPicker } from '../chat/models.js';
 import { startMeter } from '../chat/meter.js';
 import { startEmptyState } from '../chat/emptystate.js';
 import { startTurns } from '../chat/turns.js';
+import { startCompaction } from '../chat/compact.js';
 import { startComposer } from '../chat/composer.js';
 import { startReplyActions } from '../chat/replyactions.js';
 import { chatCommands } from '../chat/commands.js';
@@ -163,6 +165,10 @@ export function startChat(tauri, settings) {
     retry: (view) => ctx.regenerate(view),
     fileChip: (meta) => sentChip(api, meta, openAttachment),
     requestBody: (chatId, messageId) => api.requestBody(chatId, messageId),
+    // S5: the overflow error's actions and the summary line above summarised messages.
+    overflow: (view, id) => ctx.overflowAction(view, id),
+    summaryView: (view, a) => ctx.summaryView(view, a),
+    summaryUndo: (view, a) => ctx.summaryUndo(view, a),
   };
 
   const makeView = (chat) => new ChatView(chat, handlers);
@@ -262,6 +268,7 @@ export function startChat(tauri, settings) {
   Object.assign(ctx, startMeter(ctx));
   Object.assign(ctx, startEmptyState(ctx));
   Object.assign(ctx, startTurns(ctx));
+  Object.assign(ctx, startCompaction(ctx));
 
   // "Ask before each lookup": the Allow / Deny card (chat/askcard.js) answers for the chat on screen.
   scrollEl.addEventListener('observatory:lookup-answer', async (e) => {
@@ -362,6 +369,7 @@ export function startChat(tauri, settings) {
     ctx.renderModels();
     ctx.syncEmpty();
     ctx.devBar.render();
+    ctx.refreshEstimate(); // S5: a new context size or reply length changes the estimate
     for (const ctl of turns.values()) ctx.schedule(ctl);
   }
   settings.onChange(applySettings);
@@ -372,6 +380,7 @@ export function startChat(tauri, settings) {
     if (ctl?.dirty) ctx.drawTurn(ctl);
     ctx.side?.catchUp();
     updateJump();
+    ctx.refreshEstimate(); // S5: settings (context size) may have changed meanwhile
     // Ollama may have been started meanwhile (LOCAL re-checks when the tab comes back).
     const { models } = state;
     if (models.reachable === false || (models.reachable && !models.models.length)) ctx.loadModels();

@@ -11,6 +11,7 @@ import { renderRoadmap } from './pages/roadmap.js';
 import { runChatSelftest } from './selftest.js';
 import { applyInterface, applyCachedInterface } from './settings/interface.js';
 import { startLoadedCard } from './pages/loadedcard.js';
+import { startEventsCard } from './pages/eventscard.js';
 import { startupStatus, showFatal, showWarnings } from './startup.js';
 import { moveLocalStorageFolders } from './settings/migrate.js';
 
@@ -69,11 +70,14 @@ async function start() {
   const monitor = await startMonitor(tauri, { onError: showError, autoReport: !mode.chat });
   // The "Loaded models" card refreshes only while the Monitor is shown.
   const loadedCard = startLoadedCard(settings.api);
+  // S5: the in-session event log (model loads, retries, errors, summaries), also only while shown.
+  const eventsCard = startEventsCard((cmd, args) => tauri.core.invoke(cmd, args));
   registerPage('monitor', {
     ...monitor,
     setActive(on) {
       monitor.setActive(on);
       loadedCard.setActive(on);
+      eventsCard.setActive(on);
     },
   });
   addActions(monitor.actions);

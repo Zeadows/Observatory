@@ -17,15 +17,17 @@
 //! rendered; [`ChatSelfTest::verify`] then checks that against the files the app wrote.
 
 use crate::diag::fake_ollama::{
-    FakeOllama, chunk_line, done_line, end_chunks, json_reply, show_reply_with, stream_head,
-    stream_lines, tool_call_line,
+    FakeOllama, chunk_line, done_line_for, end_chunks, json_reply, overflow_reply,
+    prompt_tokens_of, show_reply_with, stream_head, tool_call_line,
 };
+use crate::diag::selftest_context;
 use crate::diag::selftest_preview::{self, Canary};
 use crate::telemetry::bridge::PageReport;
 use observatory_chats::{ChatStore, default_title};
 use observatory_ollama::OllamaClient;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// The one model the fake serves.
@@ -49,8 +51,47 @@ pub fn answer() -> String {
     ANSWER_PIECES.concat()
 }
 
+// ---- S5: retries, context overflow and compaction (see `js/selftest-context.js`) ----------
+
+/// A question the fake first answers with "503 busy" (once), so the app retries it visibly.
+pub const RETRY_PROMPT: &str = "Self-test: Ollama is busy at first";
+/// The start of a message far too long for the fake model's context (8,192 tokens).
+pub const OVERFLOW_PROMPT: &str = "Self-test: this message is too long for the model. ";
+/// How long the overflow message is (characters): about 11,000 tokens at 4 characters each.
+pub const OVERFLOW_CHARS: usize = 44_000;
+/// Asked after the summary was saved, so its request carries the summary.
+pub const FOLLOWUP_PROMPT: &str = "Self-test: a question after the summary";
+/// What the fake writes when asked for a summary.
+pub const SUMMARY_TEXT: &str = "- The self-test asked a question while Ollama was busy.";
+/// The fake model's context (`num_ctx 8192` in `show_reply_with`).
+pub const FAKE_CONTEXT: u64 = 8192;
+
+/// The question a request ends with (the last user message), if any.
+fn last_question(body: &Value) -> Option<&str> {
+    body["messages"]
+        .as_array()?
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "user")?["content"]
+        .as_str()
+}
+
+/// Streams `lines` and a final line whose prompt count matches the body (as a real model would
+/// count it, so the app's truncation check sees believable numbers).
+fn stream_for(s: &mut std::net::TcpStream, body: &Value, lines: &[Value]) {
+    stream_head(s);
+    for line in lines {
+        if chunk_line(s, line.clone()).is_err() {
+            return;
+        }
+    }
+    let _ = chunk_line(s, done_line_for(body));
+    end_chunks(s);
+}
+
 fn start_fake() -> FakeOllama {
-    FakeOllama::start(|req, s| match req.path.as_str() {
+    let busy_sent = AtomicBool::new(false);
+    FakeOllama::start(move |req, s| match req.path.as_str() {
         "/api/version" => json_reply(s, 200, &json!({ "version": "0.0.0-selftest" })),
         "/api/tags" => json_reply(
             s,
@@ -67,6 +108,30 @@ fn start_fake() -> FakeOllama {
             &show_reply_with(&["completion", "thinking", "tools"]),
         ),
         "/api/ps" => json_reply(s, 200, &json!({ "models": [] })),
+        // S5: a request that does not fit is refused exactly as Ollama 0.40.21 does with
+        // `truncate: false` (D14): HTTP 400 with the counts, never a silent cut.
+        "/api/chat"
+            if req.body["truncate"] == false && prompt_tokens_of(&req.body) > FAKE_CONTEXT =>
+        {
+            overflow_reply(s, prompt_tokens_of(&req.body), FAKE_CONTEXT);
+        }
+        // S5: busy once for the retry question, before anything is streamed.
+        "/api/chat"
+            if last_question(&req.body) == Some(RETRY_PROMPT)
+                && !busy_sent.swap(true, Ordering::SeqCst) =>
+        {
+            json_reply(s, 503, &json!({ "error": "server busy, please try again" }));
+        }
+        // S5: "Summarise older messages…" sends the summary instructions as the system prompt.
+        "/api/chat"
+            if req.body["messages"][0]["content"] == crate::chat::context::SUMMARY_INSTRUCTIONS =>
+        {
+            stream_for(
+                s,
+                &req.body,
+                &[json!({"message": {"role": "assistant", "content": SUMMARY_TEXT}})],
+            );
+        }
         // First it loads a skill (the tool loop), then it answers.
         "/api/chat"
             if req.body.get("tools").is_some()
@@ -74,7 +139,11 @@ fn start_fake() -> FakeOllama {
                     .as_array()
                     .is_some_and(|m| m.iter().any(|m| m["role"] == "tool")) =>
         {
-            stream_lines(s, &[tool_call_line("load_skill", json!({ "name": SKILL }))]);
+            stream_for(
+                s,
+                &req.body,
+                &[tool_call_line("load_skill", json!({ "name": SKILL }))],
+            );
         }
         "/api/chat" => {
             let pause = || std::thread::sleep(Duration::from_millis(30));
@@ -87,7 +156,7 @@ fn start_fake() -> FakeOllama {
                 pause();
                 say(s, "content", piece);
             }
-            let _ = chunk_line(s, done_line());
+            let _ = chunk_line(s, done_line_for(&req.body));
             end_chunks(s);
         }
         _ => json_reply(s, 404, &json!({ "error": "not found" })),
@@ -176,22 +245,28 @@ impl ChatSelfTest {
         }
         verify_request_body(report.request_body.as_ref(), &mut problems);
         selftest_preview::verify(report, &self.canary, &mut problems);
-        self.verify_store(&mut problems);
+        self.verify_store(report, &mut problems);
         let log_lines = self.verify_log(&mut problems);
         (problems, log_lines)
     }
 
-    fn verify_store(&self, problems: &mut Vec<String>) {
+    fn verify_store(&self, report: &PageReport, problems: &mut Vec<String>) {
         let store = match ChatStore::open(&self.data_dir) {
             Ok(store) => store,
             Err(e) => return problems.push(format!("cannot open the temporary chat store: {e}")),
         };
+        // S5: the retry, overflow and compaction steps make two more chats.
+        selftest_context::verify(report, &store, problems);
         let list = store.list().unwrap_or_default();
-        let [summary] = list.as_slice() else {
-            return problems.push(format!(
-                "expected exactly one chat in the temporary store, found {}",
+        if list.len() != 3 {
+            problems.push(format!(
+                "expected three chats in the temporary store, found {}",
                 list.len()
             ));
+        }
+        let title = default_title(PROMPT);
+        let Some(summary) = list.iter().find(|s| s.title == title) else {
+            return problems.push("the main self-test chat is not in the store".to_owned());
         };
         let file = self.paths().chats.join(format!("{}.json", summary.id));
         if !file.is_file() {
@@ -266,7 +341,10 @@ impl ChatSelfTest {
             problems.push("the log has no completed chat turn".to_owned());
         }
         selftest_preview::verify_log(&text, problems);
-        for secret in [PROMPT, THINKING, "Hello from the self-test", "fn main"] {
+        for secret in [PROMPT, THINKING, "Hello from the self-test", "fn main"]
+            .into_iter()
+            .chain(selftest_context::SECRETS)
+        {
             if text.contains(secret) {
                 problems.push(format!("the log contains message text: {secret:?}"));
             }

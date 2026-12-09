@@ -4,4 +4,5 @@
 pub mod bridge;
 pub mod fake_ollama;
 pub mod selftest;
+pub mod selftest_context;
 pub mod selftest_preview;

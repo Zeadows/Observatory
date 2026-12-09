@@ -31,10 +31,12 @@ export function startComposer(ctx) {
     if (!state.selectedModel) return 'Install a model first';
     if (tray.reading) return 'Wait until the attached files have been read';
     if (!inputEl.value.trim() && !tray.ready().length) return 'Type a message first';
-    return null;
+    // S5: over 100% of the model's memory (estimate) until "Send anyway" (chat/meter.js).
+    return ctx.estimateBlocker?.() ?? null;
   }
 
   function renderComposer() {
+    ctx.scheduleEstimate?.(); // S5: the meter follows the draft and its files (debounced)
     const ctl = state.current && turns.get(state.current);
     const wait = state.current && waiting.get(state.current);
     const stopMode = Boolean(ctl || wait);

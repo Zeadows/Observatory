@@ -9,6 +9,7 @@
 import { navigate } from './shell.js';
 import { caught } from './diag.js';
 import { runPreviewSelftest } from './selftest-preview.js';
+import { runContextSelftest } from './selftest-context.js';
 import { $ } from './dom.js';
 
 const STEP_MS = 8000;
@@ -92,6 +93,10 @@ export async function runChatSelftest({ tauri, mode, monitor }) {
 
     // 5. Side chat and the HTML preview's isolation (2d-5, js/selftest-preview.js).
     Object.assign(out, await runPreviewSelftest({ tauri, mode, waitFor, open }));
+
+    // 6. S5: a visible retry, a compaction round trip and a refused oversized chat
+    // (js/selftest-context.js).
+    out.context = await runContextSelftest({ mode, waitFor, open });
   } catch (err) {
     out.chat_error = String(err?.message ?? err);
   }

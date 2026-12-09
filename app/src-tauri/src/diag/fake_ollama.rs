@@ -134,7 +134,6 @@ pub fn done_line() -> Value {
 
 /// S5: roughly what a real model counts for a request body (characters ÷ 4 plus a few tokens
 /// per message), so the app's truncation check sees believable numbers.
-#[cfg_attr(not(test), allow(dead_code))] // the chat self-test uses it next
 pub fn prompt_tokens_of(body: &Value) -> u64 {
     let messages = body["messages"].as_array().map_or(&[][..], Vec::as_slice);
     let chars: usize = messages
@@ -150,7 +149,6 @@ pub fn prompt_tokens_of(body: &Value) -> u64 {
 }
 
 /// [`done_line`] with `prompt_eval_count` worked out from the request body.
-#[cfg_attr(not(test), allow(dead_code))] // the chat self-test uses it next
 pub fn done_line_for(body: &Value) -> Value {
     let mut line = done_line();
     line["prompt_eval_count"] = json!(prompt_tokens_of(body));
@@ -158,7 +156,6 @@ pub fn done_line_for(body: &Value) -> Value {
 }
 
 /// S5: Ollama 0.40.21's refusal of a request that does not fit (`truncate: false`, D14).
-#[cfg_attr(not(test), allow(dead_code))] // the chat self-test uses it next
 pub fn overflow_reply(s: &mut TcpStream, needed: u64, available: u64) {
     json_reply(
         s,
@@ -197,6 +194,7 @@ pub fn tool_call_line(name: &str, arguments: Value) -> Value {
 }
 
 /// Streams `lines` and Ollama's final line as one reply.
+#[cfg(test)]
 pub fn stream_lines(s: &mut TcpStream, lines: &[Value]) {
     stream_head(s);
     for line in lines {

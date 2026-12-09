@@ -73,5 +73,20 @@ export function chatApi(tauri) {
     requestBody: (chatId, messageId) => invoke('chat_request_body', { chatId, messageId }),
     /** Answers a paused lookup; false when nothing was waiting (already answered or timed out). */
     lookupAnswer: (chatId, lookupId, allow) => invoke('chat_lookup_answer', { chatId, lookupId, allow }),
+    // ---- context and compaction (S5, D15) ----
+    /**
+     * The pre-send estimate for the context meter: { model, estimate: { tokens, reserve,
+     * effective, source, trained, level, method, charsPerToken, parts }, summaries, excluded,
+     * messages, lastReply, warnPct }. Sends nothing to the model. chatId null = a new chat.
+     */
+    estimate: ({ chatId, model, draft = '', attachments = [] }) =>
+      invoke('chat_estimate', { chatId, model, draft, attachments }),
+    /** Writes a summary of whole turns firstId..lastId for review; nothing is saved. chat_stop cancels. */
+    summarise: ({ chatId, firstId, lastId, model }) => invoke('chat_summarise', { chatId, firstId, lastId, model }),
+    /** Saves a reviewed summary: { summaries (stored), active }. The messages are not changed. */
+    summarySave: ({ chatId, firstId, lastId, text, model }) =>
+      invoke('chat_summary_save', { chatId, firstId, lastId, text, model }),
+    /** Undo: removes a summary, so the original messages are sent again. { summaries, active }. */
+    summaryRemove: (chatId, summaryId) => invoke('chat_summary_remove', { chatId, summaryId }),
   };
 }

@@ -89,6 +89,14 @@
 //   'readonly' with 'open': the newest chat was saved by a newer version (banner, composer off)
 //   'setfile'  Settings: settings.json was damaged and a copy was set aside (with 'sdata': the
 //              notes under "Files that need attention", which always lists one damaged chat)
+// S5 (context and inference reliability; shapes from the "Stage S5" section of the contract):
+//   'retry'      as 'send', but Ollama is busy at first: one visible retry, then the reply
+//   'retrywait'  as 'retry', but the stream halts on "Ollama is busy, retrying (2 of 3)…" (Cancel)
+//   'overflow'   as 'send', but Ollama refuses: the chat is too long (the overflow box and its actions)
+//   'over'       with 'open': the estimate is over 100% (the banner, Send held back, "Send anyway")
+//   'summarised' the newest chat's first turn is summarised (the line above it, View and Undo)
+//   'summarise'  with 'open': open "Summarise older messages…" and write the summary for review
+//   The Monitor's "Recent events" card always shows a few sample events.
 // Start-up faults (S1b; shapes from lifecycle/startup.rs `StartupStatus`):
 //   'startfatal'  the core could not open its data (the chats folder is a file): error page only
 //   'startinuse'  another Observatory holds the data folder: error page only
@@ -527,14 +535,21 @@
   function play(c, ch, { userMessage, replacedId }) {
     const assistantId = msgId();
     const events = [{ type: 'start', chat: summary(c), userMessage, replacedId, assistantId }, { type: 'turn_started' }];
+    if (has('retry') || has('retrywait')) {
+      events.push({ type: 'retry', attempt: 1, maxAttempts: 3, waitMs: 1000, message: 'Ollama is busy, retrying (2 of 3)…' });
+      if (has('retrywait')) events.push({ type: 'halt-retry' });
+    }
+    const overflow = has('overflow') ? { needed: 9412, available: 8192 } : null;
     if (has('ask')) {
       const args = { path: 'crates/core/src/own.rs' };
       events.push({ type: 'lookup', lookup: { id: 'lkask0000000001', tool: 'read_file', args, status: 'asking', askedAt: iso(Date.now() - 12e3), timeoutSecs: 300 } });
       events.push({ type: 'halt-ask', args });
     }
-    for (const part of THINKING.match(/.{1,24}/gs)) events.push({ type: 'reasoning_delta', text: part });
+    if (!overflow) {
+      for (const part of THINKING.match(/.{1,24}/gs)) events.push({ type: 'reasoning_delta', text: part });
+    }
     const halt = has('think') ? events.length : null;
-    const chunks = ANSWER.match(/[\s\S]{1,18}/g);
+    const chunks = overflow ? [] : ANSWER.match(/[\s\S]{1,18}/g);
     chunks.forEach((text, i) => {
       events.push({ type: 'text_delta', text });
       if (i === Math.floor(chunks.length * 0.62)) events.push({ type: 'halt-mid' });
@@ -549,11 +564,12 @@
       const stats = { done_reason: reason === 'cancelled' ? null : 'stop', prompt_tokens: 412, output_tokens: Math.round(content.length / 4),
         total_ms: 6340, load_ms: 210, prompt_eval_ms: 95, eval_ms: 5200, time_to_first_token_ms: 380,
         decode_tokens_per_sec: content.length / 4 / 5.2 };
-      if (error) ch.onmessage({ type: 'error', message: error, retryable: false });
+      if (error) ch.onmessage({ type: 'error', message: error, retryable: false, ...(overflow ? { overflow } : {}) });
       ch.onmessage({ type: 'turn_finished', reason, stats });
       const message = { id: assistantId, role: 'assistant', content, thinking, model: c.model, think: true, createdAt: iso(Date.now()),
-        stopped: reason === 'cancelled', error, stats: reason === 'cancelled' ? null : { doneReason: 'stop', promptTokens: 412,
-          outputTokens: stats.output_tokens, totalMs: 6340, evalMs: 5200, contextLimit: 8192 } };
+        stopped: reason === 'cancelled', error, stats: reason === 'cancelled' || overflow ? null : { doneReason: 'stop', promptTokens: 412,
+          outputTokens: stats.output_tokens, totalMs: 6340, evalMs: 5200, contextLimit: 8192 },
+        ...(overflow ? { errorKind: 'context_overflow', errorDetail: overflow } : {}) };
       c.messages.push(message);
       c.updatedAt = iso(Date.now());
       setTimeout(() => ch.onmessage({ type: 'saved', message, chat: summary(c) }), 20);
@@ -563,6 +579,11 @@
     const BURST = ['mid', 'think', 'stop'].some(has) ? 6 : 10000;
     const step = (burst = BURST) => {
       if (cancelled) return finish('cancelled');
+      if (i >= events.length && overflow) {
+        return finish('failed', 'This chat no longer fits the model\'s memory. It needs about 9,412 tokens and the model has room for 8,192. '
+          + 'Nothing was cut or lost: Ollama refused the request instead. Summarise older messages, start a new chat with a summary, '
+          + 'or give the model more context in Settings › Model.');
+      }
       if (i >= events.length) return finish(has('error') ? 'failed' : 'completed', has('error')
         ? 'The model ran out of memory (CUDA error: out of memory). Close other GPU programs or pick a smaller model.' : null);
       if (i === halt) return;
@@ -579,6 +600,7 @@
         } };
         return;
       }
+      if (ev.type === 'halt-retry') return; // hangs on the retry notice until stopped
       if (ev.type === 'halt-mid') {
         if (has('mid') || has('stop')) {
           if (has('stop')) setTimeout(() => document.querySelector('#chat-send')?.click(), 0);
@@ -598,6 +620,45 @@
 
   const reject = (msg) => Promise.reject(msg);
 
+  // ---- S5 -----------------------------------------------------------------------------------
+  const SUMMARY_TEXT = 'The user asked how Rust ownership works. The assistant explained that each value has one owner, '
+    + 'that assigning a String moves it (the old name can no longer be used), and that borrowing with & lends it without moving.';
+  const SUMMARY_INSTRUCTIONS = 'Summarise the conversation below for the same assistant to continue it later. Keep facts, decisions, '
+    + 'names, numbers, code identifiers and open questions. Write plain prose. Do not add anything new.';
+  const EVENTS = [
+    { seq: 1, at: iso(now - 9 * 60e3), kind: 'model_load', text: 'qwen3:8b was loaded for a reply (3.4 s)' },
+    { seq: 2, at: iso(now - 6 * 60e3), kind: 'retry', text: 'Ollama busy: a request to qwen3:8b was sent again (attempt 2 of 3)' },
+    { seq: 3, at: iso(now - 5 * 60e3), kind: 'context_overflow', text: 'A request to qwen3:8b did not fit (needs 9,412 tokens, room for 8,192)' },
+    { seq: 4, at: iso(now - 4 * 60e3), kind: 'compaction', text: 'Saved a summary of messages 1–2: they are no longer sent; the originals are kept' },
+    { seq: 5, at: iso(now - 2 * 60e3), kind: 'cancellation', text: 'A reply from qwen3:8b was stopped' },
+    { seq: 6, at: iso(now - 60e3), kind: 'model_unload', text: 'llama3.2:3b was unloaded' },
+  ];
+  /** chat_estimate: characters ÷ 4 against 8,192 (summarised messages count as their summary). */
+  function estimate({ chatId, draft = '' }) {
+    const c = chatId ? store.get(chatId) : null;
+    const msgs = c?.messages ?? [];
+    const sums = c?.summaries ?? [];
+    const covered = new Set(sums.flatMap((x) => x.ids));
+    const history = msgs.filter((m) => !covered.has(m.id)).reduce((n, m) => n + (m.content ?? '').length, 0);
+    const summaryChars = sums.reduce((n, x) => n + x.text.length + 90, 0);
+    const parts = { system: 2380, tools: 0, history, attachments: 0, summaries: summaryChars, draft: draft.length, messages: msgs.length + 1, images: 0 };
+    const chars = parts.system + history + summaryChars + draft.length;
+    const tokens = has('over') ? 7910 : Math.ceil(chars / 4) + 4 * (msgs.length + 2);
+    const effective = 8192;
+    const reserve = 1024;
+    const need = tokens + reserve;
+    const level = need > effective ? 'over' : need * 100 >= effective * 85 ? 'warn' : 'ok';
+    const active = sums.map((x) => {
+      const first = msgs.findIndex((m) => m.id === x.ids[0]);
+      return { id: x.id, firstIndex: first, lastIndex: first + x.ids.length - 1, firstId: x.firstId, lastId: x.lastId, count: x.ids.length,
+        model: x.model, createdAt: x.createdAt, chars: x.text.length, text: x.text };
+    });
+    const calibrated = msgs.some((m) => m.stats);
+    return { model: 'qwen3:8b', estimate: { tokens, chars, fixedTokens: 0, parts, method: calibrated ? 'calibrated' : 'chars',
+      charsPerToken: calibrated ? 3.6 : 4, reserve, effective, source: 'option', trained: 40960, level },
+    summaries: active, excluded: covered.size, messages: msgs.length, lastReply: null, warnPct: 85 };
+  }
+
   async function invoke(cmd, a = {}) {
     switch (cmd) {
       case 'chat_models':
@@ -616,6 +677,11 @@
       }
       case 'chat_get': {
         const c = store.get(a.id);
+        if (c && has('summarised') && c === sorted()[0] && !c.summaries && c.messages.length >= 4) {
+          const [q, r] = c.messages;
+          c.summaries = [{ id: msgId(), firstId: q.id, lastId: r.id, ids: [q.id, r.id], model: 'qwen3:8b', createdAt: iso(Date.now() - 5 * 60e3),
+            text: SUMMARY_TEXT, chars: SUMMARY_TEXT.length }];
+        }
         // 'busy': the newest chat stays busy (a reply started before a reload); the page polls.
         const busy = Boolean(c) && (running.has(c.id) || (has('busy') && c === sorted()[0]));
         const asking = busy && has('askwait') ? { id: 'lkwait000000001', tool: 'search_text', args: { path: 'crates', query: 'fn borrow' },
@@ -768,6 +834,35 @@
         play(c, a.onEvent, { userMessage, replacedId });
         return null;
       }
+      // ---- S5: the estimate, compaction and the event log ----
+      case 'chat_estimate': return estimate(a);
+      case 'chat_summarise': {
+        const c = store.get(a.chatId);
+        if (!c) return reject('That chat no longer exists.');
+        const first = c.messages.findIndex((m) => m.id === a.firstId);
+        const last = c.messages.findIndex((m) => m.id === a.lastId);
+        await new Promise((r) => setTimeout(r, has('summarise') ? 30 : 600));
+        return { text: SUMMARY_TEXT, firstId: a.firstId, lastId: a.lastId, firstIndex: first, lastIndex: last, count: last - first + 1,
+          model: a.model, instructions: SUMMARY_INSTRUCTIONS, promptTokens: 912, outputTokens: 96, truncatedReply: false, effective: 8192 };
+      }
+      case 'chat_summary_save': {
+        const c = store.get(a.chatId);
+        if (!c) return reject('That chat no longer exists.');
+        const first = c.messages.findIndex((m) => m.id === a.firstId);
+        const last = c.messages.findIndex((m) => m.id === a.lastId);
+        const ids = c.messages.slice(first, last + 1).map((m) => m.id);
+        c.summaries = [...(c.summaries ?? []), { id: msgId(), firstId: a.firstId, lastId: a.lastId, ids, text: a.text, model: a.model,
+          createdAt: iso(Date.now()), chars: a.text.length }];
+        return { summaries: structuredClone(c.summaries), active: [] };
+      }
+      case 'chat_summary_remove': {
+        const c = store.get(a.chatId);
+        if (!c) return reject('That chat no longer exists.');
+        c.summaries = (c.summaries ?? []).filter((x) => x.id !== a.summaryId);
+        if (!c.summaries.length) delete c.summaries;
+        return { summaries: structuredClone(c.summaries ?? []), active: [] };
+      }
+      case 'diag_events': return { events: EVENTS.filter((e) => !a.since || e.seq > a.since), dropped: 0, capacity: 500 };
       case 'skills_list': return skillsList();
       case 'skills_audit': return { entries: structuredClone(auditLog) };
       case 'skills_switch': return skillsSwitch(a.change ?? {});
@@ -991,6 +1086,13 @@
     // The list may wait for the sample files ('files'): click once it is there.
     const openFirst = (tries = 40) => (first() ? first().click() : tries > 0 && later(10, () => openFirst(tries - 1)));
     if (has('open')) later(40, () => openFirst());
+    if (has('open') && has('over')) later(160, () => { const i = document.querySelector('#chat-input'); i.value = 'And how do lifetimes fit in?';
+      i.dispatchEvent(new Event('input', { bubbles: true })); });
+    if (has('open') && has('summarise')) {
+      later(420, () => document.querySelector('#chat-meter')?.click());
+      later(440, () => [...document.querySelectorAll('.context-dialog .btn')].find((b) => b.textContent.startsWith('Summarise'))?.click());
+      later(460, () => [...document.querySelectorAll('.compact-dialog .btn-primary')].find((b) => !b.hidden)?.click());
+    }
     if (has('open') && has('edit')) later(120, () => [...document.querySelectorAll('.msg-user .icon-btn[aria-label="Edit"]')].find((b) => !b.hidden)?.click());
     if (has('open') && has('scroll')) later(160, () => { document.querySelector('#chat-scroll').scrollTop = 0; });
     if (has('search')) later(40, () => { const s = document.querySelector('#chat-search'); s.value = 'rust';
