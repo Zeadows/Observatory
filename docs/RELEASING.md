@@ -482,6 +482,43 @@ checked. They are built only by CI's Linux job (an agent's Windows PC can't buil
    still never downloads or installs it, it opens the releases page. CI never signs anything and
    never has the key. Without the key variables `-LinuxDir` stops before writing anything.
 
+### `.deb` only (`-NoAppImage`; how 0.2.0 ships)
+
+**Release 0.2.0 ships the `.deb` but not the `.AppImage`**: the AppImage bundles GPL system
+libraries (libjbig0, Dazzle-1.0) and that question is still open. For it, do steps 1 and 2
+above, then instead of step 3 run, in the window with the two key variables:
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\publish-release.ps1 -Build -LinuxDir target\linux-release -NoAppImage
+```
+
+and, after checking the output and the test install (section 13 steps 3 and 4), the same with
+`-Publish` in place of `-Build` (it publishes the installer built before, as in section 13; it
+signs the `.deb` again, so run it in the same window with the key variables still set):
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\publish-release.ps1 -Publish -LinuxDir target\linux-release -NoAppImage
+```
+
+With `-NoAppImage`:
+
+- only the `.deb` is required: exactly one `Observatory_X.Y.Z_amd64.deb` in the folder, with
+  the `!<arch>` header. It is added to `SHA256SUMS.txt` and the release's files.
+- an `.AppImage` in the folder (CI's artifact still has one) is ignored and **not uploaded**;
+  the output lists it as `ignored:`. Its old `.sig`, if any, is not uploaded either.
+- `system-libraries-linux.txt` is neither required nor attached (it lists the AppImage's
+  bundled libraries; the `.deb` uses the system's own).
+- the `.deb` is signed instead of the AppImage, with the same command, the same key variables
+  and the same checks (minisign, same key as the installer): `cargo tauri signer sign
+  --app-version X.Y.Z <the .deb>` writes `<.deb>.sig`, which is attached, and
+  `platforms.linux-x86_64` in `latest.json` gets that signature and the `.deb`'s release URL.
+  Observatory on Linux reads only the version and notes from it (`tauri-plugin-updater` 2.10.1
+  checks that `url` is a valid address; Observatory never downloads it and opens the releases
+  page), so it doesn't matter which package the URL names.
+
+`-NoAppImage` without `-LinuxDir` stops with a reason. Without `-NoAppImage`, `-LinuxDir`
+behaves as described above (both packages, the AppImage signed, the versions list attached).
+
 ### How it installs and uninstalls
 
 - `.deb`: `sudo apt install ./Observatory_X.Y.Z_amd64.deb` puts the program in
