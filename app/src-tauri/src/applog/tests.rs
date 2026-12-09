@@ -472,3 +472,105 @@ fn every_log_call_uses_a_fixed_area_and_event() {
         }
     }
 }
+
+/// Review S2a: a panic's message can quote data (a string-slice panic quotes what it cut).
+/// The log keeps where it happened and what kind of panic it was; the message only in verbose
+/// mode, and then redacted like any error text.
+#[test]
+fn panics_keep_location_and_kind_but_not_their_text() {
+    // The standard library quotes the character it cut (older versions quoted the whole text).
+    let quoted = '\u{5bc6}'; // 密, three bytes
+    let secret = format!("secret reply text {quoted} and more");
+    let cut = secret.find(quoted).unwrap() + 1; // inside the character's bytes
+    let payload =
+        std::panic::catch_unwind(|| secret[..std::hint::black_box(cut)].len()).unwrap_err();
+    let message = payload.downcast_ref::<String>().unwrap();
+    assert!(message.contains(quoted), "{message}");
+
+    let dir = TempDir::new();
+    let log = open(&dir, false);
+    let at = r"C:\Users\Sam Smith\.cargo\registry\src\x\lib.rs";
+    log.error(
+        "app",
+        "panic",
+        &panic_fields("worker", Some((at, 42)), payload.as_ref(), false),
+    );
+    log.error(
+        "app",
+        "panic",
+        &panic_fields(
+            "worker",
+            Some((r"app\src-tauri\src\main.rs", 7)),
+            payload.as_ref(),
+            false,
+        ),
+    );
+    let text = read(&log.file(0));
+    assert!(text.contains("kind=string_slice"), "{text}");
+    assert!(text.contains("line=42"), "{text}");
+    assert!(
+        text.contains(r"at=%USERPROFILE%\.cargo\registry\src\x\lib.rs"),
+        "{text}"
+    );
+    assert!(
+        text.contains(r"at=app\src-tauri\src\main.rs line=7"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("chars={}", message.chars().count())),
+        "{text}"
+    );
+    assert!(text.contains("thread=worker"), "{text}");
+    assert!(!text.contains(quoted), "{text}");
+    assert!(!text.contains("secret"), "{text}");
+    assert!(!text.contains("char boundary"), "{text}");
+    assert!(!text.contains("Sam Smith"), "{text}");
+    assert!(!text.contains("message="), "{text}");
+
+    // Other kinds by their standard start, any other text as `message`, a non-text payload.
+    let kind = |p: Box<dyn std::any::Any + Send>| -> String {
+        let fields = panic_fields("t", None, p.as_ref(), false);
+        match &fields.iter().find(|(k, _)| *k == "kind").unwrap().1 {
+            Value::Plain(s) => s.clone(),
+            _ => panic!("kind is a plain word"),
+        }
+    };
+    let unwrap_none = std::panic::catch_unwind(|| std::hint::black_box(None::<u8>).unwrap());
+    assert_eq!(kind(unwrap_none.unwrap_err()), "unwrap_none");
+    let index = std::panic::catch_unwind(|| [1u8; 1][std::hint::black_box(3)]);
+    assert_eq!(kind(index.unwrap_err()), "index_out_of_bounds");
+    assert_eq!(
+        kind(Box::new(String::from("custom words from data"))),
+        "message"
+    );
+    assert_eq!(kind(Box::new(7u32)), "other_payload");
+
+    // Verbose: the message is added, still redacted (credentials and the profile never appear).
+    let dir = TempDir::new();
+    let log = open(&dir, true);
+    let p: Box<dyn std::any::Any + Send> = Box::new(String::from(
+        r"failed with Authorization: Bearer abc123 at C:\Users\Sam Smith\x",
+    ));
+    log.error("app", "panic", &panic_fields("t", None, p.as_ref(), true));
+    let text = read(&log.file(0));
+    assert!(text.contains("message="), "{text}");
+    assert!(!text.contains("abc123"), "{text}");
+    assert!(!text.contains("Sam Smith"), "{text}");
+}
+
+/// Both panic hooks (the early one in `lifecycle` and the app's) go through `log_panic`; neither
+/// reads the payload itself.
+#[test]
+fn every_panic_hook_uses_the_redacting_logger() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mod_rs = read(&src.join("applog").join("mod.rs"));
+    let lifecycle = read(&src.join("lifecycle").join("mod.rs"));
+    assert!(mod_rs.contains("log_panic(&logger, \"panic\", info);"));
+    assert!(
+        lifecycle.contains("applog::log_panic(&logger, \"panic before the log was open\", info);")
+    );
+    assert!(
+        !lifecycle.contains("payload"),
+        "the early hook reads no payload itself"
+    );
+}

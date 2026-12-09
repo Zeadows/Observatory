@@ -515,25 +515,86 @@ pub fn install_panic_hook(logger: &Arc<Logger>) {
     let logger = Arc::clone(logger);
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let location = info
-            .location()
-            .map_or_else(|| "-".to_owned(), |l| format!("{}:{}", l.file(), l.line()));
-        let payload = info.payload();
-        let message = payload
-            .downcast_ref::<&str>()
-            .map(|s| (*s).to_owned())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "(no message)".to_owned());
-        let thread = std::thread::current();
-        logger.error(
-            "app",
-            "panic",
-            &[
-                ("thread", thread.name().unwrap_or("unnamed").into()),
-                ("at", Value::Plain(location)),
-                ("message", text(message)),
-            ],
-        );
+        log_panic(&logger, "panic", info);
         previous(info);
     }));
+}
+
+/// Logs a panic as `ERROR app <event>: thread=… at=<file> line=… kind=… chars=…`. A panic's message
+/// can quote data (a string-slice panic quotes the text it cut), so only its kind and length are
+/// kept; with verbose logging the message is added, redacted like any error text.
+pub fn log_panic(logger: &Logger, event: &str, info: &std::panic::PanicHookInfo<'_>) {
+    let location = info.location().map(|l| (l.file(), l.line()));
+    let thread = std::thread::current();
+    let fields = panic_fields(
+        thread.name().unwrap_or("unnamed"),
+        location,
+        info.payload(),
+        logger.verbose(),
+    );
+    logger.error("app", event, &fields);
+}
+
+/// The standard library's panic messages, by how they start: the kind is the label, never the
+/// message's own text.
+const PANIC_KINDS: [(&str, &str); 16] = [
+    ("byte index", "string_slice"),
+    ("start byte index", "string_slice"),
+    ("end byte index", "string_slice"),
+    ("index out of bounds", "index_out_of_bounds"),
+    ("range start index", "slice_range"),
+    ("range end index", "slice_range"),
+    ("slice index", "slice_range"),
+    ("called `Option::unwrap()`", "unwrap_none"),
+    ("called `Option::expect()`", "unwrap_none"),
+    ("called `Result::unwrap()`", "unwrap_err"),
+    ("attempt to ", "arithmetic"),
+    ("assertion", "assertion"),
+    ("already borrowed", "borrow"),
+    ("already mutably borrowed", "borrow"),
+    ("explicit panic", "explicit"),
+    ("not implemented", "explicit"),
+];
+
+/// The fields [`log_panic`] writes, from the panic's parts (separate so tests can call it).
+pub fn panic_fields(
+    thread: &str,
+    location: Option<(&str, u32)>,
+    payload: &(dyn std::any::Any + Send),
+    verbose: bool,
+) -> Vec<(&'static str, Value)> {
+    let message = payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned());
+    let kind = match &message {
+        None => "other_payload",
+        Some(m) => PANIC_KINDS
+            .iter()
+            .find(|(start, _)| m.starts_with(start))
+            .map_or("message", |(_, kind)| kind),
+    };
+    let mut fields = vec![
+        ("thread", Value::from(thread)),
+        // Our own files are relative (`app\src-tauri\src\…`); a dependency's is a full path under
+        // the profile, so it is logged as a path (aliased).
+        (
+            "at",
+            match location {
+                None => Value::from("-"),
+                Some((f, _)) if Path::new(f).is_absolute() => path(Path::new(f)),
+                Some((f, _)) => Value::from(f),
+            },
+        ),
+        ("line", Value::from(location.map_or(0, |(_, l)| l))),
+        ("kind", Value::from(kind)),
+        (
+            "chars",
+            Value::from(message.as_ref().map_or(0, |m| m.chars().count())),
+        ),
+    ];
+    if verbose && let Some(m) = message {
+        fields.push(("message", text(m)));
+    }
+    fields
 }
