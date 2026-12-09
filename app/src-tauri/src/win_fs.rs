@@ -14,7 +14,7 @@
 //! what it opened with `fstat`, and takes its final path from `/proc/self/fd/<n>`, so a folder
 //! on the way swapped for a symlink shows as a different final path. [`list_dir`] lists the
 //! opened folder through `/proc/self/fd/<n>` and reads each entry without following it. Hidden
-//! means a name starting with a dot ([`is_hidden_name`]); FIFOs, sockets and device files count
+//! means a name starting with a dot; FIFOs, sockets and device files count
 //! as system items. Links are symlinks only (Linux has no junctions or reparse points). Network
 //! folders are recognised by their file-system type in `/proc/self/mountinfo` (NFS, SMB/CIFS,
 //! SSHFS, GNOME's gvfs and others), without touching the folder. Free space is `statvfs`.
@@ -76,7 +76,7 @@ pub fn is_link(meta: &Metadata) -> bool {
 }
 
 /// Hidden or system (Windows attributes), so never listed or read. Linux: a FIFO, socket or
-/// device file (hidden names are judged by [`is_hidden_name`]).
+/// device file (a hidden name, starting with a dot, is judged from the name).
 pub fn is_hidden_or_system(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -488,6 +488,11 @@ mod linux {
     use std::os::unix::io::AsRawFd;
     use std::path::{Path, PathBuf};
 
+    /// Linux hides names that start with a dot.
+    fn is_hidden_name(name: &OsStr) -> bool {
+        name.as_bytes().first() == Some(&b'.')
+    }
+
     /// A FIFO, socket or device file: never read (reading could block or never end).
     pub fn is_special(meta: &Metadata) -> bool {
         let t = meta.file_type();
@@ -521,9 +526,7 @@ mod linux {
         if !final_path.is_absolute() {
             return Err(io::Error::other("an unexpected kind of path"));
         }
-        let hidden = final_path
-            .file_name()
-            .is_some_and(|n| n.as_bytes().first() == Some(&b'.'));
+        let hidden = final_path.file_name().is_some_and(is_hidden_name);
         Ok(Opened {
             link: meta.file_type().is_symlink(),
             dir: meta.is_dir(),
@@ -549,7 +552,7 @@ mod linux {
                 name: name.to_string_lossy().into_owned(),
                 link: meta.file_type().is_symlink(),
                 dir: meta.is_dir(),
-                hidden_or_system: super::is_hidden_name(&name) || is_special(&meta),
+                hidden_or_system: is_hidden_name(&name) || is_special(&meta),
                 offline: false,
                 size: meta.len(),
             });

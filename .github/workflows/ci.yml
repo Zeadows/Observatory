@@ -129,9 +129,11 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-
 
-      - name: Cache the Tauri CLI
+      # Restored and saved as separate steps, so the CLI (about ten minutes to build) is kept
+      # even when a later step fails.
+      - name: Restore the Tauri CLI
         id: tauri-cli
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-tauri
           key: tauri-cli-${{ runner.os }}-${{ env.TAURI_CLI_VERSION }}-${{ env.RUSTUP_TOOLCHAIN }}
@@ -139,6 +141,13 @@ jobs:
       - name: Install the Tauri CLI (locked)
         if: steps.tauri-cli.outputs.cache-hit != 'true'
         run: cargo install tauri-cli --version "$TAURI_CLI_VERSION" --locked
+
+      - name: Save the Tauri CLI
+        if: steps.tauri-cli.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-tauri
+          key: tauri-cli-${{ runner.os }}-${{ env.TAURI_CLI_VERSION }}-${{ env.RUSTUP_TOOLCHAIN }}
 
       - name: Fetch dependencies (locked)
         run: cargo fetch --locked
