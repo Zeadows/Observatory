@@ -314,7 +314,19 @@
     return { path, parent: root && root.toLowerCase() !== path.toLowerCase() ? path.split('\\').slice(0, -1).join('\\') : null,
       entries: list.map(([name, type, size]) => ({ name, path: `${path}\\${name}`, type, ...(size ? { size } : {}) })), more: false };
   }
-  const clone = () => structuredClone(settings);
+  // As settings_get: the stored settings plus the core's `developer` answer
+  // (dev/policy.rs developer_state; the mock refuses no folder).
+  const clone = () => {
+    const dev = settings.mode === 'developer';
+    const usable = dev ? [...settings.allowedFolders] : [];
+    return {
+      ...structuredClone(settings),
+      developer: {
+        requested: dev, active: dev && usable.length > 0, reason: !dev ? 'chat' : usable.length ? 'on' : 'noFolders',
+        usableFolders: usable, refusedCount: 0,
+      },
+    };
+  };
   const DATA = 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory';
   function startupStatus() {
     const logs = `${DATA}\\logs`;

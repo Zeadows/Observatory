@@ -38,6 +38,54 @@ impl TempDir {
     }
 }
 
+/// Review 2026-12-09 (03 F8, R10): with `OBSERVATORY_REQUIRE_SYMLINK_TESTS=1` (CI and the
+/// release checklist) a link test that cannot make its link FAILS instead of skipping.
+pub fn links_required() -> bool {
+    std::env::var("OBSERVATORY_REQUIRE_SYMLINK_TESTS").is_ok_and(|v| v.trim() == "1")
+}
+
+/// Records a link test that could not run: a failure under [`links_required`], else a
+/// visible "SKIPPED" line.
+pub fn link_test_skipped(what: &str) {
+    assert!(
+        !links_required(),
+        "{what}: the link could not be made, and OBSERVATORY_REQUIRE_SYMLINK_TESTS=1 forbids skipping"
+    );
+    eprintln!("SKIPPED: {what}: the link could not be made here");
+}
+
+/// A junction at `link` pointing to the folder `target`, made with `mklink /J` (no special
+/// rights needed, unlike a symbolic link). False when it can't be made.
+pub fn junction(link: &std::path::Path, target: &std::path::Path) -> bool {
+    std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// [`junction`] that fails the test when it can't be made under [`links_required`].
+pub fn junction_or_skip(link: &std::path::Path, target: &std::path::Path, what: &str) -> bool {
+    let made = junction(link, target);
+    if !made {
+        link_test_skipped(what);
+    }
+    made
+}
+
+/// A file symbolic link (needs Windows Developer Mode or the symlink privilege). False, after
+/// [`link_test_skipped`], when it can't be made.
+pub fn file_symlink_or_skip(target: &std::path::Path, link: &std::path::Path, what: &str) -> bool {
+    match std::os::windows::fs::symlink_file(target, link) {
+        Ok(()) => true,
+        Err(e) => {
+            link_test_skipped(&format!("{what} ({e})"));
+            false
+        }
+    }
+}
+
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);

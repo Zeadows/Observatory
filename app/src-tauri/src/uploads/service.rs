@@ -103,6 +103,18 @@ fn has_words(text: &str) -> bool {
 pub const MAX_IMAGE_PIXELS: u64 = 40_000_000;
 pub const IMAGE_TOO_LARGE: &str =
     "That picture is too large (over 40 megapixels). Make it smaller and attach it again.";
+pub const IMAGE_UNREADABLE: &str = "That picture’s size can’t be read from its header, so it can’t be checked. Save it again as PNG or JPEG and attach it again.";
+
+/// A PNG or JPEG whose size can be read and is at most [`MAX_IMAGE_PIXELS`]: its
+/// `(width, height)`, or why it is refused. Review 07 G2: a picture whose header can't be read
+/// is refused too (it used to pass with no limit), because a decoder may still open it.
+pub fn check_image(bytes: &[u8], format: Format) -> Result<(u64, u64), &'static str> {
+    let (w, h) = image_size(bytes, format).ok_or(IMAGE_UNREADABLE)?;
+    if w.saturating_mul(h) > MAX_IMAGE_PIXELS {
+        return Err(IMAGE_TOO_LARGE);
+    }
+    Ok((w, h))
+}
 
 /// LOCAL's `readAttachment`: what a file is (from its bytes) and what the model is given.
 /// The returned upload has no name or bytes yet.
@@ -126,16 +138,13 @@ pub fn read_attachment(bytes: &[u8], pdf: Option<PdfText>) -> Result<NewUpload, 
             })
         }
         Some(format @ (Format::Png | Format::Jpeg)) => {
-            let size = image_size(bytes, format);
             // Security review 2026-12-09: a small file can claim a huge picture, which the
             // page (or the model) would then try to decode.
-            if size.is_some_and(|(w, h)| w.saturating_mul(h) > MAX_IMAGE_PIXELS) {
-                return Err(IMAGE_TOO_LARGE.to_owned());
-            }
+            let (width, height) = check_image(bytes, format)?;
             Ok(NewUpload {
                 format: Some(format),
-                width: size.map(|s| s.0),
-                height: size.map(|s| s.1),
+                width: Some(width),
+                height: Some(height),
                 ..NewUpload::default()
             })
         }
@@ -214,6 +223,12 @@ pub fn image(store: &UploadStore, id: &str) -> Result<(Vec<u8>, String), String>
         return Err(ONLY_IMAGES.to_owned());
     }
     let bytes = store.read_bytes(&upload).map_err(store_error)?;
+    // An imported picture never went through `read_attachment`: check it before the page
+    // decodes it for a thumbnail (review 07 G2).
+    let format = detect_format(&bytes)
+        .filter(|f| matches!(f, Format::Png | Format::Jpeg))
+        .ok_or(IMAGE_UNREADABLE)?;
+    check_image(&bytes, format)?;
     Ok((bytes, upload.mime().to_owned()))
 }
 
@@ -314,7 +329,19 @@ pub fn expand_history(store: &UploadStore, chat: &Chat, vision: bool) -> Vec<His
                                 quote_name(upload.name())
                             ));
                         } else if let Ok(bytes) = store.read_bytes(&upload) {
-                            images.push(base64::encode(&bytes));
+                            // Review 07 G2: an imported picture that fails the size check is
+                            // not handed to the model's decoder either.
+                            let checked = detect_format(&bytes)
+                                .filter(|f| matches!(f, Format::Png | Format::Jpeg))
+                                .ok_or(IMAGE_UNREADABLE)
+                                .and_then(|f| check_image(&bytes, f));
+                            match checked {
+                                Ok(_) => images.push(base64::encode(&bytes)),
+                                Err(why) => blocks.push(format!(
+                                    "[An attached image, \"{}\", was not sent: {why}]",
+                                    quote_name(upload.name())
+                                )),
+                            }
                         } else {
                             blocks.push(format!(
                                 "[An attached file, \"{}\", is no longer on this PC.]",

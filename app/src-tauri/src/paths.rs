@@ -196,10 +196,12 @@ mod tests {
             "Path::new(",
             "PathBuf::from(",
         ];
-        // `applog.rs` keeps its own `join("logs")` (pinned by the test above). `data/import.rs`
-        // reads LOCAL's folder, whose layout is LOCAL's, not Observatory's.
-        let allowed = ["paths.rs", "applog.rs", "import.rs"];
+        // `applog/mod.rs` keeps its own `join("logs")` (pinned by the test above).
+        // `data/import.rs` reads LOCAL's folder, whose layout is LOCAL's, not Observatory's.
+        // Matched by the path under `src/`, so another `mod.rs` or `import.rs` is still scanned.
+        let allowed = ["paths.rs", "applog/mod.rs", "data/import.rs"];
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src = root.clone();
         let mut found = Vec::new();
         let mut stack = vec![root];
         while let Some(dir) = stack.pop() {
@@ -210,9 +212,14 @@ mod tests {
                     continue;
                 }
                 let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                let under_src = path
+                    .strip_prefix(&src)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
                 if !name.ends_with(".rs")
                     || name.ends_with("tests.rs")
-                    || allowed.contains(&name.as_str())
+                    || allowed.contains(&under_src.as_str())
                 {
                     continue;
                 }

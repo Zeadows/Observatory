@@ -240,7 +240,12 @@ impl SkillAudit {
             .open(&self.file)
             .and_then(|mut f| f.write_all(text.as_bytes()));
         if let Err(e) = written {
-            crate::applog::info(&format!("skills audit: could not write ({e})"));
+            crate::applog::event(
+                crate::applog::Level::Warn,
+                "skills",
+                "audit not written",
+                &[("error", crate::applog::text(e))],
+            );
         }
     }
 

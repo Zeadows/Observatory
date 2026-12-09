@@ -23,8 +23,9 @@
 //! Chat self-test (`OBSERVATORY_SELFTEST_CHAT=1` as well): the page also sends a chat and opens
 //! Settings, and the app checks what it stored.
 //!
-//! A local log (`<data dir>/logs/observatory.log`, see `applog.rs`) records start-up,
-//! shutdown, errors, chat turn timings and panics, never any message text.
+//! A local log (`<data dir>/logs/observatory.log`, see `applog/`) records start-up,
+//! shutdown, errors, chat turn timings and panics as structured, redacted lines, never any
+//! message text.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -48,6 +49,7 @@ mod telemetry;
 mod test_support;
 mod uploads;
 mod win_fs;
+mod worker_csp;
 
 use observatory_ollama::OllamaClient;
 use std::path::PathBuf;
@@ -109,6 +111,7 @@ fn main() {
             telemetry::bridge::selftest_mode,
             diag::bridge::app_info,
             diag::bridge::log_ui_error,
+            diag::bridge::diag_export,
             chat::bridge::chat_models,
             chat::bridge::chats_list,
             chat::bridge::chat_get,
@@ -181,6 +184,8 @@ fn main() {
             }
         })
         .setup(move |app| {
+            // Built here, not by Tauri, so every worker gets its own strict CSP (03 F5).
+            worker_csp::create_main_window(app)?;
             let handle = app.handle().clone();
             // Chats, settings and the log live in Observatory's own data folder, never in
             // LOCAL's. The self-tests use a temporary folder and the fake Ollama.
@@ -227,35 +232,33 @@ fn main() {
             let logger = Arc::clone(&started_up.logger);
             applog::install(&logger);
             applog::install_panic_hook(&logger);
-            logger.info(&format!(
-                "startup: Observatory {} (data dir {}){}",
-                env!("CARGO_PKG_VERSION"),
-                started_up
-                    .paths
-                    .as_ref()
-                    .map_or_else(|| "unknown".to_owned(), |p| p.data.display().to_string()),
-                match (&setup_env, chat_mode) {
-                    (Some(_), true) => " [chat self-test]",
-                    (Some(_), false) => " [self-test]",
-                    (None, _) => "",
-                }
-            ));
+            let mode = match (&setup_env, chat_mode) {
+                (Some(_), true) => "chat-self-test",
+                (Some(_), false) => "self-test",
+                (None, _) => "normal",
+            };
+            let data = started_up.paths.as_ref().map(|p| p.data.as_path());
+            applog::startup(&logger, data, mode);
             if let Some(fault) = &started_up.status.fatal {
-                logger.error(&fault.log_line());
+                fault.log_to(&logger, applog::Level::Error);
             }
             for warning in &started_up.status.warnings {
-                logger.warn(&warning.log_line());
+                warning.log_to(&logger, applog::Level::Warn);
             }
-            app.manage(diag::bridge::AppInfo {
-                version: env!("CARGO_PKG_VERSION"),
-                log_dir: logger.dir().display().to_string(),
-            });
+            // The diagnostics export goes to the data folder's `exports` (from `AppPaths`), or
+            // beside the fallback log when the data folder is unknown or must not be touched.
+            let export_paths = match &started_up.paths {
+                Some(p) if started_up.status.fatal.is_none() => p.clone(),
+                _ => paths::AppPaths::under(paths::fallback_log_base()),
+            };
+            app.manage(diag::bridge::AppInfo::new(&logger, &export_paths));
             app.manage(Arc::clone(&logger));
             if let Some(lock) = started_up.lock.take() {
-                logger.info(&format!(
-                    "startup: holding the data lock {}",
-                    lock.path().display()
-                ));
+                logger.info(
+                    "app",
+                    "data lock held",
+                    &[("path", applog::path(lock.path()))],
+                );
                 app.manage(lock);
             }
             if let Some(services) = started_up.services.take() {
@@ -265,7 +268,7 @@ fn main() {
                     }
                     Err(e) => {
                         let fault = lifecycle::startup::Fault::telemetry(&e);
-                        logger.warn(&fault.log_line());
+                        fault.log_to(&logger, applog::Level::Warn);
                         started_up.status.warnings.push(fault);
                     }
                 }
@@ -326,12 +329,19 @@ fn main() {
     match built {
         Ok(app) => app.run(move |app, event| match event {
             RunEvent::ExitRequested { code, .. } => {
-                applog::info(&format!(
-                    "exit requested{}",
-                    code.map_or_else(String::new, |c| format!(" (code {c})"))
-                ));
+                applog::event(
+                    applog::Level::Info,
+                    "app",
+                    "exit requested",
+                    &[(
+                        "code",
+                        code.map_or_else(|| "-".to_owned(), |c| c.to_string())
+                            .into(),
+                    )],
+                );
             }
             RunEvent::Exit => {
+                applog::event(applog::Level::Info, "app", "shutdown", &[]);
                 let chat = app.try_state::<chat::bridge::ChatState>();
                 let side = app.try_state::<side_chat::bridge::SideChatState>();
                 let telemetry = app.try_state::<telemetry::bridge::TelemetryBridge>();
@@ -348,7 +358,12 @@ fn main() {
         }),
         Err(error) => {
             eprintln!("Observatory failed to start: {error}");
-            applog::info(&format!("Observatory failed to start: {error}"));
+            applog::event(
+                applog::Level::Error,
+                "app",
+                "failed to start",
+                &[("error", applog::text(error))],
+            );
             std::process::exit(1);
         }
     }

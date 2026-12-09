@@ -218,6 +218,29 @@ export function deceptiveLinkDialog(shown, href) {
   };
 }
 
+/**
+ * The question asked before opening a link, or null when none is needed (review 03 F15).
+ * `deceptive`: the link's words read as another address. `readFiles`: this conversation read
+ * files from the computer (Developer-mode lookups or attachments), so a prompt-injected reply
+ * could have put their contents into the link's address, which the click would send to its host.
+ */
+export function outboundLinkDialog(shown, href, { deceptive = false, readFiles = false } = {}) {
+  if (!deceptive && !readFiles) return null;
+  const base = deceptive ? deceptiveLinkDialog(shown, href) : null;
+  let host = '';
+  try {
+    host = new URL(href).hostname;
+  } catch { /* the address was checked already; keep the message plain */ }
+  if (!readFiles) return base;
+  const where = host || 'that website';
+  const warning = `This conversation read files from your computer. Anything in the link's address could be sent to ${where}: ${href}`;
+  return {
+    title: host ? `Open ${host}?` : 'Open this link?',
+    message: base ? `${base.message}. ${warning}` : warning,
+    confirmLabel: 'Open in browser',
+  };
+}
+
 /** A plain-English message from a rejected invoke (Tauri rejects with a string). */
 export function errorText(err) {
   if (typeof err === 'string') return err;

@@ -114,9 +114,10 @@ impl Safety {
         self
     }
 
-    fn info(&self, text: &str) {
+    /// Counts only: no names, paths or content (D19).
+    fn info(&self, area: &str, event: &str, fields: &[(&str, crate::applog::Value)]) {
         if let Some(log) = &self.log {
-            log.info(text);
+            log.info(area, event, fields);
         }
     }
 
@@ -184,10 +185,14 @@ impl Safety {
         let written = self.write_backup(&parent, &name, "manual")?;
         *lock(&self.last_backup) = Some(parent.clone());
         self.chosen.add(&parent);
-        self.info(&format!(
-            "backup: written and verified ({} files, {} bytes)",
-            written.counts.files, written.counts.bytes
-        ));
+        self.info(
+            "backup",
+            "written and verified",
+            &[
+                ("files", written.counts.files.into()),
+                ("bytes", written.counts.bytes.into()),
+            ],
+        );
         Ok(serde_json::to_value(written).unwrap_or(Value::Null))
     }
 
@@ -232,7 +237,7 @@ impl Safety {
         .map_err(|e| format!("The backup no longer checks out: {e}"))?;
         let pending = restore::stage(&self.paths, &checked)?;
         *lock(&self.checked) = None;
-        self.info("restore: staged for the next start");
+        self.info("restore", "staged for the next start", &[]);
         Ok(pending)
     }
 
@@ -240,7 +245,7 @@ impl Safety {
         let _busy = self.try_busy()?;
         let had = restore::cancel(&self.paths)?;
         if had {
-            self.info("restore: the staged restore was cancelled");
+            self.info("restore", "staged restore cancelled", &[]);
         }
         Ok(had)
     }
@@ -275,7 +280,7 @@ impl Safety {
 
     pub fn trash_empty(&self, confirm: &str) -> Result<Value, String> {
         let n = self.stores.trash.empty(confirm)?;
-        self.info(&format!("trash: emptied ({n} chats)"));
+        self.info("trash", "emptied", &[("chats", n.into())]);
         Ok(json!({ "deleted": n }))
     }
 }

@@ -3,6 +3,7 @@
 
 use super::request::{chars_of_extra, chars_of_history, compose_system_prompt, developer_lines};
 use super::{ChatService, Sink, TurnGuard, TurnPlan, ask, en_gb, js_len, message_json, summary_of};
+use crate::applog;
 use crate::chat::request_record::{self, RequestRecord, Round};
 use crate::dev::tools::{self as dev_tools, js_slice};
 use crate::settings::service::Setup;
@@ -148,26 +149,28 @@ impl ChatService {
         let rate = s
             .decode_tokens_per_sec
             .map_or_else(|| "-".to_owned(), |r| format!("{r:.1}"));
-        let failure = outcome
-            .error
-            .as_ref()
-            .map(|e| format!(" error_kind={:?}", e.kind))
-            .unwrap_or_default();
-        let line = format!(
-            "chat turn: chat={chat_id} model={model} finish={:?} wall_ms={wall_ms} ttft_ms={} total_ms={} load_ms={} prompt_eval_ms={} eval_ms={} prompt_tokens={} output_tokens={} tokens_per_sec={rate}{failure}",
-            outcome.reason,
-            n(s.time_to_first_token_ms),
-            n(s.total_ms),
-            n(s.load_ms),
-            n(s.prompt_eval_ms),
-            n(s.eval_ms),
-            n(s.prompt_tokens),
-            n(s.output_tokens),
-        );
+        let mut fields: Vec<(&str, applog::Value)> = vec![
+            ("chat", chat_id.into()),
+            ("model", model.into()),
+            ("finish", format!("{:?}", outcome.reason).into()),
+            ("wall_ms", wall_ms.into()),
+            ("ttft_ms", n(s.time_to_first_token_ms).into()),
+            ("total_ms", n(s.total_ms).into()),
+            ("load_ms", n(s.load_ms).into()),
+            ("prompt_eval_ms", n(s.prompt_eval_ms).into()),
+            ("eval_ms", n(s.eval_ms).into()),
+            ("prompt_tokens", n(s.prompt_tokens).into()),
+            ("output_tokens", n(s.output_tokens).into()),
+            ("tokens_per_sec", rate.into()),
+        ];
+        // For a failure only its kind, never its message (it can quote the prompt).
+        if let Some(e) = &outcome.error {
+            fields.push(("error_kind", format!("{:?}", e.kind).into()));
+        }
         if outcome.reason == FinishReason::Failed {
-            log.warn(&line);
+            log.warn("chat", "turn", &fields);
         } else {
-            log.info(&line);
+            log.info("chat", "turn", &fields);
         }
     }
 
@@ -494,7 +497,14 @@ impl ChatService {
                 let text = format!("Could not save the reply in chat {}: {e}", run.chat_id);
                 eprintln!("{text}");
                 if let Some(log) = &self.log {
-                    log.error(&text);
+                    log.error(
+                        "chat",
+                        "reply not saved",
+                        &[
+                            ("chat", run.chat_id.as_str().into()),
+                            ("error", applog::text(&e)),
+                        ],
+                    );
                 }
                 // The page keeps the reply it has and shows why it was not saved (S1a; it
                 // used to wait and then say only "interrupted").

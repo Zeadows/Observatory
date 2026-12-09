@@ -77,7 +77,8 @@ export function attrAllowed(tag, name, value, svg = false) {
   if (typeof value !== 'string' || value.length > 100_000) return false;
   if (name === 'style') return cssTextLooksSafe(value);
   // Trim only what the browser's address reader trims (control characters and spaces), not &nbsp; etc.
-  if (!svg && tag === 'img' && name === 'src') return DATA_IMAGE.test(value.replace(/^[\u0000- ]+|[\u0000- ]+$/g, ''));
+  // By hand: `/[\u0000- ]+$/g` restarted at every space of a long inner run (quadratic).
+  if (!svg && tag === 'img' && name === 'src') return DATA_IMAGE.test(trimControlsAndSpaces(value));
   if (!svg && tag === 'input' && name === 'type') return INPUT_TYPES.has(value.trim().toLowerCase());
   if (!svg && tag === 'meta') {
     if (name === 'charset') return /^utf-8$/i.test(value);
@@ -89,8 +90,18 @@ export function attrAllowed(tag, name, value, svg = false) {
   // hide "url(" from the check below) and none of the functions that take an address.
   if ((svg || tag === 'svg') && (/\\|\/\*/.test(value) || BLOCKED_FUNCTIONS.test(value))) return false;
   // Anything else must not reference an address: url(...) only as url(#id) (SVG paint and clip references).
-  if (/url\s*\(/i.test(value)) return svg && /^\s*url\(\s*(["']?)#[A-Za-z_][\w.-]{0,100}\1\s*\)\s*[\w\s]*$/.test(value);
+  // (`\)[\w\s]*$`, not `\)\s*[\w\s]*$`: the two overlapping runs were quadratic; same matches.)
+  if (/url\s*\(/i.test(value)) return svg && /^\s*url\(\s*(["']?)#[A-Za-z_][\w.-]{0,100}\1\s*\)[\w\s]*$/.test(value);
   return true;
+}
+
+/** `value` without leading and trailing control characters and spaces (U+0000–U+0020). */
+function trimControlsAndSpaces(value) {
+  let s = 0;
+  let e = value.length;
+  while (s < e && value.charCodeAt(s) <= 32) s++;
+  while (e > s && value.charCodeAt(e - 1) <= 32) e--;
+  return value.slice(s, e);
 }
 
 /**

@@ -1,16 +1,24 @@
 //! Small file-system facts the path rules need that stable `std` does not give on Windows:
 //! a file's hard-link count, and its attribute bits (hidden, system, link, cloud placeholder).
 //!
-//! Everything here reads metadata only; nothing opens a file for writing or follows a link.
+//! Nothing here opens a file for writing or follows a link.
+//!
+//! Review 2026-12-09 (03 F6, R8): [`open_no_follow`] opens a path ONCE without following a link
+//! in its last part and reports what the open handle really is (attributes, link count, size
+//! and its final path as Windows resolved it). Callers check that, then read through the same
+//! handle, so nothing can be swapped between the check and the read. [`list_dir`] lists a
+//! folder from its open handle in the same way.
 
-use std::fs::Metadata;
+use std::fs::{File, Metadata};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 #[cfg(windows)]
 const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 #[cfg(windows)]
@@ -19,6 +27,26 @@ const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
 const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x4_0000;
 #[cfg(windows)]
 const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+
+/// Any reparse point (symbolic link, junction, cloud file), from raw attribute bits.
+#[cfg(windows)]
+fn attrs_link(attributes: u32) -> bool {
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(windows)]
+fn attrs_hidden_or_system(attributes: u32) -> bool {
+    attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
+}
+
+#[cfg(windows)]
+fn attrs_offline(attributes: u32) -> bool {
+    attributes
+        & (FILE_ATTRIBUTE_OFFLINE
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+        != 0
+}
 
 /// A symbolic link, a junction or any other reparse point (Windows), or a symlink elsewhere.
 /// `meta` must come from `symlink_metadata` (it must not follow the link).
@@ -29,7 +57,7 @@ pub fn is_link(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        attrs_link(meta.file_attributes())
     }
     #[cfg(not(windows))]
     {
@@ -42,7 +70,7 @@ pub fn is_hidden_or_system(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
+        attrs_hidden_or_system(meta.file_attributes())
     }
     #[cfg(not(windows))]
     {
@@ -56,11 +84,7 @@ pub fn is_offline(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        meta.file_attributes()
-            & (FILE_ATTRIBUTE_OFFLINE
-                | FILE_ATTRIBUTE_RECALL_ON_OPEN
-                | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
-            != 0
+        attrs_offline(meta.file_attributes())
     }
     #[cfg(not(windows))]
     {
@@ -83,12 +107,111 @@ pub fn hard_link_count(path: &Path) -> io::Result<u64> {
     }
 }
 
+/// A path opened once, and what the open handle really is.
+pub struct Opened {
+    pub file: File,
+    /// The path Windows resolved for the handle (long names, no `\\?\` prefix).
+    pub final_path: PathBuf,
+    /// The item is itself a link or other reparse point (opened as itself, not followed).
+    pub link: bool,
+    pub dir: bool,
+    pub hidden_or_system: bool,
+    pub offline: bool,
+    /// Hard links (names) of the item.
+    pub links: u64,
+    pub size: u64,
+}
+
+/// One entry of a folder listed from the folder's handle. Nothing is opened or followed.
+pub struct DirEntryInfo {
+    pub name: String,
+    pub link: bool,
+    pub dir: bool,
+    pub hidden_or_system: bool,
+    pub offline: bool,
+    pub size: u64,
+}
+
+impl DirEntryInfo {
+    /// Links, hidden or system items and cloud placeholders: never shown or read.
+    pub fn is_private(&self) -> bool {
+        self.link || self.hidden_or_system || self.offline
+    }
+}
+
+/// Opens `path` for reading without following a link in its LAST part (a link there is opened
+/// as itself and reported as `link`). Folders open too. Earlier parts are resolved by Windows,
+/// which is why callers compare [`Opened::final_path`] with what they expected. A network
+/// location comes back as an error.
+pub fn open_no_follow(path: &Path) -> io::Result<Opened> {
+    #[cfg(windows)]
+    {
+        windows::open_no_follow(path)
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+            return Err(io::Error::other("a link"));
+        }
+        let file = File::open(path)?;
+        let meta = file.metadata()?;
+        Ok(Opened {
+            final_path: std::fs::canonicalize(path)?,
+            link: false,
+            dir: meta.is_dir(),
+            hidden_or_system: false,
+            offline: false,
+            links: meta.nlink(),
+            size: meta.len(),
+            file,
+        })
+    }
+}
+
+/// The entries of the folder open as `dir` (from [`open_no_follow`]), read from its handle.
+/// `.` and `..` are left out.
+pub fn list_dir(dir: &Opened) -> io::Result<Vec<DirEntryInfo>> {
+    #[cfg(windows)]
+    {
+        windows::list_dir(&dir.file)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(&dir.final_path)? {
+            let e = e?;
+            let meta = std::fs::symlink_metadata(e.path())?;
+            out.push(DirEntryInfo {
+                name: e.file_name().to_string_lossy().into_owned(),
+                link: meta.file_type().is_symlink(),
+                dir: meta.is_dir(),
+                hidden_or_system: false,
+                offline: false,
+                size: meta.len(),
+            });
+        }
+        Ok(out)
+    }
+}
+
 #[cfg(windows)]
 mod windows {
-    use std::fs::File;
+    use super::{DirEntryInfo, Opened};
+    use std::fs::{File, OpenOptions};
     use std::io;
+    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    /// `FILE_INFO_BY_HANDLE_CLASS`: `FileFullDirectoryInfo`, `FileFullDirectoryRestartInfo`.
+    const FILE_FULL_DIRECTORY_INFO: i32 = 14;
+    const FILE_FULL_DIRECTORY_RESTART_INFO: i32 = 15;
+    const ERROR_NO_MORE_FILES: i32 = 18;
 
     /// `BY_HANDLE_FILE_INFORMATION` (fileapi.h): thirteen 32-bit fields.
     #[repr(C)]
@@ -112,12 +235,21 @@ mod windows {
             file: *mut core::ffi::c_void,
             info: *mut ByHandleFileInformation,
         ) -> i32;
+        fn GetFinalPathNameByHandleW(
+            file: *mut core::ffi::c_void,
+            path: *mut u16,
+            len: u32,
+            flags: u32,
+        ) -> u32;
+        fn GetFileInformationByHandleEx(
+            file: *mut core::ffi::c_void,
+            class: i32,
+            info: *mut core::ffi::c_void,
+            size: u32,
+        ) -> i32;
     }
 
-    pub fn link_count(path: &Path) -> io::Result<u64> {
-        // Read access only; std opens files without FILE_FLAG_OPEN_REPARSE_POINT, which is why
-        // the caller checks for links first.
-        let file = File::open(path)?;
+    fn info(file: &File) -> io::Result<ByHandleFileInformation> {
         let mut info = ByHandleFileInformation::default();
         // SAFETY: `file` is an open handle for the duration of the call and `info` is a valid,
         // correctly sized and aligned `BY_HANDLE_FILE_INFORMATION` the call writes into.
@@ -125,7 +257,178 @@ mod windows {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(u64::from(info.number_of_links))
+        Ok(info)
+    }
+
+    pub fn link_count(path: &Path) -> io::Result<u64> {
+        // Read access only; std opens files without FILE_FLAG_OPEN_REPARSE_POINT, which is why
+        // the caller checks for links first.
+        let file = File::open(path)?;
+        Ok(u64::from(info(&file)?.number_of_links))
+    }
+
+    /// The handle's path as Windows resolved it (normalised, with a drive letter), without the
+    /// `\\?\` prefix. A network location is an error.
+    fn final_path(file: &File) -> io::Result<PathBuf> {
+        let mut buf = vec![0u16; 512];
+        loop {
+            let len = u32::try_from(buf.len()).map_err(io::Error::other)?;
+            // SAFETY: `buf` is valid for `len` u16s and outlives the call; flags 0 means
+            // FILE_NAME_NORMALIZED | VOLUME_NAME_DOS. The call writes at most `len` units.
+            let n = unsafe {
+                GetFinalPathNameByHandleW(file.as_raw_handle(), buf.as_mut_ptr(), len, 0)
+            } as usize;
+            if n == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if n >= buf.len() {
+                // Too small: `n` is the size needed, including the terminating zero.
+                buf.resize(n + 1, 0);
+                continue;
+            }
+            let s = String::from_utf16_lossy(&buf[..n]);
+            let Some(rest) = s.strip_prefix(r"\\?\") else {
+                return Err(io::Error::other("an unexpected kind of path"));
+            };
+            if rest
+                .get(..4)
+                .is_some_and(|p| p.eq_ignore_ascii_case(r"UNC\"))
+            {
+                return Err(io::Error::other("a network location"));
+            }
+            return Ok(PathBuf::from(rest));
+        }
+    }
+
+    pub fn open_no_follow(path: &Path) -> io::Result<Opened> {
+        // Read only. Others may read and write, but not delete or rename the item while it is
+        // open, so its checked path stays its path until the handle is closed.
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        let i = info(&file)?;
+        let a = i.attributes;
+        Ok(Opened {
+            final_path: final_path(&file)?,
+            link: super::attrs_link(a),
+            dir: a & super::FILE_ATTRIBUTE_DIRECTORY != 0,
+            hidden_or_system: super::attrs_hidden_or_system(a),
+            offline: super::attrs_offline(a),
+            links: u64::from(i.number_of_links),
+            size: (u64::from(i.file_size_high) << 32) | u64::from(i.file_size_low),
+            file,
+        })
+    }
+
+    fn u32_at(b: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+    }
+
+    /// The folder's entries from its handle (`FILE_FULL_DIR_INFO` records, read by offset).
+    pub fn list_dir(dir: &File) -> io::Result<Vec<DirEntryInfo>> {
+        // u64 storage keeps the buffer 8-byte aligned, as the call requires.
+        let mut store = vec![0u64; 8 * 1024];
+        let bytes_len = store.len() * 8;
+        let size = u32::try_from(bytes_len).map_err(io::Error::other)?;
+        let mut out = Vec::new();
+        let mut class = FILE_FULL_DIRECTORY_RESTART_INFO;
+        loop {
+            // SAFETY: `store` is a writable, 8-byte aligned buffer of `size` bytes that outlives
+            // the call; `dir` is an open folder handle with read (list) access.
+            let ok = unsafe {
+                GetFileInformationByHandleEx(
+                    dir.as_raw_handle(),
+                    class,
+                    store.as_mut_ptr().cast(),
+                    size,
+                )
+            };
+            if ok == 0 {
+                let e = io::Error::last_os_error();
+                if e.raw_os_error() == Some(ERROR_NO_MORE_FILES) {
+                    return Ok(out);
+                }
+                return Err(e);
+            }
+            class = FILE_FULL_DIRECTORY_INFO;
+            // SAFETY: the same initialised buffer viewed as bytes; u8 has no alignment or
+            // validity requirements, and no mutable borrow of `store` is alive.
+            let b: &[u8] =
+                unsafe { std::slice::from_raw_parts(store.as_ptr().cast::<u8>(), bytes_len) };
+            let mut at = 0usize;
+            loop {
+                // next u32 (0), index u32 (4), four times i64 (8..40), size i64 (40),
+                // allocation i64 (48), attributes u32 (56), name bytes u32 (60), EA u32 (64),
+                // name (68).
+                if at + 68 > b.len() {
+                    return Err(io::Error::other("a folder listing record is cut short"));
+                }
+                let next = u32_at(b, at) as usize;
+                let size = u64::from(u32_at(b, at + 40)) | (u64::from(u32_at(b, at + 44)) << 32);
+                let a = u32_at(b, at + 56);
+                let name_len = u32_at(b, at + 60) as usize;
+                let start = at + 68;
+                if start + name_len > b.len() || !name_len.is_multiple_of(2) {
+                    return Err(io::Error::other("a folder listing record is cut short"));
+                }
+                let units: Vec<u16> = b[start..start + name_len]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_le_bytes(*c))
+                    .collect();
+                let name = String::from_utf16_lossy(&units);
+                if name != "." && name != ".." {
+                    out.push(DirEntryInfo {
+                        name,
+                        link: super::attrs_link(a),
+                        dir: a & super::FILE_ATTRIBUTE_DIRECTORY != 0,
+                        hidden_or_system: super::attrs_hidden_or_system(a),
+                        offline: super::attrs_offline(a),
+                        size,
+                    });
+                }
+                if next == 0 {
+                    break;
+                }
+                at += next;
+            }
+        }
+    }
+}
+
+/// Whether `path` is on a drive letter mapped to a network share (`GetDriveTypeW` reports
+/// `DRIVE_REMOTE`), such as `Z:\` mapped to `\\server\share`. Review 07 G4: typed folders must
+/// not reach the network. Asking for the drive type reads the local drive table only; it does
+/// not connect to the share. Paths without a drive letter answer false (the caller refuses
+/// those by their text).
+pub fn is_network_drive(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        const DRIVE_REMOTE: u32 = 4;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetDriveTypeW(root: *const u16) -> u32;
+        }
+        let text = path.as_os_str().encode_wide().take(2).collect::<Vec<u16>>();
+        let [letter, colon] = text[..] else {
+            return false;
+        };
+        let is_letter = char::from_u32(u32::from(letter)).is_some_and(|c| c.is_ascii_alphabetic());
+        if !is_letter || colon != u16::from(b':') {
+            return false;
+        }
+        let root = [letter, colon, u16::from(b'\\'), 0];
+        // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call.
+        unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
     }
 }
 
@@ -143,24 +446,10 @@ pub fn free_space(path: &Path) -> Option<u64> {
     }
 }
 
-/// Whether `path` is on a network drive (a mapped letter: `GetDriveTypeW` says
-/// `DRIVE_REMOTE`). UNC paths are refused before this is asked.
-pub fn is_network_drive(path: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        windows_space::is_remote(path)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = path;
-        false
-    }
-}
-
 #[cfg(windows)]
 mod windows_space {
     use std::os::windows::ffi::OsStrExt;
-    use std::path::{Component, Path};
+    use std::path::Path;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -170,7 +459,6 @@ mod windows_space {
             total: *mut u64,
             total_free: *mut u64,
         ) -> i32;
-        fn GetDriveTypeW(root: *const u16) -> u32;
     }
 
     fn wide(p: &Path) -> Vec<u16> {
@@ -186,17 +474,5 @@ mod windows_space {
         // are valid, aligned u64s the call writes into.
         let ok = unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut free, &mut total, &mut all_free) };
         (ok != 0).then_some(free)
-    }
-
-    pub fn is_remote(path: &Path) -> bool {
-        const DRIVE_REMOTE: u32 = 4;
-        let Some(Component::Prefix(prefix)) = path.components().next() else {
-            return false;
-        };
-        let mut root = prefix.as_os_str().to_owned();
-        root.push("\\");
-        let w = wide(Path::new(&root));
-        // SAFETY: `w` is a NUL-terminated UTF-16 string alive for the call.
-        unsafe { GetDriveTypeW(w.as_ptr()) == DRIVE_REMOTE }
     }
 }

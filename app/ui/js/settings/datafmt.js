@@ -33,7 +33,11 @@ export function folderText(folder) {
  * "C:\data\settings.json" → "C:\data", "C:\settings.json" → "C:\". Null when there is none.
  */
 export function parentFolder(path) {
-  const p = String(path ?? '').replace(/[\\/]+$/, '');
+  // Trailing separators dropped by hand (`/[\\/]+$/` is quadratic on a long inner run).
+  const raw = String(path ?? '');
+  let end = raw.length;
+  while (end > 0 && (raw[end - 1] === '\\' || raw[end - 1] === '/')) end--;
+  const p = raw.slice(0, end);
   const at = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
   if (at < 0) return null;
   const parent = p.slice(0, at);

@@ -308,6 +308,13 @@ pub(crate) fn public_with_refused(settings: &Settings) -> Value {
         }
     }
     let (_, refused) = crate::dev::policy::split_allowed(&stored_folders(settings));
+    // Review 03 F7/R9 (stage S2a): the page's one source for "is Developer mode on".
+    if let Some(o) = v.as_object_mut() {
+        o.insert(
+            "developer".to_owned(),
+            crate::dev::policy::developer_state(settings.mode(), &stored_folders(settings)),
+        );
+    }
     // Only when there are some, so the usual reply is unchanged.
     if !refused.is_empty()
         && let Some(o) = v.as_object_mut()

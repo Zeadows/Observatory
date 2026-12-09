@@ -79,6 +79,19 @@ impl Fault {
         )
     }
 
+    /// Writes the fault as a structured, redacted log line (D19): `app startup fault: kind=…
+    /// title=… path=… detail=…`.
+    pub fn log_to(&self, logger: &Logger, level: crate::applog::Level) {
+        use crate::applog::{Value, path, text};
+        let mut fields: Vec<(&str, Value)> =
+            vec![("kind", self.kind.into()), ("title", text(&self.title))];
+        if let Some(p) = &self.path {
+            fields.push(("path", path(Path::new(p))));
+        }
+        fields.push(("detail", text(&self.detail)));
+        logger.event(level, "app", "startup fault", &fields);
+    }
+
     /// One log line (no file contents, only the kind, the sentence and the path).
     pub fn log_line(&self) -> String {
         match &self.path {
@@ -455,9 +468,8 @@ pub fn start(
             manifest::MIGRATIONS,
         ))
     {
-        let fault = Fault::data(n.title, n.detail);
-        logger.info(&fault.log_line());
-        status.warnings.push(fault);
+        // Logged with the other warnings once the app has started (main.rs).
+        status.warnings.push(Fault::data(n.title, n.detail));
     }
     match check_folders(&paths) {
         Ok(warnings) => status.warnings.extend(warnings),

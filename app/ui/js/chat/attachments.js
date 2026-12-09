@@ -13,7 +13,7 @@
 import { chatIcon } from './view.js';
 import {
   MAX_FILE_BYTES, MAX_FILES, describe, isBig, fmtSize, detectFormat, fitImage, imageOutput, readingText,
-  progressPercent, visionNote, errorShort,
+  progressPercent, visionNote, errorShort, imageRefusal,
 } from './attachfmt.js';
 import { extractPdfText } from './pdftext.js';
 import { toast } from './dialog.js';
@@ -23,10 +23,17 @@ import { el } from '../dom.js';
 const THUMB_PX = 36;
 const bitmaps = new Map(); // upload id → Promise<ImageBitmap>
 
-/** The image the core keeps for `id`, decoded once per session. */
+/**
+ * The image the core keeps for `id`, decoded once per session. The core checks its size
+ * before handing it over; the page checks the header again before decoding.
+ */
 function bitmapFor(api, id) {
   if (!bitmaps.has(id)) {
-    const p = api.uploadImage(id).then((bytes) => createImageBitmap(new Blob([bytes])));
+    const p = api.uploadImage(id).then((bytes) => {
+      const refusal = imageRefusal(new Uint8Array(bytes));
+      if (refusal) throw new Error(refusal);
+      return createImageBitmap(new Blob([bytes]));
+    });
     p.catch(() => bitmaps.delete(id));
     bitmaps.set(id, p);
   }
@@ -57,11 +64,18 @@ function readAsBase64(blob) {
   });
 }
 
-/** Decodes any image the browser can open and re-encodes it as PNG or JPEG, shrunk if large. */
+/**
+ * Decodes a PNG, JPEG, WebP or GIF and re-encodes it as PNG or JPEG, shrunk if large. Its size
+ * is read from the header first, and an unreadable header or one over 40 megapixels is refused
+ * before anything is decoded (review 07 G2). The caller has already checked the 20 MiB cap.
+ */
 async function prepareImage(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const refusal = imageRefusal(bytes);
+  if (refusal) throw new Error(refusal);
   let bitmap;
   try {
-    bitmap = await createImageBitmap(file);
+    bitmap = await createImageBitmap(new Blob([bytes]));
   } catch {
     throw new Error('This image type can’t be opened here. PNG, JPEG, WebP and GIF work.');
   }

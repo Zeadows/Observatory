@@ -281,7 +281,7 @@ fn odd_text(s: &str) -> Option<String> {
 }
 
 /// A device or verbatim path (`\\?\`, `\\.\`) or a network path (`\\server`, `//server`).
-fn is_unc_like(s: &str) -> bool {
+pub(crate) fn is_unc_like(s: &str) -> bool {
     s.starts_with("\\\\") || s.starts_with("//") || s.starts_with("\\/") || s.starts_with("/\\")
 }
 
@@ -574,6 +574,96 @@ pub(crate) fn check_real_parts(real: &Path, root: &Path) -> Result<(), Refused> 
     Ok(())
 }
 
+// ---------- opening once, then checking the handle (review 2026-12-09, 03 F6 / R8) ----------
+//
+// `resolve_allowed` checks a path by name. Opening that name later could land somewhere else if
+// a folder on the way was swapped for a junction in between. So every read in `dev/` opens the
+// path ONCE ([`open_exact`] / [`open_allowed`]), checks what the open handle really is (its
+// final path, its attributes and its link count) and reads through that same handle.
+
+/// Why a path could not be opened for reading.
+#[derive(Debug)]
+pub enum OpenFail {
+    Refused(Refused),
+    Io(std::io::Error),
+}
+
+impl From<Refused> for OpenFail {
+    fn from(r: Refused) -> Self {
+        Self::Refused(r)
+    }
+}
+
+/// Opens `logical` once without following a link in its last part, and refuses it unless the
+/// open handle IS that path: not a link or cloud placeholder, and with a final path equal to
+/// `logical` (ignoring case). A folder on the way swapped for a junction gives a different
+/// final path, so it is refused.
+pub fn open_exact(logical: &Path) -> Result<win_fs::Opened, OpenFail> {
+    let opened = win_fs::open_no_follow(logical).map_err(OpenFail::Io)?;
+    if opened.link {
+        return Err(Refused::new(format!(
+            "Refused: {} is a link (shortcut); links are never followed.",
+            logical.display()
+        ))
+        .into());
+    }
+    if opened.offline {
+        return Err(Refused::new(format!(
+            "Refused: {} is stored online (a cloud placeholder), so it is never read.",
+            logical.display()
+        ))
+        .into());
+    }
+    if key(&opened.final_path) != key(logical) {
+        return Err(Refused::new(format!(
+            "Refused: {} is reached through a link, so it is never read.",
+            logical.display()
+        ))
+        .into());
+    }
+    Ok(opened)
+}
+
+/// [`open_exact`] for a path [`resolve_allowed`] accepted, plus the folder rules again on the
+/// handle's final path: inside the allowed folder, and no secret, hidden or linked part.
+pub fn open_allowed(place: &Allowed) -> Result<win_fs::Opened, OpenFail> {
+    #[cfg(test)]
+    run_after_resolve_hook();
+    let opened = open_exact(&place.abs)?;
+    let real = &opened.final_path;
+    if !is_within(real, &place.root) {
+        return Err(Refused::new(format!(
+            "Refused: {} is outside the allowed folders.",
+            place.abs.display()
+        ))
+        .into());
+    }
+    if opened.hidden_or_system && key(real) != key(&place.root) {
+        return Err(Refused::new(format!(
+            "Refused: {} is a hidden or system item, so it is never read.",
+            place.abs.display()
+        ))
+        .into());
+    }
+    check_real_parts(real, &place.root)?;
+    Ok(opened)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test hook: runs once between `resolve_allowed` and the open in [`open_allowed`], so a
+    /// test can swap a folder for a junction in exactly that window.
+    pub static AFTER_RESOLVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_after_resolve_hook() {
+    if let Some(f) = AFTER_RESOLVE.with(|h| h.borrow_mut().take()) {
+        f();
+    }
+}
+
 // ---------- stored folders, checked again (security review 2026-12-09) ----------
 
 /// A stored allowed folder that the rules refuse, with the reason.
@@ -610,4 +700,37 @@ pub fn split_allowed(stored: &[String]) -> (Vec<String>, Vec<RefusedFolder>) {
 /// The stored folders that may be used (see [`split_allowed`]).
 pub fn usable_folders(stored: &[String]) -> Vec<String> {
     split_allowed(stored).0
+}
+
+/// Developer mode as the core decides it, sent with every settings reply as `developer`, so the
+/// page has one source (review 03 F7/R9, 07 G10): the composer bar, its folder chips, the empty
+/// chat screen and Settings › Developer all render this instead of the stored list.
+///
+/// - `requested`: the mode switch is on Developer.
+/// - `usableFolders`: the stored folders the rules accept, the only ones a turn may read
+///   (the same rule as `resolve_setup`).
+/// - `refusedCount`: stored folders the rules refuse (named in `refusedFolders`).
+/// - `active`: a turn would run file lookups if the model can use tools; the page adds the
+///   model's tool support from `models_details`, which the core also answers.
+/// - `reason`: `"chat"`, `"noFolders"`, `"refusedFolders"` (every stored folder is refused)
+///   or `"on"`.
+pub fn developer_state(mode: &str, stored: &[String]) -> serde_json::Value {
+    let (usable, refused) = split_allowed(stored);
+    let requested = mode == "developer";
+    let reason = if !requested {
+        "chat"
+    } else if !usable.is_empty() {
+        "on"
+    } else if refused.is_empty() {
+        "noFolders"
+    } else {
+        "refusedFolders"
+    };
+    serde_json::json!({
+        "requested": requested,
+        "active": requested && !usable.is_empty(),
+        "reason": reason,
+        "usableFolders": usable,
+        "refusedCount": refused.len(),
+    })
 }

@@ -224,8 +224,8 @@ export function startDevBar({ settings, formEl, headTools, tray, details, busy }
   bar.append(head, noteEl);
   formEl.prepend(bar);
   add.addEventListener('click', async () => {
-    const s = settings.current;
-    if ((s?.allowedFolders ?? []).length >= MAX_FOLDERS) {
+    const st = devState(settings.current, null);
+    if (st.folders.length + st.refused >= MAX_FOLDERS) {
       toast(`Up to ${MAX_FOLDERS} folders.`, { kind: 'error' });
       return;
     }
@@ -257,14 +257,14 @@ export function startDevBar({ settings, formEl, headTools, tray, details, busy }
     }
     setHidden(bar, !st.developer);
     if (!st.developer) return;
-    const key = st.folders.join('\n');
+    const key = `${st.refused}\n${st.folders.join('\n')}`;
     if (key !== chipsKey) {
       chipsKey = key;
-      chips.replaceChildren(...(st.folders.length ? st.folders.map(folderChip) : [el('span', 'dev-none', 'no folders yet')]));
+      chips.replaceChildren(...(st.folders.length ? st.folders.map(folderChip) : [el('span', 'dev-none', st.refused ? 'no usable folders' : 'no folders yet')]));
     }
     chips.title = folderChipsTitle(s);
     setHidden(browse, !st.folders.length);
-    add.disabled = st.folders.length >= MAX_FOLDERS;
+    add.disabled = st.folders.length + st.refused >= MAX_FOLDERS; // the core counts refused ones too
     setHidden(noteEl, !st.note);
     if (st.note) {
       setText(noteEl, st.note);

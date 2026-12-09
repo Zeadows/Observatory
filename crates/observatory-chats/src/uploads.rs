@@ -130,30 +130,47 @@ fn be32(bytes: &[u8], at: usize) -> Option<u64> {
 }
 
 /// LOCAL's `imageSize`: `(width, height)` from a PNG's IHDR or a JPEG's first SOF marker, or
-/// `None` when the header cannot be read.
+/// `None` when the header cannot be read. Callers refuse a picture whose size is `None`
+/// (review 07 G2: fail closed).
+///
+/// JPEG markers may be preceded by any number of `0xFF` fill bytes, and the standalone markers
+/// (TEM, RST0–7) carry no length; both are allowed, as the standard says. Anything else where a
+/// marker should be, a scan or the end before a frame header, or a zero width or height reads
+/// as `None`. The same rule runs in the page (`imageHeaderSize` in `ui/js/chat/attachfmt.js`).
 pub fn image_size(bytes: &[u8], format: Format) -> Option<(u64, u64)> {
-    match format {
-        Format::Png if bytes.get(12..16) == Some(b"IHDR") => {
-            Some((be32(bytes, 16)?, be32(bytes, 20)?))
-        }
+    let size = match format {
+        Format::Png if bytes.get(12..16) == Some(b"IHDR") => (be32(bytes, 16)?, be32(bytes, 20)?),
         Format::Jpeg => {
             let mut i = 2usize;
-            while i + 9 < bytes.len() {
-                if bytes[i] != 0xff {
+            loop {
+                if *bytes.get(i)? != 0xff {
                     return None;
                 }
-                let marker = bytes[i + 1];
-                let len = be16(bytes, i + 2)? as usize;
+                while bytes.get(i) == Some(&0xff) {
+                    i += 1;
+                }
+                let marker = *bytes.get(i)?;
+                i += 1;
+                if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+                    continue;
+                }
+                if matches!(marker, 0x00 | 0xd8 | 0xd9 | 0xda) {
+                    return None;
+                }
+                let len = be16(bytes, i)? as usize;
+                if len < 2 {
+                    return None;
+                }
                 // SOF0..SOF15 except DHT (C4), JPG (C8) and DAC (CC).
                 if (0xc0..=0xcf).contains(&marker) && ![0xc4, 0xc8, 0xcc].contains(&marker) {
-                    return Some((be16(bytes, i + 7)?, be16(bytes, i + 5)?));
+                    break (be16(bytes, i + 5)?, be16(bytes, i + 3)?);
                 }
-                i += 2 + len;
+                i += len;
             }
-            None
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    (size.0 > 0 && size.1 > 0).then_some(size)
 }
 
 /// LOCAL's `decodeText`: valid UTF-8 (a byte order mark is dropped), or UTF-16 with a byte

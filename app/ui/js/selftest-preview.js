@@ -10,9 +10,13 @@
 // 3. LOCAL's sanitiser corpus (tests/manual/preview-isolation.js) through the real browser
 //    parser and the core's check, with every address pointed at the canary.
 // 4. A hostile page opened through the real Preview panel while the canary listens.
+// 5. Workers (review 03 F5): js/selftest-worker.js, served with the same strict CSP as pdf.js's
+//    worker, tries eval and the network; then pdf.js reads two generated PDFs (one needs CJK
+//    CMaps its worker fetches) to show text extraction still works under that policy.
 
 import { sanitizePreview } from './chat/preview-sanitize.js';
 import { openPreview } from './chat/preview.js';
+import { extractPdfText } from './chat/pdftext.js';
 import { chatApi } from './chat/api.js';
 import { $ } from './dom.js';
 
@@ -162,9 +166,91 @@ async function previewSteps({ tauri, mode }) {
   return out;
 }
 
-/** Runs both and returns { preview, side_chat } for the report. */
+// ---- 5. workers run under their own strict CSP (review 03 F5) -------------------------------
+
+/**
+ * A one-page PDF built here (no file on disk): `text` in Helvetica, and when `cjk` is set, a
+ * second line in a CJK font whose encoding forces pdf.js's worker to fetch two CMaps.
+ */
+function samplePdf(text, cjk) {
+  const content = `BT /F1 12 Tf 10 60 Td (${text}) Tj ET${cjk ? ` BT /F2 12 Tf 10 30 Td <${cjk}> Tj ET` : ''}`;
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] /Resources << /Font << /F1 4 0 R${cjk ? ' /F2 6 0 R' : ''} >> >> /Contents 5 0 R >>`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+  ];
+  if (cjk) {
+    objects.push(
+      '<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-H /DescendantFonts [7 0 R] >>',
+      '<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> /FontDescriptor 8 0 R >>',
+      '<< /Type /FontDescriptor /FontName /STSong-Light /Flags 6 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 80 >>',
+    );
+  }
+  let pdf = '%PDF-1.4\n';
+  const offsets = objects.map((body, i) => {
+    const at = pdf.length;
+    pdf += `${i + 1} 0 obj\n${body}\nendobj\n`;
+    return at;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const at of offsets) pdf += `${String(at).padStart(10, '0')} 00000 n \n`;
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new TextEncoder().encode(pdf);
+}
+
+/** The probe worker's report (js/selftest-worker.js), or { error }. */
+function workerProbe(canary) {
+  return new Promise((resolve) => {
+    let worker;
+    const timer = setTimeout(() => {
+      worker?.terminate();
+      resolve({ error: 'the probe worker never answered' });
+    }, 8000);
+    try {
+      worker = new Worker('/js/selftest-worker.js', { type: 'module' });
+    } catch (err) {
+      clearTimeout(timer);
+      resolve({ error: `the probe worker did not start: ${err?.message ?? err}` });
+      return;
+    }
+    worker.addEventListener('message', (e) => {
+      clearTimeout(timer);
+      worker.terminate();
+      resolve(e.data);
+    });
+    worker.addEventListener('error', (e) => {
+      clearTimeout(timer);
+      worker.terminate();
+      resolve({ error: `the probe worker failed: ${e.message ?? 'no message'}` });
+    });
+    worker.postMessage({ canary });
+  });
+}
+
+/** The probe worker, then real PDF text extraction through pdf.js's own (now strict) worker. */
+async function workerSteps(mode) {
+  const out = {};
+  try {
+    out.probe = await workerProbe(`http://127.0.0.1:${mode.canary_port}`);
+    const latin = await extractPdfText(samplePdf('Observatory PDF probe', null), { timeoutMs: 20000 });
+    out.pdf_text = latin.text;
+    out.pdf_pages = latin.pages;
+    // "中文" in UCS-2: pdf.js needs UniGB-UCS2-H and Adobe-GB1-UCS2, which its worker fetches.
+    const cjk = await extractPdfText(samplePdf('CJK line follows', '4E2D6587'), { timeoutMs: 20000 });
+    out.pdf_cjk_text = cjk.text;
+  } catch (err) {
+    out.error = String(err?.message ?? err);
+  }
+  return out;
+}
+
+/** Runs the steps and returns { preview, side_chat } for the report (`preview.worker` too). */
 export async function runPreviewSelftest({ tauri, mode, waitFor, open }) {
   const side_chat = await sideSteps({ mode, waitFor, open });
   const preview = await previewSteps({ tauri, mode });
+  preview.worker = await workerSteps(mode);
   return { preview, side_chat };
 }

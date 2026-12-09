@@ -43,15 +43,24 @@ impl ChatState {
         // S3: finish or undo trash moves a crash cut short, and remove chats kept 30 days.
         let (recovered, purged) = service.trash().recover_and_purge(service.uploads());
         if recovered + purged > 0 {
-            applog::info(&format!(
-                "trash: {recovered} unfinished move(s) undone, {purged} chat(s) past 30 days removed"
-            ));
+            applog::event(
+                applog::Level::Info,
+                "trash",
+                "startup tidy",
+                &[
+                    ("moves_undone", recovered.into()),
+                    ("expired_removed", purged.into()),
+                ],
+            );
         }
         // The skills folder starts with LOCAL's starter skills (only when it does not exist).
         if let Err(e) = crate::skills::store::seed_starters(&paths.skills) {
-            applog::info(&format!(
-                "skills: could not create the starter skills ({e})"
-            ));
+            applog::event(
+                applog::Level::Warn,
+                "skills",
+                "starter skills not created",
+                &[("error", applog::text(e))],
+            );
         }
         Ok(Self(Arc::new(service)))
     }

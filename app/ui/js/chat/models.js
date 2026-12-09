@@ -79,6 +79,7 @@ export function startModelPicker(ctx) {
       ctx.renderMeter();
       tray.refresh();
       devBar.render();
+      ctx.syncEmpty(); // the empty screen follows the model's tool support too
     }
   }
 
