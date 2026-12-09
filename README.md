@@ -4,7 +4,8 @@ Observatory is a local-first AI workstation for Windows. It chats with the model
 [Ollama](https://ollama.com) and shows what your PC is doing while they run. Nothing leaves the
 machine: the app talks only to Ollama on `127.0.0.1`, and GPU telemetry is read-only.
 Direction: `docs/VISION.md`. Plan: `docs/ROADMAP.md`. Current state and next steps:
-`docs/HANDOFF.md`.
+`docs/HANDOFF.md`. How it fits together: `docs/ARCHITECTURE.md`. Adding a command:
+`docs/ADDING-A-COMMAND.md`. Releases: `docs/RELEASING.md`.
 
 The app is built with Tauri 2: a Rust core and a plain JavaScript page with no build step.
 
@@ -99,10 +100,11 @@ Each Tauri command must be listed in three places: `generate_handler!` in `main.
 
 ## The old egui app
 
-The repository root crate (`src/`, `tests/`) is the original egui app. It is frozen and will
-be removed later; see `docs/architecture/2026-12-09-egui-retirement.md`. It still builds and
-tests with the workspace (`cargo run --release --locked --offline` opens it). The new app
-already covers its telemetry.
+The original egui app (the former root crate) was retired on 2026-12-09; the repository root
+is now a virtual workspace, so always build with `-p observatory-app`. The egui code is kept on
+the branches `master` and `telemetry-stages-0-3` and at the tag `rollback/pre-egui-removal`. Its
+tests that guard the shared core moved to `crates/observatory-core/tests/`. See
+`docs/architecture/2026-12-09-egui-retirement.md`.
 
 ## Licence
 

@@ -1,4 +1,5 @@
-//! UI-independent core shared by every Observatory front end (the egui app and the Tauri app).
+//! UI-independent core of Observatory, used by the Tauri app (`app/src-tauri`). Its integration
+//! tests are in `tests/` (moved from the retired egui crate in stage S7a, 2026-12-09).
 //!
 //! - [`telemetry`]: native CPU/RAM sampling on an owned background thread.
 //! - [`gpu`]: read-only NVIDIA GPU readings from a supervised `nvidia-smi` loop.

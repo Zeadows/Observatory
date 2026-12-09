@@ -44,14 +44,33 @@ fn version_is_written_once_in_the_workspace() {
         version_line.trim(),
         format!("version = \"{}\"", env!("CARGO_PKG_VERSION"))
     );
-    for manifest in [
-        "Cargo.toml",
-        "crates/observatory-core/Cargo.toml",
-        "crates/observatory-ollama/Cargo.toml",
-        "crates/observatory-chats/Cargo.toml",
-        "app/src-tauri/Cargo.toml",
+    // The root is a virtual manifest (no [package]) since the egui crate was retired, so every
+    // crate is a workspace member. Check every member, read from the workspace itself, so a
+    // member added later is covered too.
+    assert!(
+        !workspace.contains("[package]"),
+        "the root Cargo.toml is a virtual workspace; a root crate would need checking here"
+    );
+    let members: Vec<&str> = workspace
+        .split("members = [")
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .expect("root Cargo.toml lists the workspace members")
+        .split(',')
+        .map(|m| m.trim().trim_matches('"'))
+        .filter(|m| !m.is_empty())
+        .collect();
+    for member in [
+        "crates/observatory-core",
+        "crates/observatory-ollama",
+        "crates/observatory-chats",
+        "app/src-tauri",
     ] {
-        let text = fs::read_to_string(root.join(manifest)).expect(manifest);
+        assert!(members.contains(&member), "{member} is a workspace member");
+    }
+    for member in members {
+        let manifest = format!("{member}/Cargo.toml");
+        let text = fs::read_to_string(root.join(&manifest)).expect(&manifest);
         let package = text
             .split("[package]")
             .nth(1)

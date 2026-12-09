@@ -1,7 +1,7 @@
-//! Unit tests for the pure display rules in `observatory::readings`.
+//! Unit tests for the pure display rules in `observatory_core::readings`.
 
-use observatory::readings::{Freshness, STALE_AFTER};
-use observatory::telemetry::Snapshot;
+use observatory_core::readings::{Freshness, STALE_AFTER};
+use observatory_core::telemetry::Snapshot;
 use std::time::{Duration, Instant};
 
 fn sampled(age: Duration, now: Instant) -> Snapshot {
@@ -52,7 +52,7 @@ fn freshness_descriptions() {
     );
 }
 
-use observatory::readings::{
+use observatory_core::readings::{
     BYTES_PER_GIB, DASH, cpu_percent, fill_fraction, format_gib, format_memory_usage,
     format_percent,
 };

@@ -1,7 +1,7 @@
 //! Deterministic sampler lifecycle tests (audit F1, F7, F8, F11). A scripted `Collector`
 //! replaces the hardware so ownership, shutdown, timing and locking can be checked exactly.
 
-use observatory::telemetry::{Collector, Sampler, Snapshot, SnapshotReader};
+use observatory_core::telemetry::{Collector, Sampler, Snapshot, SnapshotReader};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 

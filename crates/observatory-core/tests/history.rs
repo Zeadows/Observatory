@@ -1,14 +1,12 @@
-//! Roadmap M1: in-session metric history. Pure ring-buffer and series rules, the sampler
-//! recording into it, and the Hardware and History pages drawing it.
+//! Roadmap M1: in-session metric history. Pure ring-buffer and series rules, and the sampler
+//! recording into it. (Moved from the retired egui crate's `tests/history.rs`; its page tests
+//! were egui-only and were dropped with it.)
 
-mod common;
-
-use common::{GIB, render_text};
-use observatory::app::ObservatoryApp;
-use observatory::history::{self, History, Point};
-use observatory::navigation::{PageId, Route, Status};
-use observatory::telemetry::{Collector, Sampler, Snapshot};
+use observatory_core::history::{self, History, Point};
+use observatory_core::telemetry::{Collector, Sampler, Snapshot};
 use std::time::{Duration, Instant};
+
+const GIB: u64 = 1024 * 1024 * 1024;
 
 fn at(base: Instant, secs_after: f64, cpu: Option<f32>) -> Snapshot {
     Snapshot {
@@ -121,7 +119,7 @@ struct Counting(f32);
 impl Collector for Counting {
     fn collect(&mut self) -> Snapshot {
         self.0 += 1.0;
-        observatory::telemetry::validated(self.0, 8, 16 * GIB, 64 * GIB)
+        observatory_core::telemetry::validated(self.0, 8, 16 * GIB, 64 * GIB)
     }
 }
 
@@ -141,52 +139,4 @@ fn sampler_records_every_published_sample() {
         "in order, none skipped"
     );
     assert_eq!(sampler.snapshot(), *h.iter().last().unwrap());
-}
-
-fn sample_history(now: Instant) -> History {
-    let mut h = History::default();
-    for (i, v) in [10.0, 30.0, 20.0].into_iter().enumerate() {
-        let mut s = at(now, 0.0, Some(v));
-        s.sampled_at = now.checked_sub(Duration::from_secs(3 - i as u64));
-        h.push(s);
-    }
-    h
-}
-
-#[test]
-fn hardware_page_shows_trend_charts() {
-    let ctx = eframe::egui::Context::default();
-    let mut app = ObservatoryApp::new(&ctx);
-    assert!(app.navigate(Route::of(PageId::Hardware)));
-    let history = sample_history(Instant::now());
-    let snapshot = *history.iter().last().unwrap();
-    let text = render_text(&ctx, |ctx| app.show_with_history(ctx, &snapshot, &history));
-    for expected in ["CPU, last 5 min", "RAM, last 5 min"] {
-        assert!(text.contains(expected), "missing {expected:?} in {text}");
-    }
-}
-
-#[test]
-fn history_page_is_experimental_and_summarises_the_session() {
-    let page = Route::of(PageId::History).resolve().unwrap();
-    assert_eq!(page.status, Status::Experimental);
-    let ctx = eframe::egui::Context::default();
-    let mut app = ObservatoryApp::new(&ctx);
-    assert!(app.navigate(Route::of(PageId::History)));
-    let history = sample_history(Instant::now());
-    let snapshot = *history.iter().last().unwrap();
-    let text = render_text(&ctx, |ctx| app.show_with_history(ctx, &snapshot, &history));
-    // CPU min / average / max of 10, 30, 20; RAM constant 25 %.
-    for expected in ["10.0 %", "20.0 %", "30.0 %", "25.0 %", "3 samples"] {
-        assert!(text.contains(expected), "missing {expected:?} in {text}");
-    }
-    assert!(
-        text.contains("not saved"),
-        "must say history is not saved: {text}"
-    );
-
-    // With no history it explains why instead of showing an empty chart.
-    let empty = History::default();
-    let text = render_text(&ctx, |ctx| app.show_with_history(ctx, &snapshot, &empty));
-    assert!(text.contains("No samples yet"), "{text}");
 }

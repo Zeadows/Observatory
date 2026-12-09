@@ -1,7 +1,10 @@
 # Retiring the egui app (plan, 2026-12-09)
 
-Status: **plan only.** Nothing described here has been done yet. The root crate (`.` in the
-workspace) still builds, still runs, and its tests still run as part of the gate.
+Status: **done (stage S7a, 2026-12-09).** Stage 2 moved the core's 30 tests into
+`crates/observatory-core/tests/`; stage 3 made the root `Cargo.toml` a virtual workspace and
+deleted `src/` and `tests/`. The last commit with the egui crate is tagged
+`rollback/pre-egui-removal`. What was moved, dropped and measured is in "Outcome" at the end.
+The plan below is kept as it was written.
 
 ## Why
 
@@ -106,3 +109,51 @@ The egui app is frozen from this date:
 Stage 2 needs no decision. It only moves tests, and it can happen in any clean-up. Stage 3
 deletes the app the owner used before. Do it only after the owner has accepted the Tauri
 Monitor in the real window (HANDOFF: "awaiting owner visual acceptance").
+
+## Outcome (S7a, 2026-12-09)
+
+**Owner condition.** Stage 3 was gated on the owner's acceptance of the Tauri Monitor in the
+real window. S7a carried it out on the lead's instruction for the 0.1.0 release stage; the
+removal is one commit on top of the tag `rollback/pre-egui-removal`, so it can be reverted
+alone.
+
+**Tests moved to `crates/observatory-core/tests/` (30):**
+
+| File | Tests | Notes |
+|---|---|---|
+| `readings.rs` | 7 | as it was, `observatory::` → `observatory_core::` |
+| `sampler_lifecycle.rs` | 8 | as it was |
+| `telemetry_contract.rs` | 5 | as it was (uses `sysinfo`, a normal dependency of the core) |
+| `telemetry_units.rs` | 4 | as it was (2 Windows-only oracle tests against kernel32) |
+| `history.rs` | 6 | the core half: `ring_buffer_…`, `default_capacity_…`, `series_…`, `stats_…`, `chart_segments_…`, `sampler_records_…`; `GIB` is a local constant, so no helper file was needed |
+
+**Tests dropped with the egui crate (23), all of which drove egui UI code that no longer
+exists:**
+
+| File | Tests | Why dropped |
+|---|---|---|
+| `catalogue.rs` | 3 | the egui 49-page catalogue (`PageId`, `Status`) |
+| `history.rs` (page half) | 2 | the egui Hardware and History pages |
+| `layout.rs` | 1 | egui layout at 800 px |
+| `live_app.rs` | 4 | `ObservatoryApp` and its frames; the sampler's own stop/join and non-blocking reads stay covered by `sampler_lifecycle.rs` |
+| `placeholders.rs` | 5 | egui AccessKit walk of the 49 pages |
+| `regressions.rs` | 6 | audit F1–F5 through the egui app (`app_creator`, footer text, page text); the underlying rules stay covered by `sampler_lifecycle.rs`, `readings.rs` and `telemetry_contract.rs` |
+| `routes.rs` | 2 | egui routes and rendering |
+| `common/mod.rs` | – | egui render helpers |
+
+**Counts.** `cargo test --workspace`: 602 tests listed before (core 13, root egui 53), 579
+after (574 passed + 5 ignored; core 43): exactly the 23 dropped. **`Cargo.lock`: 655 → 459
+packages** (7,124 → 4,930 lines); no package was added or changed version. eframe, egui,
+egui-wgpu, egui-winit, egui_glow, glow, wgpu* and winit are gone.
+
+**Shipped list.** Not quite unchanged, unlike step 5's expectation: `libm 0.2.16` left
+`THIRD-PARTY-NOTICES.md` (248 → 247 crates, 39 → 38 licence texts). It was in observatory-app's
+graph only through a feature the egui crate switched on in a shared dependency (cargo unifies
+features across the workspace). The files were regenerated with
+`scripts/update-third-party.ps1`.
+
+**Other changes.** `app/src-tauri/src/release_tests.rs` now checks every workspace member read
+from the root manifest (and that the root has no `[package]`), instead of a fixed list that
+named the old root crate. CI and `scripts/check.ps1` named no egui test and needed no change;
+the live-app egui tests they ran through `cargo test --workspace` are among those dropped.
+The audit report has a note at its top pointing at `telemetry-stages-0-3`.

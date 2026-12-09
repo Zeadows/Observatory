@@ -44,7 +44,10 @@ The version is written in one place: `[workspace.package] version` in the root `
 Every crate has `version.workspace = true`, and `tauri.conf.json` has no `version`, so Tauri
 uses `observatory-app`'s version for the installer, the exe and Add/Remove Programs, and the app
 shows the same number. `app/src-tauri/src/release_tests.rs` fails if a version comes back into
-`tauri.conf.json` with a different value or a crate stops inheriting it.
+`tauri.conf.json` with a different value or any workspace member (read from the root
+`Cargo.toml`'s `members`) stops inheriting it. Since S7a the root `Cargo.toml` is a virtual
+workspace with no crate of its own (the egui crate was retired), so cargo commands that build
+the app need `-p observatory-app`.
 
 To bump: edit that one line, then `cargo update --workspace --offline` (updates only the
 workspace's own entries in `Cargo.lock`), and commit both files. Also update the title of
@@ -267,7 +270,9 @@ The first such build downloads Microsoft's offline runtime installer into `%LOCA
 (so it is online once); check its signature as above before shipping it. The repair hook supports
 this mode too (it then runs the offline installer). Not built or tested in S4. Rename the result (for example `Observatory_X.Y.Z_x64-offline-setup.exe`)
 before building the normal one, which uses the same file name, and give it its own line in
-`SHA256SUMS.txt`.
+`SHA256SUMS.txt`. `checksums.ps1` writes a one-line file and replaces any existing one, so hash
+the renamed file separately (`scripts\checksums.ps1 -Installer <renamed exe> -OutFile <scratch>\offline.txt`)
+and add that line to `SHA256SUMS.txt` after running `checksums.ps1` for the normal installer.
 
 ## 10. Test build for the upgrade steps of the Sandbox checklist
 
