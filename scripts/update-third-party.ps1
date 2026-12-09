@@ -34,6 +34,15 @@ function Read-Text([string]$path) {
     return (($lines -join "`n").Trim("`n"))
 }
 
+function Sort-Ordinal([object[]]$items, [scriptblock]$key) {
+    # Ordinal (byte-wise) sort on a string key: the same order on every machine and PowerShell
+    # version (Sort-Object is culture-aware and differs between 5.1 and 7).
+    $l = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($i in $items) { $l.Add([pscustomobject]@{ K = [string](& $key $i); V = $i }) }
+    $l.Sort([Comparison[object]] { param($a, $b) $ordinal.Compare($a.K, $b.K) })
+    return @($l | ForEach-Object { $_.V })
+}
+
 function Test-CopyrightLine([string]$line) {
     $s = $line.Trim()
     if ($s -cmatch '^(Copyright\b|COPYRIGHT\s+\(?[cC0-9]|\(c\)\s*\d|©)') {
@@ -148,7 +157,9 @@ foreach ($c in $crates) {
             $files += Get-Item -LiteralPath $lf
         }
     }
-    $files = @($files | Sort-Object -Property FullName -Unique)
+    $files = @(Sort-Ordinal $files { param($f) $f.FullName })
+    $seen = @{}
+    $files = @($files | Where-Object { if ($seen.ContainsKey($_.FullName)) { $false } else { $seen[$_.FullName] = 1; $true } })
     $label = "$($c.name) $($c.version)"
     $counted = 0
     foreach ($f in $files) {
@@ -182,7 +193,19 @@ foreach ($c in $crates) {
 
 # ---------------------------------------------------------------- THIRD-PARTY-LICENSES.txt
 
-$order = @($groups.Values | Sort-Object -Property @{ Expression = { $_.Id } }, @{ Expression = { -$_.Members.Count } }, @{ Expression = { $_.Members[0].Crate } } -CaseSensitive)
+# Ordinal sort (Id, then most members first, then first crate): Sort-Object is culture-aware and
+# differs between Windows PowerShell 5.1 and PowerShell 7 (CI), which made -Check disagree.
+$orderList = New-Object 'System.Collections.Generic.List[object]'
+$groups.Values | ForEach-Object { $orderList.Add($_) }
+$orderList.Sort([Comparison[object]] {
+        param($a, $b)
+        $c = $ordinal.Compare([string]$a.Id, [string]$b.Id)
+        if ($c -ne 0) { return $c }
+        $c = $b.Members.Count.CompareTo($a.Members.Count)
+        if ($c -ne 0) { return $c }
+        return $ordinal.Compare([string]$a.Members[0].Crate, [string]$b.Members[0].Crate)
+    })
+$order = @($orderList.ToArray())
 $pdfDir = Join-Path $repo 'app\ui\vendor\pdfjs'
 $pdfHead = [IO.File]::ReadAllText((Join-Path $pdfDir 'pdf.min.mjs'), $utf8)
 $m = [regex]::Match($pdfHead, 'pdfjsVersion = ([0-9][0-9.]*)')
@@ -234,7 +257,7 @@ foreach ($g in $order) {
     Add-Line $g.Text
     Add-Line
     Add-Line "Crates that ship text 2.${i}:"
-    foreach ($mem in @($g.Members | Sort-Object -Property @{ Expression = { $_.Crate } } -CaseSensitive)) {
+    foreach ($mem in @(Sort-Ordinal @($g.Members) { param($m) $m.Crate })) {
         Add-Line "  - $($mem.Crate) ($($mem.Expr)), file $($mem.File)"
         foreach ($line in $mem.Copyright) { Add-Line "      $line" }
     }
@@ -243,7 +266,7 @@ Add-Line
 Add-Line $rule
 Add-Line '3. NOTICE and COPYRIGHT files shipped by the crates'
 Add-Line $rule
-foreach ($n in @($notices | Sort-Object -Property @{ Expression = { $_.Crate } }, @{ Expression = { $_.File } } -CaseSensitive)) {
+foreach ($n in @(Sort-Ordinal @($notices) { param($n) "$($n.Crate)`0$($n.File)" })) {
     Add-Line
     Add-Line "--- $($n.Crate): $($n.File) ---"
     Add-Line
