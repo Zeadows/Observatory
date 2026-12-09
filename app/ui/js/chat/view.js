@@ -135,6 +135,7 @@ export class LiveReply {
       this.reasoning.label.textContent = 'Reasoning';
     }
     this.chips.update(turn);
+    if (turn.lookups?.length) this.el.dataset.readFiles = '1'; // links then ask first (03 F15)
     this.md.update(turn.content);
     const note = liveStatusText(turn, { stopping, showReasoning });
     if (this.note.textContent !== note) this.note.textContent = note;
@@ -196,6 +197,7 @@ export class ChatView {
     el.className = 'msg msg-user';
     if (msg.id) el.dataset.id = msg.id;
     if (msg.attachments?.length) {
+      el.dataset.readFiles = '1'; // links after this ask first (chat/replyactions.js, 03 F15)
       // LOCAL's attachment chips: a thumbnail for images, the name and size for files.
       const files = div('msg-attachments');
       for (const a of msg.attachments) {
@@ -227,6 +229,7 @@ export class ChatView {
       r.body.append(renderMarkdown(msg.thinking));
       el.append(r.details);
     }
+    if (msg.lookups?.length) el.dataset.readFiles = '1'; // links from here on ask first (03 F15)
     const chips = chipsRow(msg); // skills and lookups this reply used (2d-3/4)
     if (chips) el.append(chips);
     const body = div('msg-body');
