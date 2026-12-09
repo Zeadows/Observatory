@@ -72,7 +72,8 @@ function show(id) {
   if (current !== page.id) {
     if (current) handlers.get(current)?.setActive?.(false);
     current = page.id;
-    for (const el of document.querySelectorAll('[data-page]')) el.hidden = el.dataset.page !== page.id;
+    // Only the pages: `.content` carries data-page too (below), and must never be hidden.
+    for (const el of document.querySelectorAll('.page[data-page]')) el.hidden = el.dataset.page !== page.id;
     for (const el of document.querySelectorAll('.rail-item')) {
       if (el.dataset.route === page.id) el.setAttribute('aria-current', 'page');
       else el.removeAttribute('aria-current');
