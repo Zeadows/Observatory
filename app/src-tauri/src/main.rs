@@ -63,6 +63,10 @@ use std::time::{Duration, Instant};
 use tauri::{Manager, RunEvent, WindowEvent};
 
 /// How long self-test waits for the page before giving up (idle measurement time is added).
+/// The chat self-test's page reports after about 10.5 s on the development machine (S5 with
+/// S2b merged: Monitor data ~2 s, side chat and preview isolation ~5.5 s, the S5 retry,
+/// compaction and overflow steps ~2 s), so 30 s leaves about three times that; check.ps1
+/// prints the page time and its parts on every run.
 const SELFTEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn main() {

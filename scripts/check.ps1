@@ -57,6 +57,10 @@ function Invoke-SelfTest([string]$name, [hashtable]$extraEnv) {
     }
     if ($code -ne 0) { Write-Host "self-test '$name' exited $code (report: $out)"; $global:LASTEXITCODE = 1; return }
     $report = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
+    # The step time above also counts start-up and the idle CPU measurement; the app's own
+    # timeout (SELFTEST_TIMEOUT in main.rs) only covers the time until the page reports.
+    $times = if ($report.page.timings_ms) { ' (' + (($report.page.timings_ms.PSObject.Properties | ForEach-Object { "$($_.Name) $($_.Value) ms" }) -join ', ') + ')' } else { '' }
+    Write-Host ("page reported after {0:N1} s of the 30 s allowed{1}" -f $report.seconds_to_report, $times)
     if ($extraEnv.ContainsKey('OBSERVATORY_SELFTEST_CHAT')) {
         if (-not $report.chat_verification.ok) { Write-Host "chat_verification.ok is false: $($report.chat_verification.problems -join '; ')"; $global:LASTEXITCODE = 1; return }
         Write-Host 'chat_verification.ok = true'

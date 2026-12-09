@@ -83,6 +83,17 @@ Decisions D1, D8 and D13; contract doc section "Stage S1b".
 
 **2026-12-09: Stage S5 (context and inference reliability) built in a worktree, not merged.**
 Decisions D15, D16, D21; evidence 09-d14; contract doc section "Stage S5". No new crates.
+- **S2b merged in** (phase0-tauri-spike at milestone/rev-s2b). Both sides kept: `Round` has
+  `retries` and `permissions`; send, edit, regenerate and the estimate resolve the model then
+  apply the chat's profile (`with_profile`); the fake Ollama in the chat self-test answers the
+  S5 cases first (overflow, one 503, summary), then S2b's load_skill → read_file → answer.
+  Permission decisions also go to the event log (`permission_decision`: decision, tool,
+  profile, rule; no paths or content). The side chat now goes through `InferenceProvider` too.
+- **Chat self-test time**: the page reports after ~10.5 s (Monitor data ~2 s, side chat and
+  preview isolation ~5.5 s incl. a deliberate 1.5 s late-escape wait, S5 steps ~2 s incl. the
+  real 1 s retry wait). check.ps1's ~22 s for the step adds start-up and the 10 s idle CPU
+  measurement, which the 30 s timeout does not count. Timeout kept; check.ps1 now prints the
+  page time and its parts (`timings_ms` in the report).
 - **Never truncate silently.** Every `/api/chat` sends `truncate: false`; Ollama's 400 "exceeds
   the available context size" becomes a typed `ContextOverflow { needed, available }` with a
   plain message and three actions in the chat (summarise older messages, new chat with a

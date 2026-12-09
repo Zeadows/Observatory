@@ -315,6 +315,10 @@ pub struct PageReport {
     /// S5: the retry, context overflow and compaction steps (`js/selftest-context.js`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<serde_json::Value>,
+    /// How long each part of the chat self-test took on the page, in milliseconds (to see
+    /// where the time goes against `SELFTEST_TIMEOUT`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timings_ms: Option<serde_json::Value>,
 }
 
 #[derive(Serialize)]

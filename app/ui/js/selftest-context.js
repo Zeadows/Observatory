@@ -17,6 +17,12 @@ const buttonByText = (root, text) => [...(root?.querySelectorAll('button') ?? []
 export async function runContextSelftest({ mode, waitFor, open }) {
   const c = mode.context ?? {};
   const out = { retry: {}, compaction: {}, overflow: {} };
+  let t0 = performance.now();
+  const took = (part) => {
+    const now = performance.now();
+    part.ms = Math.round(now - t0);
+    t0 = now;
+  };
   try {
     await open('chat');
     const input = $('#chat-input');
@@ -48,6 +54,7 @@ export async function runContextSelftest({ mode, waitFor, open }) {
     await waitFor('the reply after the retry', () => stored() === 1, 20000);
     await idle();
     out.retry.saved = true;
+    took(out.retry);
 
     // 2. Compaction round trip: summarise, review, edit, save, use it, undo.
     await waitFor('the context meter', () => !$('#chat-meter').hidden);
@@ -78,6 +85,7 @@ export async function runContextSelftest({ mode, waitFor, open }) {
     confirm.click();
     await waitFor('the summary to be removed', () => !document.querySelector('#chat-scroll .msg-summary-line'));
     out.compaction.undone = true;
+    took(out.compaction);
 
     // 3. Overflow: held back, sent anyway, refused, shown with its actions.
     await newChat();
@@ -91,6 +99,7 @@ export async function runContextSelftest({ mode, waitFor, open }) {
     out.overflow.error = box.querySelector('.msg-error-text > span')?.textContent ?? '';
     out.overflow.actions = [...box.querySelectorAll('.msg-error-actions button')].map((b) => b.textContent);
     await idle();
+    took(out.overflow);
   } catch (err) {
     out.error = String(err?.message ?? err);
   }
