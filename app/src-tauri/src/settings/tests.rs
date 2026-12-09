@@ -60,10 +60,10 @@ fn defaults_are_locals() {
     assert_eq!(s["theme"], "system");
     assert_eq!(s["showReasoning"], false);
     assert_eq!(s["perModel"], json!({}));
-    // LOCAL's ten keys, then Observatory's eight (S1b added the two folder settings, S8a
-    // `localAi`, `setup`, `backupReminder` and `lastBackupAt`), plus the core's `developer`
-    // answer (S2a; sent with every reply, never stored): 10 + 8 + 1.
-    assert_eq!(s.as_object().unwrap().len(), 19);
+    // LOCAL's ten keys, then Observatory's nine (S1b added the two folder settings, S8a
+    // `localAi`, `setup`, `backupReminder` and `lastBackupAt`, S8b `updates`), plus the core's
+    // `developer` answer (S2a; sent with every reply, never stored): 10 + 9 + 1.
+    assert_eq!(s.as_object().unwrap().len(), 20);
     assert_eq!(s["developer"]["requested"], false);
     assert_eq!(s["askBeforeLookup"], false);
     assert_eq!(s["modelsFolder"], "");
@@ -74,8 +74,9 @@ fn defaults_are_locals() {
     );
     assert_eq!(
         s["localAi"],
-        json!({"startOnOpen": false, "stopOnClose": true})
+        json!({"startOnOpen": false, "stopOnClose": true, "allowUnsigned": false})
     );
+    assert_eq!(s["updates"], json!({"mode": "ask", "disclosed": false}));
     assert_eq!(s["setup"], Value::Null);
     assert_eq!(s["backupReminder"], "off");
     assert_eq!(s["lastBackupAt"], Value::Null);
@@ -102,7 +103,7 @@ fn s8a_setup_local_ai_and_reminder_are_checked_and_saved() {
     );
     assert_eq!(
         s["localAi"],
-        json!({"startOnOpen": true, "stopOnClose": true}),
+        json!({"startOnOpen": true, "stopOnClose": true, "allowUnsigned": false}),
         "the other switch keeps its value"
     );
     assert_eq!(s["backupReminder"], "monthly");
@@ -112,7 +113,7 @@ fn s8a_setup_local_ai_and_reminder_are_checked_and_saved() {
         .unwrap();
     assert_eq!(
         s["localAi"],
-        json!({"startOnOpen": true, "stopOnClose": false})
+        json!({"startOnOpen": true, "stopOnClose": false, "allowUnsigned": false})
     );
     let s = svc.save(&json!({"setup": "skip"})).unwrap();
     assert_eq!(s["setup"], "skip");
@@ -755,4 +756,52 @@ fn a_settings_file_from_a_newer_version_is_read_but_every_save_is_refused() {
         text
     );
     assert!(copies(&dir).is_empty());
+}
+
+/// S8b: the update choices are checked and saved key by key, each with its default; turning
+/// "Allow an unsigned Ollama" on is refused here (it needs the native confirmation), off is not.
+#[test]
+fn s8b_updates_are_checked_and_saved_and_allow_unsigned_is_refused() {
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let s = svc.save(&json!({"updates": {"mode": "off"}})).unwrap();
+    assert_eq!(s["updates"], json!({"mode": "off", "disclosed": false}));
+    let s = svc.save(&json!({"updates": {"disclosed": true}})).unwrap();
+    assert_eq!(
+        s["updates"],
+        json!({"mode": "off", "disclosed": true}),
+        "the other key keeps its value"
+    );
+    let s = svc.save(&json!({"updates": {"mode": "download"}})).unwrap();
+    assert_eq!(s["updates"]["mode"], "download");
+    // Reset puts the default back.
+    let s = svc.save(&json!({"updates": {"mode": "ask"}})).unwrap();
+    assert_eq!(s["updates"]["mode"], "ask");
+    for (body, message) in [
+        (
+            json!({"updates": {"mode": "always"}}),
+            "Updates must be one of: ask, download, off",
+        ),
+        (
+            json!({"updates": {"when": 1}}),
+            "Unknown updates setting: when",
+        ),
+        (json!({"updates": "off"}), "updates must be an object"),
+        (
+            json!({"updates": {"disclosed": "yes"}}),
+            "disclosed must be true or false",
+        ),
+    ] {
+        assert_eq!(svc.save(&body).unwrap_err(), message, "{body}");
+    }
+    assert_eq!(
+        svc.save(&json!({"localAi": {"allowUnsigned": true}}))
+            .unwrap_err(),
+        crate::permissions::service::RAISE_UNSIGNED
+    );
+    let s = svc
+        .save(&json!({"localAi": {"allowUnsigned": false}}))
+        .unwrap();
+    assert_eq!(s["localAi"]["allowUnsigned"], false);
 }

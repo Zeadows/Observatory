@@ -99,6 +99,10 @@ const COMMANDS: &[&str] = &[
     "setup_check",
     "models_pull",
     "models_pull_cancel",
+    // S8b: the one-click Ollama install and "Allow an unsigned Ollama" (native confirmation)
+    "ollama_install",
+    "ollama_install_cancel",
+    "local_ai_allow_unsigned",
 ];
 
 /// Copies the page (`app/ui`) into `gen/ui`, leaving out `app/ui/tests`, so the tests and their

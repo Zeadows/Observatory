@@ -202,6 +202,10 @@ fn main() {
             local_ai::bridge::setup_check,
             local_ai::bridge::models_pull,
             local_ai::bridge::models_pull_cancel,
+            // S8b: the one-click Ollama install and "Allow an unsigned Ollama".
+            local_ai::bridge::ollama_install,
+            local_ai::bridge::ollama_install_cancel,
+            local_ai::bridge::local_ai_allow_unsigned,
         ])
         .register_uri_scheme_protocol(preview::bridge::scheme(), preview::bridge::protocol)
         .on_window_event(|window, event| {
@@ -325,6 +329,7 @@ fn main() {
                     Arc::clone(&services.settings),
                     env,
                     setup_env.is_some(),
+                    started_up.paths.as_ref().map(|p| p.downloads.clone()),
                     Box::new(move |status| {
                         let _ = emitter.emit("local-ai", status);
                     }),

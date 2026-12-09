@@ -66,6 +66,8 @@ pub struct AppPaths {
     pub backups: PathBuf,
     /// S3: a restore waiting for the next start, and its working folders (`data/restore.rs`).
     pub restore: PathBuf,
+    /// S8b: the one-click Ollama install's download (deleted after it ran or failed).
+    pub downloads: PathBuf,
 }
 
 impl AppPaths {
@@ -86,6 +88,7 @@ impl AppPaths {
             trash: data.join("trash"),
             backups: data.join("backups"),
             restore: data.join("restore"),
+            downloads: data.join("downloads"),
             data,
         }
     }
@@ -136,6 +139,7 @@ mod tests {
             &p.trash,
             &p.backups,
             &p.restore,
+            &p.downloads,
         ] {
             assert_eq!(path.parent(), Some(p.data.as_path()), "{}", path.display());
         }
@@ -180,6 +184,7 @@ mod tests {
             "\"trash\"",
             "\"backups\"",
             "\"restore\"",
+            "\"downloads\"",
         ];
         let folders = [
             "chats",

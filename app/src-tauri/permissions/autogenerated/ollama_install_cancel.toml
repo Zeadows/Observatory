@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ollama-install-cancel"
+description = "Enables the ollama_install_cancel command without any pre-configured scope."
+commands.allow = ["ollama_install_cancel"]
+
+[[permission]]
+identifier = "deny-ollama-install-cancel"
+description = "Denies the ollama_install_cancel command without any pre-configured scope."
+commands.deny = ["ollama_install_cancel"]

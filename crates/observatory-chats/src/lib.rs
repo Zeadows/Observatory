@@ -58,6 +58,7 @@ pub use settings::{
     ASK_BEFORE_LOOKUP, BACKUP_REMINDER, BACKUP_REMINDERS, DEFAULT_MODEL, INTERFACE,
     INTERFACE_CHOICES, LAST_BACKUP_AT, LOCAL_AI, LOCAL_AI_DEFAULTS, ModelPrefs, SETTINGS_KEYS,
     SETUP, SETUP_CHOICES, SETUP_SKIP, SETUP_STEPS, Settings, SettingsFileState, SettingsStore,
+    UPDATE_MODES, UPDATES,
 };
 pub use store::{
     ChatStore, DamagedChat, ImportReport, MAX_CHAT_FILE_BYTES, SkippedFile, is_temp_name,

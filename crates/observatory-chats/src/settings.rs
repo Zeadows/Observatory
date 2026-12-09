@@ -342,8 +342,9 @@ impl Settings {
         o
     }
 
-    /// S8a: the Local AI switches, cleaned: `startOnOpen` (default off) and `stopOnClose`
-    /// (default on; it only ever stops what Observatory started).
+    /// S8a: the Local AI switches, cleaned: `startOnOpen` (default off), `stopOnClose`
+    /// (default on; it only ever stops what Observatory started) and, since S8b,
+    /// `allowUnsigned` (default off).
     pub fn local_ai(&self) -> JsonObject {
         let empty = JsonObject::new();
         let saved = self
@@ -406,6 +407,40 @@ impl Settings {
             .unwrap_or(BACKUP_REMINDERS[0])
     }
 
+    /// S8b: the update choices, cleaned: `mode` (`ask`: check at start-up, then ask before
+    /// downloading; `download`: check and download at start-up, then ask to restart; `off`:
+    /// never check by itself; default `ask`) and `disclosed` (whether the owner has been told
+    /// what the check sends; nothing is checked at start-up until then; default false).
+    pub fn updates(&self) -> JsonObject {
+        let empty = JsonObject::new();
+        let saved = self
+            .fields
+            .get(UPDATES)
+            .and_then(JsonValue::as_object)
+            .unwrap_or(&empty);
+        let mode = saved
+            .get("mode")
+            .and_then(JsonValue::as_str)
+            .filter(|m| UPDATE_MODES.contains(m))
+            .unwrap_or(UPDATE_MODES[0]);
+        let mut o = JsonObject::new();
+        o.insert("mode", mode);
+        o.insert(
+            "disclosed",
+            saved.get("disclosed") == Some(&JsonValue::Bool(true)),
+        );
+        o
+    }
+
+    /// The update mode (see [`Settings::updates`]).
+    pub fn update_mode(&self) -> String {
+        self.updates()
+            .get("mode")
+            .and_then(JsonValue::as_str)
+            .unwrap_or(UPDATE_MODES[0])
+            .to_owned()
+    }
+
     /// S8a: when "Back up now…" last wrote a backup (an ISO time written by the core), or
     /// null.
     pub fn last_backup_at(&self) -> JsonValue {
@@ -417,7 +452,7 @@ impl Settings {
 
     /// What the app's pages get: LOCAL's keys ([`Settings::public_value`]) followed by
     /// Observatory's own (`askBeforeLookup`, `interface`, and since S8a `localAi`, `setup`,
-    /// `backupReminder`, `lastBackupAt`), always present and cleaned. LOCAL ignores keys it
+    /// `backupReminder`, `lastBackupAt`, and since S8b `updates`), always present and cleaned. LOCAL ignores keys it
     /// does not know, so the file stays LOCAL-compatible.
     pub fn app_value(&self) -> JsonValue {
         let mut o = match self.public_value() {
@@ -430,6 +465,7 @@ impl Settings {
         o.insert(SETUP, self.setup());
         o.insert(BACKUP_REMINDER, self.backup_reminder());
         o.insert(LAST_BACKUP_AT, self.last_backup_at());
+        o.insert(UPDATES, self.updates());
         JsonValue::Object(o)
     }
 }
@@ -448,7 +484,17 @@ fn is_iso_time(s: &str) -> bool {
 /// S8a: Observatory's own top-level key: the Local AI switches.
 pub const LOCAL_AI: &str = "localAi";
 /// The Local AI switches and their defaults.
-pub const LOCAL_AI_DEFAULTS: [(&str, bool); 2] = [("startOnOpen", false), ("stopOnClose", true)];
+/// S8b adds `allowUnsigned` ("Allow an unsigned Ollama", off; the app turns it on only after a
+/// native confirmation).
+pub const LOCAL_AI_DEFAULTS: [(&str, bool); 3] = [
+    ("startOnOpen", false),
+    ("stopOnClose", true),
+    ("allowUnsigned", false),
+];
+/// S8b: Observatory's own top-level key: the update choices (see [`Settings::updates`]).
+pub const UPDATES: &str = "updates";
+/// The update modes; the first is the default.
+pub const UPDATE_MODES: [&str; 3] = ["ask", "download", "off"];
 /// S8a: Observatory's own top-level key: the setup's progress (or `"skip"`).
 pub const SETUP: &str = "setup";
 /// The value an advanced owner can write by hand so the setup never shows.

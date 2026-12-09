@@ -41,6 +41,8 @@ pub enum RaiseAction {
     },
     /// Turn "Ask before each lookup" off.
     StopAsking,
+    /// S8b: let Local AI On start an `ollama.exe` that has no signature (a build of one's own).
+    AllowUnsignedOllama,
     /// Take permission settings from a backup being restored that are broader than the
     /// current ones (each change in plain words, from `permissions::restore`).
     RestorePermissions { changes: Vec<String> },
@@ -296,6 +298,13 @@ impl RaiseAction {
                     "In chats using Coding, the model will read files in your workspace folders without asking you first. Each lookup still shows on the reply. {ONLY_IF_YOU}"
                 ),
                 "Stop asking".to_owned(),
+            ),
+            Self::AllowUnsignedOllama => (
+                "Allow an unsigned Ollama?".to_owned(),
+                format!(
+                    "Local AI On will also start an ollama.exe that has no signature, so Observatory can't confirm it is Ollama's own program. Only do this if you built Ollama yourself.\n\nA program with a broken signature or one signed by someone else is still refused, and so is an unsigned Ollama installer. It stays until you turn it off in Settings › General › Local AI. {ONLY_IF_YOU}"
+                ),
+                "Allow unsigned Ollama".to_owned(),
             ),
             Self::RestorePermissions { changes } => (
                 "Restore these permissions too?".to_owned(),

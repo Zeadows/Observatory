@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: core events plus Observatory's own commands (telemetry, chat, settings, diagnostics, open_external for checked web links, open_folder for Observatory's own folders, uploads for attachments, skills, Developer mode folders and file picker, the permission engine's commands (profiles, ask, saved rules), since S3 backup, restore and the trash, and since S8a the Local AI On/Off control, the setup's system check and model downloads through Ollama's loopback API). Folders are chosen, and permission raises confirmed, in native dialogs opened from Rust, so no dialog or fs permission is granted here. No shell, fs or http plugins.",
+  "description": "Main window: core events plus Observatory's own commands (telemetry, chat, settings, diagnostics, open_external for checked web links, open_folder for Observatory's own folders, uploads for attachments, skills, Developer mode folders and file picker, the permission engine's commands (profiles, ask, saved rules), since S3 backup, restore and the trash, since S8a the Local AI On/Off control, the setup's system check and model downloads through Ollama's loopback API, and since S8b the one-click Ollama install (downloaded by Windows' curl and run only when signed by Ollama Inc.), the Allow an unsigned Ollama switch (confirmed natively) and Observatory's own update commands (the updater plugin is called from Rust only; no updater permission is granted here)). Folders are chosen, and permission raises confirmed, in native dialogs opened from Rust, so no dialog or fs permission is granted here. No shell, fs or http plugins.",
   "windows": ["main"],
   "permissions": [
     "core:event:default",
@@ -87,6 +87,9 @@
     "allow-local-ai-stop",
     "allow-setup-check",
     "allow-models-pull",
-    "allow-models-pull-cancel"
+    "allow-models-pull-cancel",
+    "allow-ollama-install",
+    "allow-ollama-install-cancel",
+    "allow-local-ai-allow-unsigned"
   ]
 }

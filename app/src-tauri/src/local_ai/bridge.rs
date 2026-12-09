@@ -73,3 +73,43 @@ pub async fn models_pull_cancel(state: State<'_, LocalAiState>) -> Result<bool, 
     })
     .await
 }
+
+/// S8b: the one-click Ollama install, after the owner pressed the labelled button. Progress
+/// (`{phase, received, total}`) goes to `on_progress`.
+#[tauri::command]
+pub async fn ollama_install(
+    state: State<'_, LocalAiState>,
+    on_progress: Channel<Value>,
+) -> Result<Value, String> {
+    off_main(state.service(), "ollama_install", TASK, move |s| {
+        s.install_ollama(|p| {
+            let _ = on_progress.send(p);
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ollama_install_cancel(state: State<'_, LocalAiState>) -> Result<bool, String> {
+    off_main(state.service(), "ollama_install_cancel", TASK, |s| {
+        Ok(s.cancel_install())
+    })
+    .await
+}
+
+/// S8b: "Allow an unsigned Ollama". On needs the native confirmation (a raise in the permission
+/// engine); off applies at once. Returns the app's settings.
+#[tauri::command]
+pub async fn local_ai_allow_unsigned(
+    chat: State<'_, crate::chat::bridge::ChatState>,
+    allow: bool,
+) -> Result<Value, String> {
+    off_main(chat.service(), "local_ai_allow_unsigned", TASK, move |s| {
+        crate::permissions::service::set_allow_unsigned_ollama(
+            &s.permissions(),
+            &s.settings_store(),
+            allow,
+        )
+    })
+    .await
+}
