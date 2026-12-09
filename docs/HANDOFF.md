@@ -1,6 +1,6 @@
 # Handoff — Observatory Rust app
 
-Last updated 2026-12-09 (S7a). Active branch `phase0-tauri-spike` (see Branches below; `master` is
+Last updated 2026-12-09 (0.1.0 built). Active branch `phase0-tauri-spike` (see Branches below; `master` is
 untouched). Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
 
@@ -29,7 +29,20 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 ## Current status
 
-**2026-12-09 (latest): comprehensive review under way.** The owner asked for a full review,
+**2026-12-09 (latest): 0.1.0 built; waiting for the owner's checks.** Every stage of the
+comprehensive review (S1a to S7b) is merged, gated and tagged; see the ledger
+`docs/review/2026-12-09/ledger.md` and the final report `docs/review/2026-12-09/12-final-report.md`.
+Version 0.1.0 (`9f455ee`): installer `target/release/bundle/nsis/Observatory_0.1.0_x64-setup.exe`
+(7,138,655 bytes, SHA-256 `6ce27412c0a59d2cae8bd17412663f019b2ef22e8ff4afa494b1bcbe3e990093`, in
+`SHA256SUMS.txt` next to it), notes `docs/releases/v0.1.0.md`. Full gate, installer checks and
+GitHub Actions all pass. **Status: ready for owner verification, not release-ready.** Next, in
+order (final report section 10): `tools/sandbox/prepare-kit.ps1` and the Sandbox checklist, the
+real-window checks, screen reader and contrast, the S5 live Ollama check (needs the owner's
+go-ahead), `cargo audit` once online, and the real LOCAL import last. The `v0.1.0` tag is not made
+or pushed: only the owner tags and publishes releases (RELEASING §7). Open owner questions: the
+D18 and D20 lists in the design notes, and whether to add a way to delete old message versions.
+
+**Earlier: comprehensive review under way.** The owner asked for a full review,
 repair and enhancement programme (lifecycle/installer, data integrity, providers/agents/security,
 performance/observability, UX/competitors, dependencies/architecture). Stage 1 is discovery
 only: six read-only reviewers write `docs/review/2026-12-09/01..06-*.md`; the lead then writes
