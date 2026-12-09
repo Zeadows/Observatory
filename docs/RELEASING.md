@@ -305,12 +305,21 @@ single-instance mutex, uninstall key and shortcut identity all derive from them.
 
 ## 12. CI
 
-`.github/workflows/ci.yml` runs on `windows-latest` for every push and pull request: checkout,
-rustc 1.100.1 with rustfmt and clippy, Node 24, a cargo cache keyed on `Cargo.lock`,
-`cargo fetch --locked`, fmt, clippy `-D warnings`, `cargo test --workspace --locked`, the UI tests,
-a release build of `observatory-app` and `update-third-party.ps1 -Check`. Read-only token
-(`permissions: contents: read`), no secrets, nothing uploaded. Tests that need the real Ollama
-stay `#[ignore]`d.
+`.github/workflows/ci.yml` runs two jobs for every push and pull request, with a read-only
+token (`permissions: contents: read`) and no secrets. Tests that need the real Ollama stay
+`#[ignore]`d.
+
+- **Windows** (`windows-latest`): checkout, rustc 1.100.1 with rustfmt and clippy, Node 24, a
+  cargo cache keyed on `Cargo.lock`, `cargo fetch --locked`, fmt, clippy `-D warnings`,
+  `cargo test --workspace --locked`, the UI tests, a release build of `observatory-app` and
+  `update-third-party.ps1 -Check`. Nothing uploaded.
+- **Linux** (S9, `ubuntu-22.04`): the Tauri system packages (WebKitGTK 4.1, GTK 3, librsvg,
+  libxdo, OpenSSL, patchelf, file, xvfb), the same toolchain, fmt, clippy `-D warnings`,
+  `cargo test --workspace --locked`, `cargo tauri build --bundles deb,appimage -- --locked` with
+  tauri-cli 2.13.0 (installed `--locked`, cached), both self-tests under `xvfb-run`
+  (`scripts/linux-selftest.sh`), then `SHA256SUMS-linux.txt`. It uploads the `.deb`, the
+  `.AppImage` and the checksums as the workflow artifact `observatory-linux-x86_64` (kept 14
+  days). Each check runs even when an earlier one failed, so one run reports every failure.
 
 Third-party actions are pinned to full commit SHAs (looked up 2026-12-09):
 
@@ -319,6 +328,7 @@ Third-party actions are pinned to full commit SHAs (looked up 2026-12-09):
 | actions/checkout | v7.0.1 | `3d3c42e5aac5ba805825da76410c181273ba90b1` |
 | actions/setup-node | v7.1.0 | `949feb2413d6458794dcd2491c4babbbce0c15c1` |
 | actions/cache | v6.1.0 | `55cc8345863c7cc4c66a329aec7e433d2d1c52a9` |
+| actions/upload-artifact | v7.0.2 | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` |
 
 To update one, look up the new tag's commit (`https://api.github.com/repos/<owner>/<repo>/commits/<tag>`),
 prefer a release at least two weeks old, and change the SHA and the comment together.
@@ -414,3 +424,54 @@ update carries this check, because only installers built with `-Build` (S8b onwa
 `updates/mod.rs` (`PUBKEY`; a test checks they match); release. Copies with the old key cannot
 verify the new release: their owners must install it by hand once.
 
+## 14. Linux packages (S9)
+
+Observatory for Linux is a `.deb` (Ubuntu, Debian and relatives) and an `.AppImage` (any
+x86_64 distribution with glibc 2.35 or newer, built on Ubuntu 22.04). Neither is signed: Linux
+has no Authenticode equivalent that a desktop checks, so `SHA256SUMS.txt` is how a download is
+checked. They are built only by CI's Linux job (an agent's Windows PC can't build them).
+
+### What the owner does at release time
+
+1. Push the release commit and wait for CI to be green on both jobs.
+2. Download the Linux job's artifact:
+
+   ```
+   gh run download <run id> --name observatory-linux-x86_64 --dir target\linux-release
+   ```
+
+   It holds `Observatory_X.Y.Z_amd64.deb`, `Observatory_X.Y.Z_amd64.AppImage` and
+   `SHA256SUMS-linux.txt` (compare those hashes with what the next step prints).
+3. Build and publish the Windows release as in section 13, adding `-LinuxDir`:
+
+   ```
+   powershell -ExecutionPolicy Bypass -File scripts\publish-release.ps1 -Build -LinuxDir target\linux-release
+   ```
+
+   The script checks there is exactly one `.deb` and one `.AppImage`, named for this version,
+   and that each really is one (the `!<arch>` and ELF headers); adds both to `SHA256SUMS.txt`
+   and to the release's files. Without `-LinuxDir` the release is Windows only, as before.
+4. **latest.json stays Windows only.** Observatory on Linux never downloads or installs an
+   update: a check only says when a newer version exists and opens the releases page. A
+   `latest.json` without a Linux entry is "no update" there, not a failure, so as long as it
+   lists Windows only, the Linux app says "No newer version for Linux was found" and points at
+   the releases page. (To have Linux copies told about new versions, add a `linux-x86_64` entry;
+   it is never installed. Owner decision, not done.)
+
+### How it installs and uninstalls
+
+- `.deb`: `sudo apt install ./Observatory_X.Y.Z_amd64.deb` puts the program in
+  `/usr/bin/observatory-app` with a menu entry; `sudo apt remove observatory` removes it.
+- `.AppImage`: `chmod +x Observatory_X.Y.Z_amd64.AppImage`, then run it. Nothing is installed;
+  deleting the file removes it. Ubuntu 22.04 and later need `libfuse2` for AppImages
+  (`sudo apt install libfuse2`).
+- **Uninstalling never deletes user data.** Neither package has a remove script that touches
+  the data folder `~/.local/share/com.zead.observatory` (chats, settings, logs, backups); there
+  is no "delete app data" option as in the Windows uninstaller. To remove the data too, delete
+  that folder by hand.
+- The NSIS installer, its hooks and `check-installer.ps1` are Windows only.
+
+### What differs on Linux
+
+`docs/HANDOFF.md` (S9) lists every behaviour difference and what was not tested; the tester's
+guide is `docs/LINUX-TESTING.md`.

@@ -27,6 +27,13 @@
                with the installer, its .sig, latest.json, SHA256SUMS.txt and the notes. Only the
                owner runs this. Agents never pass -Publish.
 
+  -LinuxDir    (S9) The folder holding the Linux packages the CI's Linux job built (its
+               observatory-linux-x86_64 artifact, downloaded with `gh run download`): exactly one
+               Observatory_<version>_amd64.deb and one Observatory_<version>_amd64.AppImage.
+               They are added to the release and to SHA256SUMS.txt. latest.json stays Windows
+               only: Observatory on Linux never installs updates (it opens the releases page).
+               Without -LinuxDir the release has the Windows installer only, as before.
+
   latest.json is the static update file tauri-plugin-updater reads (Observatory asks
   https://github.com/Zeadows/Observatory-releases/releases/latest/download/latest.json):
     { version, notes, pub_date, platforms: { windows-x86_64: { signature, url } } }
@@ -46,6 +53,7 @@ param(
     [string]$OutDir,
     [string]$Version,
     [string]$PubDate,
+    [string]$LinuxDir,
     [string]$Repo = 'Zeadows/Observatory-releases'
 )
 
@@ -127,6 +135,30 @@ $fs = [IO.File]::OpenRead($Installer)
 try { [void]$fs.Read($head, 0, 2) } finally { $fs.Dispose() }
 if ($head[0] -ne 0x4D -or $head[1] -ne 0x5A) { Stop-Release "not a Windows program: $Installer" }
 
+# ---- S9: the Linux packages (optional) ----------------------------------------------------
+$linuxFiles = @()
+if ($LinuxDir) {
+    if (-not (Test-Path -LiteralPath $LinuxDir -PathType Container)) { Stop-Release "Linux packages folder not found: $LinuxDir" }
+    $LinuxDir = (Resolve-Path -LiteralPath $LinuxDir).Path
+    $kinds = @(
+        @{ ext = 'deb'; name = 'a .deb package'; magic = [byte[]](0x21, 0x3C, 0x61, 0x72, 0x63, 0x68, 0x3E) }, # "!<arch>"
+        @{ ext = 'AppImage'; name = 'an AppImage'; magic = [byte[]](0x7F, 0x45, 0x4C, 0x46) }                  # ELF
+    )
+    foreach ($k in $kinds) {
+        $want = "Observatory_${Version}_amd64.$($k.ext)"
+        $found = @(Get-ChildItem -LiteralPath $LinuxDir -File | Where-Object { $_.Extension -eq ".$($k.ext)" })
+        if ($found.Count -ne 1) { Stop-Release "expected exactly one .$($k.ext) in $LinuxDir (found $($found.Count))" }
+        if ($found[0].Name -ne $want) { Stop-Release "the Linux package must be named $want (it is $($found[0].Name))" }
+        $head = New-Object byte[] $k.magic.Length
+        $fs = [IO.File]::OpenRead($found[0].FullName)
+        try { [void]$fs.Read($head, 0, $head.Length) } finally { $fs.Dispose() }
+        for ($i = 0; $i -lt $head.Length; $i++) {
+            if ($head[$i] -ne $k.magic[$i]) { Stop-Release "not $($k.name): $($found[0].FullName)" }
+        }
+        $linuxFiles += $found[0].FullName
+    }
+}
+
 if (-not $OutDir) { $OutDir = Split-Path -Parent $Installer }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
@@ -135,6 +167,12 @@ $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
 $sums = Join-Path $OutDir 'SHA256SUMS.txt'
 & (Join-Path $PSScriptRoot 'checksums.ps1') -Installer $Installer -OutFile $sums
 if (-not $?) { Stop-Release 'checksums.ps1 failed' }
+foreach ($f in $linuxFiles) {
+    $h = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::AppendAllText($sums, "$h  $([IO.Path]::GetFileName($f))`n", $utf8)
+    Write-Host "sha256:    $h  $([IO.Path]::GetFileName($f))"
+}
+if (-not $LinuxDir) { Write-Host 'No Linux packages (-LinuxDir not given): the release has the Windows installer only.' }
 
 # ---- latest.json ---------------------------------------------------------------------------
 if (-not $PubDate) { $PubDate = [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'") }
@@ -154,7 +192,7 @@ Write-Host "version:   $Version (tag $tag)"
 Write-Host "url:       $url"
 
 # ---- publish -------------------------------------------------------------------------------
-$assets = @($Installer, $Signature, $latestPath, $sums)
+$assets = @($Installer, $Signature) + $linuxFiles + @($latestPath, $sums)
 $ghArgs = @('release', 'create', $tag, '--repo', $Repo, '--title', "Observatory $Version", '--notes-file', (Resolve-Path -LiteralPath $Notes).Path) + $assets
 if (-not $Publish) {
     Write-Host ''

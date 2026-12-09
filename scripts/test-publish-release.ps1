@@ -13,6 +13,8 @@
   - it stops, with a reason and before writing anything, for: -Build without
     TAURI_SIGNING_PRIVATE_KEY_PATH, a missing, empty, non-minisign or misnamed signature, a file
     that isn't a program, missing notes;
+  - (S9) with -LinuxDir, the .deb and .AppImage join the release and SHA256SUMS.txt while
+    latest.json stays Windows only; a missing, misnamed or wrong-format package stops it;
   - the release overlay only turns on createUpdaterArtifacts, and tauri.conf.json doesn't;
   - the script only checks the key variables (set, names a file) and passes the path on: it
     never reads, copies or prints the key or the password.
@@ -122,6 +124,34 @@ try {
     [IO.File]::WriteAllText($text, 'hello', $utf8)
     [IO.File]::WriteAllText("$text.sig", $sigText, $utf8)
     Refused 'not a program' @('-Installer', $text, '-Notes', $notes) 'not a Windows program'
+    # ---- S9: the Linux packages ----
+    $linux = Join-Path $tmp 'linux'
+    New-Item -ItemType Directory -Path $linux | Out-Null
+    $deb = Join-Path $linux 'Observatory_9.8.7_amd64.deb'
+    $appimage = Join-Path $linux 'Observatory_9.8.7_amd64.AppImage'
+    [IO.File]::WriteAllBytes($deb, [byte[]](0x21, 0x3C, 0x61, 0x72, 0x63, 0x68, 0x3E, 0x0A, 1, 2, 3))
+    [IO.File]::WriteAllBytes($appimage, [byte[]](0x7F, 0x45, 0x4C, 0x46, 2, 1, 1, 0, 9, 9))
+    $linuxOut = Join-Path $tmp 'out-linux'
+    $r = Invoke-Publish @('-Installer', $installer, '-Notes', $notes, '-OutDir', $linuxOut, '-Version', '9.8.7', '-LinuxDir', $linux)
+    Check 'with Linux packages: exits 0' ($r.code -eq 0) $r.out
+    Check 'with Linux packages: gh gets both' ($r.out -match 'Observatory_9\.8\.7_amd64\.deb' -and $r.out -match 'Observatory_9\.8\.7_amd64\.AppImage') $r.out
+    $lines = @([IO.File]::ReadAllText((Join-Path $linuxOut 'SHA256SUMS.txt')).TrimEnd("`n").Split("`n"))
+    $debHash = (Get-FileHash -LiteralPath $deb -Algorithm SHA256).Hash.ToLowerInvariant()
+    $aiHash = (Get-FileHash -LiteralPath $appimage -Algorithm SHA256).Hash.ToLowerInvariant()
+    Check 'with Linux packages: SHA256SUMS.txt lists all three' ($lines.Count -eq 3 -and $lines[0] -eq "$hash  Observatory_9.8.7_x64-setup.exe" -and $lines[1] -eq "$debHash  Observatory_9.8.7_amd64.deb" -and $lines[2] -eq "$aiHash  Observatory_9.8.7_amd64.AppImage") ($lines -join ' | ')
+    $j = [IO.File]::ReadAllText((Join-Path $linuxOut 'latest.json')) | ConvertFrom-Json
+    Check 'with Linux packages: latest.json stays Windows only' (@($j.platforms.PSObject.Properties).Count -eq 1 -and $null -ne $j.platforms.'windows-x86_64')
+    Check 'without Linux packages: says so' ((Invoke-Publish @('-Installer', $installer, '-Notes', $notes, '-OutDir', (Join-Path $tmp 'out-nolinux'), '-Version', '9.8.7')).out -match 'No Linux packages')
+    Refused 'a Linux folder that does not exist' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', (Join-Path $tmp 'no-linux')) 'Linux packages folder not found'
+    $badLinux = Join-Path $tmp 'linux-bad'
+    New-Item -ItemType Directory -Path $badLinux | Out-Null
+    [IO.File]::WriteAllBytes((Join-Path $badLinux 'Observatory_9.8.7_amd64.AppImage'), [byte[]](0x7F, 0x45, 0x4C, 0x46))
+    Refused 'no .deb' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', $badLinux) 'exactly one \.deb'
+    [IO.File]::WriteAllText((Join-Path $badLinux 'Observatory_9.8.7_amd64.deb'), 'not a package', $utf8)
+    Refused 'a .deb that is not one' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', $badLinux) 'not a \.deb package'
+    Remove-Item -LiteralPath (Join-Path $badLinux 'Observatory_9.8.7_amd64.deb')
+    [IO.File]::WriteAllBytes((Join-Path $badLinux 'Observatory_1.0.0_amd64.deb'), [byte[]](0x21, 0x3C, 0x61, 0x72, 0x63, 0x68, 0x3E))
+    Refused 'a .deb of another version' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', $badLinux) 'must be named Observatory_9\.8\.7_amd64\.deb'
     Check 'no refusal ran gh' (-not (Test-Path -LiteralPath $mark))
 
     # ---- the overlay and the key handling ----

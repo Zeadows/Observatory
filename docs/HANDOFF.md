@@ -1,6 +1,6 @@
 # Handoff — Observatory Rust app
 
-Last updated 2026-12-09 (0.1.0 built). Active branch `phase0-tauri-spike` (see Branches below; `master` is
+Last updated 2026-12-10 (S9: the Linux version, branch `s9-linux`). Active branch `phase0-tauri-spike` (see Branches below; `master` is
 untouched). Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
 
@@ -28,6 +28,93 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 `cargo clippy --all-targets --locked --offline -- -D warnings`, `cargo test --locked --offline`.
 
 ## Current status
+
+**S9 Linux version (2026-12-10, branch `s9-linux` on origin, not merged).** A `.deb` and an
+`.AppImage` for x86_64 Linux, built by CI's new Linux job (Ubuntu 22.04); Windows behaves as
+before. Commits: `5faacb9` (CI job, 8.3-path test fix), `d7915f1` (core: process groups),
+`ffac440` (logs: `~`), `f93b426` (files, xdg-open), `c35798e` (GTK confirmation), `3176440`
+(Local AI, Developer mode), `bdb25ca` (updates, page wording), then docs and CI fixes. Release
+steps: `docs/RELEASING.md` section 14; tester's guide: `docs/LINUX-TESTING.md`.
+
+Per area, what Linux does differently:
+- **Started programs** (`observatory_core::child`): each leads its own process group and gets
+  `PR_SET_PDEATHSIG` = SIGKILL, set from one long-lived spawner thread (the signal follows the
+  *thread* that forked). Stop = SIGTERM to the group, half the wait, then SIGKILL; exits are
+  checked with `waitid(WNOWAIT)` so the group id can't be reused before the reap. A tree can't
+  be released (`OwnedTree::CAN_RELEASE` false), so **"Stop local AI when Observatory closes" has
+  no effect on Linux**: an Ollama Observatory started always stops with it (the switch is
+  hidden). Linux tests prove clean-up after stop, drop, a SIGTERM-ignoring child and a crash.
+  `libc` 0.2.191 (already locked) is a Linux-only dependency of core and app.
+- **GPU**: NVIDIA only, through `nvidia-smi` as before; with none the Monitor and the setup say
+  so (no AMD or Intel readings). The fake-tool tests run on Linux too.
+- **Paths and logs**: data in `~/.local/share/com.zead.observatory` (Tauri's app data dir). D19
+  redaction aliases `$HOME` as `~` (and accepts Unix roots); the export header says so;
+  `errorfmt.js` shortens `/home/<name>` and `/root` to `~`.
+- **Files** (`win_fs.rs`): `O_NOFOLLOW|O_NONBLOCK|O_NOCTTY|O_CLOEXEC`, a link re-opened with
+  `O_PATH` to be reported, `fstat`, the real path from `/proc/self/fd/N`, listing through the
+  open folder; hidden = dot-names, FIFOs, sockets and devices count as system items; network
+  folders from the mount table's file system type; free space from `statvfs`. Chats' store
+  already fsyncs the folder after a rename on Unix. The data lock is `File::try_lock` (flock on
+  Linux). The backup folder picker takes full Linux paths.
+- **Links**: `/usr/bin/xdg-open` (else `/bin/xdg-open`) by absolute path, no shell, one argument;
+  in the AppImage its library variables are removed first.
+- **Confirmations** (`permissions/confirm.rs`): the dialog plugin's backend is rfd 0.18 with
+  **gtk3** (tauri-plugin-dialog's default feature). rfd's GTK message dialog answers `Ok` or
+  `Cancel` for custom buttons, so the Windows mapping would have declined everything. Linux
+  builds its own modal `gtk::MessageDialog` on the main thread (`gtk` 0.19.0, already locked):
+  Cancel first and focused, only the action button (response 1) confirms; closing it declines.
+  No GTK on the main thread → Unavailable → declined. A Linux test runs every raise through the
+  permission engine with no display and checks nothing was applied. The folder picker still uses
+  the plugin (GTK file chooser); not testable headless.
+- **Local AI**: `ollama` in `/usr/local/bin`, `/usr/bin`, then absolute `PATH` entries. Before a
+  start the **ownership check** (`trust::check_ollama_owner`, on the open file): absolute path,
+  regular file, owned by root or this user, not group- or world-writable; the program then runs
+  through `/proc/self/fd/N`, so what was checked is what runs (argv[0] stays the real path).
+  "Allow an unsigned Ollama" doesn't apply and is hidden; Settings explains the check. An
+  Ollama already answering (usually the `ollama` systemd service) is "started outside": Off
+  unloads models and says `systemctl stop ollama` (may ask for a password); Observatory never
+  runs it. The models folder follows the service's unit and drop-ins (`User=`,
+  `Environment=OLLAMA_MODELS`; an `EnvironmentFile` is never read and makes it "unknown"):
+  `/usr/share/ollama/.ollama/models`, the unit's folder, or "can't tell"; when Observatory
+  started its own Ollama, `OLLAMA_MODELS` or `~/.ollama/models`. Free space via `statvfs`.
+  **No one-click install**: the setup shows `curl -fsSL https://ollama.com/install.sh | sh` with
+  Copy, the link `https://ollama.com/download/linux` and a password note; never runs it.
+- **Developer mode**: its path rules are Windows rules, so on Linux **every folder is refused**
+  (`DEV_FOLDERS_WINDOWS_ONLY`), stored ones included. Chat Only and the profiles work.
+- **Updates**: a check only says a newer version exists; the page opens
+  `https://github.com/Zeadows/Observatory-releases/releases/latest`. The service and the
+  plugin source both refuse downloads; `download` mode only checks. A `latest.json` without a
+  Linux entry is "no update" (the plugin looks for the entry before comparing versions).
+  `latest.json` stays Windows only, so **Linux copies are never told about new versions** until
+  a `linux-x86_64` entry is added (owner decision).
+- **Page**: `startup_status.platform` → `js/platform.js` (`isLinux()`), set before any page
+  starts; Windows until the core says otherwise. LOCAL import shows on Linux only when a LOCAL
+  folder is set. Settings search and chat find already feature-detect the CSS Highlight API.
+- **Packages**: `tauri.linux.conf.json` (targets deb and appimage, `mkdir -p gen/ui` as the
+  before-build command). No remove script touches user data; uninstalling keeps
+  `~/.local/share/com.zead.observatory`. NSIS is Windows only.
+  `scripts/publish-release.ps1 -LinuxDir <folder>` adds both packages to the release and to
+  `SHA256SUMS.txt` (tested by `test-publish-release.ps1`).
+
+**Known Linux limits:** no auto-update install; no one-click Ollama install; Developer mode
+folders refused; "Stop on close" can't be turned off; NVIDIA-only GPU readings; Windows-only
+tests are cfg-gated (S8b's signature and installer tests, Developer mode's path tests, the
+release-of-a-tree tests), each with Linux equivalents where the behaviour exists;
+`THIRD-PARTY-NOTICES.md` is generated for the Windows target, so crates only Linux ships
+(gtk-rs, webkit2gtk-rs and their kin) are not listed yet.
+
+**NOT TESTED** (no Linux desktop here; CI is headless):
+- the real window on a Linux desktop (layout, fonts, WebKitGTK rendering, CSP and the pdf.js
+  and Markdown workers beyond what the headless self-tests exercise);
+- the GTK confirmation dialog shown and answered by a person (only the no-display path and the
+  answer mapping are tested), and the GTK folder picker;
+- `xdg-open` opening a browser; the AppImage on another distribution; installing and removing
+  the `.deb` (`apt install` / `apt remove`) and that removal keeps the data;
+- a real Ollama on Linux: the systemd service, `systemctl`, the ownership check against the
+  installed `/usr/local/bin/ollama`, the service's models folder, a real download;
+- `statvfs` and the mount-table network check on real network mounts (NFS, SMB);
+- the update check against the real GitHub release;
+- Wayland (CI used X11 under xvfb).
 
 **S8b one-click Ollama install, signature checks and signed updates (2026-12-09, branch
 `worktree-agent-a1cfd07a222f348bb`, not merged, not pushed).** Commits: `543d554` (core
