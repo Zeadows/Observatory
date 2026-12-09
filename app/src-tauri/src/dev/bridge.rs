@@ -15,10 +15,12 @@ use tauri::ipc::Response;
 
 const TASK: &str = "The task failed";
 
+/// A new workspace folder widens what the model may read, so it needs the owner's native
+/// confirmation first (S2b, 03 F4); a folder already listed adds nothing and asks nothing.
 #[tauri::command]
 pub async fn dev_folder_add(state: State<'_, ChatState>, folder: Value) -> Result<Value, String> {
     off_main(state.service(), "dev_folder_add", TASK, move |c| {
-        dev_service::folder_add(&c.settings_store(), &folder)
+        crate::permissions::service::add_folder(&c.permissions(), &c.settings_store(), &folder)
     })
     .await
 }

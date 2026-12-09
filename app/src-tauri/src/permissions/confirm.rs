@@ -1,0 +1,223 @@
+//! Raising a permission needs a person (review 03 F4, D3): a native confirmation shown by Rust,
+//! which page script cannot click.
+//!
+//! - [`RaiseAction`] is the exact change asked for, with its exact scope. The page sends it;
+//!   Rust checks it, words the dialog from it ([`RaiseAction::prompt`]) and, only when the
+//!   owner confirms, issues a one-time [`RaiseToken`] bound to that action
+//!   ([`super::engine::PermissionEngine::request_raise`]). The change is applied only by
+//!   redeeming the token for the same action, once. A confirmation for X can't be used for Y.
+//! - [`Confirmer`] shows the dialog. Tests inject answers; the app's is
+//!   [`NativeDialogPending`] until stage S3 lands `tauri-plugin-dialog` (D3/D3a), and it
+//!   refuses every raise until then.
+//!
+//! Lowering a permission (a narrower profile, removing a folder or a saved rule, asking again)
+//! never needs a dialog.
+
+use super::model::{Capability, ProfileId, Scope};
+
+/// One change that widens what the model may do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RaiseAction {
+    /// Switch one chat (or, with `chat: None`, the next new chat) to a broader profile.
+    ChatProfile {
+        chat: Option<String>,
+        title: String,
+        profile: ProfileId,
+        workspace: Vec<String>,
+    },
+    /// Make a broader profile the default for chats without their own choice.
+    DefaultProfile {
+        profile: ProfileId,
+        workspace: Vec<String>,
+    },
+    /// Add a workspace folder (its checked real path).
+    AddFolder { folder: String },
+    /// Save an "always allow" rule for one tool in one scope.
+    AlwaysAllow {
+        capability: Capability,
+        tool: String,
+        scope: Scope,
+    },
+    /// Turn "Ask before each lookup" off.
+    StopAsking,
+}
+
+/// What the native dialog says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfirmPrompt {
+    pub title: String,
+    pub message: String,
+    pub confirm_label: String,
+}
+
+/// The owner's answer to a native confirmation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+// `Confirmed` and `Declined` come from the native dialog, which lands with stage S3; until
+// then only the tests' confirmer gives them.
+#[cfg_attr(not(test), allow(dead_code))]
+pub enum Confirmation {
+    Confirmed,
+    Declined,
+    /// No dialog could be shown; nothing is raised.
+    Unavailable(String),
+}
+
+/// Shows a native confirmation. Called on a blocking thread, never from the page.
+pub trait Confirmer: Send + Sync {
+    fn confirm(&self, prompt: &ConfirmPrompt) -> Confirmation;
+
+    /// Why no dialog can be shown at all (the page greys out raising and says so), or `None`.
+    fn unavailable(&self) -> Option<&'static str> {
+        None
+    }
+}
+
+/// What the app uses until stage S3 has added `tauri-plugin-dialog`: refuses every raise and
+/// says why. Lowering still works.
+// TODO(S3): replace with a Confirmer that shows `tauri_plugin_dialog::MessageDialogBuilder`
+// (OkCancelCustom with `confirm_label` / "Cancel", kind Warning) from Rust with
+// `blocking_show()`, parented to the main window. The webview gets no dialog permission.
+pub struct NativeDialogPending;
+
+pub const CONFIRM_PENDING: &str = "Raising a permission needs a Windows confirmation dialog, which arrives with the next update. Until then nothing can be raised from the app; lowering still works.";
+
+impl Confirmer for NativeDialogPending {
+    fn confirm(&self, _prompt: &ConfirmPrompt) -> Confirmation {
+        Confirmation::Unavailable(CONFIRM_PENDING.to_owned())
+    }
+
+    fn unavailable(&self) -> Option<&'static str> {
+        Some(CONFIRM_PENDING)
+    }
+}
+
+fn folder_list(folders: &[String]) -> String {
+    if folders.is_empty() {
+        "no folders yet (add one in Settings › Developer)".to_owned()
+    } else {
+        folders.join("\n  ")
+    }
+}
+
+const ONLY_IF_YOU: &str = "Only confirm if you asked for this yourself. A model, a file or a web page can never ask for it.";
+
+impl RaiseAction {
+    /// The dialog, worded from the action alone: exactly what will be granted.
+    pub fn prompt(&self) -> ConfirmPrompt {
+        let (title, message, confirm) = match self {
+            Self::ChatProfile {
+                chat,
+                title,
+                profile,
+                workspace,
+            } => {
+                let which = match chat {
+                    Some(_) => format!("the chat “{title}”"),
+                    None => "your next new chat".to_owned(),
+                };
+                (
+                    format!("Switch to {}?", profile.label()),
+                    format!(
+                        "Observatory will switch {which} to {}.\n\n{}\n\nWorkspace folders:\n  {}\n\nThis lasts until you change it or close Observatory. {ONLY_IF_YOU}",
+                        profile.label(),
+                        profile.summary(),
+                        folder_list(workspace)
+                    ),
+                    format!("Switch to {}", profile.label()),
+                )
+            }
+            Self::DefaultProfile { profile, workspace } => (
+                format!("Make {} the default?", profile.label()),
+                format!(
+                    "Chats without their own choice will use {}.\n\n{}\n\nWorkspace folders:\n  {}\n\n{ONLY_IF_YOU}",
+                    profile.label(),
+                    profile.summary(),
+                    folder_list(workspace)
+                ),
+                format!("Use {}", profile.label()),
+            ),
+            Self::AddFolder { folder } => (
+                "Add a workspace folder?".to_owned(),
+                format!(
+                    "In chats using Coding, the model will be able to read (never change) the files in:\n  {folder}\n\nPrivate files, hidden files and links inside it are still never read. {ONLY_IF_YOU}"
+                ),
+                "Add folder".to_owned(),
+            ),
+            Self::AlwaysAllow {
+                capability,
+                tool,
+                scope,
+            } => (
+                "Always allow without asking?".to_owned(),
+                format!(
+                    "From now on the model may use {tool} ({}) in\n  {}\nwithout asking you first, in every chat using Coding.\n\nIt stays until you remove it in Settings › Developer › Saved permissions. {ONLY_IF_YOU}",
+                    capability.label(),
+                    scope.text()
+                ),
+                "Always allow".to_owned(),
+            ),
+            Self::StopAsking => (
+                "Stop asking before each lookup?".to_owned(),
+                format!(
+                    "In chats using Coding, the model will read files in your workspace folders without asking you first. Each lookup still shows on the reply. {ONLY_IF_YOU}"
+                ),
+                "Stop asking".to_owned(),
+            ),
+        };
+        ConfirmPrompt {
+            title,
+            message,
+            confirm_label: confirm,
+        }
+    }
+
+    /// The exact action as text: what a token is bound to. Two actions share a binding only
+    /// when every field is equal (folder paths compared without case, as Windows does).
+    pub fn binding(&self) -> String {
+        match self {
+            Self::AddFolder { folder } => format!("AddFolder({})", folder.to_lowercase()),
+            Self::AlwaysAllow {
+                capability,
+                tool,
+                scope,
+            } => format!(
+                "AlwaysAllow({},{tool},{:?})",
+                capability.id(),
+                match scope {
+                    Scope::Folder(p) => Scope::Folder(p.to_lowercase()),
+                    other => other.clone(),
+                }
+            ),
+            other => format!("{other:?}"),
+        }
+    }
+}
+
+/// Answers from a script (tests only): each call takes the next answer and records the prompt.
+#[cfg(test)]
+pub struct Scripted {
+    answers: std::sync::Mutex<std::collections::VecDeque<bool>>,
+    pub seen: std::sync::Mutex<Vec<ConfirmPrompt>>,
+}
+
+#[cfg(test)]
+impl Scripted {
+    pub fn new(answers: &[bool]) -> Self {
+        Self {
+            answers: std::sync::Mutex::new(answers.iter().copied().collect()),
+            seen: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Confirmer for Scripted {
+    fn confirm(&self, prompt: &ConfirmPrompt) -> Confirmation {
+        self.seen.lock().unwrap().push(prompt.clone());
+        match self.answers.lock().unwrap().pop_front() {
+            Some(true) => Confirmation::Confirmed,
+            Some(false) => Confirmation::Declined,
+            None => Confirmation::Unavailable("no scripted answer".to_owned()),
+        }
+    }
+}

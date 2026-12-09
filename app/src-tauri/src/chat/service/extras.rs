@@ -131,6 +131,7 @@ impl ChatService {
             return Err("Stop the running reply first".to_owned());
         }
         let deleted = self.store.delete_all().map_err(store_error)?;
+        self.permissions.forget_all_chats();
         // The chats are gone either way; a file that could not be removed is only disk space.
         let _ = self.uploads.delete_all_sent();
         Ok(json!({ "deleted": deleted }))

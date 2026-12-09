@@ -315,9 +315,12 @@ pub async fn chat_lookup_answer(
     chat_id: String,
     lookup_id: String,
     allow: bool,
+    scope: Option<String>,
 ) -> Result<bool, String> {
     off_main(state.service(), "chat_lookup_answer", TASK, move |s| {
-        s.answer_lookup(&chat_id, &lookup_id, allow)
+        // S2b: `scope` is `once` (default), `chat` or `always` (native confirmation first).
+        let answer = crate::chat::service::Answer::from_page(allow, scope.as_deref())?;
+        s.answer_lookup_scoped(&chat_id, &lookup_id, answer)
     })
     .await
 }

@@ -59,6 +59,11 @@
     "allow-dev-folder-remove",
     "allow-dev-browse",
     "allow-dev-attach",
-    "allow-dev-pdf-bytes"
+    "allow-dev-pdf-bytes",
+    "allow-permissions-get",
+    "allow-permission-set-profile",
+    "allow-permission-set-ask",
+    "allow-permission-rule-remove",
+    "allow-permission-rules-reset"
   ]
 }

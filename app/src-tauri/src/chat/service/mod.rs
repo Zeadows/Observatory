@@ -21,6 +21,9 @@
 
 use crate::applog::Logger;
 use crate::paths::AppPaths;
+use crate::permissions::confirm::NativeDialogPending;
+use crate::permissions::engine::PermissionEngine;
+use crate::permissions::model::Capability;
 use crate::settings::service::{Setup, resolve_setup};
 use crate::skills::session::{SkillAudit, SkillSession};
 use crate::skills::store::SkillStore;
@@ -35,11 +38,12 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+pub use ask::Answer;
 pub use checks::check_model_name;
 use checks::{check_chat_id, check_message, message_json, store_error, title_source};
 pub(crate) use checks::{check_text, en_gb, js_is_blank, js_len};
 #[cfg(test)]
-pub(crate) use turn::{MAX_TOOL_CALLS_PER_RESPONSE, limit_tool_calls};
+pub(crate) use turn::{MAX_TOOL_CALLS_PER_RESPONSE, limit_tool_calls, run_tool_with_timeout};
 pub use turn::{extra_stats_object, stats_object};
 
 /// LOCAL's `MAX_MESSAGE_CHARS`.
@@ -165,6 +169,8 @@ pub struct ChatService {
     asks: ask::Asks,
     /// How long a lookup waits for an answer before it counts as denied.
     ask_timeout: std::time::Duration,
+    /// The permission engine (S2b): every tool call is decided here, right before it runs.
+    permissions: Arc<PermissionEngine>,
 }
 
 impl ChatService {
@@ -210,12 +216,51 @@ impl ChatService {
             exports: paths.exports.clone(),
             asks: Arc::default(),
             ask_timeout: ask::ASK_TIMEOUT,
+            // TODO(S3): the native dialog (tauri-plugin-dialog from Rust) replaces the stub;
+            // until then every raise is refused and says why.
+            permissions: Arc::new(PermissionEngine::new(Arc::new(NativeDialogPending))),
             settings,
             client,
             config,
             running: Arc::default(),
             log: None,
         }
+    }
+
+    /// The permission engine shared with the permission commands.
+    pub fn permissions(&self) -> Arc<PermissionEngine> {
+        Arc::clone(&self.permissions)
+    }
+
+    /// Replaces the native confirmation (tests inject scripted answers).
+    #[cfg(test)]
+    pub fn with_confirmer(
+        mut self,
+        confirmer: Arc<dyn crate::permissions::confirm::Confirmer>,
+    ) -> Self {
+        self.permissions = Arc::new(PermissionEngine::new(confirmer));
+        self
+    }
+
+    /// A chat's title, `None` when there is no such chat.
+    pub(crate) fn chat_title(&self, id: &str) -> Result<Option<String>, String> {
+        check_chat_id(id)?;
+        Ok(self
+            .store
+            .get(id)
+            .map_err(store_error)?
+            .map(|c| c.title().to_owned()))
+    }
+
+    /// The reply's setup under the chat's profile (S2b): file lookups are offered only when the
+    /// profile grants Read, there is a usable workspace folder and the model can use tools.
+    /// `chat` `None` is the next new chat. Each call is decided again when it runs.
+    fn with_profile(&self, mut setup: Setup, chat: Option<&str>) -> Setup {
+        let (profile, _) = self.permissions.profile_for(chat, &setup.settings);
+        setup.developer = profile.grants_capability(Capability::Read)
+            && !setup.folders.is_empty()
+            && setup.details.tools;
+        setup
     }
 
     /// Logs every finished turn to `log`.
@@ -363,6 +408,7 @@ impl ChatService {
         check_chat_id(id)?;
         self.stop(id);
         let deleted = self.store.delete(id).map_err(store_error)?;
+        self.permissions.forget_chat(id);
         // The chat is gone either way; a file that could not be removed is only disk space.
         let _ = self.uploads.delete_for_chat(id);
         Ok(deleted)
@@ -459,7 +505,7 @@ impl ChatService {
     ) -> Result<Value, String> {
         let files = upload_service::resolve_new(&self.uploads, attachments)?;
         check_message(content, !files.is_empty())?;
-        let setup = self.resolve_model(model)?;
+        let setup = self.with_profile(self.resolve_model(model)?, chat_id);
         // A /name that isn't a turned-on skill is refused before anything is saved.
         let skills = self.skills_for(&setup, content, chat_id)?;
         let chat = match chat_id {
@@ -481,6 +527,10 @@ impl ChatService {
             return Err(reason);
         }
         let guard = self.claim(chat.id())?;
+        if chat_id.is_none() {
+            // The profile chosen before the chat existed becomes this chat's own.
+            self.permissions.adopt_next_chat(chat.id());
+        }
         let mut metas = Vec::with_capacity(files.len());
         let mut marked = Vec::with_capacity(files.len());
         for file in &files {
@@ -547,7 +597,7 @@ impl ChatService {
         if !is_valid_message_id(message_id) {
             return Err("Invalid message id".to_owned());
         }
-        let setup = self.resolve_model(model)?;
+        let setup = self.with_profile(self.resolve_model(model)?, Some(chat_id));
         let skills = self.skills_for(&setup, content, Some(chat_id))?;
         let guard = self.claim(chat_id)?;
         let mut problem: Option<String> = None;
@@ -601,7 +651,7 @@ impl ChatService {
         sink: Sink,
     ) -> Result<Value, String> {
         check_chat_id(chat_id)?;
-        let setup = self.resolve_model(model)?;
+        let setup = self.with_profile(self.resolve_model(model)?, Some(chat_id));
         let existing = self
             .store
             .get(chat_id)

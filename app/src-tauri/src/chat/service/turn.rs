@@ -6,6 +6,10 @@ use super::{ChatService, Sink, TurnGuard, TurnPlan, ask, en_gb, js_len, message_
 use crate::applog;
 use crate::chat::request_record::{self, RequestRecord, Round};
 use crate::dev::tools::{self as dev_tools, js_slice};
+use crate::permissions::engine::{
+    CallFacts, TOOL_TIMEOUT, Verdict, call_scope, evaluate, verdict_json,
+};
+use crate::permissions::model::Decision;
 use crate::settings::service::Setup;
 use crate::skills::session::{LOAD_SKILL, MAX_LOADS_PER_REPLY, SkillSession, strip_slash};
 use crate::uploads::service::{self as upload_service};
@@ -15,7 +19,7 @@ use observatory_ollama::{
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 impl ChatService {
     /// Sends `start` (and any `/name` skill record), then streams and saves the reply on its
@@ -268,6 +272,23 @@ impl ChatService {
                 break;
             }
             if !with_tools || calls.is_empty() || round_no > max_lookups + MAX_LOADS_PER_REPLY {
+                // Calls that are never answered (no tools were offered, or the round limit) are
+                // still decided and recorded: the audit trail has one decision per call.
+                for (name, args) in &calls {
+                    let args = parse_arguments(args.clone());
+                    let limits = limits_json(lookups.len(), max_lookups, calls_used, max_calls);
+                    let verdict = self.decide(&run.chat_id, name, &args, false, 0, max_lookups);
+                    self.note_decision(
+                        &mut round,
+                        &run.chat_id,
+                        name,
+                        None,
+                        &verdict,
+                        None,
+                        &limits,
+                        false,
+                    );
+                }
                 run.record.rounds.push(round);
                 break;
             }
@@ -292,9 +313,23 @@ impl ChatService {
             let known_count = known.len();
             let skill_offered = offered.iter().any(|n| n == LOAD_SKILL);
             for (name, args) in &calls {
+                let limits = limits_json(lookups.len(), max_lookups, calls_used, max_calls);
                 if name == LOAD_SKILL {
+                    // Decided by the engine too (a skill is text: allowed when offered).
+                    let verdict = self.decide(&run.chat_id, name, args, skill_offered, 0, 1);
+                    self.note_decision(
+                        &mut round,
+                        &run.chat_id,
+                        name,
+                        None,
+                        &verdict,
+                        None,
+                        &limits,
+                        false,
+                    );
                     // Never a file read: a name from the list in, that skill's text out.
-                    let answer = if skill_offered {
+                    let allowed = verdict.decision == Decision::Allow;
+                    let answer = if allowed {
                         run.skills.load_by_tool(args)
                     } else {
                         run.skills.refuse_tool(args, SKILL_NOT_OFFERED)
@@ -318,19 +353,119 @@ impl ChatService {
                         &status,
                         &answer.output,
                     ));
-                    if skill_offered {
+                    if allowed {
                         extra.push(json!({ "role": "tool", "tool_name": LOAD_SKILL, "content": answer.output }));
                     }
                     continue;
                 }
+                // S2b: decided now, from the settings as they are now, right before it would run:
+                // a profile or folder change made while the reply runs applies to this call.
+                let mut verdict = self.decide(
+                    &run.chat_id,
+                    name,
+                    args,
+                    offered.contains(name),
+                    lookups.len(),
+                    max_lookups,
+                );
                 if !run.setup.developer {
-                    continue; // chat mode never runs a file tool, whatever the model asks for
+                    // No file tools were offered in this reply: chat mode never runs a file tool,
+                    // whatever the model asks for (and the model is not answered).
+                    self.note_decision(
+                        &mut round,
+                        &run.chat_id,
+                        name,
+                        None,
+                        &verdict,
+                        None,
+                        &limits,
+                        false,
+                    );
+                    continue;
                 }
                 let id = new_message_id();
                 let is_tool = dev_tools::TOOL_NAMES.contains(&name.as_str());
                 let is_known = is_tool && offered.contains(name);
-                // Security review 2026-12-09: unknown names count against the limit as well.
-                let output = if (is_tool && !is_known) || lookups.len() >= max_lookups {
+                let mut answer: Option<&'static str> = None;
+                let mut asked_refusal: Option<ask::Refusal> = None;
+                if verdict.decision == Decision::Ask {
+                    // "Ask before each lookup" (or a saved ask rule): the card, with scopes.
+                    let scope = ask::AskScope {
+                        profile: verdict.profile.id().to_owned(),
+                        capability: verdict.capability.map_or("", |c| c.id()).to_owned(),
+                        folders: verdict.scope.clone(),
+                        rule: verdict.rule.to_owned(),
+                    };
+                    let chat_id = run.chat_id.clone();
+                    let still_allowed = || {
+                        self.decide(&chat_id, name, args, true, 0, usize::MAX)
+                            .decision
+                            != Decision::Deny
+                    };
+                    match self.ask_lookup(
+                        &run.chat_id,
+                        &id,
+                        name,
+                        args,
+                        &scope,
+                        &cancel,
+                        &mut sink,
+                        &still_allowed,
+                    ) {
+                        Ok(given) => {
+                            answer = Some(given.id());
+                            // Decided again after the wait: a revocation meanwhile still wins.
+                            let again = self.decide(
+                                &run.chat_id,
+                                name,
+                                args,
+                                offered.contains(name),
+                                lookups.len(),
+                                max_lookups,
+                            );
+                            verdict = if again.decision == Decision::Deny {
+                                again
+                            } else {
+                                Verdict {
+                                    decision: Decision::Allow,
+                                    reason: format!("you chose Allow ({})", given.id()),
+                                    ..verdict
+                                }
+                            };
+                        }
+                        Err(refusal) => {
+                            answer = Some(if refusal.output == ask::STOPPED {
+                                "stopped"
+                            } else if refusal.output == ask::TIMED_OUT {
+                                "timeout"
+                            } else if refusal.output == ask::REVOKED {
+                                "revoked"
+                            } else {
+                                "deny"
+                            });
+                            verdict = Verdict {
+                                decision: Decision::Deny,
+                                reason: refusal.summary.to_owned(),
+                                ..verdict
+                            };
+                            asked_refusal = Some(refusal);
+                        }
+                    }
+                }
+                let mut timed_out = false;
+                let output = if let Some(refusal) = asked_refusal {
+                    // "Ask before each lookup": not allowed, no answer in time, or stopped.
+                    let lookup = ask::refused_lookup(&id, name, args, &refusal);
+                    sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
+                    round.results.push(request_record::result_value(
+                        name,
+                        ("lookupId", &id),
+                        "refused",
+                        refusal.output,
+                    ));
+                    lookups.push(JsonValue::Object(lookup));
+                    refusal.output.to_owned()
+                } else if matches!(verdict.rule, "notOffered" | "limit") {
                     // Over the limit, or not offered in this request: never run.
                     let text = format!(
                         "Lookup limit reached ({} per reply). Answer now with what you have.",
@@ -343,38 +478,54 @@ impl ChatService {
                         &text,
                     ));
                     text
-                } else if let Some(refusal) = (is_known && run.setup.ask_lookups)
-                    .then(|| self.ask_lookup(&run.chat_id, &id, name, args, &cancel, &mut sink))
-                    .flatten()
-                {
-                    // "Ask before each lookup": not allowed, no answer in time, or stopped.
-                    let lookup = ask::refused_lookup(&id, name, args, &refusal);
-                    sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
-                    round.results.push(request_record::result_value(
-                        name,
-                        ("lookupId", &id),
-                        "refused",
-                        refusal.output,
-                    ));
-                    lookups.push(JsonValue::Object(lookup));
-                    refusal.output.to_owned()
                 } else {
-                    if is_known {
-                        let mut running = JsonObject::new();
-                        running.insert("id", id.as_str());
-                        running.insert("tool", name.as_str());
-                        running.insert("args", JsonValue::from(args.clone()));
-                        running.insert("status", "running");
-                        sink(json!({ "type": "lookup", "lookup": record_json(&running) }));
-                    }
-                    // Unknown names come back refused.
-                    let result =
-                        dev_tools::run_tool_cancellable(&run.setup.folders, name, args, &cancel);
-                    let output = result
+                    let result = if verdict.decision == Decision::Allow {
+                        let running_folders = verdict.scope.clone();
+                        if is_known {
+                            let mut running = JsonObject::new();
+                            running.insert("id", id.as_str());
+                            running.insert("tool", name.as_str());
+                            running.insert("args", JsonValue::from(args.clone()));
+                            running.insert("status", "running");
+                            sink(json!({ "type": "lookup", "lookup": record_json(&running) }));
+                        }
+                        // Only the workspace folders the engine just checked, never the turn's
+                        // snapshot.
+                        let workspace = self.workspace_now(&run.chat_id);
+                        let folders: Vec<String> = workspace
+                            .into_iter()
+                            .filter(|f| running_folders.iter().any(|r| r.eq_ignore_ascii_case(f)))
+                            .collect();
+                        let (result, late) =
+                            run_tool_with_timeout(&folders, name, args, &cancel, TOOL_TIMEOUT);
+                        timed_out = late;
+                        result
+                    } else if verdict.rule == "unknownTool" {
+                        // Unknown names come back refused (nothing is opened).
+                        dev_tools::run_tool_cancellable(&[], name, args, &cancel)
+                    } else if verdict.rule == "outsideWorkspace" {
+                        dev_tools::refusal_result(name, args, &verdict.reason)
+                    } else {
+                        dev_tools::refusal_result(
+                            name,
+                            args,
+                            &format!(
+                                "Refused: {}, so it was not run. Answer with what you have.",
+                                verdict.reason
+                            ),
+                        )
+                    };
+                    let mut output = result
                         .get("output")
                         .and_then(JsonValue::as_str)
                         .unwrap_or_default()
                         .to_owned();
+                    if timed_out {
+                        output = format!(
+                            "Stopped: the lookup took longer than {} seconds. {output}",
+                            TOOL_TIMEOUT.as_secs()
+                        );
+                    }
                     let mut lookup = JsonObject::new();
                     lookup.insert("id", id.as_str());
                     for (k, v) in result.iter() {
@@ -396,6 +547,16 @@ impl ChatService {
                     lookups.push(JsonValue::Object(lookup));
                     output
                 };
+                self.note_decision(
+                    &mut round,
+                    &run.chat_id,
+                    name,
+                    Some(&id),
+                    &verdict,
+                    answer,
+                    &limits,
+                    timed_out,
+                );
                 if cancel.is_cancelled() {
                     stopped = true;
                     break;
@@ -416,7 +577,12 @@ impl ChatService {
                 .set_prompt_chars(run.base_chars + chars_of_extra(&extra));
             // At the limits, or if it only asked for tools it wasn't offered: one last answer,
             // no tools.
-            let dev_next = run.setup.developer && known_count > 0 && lookups.len() < max_lookups;
+            // S2b: file tools are offered again only while the chat's profile still grants
+            // Read in a workspace folder (a revocation mid-reply also stops the offer).
+            let dev_next = run.setup.developer
+                && known_count > 0
+                && lookups.len() < max_lookups
+                && self.read_still_granted(&run.chat_id);
             let skill_next = known_count > 0 && run.skills.can_offer_tool();
             match Self::make_request(&run, &extra, dev_next, skill_next) {
                 Ok(next) => {
@@ -516,6 +682,148 @@ impl ChatService {
             }
         }
     }
+}
+
+impl ChatService {
+    /// The permission engine's decision for one call, from the settings read now.
+    fn decide(
+        &self,
+        chat_id: &str,
+        tool: &str,
+        args: &Value,
+        offered: bool,
+        lookups_used: usize,
+        max_lookups: usize,
+    ) -> Verdict {
+        let settings = self.settings.get().ok();
+        let state = self.permissions.state_for(Some(chat_id), settings.as_ref());
+        let scope = call_scope(&state.workspace, tool, args);
+        evaluate(
+            &state,
+            &CallFacts {
+                tool,
+                offered,
+                scope: &scope,
+                lookups_used,
+                max_lookups,
+            },
+        )
+    }
+
+    /// Whether the chat's profile grants Read in at least one workspace folder right now.
+    fn read_still_granted(&self, chat_id: &str) -> bool {
+        let settings = self.settings.get().ok();
+        let state = self.permissions.state_for(Some(chat_id), settings.as_ref());
+        state
+            .profile()
+            .grants_capability(crate::permissions::model::Capability::Read)
+            && !state.workspace.is_empty()
+    }
+
+    /// The workspace folders as they are now (re-checked against the folder rules).
+    fn workspace_now(&self, chat_id: &str) -> Vec<String> {
+        let settings = self.settings.get().ok();
+        self.permissions
+            .state_for(Some(chat_id), settings.as_ref())
+            .workspace
+    }
+
+    /// Records one decision: in the round ("What was sent") and in the log. Never any file
+    /// content: the tool, the decision, the rule, the profile and how many folders.
+    #[allow(clippy::too_many_arguments)]
+    fn note_decision(
+        &self,
+        round: &mut Round,
+        chat_id: &str,
+        tool: &str,
+        lookup_id: Option<&str>,
+        verdict: &Verdict,
+        answer: Option<&str>,
+        limits: &Value,
+        timed_out: bool,
+    ) {
+        let mut extra: Vec<(&str, Value)> = vec![("tool", Value::from(js_slice(tool, 64)))];
+        if let Some(id) = lookup_id {
+            extra.push(("lookupId", Value::from(id)));
+        }
+        if let Some(a) = answer {
+            extra.push(("answer", Value::from(a)));
+        }
+        extra.push(("limits", limits.clone()));
+        if timed_out {
+            extra.push(("timedOut", Value::Bool(true)));
+        }
+        round.permissions.push(verdict_json(verdict, &extra));
+        if let Some(log) = &self.log {
+            let mut fields: Vec<(&str, applog::Value)> = vec![
+                ("chat", chat_id.into()),
+                ("tool", js_slice(tool, 64).into()),
+                ("decision", verdict.decision.id().into()),
+                ("rule", verdict.rule.into()),
+                ("profile", verdict.profile.id().into()),
+                ("scope_folders", verdict.scope.len().into()),
+            ];
+            if let Some(a) = answer {
+                fields.push(("answer", a.into()));
+            }
+            if timed_out {
+                fields.push(("timed_out", "true".into()));
+            }
+            log.info("permissions", "decision", &fields);
+        }
+    }
+}
+
+/// The limits a decision was made under (its record's `limits`).
+fn limits_json(
+    lookups_used: usize,
+    max_lookups: usize,
+    calls_used: usize,
+    max_calls: usize,
+) -> Value {
+    json!({
+        "lookupsUsed": lookups_used,
+        "maxLookups": max_lookups,
+        "callsUsed": calls_used,
+        "maxCalls": max_calls,
+        "toolTimeoutSecs": TOOL_TIMEOUT.as_secs(),
+    })
+}
+
+/// Runs one lookup with its own time limit: Stop (the turn's `cancel`) or the limit stops it
+/// early. Returns the result and whether the limit was reached.
+pub(crate) fn run_tool_with_timeout(
+    folders: &[String],
+    name: &str,
+    args: &Value,
+    cancel: &observatory_ollama::CancelToken,
+    timeout: Duration,
+) -> (JsonObject, bool) {
+    let call = observatory_ollama::CancelToken::new();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let late = std::sync::atomic::AtomicBool::new(false);
+    let started = Instant::now();
+    let result = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                if cancel.is_cancelled() {
+                    call.cancel();
+                } else if started.elapsed() >= timeout {
+                    late.store(true, std::sync::atomic::Ordering::SeqCst);
+                    call.cancel();
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let result = dev_tools::run_tool_cancellable(folders, name, args, &call);
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        result
+    });
+    // Late when the watcher stopped it, or when it ran past the limit anyway (a step that
+    // can't be interrupted); never when Stop ended it.
+    let late = late.load(std::sync::atomic::Ordering::SeqCst)
+        || (!cancel.is_cancelled() && started.elapsed() >= timeout);
+    (result, late)
 }
 
 /// Everything a running reply needs (LOCAL's `generate` locals).

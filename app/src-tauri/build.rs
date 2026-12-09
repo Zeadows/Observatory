@@ -61,6 +61,12 @@ const COMMANDS: &[&str] = &[
     "dev_browse",
     "dev_attach",
     "dev_pdf_bytes",
+    // S2b: the permission engine (profiles, saved rules, "Ask before each lookup")
+    "permissions_get",
+    "permission_set_profile",
+    "permission_set_ask",
+    "permission_rule_remove",
+    "permission_rules_reset",
 ];
 
 fn main() {

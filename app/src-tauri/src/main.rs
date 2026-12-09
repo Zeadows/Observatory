@@ -37,6 +37,7 @@ mod diag;
 mod external;
 mod lifecycle;
 mod paths;
+mod permissions;
 mod preview;
 #[cfg(test)]
 mod security_tests;
@@ -155,6 +156,12 @@ fn main() {
             dev::bridge::dev_browse,
             dev::bridge::dev_attach,
             dev::bridge::dev_pdf_bytes,
+            // S2b: the permission engine (profiles, saved rules, "Ask before each lookup")
+            permissions::bridge::permissions_get,
+            permissions::bridge::permission_set_profile,
+            permissions::bridge::permission_set_ask,
+            permissions::bridge::permission_rule_remove,
+            permissions::bridge::permission_rules_reset,
         ])
         .register_uri_scheme_protocol(preview::bridge::scheme(), preview::bridge::protocol)
         .on_window_event(|window, event| {
