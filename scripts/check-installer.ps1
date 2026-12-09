@@ -78,6 +78,7 @@ if ($bootstrapperLine -and (Test-Path -LiteralPath $bootstrapperLine)) {
 } else {
     Check 'embedded WebView2 bootstrapper found' $false $bootstrapperLine
 }
+Check 'downgrades refused in silent, passive and update modes (S8b: updates can only go up)' ((LineOf '^!define ALLOWDOWNGRADES "false"$') -gt 0)
 Check 'per-user install (currentUser)' ((LineOf '^!define INSTALLMODE "currentUser"$') -gt 0)
 Check 'default folder is %LOCALAPPDATA%\Observatory, previous location and /D= respected' (
     (LineOf '^\s*StrCpy \$INSTDIR "\$LOCALAPPDATA\\\$\{PRODUCTNAME\}"$') -gt 0 -and

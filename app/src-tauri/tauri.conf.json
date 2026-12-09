@@ -64,6 +64,7 @@
       "../../THIRD-PARTY-LICENSES.txt": "THIRD-PARTY-LICENSES.txt"
     },
     "windows": {
+      "allowDowngrades": false,
       "webviewInstallMode": {
         "type": "embedBootstrapper",
         "silent": true

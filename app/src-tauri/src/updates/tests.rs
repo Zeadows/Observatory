@@ -452,6 +452,17 @@ fn the_app_config_names_the_releases_repo_the_owners_key_and_update_mode() {
     );
     // The release build makes no updater artifacts unless the release overlay asks.
     assert!(conf["bundle"].get("createUpdaterArtifacts").is_none());
+    // S8b review: the minisign signature covers the installer, not the version label in
+    // latest.json. The plugin offers only a higher label (no `version_comparator` is set), and
+    // the installer itself refuses to go below the installed version in the silent, passive
+    // and update modes (the bundler's ALLOWDOWNGRADES), so an older signed installer served
+    // under a newer label can't downgrade a copy through the updater.
+    assert_eq!(conf["bundle"]["windows"]["allowDowngrades"], json!(false));
+    let plugin = include_str!("plugin.rs");
+    assert!(
+        !plugin.contains("version_comparator"),
+        "downgrades stay off in the plugin too"
+    );
 }
 
 /// Plain base64 (standard alphabet), enough for the key check above.
