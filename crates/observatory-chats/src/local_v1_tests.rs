@@ -272,3 +272,93 @@ fn a_newer_upload_description_is_never_rewritten() {
         text
     );
 }
+
+/// S5 (D15): a chat with owner-made summaries, as Observatory writes it. `summaries` is an
+/// additive top-level key; a summary entry may carry keys a later build adds.
+const SUMMARISED_FIXTURE: &str = r#"{
+  "version": 1,
+  "id": "a1b2c3d4e5f60718293a4b5c",
+  "title": "Summarised",
+  "titleSetByUser": false,
+  "model": "m",
+  "createdAt": "2026-12-09T10:00:00.000Z",
+  "updatedAt": "2026-12-09T10:05:00.000Z",
+  "messages": [
+    {
+      "id": "0123456789abcdef",
+      "role": "user",
+      "content": "First question – with a dash",
+      "createdAt": "2026-12-09T10:00:01.000Z"
+    },
+    {
+      "id": "fedcba9876543210",
+      "role": "assistant",
+      "content": "First answer",
+      "createdAt": "2026-12-09T10:00:02.000Z"
+    }
+  ],
+  "summaries": [
+    {
+      "id": "00112233445566ff",
+      "firstId": "0123456789abcdef",
+      "lastId": "fedcba9876543210",
+      "ids": [
+        "0123456789abcdef",
+        "fedcba9876543210"
+      ],
+      "text": "- They asked once.\n- \"Quoted\" and\ttabbed.",
+      "model": "m",
+      "createdAt": "2026-12-09T10:05:00.000Z",
+      "chars": 41,
+      "futureSummaryKey": {
+        "kept": [
+          1,
+          2.5
+        ]
+      }
+    }
+  ],
+  "futureTopLevel": true
+}"#;
+
+#[test]
+fn a_chat_with_summaries_round_trips_byte_for_byte_and_keeps_unknown_keys() {
+    // Through the LOCAL v1 layer directly.
+    let chat = decode_chat(SUMMARISED_FIXTURE.as_bytes()).unwrap();
+    assert_eq!(encode_chat(&chat), SUMMARISED_FIXTURE);
+    // Through the store: an unrelated change keeps every summary byte, and undoing it gives
+    // the same file back.
+    let tmp = TempDir::new("summaries");
+    let store = ChatStore::open(tmp.path()).unwrap();
+    put(store.dir(), ID, SUMMARISED_FIXTURE);
+    store.set_pinned(ID, true).unwrap().unwrap();
+    let pinned = fs::read_to_string(store.dir().join(format!("{ID}.json"))).unwrap();
+    let start = SUMMARISED_FIXTURE.find("  \"summaries\"").unwrap();
+    let end = SUMMARISED_FIXTURE.find("  \"futureTopLevel\"").unwrap();
+    let block = &SUMMARISED_FIXTURE[start..end];
+    assert!(
+        pinned.contains(block),
+        "pinning changed the summaries block"
+    );
+    assert!(pinned.contains("\"futureTopLevel\": true"));
+    store.set_pinned(ID, false).unwrap().unwrap();
+    assert_eq!(
+        store.raw_bytes(ID).unwrap().unwrap(),
+        SUMMARISED_FIXTURE.as_bytes()
+    );
+    // A new message after the summarised ones: the summaries entry is untouched.
+    let updated = store
+        .update(ID, |c| {
+            c.messages_mut().push(Message::user("Next", Vec::new()));
+            true
+        })
+        .unwrap()
+        .unwrap();
+    let text = fs::read_to_string(store.dir().join(format!("{ID}.json"))).unwrap();
+    assert!(
+        text.contains(block),
+        "a new message changed the summaries block"
+    );
+    assert_eq!(encode_chat(&updated), text);
+    assert_eq!(encode_chat(&decode_chat(text.as_bytes()).unwrap()), text);
+}

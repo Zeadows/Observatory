@@ -631,6 +631,11 @@ mod tests {
             covered_range(&chat, &id(2), &id(3)).is_err(),
             "overlap refused"
         );
+        // The file as written round-trips through the LOCAL v1 layer byte for byte.
+        let written = observatory_chats::local_v1::encode_chat(&chat);
+        let reread = observatory_chats::local_v1::decode_chat(written.as_bytes()).unwrap();
+        assert_eq!(observatory_chats::local_v1::encode_chat(&reread), written);
+        assert_eq!(active(&reread).len(), 1);
         // Every message is still there, unchanged.
         assert_eq!(chat.messages().len(), 5);
         assert!(chat.to_json_string().contains("\"m0\""));
