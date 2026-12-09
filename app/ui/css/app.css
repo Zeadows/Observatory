@@ -166,6 +166,11 @@ svg.icon { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-w
 .error-banner { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2) var(--s3); }
 .error-banner > span { flex: 1 1 240px; min-width: 0; }
 .error-banner .btn { flex: none; color: var(--text); }
+/* "Show details" under an error cut short (js/errorview.js): the whole cleaned text. */
+.error-details { font-size: var(--t-sm); color: var(--text-2); }
+.error-banner > .error-details { flex: 1 0 100%; order: 1; }
+.error-details > summary { cursor: pointer; width: fit-content; padding: 4px 0; line-height: 16px; }
+.error-details > p { margin: var(--s1) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; }
 
 /* Start-up faults (js/startup.js): a fatal one replaces the pages, warnings sit above them. */
 .shell.is-startup-fault .palette-trigger, .shell.is-startup-fault .badge, .shell.is-startup-fault .status { display: none; }

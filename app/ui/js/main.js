@@ -16,6 +16,7 @@ import { startupStatus, showFatal, showWarnings } from './startup.js';
 import { moveLocalStorageFolders } from './settings/migrate.js';
 import { announce, startAnnouncer } from './announce.js';
 import { plainError } from './errorfmt.js';
+import { syncErrorDetails } from './errorview.js';
 
 const tauri = window.__TAURI__;
 
@@ -44,6 +45,7 @@ function showError(message, { reload = false } = {}) {
   }
   if (banner.textContent !== message || banner.hidden) announce(message, { priority: 'assertive' });
   banner.replaceChildren(...parts);
+  syncErrorDetails(text, message); // a message cut short gets "Show details"
   banner.hidden = false;
 }
 

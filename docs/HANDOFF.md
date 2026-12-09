@@ -170,12 +170,20 @@ packages. S6a (chat list, transcript, branching) ran in parallel in another work
   page's own code becomes one plain sentence with a next step. `failedTo(what, err)` builds
   "Couldn't …. <reason>". The bridge's join-failure text is now a plain sentence. Page-start
   failures get a "Reload the window" button. Context is called context, not memory (C4). A test
-  fails if page code interpolates a raw error into text.
+  fails if page code interpolates a raw error into text. Review fixes: stack lines are matched
+  case-sensitively and only in a frame's shape, so "At least one folder…" is kept; Windows'
+  `\\?\` long-path prefix is stripped before aliasing. The main message stops at 400
+  characters; when it had to cut, the whole cleaned text stays reachable through a "Show
+  details" disclosure (`js/errorview.js`, `errorDetails` in `errorfmt.js`) under the window's
+  error banner and under Settings error/warning notes. Toasts and chat error cards (S6a's) do
+  not have it yet. `cancelAnnouncements()` in `announce.js` also stops a pending region write.
 - **Settings search** (`settings/search.js`, filtering in `settings/searchfmt.js`): box over
   the page; matching cards and rows from every tab at once under section headings, words
   highlighted (CSS Custom Highlight API), match counts on tabs, a no-matches card with Clear.
   Ctrl+F or `/` on Settings (Ctrl+F stays Find on Chat), Enter = first match, Esc = clear;
-  in the shortcut list and the palette ("Settings: search"). Choosing a tab ends the search.
+  in the shortcut list and the palette ("Settings: search"). Choosing a tab ends the search
+  (a click, or Arrow/Home/End/Enter/Space in the tab strip; Tab, Shift, Ctrl+F do not). Hidden
+  cards and rows (hidden themselves or by an ancestor inside the panel) are not matches.
   Fix found on the way: `pages/settings.js` looked its page up with `[data-page="settings"]`,
   which matched `.content` (the shell writes `data-page` there too) when the app started on
   the Settings route; it now uses `.page[data-page="settings"]`. (`pages/chat.js` has the same

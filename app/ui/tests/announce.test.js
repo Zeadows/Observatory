@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { createAnnouncer, announce, POLITE_GAP_MS, ASSERTIVE_GAP_MS, REPEAT_MS, MAX_QUEUE } from '../js/announce.js';
 import { createTurnAnnouncements, askAnnouncement, progressMilestone } from '../js/announcefmt.js';
 import { newTurn, applyEvent } from '../js/chat/stream.js';
-import { plainError, cleanErrorText, aliasPaths, failedTo, INTERNAL_ERROR } from '../js/errorfmt.js';
+import { plainError, cleanErrorText, aliasPaths, failedTo, errorDetails, INTERNAL_ERROR } from '../js/errorfmt.js';
 import { errorText } from '../js/chat/chatfmt.js';
 import { gpuView, historyErrorText } from '../js/format.js';
 
@@ -159,6 +159,36 @@ test('error text: Rust debug, os error codes, stack and panic lines never reach 
   assert.equal(cleanErrorText('Bad thing\n    at foo (main.js:1:2)'), 'Bad thing');
   assert.equal(cleanErrorText('called `Result::unwrap()` on an `Err` value: disk full'), 'disk full');
   assert.ok(cleanErrorText('x'.repeat(1000)).length <= 400);
+});
+
+test('error text: sentences starting with "At" are not mistaken for stack frames', () => {
+  assert.equal(plainError('At least one folder is needed.'), 'At least one folder is needed.');
+  assert.equal(plainError('At most 8 lookups per reply.'), 'At most 8 lookups per reply.');
+  assert.equal(plainError('Saved.\nAt least one folder is needed.'), 'Saved. At least one folder is needed.');
+  assert.equal(plainError('Check the model\nat the top of the page.'), 'Check the model at the top of the page.');
+  // Real frames still go, in both shapes, as do Rust's backtrace frames.
+  assert.equal(cleanErrorText('Bad thing\n    at Object.run (file:///app/main.js:12:5)\n    at main.js:1:2'), 'Bad thing');
+  assert.equal(cleanErrorText('Bad thing\n    at file:///app/main.js:12:5'), 'Bad thing');
+  assert.equal(cleanErrorText('Bad thing\n             at /rustc/abc/library/std/src/panicking.rs:595:5'), 'Bad thing');
+  assert.equal(cleanErrorText('Bad thing\n    at Array.forEach (<anonymous>)'), 'Bad thing');
+});
+
+test('error text: a message cut at 400 characters keeps its whole text for "Show details"', () => {
+  const long = `Couldn't read the file: ${'very long reason '.repeat(40)}end of it.`;
+  const shown = plainError(long);
+  assert.ok(shown.length <= 400 && shown.endsWith('…'));
+  const banner = `The Settings page failed to start. ${shown} Reload the window.`;
+  const whole = long.replace(/\s+/g, ' ').trim();
+  assert.equal(errorDetails(banner), `The Settings page failed to start. ${whole} Reload the window.`);
+  assert.equal(errorDetails(shown), whole);
+  assert.equal(errorDetails('A short error.'), null, 'nothing was cut');
+  assert.equal(errorDetails('Waiting…'), null, 'an ellipsis alone is not a cut error');
+});
+
+test('error text: the \\\\?\\ long-path prefix is stripped before folders are aliased', () => {
+  assert.equal(aliasPaths('\\\\?\\C:\\Users\\zed\\Documents\\a.txt'), '%USERPROFILE%\\Documents\\a.txt');
+  assert.equal(aliasPaths('Missing: \\\\?\\C:\\Users\\zed\\AppData\\Roaming\\x'), 'Missing: %APPDATA%\\x');
+  assert.equal(plainError('Couldn\'t open \\\\?\\D:\\Models\\a.gguf'), 'Couldn\'t open D:\\Models\\a.gguf');
 });
 
 test('error text: profile folders are aliased as in the log (D19)', () => {

@@ -90,6 +90,64 @@ export function filterSettings(sections, query) {
   return out;
 }
 
+/**
+ * Is `node` hidden by itself or by an ancestor below `stop` (the tab's panel, which is hidden
+ * whenever its tab is not chosen and is shown anyway while searching)? `displayOf(el)` is the
+ * element's computed display. A hidden card or row is not a match: it would count, and Enter
+ * would go to it, while nothing is on screen.
+ */
+export function hiddenWithin(node, stop, displayOf) {
+  for (let n = node; n && n !== stop; n = n.parentElement) {
+    if (n.hidden || displayOf(n) === 'none') return true;
+  }
+  return false;
+}
+
+/**
+ * The page as searchable data: `tabs` [{ id, label }], `panelOf(id)` the tab's panel element,
+ * `displayOf(el)` as above. Skips hidden cards and rows. Returns { sections, els } where `els`
+ * maps each id in `sections` back to its element.
+ */
+export function readSettings(tabs, panelOf, displayOf) {
+  const els = new Map();
+  let n = 0;
+  const id = (node) => {
+    const key = `s${n++}`;
+    els.set(key, node);
+    return key;
+  };
+  const sections = tabs.map((t) => {
+    const panel = panelOf(t.id);
+    const shown = (node) => !hiddenWithin(node, panel, displayOf);
+    return {
+      id: t.id,
+      label: t.label,
+      cards: [...panel.querySelectorAll('.set-card')].filter(shown).map((card) => ({
+        id: id(card),
+        title: card.querySelector('.set-card-title')?.textContent ?? '',
+        desc: card.querySelector('.set-desc')?.textContent ?? '',
+        rows: [...card.querySelectorAll('.set-row')]
+          .filter((r) => r.querySelector('.set-label') && shown(r))
+          .map((r) => ({
+            id: id(r),
+            label: r.querySelector('.set-label')?.textContent ?? '',
+            help: r.querySelector('.set-help')?.textContent ?? '',
+          })),
+      })),
+    };
+  });
+  return { sections, els };
+}
+
+// Keys that choose a tab in the tab strip (arrows, Home, End, Enter, Space): only these end the
+// search. Tab, Shift, Ctrl, Ctrl+F and the like just move focus or do nothing there.
+const TAB_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Enter', ' ', 'Spacebar']);
+
+/** Does this keydown in the tab strip change the tab? */
+export function changesTab(e) {
+  return TAB_KEYS.has(e?.key) && !e.ctrlKey && !e.metaKey && !e.altKey;
+}
+
 /** The line under the search box: "3 settings match", or what to do when nothing does. */
 export function resultText(result, query) {
   const q = String(query ?? '').trim();

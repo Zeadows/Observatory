@@ -8,7 +8,7 @@
 import { el, setText, setHidden } from '../dom.js';
 import { svgIcon } from '../icons.js';
 import { button } from './ui.js';
-import { filterSettings, matchRanges, resultText } from './searchfmt.js';
+import { filterSettings, matchRanges, resultText, readSettings, changesTab } from './searchfmt.js';
 import { announce } from '../announce.js';
 
 const HIGHLIGHT = 'settings-search';
@@ -62,30 +62,13 @@ export function buildSettingsSearch({ page, tabsEl, panels, tabs, isActive, show
   let query = '';
   let firstHit = null;
 
-  /** The page as searchable data, with the elements behind each id. */
+  /**
+   * The page as searchable data, with the elements behind each id. Read before the search
+   * classes go on, so hidden cards and rows (an empty list, a card for another state) are left
+   * out of the count and of Enter's target.
+   */
   function read() {
-    const els = new Map();
-    let n = 0;
-    const id = (node) => {
-      const key = `s${n++}`;
-      els.set(key, node);
-      return key;
-    };
-    const sections = tabs.map((t) => ({
-      id: t.id,
-      label: t.label,
-      cards: [...panels.get(t.id).querySelectorAll('.set-card')].map((card) => ({
-        id: id(card),
-        title: card.querySelector('.set-card-title')?.textContent ?? '',
-        desc: card.querySelector('.set-desc')?.textContent ?? '',
-        rows: [...card.querySelectorAll('.set-row')].filter((r) => r.querySelector('.set-label')).map((r) => ({
-          id: id(r),
-          label: r.querySelector('.set-label')?.textContent ?? '',
-          help: r.querySelector('.set-help')?.textContent ?? '',
-        })),
-      })),
-    }));
-    return { sections, els };
+    return readSettings(tabs, (id) => panels.get(id), (node) => getComputedStyle(node).display);
   }
 
   function highlight(nodes, words) {
@@ -208,7 +191,7 @@ export function buildSettingsSearch({ page, tabsEl, panels, tabs, isActive, show
   });
   // Choosing a tab ends the search and shows that tab as usual.
   tabsEl.addEventListener('click', () => { if (query) clear(); }, true);
-  tabsEl.addEventListener('keydown', () => { if (query) clear(); }, true);
+  tabsEl.addEventListener('keydown', (e) => { if (query && changesTab(e)) clear(); }, true);
 
   document.addEventListener('keydown', (e) => {
     if (!isActive() || document.querySelector('dialog[open]')) return;

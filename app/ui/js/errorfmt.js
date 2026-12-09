@@ -13,7 +13,14 @@ const JS_FAULTS = new Set(['TypeError', 'ReferenceError', 'SyntaxError', 'RangeE
 const MAX_CHARS = 400;
 
 // Lines that start a stack trace or panic report: they and everything after them are dropped.
-const STACK_LINE = /^\s*(?:at\s|stack backtrace|note: run with|\d+:\s+0x[0-9a-f]|thread '[^']*' panicked|Caused by:|Backtrace)/i;
+// Case-sensitive, and a frame must have a frame's shape ("at name (file:line)", "at file:line"
+// or "at name (native)"), so a sentence such as "At least one folder is needed." is kept.
+const FRAME = String.raw`at\s+(?:\S.*?\s\([^()]*:\d+(?::\d+)?\)|[^\s()]+:\d+(?::\d+)?|\S.*?\s\((?:native|<anonymous>|index \d+)\))\s*$`;
+const STACK_LINE = new RegExp(String.raw`^\s*(?:${FRAME}|stack backtrace:|note: run with .RUST_BACKTRACE|\d+:\s+0x[0-9a-fA-F]|thread '[^']*' panicked|Caused by:|Backtrace:)`);
+
+// The whole text of messages cut at MAX_CHARS, newest last, for "Show details" (errorDetails).
+const CUT = new Map();
+const CUT_KEEP = 20;
 
 // The user's name may hold spaces when a folder follows it ("C:\Users\Some One\x"); a bare
 // profile path at the end of a sentence stops at the first space.
@@ -27,7 +34,8 @@ const ALIASES = [
 
 /** Folders under the user's profile in their %ALIAS% form (as in the log and "What was sent"). */
 export function aliasPaths(text) {
-  let out = String(text);
+  // Windows' long-path prefix (\\?\C:\…) goes first, so the folder underneath is recognised.
+  let out = String(text).replace(/\\\\\?\\(?=[A-Za-z]:[\\/])/g, '');
   for (const [re, alias] of ALIASES) out = out.replace(re, alias);
   return out;
 }
@@ -49,8 +57,28 @@ export function cleanErrorText(text) {
   s = s.replace(/\bpanicked at [^\s,]+:\d+:\d+:?\s*/g, '');
   s = aliasPaths(s);
   s = s.replace(/\s+/g, ' ').trim();
-  if (s.length > MAX_CHARS) s = `${s.slice(0, MAX_CHARS - 1).trimEnd()}…`;
+  if (s.length > MAX_CHARS) {
+    const short = `${s.slice(0, MAX_CHARS - 1).trimEnd()}…`;
+    CUT.delete(short);
+    CUT.set(short, s);
+    if (CUT.size > CUT_KEEP) CUT.delete(CUT.keys().next().value);
+    s = short;
+  }
   return s;
+}
+
+/**
+ * When `message` holds an error text that was cut at MAX_CHARS (alone or inside a longer
+ * sentence), the message with the whole cleaned text in its place, for a "Show details"
+ * disclosure (js/errorview.js); otherwise null.
+ */
+export function errorDetails(message) {
+  const m = String(message ?? '');
+  if (!m.includes('…')) return null;
+  for (const [short, full] of [...CUT].reverse()) {
+    if (m.includes(short)) return m.replace(short, () => full);
+  }
+  return null;
 }
 
 /**

@@ -114,10 +114,28 @@ function region(priority) {
   return r;
 }
 
+const writeTimers = { polite: 0, assertive: 0 }; // the pending CLEAR_MS writes, so cancel can stop them
+
 function domWrite(priority, text) {
   const r = region(priority);
   r.textContent = '';
-  setTimeout(() => { r.textContent = text; }, CLEAR_MS);
+  clearTimeout(writeTimers[priority]);
+  writeTimers[priority] = setTimeout(() => {
+    writeTimers[priority] = 0;
+    r.textContent = text;
+  }, CLEAR_MS);
+}
+
+/** Drops every queued message and any write still waiting, and empties both regions. */
+export function cancelAnnouncements() {
+  shared?.cancel();
+  if (typeof document === 'undefined') return;
+  for (const priority of ['polite', 'assertive']) {
+    clearTimeout(writeTimers[priority]);
+    writeTimers[priority] = 0;
+    const r = document.getElementById(`announce-${priority}`);
+    if (r) r.textContent = '';
+  }
 }
 
 /** Says `text` to screen-reader users (see the top of this file). Safe without a document. */
