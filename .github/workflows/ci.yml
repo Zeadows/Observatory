@@ -13,6 +13,7 @@ name: CI
 
 on:
   push:
+    branches: ['**']   # branch pushes only; tags point at commits already checked
   pull_request:
   workflow_dispatch:
 
