@@ -1,5 +1,6 @@
-// Settings › Developer, ported from LOCAL's public/js/settings/developer.js: the mode (default
-// Chat), the folders the model may read (add by typed path, remove one or all), and how many
+// Settings › Developer, ported from LOCAL's public/js/settings/developer.js: the default
+// profile for new chats (S2b; default Chat Only, stored as LOCAL's `mode`), the folders the
+// model may read (add by typed path, remove one or all), and how many
 // lookups one reply may make (default 10, with a reset). Read-only access: the model can list,
 // read, search and find files in these folders, never change them, run commands or go online.
 //
@@ -9,6 +10,7 @@ import { el, setText, setHidden } from '../dom.js';
 import { button, card, row, note, showNote, resetButton } from './ui.js';
 import { DEFAULT_MAX_LOOKUPS, MAX_FOLDERS, lookupsValue, devState, refusedFoldersText } from '../chat/toolfmt.js';
 import { addFolder, removeFolder } from '../chat/devbar.js';
+import { profileList, isRaise, profileById, confirmNote } from '../chat/permfmt.js';
 import { toast, confirmDialog } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
 
@@ -19,24 +21,62 @@ import { errorText } from '../chat/chatfmt.js';
 export function buildDevTab(panel, settings, { details }) {
   let saving = false;
 
-  // ---- mode --------------------------------------------------------------------------------
-  const modeCard = card(panel, 'Mode',
-    'Developer mode lets the model look things up in the folders below while it answers. Each lookup shows as a chip on the reply, and you can see exactly what it read.');
-  const modeRow = row(modeCard, 'Mode', 'Default: Chat. You can also switch in the chat header.');
+  // ---- the default profile (S2b) -------------------------------------------------------------
+  // What a new chat may do. Each chat can change its own in the chat header. A broader default
+  // asks you to confirm in a window Rust shows; a narrower one applies at once.
+  const modeCard = card(panel, 'Profile for new chats',
+    'Coding lets the model look things up in the folders below while it answers (read-only). Each lookup shows as a chip on the reply, and “What was sent” shows why it was allowed.');
+  const modeRow = row(modeCard, 'New chats start as', 'Default: Chat Only. Each chat can change its own in the chat header.');
   const seg = el('div', 'segmented');
   seg.setAttribute('role', 'radiogroup');
-  seg.setAttribute('aria-label', 'Mode');
-  const modeButtons = [['chat', 'Chat'], ['developer', 'Developer']].map(([value, label]) => {
-    const b = el('button', null, label);
+  seg.setAttribute('aria-label', 'Profile for new chats');
+  let perm = null;
+  let permToken = 0;
+  const modeButtons = profileList(null).map((p) => {
+    const b = el('button', null, p.label);
     b.type = 'button';
     b.setAttribute('role', 'radio');
-    b.dataset.mode = value;
-    b.addEventListener('click', () => save({ mode: value }));
+    b.dataset.profile = p.id;
+    b.addEventListener('click', () => setDefault(p.id));
     seg.append(b);
     return b;
   });
   modeRow.control.append(seg);
   const modeNote = note(modeCard);
+  const profileNote = note(modeCard);
+
+  async function loadPerm() {
+    const mine = ++permToken;
+    try {
+      const next = await settings.api.permissions(null);
+      if (mine === permToken) {
+        perm = next;
+        sync();
+      }
+    } catch {
+      // The buttons stay as they were; Rust decides every call either way.
+    }
+  }
+
+  async function setDefault(id) {
+    const from = profileById(perm, perm?.defaultProfile ?? 'chatOnly');
+    const to = profileById(perm, id);
+    if (saving || !perm || to.available !== true || from.id === to.id) return;
+    saving = true;
+    sync();
+    showNote(profileNote, isRaise(from, to) ? 'Waiting for your confirmation…' : null);
+    try {
+      const next = await settings.api.permissionSetProfile(null, id, 'default');
+      perm = next ?? perm;
+      showNote(profileNote, null);
+      settings.adopt(next?.settings);
+    } catch (err) {
+      showNote(profileNote, errorText(err), 'warn');
+      toast(errorText(err), { kind: 'error' });
+    }
+    saving = false;
+    sync();
+  }
 
   // ---- folders -----------------------------------------------------------------------------
   const folderCard = card(panel, 'Folders the model can read',
@@ -111,13 +151,19 @@ export function buildDevTab(panel, settings, { details }) {
   let folderKey = null;
   function sync() {
     const s = settings.current;
-    const mode = s?.mode ?? 'chat';
+    const current = perm?.defaultProfile ?? null;
     for (const b of modeButtons) {
-      b.setAttribute('aria-checked', String(mode === b.dataset.mode));
-      b.disabled = !s || saving;
+      const p = profileById(perm, b.dataset.profile);
+      b.setAttribute('aria-checked', String(current === b.dataset.profile));
+      b.disabled = !s || !perm || saving || p.available !== true;
+      b.title = p.available === true ? (p.summary || p.label) : `${p.label}: ${p.reason ?? 'not available yet'}`;
     }
     const st = devState(s, details());
-    showNote(modeNote, st.note, st.kind === 'warn' ? 'warn' : 'info');
+    const unavailable = (perm ? profileList(perm) : []).filter((p) => p.available !== true && p.reason);
+    const why = unavailable.length
+      ? `${unavailable.map((p) => p.label).join(' and ')} can’t be chosen yet: ${unavailable[0].reason}`
+      : null;
+    showNote(modeNote, [st.note, why, confirmNote(perm)].filter(Boolean).join(' '), st.kind === 'warn' ? 'warn' : 'info');
     // This is where folders are managed, so it lists every stored folder in either mode; the
     // ones the core refuses (`refusedFolders`) are struck through so they can be removed.
     const folders = Array.isArray(s?.allowedFolders) ? s.allowedFolders : [];
@@ -155,9 +201,14 @@ export function buildDevTab(panel, settings, { details }) {
   }
 
   sync();
+  loadPerm();
   return {
-    sync,
-    refresh: sync,
+    // Settings changed (folders, the default): re-read the permission state too.
+    sync: () => {
+      sync();
+      loadPerm();
+    },
+    refresh: loadPerm,
     focusFolders: () => addBtn.focus(),
     focusMode: () => modeButtons.find((b) => b.getAttribute('aria-checked') === 'true')?.focus(),
   };

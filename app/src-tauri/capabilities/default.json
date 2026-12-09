@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: core events plus Observatory's own commands (telemetry, chat, settings, diagnostics, open_external for checked web links, open_folder for Observatory's own folders, uploads for attachments, skills, Developer mode folders and file picker). No shell, fs or http plugins.",
+  "description": "Main window: core events plus Observatory's own commands (telemetry, chat, settings, diagnostics, open_external for checked web links, open_folder for Observatory's own folders, uploads for attachments, skills, Developer mode folders and file picker, the permission engine's commands: profiles, ask, saved rules). No shell, fs or http plugins, and no dialog permission for the page: raising a permission is confirmed natively by Rust, never by the page.",
   "windows": ["main"],
   "permissions": [
     "core:event:default",

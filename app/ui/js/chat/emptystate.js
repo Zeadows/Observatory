@@ -65,7 +65,7 @@ export function startEmptyState(ctx) {
     // look things up, or when no folder has been added yet. Every folder refused, or a model
     // that can't use tools, reads as Chat; the bar above the message box says why.
     const model = state.selectedModel ? ctx.details?.get(state.selectedModel) ?? null : null;
-    const st = devState(settings.current, model);
+    const st = devState(ctx.devBar?.chatSettings() ?? settings.current, model); // the chat's profile (S2b)
     const dev = st.developer && !st.noTools && (st.folders.length > 0 || st.refused === 0);
     const folders = dev ? st.folders : [];
     const key = dev ? `dev\n${folders.join('\n')}` : 'chat';

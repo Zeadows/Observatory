@@ -67,7 +67,7 @@ fn main() {
         && std::env::var("OBSERVATORY_SELFTEST_CHAT").is_ok_and(|v| v == "1");
     // Both self-tests run in a temporary folder against the fake Ollama; normal runs never.
     let selftest_env = if selftest_out.is_some() {
-        match diag::selftest::ChatSelfTest::start() {
+        match diag::selftest::ChatSelfTest::start(chat_mode) {
             Ok(env) => Some(Arc::new(env)),
             Err(error) => {
                 eprintln!("Could not prepare the self-test: {error}");

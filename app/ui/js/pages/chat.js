@@ -122,6 +122,7 @@ export function startChat(tauri, settings) {
     tray: ctx.tray,
     details: () => (state.selectedModel ? details.get(state.selectedModel) ?? null : null),
     busy: () => turns.size > 0,
+    onChange: () => ctx.syncEmpty?.(),
   });
 
   // The fit labels in the model picker (chat/fitpicker.js): reads only, never loads a model.
@@ -153,6 +154,7 @@ export function startChat(tauri, settings) {
     if (titleEl.textContent !== title) titleEl.textContent = title;
     titleEl.title = title;
     renameBtn.hidden = !state.current?.chat.id;
+    ctx.devBar?.setChat(state.current?.chat.id ?? null); // the permission indicator follows the chat
     ctx.side?.sync();
   }
 
@@ -263,14 +265,17 @@ export function startChat(tauri, settings) {
   Object.assign(ctx, startEmptyState(ctx));
   Object.assign(ctx, startTurns(ctx));
 
-  // "Ask before each lookup": the Allow / Deny card (chat/askcard.js) answers for the chat on screen.
+  // The permission engine's ask card (chat/askcard.js) answers for the chat on screen: Deny,
+  // Allow once, Allow for this chat, or Always for this folder (confirmed natively by Rust).
   scrollEl.addEventListener('observatory:lookup-answer', async (e) => {
-    const { lookupId, allow, stale, failed } = e.detail ?? {};
+    const { lookupId, allow, scope, stale, done, failed } = e.detail ?? {};
     const chatId = state.current?.chat.id;
     if (!chatId || !lookupId) return;
     try {
-      const waited = await api.lookupAnswer(chatId, lookupId, allow);
+      const waited = await api.lookupAnswer(chatId, lookupId, allow, scope ?? 'once');
       if (!waited) stale?.();
+      else done?.();
+      if (waited && allow && scope !== 'once') ctx.devBar.refresh(); // approvals, saved rules
     } catch (err) {
       failed?.(errorText(err));
     }
