@@ -31,7 +31,11 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 **Next: the 0.2.0 release** (Windows installer with setup and updates, plus the Linux
 `.deb`/`.AppImage` for the owner's friend on x86_64 Ubuntu). It needs the owner's signing key
-from USB, passed via a private prompt at build time.
+from USB, passed via a private prompt at build time. **0.2.0 ships the `.deb` only** (owner's
+decision: the AppImage's bundled GPL libraries libjbig0 and Dazzle-1.0 are a deferred question).
+`publish-release.ps1 -LinuxDir <folder> -NoAppImage` attaches and signs only the `.deb`, ignores
+any AppImage, doesn't need `system-libraries-linux.txt`, and points `latest.json`'s
+`linux-x86_64` at the `.deb` (Linux only announces; RELEASING.md section 14, ".deb only").
 
 **S9 Linux version (2026-12-10, merged into `phase0-tauri-spike`, tag `milestone/rev-s9`).** A `.deb` and an
 `.AppImage` for x86_64 Linux, built by CI's new Linux job (Ubuntu 22.04); Windows behaves as

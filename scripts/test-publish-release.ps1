@@ -21,6 +21,11 @@
     linux-x86_64 entry with that signature and the AppImage's release URL; a missing,
     misnamed or wrong-format package, a missing key variable, a failed signing, a signature by
     another key or no signature at all stops it before latest.json is written;
+  - with -LinuxDir -NoAppImage (how 0.2.0 ships), only the .deb and its signature join the
+    release (an AppImage in the folder is ignored and said so; the versions list is neither
+    needed nor attached), the .deb is signed the same way and latest.json's linux-x86_64 entry
+    points at it; -NoAppImage without -LinuxDir, no .deb, a wrong header or version, no key, a
+    failed signing, no signature, a non-minisign signature or another key stop it;
   - CI's workflow never mentions the signing key;
   - the release overlay only turns on createUpdaterArtifacts, and tauri.conf.json doesn't;
   - the script only checks the key variables (set, names a file) and passes the path on: it
@@ -199,6 +204,55 @@ try {
     $notMinisign = Join-Path $tmp 'not-minisign.sig'
     [IO.File]::WriteAllText($notMinisign, [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('just some text')), $utf8)
     Refused 'an AppImage signature that is not minisign' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', $linux) 'isn.t a minisign signature' (Merge-Env $signEnv @{ STANDIN_SIG = $notMinisign })
+    # ---- -NoAppImage: the .deb only (how 0.2.0 ships) ----
+    # The CI layout with an AppImage (and an old AppImage signature) present but no versions list:
+    # the AppImage must be ignored and the list not required.
+    $debOnly = Join-Path $tmp 'linux-deb-only'
+    New-Item -ItemType Directory -Path (Join-Path $debOnly 'deb'), (Join-Path $debOnly 'appimage') | Out-Null
+    $deb2 = Join-Path $debOnly 'deb\Observatory_9.8.7_amd64.deb'
+    $appimage2 = Join-Path $debOnly 'appimage\Observatory_9.8.7_amd64.AppImage'
+    Copy-Item -LiteralPath $deb -Destination $deb2
+    Copy-Item -LiteralPath $appimage -Destination $appimage2
+    [IO.File]::WriteAllText("$appimage2.sig", 'an old AppImage signature', $utf8)
+    [IO.File]::WriteAllText("$deb2.sig", 'an old signature', $utf8)
+    $debOut = Join-Path $tmp 'out-deb-only'
+    if (Test-Path -LiteralPath $cargoMark) { Remove-Item -LiteralPath $cargoMark }
+    $r = Invoke-Publish @('-Installer', $installer, '-Notes', $notes, '-OutDir', $debOut, '-Version', '9.8.7', '-LinuxDir', $debOnly, '-NoAppImage') $signEnv
+    Check '.deb only: exits 0' ($r.code -eq 0) $r.out
+    $ghLine = @($r.out.Split("`n") | Where-Object { $_ -match 'gh release create' }) -join "`n"
+    Check '.deb only: gh gets the .deb and its signature' ($ghLine -match 'Observatory_9\.8\.7_amd64\.deb ' -and $ghLine -match 'Observatory_9\.8\.7_amd64\.deb\.sig') $ghLine
+    Check '.deb only: the AppImage is not attached' ($ghLine -and $ghLine -notmatch 'AppImage') $ghLine
+    Check '.deb only: the versions list is not attached' ($ghLine -and $ghLine -notmatch 'system-libraries-linux') $ghLine
+    Check '.deb only: says the AppImage is ignored' ($r.out -match 'ignored:.*Observatory_9\.8\.7_amd64\.AppImage \(-NoAppImage' -and $r.out -match 'No AppImage \(-NoAppImage\)') $r.out
+    $cargoRan = if (Test-Path -LiteralPath $cargoMark) { @([IO.File]::ReadAllLines($cargoMark) | ForEach-Object { $_.Trim() }) } else { @() }
+    Check '.deb only: the .deb is signed with cargo tauri signer sign and its version' ($cargoRan.Count -eq 3 -and $cargoRan[0] -eq "tauri signer sign --app-version 9.8.7 $deb2") ($cargoRan -join ' | ')
+    Check '.deb only: signing gets the key only by its path variable' ($cargoRan.Count -eq 3 -and $cargoRan[1] -eq 'KEY-UNSET' -and $cargoRan[2] -eq "KEYPATH=$keyFile") ($cargoRan -join ' | ')
+    Check '.deb only: the old .deb signature was replaced' ([IO.File]::ReadAllText("$deb2.sig").Trim() -eq $sigText)
+    Check '.deb only: the AppImage is not signed' ([IO.File]::ReadAllText("$appimage2.sig") -eq 'an old AppImage signature')
+    $lines = @([IO.File]::ReadAllText((Join-Path $debOut 'SHA256SUMS.txt')).TrimEnd("`n").Split("`n"))
+    Check '.deb only: SHA256SUMS.txt lists the installer and the .deb' ($lines.Count -eq 2 -and $lines[0] -eq "$hash  Observatory_9.8.7_x64-setup.exe" -and $lines[1] -eq "$debHash  Observatory_9.8.7_amd64.deb") ($lines -join ' | ')
+    $j = [IO.File]::ReadAllText((Join-Path $debOut 'latest.json')) | ConvertFrom-Json
+    $names = @($j.platforms.PSObject.Properties | ForEach-Object { $_.Name }) -join ','
+    Check '.deb only: latest.json lists Windows and Linux' ($names -eq 'windows-x86_64,linux-x86_64') $names
+    $l = $j.platforms.'linux-x86_64'
+    Check '.deb only: latest.json linux signature is the .deb .sig text' ($l.signature -eq $sigText)
+    Check '.deb only: latest.json linux url is the .deb release asset' ($l.url -eq 'https://github.com/Zeadows/Observatory-releases/releases/download/v9.8.7/Observatory_9.8.7_amd64.deb') "got: $($l.url)"
+    Check '.deb only: latest.json windows entry unchanged' ($j.platforms.'windows-x86_64'.url -eq 'https://github.com/Zeadows/Observatory-releases/releases/download/v9.8.7/Observatory_9.8.7_x64-setup.exe')
+    Refused '-NoAppImage without -LinuxDir' @('-Installer', $installer, '-Notes', $notes, '-NoAppImage') 'NoAppImage only applies with -LinuxDir'
+    Refused '.deb only without the key path' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', $debOnly, '-NoAppImage') 'TAURI_SIGNING_PRIVATE_KEY_PATH is not set'
+    Refused '.deb only: a failed signing' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', $debOnly, '-NoAppImage') 'signer sign failed for the \.deb' (Merge-Env $signEnv @{ STANDIN_EXIT = '3' })
+    Refused '.deb only: a signing that wrote nothing' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', $debOnly, '-NoAppImage') 'signing wrote no signature' (Merge-Env $signEnv @{ STANDIN_NO_SIG = '1' })
+    Refused '.deb only: signed with another key' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', $debOnly, '-NoAppImage') 'the \.deb was signed with another key than the installer' (Merge-Env $signEnv @{ STANDIN_SIG = $otherKeySig })
+    Refused '.deb only: a signature that is not minisign' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', $debOnly, '-NoAppImage') 'isn.t a minisign signature' (Merge-Env $signEnv @{ STANDIN_SIG = $notMinisign })
+    $noDeb = Join-Path $tmp 'linux-no-deb'
+    New-Item -ItemType Directory -Path $noDeb | Out-Null
+    Copy-Item -LiteralPath $appimage -Destination $noDeb
+    Refused '.deb only: no .deb' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', $noDeb, '-NoAppImage') 'exactly one \.deb .* \(found 0\)' $signEnv
+    [IO.File]::WriteAllText((Join-Path $noDeb 'Observatory_9.8.7_amd64.deb'), 'not a package', $utf8)
+    Refused '.deb only: a .deb with the wrong header' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', $noDeb, '-NoAppImage') 'not a \.deb package' $signEnv
+    Remove-Item -LiteralPath (Join-Path $noDeb 'Observatory_9.8.7_amd64.deb')
+    [IO.File]::WriteAllBytes((Join-Path $noDeb 'Observatory_1.0.0_amd64.deb'), [byte[]](0x21, 0x3C, 0x61, 0x72, 0x63, 0x68, 0x3E))
+    Refused '.deb only: a .deb of another version' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', $noDeb, '-NoAppImage') 'must be named Observatory_9\.8\.7_amd64\.deb' $signEnv
     Check 'without Linux packages: says so' ((Invoke-Publish @('-Installer', $installer, '-Notes', $notes, '-OutDir', (Join-Path $tmp 'out-nolinux'), '-Version', '9.8.7')).out -match 'No Linux packages')
     Refused 'a Linux folder that does not exist' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', (Join-Path $tmp 'no-linux')) 'Linux packages folder not found'
     $badLinux = Join-Path $tmp 'linux-bad'

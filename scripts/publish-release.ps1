@@ -45,6 +45,17 @@
                releases page. CI never signs and never has the key.
                Without -LinuxDir the release has the Windows installer only, as before.
 
+  -NoAppImage  (with -LinuxDir) The release gets the .deb but no AppImage. Only the .deb is
+               required, checked, added to SHA256SUMS.txt and attached; an AppImage in the
+               folder is ignored and not uploaded (the output says so), and
+               system-libraries-linux.txt (which describes the AppImage's bundled libraries) is
+               neither required nor attached. The .deb is signed instead of the AppImage, with
+               the same command, key rule and checks, and latest.json's linux-x86_64 entry
+               carries the .deb's signature and release URL. Linux copies only use that entry to
+               learn a new version exists (they open the releases page and never download), so
+               any real file of the release will do. 0.2.0 ships this way: the AppImage's
+               bundled GPL libraries are an open question.
+
   latest.json is the static update file tauri-plugin-updater reads (Observatory asks
   https://github.com/Zeadows/Observatory-releases/releases/latest/download/latest.json):
     { version, notes, pub_date, platforms: { windows-x86_64: { signature, url },
@@ -66,6 +77,7 @@ param(
     [string]$Version,
     [string]$PubDate,
     [string]$LinuxDir,
+    [switch]$NoAppImage,
     [string]$Repo = 'Zeadows/Observatory-releases'
 )
 
@@ -122,6 +134,7 @@ if (-not $Version) {
     if (-not $m.Success) { Stop-Release 'version not found in [workspace.package] of Cargo.toml' }
     $Version = $m.Groups[1].Value
 }
+if ($NoAppImage -and -not $LinuxDir) { Stop-Release '-NoAppImage only applies with -LinuxDir (the folder holding the .deb).' }
 if ($Version -notmatch '^\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$') { Stop-Release "not a semantic version: $Version" }
 $tag = "v$Version"
 
@@ -177,6 +190,12 @@ if ($LinuxDir) {
         @{ ext = 'deb'; name = 'a .deb package'; magic = [byte[]](0x21, 0x3C, 0x61, 0x72, 0x63, 0x68, 0x3E) }, # "!<arch>"
         @{ ext = 'AppImage'; name = 'an AppImage'; magic = [byte[]](0x7F, 0x45, 0x4C, 0x46) }                  # ELF
     )
+    if ($NoAppImage) {
+        $kinds = @($kinds[0])
+        $skipped = @(Get-ChildItem -LiteralPath $LinuxDir -File -Recurse | Where-Object { $_.Extension -eq '.AppImage' -or $_.Name -like '*.AppImage.sig' })
+        foreach ($f in $skipped) { Write-Host "ignored:   $($f.FullName) (-NoAppImage: not checked, signed or uploaded)" -ForegroundColor Yellow }
+        Write-Host 'No AppImage (-NoAppImage): for Linux the release has the .deb only, without system-libraries-linux.txt.'
+    }
     foreach ($k in $kinds) {
         $want = "Observatory_${Version}_amd64.$($k.ext)"
         $found = @(Get-ChildItem -LiteralPath $LinuxDir -File -Recurse | Where-Object { $_.Extension -eq ".$($k.ext)" })
@@ -190,37 +209,41 @@ if ($LinuxDir) {
         }
         $linuxFiles += $found[0].FullName
     }
-    $systemLibraries = Join-Path $LinuxDir 'system-libraries-linux.txt'
-    if (-not (Test-Path -LiteralPath $systemLibraries -PathType Leaf)) { Stop-Release "system-libraries-linux.txt not found in $LinuxDir (CI's Linux job writes it into the artifact)" }
-    if ([IO.File]::ReadAllText($systemLibraries) -notmatch "(?m)^webkit2gtk\t") { Stop-Release "system-libraries-linux.txt doesn't list the AppImage's libraries: $systemLibraries" }
+    if (-not $NoAppImage) {
+        # The versions of the system libraries the AppImage carries; the .deb carries none.
+        $systemLibraries = Join-Path $LinuxDir 'system-libraries-linux.txt'
+        if (-not (Test-Path -LiteralPath $systemLibraries -PathType Leaf)) { Stop-Release "system-libraries-linux.txt not found in $LinuxDir (CI's Linux job writes it into the artifact)" }
+        if ([IO.File]::ReadAllText($systemLibraries) -notmatch "(?m)^webkit2gtk\t") { Stop-Release "system-libraries-linux.txt doesn't list the AppImage's libraries: $systemLibraries" }
+    }
 }
 
-# ---- S9: the AppImage's update signature ---------------------------------------------------
+# ---- S9: the Linux update signature (the AppImage's; the .deb's with -NoAppImage) ----------
 $linuxSig = $null
-$appImageSig = $null
+$linuxSigFile = $null
 if ($LinuxDir) {
     Assert-SigningKey
-    $appImage = $linuxFiles[1]
-    $appImageSig = "$appImage.sig"
-    if (Test-Path -LiteralPath $appImageSig) { Remove-Item -LiteralPath $appImageSig -Force } # never reuse an old one
+    $linuxSigned = $linuxFiles[-1] # the AppImage, or the .deb when it is the only package
+    $what = if ($NoAppImage) { 'the .deb' } else { 'the AppImage' }
+    $linuxSigFile = "$linuxSigned.sig"
+    if (Test-Path -LiteralPath $linuxSigFile) { Remove-Item -LiteralPath $linuxSigFile -Force } # never reuse an old one
     $saved = $env:TAURI_SIGNING_PRIVATE_KEY
     $env:TAURI_SIGNING_PRIVATE_KEY = $null # the CLI takes the key from TAURI_SIGNING_PRIVATE_KEY_PATH; both set is refused
     $savedPreference = $ErrorActionPreference
     $ErrorActionPreference = 'Continue' # the CLI's progress on stderr isn't a failure; its exit code is
     try {
-        & cargo tauri signer sign --app-version $Version $appImage
+        & cargo tauri signer sign --app-version $Version $linuxSigned
         $signed = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $savedPreference
         $env:TAURI_SIGNING_PRIVATE_KEY = $saved
     }
-    if ($signed -ne 0) { Stop-Release "cargo tauri signer sign failed for the AppImage (exit $signed)" }
-    if (-not (Test-Path -LiteralPath $appImageSig -PathType Leaf)) { Stop-Release "signing wrote no signature: $appImageSig" }
-    $linuxSig = Read-UpdateSignature $appImageSig
-    if ((Get-SignatureKeyId $linuxSig $appImageSig) -ne (Get-SignatureKeyId $sig $Signature)) {
-        Stop-Release "the AppImage was signed with another key than the installer: $appImageSig (set TAURI_SIGNING_PRIVATE_KEY_PATH to the updater key)"
+    if ($signed -ne 0) { Stop-Release "cargo tauri signer sign failed for $what (exit $signed)" }
+    if (-not (Test-Path -LiteralPath $linuxSigFile -PathType Leaf)) { Stop-Release "signing wrote no signature: $linuxSigFile" }
+    $linuxSig = Read-UpdateSignature $linuxSigFile
+    if ((Get-SignatureKeyId $linuxSig $linuxSigFile) -ne (Get-SignatureKeyId $sig $Signature)) {
+        Stop-Release "$what was signed with another key than the installer: $linuxSigFile (set TAURI_SIGNING_PRIVATE_KEY_PATH to the updater key)"
     }
-    Write-Host "signed:    $appImageSig"
+    Write-Host "signed:    $linuxSigFile"
 }
 
 if (-not $OutDir) { $OutDir = Split-Path -Parent $Installer }
@@ -250,8 +273,9 @@ $latest = [ordered]@{
     }
 }
 if ($linuxSig) {
-    # Linux copies are only told; they never download or install it (updates/service.rs).
-    $linuxUrl = "https://github.com/$Repo/releases/download/$tag/$([IO.Path]::GetFileName($linuxFiles[1]))"
+    # Linux copies are only told; they never download or install it (updates/service.rs), so the
+    # url only has to be a real file of the release: the AppImage, or the .deb with -NoAppImage.
+    $linuxUrl = "https://github.com/$Repo/releases/download/$tag/$([IO.Path]::GetFileName($linuxSigned))"
     $latest.platforms['linux-x86_64'] = [ordered]@{ signature = $linuxSig; url = $linuxUrl }
 }
 $latestPath = Join-Path $OutDir 'latest.json'
@@ -262,7 +286,7 @@ Write-Host "url:       $url"
 if ($linuxSig) { Write-Host "linux url: $linuxUrl" }
 
 # ---- publish -------------------------------------------------------------------------------
-$assets = @($Installer, $Signature) + $linuxFiles + @($appImageSig, $systemLibraries | Where-Object { $_ }) + @($latestPath, $sums)
+$assets = @($Installer, $Signature) + $linuxFiles + @($linuxSigFile, $systemLibraries | Where-Object { $_ }) + @($latestPath, $sums)
 $ghArgs = @('release', 'create', $tag, '--repo', $Repo, '--title', "Observatory $Version", '--notes-file', (Resolve-Path -LiteralPath $Notes).Path) + $assets
 if (-not $Publish) {
     Write-Host ''
