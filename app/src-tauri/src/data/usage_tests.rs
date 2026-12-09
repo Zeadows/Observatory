@@ -241,3 +241,43 @@ fn open_roots_are_the_app_folders_and_the_measured_models_folder() {
     let documents = documents.display().to_string();
     assert!(crate::data::folders::allowed_folder(&documents, &svc.open_roots()).is_err());
 }
+
+/// Review 07 G4: a typed network path is refused by its text, before anything touches it
+/// (the first access would make Windows connect to that host and sign in to it).
+#[test]
+fn network_folders_are_refused_before_any_access() {
+    let dir = TempDir::new();
+    fs::create_dir_all(&dir.0).unwrap();
+    let svc = UsageService::new(&dir.0, &dir.0.join("logs"), None);
+    for typed in [
+        r"\\localhost\c$",
+        r"\\localhost\c$\Users",
+        r"\\?\UNC\server\share\models",
+        r"\\?\unc\server\share",
+        r"\\?\C:\models",
+        r"\\.\C:\models",
+        r"\\.\pipe\x",
+        "//server/share/models",
+        r"\/server\share",
+        r"/\server\share",
+        r"  \\server\share  ",
+    ] {
+        assert_eq!(
+            svc.usage(false, Some(typed)).unwrap_err(),
+            NETWORK_FOLDER,
+            "{typed}"
+        );
+        assert_eq!(
+            check_folder(typed, "D:\\x").unwrap_err(),
+            NETWORK_FOLDER,
+            "{typed}"
+        );
+    }
+    // A folder on a local drive is still accepted, and nothing local reads as a network drive.
+    assert!(check_folder(&dir.0.display().to_string(), "D:\\x").is_ok());
+    assert!(!crate::win_fs::is_network_drive(&dir.0));
+    assert!(!crate::win_fs::is_network_drive(std::path::Path::new(
+        r"\\server\share"
+    )));
+    assert!(!crate::win_fs::is_network_drive(std::path::Path::new("x")));
+}

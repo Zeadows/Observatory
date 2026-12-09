@@ -245,8 +245,18 @@ pub fn read_replies(chats_dir: &Path) -> Replies {
     out
 }
 
-/// A folder path typed by the owner: absolute, not too long, no NUL. `example` is shown when
-/// the path is not a full one.
+/// Why a typed network folder is refused (review 07 G4).
+pub const NETWORK_FOLDER: &str =
+    "Network folders can’t be used here: Windows would connect to that computer and sign in to it. Use a folder on this PC.";
+
+/// A folder path typed by the owner (the Usage models folder and the LOCAL import folder):
+/// absolute, not too long, no NUL, and on this PC. `example` is shown when the path is not a
+/// full one.
+///
+/// Review 07 G4: a UNC path (`\\server\share`, `//server/share`), a device or verbatim path
+/// (`\\?\UNC\…`, `\\?\C:\…`, `\\.\…`) or a drive letter mapped to a network share is refused
+/// before anything touches it, because the first access makes Windows connect to that host and
+/// offer the owner's credentials (NTLM). Same rule as allowed folders (`dev/policy.rs`).
 pub fn check_folder(text: &str, example: &str) -> Result<PathBuf, String> {
     let text = text.trim();
     if text.is_empty() {
@@ -255,9 +265,15 @@ pub fn check_folder(text: &str, example: &str) -> Result<PathBuf, String> {
     if text.chars().count() > MAX_PATH_CHARS || text.contains('\0') {
         return Err("That folder path is not valid".to_owned());
     }
+    if crate::dev::policy::is_unc_like(text) {
+        return Err(NETWORK_FOLDER.to_owned());
+    }
     let path = PathBuf::from(text);
     if !path.is_absolute() {
         return Err(format!("Use a full folder path, such as {example}"));
+    }
+    if crate::win_fs::is_network_drive(&path) {
+        return Err(NETWORK_FOLDER.to_owned());
     }
     Ok(path)
 }

@@ -281,7 +281,7 @@ fn odd_text(s: &str) -> Option<String> {
 }
 
 /// A device or verbatim path (`\\?\`, `\\.\`) or a network path (`\\server`, `//server`).
-fn is_unc_like(s: &str) -> bool {
+pub(crate) fn is_unc_like(s: &str) -> bool {
     s.starts_with("\\\\") || s.starts_with("//") || s.starts_with("\\/") || s.starts_with("/\\")
 }
 

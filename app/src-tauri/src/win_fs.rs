@@ -398,3 +398,36 @@ mod windows {
         }
     }
 }
+
+/// Whether `path` is on a drive letter mapped to a network share (`GetDriveTypeW` reports
+/// `DRIVE_REMOTE`), such as `Z:\` mapped to `\\server\share`. Review 07 G4: typed folders must
+/// not reach the network. Asking for the drive type reads the local drive table only; it does
+/// not connect to the share. Paths without a drive letter answer false (the caller refuses
+/// those by their text).
+pub fn is_network_drive(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        const DRIVE_REMOTE: u32 = 4;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetDriveTypeW(root: *const u16) -> u32;
+        }
+        let text = path.as_os_str().encode_wide().take(2).collect::<Vec<u16>>();
+        let [letter, colon] = text[..] else {
+            return false;
+        };
+        let is_letter = char::from_u32(u32::from(letter)).is_some_and(|c| c.is_ascii_alphabetic());
+        if !is_letter || colon != u16::from(b':') {
+            return false;
+        }
+        let root = [letter, colon, u16::from(b'\\'), 0];
+        // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call.
+        unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}

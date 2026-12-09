@@ -363,3 +363,27 @@ fn only_a_real_local_folder_is_accepted() {
     // `default_path` is not called here: tests never look at LOCAL's real folder, not even
     // whether it exists.
 }
+
+/// Review 07 G4: the LOCAL folder box refuses network paths by their text, so no SMB
+/// connection (and no NTLM sign-in) is ever attempted from an import.
+#[test]
+fn a_network_folder_is_refused_for_import() {
+    let s = setup();
+    for typed in [
+        r"\\localhost\c$\AI\LOCAL\app\data",
+        r"\\?\UNC\server\share\data",
+        "//server/share/data",
+        r"\\.\C:\data",
+    ] {
+        assert_eq!(
+            s.svc.preview(typed, Winner::Observatory).unwrap_err(),
+            crate::data::usage::NETWORK_FOLDER,
+            "{typed}"
+        );
+        assert_eq!(
+            s.svc.run(typed, Winner::Observatory).unwrap_err(),
+            crate::data::usage::NETWORK_FOLDER,
+            "{typed}"
+        );
+    }
+}
