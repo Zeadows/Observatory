@@ -27,6 +27,12 @@
       <span class="status" id="status" data-state="none">
         <span class="dot" aria-hidden="true"></span><span id="status-text">Waiting for the first measurement</span>
       </span>
+      <!-- S8a: the Local AI On/Off control (js/localai.js); hidden until its state is known -->
+      <button class="local-ai" id="local-ai" type="button" hidden>
+        <span class="dot" aria-hidden="true"></span><span class="local-ai-text">Local AI</span>
+      </button>
+      <!-- S8a: the running model download, with Cancel (js/setup/pulls.js); hidden when none -->
+      <span id="pull-indicator" hidden></span>
       <button class="palette-trigger" id="palette-open" type="button" aria-keyshortcuts="Control+K" title="Command palette (Ctrl+K)">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 1 1 0 13a6.5 6.5 0 1 1 0-13zM15.5 15.5L20 20"/></svg>
         <span>Search</span><kbd>Ctrl K</kbd>
@@ -35,6 +41,9 @@
 
     <div class="content">
       <div class="error-banner" id="error" hidden></div>
+      <!-- S8a: "Quick setup available" and the backup reminder (js/setup/notices.js) -->
+      <div class="setup-notice" id="setup-notice" role="status" hidden></div>
+      <div class="setup-notice" id="backup-notice" role="status" hidden></div>
 
       <!-- Monitor -->
       <div class="page monitor-page" data-page="monitor">

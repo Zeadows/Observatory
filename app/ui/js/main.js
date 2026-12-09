@@ -2,7 +2,7 @@
 // `window.__TAURI__` commands and events allowed in capabilities/default.json.
 
 import './diag.js'; // first: listens for errors before any page code runs
-import { startShell, registerPage, addActions, setChatSource } from './shell.js';
+import { startShell, registerPage, addActions, setChatSource, navigate } from './shell.js';
 import { startMonitor } from './pages/monitor.js';
 import { startChat } from './pages/chat.js';
 import { startSettings } from './pages/settings.js';
@@ -17,6 +17,12 @@ import { moveLocalStorageFolders } from './settings/migrate.js';
 import { announce, startAnnouncer } from './announce.js';
 import { plainError } from './errorfmt.js';
 import { syncErrorDetails } from './errorview.js';
+import { createLocalAi, mountLocalAiButton } from './localai.js';
+import { createSetup } from './setup/wizard.js';
+import { createPulls, mountPullIndicator } from './setup/pulls.js';
+import { runTour } from './setup/tour.js';
+import { setupMode } from './setup/setupfmt.js';
+import { startSetupNotice, startBackupReminder } from './setup/notices.js';
 
 const tauri = window.__TAURI__;
 
@@ -75,6 +81,42 @@ async function start() {
   const settings = createSettings(settingsApi(tauri));
   settings.onChange((s) => { if (s) applyInterface(s); });
   const loaded = settings.load();
+  // S8a: the Local AI control (top bar, Settings, setup) and the setup itself.
+  let setup = null;
+  const openSetup = (step) => setup?.open(step ?? null);
+  const localAi = createLocalAi(settings.api, {
+    listen: (name, fn) => Promise.resolve(tauri.event?.listen?.(name, fn)).catch(() => null),
+    openSetup,
+  });
+  mountLocalAiButton(document.querySelector('#local-ai'), localAi);
+  localAi.refresh();
+  // The running model download, shared by the setup and the top bar (Cancel works from both).
+  const pulls = createPulls(settings.api);
+  mountPullIndicator(document.querySelector('#pull-indicator'), pulls, { setupOpen: () => setup?.isOpen() ?? false });
+  setup = createSetup({
+    api: settings.api,
+    settings,
+    localAi,
+    pulls,
+    startTour: () => runTour({ navigate }),
+    // "Try your first message": Chat, with a suggested message in the box (not sent).
+    goChat: (prompt) => navigate('chat', () => {
+      const input = document.querySelector('#chat-input');
+      if (!input) return;
+      if (prompt && !input.value.trim()) {
+        input.value = prompt;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      input.focus();
+    }),
+  });
+  // The chat page's banner asks for these (chat/models.js).
+  window.addEventListener('observatory:open-setup', (e) => openSetup(e.detail?.step ?? null));
+  window.addEventListener('observatory:local-ai-on', () => localAi.start());
+  addActions([
+    { id: 'local-ai:on', label: 'Local AI: turn on', hint: 'Start Ollama so chats can run', run: () => localAi.start() },
+    { id: 'local-ai:off', label: 'Local AI: turn off', hint: 'Unload models and stop the Ollama Observatory started', run: () => localAi.stop() },
+  ]);
   try {
     const chat = startChat(tauri, settings);
     registerPage('chat', chat);
@@ -84,13 +126,26 @@ async function start() {
     showError(PAGE_FAILED('Chat', err), { reload: true });
   }
   try {
-    const page = startSettings(settings);
+    const page = startSettings(settings, { localAi, openSetup });
     registerPage('settings', page);
     addActions(page.actions);
   } catch (err) {
     showError(PAGE_FAILED('Settings', err), { reload: true });
   }
   await loaded;
+  // S8a: on a first run the setup opens; a setup left open resumes; otherwise a notice offers it.
+  const firstRun = status?.first_run === true;
+  const mode0 = settings.current ? setupMode({ firstRun, settings: settings.current }) : 'none';
+  startSetupNotice(document.querySelector('#setup-notice'), { settings, firstRun, openSetup, isSetupOpen: () => setup.isOpen() });
+  startBackupReminder(document.querySelector('#backup-notice'), {
+    settings,
+    goBackup: () => navigate('settings', () => {
+      document.querySelector('#settings-tab-data')?.click();
+      document.querySelector('#settings-panel-data')?.scrollIntoView({ block: 'start' });
+    }),
+  });
+  if (mode0 === 'wizard') setup.open('welcome');
+  else if (mode0 === 'resume') setup.open();
   // Once: the models folder and LOCAL's folder move from localStorage into settings.json.
   let storage = null;
   try { storage = window.localStorage; } catch { /* no storage: nothing to move */ }

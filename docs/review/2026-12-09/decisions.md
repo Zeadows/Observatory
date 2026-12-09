@@ -166,3 +166,10 @@ apart.
   - **One-click Ollama install:** download with Windows' built-in `curl.exe` (no new library),
     verify the installer is signed by Ollama before running it, then run Ollama's normal
     (visible) installer for the current user only. No silent install.
+- **2026-12-09, S8a: environment variables (for the owner to confirm).**
+  S8a reads two environment variables in `app/src-tauri/src/local_ai/detect.rs` only, because
+  the brief names them: `PATH` (to find `ollama.exe`) and `OLLAMA_MODELS` (Ollama's models
+  folder). VISION principle 5 says "never read … environment variables"; the app already reads a
+  few for its own working (`SystemRoot` for Explorer, the log's verbose switch, the self-test
+  switches), and these two are of the same kind, but this is a recorded exception for the owner
+  to confirm (see HANDOFF, S8a).

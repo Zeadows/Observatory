@@ -17,7 +17,14 @@ export const SEND_KEYS = [
   ['ctrl-enter', 'Ctrl+Enter sends, Enter starts a new line'],
 ];
 
-export const INTERFACE_DEFAULTS = { textSize: 'default', density: 'comfortable', sendKey: 'enter', composerHint: true };
+/** S8a: whether the side chat is open when Chat opens. */
+export const SIDE_CHAT = [
+  ['remember', 'As I left it'],
+  ['open', 'Open'],
+  ['closed', 'Closed'],
+];
+
+export const INTERFACE_DEFAULTS = { textSize: 'default', density: 'comfortable', sendKey: 'enter', composerHint: true, sideChat: 'remember' };
 
 const pick = (v, choices, fallback) => (choices.some(([k]) => k === v) ? v : fallback);
 
@@ -29,6 +36,7 @@ export function interfaceOf(settings) {
     density: pick(i.density, DENSITIES, INTERFACE_DEFAULTS.density),
     sendKey: pick(i.sendKey, SEND_KEYS, INTERFACE_DEFAULTS.sendKey),
     composerHint: typeof i.composerHint === 'boolean' ? i.composerHint : INTERFACE_DEFAULTS.composerHint,
+    sideChat: pick(i.sideChat, SIDE_CHAT, INTERFACE_DEFAULTS.sideChat),
   };
 }
 

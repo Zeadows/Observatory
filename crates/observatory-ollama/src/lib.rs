@@ -1,6 +1,8 @@
 //! Loopback-only client for a local Ollama server.
 //!
 //! - [`OllamaClient`]: model discovery (`/api/tags`, `/api/show`, `/api/ps`), unload, version.
+//! - [`OllamaClient::pull_model`] (S8a): Ollama downloads a model (`/api/pull`), with streamed
+//!   [`PullProgress`] and cancel. Only ever started by the owner's click.
 //! - [`OllamaClient::stream_chat`]: one streaming `/api/chat` turn, reported as normalised
 //!   [`ChatEvent`]s (turn started, text and reasoning deltas, tool calls, usage, error, turn
 //!   finished exactly once), with cancellation, a first-byte timeout, a stall timeout and a
@@ -24,6 +26,7 @@ mod error;
 mod http;
 mod models;
 mod provider;
+mod pull;
 
 pub use chat::{
     ChatEvent, ChatRequestInput, FinishReason, HistoryMessage, MAX_ATTEMPTS, MAX_REPLY_BYTES,
@@ -40,6 +43,9 @@ pub use provider::{
     ContextLimits, ContextSource, Health, InferenceProvider, Locality, OLLAMA_DEFAULT_CONTEXT,
     OllamaProvider, ProviderError, checked, effective_context,
 };
+pub use pull::{MAX_STATUS_CHARS, PullConfig, PullOutcome, PullProgress, PullTally};
 
+#[cfg(test)]
+mod pull_tests;
 #[cfg(test)]
 mod tests;

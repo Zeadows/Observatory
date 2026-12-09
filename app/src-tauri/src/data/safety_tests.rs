@@ -61,6 +61,20 @@ fn back_up_now_writes_a_verified_dated_folder_where_the_owner_chose() {
         &fx::state(&folder.join(backup::DATA_FOLDER)),
         &fx::state(&paths.data),
     );
+    // S8a: the backup reminder's time is in the settings, and in the backup too (written
+    // before the copy, so the two stay the same).
+    let saved = SettingsStore::open(&paths.data).unwrap().get().unwrap();
+    assert!(
+        saved
+            .last_backup_at()
+            .as_str()
+            .is_some_and(|t| t.starts_with("20"))
+    );
+    assert!(
+        fs::read_to_string(folder.join(backup::DATA_FOLDER).join("settings.json"))
+            .unwrap()
+            .contains("lastBackupAt")
+    );
     assert!(
         chosen.all().iter().any(|p| p.ends_with("My backups")),
         "Open folder may now show it"

@@ -354,7 +354,6 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
   color: var(--text); font-size: var(--t-sm); }
 .chat-banner svg.icon { color: var(--warn); flex: none; }
 .chat-banner span { flex: 1; }
-.banner-command { font: 500 var(--t-xs) var(--font-mono); padding: 1px 6px; border-radius: 4px; background: var(--surface-3); user-select: all; }
 /* The context banner sits just above the message box, in the flow, never over a reply. */
 .composer > .context-banner { width: 100%; margin: 0 0 var(--s2); }
 

@@ -56,6 +56,15 @@ export function meterLabel(u) {
   return `Context used: ${full(u.used)} of ${full(u.limit)} tokens${pct}. Click for details.`;
 }
 
+/**
+ * S8a: whether the chat header shows the meter. Only when there is something to measure: an
+ * estimate for the draft or chat (`estimate`), or real counts from a reply (`real.last`). A
+ * known limit alone (a new, empty chat) shows nothing rather than "0 / 8.2k".
+ */
+export function meterShown(hasChat, estimate, real) {
+  return Boolean(hasChat) && (Boolean(estimate) || Boolean(real?.last));
+}
+
 /** The 75 % banner, or null below it. */
 export function bannerText(u) {
   if (u.pct === null || u.pct < BANNER_PCT) return null;

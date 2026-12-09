@@ -33,6 +33,8 @@ use std::time::Duration;
 
 /// The one model the fake serves.
 pub const MODEL: &str = "selftest:1b";
+/// S8a: the model the setup step downloads through the fake (`js/selftest-setup.js`).
+pub const SETUP_PULL: &str = "selftest/tiny:1b";
 /// What the page types into the composer. It must never reach the log.
 pub const PROMPT: &str = "Please say hello for the self-test";
 /// The fake's reasoning, streamed before the answer.
@@ -208,6 +210,22 @@ fn start_fake() -> FakeOllama {
             let _ = chunk_line(s, done_line_for(&req.body));
             end_chunks(s);
         }
+        // S8a: a download, as Ollama streams it: the manifest, progress, then success.
+        "/api/pull" => {
+            stream_head(s);
+            let _ = chunk_line(s, json!({"status": "pulling manifest"}));
+            let digest = format!("sha256:{}", "5".repeat(64));
+            for done in [0u64, 300_000_000, 700_000_000, 1_000_000_000] {
+                std::thread::sleep(Duration::from_millis(250));
+                let _ = chunk_line(
+                    s,
+                    json!({"status": "pulling 555555555555", "digest": digest, "total": 1_000_000_000u64, "completed": done}),
+                );
+            }
+            let _ = chunk_line(s, json!({"status": "verifying sha256 digest"}));
+            let _ = chunk_line(s, json!({"status": "success"}));
+            end_chunks(s);
+        }
         _ => json_reply(s, 404, &json!({ "error": "not found" })),
     })
 }
@@ -316,10 +334,55 @@ impl ChatSelfTest {
             problems.push(format!("JavaScript error in the page: {error}"));
         }
         verify_request_body(report.request_body.as_ref(), &mut problems);
+        self.verify_setup(report, &mut problems);
         selftest_preview::verify(report, &self.canary, &mut problems);
         self.verify_store(report, &mut problems);
         let log_lines = self.verify_log(&mut problems);
         (problems, log_lines)
+    }
+
+    /// S8a: the setup step (`js/selftest-setup.js`): the system check showed Ollama running,
+    /// the Local AI control said so, and the download went to the fake as one `/api/pull` of
+    /// [`SETUP_PULL`] whose progress the page showed, in the setup and in the top bar.
+    fn verify_setup(&self, report: &PageReport, problems: &mut Vec<String>) {
+        let Some(setup) = report.setup.as_ref() else {
+            return problems.push("the page did not report the setup step".to_owned());
+        };
+        if let Some(error) = setup.get("error").and_then(Value::as_str) {
+            problems.push(format!("the setup step failed: {error}"));
+        }
+        let running = setup["rows"]["running"].as_str().unwrap_or_default();
+        if !running.starts_with("Yes, version 0.0.0-selftest") {
+            problems.push(format!("the system check's Ollama row says {running:?}"));
+        }
+        let control = setup["localAi"].as_str().unwrap_or_default();
+        if control != "Local AI: on" {
+            problems.push(format!("the Local AI control says {control:?}"));
+        }
+        if setup["progressSeen"] != true || setup["pulled"] != true {
+            problems.push(format!("the download was not shown to the end: {setup}"));
+        }
+        if setup["indicatorSeen"] != true {
+            problems.push(format!(
+                "the top bar's download line (with Cancel) was not shown: {setup}"
+            ));
+        }
+        let pulls: Vec<Value> = self
+            ._fake
+            .requests
+            .lock()
+            .map(|r| {
+                r.iter()
+                    .filter(|(p, _)| p == "/api/pull")
+                    .map(|(_, b)| b.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if pulls.len() != 1 || pulls[0]["model"] != SETUP_PULL || pulls[0]["stream"] != true {
+            problems.push(format!(
+                "the fake Ollama got these downloads, not one of {SETUP_PULL}: {pulls:?}"
+            ));
+        }
     }
 
     fn verify_store(&self, report: &PageReport, problems: &mut Vec<String>) {

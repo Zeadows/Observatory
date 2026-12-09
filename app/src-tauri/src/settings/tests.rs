@@ -60,17 +60,103 @@ fn defaults_are_locals() {
     assert_eq!(s["theme"], "system");
     assert_eq!(s["showReasoning"], false);
     assert_eq!(s["perModel"], json!({}));
-    // LOCAL's ten keys, then Observatory's four (S1b added the two folder settings), plus the
-    // core's `developer` answer (S2a; sent with every reply, never stored): 10 + 4 + 1.
-    assert_eq!(s.as_object().unwrap().len(), 15);
+    // LOCAL's ten keys, then Observatory's eight (S1b added the two folder settings, S8a
+    // `localAi`, `setup`, `backupReminder` and `lastBackupAt`), plus the core's `developer`
+    // answer (S2a; sent with every reply, never stored): 10 + 8 + 1.
+    assert_eq!(s.as_object().unwrap().len(), 19);
     assert_eq!(s["developer"]["requested"], false);
     assert_eq!(s["askBeforeLookup"], false);
     assert_eq!(s["modelsFolder"], "");
     assert_eq!(s["localDataFolder"], "");
     assert_eq!(
         s["interface"],
-        json!({"textSize": "default", "density": "comfortable", "sendKey": "enter", "composerHint": true})
+        json!({"textSize": "default", "density": "comfortable", "sendKey": "enter", "sideChat": "remember", "composerHint": true})
     );
+    assert_eq!(
+        s["localAi"],
+        json!({"startOnOpen": false, "stopOnClose": true})
+    );
+    assert_eq!(s["setup"], Value::Null);
+    assert_eq!(s["backupReminder"], "off");
+    assert_eq!(s["lastBackupAt"], Value::Null);
+}
+
+/// S8a: the setup's progress, the Local AI switches and the backup reminder are checked and
+/// saved; `lastBackupAt` can't be written from the page.
+#[test]
+fn s8a_setup_local_ai_and_reminder_are_checked_and_saved() {
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let s = svc
+        .save(&json!({
+            "setup": {"state": "active", "step": "model", "path": "custom"},
+            "localAi": {"startOnOpen": true},
+            "backupReminder": "monthly",
+            "interface": {"sideChat": "open"},
+        }))
+        .unwrap();
+    assert_eq!(
+        s["setup"],
+        json!({"state": "active", "step": "model", "path": "custom", "noticeDismissed": false})
+    );
+    assert_eq!(
+        s["localAi"],
+        json!({"startOnOpen": true, "stopOnClose": true}),
+        "the other switch keeps its value"
+    );
+    assert_eq!(s["backupReminder"], "monthly");
+    assert_eq!(s["interface"]["sideChat"], "open");
+    let s = svc
+        .save(&json!({"localAi": {"stopOnClose": false}}))
+        .unwrap();
+    assert_eq!(
+        s["localAi"],
+        json!({"startOnOpen": true, "stopOnClose": false})
+    );
+    let s = svc.save(&json!({"setup": "skip"})).unwrap();
+    assert_eq!(s["setup"], "skip");
+    for (body, message) in [
+        (
+            json!({"setup": {"state": "finished"}}),
+            "state must be one of: active, paused, done, skipped",
+        ),
+        (
+            json!({"setup": {"step": "../../etc"}}),
+            "step must be one of: welcome, system, ollama, model, find, prefs, tour, done",
+        ),
+        (json!({"setup": {"who": "me"}}), "Unknown setup field: who"),
+        (
+            json!({"setup": "later"}),
+            "setup must be \"skip\" or an object",
+        ),
+        (
+            json!({"localAi": {"startOnOpen": "yes"}}),
+            "A Local AI setting must be true or false",
+        ),
+        (
+            json!({"localAi": {"host": "0.0.0.0"}}),
+            "Unknown Local AI setting: host",
+        ),
+        (json!({"localAi": true}), "localAi must be an object"),
+        (
+            json!({"backupReminder": "daily"}),
+            "Backup reminder must be one of: off, weekly, monthly",
+        ),
+        (
+            json!({"interface": {"sideChat": "sometimes"}}),
+            "Side chat when Chat opens must be one of: remember, open, closed",
+        ),
+        (
+            json!({"lastBackupAt": "2026-12-09T00:00:00.000Z"}),
+            "Unknown field: lastBackupAt",
+        ),
+    ] {
+        assert_eq!(err(svc.save(&body)), message, "{body}");
+    }
+    let s = svc.get().unwrap();
+    assert_eq!(s["setup"], "skip", "nothing refused was saved");
+    assert_eq!(s["lastBackupAt"], Value::Null);
 }
 
 #[test]
@@ -92,7 +178,7 @@ fn interface_choices_and_ask_before_lookup_are_checked_and_merged() {
         .unwrap();
     assert_eq!(
         s["interface"],
-        json!({"textSize": "large", "density": "compact", "sendKey": "ctrl-enter", "composerHint": false})
+        json!({"textSize": "large", "density": "compact", "sendKey": "ctrl-enter", "sideChat": "remember", "composerHint": false})
     );
     for (body, message) in [
         (

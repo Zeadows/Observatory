@@ -31,6 +31,7 @@ import { buildBackup } from '../settings/backup.js';
 import { buildTrash } from '../settings/trash.js';
 import { navigate } from '../shell.js';
 import { buildSettingsSearch } from '../settings/search.js';
+import { buildLocalAiCard } from '../settings/localaicard.js';
 
 const TAB_KEY = 'settings.tab';
 const TABS = [
@@ -73,7 +74,7 @@ function fillSelect(select, names, { label = (n) => n, missing = null, empty = '
  * Starts the Settings page. `settings` is the shared store (settings/store.js). Returns
  * { setActive(bool), actions } for the shell.
  */
-export function startSettings(settings) {
+export function startSettings(settings, { localAi = null, openSetup = () => {} } = {}) {
   const api = settings.api;
   // .page: the shell also writes data-page on .content, which comes first in the document.
   const page = $('.page[data-page="settings"]');
@@ -226,6 +227,9 @@ export function startSettings(settings) {
     syncPrompt();
     promptEl.focus();
   });
+
+  // S8a: Local AI (On/Off and its two switches), Run setup again, Find your own model.
+  const localAiCard = localAi ? buildLocalAiCard(general, settings, localAi, { openSetup }) : null;
 
   // About: where the log lives, with Open folder (Explorer, through the core's folder check)
   // and Copy path.
@@ -573,7 +577,7 @@ export function startSettings(settings) {
 
   function ollamaProblem() {
     if (models.reachable === false) return `Couldn't reach Ollama${models.error ? `: ${models.error}` : ''}. Start Ollama, then try again.`;
-    if (models.reachable && !models.models.length) return 'No local models are installed. Install one with "ollama pull llama3.2", then try again.';
+    if (models.reachable && !models.models.length) return 'No local models are installed. Run setup again (General tab) to pick one that fits this PC, then try again.';
     return null;
   }
 
@@ -666,6 +670,7 @@ export function startSettings(settings) {
     },
   });
   const backupCard = buildBackup(panels.get('data'), api); // S3: back up and restore
+  localAiCard?.buildReminder(panels.get('data')); // S8a: the backup reminder
   const trashCard = buildTrash(panels.get('data'), api); // S3: deleted chats, kept 30 days
   const chatData = buildChatData(panels.get('data'), api);
   const dataHealth = buildDataHealth(panels.get('data'), api); // S1a: damaged files
@@ -705,6 +710,7 @@ export function startSettings(settings) {
     promptEl.disabled = !s;
     syncPrompt();
     uiTab.sync();
+    localAiCard?.sync();
     askCard.sync();
     rulesCard.sync();
     syncModelPanel();
@@ -786,6 +792,14 @@ export function startSettings(settings) {
       { id: 'theme:dark', label: 'Theme: dark', hint: 'Use the dark theme', run: setTheme('dark') },
       { id: 'theme:light', label: 'Theme: light', hint: 'Use the light theme', run: setTheme('light') },
       ...uiTab.actions,
+      ...(localAiCard?.rows ?? []).map((r) => ({
+        id: `settings:${r.id}`, label: `Settings: ${r.label.charAt(0).toLowerCase()}${r.label.slice(1)}`, hint: r.hint,
+        route: 'settings', run: go(r.id === 'backup-reminder' ? 'data' : 'general', r.focus),
+      })),
+      { id: 'setup:open', label: 'Run setup again', hint: 'Check this PC, switch on local AI, get a model',
+        run: () => openSetup('welcome') },
+      { id: 'setup:find-model', label: 'Find your own model', hint: 'canirun.ai, Hugging Face GGUF models and quantisation in plain words',
+        run: () => openSetup('find') },
       ...FIELDS.map((f) => ({
         id: `settings:gen:${f.key}`, label: `Settings: ${f.label.charAt(0).toLowerCase()}${f.label.slice(1)}`,
         hint: 'Per model, in Settings › Generation', route: 'settings',

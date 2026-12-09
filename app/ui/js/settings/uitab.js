@@ -6,7 +6,7 @@ import { el, setText } from '../dom.js';
 import { button, card, row, toggle } from './ui.js';
 import { resetLine } from './resetrow.js';
 import { THEMES, themeOf } from './prefs.js';
-import { TEXT_SIZES, DENSITIES, interfaceOf, INTERFACE_DEFAULTS, choiceLabel } from './interfacefmt.js';
+import { TEXT_SIZES, DENSITIES, SIDE_CHAT, interfaceOf, INTERFACE_DEFAULTS, choiceLabel } from './interfacefmt.js';
 import { renderShortcuts } from '../shortcuts.js';
 import { toast } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
@@ -145,6 +145,18 @@ export function buildUiTab(panel, settings, { openTab }) {
       hint.input.checked = interfaceOf(s).composerHint;
       hint.input.disabled = !s;
     },
+  });
+
+  // S8a: the side chat when Chat opens (the setup's Preferences step sets it too).
+  const side = segmented('Side chat when Chat opens', SIDE_CHAT, (v) => (interfaceOf(current()).sideChat === v ? null : saveUi({ sideChat: v })));
+  settingRow(chatCard, {
+    id: 'side-chat', label: 'Side chat when Chat opens',
+    help: 'Open or closed each time Observatory starts, or as you left it last time.',
+    hint: 'Whether the side chat starts open', defaultText: choiceLabel(SIDE_CHAT, INTERFACE_DEFAULTS.sideChat), control: side.el,
+    focus: () => side.buttons.find((b) => b.tabIndex === 0)?.focus(),
+    isDefault: (s) => interfaceOf(s).sideChat === INTERFACE_DEFAULTS.sideChat,
+    reset: () => saveUi({ sideChat: INTERFACE_DEFAULTS.sideChat }),
+    sync: (s) => side.sync(interfaceOf(s).sideChat, !s),
   });
 
   const reason = toggle('Show reasoning', (v, input) => save({ showReasoning: v }).then(() => {

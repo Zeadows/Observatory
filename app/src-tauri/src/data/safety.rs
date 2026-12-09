@@ -198,7 +198,32 @@ impl Safety {
             return Ok(json!({ "cancelled": true }));
         };
         let name = format!("{}-{}", backup::MANUAL_PREFIX, backup::stamp_now());
-        let written = self.write_backup(&parent, &name, "manual")?;
+        // S8a: the time of this backup, for the backup reminder (only the time, never the
+        // folder). Written before the copy, so the backup holds the same settings as the data
+        // folder, and put back as it was if the backup fails. A settings file that can't be
+        // saved (read-only, from a newer version) only means no reminder.
+        let key = observatory_chats::LAST_BACKUP_AT;
+        let before = self
+            .stores
+            .settings
+            .get()
+            .ok()
+            .and_then(|s| s.get(key).cloned());
+        let _ = self.stores.settings.update(|s| {
+            s.set(key, observatory_chats::now_iso());
+        });
+        let written = match self.write_backup(&parent, &name, "manual") {
+            Ok(w) => w,
+            Err(e) => {
+                let _ = self.stores.settings.update(|s| {
+                    s.set(
+                        key,
+                        before.clone().unwrap_or(observatory_chats::JsonValue::Null),
+                    );
+                });
+                return Err(e);
+            }
+        };
         *lock(&self.last_backup) = Some(parent.clone());
         self.chosen.add(&parent);
         self.info(

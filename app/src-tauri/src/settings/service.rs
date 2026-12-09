@@ -13,7 +13,9 @@
 use crate::chat::service::check_model_name;
 use crate::paths::{LOCAL_DEFAULT_DATA_DIR, LOCAL_FOLDER_KEY, MODELS_FOLDER_KEY};
 use observatory_chats::{
-    ASK_BEFORE_LOOKUP, INTERFACE, INTERFACE_CHOICES, JsonObject, JsonValue, Settings, SettingsStore,
+    ASK_BEFORE_LOOKUP, BACKUP_REMINDER, BACKUP_REMINDERS, INTERFACE, INTERFACE_CHOICES, JsonObject,
+    JsonValue, LOCAL_AI, LOCAL_AI_DEFAULTS, SETUP, SETUP_CHOICES, SETUP_SKIP, Settings,
+    SettingsStore,
 };
 use observatory_ollama::{ModelDetails, OPTION_LIMITS, OllamaClient, filter_options};
 use serde_json::{Map, Number, Value, json};
@@ -219,6 +221,7 @@ fn interface_label(key: &str) -> &'static str {
         "textSize" => "Text size",
         "density" => "Density",
         "sendKey" => "Send key",
+        "sideChat" => "Side chat when Chat opens",
         _ => "Show the key hint",
     }
 }
@@ -241,6 +244,44 @@ fn interface_changes(value: &Value) -> Result<Vec<(String, JsonValue)>, String> 
         out.push((key.clone(), v.clone().into()));
     }
     Ok(out)
+}
+
+/// S8a: a partial `localAi` change: an object of known switches, each true or false.
+fn local_ai_changes(value: &Value) -> Result<Vec<(String, bool)>, String> {
+    let Some(o) = value.as_object() else {
+        return Err("localAi must be an object".to_owned());
+    };
+    let mut out = Vec::new();
+    for (key, v) in o {
+        if !LOCAL_AI_DEFAULTS.iter().any(|(k, _)| k == key) {
+            return Err(format!("Unknown Local AI setting: {key}"));
+        }
+        out.push((key.clone(), boolean(v, "A Local AI setting")?));
+    }
+    Ok(out)
+}
+
+/// S8a: the setup's progress: `"skip"`, or a `{ state, step, path, noticeDismissed }` object
+/// whose values are each one of the allowed ones. Returns it as stored.
+fn setup_value(value: &Value) -> Result<JsonValue, String> {
+    if value.as_str() == Some(SETUP_SKIP) {
+        return Ok(JsonValue::from(SETUP_SKIP));
+    }
+    let Some(o) = value.as_object() else {
+        return Err("setup must be \"skip\" or an object".to_owned());
+    };
+    let mut out = JsonObject::new();
+    for (key, v) in o {
+        if key == "noticeDismissed" {
+            out.insert("noticeDismissed", boolean(v, "noticeDismissed")?);
+        } else if let Some((_, allowed, _)) = SETUP_CHOICES.iter().find(|(k, ..)| k == key) {
+            one_of(v, allowed, key)?;
+            out.insert(key, JsonValue::from(v.clone()));
+        } else {
+            return Err(format!("Unknown setup field: {key}"));
+        }
+    }
+    Ok(JsonValue::Object(out))
 }
 
 fn public(settings: &Settings) -> Value {
@@ -410,6 +451,10 @@ impl SettingsService {
                 INTERFACE,
                 MODELS_FOLDER_KEY,
                 LOCAL_FOLDER_KEY,
+                // S8a: the setup and the Local AI switches (`lastBackupAt` is the core's own).
+                LOCAL_AI,
+                SETUP,
+                BACKUP_REMINDER,
             ],
         )?;
         let mut changes: Vec<(&str, JsonValue)> = Vec::new();
@@ -423,6 +468,14 @@ impl SettingsService {
             changes.push((ASK_BEFORE_LOOKUP, v.clone().into()));
         }
         let interface = body.get(INTERFACE).map(interface_changes).transpose()?;
+        let local_ai = body.get(LOCAL_AI).map(local_ai_changes).transpose()?;
+        if let Some(v) = body.get(SETUP) {
+            changes.push((SETUP, setup_value(v)?));
+        }
+        if let Some(v) = body.get(BACKUP_REMINDER) {
+            one_of(v, &BACKUP_REMINDERS, "Backup reminder")?;
+            changes.push((BACKUP_REMINDER, v.clone().into()));
+        }
         if let Some(v) = body.get("mode") {
             one_of(v, &["chat", "developer"], "Mode")?;
             changes.push(("mode", v.clone().into()));
@@ -469,6 +522,13 @@ impl SettingsService {
                         ui.insert(key, value);
                     }
                     s.set(INTERFACE, ui);
+                }
+                if let Some(partial) = local_ai {
+                    let mut ai = s.local_ai();
+                    for (key, value) in partial {
+                        ai.insert(key, value);
+                    }
+                    s.set(LOCAL_AI, ai);
                 }
             })
             .map_err(store_error)?;

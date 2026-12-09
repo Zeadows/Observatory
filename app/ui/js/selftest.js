@@ -11,6 +11,7 @@ import { caught } from './diag.js';
 import { runPreviewSelftest } from './selftest-preview.js';
 import { runContextSelftest } from './selftest-context.js';
 import { runHistorySelftest } from './selftest-history.js';
+import { runSetupSelftest } from './selftest-setup.js';
 import { $ } from './dom.js';
 
 const STEP_MS = 8000;
@@ -118,6 +119,11 @@ export async function runChatSelftest({ tauri, mode, monitor }) {
     // (js/selftest-history.js).
     out.history = await runHistorySelftest({ mode, waitFor, open });
     lap('history');
+
+    // 8. S8a: the Local AI control, the setup's system check and a download through the fake
+    // Ollama (js/selftest-setup.js).
+    out.setup = await runSetupSelftest({ waitFor });
+    lap('setup');
   } catch (err) {
     out.chat_error = String(err?.message ?? err);
   }
