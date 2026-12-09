@@ -30,6 +30,7 @@ import { buildDataHealth } from '../settings/datahealth.js';
 import { buildBackup } from '../settings/backup.js';
 import { buildTrash } from '../settings/trash.js';
 import { navigate } from '../shell.js';
+import { buildSettingsSearch } from '../settings/search.js';
 
 const TAB_KEY = 'settings.tab';
 const TABS = [
@@ -74,7 +75,8 @@ function fillSelect(select, names, { label = (n) => n, missing = null, empty = '
  */
 export function startSettings(settings) {
   const api = settings.api;
-  const page = $('[data-page="settings"]');
+  // .page: the shell also writes data-page on .content, which comes first in the document.
+  const page = $('.page[data-page="settings"]');
   const tabsEl = $('#settings-tabs');
   const panelsEl = $('#settings-panels');
 
@@ -125,7 +127,13 @@ export function startSettings(settings) {
     showTab(TABS[next].id, { focus: true });
   });
 
+  // S6b: the search box over every tab (settings/search.js). Ctrl+F or "/" focuses it.
+  const search = buildSettingsSearch({
+    page, tabsEl, panels, tabs: TABS, isActive: () => active, showTab: (id) => showTab(id),
+  });
+
   function showTab(id, { focus = false } = {}) {
+    search?.end(); // opening a tab (a click, the palette, a link) ends a search
     tab = TABS.some((t) => t.id === id) ? id : DEFAULT_TAB;
     for (const [tid, b] of tabButtons) {
       const on = tid === tab;
@@ -749,6 +757,8 @@ export function startSettings(settings) {
       }
     },
     actions: [
+      { id: 'settings:search', label: 'Settings: search', hint: 'Find any setting by its name or description',
+        route: 'settings', run: () => search.focus() },
       { id: 'settings:instructions', label: 'Settings: custom instructions', hint: 'The system prompt sent at the start of every chat',
         route: 'settings', run: go('general', () => promptEl.focus()) },
       { id: 'settings:model', label: 'Settings: default model', hint: 'The model new chats use, what it is and what is loaded',
