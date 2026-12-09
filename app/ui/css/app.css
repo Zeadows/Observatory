@@ -7,7 +7,9 @@ body {
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
 }
-:focus-visible { outline: none; box-shadow: var(--focus); border-radius: var(--r-sm); }
+/* Keyboard focus (S6b): a solid 2 px ring, 2 px out, at 3:1 or more in both themes. An outline,
+   not a box-shadow, so Windows contrast themes keep it (see the forced-colors block at the end). */
+:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 [hidden] { display: none !important; }
 .num { font-variant-numeric: tabular-nums; }
 .muted { color: var(--muted); }
@@ -74,11 +76,12 @@ svg.icon { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-w
 .chart-stats { font-size: var(--t-sm); color: var(--muted); }
 /* Time charts (js/chart.js). Resting state is quiet: line, light wash, faint guides. */
 .chart-tools { display: flex; align-items: baseline; gap: var(--s3); }
-.chart-fit { font: inherit; font-size: var(--t-xs); color: var(--muted); background: none; border: 1px solid var(--border); border-radius: 5px; padding: 0 7px; cursor: pointer; line-height: 18px; }
+.chart-fit { font: inherit; font-size: var(--t-xs); color: var(--muted); background: none; border: 1px solid var(--border-strong); border-radius: 5px; padding: 0 8px; cursor: pointer; line-height: 22px; min-height: 24px; }
+.chart-fit:disabled { cursor: default; opacity: .55; }
+.chart-fit:disabled:hover { color: var(--muted); border-color: var(--border-strong); }
 .chart-fit:hover { color: var(--text); border-color: var(--border-strong); }
 .chart-fit[aria-pressed="true"] { background: var(--surface-3); color: var(--text); border-color: var(--border-strong); }
 .tchart { position: relative; border-radius: var(--r-sm); touch-action: pan-y; }
-.tchart:focus-visible { box-shadow: var(--focus); }
 .chart { width: 100%; height: 140px; display: block; overflow: visible; cursor: crosshair; }
 .chart .gridline { stroke: var(--grid); stroke-width: 1; }
 .chart .guide-label { fill: var(--muted); font: 500 10px var(--font-mono); paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; opacity: 0; transition: opacity var(--dur) var(--ease); pointer-events: none; }
@@ -201,7 +204,7 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .btn-small { padding: 2px 10px; font-size: var(--t-xs); }
 .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .btn-primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.08); }
-.btn-danger { background: var(--bad); border-color: var(--bad); color: #fff; }
+.btn-danger { background: var(--bad); border-color: var(--bad); color: var(--on-bad); }
 .btn-danger:hover:not(:disabled) { background: var(--bad); filter: brightness(1.08); }
 .icon-btn { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--r-sm);
   background: none; color: var(--muted); cursor: pointer; transition: background var(--dur) var(--ease), color var(--dur) var(--ease); }
@@ -237,7 +240,7 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .chat-search { position: relative; margin: 0 var(--s3) var(--s2); color: var(--muted); }
 .chat-search svg.icon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; }
 .chat-search input { width: 100%; height: 32px; font: inherit; font-size: var(--t-sm); color: var(--text); background: var(--surface);
-  border: 1px solid var(--border); border-radius: var(--r-sm); padding: 0 10px 0 32px; outline: none;
+  border: 1px solid var(--border-field); border-radius: var(--r-sm); padding: 0 10px 0 32px; outline: none;
   transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
 .chat-search input::placeholder { color: var(--muted); }
 .chat-search input:focus { border-color: var(--accent); box-shadow: var(--focus); }
@@ -288,7 +291,7 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .model-picker { position: relative; display: inline-flex; align-items: center; color: var(--muted); flex: 0 1 auto; min-width: 0; }
 .model-picker svg.icon { position: absolute; left: 9px; pointer-events: none; }
 .model-picker select { appearance: none; font: inherit; font-size: var(--t-sm); color: var(--text); background-color: var(--surface);
-  border: 1px solid var(--border); border-radius: var(--r-sm); padding: 4px 28px 4px 30px; max-width: 100%; min-width: 150px;
+  border: 1px solid var(--border-field); border-radius: var(--r-sm); padding: 4px 28px 4px 30px; max-width: 100%; min-width: 150px;
   text-overflow: ellipsis; cursor: pointer; outline: none;
   background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
   background-position: right 14px center, right 9px center; background-size: 5px 5px; background-repeat: no-repeat; }
@@ -426,13 +429,13 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 
 /* Composer */
 .composer { flex: none; width: min(760px, calc(100% - 32px)); margin: 0 auto; padding: var(--s2) 0 var(--s3); }
-.composer-box { display: flex; align-items: flex-end; gap: var(--s2); padding: 8px 8px 8px 6px; border: 1px solid var(--border-strong);
+.composer-box { display: flex; align-items: flex-end; gap: var(--s2); padding: 8px 8px 8px 6px; border: 1px solid var(--border-field);
   border-radius: 18px; background: var(--surface); transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
 .composer-box:focus-within { border-color: var(--accent); box-shadow: var(--focus); }
 .composer textarea { flex: 1; min-height: 24px; max-height: 240px; padding: 6px 0; border: 0; outline: none; background: transparent;
   resize: none; font: inherit; color: var(--text); line-height: 1.5; }
 .composer textarea::placeholder { color: var(--muted); }
-.composer textarea:focus-visible { box-shadow: none; border-radius: 0; }
+.composer textarea:focus-visible { outline: none; box-shadow: none; border-radius: 0; }
 .edit-box textarea:focus-visible { box-shadow: var(--focus); border-radius: var(--r); }
 .send-btn { flex: none; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%;
   background: var(--accent); color: var(--on-accent); cursor: pointer; transition: opacity var(--dur) var(--ease), transform 80ms; }
@@ -458,7 +461,7 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .dialog-box h2 { margin: 0; font: 600 var(--t-lg) var(--font-display); }
 .dialog-message { margin: 0; color: var(--text-2); }
 .dialog-field { display: grid; gap: var(--s1); font-size: var(--t-sm); color: var(--text-2); }
-.dialog-field input { font: inherit; font-size: var(--t-md); color: var(--text); background: var(--surface); border: 1px solid var(--border-strong);
+.dialog-field input { font: inherit; font-size: var(--t-md); color: var(--text); background: var(--surface); border: 1px solid var(--border-field);
   border-radius: var(--r-sm); padding: 7px 10px; outline: none; }
 .dialog-field input:focus { border-color: var(--accent); box-shadow: var(--focus); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s2); }
@@ -593,13 +596,13 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .set-file-notes:empty { display: none; }
 .set-file-notes > .set-note { justify-self: stretch; overflow-wrap: anywhere; }
 
-.set-textarea, .set-select, .set-number { font: inherit; font-size: var(--t-md); color: var(--text); background: var(--bg); border: 1px solid var(--border-strong);
+.set-textarea, .set-select, .set-number { font: inherit; font-size: var(--t-md); color: var(--text); background: var(--bg); border: 1px solid var(--border-field);
   border-radius: var(--r-sm); padding: 7px 10px; outline: none; transition: border-color var(--dur) var(--ease); }
 .set-textarea { width: 100%; resize: vertical; min-height: 120px; line-height: 1.5; }
 .set-select { font-size: var(--t-sm); padding: 6px 8px; cursor: pointer; }
 .set-select option { background: var(--surface-2); color: var(--text); }
 .set-number { width: 110px; text-align: right; font-size: var(--t-sm); padding: 5px 8px; }
-.set-textarea:hover:not(:disabled), .set-select:hover:not(:disabled), .set-number:hover:not(:disabled) { border-color: var(--muted); }
+.set-textarea:hover:not(:disabled), .set-select:hover:not(:disabled), .set-number:hover:not(:disabled) { border-color: var(--text-2); }
 .set-textarea:focus, .set-select:focus, .set-number:focus { border-color: var(--accent); box-shadow: var(--focus); }
 .set-textarea:disabled, .set-select:disabled, .set-number:disabled { opacity: .55; cursor: default; }
 
@@ -613,7 +616,7 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .switch input:checked + .switch-slider { background: var(--accent); border-color: var(--accent); }
 .switch input:checked + .switch-slider::after { transform: translateX(16px); background: var(--on-accent); }
 .switch input:focus-visible + .switch-slider { box-shadow: var(--focus); }
-.switch input:focus-visible { box-shadow: none; }
+.switch input:focus-visible { outline: none; }
 .switch input:disabled + .switch-slider { opacity: .5; }
 
 .segmented { display: inline-flex; padding: 2px; gap: 2px; border-radius: var(--r-sm); background: var(--bg); border: 1px solid var(--border-strong); }
@@ -697,3 +700,31 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .preview-text:focus-visible { outline: none; box-shadow: var(--focus); }
 .preview-image { display: block; max-width: 100%; max-height: 62vh; width: auto; height: auto; margin: 0 auto; border-radius: var(--r-sm);
   border: 1px solid var(--border); }
+
+/* ---- Windows contrast themes (forced colours, S6b) ----------------------------------------
+   The system paints text, borders and backgrounds itself and drops box-shadows. Focus becomes a
+   Highlight outline everywhere (also on fields and wrappers that use a shadow ring), and states
+   shown only by a background (selected tab, pressed button, switch, meters) keep system colours. */
+@media (forced-colors: active) {
+  :focus-visible, input:focus, textarea:focus, select:focus, .composer-box:focus-within,
+  .switch input:focus-visible + .switch-slider, .side-see:focus-within {
+    outline: 2px solid Highlight !important; outline-offset: 2px;
+  }
+  .composer textarea:focus-visible, .switch input:focus-visible { outline: none !important; }
+  .rail-item[aria-current="page"], .settings-tab[aria-selected="true"], .palette-item[aria-selected="true"],
+  .segmented button[aria-checked="true"], .segmented button[aria-pressed="true"], .chart-fit[aria-pressed="true"],
+  .think-chip[aria-pressed="true"], .chat-item.active {
+    forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight;
+  }
+  .chat-item.active .chat-item-title, .palette-item[aria-selected="true"] .palette-label { color: HighlightText; }
+  .switch-slider { forced-color-adjust: none; background: Canvas; border-color: CanvasText; }
+  .switch-slider::after { forced-color-adjust: none; background: CanvasText; }
+  .switch input:checked + .switch-slider { background: Highlight; border-color: Highlight; }
+  .switch input:checked + .switch-slider::after { background: HighlightText; }
+  .bar, .meter-bar, .att-progress { forced-color-adjust: none; background: Canvas; border: 1px solid CanvasText; }
+  .bar > i, .meter-fill, .att-progress-fill, .dot { forced-color-adjust: none; background: Highlight; }
+  .chart .line { stroke: CanvasText; }
+  .chart .area, .chart .band { display: none; }
+  .btn, .icon-btn, .send-btn, .chart-fit, .suggestion, .tag { border: 1px solid ButtonText; }
+  .btn:disabled, .send-btn:disabled { color: GrayText; border-color: GrayText; opacity: 1; }
+}
