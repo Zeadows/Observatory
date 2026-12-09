@@ -10,13 +10,15 @@ anything about AI.
 
 ## What you get
 
-Two files and a checksum list. You only need one of the two:
+Two files:
 
 | File | What it is |
 |---|---|
-| `Observatory_X.Y.Z_amd64.deb` | An installer for Ubuntu. Easiest. |
-| `Observatory_X.Y.Z_amd64.AppImage` | One file you run directly, nothing installed. |
-| `SHA256SUMS.txt` (or `SHA256SUMS-linux.txt`) | Fingerprints to check the download wasn't damaged or swapped. |
+| `Observatory_X.Y.Z_amd64.deb` | The installer for Ubuntu. |
+| `SHA256SUMS.txt` | Fingerprints to check the download wasn't damaged or swapped. |
+
+(A later version may also offer an `.AppImage`, one file you run without installing. 0.2.0
+ships only the `.deb`.)
 
 ## 1. Check the download (one minute, worth it)
 
@@ -24,31 +26,19 @@ Open a terminal (**Ctrl+Alt+T**), go to the folder with the files, and run:
 
 ```
 cd ~/Downloads
-sha256sum Observatory_*_amd64.*
+sha256sum Observatory_*_amd64.deb
 ```
 
-Each long code it prints must match the line with the same file name in the checksum file. If
-one doesn't match, stop and tell the person who sent it.
+The long code it prints must match the line with the same file name in `SHA256SUMS.txt`. If
+it doesn't match, stop and tell the person who sent it.
 
-## 2. Install or run it
-
-**The .deb (recommended):**
+## 2. Install it
 
 ```
 sudo apt install ./Observatory_X.Y.Z_amd64.deb
 ```
 
 It asks for your password. Then find **Observatory** in your apps.
-
-**Or the AppImage:**
-
-```
-sudo apt install libfuse2
-chmod +x Observatory_X.Y.Z_amd64.AppImage
-./Observatory_X.Y.Z_amd64.AppImage
-```
-
-(`libfuse2` is something Ubuntu needs for any AppImage; you install it once.)
 
 ## 3. First start: the setup
 
@@ -116,10 +106,11 @@ Observatory never runs that for you.
 
 ## 7. Removing it
 
-- The .deb: `sudo apt remove observatory`
-- The AppImage: delete the file.
+```
+sudo apt remove observatory
+```
 
-Neither removes your chats and settings. To remove those too, delete the folder
+This doesn't remove your chats and settings. To remove those too, delete the folder
 `~/.local/share/com.zead.observatory/`.
 
 ## Known limits of this first Linux version
@@ -141,7 +132,5 @@ Neither removes your chats and settings. To remove those too, delete the folder
 - **"Stop local AI when Observatory closes" is always on.** An Ollama that Observatory started
   always stops when Observatory closes (Settings › Local AI shows "Always on" and why). An
   Ollama that runs as a system service is never stopped by Observatory.
-- **Licences:** the AppImage carries system libraries (GTK, WebKitGTK and others, several
-  under the LGPL). Their list, licences and where to get their source are in
-  `THIRD-PARTY-SYSTEM-LIBRARIES.md`, inside the AppImage under `usr/lib/Observatory/` (the
-  .deb installs it in `/usr/lib/Observatory/` too, but uses your system's libraries).
+- **Licences:** the third-party licence lists are installed in `/usr/lib/Observatory/`. The
+  .deb uses your system's own libraries (GTK, WebKitGTK and others) and bundles none.
