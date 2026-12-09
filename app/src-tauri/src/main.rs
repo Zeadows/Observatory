@@ -39,6 +39,8 @@ mod lifecycle;
 mod paths;
 mod preview;
 #[cfg(test)]
+mod release_tests;
+#[cfg(test)]
 mod security_tests;
 mod settings;
 mod side_chat;

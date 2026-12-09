@@ -1,5 +1,10 @@
 //! Declares the app's own commands so each must be granted explicitly in
-//! `capabilities/default.json` (Tauri denies any command not granted there).
+//! `capabilities/default.json` (Tauri denies any command not granted there), and stages the
+//! page for embedding (see `stage_ui`).
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::{env, fs, io};
 
 const COMMANDS: &[&str] = &[
     // S1b: start-up faults, asked first by the page
@@ -63,7 +68,85 @@ const COMMANDS: &[&str] = &[
     "dev_pdf_bytes",
 ];
 
+/// Copies the page (`app/ui`) into `gen/ui`, leaving out `app/ui/tests`, so the tests and their
+/// fixtures are not embedded in the app. `tauri.conf.json`'s `frontendDist` points at `gen/ui`.
+/// A plain copy, not a bundler: the files are embedded exactly as written. A file is rewritten
+/// only when its content differs, and then gets the current time, so whatever lands in gen/ui
+/// is always newer than the last embed and is picked up. Unchanged files are not touched, so
+/// repeat builds settle (one extra run of this script after index.html changes, then none).
+/// Cargo decides whether to run this script at all from pp/ui's modification times, so a
+/// file put back with an older time (not what git does) needs a touch or cargo clean.
+fn stage_ui() {
+    let manifest_dir =
+        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let source = manifest_dir.join("../ui");
+    let staged = manifest_dir.join("gen/ui");
+    // A directory here is scanned recursively by Cargo (including tests/, which used to be
+    // embedded and tracked anyway). The staged index.html is listed so that a deleted `gen/ui`
+    // is staged again.
+    println!("cargo:rerun-if-changed={}", source.display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        staged.join("index.html").display()
+    );
+    sync_dir(&source, &staged, &["tests"])
+        .unwrap_or_else(|error| panic!("failed to copy app/ui into gen/ui: {error}"));
+}
+
+/// Makes `to` hold exactly what `from` holds, minus the top-level names in `skip`.
+fn sync_dir(from: &Path, to: &Path, skip: &[&str]) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    let mut kept = HashSet::new();
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if skip.iter().any(|s| name == *s) {
+            continue;
+        }
+        let source = entry.path();
+        let target = to.join(&name);
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            return Err(io::Error::other(format!(
+                "{} is a link; app/ui must hold only plain files and folders",
+                source.display()
+            )));
+        }
+        if file_type.is_dir() {
+            if target.is_file() {
+                fs::remove_file(&target)?;
+            }
+            sync_dir(&source, &target, &[])?;
+        } else {
+            if target.is_dir() {
+                fs::remove_dir_all(&target)?;
+            }
+            let bytes = fs::read(&source)?;
+            if fs::read(&target).ok().as_deref() != Some(bytes.as_slice()) {
+                // A plain write stamps the file with the current time. The source's time must not be
+                // copied: a restored older file would then look unchanged to the embedding step and
+                // the previous page would stay in the app.
+                fs::write(&target, &bytes)?;
+            }
+        }
+        kept.insert(name);
+    }
+    for entry in fs::read_dir(to)? {
+        let entry = entry?;
+        if kept.contains(&entry.file_name()) {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 fn main() {
+    stage_ui();
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),

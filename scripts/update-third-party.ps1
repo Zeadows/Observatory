@@ -1,0 +1,330 @@
+<#
+.SYNOPSIS
+  Regenerates THIRD-PARTY-NOTICES.md and THIRD-PARTY-LICENSES.txt from the locked dependencies.
+
+.DESCRIPTION
+  Offline. Reads `cargo metadata --locked --offline --filter-platform x86_64-pc-windows-msvc`,
+  takes every crate the app (observatory-app) depends on through normal dependencies (what is
+  compiled into observatory-app.exe, proc-macro crates included), and reads the licence and
+  notice files each crate ships in the local cargo registry. pdf.js's two LICENSE files come
+  from app/ui/vendor/pdfjs.
+
+  THIRD-PARTY-NOTICES.md  the inventory: crate, version, licence expression, source.
+  THIRD-PARTY-LICENSES.txt every distinct licence text once, the crates under it with the
+                           copyright lines each crate's own file carries, every NOTICE file,
+                           the crates that ship no licence file, and pdf.js.
+
+  Crate sources must be in the cargo registry (they are after any build of the app).
+  -Check writes nothing and exits 1 when either file is out of date.
+#>
+[CmdletBinding()]
+param([switch]$Check)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2
+
+$repo = Split-Path -Parent $PSScriptRoot
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$ordinal = [StringComparer]::Ordinal
+
+function Read-Text([string]$path) {
+    $t = [IO.File]::ReadAllText($path, $utf8)
+    $t = $t.TrimStart([char]0xFEFF).Replace("`r`n", "`n").Replace("`r", "`n")
+    $lines = $t.Split("`n") | ForEach-Object { $_.TrimEnd() }
+    return (($lines -join "`n").Trim("`n"))
+}
+
+function Test-CopyrightLine([string]$line) {
+    $s = $line.Trim()
+    if ($s -cmatch '^(Copyright\b|COPYRIGHT\s+\(?[cC0-9]|\(c\)\s*\d|©)') {
+        # Template placeholders in licence texts (Apache's appendix, MIT templates) are not owners
+        return -not ($s -match '\[yyyy\]|\{yyyy\}|<year>|\[year\]|<copyright holders>')
+    }
+    return $false
+}
+
+function Get-LicenceId([string]$body) {
+    if ($body -match 'Apache License' -and $body -match 'Version 2\.0') { return 'Apache-2.0' }
+    if ($body -match 'Mozilla Public License,? [Vv]ersion 2\.0') { return 'MPL-2.0' }
+    if ($body -match 'UNICODE LICENSE V3') { return 'Unicode-3.0' }
+    if ($body -match 'UNICODE, INC\. LICENSE AGREEMENT') { return 'Unicode-DFS-2016' }
+    if ($body -match 'This is free and unencumbered software') { return 'Unlicense' }
+    if ($body -match 'Boost Software License') { return 'BSL-1.0' }
+    if ($body -match 'CC0 1\.0 Universal') { return 'CC0-1.0' }
+    if ($body -match "This software is provided 'as-is'") { return 'Zlib' }
+    if ($body -match 'Permission is hereby granted, free of charge') {
+        if ($body -match 'The above copyright notice and this permission notice shall be included') { return 'MIT' }
+        return 'MIT-0'
+    }
+    if ($body -match 'Permission to use, copy, modify, and/or distribute this software for any\s+purpose with or without fee is hereby granted') {
+        if ($body -match 'provided that the above\s+copyright notice and this permission notice appear') { return 'ISC' }
+        return '0BSD'
+    }
+    if ($body -match 'Redistribution and use in source and binary forms') {
+        if ($body -match 'Neither the name') { return 'BSD-3-Clause' }
+        return 'BSD-2-Clause'
+    }
+    if ($body -match '^SPDXVersion:') { return 'SPDX document' }
+    if ($body -match 'licen[cs]ed under') { return 'licence statement' }
+    return 'other'
+}
+
+function Get-Sha([string]$text) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes($text))).Replace('-', '') }
+    finally { $sha.Dispose() }
+}
+
+function ConvertTo-NumberWord([int]$n) {
+    $words = @('No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve')
+    if ($n -lt $words.Count) { return $words[$n] }
+    return "$n"
+}
+
+# ---------------------------------------------------------------- the crates in the app
+
+Push-Location $repo
+try {
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $raw = & cargo metadata --format-version 1 --locked --offline --filter-platform x86_64-pc-windows-msvc 2>$null
+    $code = $LASTEXITCODE; $ErrorActionPreference = $old
+    if ($code -ne 0) { throw "cargo metadata failed (exit $code)" }
+} finally { Pop-Location }
+$meta = ($raw -join "`n") | ConvertFrom-Json
+
+$packages = @{}
+foreach ($p in $meta.packages) { $packages[$p.id] = $p }
+$members = @{}
+foreach ($id in $meta.workspace_members) { $members[$id] = $true }
+$nodes = @{}
+foreach ($n in $meta.resolve.nodes) { $nodes[$n.id] = $n }
+
+$app = $meta.packages | Where-Object { $_.name -eq 'observatory-app' -and $members.ContainsKey($_.id) }
+if (-not $app) { throw 'observatory-app not found in cargo metadata' }
+
+$seen = @{}
+$queue = New-Object System.Collections.Queue
+$queue.Enqueue($app.id)
+while ($queue.Count -gt 0) {
+    $id = $queue.Dequeue()
+    foreach ($dep in $nodes[$id].deps) {
+        $normal = @($dep.dep_kinds | Where-Object { $null -eq $_.kind }).Count -gt 0
+        if ($normal -and -not $seen.ContainsKey($dep.pkg)) {
+            $seen[$dep.pkg] = $true
+            $queue.Enqueue($dep.pkg)
+        }
+    }
+}
+
+$crates = @($seen.Keys | Where-Object { -not $members.ContainsKey($_) } | ForEach-Object { $packages[$_] })
+$crates = @($crates | Sort-Object -Property @{ Expression = { $_.name }; Ascending = $true }, @{ Expression = { $_.version }; Ascending = $true } -CaseSensitive)
+# Sort-Object is culture-aware; re-sort with ordinal comparison so the order never depends on the machine
+$list = New-Object 'System.Collections.Generic.List[object]'
+$crates | ForEach-Object { $list.Add($_) }
+$list.Sort([Comparison[object]] {
+        param($a, $b)
+        $c = $ordinal.Compare($a.name, $b.name)
+        if ($c -ne 0) { return $c }
+        return $ordinal.Compare($a.version, $b.version)
+    })
+$crates = $list.ToArray()
+
+# ---------------------------------------------------------------- licence files per crate
+
+$groups = @{}      # hash -> @{ Id; Text; Members = list of @{ Crate; File; Copyright } }
+$notices = @()     # @{ Crate; File; Text }
+$noFile = @()      # crates without any licence file
+
+foreach ($c in $crates) {
+    $dir = Split-Path -Parent $c.manifest_path
+    if (-not (Test-Path -LiteralPath $dir)) { throw "source of $($c.name) $($c.version) is not in the cargo registry ($dir); build the app once" }
+    $files = @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match '^(licen[cs]e|copying|unlicense|notice|copyright)' })
+    foreach ($sub in @(Get-ChildItem -LiteralPath $dir -Directory | Where-Object { $_.Name -match '^licen[cs]es$' })) {
+        $files += @(Get-ChildItem -LiteralPath $sub.FullName -File)
+    }
+    if ($c.PSObject.Properties['license_file'] -and $c.license_file) {
+        $lf = Join-Path $dir $c.license_file
+        if ((Test-Path -LiteralPath $lf) -and -not ($files | Where-Object { $_.FullName -eq (Resolve-Path -LiteralPath $lf).Path })) {
+            $files += Get-Item -LiteralPath $lf
+        }
+    }
+    $files = @($files | Sort-Object -Property FullName -Unique)
+    $label = "$($c.name) $($c.version)"
+    $counted = 0
+    foreach ($f in $files) {
+        $rel = $f.FullName.Substring($dir.Length + 1).Replace('\', '/')
+        $text = Read-Text $f.FullName
+        if ($text.Length -eq 0) { continue }
+        if ($f.Name -match '^notice') {
+            $notices += @{ Crate = $label; File = $rel; Text = $text }
+            continue
+        }
+        $lines = $text.Split("`n")
+        $copyright = @($lines | Where-Object { Test-CopyrightLine $_ } | ForEach-Object { $_.Trim() })
+        $body = (($lines | Where-Object { -not (Test-CopyrightLine $_) }) -join "`n").Trim("`n")
+        # Collapse blank-line runs left where copyright lines were
+        $body = [regex]::Replace($body, "`n{3,}", "`n`n")
+        $key = [regex]::Replace($body, '\s+', ' ').Trim()
+        if ($key.Length -lt 40) {
+            # Only a copyright line (some COPYRIGHT files): keep it with the crate's other texts
+            if ($copyright.Count -gt 0) { $notices += @{ Crate = $label; File = $rel; Text = $text } }
+            continue
+        }
+        $hash = Get-Sha $key
+        if (-not $groups.ContainsKey($hash)) {
+            $groups[$hash] = @{ Id = (Get-LicenceId $key); Text = $body; Members = New-Object System.Collections.ArrayList }
+        }
+        [void]$groups[$hash].Members.Add(@{ Crate = $label; Expr = $c.license; File = $rel; Copyright = $copyright })
+        $counted++
+    }
+    if ($counted -eq 0) { $noFile += $c }
+}
+
+# ---------------------------------------------------------------- THIRD-PARTY-LICENSES.txt
+
+$order = @($groups.Values | Sort-Object -Property @{ Expression = { $_.Id } }, @{ Expression = { -$_.Members.Count } }, @{ Expression = { $_.Members[0].Crate } } -CaseSensitive)
+$pdfDir = Join-Path $repo 'app\ui\vendor\pdfjs'
+$pdfHead = [IO.File]::ReadAllText((Join-Path $pdfDir 'pdf.min.mjs'), $utf8)
+$m = [regex]::Match($pdfHead, 'pdfjsVersion = ([0-9][0-9.]*)')
+if (-not $m.Success) { throw 'pdf.js version not found in app/ui/vendor/pdfjs/pdf.min.mjs' }
+$pdfVersion = $m.Groups[1].Value
+
+$sb = New-Object System.Text.StringBuilder
+function Add-Line([string]$s = '') { [void]$sb.Append($s).Append("`n") }
+$rule = '=' * 78
+
+Add-Line 'THIRD-PARTY LICENCES'
+Add-Line
+Add-Line 'Observatory is copyright (c) 2026 zead and licensed under MIT OR Apache-2.0 (LICENSE-MIT,'
+Add-Line 'LICENSE-APACHE). It contains the third-party components listed in THIRD-PARTY-NOTICES.md.'
+Add-Line 'This file holds their licence texts: each distinct text once, followed by the components'
+Add-Line 'that ship it and the copyright lines found in each component''s own copy. Where a crate'
+Add-Line 'offers a choice of licences (for example "MIT OR Apache-2.0"), Observatory uses it under'
+Add-Line 'any one of them; every text the crate ships is reproduced.'
+Add-Line
+Add-Line 'Generated by scripts/update-third-party.ps1 from the locked dependencies and the crate'
+Add-Line 'sources in the cargo registry. Do not edit by hand.'
+Add-Line
+Add-Line "Sections: 1. pdf.js $pdfVersion   2. $($order.Count) licence texts used by $($crates.Count) Rust crates"
+Add-Line "          3. NOTICE and COPYRIGHT files ($($notices.Count))   4. crates that ship no licence file ($($noFile.Count))"
+Add-Line
+Add-Line $rule
+Add-Line "1. pdf.js $pdfVersion (Mozilla Foundation), bundled in the app's page: app/ui/vendor/pdfjs"
+Add-Line $rule
+Add-Line
+Add-Line '--- app/ui/vendor/pdfjs/LICENSE (pdf.min.mjs, pdf.worker.min.mjs) ---'
+Add-Line
+Add-Line (Read-Text (Join-Path $pdfDir 'LICENSE'))
+Add-Line
+Add-Line '--- app/ui/vendor/pdfjs/cmaps/LICENSE (the character maps in cmaps/) ---'
+Add-Line
+Add-Line (Read-Text (Join-Path $pdfDir 'cmaps\LICENSE'))
+Add-Line
+Add-Line $rule
+Add-Line '2. Licence texts of the Rust crates compiled into observatory-app.exe'
+Add-Line $rule
+$i = 0
+foreach ($g in $order) {
+    $i++
+    Add-Line
+    Add-Line ('-' * 78)
+    Add-Line "Text 2.$i  [$($g.Id)]  used by $($g.Members.Count) crate(s)"
+    Add-Line ('-' * 78)
+    Add-Line
+    Add-Line $g.Text
+    Add-Line
+    Add-Line "Crates that ship text 2.${i}:"
+    foreach ($mem in @($g.Members | Sort-Object -Property @{ Expression = { $_.Crate } } -CaseSensitive)) {
+        Add-Line "  - $($mem.Crate) ($($mem.Expr)), file $($mem.File)"
+        foreach ($line in $mem.Copyright) { Add-Line "      $line" }
+    }
+}
+Add-Line
+Add-Line $rule
+Add-Line '3. NOTICE and COPYRIGHT files shipped by the crates'
+Add-Line $rule
+foreach ($n in @($notices | Sort-Object -Property @{ Expression = { $_.Crate } }, @{ Expression = { $_.File } } -CaseSensitive)) {
+    Add-Line
+    Add-Line "--- $($n.Crate): $($n.File) ---"
+    Add-Line
+    Add-Line $n.Text
+}
+Add-Line
+Add-Line $rule
+Add-Line '4. Crates that ship no licence file'
+Add-Line $rule
+Add-Line
+if ($noFile.Count -eq 0) {
+    Add-Line 'None.'
+} else {
+    Add-Line 'These crates name their licence in Cargo.toml but include no licence file. The standard'
+    Add-Line 'text of each licence named below is in section 2 (look for the [identifier]).'
+    Add-Line
+    $ids = @{}
+    foreach ($g in $order) { $ids[$g.Id] = $true }
+    foreach ($c in $noFile) {
+        Add-Line "  - $($c.name) $($c.version): $($c.license)"
+        $named = [regex]::Matches([string]$c.license, '[A-Za-z0-9.\-]+') | ForEach-Object { $_.Value } | Where-Object { $_ -notin @('OR', 'AND', 'WITH') }
+        $covered = @($named | Where-Object { $ids.ContainsKey($_) })
+        if ($covered.Count -eq 0) { throw "no text in section 2 covers $($c.name) $($c.version) ($($c.license))" }
+    }
+}
+$licences = $sb.ToString()
+
+# ---------------------------------------------------------------- THIRD-PARTY-NOTICES.md
+
+$mpl = @($crates | Where-Object { $_.license -match 'MPL-2\.0' }).Count
+$sb = New-Object System.Text.StringBuilder
+Add-Line '# Third-party notices'
+Add-Line
+Add-Line 'Observatory is copyright (c) 2026 zead and licensed under MIT OR Apache-2.0 (see'
+Add-Line '`LICENSE-MIT` and `LICENSE-APACHE`). It is built on the open-source components below, which'
+Add-Line 'keep their own licences. Their licence texts, with the copyright lines each component ships,'
+Add-Line 'are in `THIRD-PARTY-LICENSES.txt`, which the installer puts next to this list.'
+Add-Line
+Add-Line 'Both files are generated by `scripts/update-third-party.ps1`; run it whenever dependencies'
+Add-Line 'change (see `docs/RELEASING.md`).'
+Add-Line
+Add-Line '## Bundled web components'
+Add-Line
+Add-Line '| Component | Version | Licence | Where |'
+Add-Line '|---|---|---|---|'
+Add-Line "| PDF.js (``pdfjs-dist``), Mozilla | $pdfVersion | Apache-2.0 (``app/ui/vendor/pdfjs/LICENSE``); its character maps (``cmaps/*.bcmap``) are Adobe's, BSD-3-Clause (``app/ui/vendor/pdfjs/cmaps/LICENSE``) | ``app/ui/vendor/pdfjs/``: ``pdf.min.mjs``, ``pdf.worker.min.mjs`` and ``cmaps/``, copied unmodified from the npm package; used only to read the text of attached PDFs (``app/ui/js/chat/pdftext.js``) |"
+Add-Line
+Add-Line '## Rust crates compiled into the app'
+Add-Line
+if ($mpl -gt 0) {
+    Add-Line "$($crates.Count) crates. $(ConvertTo-NumberWord $mpl) $(if ($mpl -eq 1) { 'is' } else { 'are' }) MPL-2.0 and used unmodified; their source is available from"
+    Add-Line 'crates.io at the versions listed.'
+} else {
+    Add-Line "$($crates.Count) crates."
+}
+Add-Line
+Add-Line '| Crate | Version | Licence | Source |'
+Add-Line '|---|---|---|---|'
+foreach ($c in $crates) {
+    $src = if ($c.repository) { $c.repository } else { "https://crates.io/crates/$($c.name)/$($c.version)" }
+    Add-Line "| $($c.name) | $($c.version) | $($c.license) | $src |"
+}
+$noticesMd = $sb.ToString()
+
+# ---------------------------------------------------------------- write or check
+
+$targets = @(
+    @{ Path = (Join-Path $repo 'THIRD-PARTY-NOTICES.md'); Text = $noticesMd },
+    @{ Path = (Join-Path $repo 'THIRD-PARTY-LICENSES.txt'); Text = $licences }
+)
+$stale = 0
+foreach ($t in $targets) {
+    $current = if (Test-Path -LiteralPath $t.Path) { [IO.File]::ReadAllText($t.Path, $utf8) } else { '' }
+    if ($current -ne $t.Text) {
+        $stale++
+        if ($Check) { Write-Host "out of date: $(Split-Path -Leaf $t.Path)" }
+        else { [IO.File]::WriteAllText($t.Path, $t.Text, $utf8); Write-Host "wrote $(Split-Path -Leaf $t.Path)" }
+    } else {
+        Write-Host "up to date: $(Split-Path -Leaf $t.Path)"
+    }
+}
+Write-Host "$($crates.Count) crates, $($order.Count) distinct licence texts, $($notices.Count) notice files, $($noFile.Count) crates without a licence file"
+if ($Check -and $stale -gt 0) { Write-Host 'Run scripts/update-third-party.ps1 and commit the result.'; exit 1 }
+exit 0
