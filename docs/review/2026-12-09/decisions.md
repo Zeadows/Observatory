@@ -18,6 +18,12 @@ until backup, restore and migration pass.
   actions. Nothing the page or the model controls can bypass them. The native dialog adds
   security; it is not the whole security boundary.
 
+- **D3a — approved (owner, 2026-12-09, follow-up).** The official dialog plugin cannot be added
+  alone: it brings `rfd` (MIT), `tauri-plugin-fs` and `tauri-plugin` (official Tauri,
+  Apache-2.0 OR MIT) and the macOS-only `objc2-uniform-type-identifiers`. The owner approved
+  these as part of D3. Conditions: dialogs called from Rust only; the webview gets no dialog or
+  fs permissions; `tauri-plugin-fs` is compiled in but never registered.
+
 ## B. Installer and updates
 - **D4, amended.** Use `%LOCALAPPDATA%\Programs\Observatory` for fresh installs only if it
   works reliably for interactive, silent and upgrade installs. Otherwise keep the existing
