@@ -97,6 +97,72 @@ fn a_missing_manifest_is_written_with_the_known_versions() {
     assert!(snapshots(&paths).is_empty(), "no migration, no snapshot");
 }
 
+fn chat_is_marked(paths: &AppPaths, id: &str) -> bool {
+    let chat = observatory_chats::local_v1::decode_chat(
+        &fs::read(paths.chats.join(format!("{id}.json"))).unwrap(),
+    )
+    .unwrap();
+    chat.get("migrated") == Some(&JsonValue::Bool(true))
+}
+
+#[test]
+fn a_missing_manifest_with_data_counts_as_the_oldest_version_and_is_migrated() {
+    let tmp = TempDir::new();
+    let paths = fx::data_folder(&tmp.0);
+    fs::remove_file(&paths.manifest).unwrap();
+    // Not "current": every store is taken to be at the oldest version.
+    assert!(
+        current(&paths).values().all(|v| *v == OLDEST),
+        "{:?}",
+        current(&paths)
+    );
+    let notices = prepare(&paths, &with_chats_at(2), MARK);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].title.contains("updated"), "{notices:?}");
+    assert!(chat_is_marked(&paths, CHAT1) && chat_is_marked(&paths, CHAT2));
+    let v = manifest_value(&paths);
+    assert_eq!(v["stores"]["chats"], 2);
+    assert_eq!(v["migrations"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        snapshots(&paths).len(),
+        1,
+        "a snapshot first, as for any migration"
+    );
+    // Settled: the start after changes nothing.
+    let after = fx::state(&paths.data);
+    assert_eq!(prepare(&paths, &with_chats_at(2), MARK), vec![]);
+    assert_eq!(fx::state(&paths.data), after);
+}
+
+#[test]
+fn a_damaged_manifest_with_data_is_migrated_too() {
+    let tmp = TempDir::new();
+    let paths = fx::data_folder(&tmp.0);
+    fs::write(&paths.manifest, "{half a manifest").unwrap();
+    assert!(current(&paths).values().all(|v| *v == OLDEST));
+    let notices = prepare(&paths, &with_chats_at(2), MARK);
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(notices[0].title.contains("damaged"));
+    assert!(notices[1].title.contains("updated"));
+    assert!(chat_is_marked(&paths, CHAT1));
+    assert_eq!(manifest_value(&paths)["stores"]["chats"], 2);
+}
+
+#[test]
+fn a_first_start_with_no_data_takes_the_known_versions() {
+    let tmp = TempDir::new();
+    let paths = AppPaths::under(tmp.0.join("data"));
+    fs::create_dir_all(&paths.data).unwrap();
+    fs::create_dir_all(paths.data.join("logs")).unwrap(); // not state
+    assert_eq!(current(&paths), known());
+    assert_eq!(prepare(&paths, &with_chats_at(2), MARK), vec![]);
+    assert_eq!(manifest_value(&paths)["stores"]["chats"], 2);
+    assert!(
+        snapshots(&paths).is_empty(),
+        "nothing to migrate, no snapshot"
+    );
+}
+
 #[test]
 fn a_damaged_manifest_is_kept_aside_and_replaced() {
     let tmp = TempDir::new();

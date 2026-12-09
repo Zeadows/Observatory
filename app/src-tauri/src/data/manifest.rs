@@ -46,6 +46,10 @@ pub const FORMAT: &str = "observatory-data";
 pub const SNAPSHOT_PREFIX: &str = "pre-migration";
 const KEEP_SNAPSHOTS: usize = 5;
 
+/// The version every store started at (the first build with a data manifest). A store whose
+/// version can't be read is taken to be at this version, so every migration since runs over it.
+pub const OLDEST: u64 = 1;
+
 /// The store versions this build reads and writes.
 pub fn known() -> BTreeMap<String, u64> {
     [
@@ -77,6 +81,11 @@ pub enum Transform {
 }
 
 /// One step: `store` from version `from` to `to`.
+///
+/// A migration must be safe to run over a file that is already in the `to` shape: when the
+/// manifest is missing or damaged and the data folder holds state, every store is taken to be
+/// at [`OLDEST`] and every migration runs again (review S3: an older backup restored without a
+/// manifest must still be migrated).
 #[derive(Clone, Copy)]
 pub struct Migration {
     pub store: &'static str,
@@ -142,11 +151,28 @@ pub fn stores_of(value: &Value, known: &BTreeMap<String, u64>) -> BTreeMap<Strin
     out
 }
 
-/// The store versions in the data folder's manifest now (known versions when there is none).
+/// The store versions in the data folder's manifest now ([`inferred`] when it is missing or
+/// can't be read).
 pub fn current(paths: &AppPaths) -> BTreeMap<String, u64> {
     match read(&paths.manifest) {
         Read::Found(v) => stores_of(&v, &known()),
-        _ => known(),
+        _ => inferred(&paths.data, &known()),
+    }
+}
+
+/// The store versions to assume when there is no readable manifest. A data folder with no
+/// state yet (a first start) is at the `known` versions. One that holds any state never counts
+/// as current: its stores are taken to be at [`OLDEST`], so a restored older backup, or data
+/// from before the manifest existed, is still migrated. A folder that can't be listed counts as
+/// holding state.
+pub fn inferred(data: &Path, known: &BTreeMap<String, u64>) -> BTreeMap<String, u64> {
+    let has_state = layout::collect(data).map_or(true, |c| {
+        c.files.iter().any(|f| f.store != layout::Store::Manifest)
+    });
+    if has_state {
+        known.keys().map(|k| (k.clone(), OLDEST)).collect()
+    } else {
+        known.clone()
     }
 }
 
@@ -329,12 +355,9 @@ pub fn prepare(
         }
     }
     let (value, stores) = match read(&paths.manifest) {
-        Read::Missing => {
-            if let Err(e) = write_manifest(&paths.manifest, json!({}), known) {
-                notices.push(notice("The data manifest could not be written", e));
-            }
-            return notices;
-        }
+        // No manifest: a first start, or state from before the manifest existed (an older
+        // backup restored, say). The versions are inferred, then migrated as usual.
+        Read::Missing => (json!({}), inferred(&paths.data, known)),
         Read::Damaged(bytes) => {
             let aside = observatory_chats_unused(
                 &paths.data,
@@ -344,12 +367,11 @@ pub fn prepare(
             notices.push(notice(
                 "The data manifest was damaged",
                 format!(
-                    "A copy was kept as {} and a new one written. Every file keeps its own version check, so nothing newer is ever changed.",
+                    "A copy was kept as {} and a new one written. Your data is treated as the oldest format and updated if needed; every file keeps its own version check, so nothing newer is ever changed.",
                     aside.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
                 ),
             ));
-            let _ = write_manifest(&paths.manifest, json!({}), known);
-            return notices;
+            (json!({}), inferred(&paths.data, known))
         }
         Read::Found(v) => {
             let s = stores_of(&v, known);
@@ -394,8 +416,10 @@ pub fn prepare(
         }
     }
     if plan.is_empty() {
-        if value.get("writtenBy").and_then(Value::as_str) != Some(env!("CARGO_PKG_VERSION")) {
-            let _ = write_manifest(&paths.manifest, value, &stores);
+        if value.get("writtenBy").and_then(Value::as_str) != Some(env!("CARGO_PKG_VERSION"))
+            && let Err(e) = write_manifest(&paths.manifest, value, &stores)
+        {
+            notices.push(notice("The data manifest could not be written", e));
         }
         return notices;
     }

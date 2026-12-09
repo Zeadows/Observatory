@@ -291,3 +291,56 @@ fn a_staged_restore_can_be_cancelled_and_a_tampered_one_is_never_applied() {
         "nothing was started"
     );
 }
+
+#[test]
+fn an_older_backup_without_a_data_manifest_is_migrated_after_the_restore() {
+    // A backup made before the data manifest existed: the data has no observatory-data.json.
+    let tmp = TempDir::new();
+    let paths = fx::data_folder(&tmp.0);
+    fs::remove_file(&paths.manifest).unwrap();
+    let w = backup::write(
+        &paths.data,
+        &tmp.0.join("elsewhere"),
+        "Observatory-backup-old",
+        "manual",
+        &manifest::known(),
+        &NoLocks,
+    )
+    .unwrap();
+    // Since then the data was migrated (here: written with a current manifest).
+    assert_eq!(manifest::prepare(&paths, &manifest::known(), &[]), vec![]);
+    assert!(paths.manifest.exists());
+
+    let (checked, _) = dry_run(&paths, Path::new(&w.folder)).unwrap();
+    stage(&paths, &checked).unwrap();
+    let notices = apply_at_start(&paths);
+    assert!(notices[0].title.contains("Restored"), "{notices:?}");
+    assert!(!paths.manifest.exists(), "the backup had no manifest");
+
+    // The start-up step after the restore: the restored data is not taken as current.
+    fn mark(v: observatory_chats::JsonValue) -> Result<observatory_chats::JsonValue, String> {
+        let observatory_chats::JsonValue::Object(mut o) = v else {
+            return Err("not an object".into());
+        };
+        o.insert("migrated", true);
+        Ok(observatory_chats::JsonValue::Object(o))
+    }
+    let table = [manifest::Migration {
+        store: "chats",
+        from: 1,
+        to: 2,
+        transform: manifest::Transform::Json(mark),
+    }];
+    let mut known = manifest::known();
+    known.insert("chats".into(), 2);
+    let notices = manifest::prepare(&paths, &known, &table);
+    assert!(notices[0].title.contains("updated"), "{notices:?}");
+    let chat = observatory_chats::local_v1::decode_chat(
+        &fs::read(paths.chats.join(format!("{CHAT1}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        chat.get("migrated"),
+        Some(&observatory_chats::JsonValue::Bool(true))
+    );
+}
