@@ -272,14 +272,39 @@ An adversarial review found eight weaknesses; all are fixed, each with a regress
 Also: pictures claiming over 40 megapixels are refused at upload, and skill or group names that
 are Windows device names (`con`, `nul`, `com1`…) are refused (core and page).
 
+**Stage S2a (content and boundary hardening, 2026-12-09).** Findings from
+`docs/review/2026-12-09/03-providers-agents-security.md` (F…) and `07-gap-review.md` (G…):
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| G1 Markdown quadratic | `chat/markdown.js` inline parser is one scan per call (bracket/paren/backtick tables, closer lists with binary search, nesting ≤ 8); tables capped at 64 columns and 20,000 cells; `LiveMarkdown` (`chat/render.js`) re-parses a streaming reply at most every 1 s once a parse takes over 4 ms | `markdown.test.js`: 36 adversarial inputs, 100 KB each under 50 ms (worst measured ~33 ms; the old parser took 443 ms on 20 KB of `[`), 1 MB each under 1 s (worst ~242 ms); 1,000 live updates of a 200 KB reply under 2 s |
+| G5 plain links | bare and `<…>` links go through the same check; look-alike (IDN/punycode) hosts are shown and asked about | `markdown.test.js` look-alike and nested-link tests |
+| F15 link exfiltration | once the conversation has read files (attachments or lookups), every outbound link asks first and names the host (`outboundLinkDialog`, `chatfmt.js`); `external.rs` stays the final check | `security.test.js` (2 tests) |
+| G4 network folders | Usage and import folders refuse `\\server\share`, `\\?\UNC\…` and mapped network drives (`GetDriveTypeW`) before any access | `data::usage::tests::network_folders_are_refused_before_any_access`, `data::import::tests::a_network_folder_is_refused_for_import` |
+| G2 pictures | the 40 MP limit fails closed: an unreadable or zero-size header is refused in the core (upload, thumbnails, history) and the page reads the header before `createImageBitmap` | `security_tests::picture_headers_follow_the_shared_fixture_and_fail_closed` and `attach.test.js`, both over `app/ui/tests/fixtures/image-headers.json` (23 cases) |
+| F5 worker CSP | the main window is built in code with a resource hook (`worker_csp.rs`) that gives every non-HTML response `default-src 'none'; script-src 'self'; connect-src 'self'; worker-src 'none'; base-uri 'none'; form-action 'none'` | `worker_csp` unit tests; chat self-test `page.preview.worker`: eval, `Function`, fetch to the canary and to IPC blocked, own files reachable, PDF and CJK text extracted, canary saw 0 connections. With the hook off the self-test fails (exit 4) |
+| F7, G10 Developer mode | the core is the only source: every settings reply carries `developer` (`requested`, `active`, `reason`, `usableFolders`, `refusedCount`); chips, the empty-chat screen and the devbar read it; refused folders are no longer chips (Settings › Developer marks them "ignored") | `security_tests::settings_replies_carry_the_cores_developer_state`, `tools.test.js` |
+| F6 TOCTOU | dev tools open each file or folder once without following links, check the open handle, and read only through it | `a_folder_swapped_for_a_junction_between_check_and_read_is_refused`, `dev_reads_only_through_checked_handles`. With `OBSERVATORY_REQUIRE_SYMLINK_TESTS=1`, link tests fail instead of skipping |
+| D19 logs | structured, aliased and redacted logs, opt-in verbose, retention, `diag_export` (see Log file below) | `applog::tests` (13 tests) |
+| G8 self-test code | stays in release on purpose: the gate runs both self-tests on the binary that ships. It starts only behind `OBSERVATORY_SELFTEST_OUT` (and `_CHAT`) in `main.rs` | `security_tests::self_test_listeners_and_probes_start_only_from_the_self_test_gate` (source-level: every listener, fake server, canary and probe has one entry point) |
+
 Residual risks left open:
 - The search limit now counts folders too, so a very large project stops earlier (4,000 entries).
 - No cap on keys per JSON object beyond the 32 MiB file cap (linear time now, so not needed).
 - Tool calls inside one streamed line are still collected in full before the cap (bounded by the
   16 MiB line limit).
-- The chat devbar chips still list refused folders (they are not used; Settings › Developer
-  explains why).
-- File-symlink import checks skip on machines without the symlink privilege (junctions are tested).
+- On this machine (no symlink privilege) the two file-symlink tests fail under
+  `OBSERVATORY_REQUIRE_SYMLINK_TESTS=1`; without the flag they skip. Junction tests always run.
+  Run with the flag on a machine with Developer Mode or admin rights to close this.
+- Inside a worker, `new WebSocket` and `new Worker` don't throw (CSP blocks them asynchronously);
+  the self-test proves no connection reaches the canary, not that construction fails.
+- The page now refuses pictures whose header it can't read (BMP, AVIF and other formats beyond
+  PNG, JPEG, GIF and WebP).
+- Log path redaction in error texts is pattern-based; a path in an unusual form could survive
+  (aliased, not removed). Verbose logging is an environment variable, not a setting.
+- The Usage folder walk (G4) still has no entry cap or cancel.
+- `security_tests::self_test_listeners_and_probes_start_only_from_the_self_test_gate` reads
+  `main.rs` text, so moving the self-test start-up (S1b) means updating its expectations.
 
 ### Branches and rollback points
 
@@ -327,9 +352,9 @@ Residual risks left open:
 ```
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-cargo test --workspace --locked --offline          # 321 Rust tests (2026-12-09)
+cargo test --workspace --locked --offline          # 342 Rust tests, 3 ignored (2026-12-09, after S2a)
 cargo test -p observatory-ollama --locked --offline -- --ignored live --nocapture   # read-only check of the real Ollama
-node --test "app/ui/tests/*.test.js"               # 134 UI tests; a directory arg fails on Node 24
+node --test "app/ui/tests/*.test.js"               # 149 UI tests; a directory arg fails on Node 24
 cargo build -p observatory-app --release --locked --offline
 OBSERVATORY_SELFTEST_OUT=<scratch>/st.json OBSERVATORY_SELFTEST_IDLE_SECS=30 target/release/observatory-app.exe
 ```
@@ -357,16 +382,26 @@ temporary store (user and assistant message, reasoning, stats) and against the l
 turn is logged and no message text is). The JSON gains `chat_verification`
 (`ok`, `problems`, `log_lines`). Exit 0 = every check passed, 4 = a check failed (the problems are
 in the JSON and on stderr, which the release build does not show), 2 = the page never reported.
+The chat self-test also runs a pdf.js worker step (`page.preview.worker`): it extracts text from
+a sample PDF (including CJK) and starts `js/selftest-worker.js`, which must find eval, `Function`
+and fetches to the canary and IPC blocked; the canary must see no connection (review 03 F5).
 The plain self-test (without the variable) is unchanged; its log also goes to a temporary folder.
 
-**Log file:** `<app data dir>/logs/observatory.log` (`%APPDATA%\com.zead.observatory\logs`), rotated
-at 1 MiB into `observatory.1.log` and `observatory.2.log` (`applog.rs`). Lines are
-`<UTC ISO time> <LEVEL> <message>`. It records start-up (version, data dir), shutdown, every command
-error returned to the page (command name and text), one line per chat turn (chat id, model, how it
-ended, timings, token counts), nvidia-smi state changes, panics, and page errors sent through
-`log_ui_error` (20 a minute, 300 characters). It never records message text, prompts, system
-prompts, file contents or any setting except model names (a test checks this). Settings, General,
-shows the log folder path (text only). Add any new log call with the same rule in mind.
+**Log file:** `<app data dir>/logs/observatory.log` (`%APPDATA%\com.zead.observatory\logs`),
+written by `applog/` (D19; the module doc is the reference). Lines are
+`<UTC ISO time> <LEVEL> <area> <event>: key=value …`. It records start-up (version, aliased data
+dir), shutdown, every command error returned to the page (command name, a short code, redacted
+detail), one line per chat turn (chat id, model, how it ended, timings, token counts), nvidia-smi
+state changes, panics, and page errors sent through `log_ui_error` (20 a minute; only the error
+type and script location). Paths are shown as `%USERPROFILE%`, `%APPDATA%`, `%LOCALAPPDATA%` and
+`%TEMP%`; credentials and `Authorization` values become `<redacted>`. It never records message
+text, prompts, system prompts, file contents or any setting except model names (`applog::tests`
+check each rule). `OBSERVATORY_LOG_VERBOSE=1` keeps full aliased paths and skill names in error
+texts, never content. Rotation at 1 MiB keeps `observatory.1.log` and `observatory.2.log`; at
+start-up extra files and rotated files older than 14 days are deleted. The `diag_export` command
+writes version, OS, aliased folders and the log, redacted again, to
+`<app data dir>/exports/observatory-diagnostics-<time>.txt` (no UI button yet). Settings, General,
+shows the log folder path (text only). Add any new log call with the same rules in mind.
 Current baseline (Phase 1, GPU on): data in 2.4 s, ~224 MiB private (nvidia-smi 22 MiB),
 6.8–7.9 % of one core idle (7.4 % after the chart redesign).
 Preview the UI without the app: `python -I app/preview/bundle.py app/ui app/preview/mock.js

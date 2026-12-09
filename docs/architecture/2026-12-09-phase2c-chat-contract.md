@@ -453,3 +453,66 @@ The model picker's fit check uses it for the KV-cache estimate.
   loads a model.
 - The Monitor's "Loaded models" card calls `models_loaded` every 5 s, only while the Monitor is
   shown and the window is visible.
+
+## Stage S2a: content and boundary hardening (added 2026-12-09)
+
+### Settings (added, read-only)
+
+`settings_get` and every save also return `developer`, the core's own answer (the page never
+works it out from `mode` and `allowedFolders`). It is never stored and an import never sets it.
+
+```
+developer: { requested: bool,            // mode == "developer"
+             active: bool,               // requested and at least one usable folder
+             reason: "chat"|"on"|"noFolders"|"refusedFolders",
+             usableFolders: string[],    // the stored folders that pass the checks today
+             refusedCount: number }
+```
+
+The devbar chips, the folder-chip tooltip, the empty-chat screen and Settings › Developer read
+only this (`devState` in `chat/toolfmt.js`). Refused folders are never chips; Settings ›
+Developer lists them as "ignored".
+
+### Commands (added)
+
+| Command | Args | Returns | Errors |
+|---|---|---|---|
+| `diag_export` | none | `{ path, folder, name, bytes }` | "The diagnostics export failed" |
+
+`diag_export` writes `<app data dir>/exports/observatory-diagnostics-<time>.txt`: version, OS,
+aliased folders and the log, redacted with the non-verbose rules. No UI button yet.
+
+### Errors (added)
+
+- Usage models folder and the LOCAL import folder: "Network folders can’t be used here: Windows
+  would connect to that computer and sign in to it. Use a folder on this PC." for `\\server\…`,
+  `\\?\UNC\…`, `//server/…` and mapped network drives, before any file access.
+- Pictures: "That picture’s size can’t be read from its header, so it can’t be checked. Save it
+  again as PNG or JPEG and attach it again." when the header is unreadable or says zero size
+  (upload, thumbnails; in history such a picture is replaced by a note). The page checks the
+  same header (`imageHeaderSize`, `attachfmt.js`: PNG, JPEG, GIF, WebP) before decoding and
+  refuses over 40 megapixels or unreadable with the same wording.
+
+### Links (changed)
+
+- Every link the Markdown renderer makes (written, bare and `<…>`) goes through `linkCheck`.
+  Look-alike hosts (IDN or punycode not shown in the words) are labelled and asked about.
+- Once the conversation has read files (a user message with attachments, or a reply with
+  lookups, in the main chat; a side chat counts its main chat), every link asks first:
+  "Open <host>?" with "This conversation read files from your computer. Anything in the link's
+  address could be sent to <host>: <url>" (`outboundLinkDialog`, `chat/chatfmt.js`). Rows are
+  marked with `data-read-files`. `open_external` is still the final check.
+
+### Rendering (changed)
+
+- Inline Markdown parsing is linear in the input; nesting stops at 8 levels; a table has at
+  most 64 columns and 20,000 cells (later rows stay as text).
+- While a reply streams, `LiveMarkdown` re-parses at most once a second once a parse costs
+  over 4 ms; cheap updates are never delayed and the final text always renders.
+
+### Workers (added)
+
+Every non-HTML response from the app's own origin carries
+`default-src 'none'; script-src 'self'; connect-src 'self'; worker-src 'none'; base-uri 'none'; form-action 'none'`
+(`worker_csp.rs`), so the pdf.js worker can't eval, reach IPC or the network, or start workers.
+The main window is therefore built in `setup` (`"create": false` in `tauri.conf.json`).
