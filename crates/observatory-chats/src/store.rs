@@ -6,11 +6,13 @@ use crate::error::{ChatError, Result};
 use crate::ids::{
     is_valid_chat_id, iso_timestamp, js_collapse_spaces, js_trim, new_chat_id, now_iso, random_u64,
 };
+use crate::index::{ChatIndex, FileStat, INDEX_FILE, IndexHealth, ns_of};
 use crate::local_v1::{self, VersionCheck};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, SystemTime};
@@ -23,6 +25,13 @@ const SNIPPET_RADIUS: usize = 40;
 pub struct ChatStore {
     dir: PathBuf,
     locks: ChatLocks,
+    /// S6a: what the list needs for each chat (`<data>/chat-index.json`; see `index.rs`).
+    index: ChatIndex,
+    /// S6a: bumped by each cancellable search; an older search stops at its next file.
+    search_gen: AtomicU64,
+    /// Tests: how many chat files the list has read.
+    #[cfg(test)]
+    pub(crate) list_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl ChatStore {
@@ -33,7 +42,32 @@ impl ChatStore {
         Ok(Self {
             dir,
             locks: ChatLocks::default(),
+            index: ChatIndex::new(data_dir.as_ref().join(INDEX_FILE)),
+            search_gen: AtomicU64::new(0),
+            #[cfg(test)]
+            list_reads: Default::default(),
         })
+    }
+
+    /// S6a: where the chat index is saved (`<data>/chat-index.json`).
+    pub fn index_path(&self) -> &Path {
+        self.index.path()
+    }
+
+    /// S6a: what happened to the saved chat index when it was last read or written.
+    pub fn index_health(&self) -> IndexHealth {
+        self.index.health()
+    }
+
+    /// S6a: saves the chat index now if it changed (the app calls this when it closes; lists
+    /// save it at most every 30 s). The index is a cache: a failure here costs only time.
+    pub fn flush_index(&self) {
+        self.index.flush();
+    }
+
+    /// Tells the index this store just saved `chat` at `file`.
+    fn note_saved(&self, file: &Path, chat: &Chat) {
+        self.index.saved(chat, fs::metadata(file).ok());
     }
 
     /// The `chats` folder itself.
@@ -61,6 +95,7 @@ impl ChatStore {
             }
             let chat = Chat::new(&id, model, &now_iso());
             write_atomic(&file, chat.to_json_string().as_bytes())?;
+            self.note_saved(&file, &chat);
             return Ok(chat);
         }
     }
@@ -74,6 +109,25 @@ impl ChatStore {
     /// `false` to skip saving; the chat is still returned. `None` if there is no such chat. A
     /// chat from a newer Observatory is refused ([`ChatError::ReadOnly`]) before `change` runs.
     pub fn update(&self, id: &str, change: impl FnOnce(&mut Chat) -> bool) -> Result<Option<Chat>> {
+        self.update_inner(id, true, change)
+    }
+
+    /// [`ChatStore::update`] without moving `updatedAt` (S6a: switching to another version of a
+    /// message shows other saved messages; it adds nothing, so the chat keeps its place in time).
+    pub fn update_keep_time(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut Chat) -> bool,
+    ) -> Result<Option<Chat>> {
+        self.update_inner(id, false, change)
+    }
+
+    fn update_inner(
+        &self,
+        id: &str,
+        touch: bool,
+        change: impl FnOnce(&mut Chat) -> bool,
+    ) -> Result<Option<Chat>> {
         let file = self.file(id)?;
         let _lock = self.locks.lock(id);
         let Some(mut chat) = read_chat(&file)? else {
@@ -85,8 +139,11 @@ impl ChatStore {
         if !change(&mut chat) {
             return Ok(Some(chat));
         }
-        chat.set_updated_at(&now_iso());
+        if touch {
+            chat.set_updated_at(&now_iso());
+        }
         write_atomic(&file, chat.to_json_string().as_bytes())?;
+        self.note_saved(&file, &chat);
         Ok(Some(chat))
     }
 
@@ -109,6 +166,7 @@ impl ChatStore {
             chat.remove("pinned");
         }
         write_atomic(&file, chat.to_json_string().as_bytes())?;
+        self.note_saved(&file, &chat);
         Ok(Some(chat))
     }
 
@@ -136,11 +194,13 @@ impl ChatStore {
     pub fn delete(&self, id: &str) -> Result<bool> {
         let file = self.file(id)?;
         let _lock = self.locks.lock(id);
-        match fs::remove_file(&file) {
+        let removed = match fs::remove_file(&file) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(ChatError::io("delete", &file, e)),
-        }
+        };
+        self.index.forget(id);
+        removed
     }
 
     /// Deletes every chat and returns how many were deleted.
@@ -241,7 +301,9 @@ impl ChatStore {
                 io::Error::new(io::ErrorKind::AlreadyExists, "the target already exists"),
             ));
         }
-        fs::rename(&file, to).map_err(|e| ChatError::io("move", &file, e))?;
+        let moved = fs::rename(&file, to).map_err(|e| ChatError::io("move", &file, e));
+        self.index.forget(id);
+        moved?;
         Ok(true)
     }
 
@@ -261,7 +323,9 @@ impl ChatStore {
                 ),
             ));
         }
-        fs::rename(from, &file).map_err(|e| ChatError::io("restore", &file, e))
+        let moved = fs::rename(from, &file).map_err(|e| ChatError::io("restore", &file, e));
+        self.index.forget(id);
+        moved
     }
 
     /// Writes a new chat file with exactly `bytes`, under its lock. `false` (and nothing
@@ -272,7 +336,9 @@ impl ChatStore {
         if fs::symlink_metadata(&file).is_ok() {
             return Ok(false);
         }
-        write_atomic(&file, bytes)?;
+        let written = write_atomic(&file, bytes);
+        self.index.forget(id);
+        written?;
         Ok(true)
     }
 
@@ -290,20 +356,6 @@ impl ChatStore {
             .collect();
         ids.sort();
         Ok(ids)
-    }
-
-    /// Every readable chat. Damaged or unreadable files, and files whose inner id does not
-    /// match their name, are skipped rather than breaking the whole list.
-    fn read_all(&self) -> Result<Vec<Chat>> {
-        let mut chats = Vec::new();
-        for id in self.all_ids()? {
-            if let Ok(Some(chat)) = read_chat(&self.file(&id)?)
-                && chat.id() == id
-            {
-                chats.push(chat);
-            }
-        }
-        Ok(chats)
     }
 
     /// Chat files that could not be read, so they are missing from [`Self::list`]: damaged or
@@ -365,7 +417,9 @@ impl ChatStore {
         fs::create_dir_all(&aside)
             .map_err(|e| ChatError::io("create the folder for damaged chats", &aside, e))?;
         let target = unused_name(&aside, id, "json");
-        fs::rename(&file, &target).map_err(|e| ChatError::io("move aside", &file, e))?;
+        let moved = fs::rename(&file, &target).map_err(|e| ChatError::io("move aside", &file, e));
+        self.index.forget(id);
+        moved?;
         Ok(target)
     }
 
@@ -374,11 +428,49 @@ impl ChatStore {
         self.dir.join(DAMAGED_DIR)
     }
 
-    /// Every chat, newest first by `updatedAt`.
+    /// Every chat, newest first by `updatedAt`. Damaged or unreadable files, and files whose
+    /// inner id does not match their name, are left out (see [`Self::damaged`]).
+    ///
+    /// S6a: served from the chat index; only chat files that changed since they were indexed
+    /// are read (see `index.rs`).
     pub fn list(&self) -> Result<Vec<ChatSummary>> {
-        let mut list: Vec<ChatSummary> = self.read_all()?.iter().map(Chat::summary).collect();
+        let files = self.scan()?;
+        let mut list = self.index.list(&files, |id| {
+            #[cfg(test)]
+            self.list_reads.fetch_add(1, Ordering::SeqCst);
+            let chat = read_chat(&self.file(id).ok()?).ok()??;
+            (chat.id() == id).then(|| chat.summary())
+        });
         newest_first(&mut list);
         Ok(list)
+    }
+
+    /// The chat files in the folder with their sizes and change times, in file-name order. Only
+    /// the folder is read (no chat file is opened).
+    fn scan(&self) -> Result<Vec<FileStat>> {
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(ChatError::io("read the chats folder", &self.dir, e)),
+        };
+        let mut files: Vec<FileStat> = entries
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                let name = entry.file_name().into_string().ok()?;
+                let id = name.strip_suffix(".json")?;
+                if !is_valid_chat_id(id) {
+                    return None;
+                }
+                let meta = entry.metadata().ok()?;
+                Some(FileStat {
+                    id: id.to_owned(),
+                    len: meta.len(),
+                    modified_ns: ns_of(meta.modified()),
+                })
+            })
+            .collect();
+        files.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(files)
     }
 
     /// Chats whose title or any message contains `query` (ignoring case), newest first.
@@ -389,13 +481,42 @@ impl ChatStore {
         if q.is_empty() {
             return self.list();
         }
+        Ok(self.search_files(&q, None)?.unwrap_or_default())
+    }
+
+    /// [`Self::search`] that a newer cancellable search stops (review 04 F3): `None` when it was
+    /// overtaken. Files are read one at a time, so memory stays flat.
+    pub fn search_cancellable(&self, query: &str) -> Result<Option<Vec<ChatSummary>>> {
+        let q = js_trim(query).to_lowercase();
+        if q.is_empty() {
+            return self.list().map(Some);
+        }
+        let mine = self.search_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.search_files(&q, Some(mine))
+    }
+
+    /// A search started with an older generation (as if a newer one had begun meanwhile).
+    #[cfg(test)]
+    pub(crate) fn search_overtaken_for_test(&self, query: &str) -> Option<Vec<ChatSummary>> {
+        let old = self.search_gen.load(Ordering::SeqCst).wrapping_sub(1);
+        self.search_files(&js_trim(query).to_lowercase(), Some(old))
+            .unwrap()
+    }
+
+    fn search_files(&self, q: &str, generation: Option<u64>) -> Result<Option<Vec<ChatSummary>>> {
         let mut results = Vec::new();
-        for chat in self.read_all()? {
-            let in_title = chat.title().to_lowercase().contains(&q);
-            let snippet = chat
-                .messages()
-                .iter()
-                .find_map(|m| snippet(m.content(), &q));
+        for id in self.all_ids()? {
+            if generation.is_some_and(|g| self.search_gen.load(Ordering::SeqCst) != g) {
+                return Ok(None);
+            }
+            let Ok(Some(chat)) = read_chat(&self.file(&id)?) else {
+                continue;
+            };
+            if chat.id() != id {
+                continue;
+            }
+            let in_title = chat.title().to_lowercase().contains(q);
+            let snippet = chat.messages().iter().find_map(|m| snippet(m.content(), q));
             if in_title || snippet.is_some() {
                 results.push(ChatSummary {
                     snippet,
@@ -404,7 +525,7 @@ impl ChatStore {
             }
         }
         newest_first(&mut results);
-        Ok(results)
+        Ok(Some(results))
     }
 
     /// Copies LOCAL-format chat files from `source_dir` (a LOCAL `chats` folder) into this
@@ -483,7 +604,9 @@ impl ChatStore {
                 continue;
             }
             if !dry_run {
-                write_atomic(&target, &bytes)?;
+                let written = write_atomic(&target, &bytes);
+                self.index.forget(id);
+                written?;
             }
             report.imported.push(id.to_owned());
         }
