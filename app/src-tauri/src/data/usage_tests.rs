@@ -254,6 +254,57 @@ fn open_roots_are_the_app_folders_and_the_measured_models_folder() {
     assert!(crate::data::folders::allowed_folder(&documents, &svc.open_roots()).is_err());
 }
 
+/// Review 07 G4: a typed network path is refused by its text, before anything touches it
+/// (the first access would make Windows connect to that host and sign in to it).
+#[test]
+fn network_folders_are_refused_before_any_access() {
+    let dir = TempDir::new();
+    fs::create_dir_all(&dir.0).unwrap();
+    let paths = AppPaths::under(&dir.0);
+    let settings = Arc::new(SettingsStore::open(&dir.0).unwrap());
+    let svc = UsageService::new(&paths, &paths.logs, None).with_settings(Arc::clone(&settings));
+    for typed in [
+        r"\\localhost\c$",
+        r"\\localhost\c$\Users",
+        r"\\?\UNC\server\share\models",
+        r"\\?\unc\server\share",
+        r"\\?\C:\models",
+        r"\\.\C:\models",
+        r"\\.\pipe\x",
+        "//server/share/models",
+        r"\/server\share",
+        r"/\server\share",
+        r"  \\server\share  ",
+    ] {
+        assert_eq!(
+            svc.usage(false, Some(typed)).unwrap_err(),
+            NETWORK_FOLDER,
+            "{typed}"
+        );
+        assert_eq!(
+            check_folder(typed, "D:\\x").unwrap_err(),
+            NETWORK_FOLDER,
+            "{typed}"
+        );
+    }
+    // A folder on a local drive is still accepted, and nothing local reads as a network drive.
+    assert!(check_folder(&dir.0.display().to_string(), "D:\\x").is_ok());
+    assert!(!crate::win_fs::is_network_drive(&dir.0));
+    assert!(!crate::win_fs::is_network_drive(std::path::Path::new(
+        r"\\server\share"
+    )));
+    assert!(!crate::win_fs::is_network_drive(std::path::Path::new("x")));
+    // A network path written into settings.json by hand (S1b's `modelsFolder`) is never used:
+    // the stored value fails the same check, so Usage falls back to Ollama's default.
+    settings
+        .update(|s| s.set(MODELS_FOLDER_KEY, r"\\server\share\models".to_owned()))
+        .unwrap();
+    assert_eq!(svc.saved_models_dir(), None);
+    let u = svc.usage_saved(true).unwrap();
+    assert_eq!(u["models_dir_source"], "default");
+    assert!(!u.to_string().contains("server"), "{u}");
+}
+
 /// S1b: the models folder comes from `settings.json` (`modelsFolder`), not from the page.
 #[test]
 fn the_models_folder_saved_in_the_settings_is_the_one_measured() {

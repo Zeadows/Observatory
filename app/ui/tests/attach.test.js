@@ -114,3 +114,36 @@ test('pdf.js is used only as the security conditions allow', () => {
   assert.ok(csp.includes("worker-src 'self'"));
   assert.ok(!/unsafe-eval|wasm-unsafe-eval|blob:/.test(csp), 'no eval, no blob: in the CSP');
 });
+
+// ---- picture size before decoding (review 07 G2) ----------------------------------------------
+
+test('picture headers: the page reads the size before decoding and refuses what Rust refuses', async () => {
+  const { imageHeaderSize, imageRefusal, IMAGE_TOO_LARGE, IMAGE_UNREADABLE, errorShort } = await import('../js/chat/attachfmt.js');
+  // The same fixture is checked by the Rust rule in app/src-tauri/src/uploads/tests.rs.
+  const fixture = JSON.parse(readFileSync(new URL('./fixtures/image-headers.json', import.meta.url), 'utf8'));
+  assert.ok(fixture.cases.length >= 20);
+  for (const c of fixture.cases) {
+    const bytes = Uint8Array.from(Buffer.from(c.hex, 'hex'));
+    const refusal = imageRefusal(bytes);
+    const info = imageHeaderSize(bytes);
+    if (c.expect === 'ok' || c.expect === 'page_ok') {
+      assert.equal(refusal, null, c.name);
+      assert.deepEqual([info.width, info.height], [c.width, c.height], c.name);
+    } else if (c.expect === 'too_large') assert.equal(refusal, IMAGE_TOO_LARGE, c.name);
+    else if (c.expect === 'unreadable') assert.equal(refusal, IMAGE_UNREADABLE, c.name);
+    else assert.match(refusal, /can’t be opened here/, c.name);
+  }
+  assert.equal(errorShort('a.png', IMAGE_TOO_LARGE), 'Picture too large');
+  assert.equal(errorShort('a.png', IMAGE_UNREADABLE), 'Can’t check this picture');
+});
+
+test('nothing decodes a picture before its header is checked', () => {
+  const src = readFileSync(fileURLToPath(new URL('../js/chat/attachments.js', import.meta.url)), 'utf8');
+  const decodes = [...src.matchAll(/createImageBitmap\(/g)].map((m) => m.index);
+  assert.equal(decodes.length, 2, 'two decodes: a dropped file and a stored thumbnail');
+  for (const at of decodes) {
+    const before = src.slice(Math.max(0, at - 400), at);
+    assert.match(before, /const refusal = imageRefusal\(/, 'checked just before decoding');
+    assert.match(before, /if \(refusal\) throw new Error\(refusal\);/);
+  }
+});

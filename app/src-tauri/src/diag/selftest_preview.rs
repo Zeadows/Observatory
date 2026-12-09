@@ -168,6 +168,7 @@ pub fn verify(report: &PageReport, canary: &Canary, problems: &mut Vec<String>) 
                     text(&probe, "origin")
                 ));
             }
+            verify_worker_csp(p, problems);
             let frame = p.get("frame").cloned().unwrap_or(Value::Null);
             if !text(&frame, "sandbox").is_empty() {
                 problems.push(format!(
@@ -228,6 +229,56 @@ pub fn verify(report: &PageReport, canary: &Canary, problems: &mut Vec<String>) 
                 problems.push(format!("the side reply's note was {:?}", text(s, "meta")));
             }
         }
+    }
+}
+
+/// Review 03 F5 (stage S2a): workers run under their own strict CSP (`worker_csp.rs`). The page
+/// starts `js/selftest-worker.js`, served by the same hook as pdf.js's worker, and reports what
+/// it could do: no eval, no `Function`, no fetch to the canary or the IPC endpoint (the canary
+/// count in [`verify`] catches any connection, WebSockets included), while the app's own files
+/// stay reachable. Then pdf.js reads two generated PDFs through its real worker, one needing
+/// CJK CMaps that the worker fetches itself: text extraction must still work under the policy.
+fn verify_worker_csp(preview: &Value, problems: &mut Vec<String>) {
+    let w = preview.get("worker").cloned().unwrap_or(Value::Null);
+    if w.is_null() {
+        problems.push("the worker policy steps did not run".to_owned());
+        return;
+    }
+    if let Some(e) = w.get("error").and_then(Value::as_str) {
+        problems.push(format!("the worker policy steps failed: {e}"));
+    }
+    let probe = w.get("probe").cloned().unwrap_or(Value::Null);
+    if let Some(e) = probe.get("error").and_then(Value::as_str) {
+        problems.push(format!("the probe worker failed: {e}"));
+    }
+    for key in ["eval", "function", "fetch_canary", "fetch_ipc"] {
+        if text(&probe, key) != "blocked" {
+            problems.push(format!(
+                "a worker was not blocked from {key}: {}",
+                text(&probe, key)
+            ));
+        }
+    }
+    if text(&probe, "fetch_self") != "reached" {
+        problems.push(format!(
+            "a worker could not read the app's own files (pdf.js needs its CMaps): {}",
+            text(&probe, "fetch_self")
+        ));
+    }
+    if text(&probe, "nested_worker") == "(missing)" {
+        problems.push("the probe worker did not try a nested worker".to_owned());
+    }
+    if !text(&w, "pdf_text").contains("Observatory PDF probe") {
+        problems.push(format!(
+            "pdf.js read {:?} from the sample PDF under the worker policy",
+            text(&w, "pdf_text")
+        ));
+    }
+    if !text(&w, "pdf_cjk_text").contains("中文") {
+        problems.push(format!(
+            "pdf.js read {:?} from the CJK sample PDF (its worker fetches the CMaps)",
+            text(&w, "pdf_cjk_text")
+        ));
     }
 }
 

@@ -321,7 +321,15 @@ impl ChatService {
                 let text = format!("Could not give back attachment {id}: {e}");
                 eprintln!("{text}");
                 if let Some(log) = &self.log {
-                    log.error(&text);
+                    log.error(
+                        "chat",
+                        "attachment not given back",
+                        &[
+                            ("chat", chat_id.into()),
+                            ("upload", id.as_str().into()),
+                            ("error", crate::applog::text(e)),
+                        ],
+                    );
                 }
             }
         }

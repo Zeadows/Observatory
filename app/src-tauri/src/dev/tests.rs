@@ -8,10 +8,12 @@ use super::*;
 use crate::chat::service::ChatService;
 use crate::dev::tools::run_tool;
 use crate::test_support::{
-    FakeOllama, TempDir, json_reply, show_reply_with, stream_lines, tool_call_line,
+    FakeOllama, TempDir, json_reply, junction, junction_or_skip, show_reply_with, stream_lines,
+    tool_call_line,
 };
 use observatory_chats::ChatStore;
 use observatory_ollama::{OllamaClient, RetryPolicy, StreamConfig};
+use std::fs;
 use std::net::TcpStream;
 use std::process::Command;
 use std::sync::Arc;
@@ -48,13 +50,13 @@ fn project() -> Project {
     fs::write(proj.join(".ssh").join("id_rsa"), "PRIVATE KEY\n").unwrap();
     fs::write(proj.join("server.key"), "PRIVATE KEY\n").unwrap();
     fs::write(outside.join("private.txt"), "outside text\n").unwrap();
-    // A junction needs no special rights (a symbolic link does).
-    let junction = Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(proj.join("link-out"))
-        .arg(&outside)
-        .output()
-        .is_ok_and(|o| o.status.success());
+    // A junction needs no special rights (a symbolic link does). Under
+    // OBSERVATORY_REQUIRE_SYMLINK_TESTS=1 failing to make it fails the test.
+    let junction = junction_or_skip(
+        &proj.join("link-out"),
+        &outside,
+        "dev tools: junction from the project to outside",
+    );
     Project {
         _root: root,
         proj,
@@ -884,4 +886,174 @@ fn ask_before_lookup_stop_ends_the_wait_and_the_reply() {
         svc.answer_lookup(&chat_id, asked["id"].as_str().unwrap(), true),
         Ok(false)
     );
+}
+
+// ---------- open once, check the handle, read the handle (review 2026-12-09, 03 F6) ----------
+
+/// Runs `swap` once, after the path was checked by name and before it is opened.
+fn after_resolve(swap: impl FnOnce() + 'static) {
+    crate::dev::policy::AFTER_RESOLVE.with(|h| *h.borrow_mut() = Some(Box::new(swap)));
+}
+
+/// Moves the folder `dir` aside and puts a junction to `target` in its place.
+fn swap_for_junction(dir: &Path, target: &Path) {
+    fs::rename(dir, dir.with_extension("moved")).unwrap();
+    assert!(junction(dir, target), "the junction for the swap");
+}
+
+/// Undoes [`swap_for_junction`] (removing a junction removes only the link).
+fn unswap(dir: &Path) {
+    fs::remove_dir(dir).unwrap();
+    fs::rename(dir.with_extension("moved"), dir).unwrap();
+}
+
+#[test]
+fn a_folder_swapped_for_a_junction_between_check_and_read_is_refused() {
+    let p = project();
+    if !p.junction {
+        return; // recorded by `project` (a failure under OBSERVATORY_REQUIRE_SYMLINK_TESTS=1)
+    }
+    let f = folders(&p);
+    let sub = p.proj.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(sub.join("data.txt"), "inside words\n").unwrap();
+    fs::write(p.outside.join("data.txt"), "outside text\n").unwrap();
+    // Without a swap, the same calls work.
+    let r = run_tool(&f, "read_file", &json!({ "path": "sub/data.txt" }));
+    assert!(
+        ok(&r) && output(&r).contains("inside words"),
+        "{}",
+        output(&r)
+    );
+    let l = run_tool(&f, "list_folder", &json!({ "path": "sub" }));
+    assert!(ok(&l) && output(&l).contains("data.txt"), "{}", output(&l));
+
+    // read_file: the folder becomes a junction to outside after the check.
+    let (s, o) = (sub.clone(), p.outside.clone());
+    after_resolve(move || swap_for_junction(&s, &o));
+    let r = run_tool(&f, "read_file", &json!({ "path": "sub/data.txt" }));
+    let out = output(&r);
+    assert!(!ok(&r), "{out}");
+    assert!(out.contains("reached through a link"), "{out}");
+    assert!(!out.contains("outside text"), "{out}");
+    unswap(&sub);
+
+    // list_folder: the listing would show the outside folder.
+    let (s, o) = (sub.clone(), p.outside.clone());
+    after_resolve(move || swap_for_junction(&s, &o));
+    let l = run_tool(&f, "list_folder", &json!({ "path": "sub" }));
+    assert!(!ok(&l), "{}", output(&l));
+    assert!(!output(&l).contains("private.txt"), "{}", output(&l));
+    unswap(&sub);
+
+    // search_text in that folder.
+    let (s, o) = (sub.clone(), p.outside.clone());
+    after_resolve(move || swap_for_junction(&s, &o));
+    let st = run_tool(
+        &f,
+        "search_text",
+        &json!({ "query": "outside text", "path": "sub" }),
+    );
+    assert!(!ok(&st), "{}", output(&st));
+    assert!(!output(&st).contains("data.txt:1"), "{}", output(&st));
+    unswap(&sub);
+
+    // The page's picker: attach and browse.
+    let data = TempDir::new();
+    let settings = settings_in(&data);
+    let uploads = UploadStore::new(&data.0);
+    folder_add(&settings, &json!({ "path": text(&p.proj) })).unwrap();
+    let (s, o) = (sub.clone(), p.outside.clone());
+    after_resolve(move || swap_for_junction(&s, &o));
+    let e = attach(
+        &settings,
+        &uploads,
+        &json!({ "path": text(&sub.join("data.txt")) }),
+    )
+    .unwrap_err();
+    assert!(e.contains("reached through a link"), "{e}");
+    unswap(&sub);
+    let (s, o) = (sub.clone(), p.outside.clone());
+    after_resolve(move || swap_for_junction(&s, &o));
+    // Here the swapped folder is the last part, so the handle is the junction itself.
+    let e = browse(&settings, Some(&text(&sub))).unwrap_err();
+    assert!(e.contains("is a link"), "{e}");
+    unswap(&sub);
+}
+
+#[test]
+fn a_file_replaced_by_a_hard_link_after_the_check_is_refused_by_its_handle() {
+    let p = project();
+    let f = folders(&p);
+    let one = p.proj.join("one.txt");
+    let swap = |one: PathBuf, outside: PathBuf| {
+        move || {
+            fs::remove_file(&one).unwrap();
+            fs::hard_link(outside.join("private.txt"), &one).unwrap();
+        }
+    };
+    fs::write(&one, "one name\n").unwrap();
+    after_resolve(swap(one.clone(), p.outside.clone()));
+    let r = run_tool(&f, "read_file", &json!({ "path": "one.txt" }));
+    let out = output(&r);
+    assert!(!ok(&r) && out.contains("hard link"), "{out}");
+    assert!(!out.contains("outside text"), "{out}");
+
+    let data = TempDir::new();
+    let settings = settings_in(&data);
+    let uploads = UploadStore::new(&data.0);
+    folder_add(&settings, &json!({ "path": text(&p.proj) })).unwrap();
+    fs::remove_file(&one).unwrap();
+    fs::write(&one, "one name\n").unwrap();
+    after_resolve(swap(one.clone(), p.outside.clone()));
+    let e = attach(&settings, &uploads, &json!({ "path": text(&one) })).unwrap_err();
+    assert!(e.contains("hard link"), "{e}");
+}
+
+#[test]
+fn open_exact_refuses_links_and_paths_through_them() {
+    use crate::dev::policy::{OpenFail, open_exact};
+    let p = project();
+    let opened = open_exact(&p.proj.join("README.md")).unwrap();
+    assert!(!opened.dir && !opened.link && opened.links == 1);
+    assert!(open_exact(&p.proj).unwrap().dir);
+    if !p.junction {
+        return;
+    }
+    let refused = |path: PathBuf| match open_exact(&path) {
+        Err(OpenFail::Refused(r)) => r.0,
+        Err(OpenFail::Io(e)) => panic!("{}: {e}", path.display()),
+        Ok(_) => panic!("{} was opened", path.display()),
+    };
+    assert!(refused(p.proj.join("link-out")).contains("is a link"));
+    assert!(
+        refused(p.proj.join("link-out").join("private.txt")).contains("reached through a link")
+    );
+}
+
+/// Review 2026-12-09 (03 R8 acceptance): after the policy check nothing in `dev/` opens, reads
+/// or inspects a path by name; everything goes through `open_allowed` / `open_exact` and the
+/// handle they return. `policy.rs` is the check itself (its walk by name is the first gate, and
+/// the handle is checked again afterwards), so it is the one file allowed to look by name.
+#[test]
+fn dev_reads_only_through_checked_handles() {
+    let forbidden = [
+        "fs::read(",
+        "fs::read_to_string(",
+        "fs::read_dir(",
+        "fs::metadata(",
+        "fs::symlink_metadata(",
+        "File::open(",
+        "OpenOptions",
+        "hard_link_count(",
+        "canonicalize(",
+    ];
+    for (name, source) in [
+        ("tools.rs", include_str!("tools.rs")),
+        ("service.rs", include_str!("service.rs")),
+    ] {
+        for f in forbidden {
+            assert!(!source.contains(f), "dev/{name} uses {f} by path");
+        }
+    }
 }

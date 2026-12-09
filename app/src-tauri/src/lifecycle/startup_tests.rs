@@ -153,7 +153,7 @@ fn logs_being_a_file_moves_the_log_to_the_fallback_with_a_warning() {
         warning.detail
     );
     assert_eq!(started.logger.dir(), case.fallback.0.join("logs"));
-    started.logger.info("still logging");
+    started.logger.info("app", "still logging", &[]);
     assert!(case.fallback_log().contains("still logging"));
     assert_eq!(fs::read_to_string(case.paths().logs).unwrap(), "mine");
 }

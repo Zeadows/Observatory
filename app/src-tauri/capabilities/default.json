@@ -12,6 +12,7 @@
     "allow-selftest-mode",
     "allow-app-info",
     "allow-log-ui-error",
+    "allow-diag-export",
     "allow-chat-models",
     "allow-chats-list",
     "allow-chat-get",

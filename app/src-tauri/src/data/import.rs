@@ -594,19 +594,26 @@ impl ImportService {
             },
         });
         if let Some(log) = &self.log {
-            log.info(&format!(
-                "import from LOCAL ({}): source={} chats imported={} existing={} damaged={}; uploads imported={} existing={} unsent={} damaged={}; settings changed={changed} winner={}",
-                if dry_run { "dry run" } else { "run" },
-                source.display(),
-                count(&chats, "imported"),
-                count(&chats, "existing"),
-                count(&chats, "damaged"),
-                count(&uploads, "imported"),
-                count(&uploads, "existing"),
-                count(&uploads, "unsent"),
-                count(&uploads, "damaged"),
-                winner.name(),
-            ));
+            log.info(
+                "import",
+                if dry_run {
+                    "from LOCAL dry run"
+                } else {
+                    "from LOCAL run"
+                },
+                &[
+                    ("source", crate::applog::path(&source)),
+                    ("chats_imported", count(&chats, "imported").into()),
+                    ("chats_existing", count(&chats, "existing").into()),
+                    ("chats_damaged", count(&chats, "damaged").into()),
+                    ("uploads_imported", count(&uploads, "imported").into()),
+                    ("uploads_existing", count(&uploads, "existing").into()),
+                    ("uploads_unsent", count(&uploads, "unsent").into()),
+                    ("uploads_damaged", count(&uploads, "damaged").into()),
+                    ("settings_changed", changed.into()),
+                    ("winner", winner.name().into()),
+                ],
+            );
         }
         Ok(report)
     }

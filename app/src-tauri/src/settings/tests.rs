@@ -60,8 +60,10 @@ fn defaults_are_locals() {
     assert_eq!(s["theme"], "system");
     assert_eq!(s["showReasoning"], false);
     assert_eq!(s["perModel"], json!({}));
-    // LOCAL's ten keys, then Observatory's four (S1b added the two folder settings).
-    assert_eq!(s.as_object().unwrap().len(), 14);
+    // LOCAL's ten keys, then Observatory's four (S1b added the two folder settings), plus the
+    // core's `developer` answer (S2a; sent with every reply, never stored): 10 + 4 + 1.
+    assert_eq!(s.as_object().unwrap().len(), 15);
+    assert_eq!(s["developer"]["requested"], false);
     assert_eq!(s["askBeforeLookup"], false);
     assert_eq!(s["modelsFolder"], "");
     assert_eq!(s["localDataFolder"], "");

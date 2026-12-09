@@ -22,19 +22,8 @@ pub fn install_early_panic_hook() {
         if applog::global().is_none()
             && let Ok(logger) = Logger::open(&crate::paths::fallback_log_base())
         {
-            let location = info
-                .location()
-                .map_or_else(String::new, |l| format!(" at {}:{}", l.file(), l.line()));
-            let payload = info.payload();
-            let text = payload
-                .downcast_ref::<&str>()
-                .map(|s| (*s).to_owned())
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "(no message)".to_owned());
-            logger.error(&format!(
-                "PANIC before the log was open, in thread {}{location}: {text}",
-                std::thread::current().name().unwrap_or("unnamed")
-            ));
+            // Location and kind only; the message text only with verbose logging (D19).
+            applog::log_panic(&logger, "panic before the log was open", info);
         }
         default(info);
     }));

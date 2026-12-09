@@ -2,7 +2,7 @@
 // Developer mode each have their own icon, words and starter questions (Developer's are named
 // after the allowed folders); the parts are rewritten only when the mode or the folders change.
 
-import { devSuggestions } from './toolfmt.js';
+import { devState, devSuggestions } from './toolfmt.js';
 import { toolIcon } from './toolchips.js';
 import { chatIcon } from './view.js';
 
@@ -61,9 +61,13 @@ export function startEmptyState(ctx) {
 
   function syncEmpty() {
     if (!emptyEl) return;
-    const s = settings.current;
-    const dev = s?.mode === 'developer';
-    const folders = dev && Array.isArray(s?.allowedFolders) ? s.allowedFolders : [];
+    // The core's answer only (devState, review 07 G10): Developer wording when a reply would
+    // look things up, or when no folder has been added yet. Every folder refused, or a model
+    // that can't use tools, reads as Chat; the bar above the message box says why.
+    const model = state.selectedModel ? ctx.details?.get(state.selectedModel) ?? null : null;
+    const st = devState(settings.current, model);
+    const dev = st.developer && !st.noTools && (st.folders.length > 0 || st.refused === 0);
+    const folders = dev ? st.folders : [];
     const key = dev ? `dev\n${folders.join('\n')}` : 'chat';
     if (emptyParts.key !== key) {
       emptyParts.key = key;

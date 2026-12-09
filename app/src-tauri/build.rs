@@ -10,6 +10,7 @@ const COMMANDS: &[&str] = &[
     "selftest_mode",
     "app_info",
     "log_ui_error",
+    "diag_export",
     "chat_models",
     "chats_list",
     "chat_get",

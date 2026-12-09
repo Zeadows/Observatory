@@ -209,20 +209,62 @@ export function renderMarkdown(text) {
   return root;
 }
 
+/** After an update that took `cost` ms, the next waits `cost * LIVE_BUDGET` (at most a second). */
+const LIVE_BUDGET = 4;
+const LIVE_MAX_WAIT_MS = 1000;
+/** Updates cheaper than this are never delayed (every normal reply). */
+const LIVE_FREE_MS = 4;
+
 /**
- * A <div class="md"> that follows growing text. Each update re-parses the text (cheap) but
- * rebuilds only the blocks whose parse changed, normally just the last one, so a long reply
+ * A <div class="md"> that follows growing text. Each update re-parses the text (linear time)
+ * but rebuilds only the blocks whose parse changed, normally just the last one, so a long reply
  * is not rebuilt for every token. Call `update` at most once per animation frame.
+ *
+ * Review 07 G1: on a very long reply even a linear parse per frame adds up, so once an update
+ * costs more than a few milliseconds the next one waits four times as long (parsing then takes
+ * at most about a fifth of the time). A skipped text is kept and drawn when the wait ends, so
+ * the last text always shows. `clock` is for tests: { now(), later(fn, ms), cancel(id) }.
  */
 export class LiveMarkdown {
-  constructor() {
+  constructor(clock = {}) {
     this.el = el('div', 'md');
     this.keys = [];
     this.text = null;
+    this.now = clock.now ?? (() => performance.now());
+    this.later = clock.later ?? ((fn, ms) => setTimeout(fn, ms));
+    this.cancel = clock.cancel ?? ((id) => clearTimeout(id));
+    this.readyAt = 0;
+    this.timer = null;
+    this.pending = null;
   }
 
   update(text) {
+    const start = this.now();
+    if (start < this.readyAt) {
+      this.pending = text;
+      if (this.timer === null) {
+        this.timer = this.later(() => {
+          this.timer = null;
+          const next = this.pending;
+          this.pending = null;
+          if (next !== null) this.update(next);
+        }, this.readyAt - start);
+      }
+      return;
+    }
+    this.pending = null;
+    if (this.timer !== null) {
+      this.cancel(this.timer);
+      this.timer = null;
+    }
     if (text === this.text) return;
+    this.#render(text);
+    const end = this.now();
+    const cost = end - start;
+    this.readyAt = cost < LIVE_FREE_MS ? 0 : end + Math.min(LIVE_MAX_WAIT_MS, cost * LIVE_BUDGET);
+  }
+
+  #render(text) {
     this.text = text;
     const blocks = parseMarkdown(text);
     const nodes = this.el.children;

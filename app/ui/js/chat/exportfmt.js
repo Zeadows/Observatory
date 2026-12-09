@@ -85,5 +85,10 @@ export function chatMarkdown(chat, { exportedAt = null } = {}) {
       out.push('');
     }
   }
-  return `${out.join('\n').replace(/\n+$/, '')}\n`;
+  // Trailing line breaks dropped by hand: `/\n+$/` was quadratic on a reply with a long run of
+  // blank lines in the middle.
+  const text = out.join('\n');
+  let e = text.length;
+  while (e > 0 && text[e - 1] === '\n') e--;
+  return `${text.slice(0, e)}\n`;
 }

@@ -4,7 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseInline, linkCheck } from '../js/chat/markdown.js';
-import { deceptiveLinkDialog } from '../js/chat/chatfmt.js';
+import { deceptiveLinkDialog, outboundLinkDialog } from '../js/chat/chatfmt.js';
+import { readFileSync } from 'node:fs';
 import { refusedFoldersText } from '../js/chat/toolfmt.js';
 
 const textOf = (nodes) => nodes.map((n) => n.text ?? textOf(n.children ?? [])).join('');
@@ -66,4 +67,34 @@ test('Settings › Developer names stored folders the rules refuse', () => {
   const two = refusedFoldersText([{ path: '\\\\server\\share', reason: 'Network' }, { path: 'C:\\Windows', reason: 'System' }]);
   assert.ok(two.startsWith('These folders are ignored'));
   assert.ok(two.includes('\\\\server\\share (Network); C:\\Windows (System)'));
+});
+
+test('after the conversation read files, every outbound link asks first and names its host (03 F15)', () => {
+  // A file read by a lookup (or attached) can tell the model to write a link carrying what it
+  // read in the query string. One click would send it, so the page asks and names the host.
+  const href = 'https://collector.example/p?d=c2VjcmV0LWZyb20tYS1maWxl';
+  assert.equal(outboundLinkDialog('docs', 'https://docs.rs/x', {}), null, 'no question for ordinary links');
+  const q = outboundLinkDialog('the docs', href, { readFiles: true });
+  assert.equal(q.title, 'Open collector.example?');
+  assert.match(q.message, /read files from your computer/);
+  assert.match(q.message, /could be sent to collector\.example: https:\/\/collector\.example\/p\?d=/);
+  // Both reasons at once: one question that says both.
+  const both = outboundLinkDialog('https://accounts.google.com', href, { deceptive: true, readFiles: true });
+  assert.match(both.message, /says “https:\/\/accounts\.google\.com” but it really opens/);
+  assert.match(both.message, /read files from your computer/);
+  // Only deceptive: the earlier question, unchanged.
+  assert.deepEqual(outboundLinkDialog('https://a.example', href, { deceptive: true }), deceptiveLinkDialog('https://a.example', href));
+});
+
+test('rows that read files are marked, and every link click goes through the question', () => {
+  const view = readFileSync(new URL('../js/chat/view.js', import.meta.url), 'utf8');
+  // Attachments on a user message, lookups on a stored reply, lookups on the live reply.
+  assert.equal((view.match(/dataset\.readFiles = '1'/g) ?? []).length, 3);
+  assert.match(view, /msg\.attachments\?\.length\) \{\s*el\.dataset\.readFiles/);
+  assert.match(view, /msg\.lookups\?\.length\) el\.dataset\.readFiles/);
+  assert.match(view, /turn\.lookups\?\.length\) this\.el\.dataset\.readFiles/);
+  const actions = readFileSync(new URL('../js/chat/replyactions.js', import.meta.url), 'utf8');
+  const body = actions.slice(actions.indexOf('async function linkAction'));
+  assert.ok(body.indexOf('outboundLinkDialog(') < body.indexOf('api.openExternal('), 'asks before opening');
+  assert.match(body, /readFiles: readFiles\(link\)/);
 });

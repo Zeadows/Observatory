@@ -561,6 +561,65 @@ fn stored_folders_are_checked_again_when_a_turn_starts_and_when_settings_load() 
     assert!(setup.folders.is_empty() && !setup.developer);
 }
 
+/// Review 03 F7/R9 and 07 G10: every settings reply carries the core's own answer to "is
+/// Developer mode on, and with which folders", computed by the rule each turn uses, so the
+/// page never decides it from the stored list.
+#[test]
+fn settings_replies_carry_the_cores_developer_state() {
+    let data = TempDir::new();
+    let good = TempDir::in_workspace();
+    let good_path = good.0.display().to_string();
+    let store = SettingsStore::open(&data.0).unwrap();
+    let set = |mode: &str, folders: &[&str]| {
+        store
+            .update(|s| {
+                s.set("mode", mode);
+                s.set(
+                    "allowedFolders",
+                    JsonValue::Array(folders.iter().map(|f| JsonValue::from(*f)).collect()),
+                );
+            })
+            .unwrap();
+        let settings = store.get().unwrap();
+        let public = crate::settings::service::public_with_refused(&settings);
+        let setup = crate::settings::service::resolve_setup(&settings, tool_details("m"));
+        // The page's answer and the turn's answer agree.
+        assert_eq!(
+            public["developer"]["active"], setup.developer,
+            "{mode} {folders:?}"
+        );
+        assert_eq!(
+            public["developer"]["usableFolders"],
+            json!(setup.folders),
+            "{mode} {folders:?}"
+        );
+        public["developer"].clone()
+    };
+    let d = set("chat", &[good_path.as_str()]);
+    assert_eq!(d["requested"], false);
+    assert_eq!(d["reason"], "chat");
+    let d = set("developer", &[]);
+    assert_eq!(d["reason"], "noFolders");
+    assert_eq!(d["active"], false);
+    // Every stored folder refused: off, and the chips get nothing to show.
+    let d = set("developer", &["C:\\", "C:\\Windows"]);
+    assert_eq!(d["requested"], true);
+    assert_eq!(d["active"], false);
+    assert_eq!(d["reason"], "refusedFolders");
+    assert_eq!(d["refusedCount"], 2);
+    assert_eq!(d["usableFolders"], json!([]));
+    // A mix: only the usable folder is listed.
+    let d = set("developer", &["C:\\", good_path.as_str()]);
+    assert_eq!(d["reason"], "on");
+    assert_eq!(d["usableFolders"], json!([good_path]));
+    assert_eq!(d["refusedCount"], 1);
+    // The answer goes with replies only; it is never written to settings.json.
+    let stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(data.0.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(stored["mode"], "developer");
+    assert!(stored.get("developer").is_none(), "{stored}");
+}
+
 #[test]
 fn import_report_names_every_folder_and_shows_the_start_of_the_prompt() {
     let tmp = TempDir::new();
@@ -619,27 +678,22 @@ fn import_report_names_every_folder_and_shows_the_start_of_the_prompt() {
     assert_eq!(here.max_lookups(), 10);
 }
 
-/// A junction at `link` to `target` (no special privilege needed). False when it can't be made.
-fn junction(link: &Path, target: &Path) -> bool {
-    std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
 #[test]
 fn import_never_follows_links() {
+    use crate::test_support::{file_symlink_or_skip, junction_or_skip};
     let tmp = TempDir::new();
     let elsewhere = tmp.0.join("elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();
     let source = tmp.0.join("LOCAL").join("data");
     fs::create_dir_all(&source).unwrap();
-    if !junction(&source.join("chats"), &elsewhere)
-        || !junction(&source.join("uploads"), &elsewhere)
+    // A failure instead of a skip under OBSERVATORY_REQUIRE_SYMLINK_TESTS=1.
+    if !junction_or_skip(&source.join("chats"), &elsewhere, "import: chats junction")
+        || !junction_or_skip(
+            &source.join("uploads"),
+            &elsewhere,
+            "import: uploads junction",
+        )
     {
-        println!("SKIPPED: could not make a junction here");
         return;
     }
     let data = tmp.0.join("observatory");
@@ -661,21 +715,22 @@ fn import_never_follows_links() {
             report[part]
         );
     }
-    // A link to a chat file inside a real folder: skipped as damaged (file symlinks need a
-    // privilege, so this part may not run).
+    // A link to a chat file inside a real folder: skipped as damaged. File symlinks need
+    // Windows Developer Mode or a privilege; without them this part is skipped, except under
+    // OBSERVATORY_REQUIRE_SYMLINK_TESTS=1, where it fails.
     let real_chats = tmp.0.join("LOCAL2").join("chats");
     fs::create_dir_all(&real_chats).unwrap();
     let target = elsewhere.join("x.json");
     fs::write(&target, "{}").unwrap();
-    if std::os::windows::fs::symlink_file(&target, real_chats.join("aaaaaaaaaaaaaaaaaaaaaaaa.json"))
-        .is_ok()
-    {
+    if file_symlink_or_skip(
+        &target,
+        &real_chats.join("aaaaaaaaaaaaaaaaaaaaaaaa.json"),
+        "import: chat file symlink",
+    ) {
         let store = ChatStore::open(tmp.0.join("o2")).unwrap();
         let r = store.import_dry_run(&real_chats).unwrap();
         assert_eq!(r.skipped_damaged.len(), 1);
         assert!(r.skipped_damaged[0].reason.contains("link"));
-    } else {
-        println!("file symlink part SKIPPED: no privilege to make one");
     }
 }
 
@@ -1050,4 +1105,166 @@ fn held_links_that_are_not_plain_web_addresses_are_never_opened() {
     // Explorer splits its arguments at commas: none may survive.
     let ok = check_external_url("https://example.com/a,b?c=d,e#f,g").unwrap();
     assert!(!explorer_argument(&ok).contains(','));
+}
+
+/// Review 07 G2: the shared header fixture (also run by `app/ui/tests/attach.test.js`). A
+/// picture whose size can't be read is refused, not accepted with no limit: a JPEG with an
+/// extraneous byte before a 65,535 × 65,535 frame header, a PNG whose IHDR was moved, a cut
+/// header.
+#[test]
+fn picture_headers_follow_the_shared_fixture_and_fail_closed() {
+    use crate::uploads::service::{
+        IMAGE_TOO_LARGE, IMAGE_UNREADABLE, check_image, read_attachment,
+    };
+    use observatory_chats::{Format, detect_format};
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../ui/tests/fixtures/image-headers.json")).unwrap();
+    let cases = fixture["cases"].as_array().unwrap();
+    assert!(cases.len() >= 20);
+    let mut checked = 0;
+    for c in cases {
+        let name = c["name"].as_str().unwrap();
+        let hex = c["hex"].as_str().unwrap();
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let Some(format @ (Format::Png | Format::Jpeg)) = detect_format(&bytes) else {
+            // GIF, WebP and others: only the page decodes those (and re-encodes them as PNG
+            // or JPEG); the core refuses them as unsupported files.
+            assert!(read_attachment(&bytes, None).is_err(), "{name}");
+            continue;
+        };
+        checked += 1;
+        let result = read_attachment(&bytes, None);
+        match c["expect"].as_str().unwrap() {
+            "ok" => {
+                let up = result.unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(up.width, c["width"].as_u64(), "{name}");
+                assert_eq!(up.height, c["height"].as_u64(), "{name}");
+                assert!(check_image(&bytes, format).is_ok(), "{name}");
+            }
+            "too_large" => assert_eq!(result.unwrap_err(), IMAGE_TOO_LARGE, "{name}"),
+            "unreadable" => assert_eq!(result.unwrap_err(), IMAGE_UNREADABLE, "{name}"),
+            other => panic!(
+                "{name}: a PNG or JPEG case must be ok, too_large or unreadable, not {other}"
+            ),
+        }
+    }
+    assert!(checked >= 14, "every PNG and JPEG case ran");
+}
+
+/// Review 07 G8 (stage S2a): the self-test's listeners and probes ship in the release binary,
+/// because both self-tests must run on the exact binary that is released (a Cargo feature
+/// would test one binary and ship another). So their gate is checked here instead: nothing
+/// can start them except the two environment variables, together.
+#[test]
+fn self_test_listeners_and_probes_start_only_from_the_self_test_gate() {
+    let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut sources: Vec<(String, String)> = Vec::new();
+    let mut stack = vec![src_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let name = path
+                    .strip_prefix(&src_dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let is_test = name.ends_with("tests.rs") || name == "test_support.rs";
+                if !is_test {
+                    // Production code only: an inline `mod tests` block is cut off.
+                    let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+                    let production = text
+                        .split("#[cfg(test)]\nmod tests {")
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned();
+                    sources.push((name, production));
+                }
+            }
+        }
+    }
+    let files_with = |needle: &str| -> Vec<String> {
+        let mut v: Vec<String> = sources
+            .iter()
+            .filter(|(_, text)| text.contains(needle))
+            .map(|(name, _)| name.clone())
+            .collect();
+        v.sort();
+        v
+    };
+    // Only the fake Ollama and the canary listen on a port.
+    assert_eq!(
+        files_with("TcpListener::bind"),
+        ["diag/fake_ollama.rs", "diag/selftest_preview.rs"]
+    );
+    // Both are started only by the self-test environment's set-up (S1b: the plain self-test
+    // uses it too, so neither self-test touches the owner's data or the real Ollama).
+    assert_eq!(files_with("Canary::start("), ["diag/selftest.rs"]);
+    assert_eq!(files_with("FakeOllama::start("), ["diag/selftest.rs"]);
+    assert_eq!(files_with("ChatSelfTest::start("), ["main.rs"]);
+    // Compared without layout, so `cargo fmt` reflowing a line does not matter.
+    let squash = |s: &str| s.split_whitespace().collect::<String>();
+    let main = &sources.iter().find(|(n, _)| n == "main.rs").unwrap().1;
+    assert_eq!(main.matches("ChatSelfTest::start(").count(), 1);
+    let at = main.find("ChatSelfTest::start(").unwrap();
+    let gate = squash(&main[main[..at].rfind("let selftest_env").unwrap()..at]);
+    assert!(
+        gate.starts_with("letselftest_env=ifselftest_out.is_some(){"),
+        "{gate}"
+    );
+    let out = &main[main.find("let selftest_out").unwrap()..];
+    assert!(out.starts_with("let selftest_out = std::env::var_os(\"OBSERVATORY_SELFTEST_OUT\");"));
+    let main_squashed = squash(main);
+    // The chat steps need both variables.
+    assert!(main_squashed.contains(&squash(
+        "let chat_mode = selftest_out.is_some()
+            && std::env::var(\"OBSERVATORY_SELFTEST_CHAT\").is_ok_and(|v| v == \"1\");"
+    )));
+    assert_eq!(main.matches("let chat_mode").count(), 1);
+    assert!(main_squashed.contains("chat:chat_mode,"));
+    // The probe page is served only in the chat self-test.
+    assert!(main_squashed.contains(&squash(
+        "PreviewState::new(
+            setup_env
+                .as_ref()
+                .filter(|_| chat_mode)
+                .map(|env| env.canary.probe_page()),"
+    )));
+    assert_eq!(files_with("probe_page()"), ["main.rs"], "called only there");
+    // The page learns the canary port and runs the chat steps only in that mode.
+    let bridge = &sources
+        .iter()
+        .find(|(n, _)| n == "telemetry/bridge.rs")
+        .unwrap()
+        .1;
+    assert!(bridge.contains("self.env.as_ref().filter(|_| self.chat)"));
+    assert!(bridge.contains("let chat = selftest.out.is_some() && selftest.chat_env().is_some();"));
+    assert!(bridge.contains("canary_port: selftest.chat_env().map(|c| c.canary.port),"));
+    let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/js");
+    let page_main = fs::read_to_string(ui.join("main.js")).unwrap();
+    assert!(page_main.contains("if (mode.chat) runChatSelftest({ tauri, mode, monitor });"));
+    assert_eq!(page_main.matches("runChatSelftest(").count(), 1);
+    // The probe worker is started only by the self-test's page steps.
+    let mut users = Vec::new();
+    let mut stack = vec![ui.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if fs::read_to_string(&path)
+                .unwrap_or_default()
+                .contains("selftest-worker.js")
+                && !path.ends_with("selftest-worker.js")
+            {
+                users.push(path.file_name().unwrap().to_string_lossy().into_owned());
+            }
+        }
+    }
+    assert_eq!(users, ["selftest-preview.js"]);
 }

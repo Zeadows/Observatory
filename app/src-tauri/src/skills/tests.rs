@@ -21,7 +21,6 @@ use observatory_ollama::{OllamaClient, RetryPolicy, StreamConfig};
 use std::fs;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -235,14 +234,7 @@ fn fresh_root(dir: &TempDir, label: &str) -> PathBuf {
     root
 }
 
-fn junction(link: &Path, target: &Path) -> bool {
-    Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
+use crate::test_support::junction;
 
 fn problems_text(l: &crate::skills::store::Loaded) -> String {
     l.problems
@@ -407,8 +399,11 @@ fn a_linked_junction_group_or_skill_folder_is_refused_and_its_text_never_read() 
     let root = fresh_root(&dir, "links");
     let outside = dir.0.join("links").join("outside");
     write_skill(&outside, "grp", "secret", None, "OUTSIDE-SECRET");
-    if !junction(&root.join("grp"), &outside.join("grp")) {
-        eprintln!("SKIPPED: could not create a junction here");
+    if !crate::test_support::junction_or_skip(
+        &root.join("grp"),
+        &outside.join("grp"),
+        "skills: junction group",
+    ) {
         return;
     }
     fs::create_dir_all(root.join("real")).unwrap();
@@ -460,14 +455,19 @@ fn a_hard_or_symbolic_linked_skill_md_is_refused() {
         .unwrap();
         fs::create_dir_all(root.join("g").join("ln")).unwrap();
         let target = root.join("g").join("ln").join("SKILL.md");
+        // Windows needs Developer Mode or extra rights for file symbolic links: recorded as
+        // skipped, or a failure under OBSERVATORY_REQUIRE_SYMLINK_TESTS=1.
         let made = if kind == "hard" {
-            fs::hard_link(&outside_file, &target)
+            fs::hard_link(&outside_file, &target).is_ok()
         } else {
-            std::os::windows::fs::symlink_file(&outside_file, &target)
+            crate::test_support::file_symlink_or_skip(
+                &outside_file,
+                &target,
+                "skills: symbolic-linked SKILL.md",
+            )
         };
-        if let Err(e) = made {
-            // Windows needs extra rights for file symbolic links: recorded as skipped.
-            eprintln!("SKIPPED: could not create a {kind} link here ({e})");
+        if !made {
+            assert!(kind != "hard", "a hard link needs no special rights");
             continue;
         }
         let loaded = SkillStore::new(&root).load().unwrap();
@@ -490,8 +490,7 @@ fn a_linked_skills_folder_itself_is_refused() {
     let real = fresh_root(&dir, "root-link-target");
     write_skill(&real, "g", "a", None, "# Body");
     let linked = dir.0.join("root-link");
-    if !junction(&linked, &real) {
-        eprintln!("SKIPPED: could not create a junction here");
+    if !crate::test_support::junction_or_skip(&linked, &real, "skills: linked skills folder") {
         return;
     }
     let e = SkillStore::new(&linked).load().unwrap_err();

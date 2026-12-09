@@ -3,7 +3,7 @@
 // window: the core checks the address and opens it in the default browser. Right-click (or the
 // context-menu key) offers Open and Copy link.
 
-import { errorText, linkForBrowser, deceptiveLinkDialog } from './chatfmt.js';
+import { errorText, linkForBrowser, outboundLinkDialog } from './chatfmt.js';
 import { chatIcon } from './view.js';
 import { confirmDialog, toast } from './dialog.js';
 import { openPreview } from './preview.js';
@@ -33,11 +33,28 @@ export function startReplyActions(ctx) {
     }
   }
 
+  /**
+   * Whether the conversation behind `link` read files from the computer (rows marked by
+   * chat/view.js): this message or any before it in the main chat. A side-chat link counts the
+   * main chat, which the side chat may have been shown.
+   */
+  function readFiles(link) {
+    const row = link.closest('.msg');
+    if (!row || !scrollEl.contains(row)) return Boolean(scrollEl.querySelector('.msg[data-read-files]'));
+    for (let r = row; r; r = r.previousElementSibling) if (r.dataset?.readFiles) return true;
+    return false;
+  }
+
   async function linkAction(link) {
     const href = link.dataset.href;
     if (!href) return;
-    // Security review 2026-12-09: words that read as another address ask first.
-    if (link.dataset.deceptive && !(await confirmDialog(deceptiveLinkDialog(link.textContent, href)))) return;
+    // Security review 2026-12-09: words that read as another address ask first. Review 03 F15:
+    // so does any link after the conversation read files, naming the host it would go to.
+    const question = outboundLinkDialog(link.textContent, href, {
+      deceptive: Boolean(link.dataset.deceptive),
+      readFiles: readFiles(link),
+    });
+    if (question && !(await confirmDialog(question))) return;
     api.openExternal(linkForBrowser(href))
       .catch((err) => toast(`Could not open the link. ${errorText(err)}`, { kind: 'error', timeout: 6000 }));
   }

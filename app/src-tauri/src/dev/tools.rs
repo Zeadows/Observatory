@@ -10,16 +10,23 @@
 //!   files with more than one hard link are not read or searched (a hard link can be the same
 //!   file as one outside the folder).
 //! - Names are sorted without case, then by case (Node uses the system locale).
+//!
+//! Review 2026-12-09 (03 F6, R8): nothing here opens or reads a path by name after the policy
+//! check. Each file or folder is opened once ([`open_allowed`], [`open_exact`]), the open
+//! handle is checked (final path, attributes, link count) and the read or the folder listing
+//! goes through that same handle. A test (`dev_reads_only_through_checked_handles`) keeps it so.
 
 use crate::chat::service::js_len;
-use crate::dev::policy::{NOISE_DIRS, Refused, is_secret_name, resolve_allowed};
-use crate::win_fs;
+use crate::dev::policy::{
+    NOISE_DIRS, OpenFail, Refused, is_secret_name, open_allowed, open_exact, resolve_allowed,
+};
+use crate::win_fs::{self, DirEntryInfo};
 use observatory_chats::{Format, JsonObject, JsonValue, decode_text, detect_format};
 use observatory_ollama::CancelToken;
 use serde_json::{Value, json};
 use std::cmp::Ordering;
 use std::collections::VecDeque;
-use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -142,8 +149,27 @@ impl From<std::io::Error> for ToolError {
     }
 }
 
+impl From<OpenFail> for ToolError {
+    fn from(e: OpenFail) -> Self {
+        match e {
+            OpenFail::Refused(r) => r.into(),
+            OpenFail::Io(e) => e.into(),
+        }
+    }
+}
+
 fn refused(message: impl Into<String>) -> ToolError {
     ToolError::Refused(message.into())
+}
+
+/// Reads at most `max` bytes from an open file; `None` when it holds more than that.
+pub(crate) fn read_capped(
+    opened: &mut win_fs::Opened,
+    max: u64,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    (&mut opened.file).take(max + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= max).then_some(bytes))
 }
 
 type ToolResult = Result<(String, String, String), ToolError>; // path, summary, output
@@ -162,32 +188,28 @@ fn as_text(value: Option<&Value>) -> Result<String, ToolError> {
 /// One entry seen while walking or listing: what it is, without following links.
 struct Entry {
     full: PathBuf,
-    name: String,
-    meta: fs::Metadata,
+    info: DirEntryInfo,
 }
 
-/// The entries of `dir`, sorted by name. Unreadable entries are left out.
-fn read_entries(dir: &Path) -> std::io::Result<Vec<Entry>> {
-    let mut out = Vec::new();
-    for e in fs::read_dir(dir)? {
-        let Ok(e) = e else { continue };
-        // On Windows a directory entry's metadata does not follow links.
-        let Ok(meta) = fs::symlink_metadata(e.path()) else {
-            continue;
-        };
-        out.push(Entry {
-            full: e.path(),
-            name: e.file_name().to_string_lossy().into_owned(),
-            meta,
-        });
+/// The entries of the folder `dir`, sorted by name, listed from the folder's own handle.
+/// `dir` must open as exactly itself (no link on the way, see [`open_exact`]).
+fn read_entries(dir: &Path) -> Result<Vec<Entry>, ToolError> {
+    let opened = open_exact(dir)?;
+    if !opened.dir {
+        return Err(refused(format!(
+            "{} is a file, not a folder.",
+            dir.display()
+        )));
     }
-    out.sort_by(|a, b| name_order(&a.name, &b.name));
+    let mut out: Vec<Entry> = win_fs::list_dir(&opened)?
+        .into_iter()
+        .map(|info| Entry {
+            full: dir.join(&info.name),
+            info,
+        })
+        .collect();
+    out.sort_by(|a, b| name_order(&a.info.name, &b.info.name));
     Ok(out)
-}
-
-/// Never shown: links, hidden or system items and cloud placeholders.
-fn is_private(meta: &fs::Metadata) -> bool {
-    win_fs::is_link(meta) || win_fs::is_hidden_or_system(meta) || win_fs::is_offline(meta)
 }
 
 enum Walked {
@@ -245,21 +267,21 @@ impl Iterator for Walk {
                 self.done = true;
                 return Some(Walked::Stop);
             }
-            if is_private(&e.meta) {
+            if e.info.is_private() {
                 continue;
             }
-            if e.meta.is_dir() {
-                let lower = e.name.to_lowercase();
-                if !is_secret_name(&e.name, true) && !NOISE_DIRS.contains(&lower.as_str()) {
+            if e.info.dir {
+                let lower = e.info.name.to_lowercase();
+                if !is_secret_name(&e.info.name, true) && !NOISE_DIRS.contains(&lower.as_str()) {
                     self.queue.push_back(e.full);
                 }
-            } else if e.meta.is_file() {
-                if is_secret_name(&e.name, false) {
+            } else {
+                if is_secret_name(&e.info.name, false) {
                     continue;
                 }
                 return Some(Walked::File {
                     full: e.full,
-                    name: e.name,
+                    name: e.info.name,
                 });
             }
         }
@@ -279,14 +301,16 @@ fn start_folders(folders: &[String], p: Option<&Value>) -> Result<Vec<PathBuf>, 
         }
         return Ok(folders.iter().map(PathBuf::from).collect());
     };
-    let abs = resolve_allowed(folders, &text)?.abs;
-    if !fs::metadata(&abs)?.is_dir() {
+    let place = resolve_allowed(folders, &text)?;
+    if !open_allowed(&place)?.dir {
         return Err(refused(format!(
             "{} is a file, not a folder.",
-            abs.display()
+            place.abs.display()
         )));
     }
-    Ok(vec![abs])
+    // Listed later through `read_entries`, which opens it again and checks it is still exactly
+    // this folder.
+    Ok(vec![place.abs])
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -304,29 +328,30 @@ fn list_folder(folders: &[String], args: &serde_json::Map<String, Value>) -> Too
         .next()
         .ok_or_else(|| refused("No folders are allowed."))?;
     let mut entries = read_entries(&dir)?;
-    entries.sort_by(|a, b| match (a.meta.is_dir(), b.meta.is_dir()) {
+    entries.sort_by(|a, b| match (a.info.dir, b.info.dir) {
         (true, false) => Ordering::Less,
         (false, true) => Ordering::Greater,
-        _ => name_order(&a.name, &b.name),
+        _ => name_order(&a.info.name, &b.info.name),
     });
     let mut lines = Vec::new();
     let mut hidden = 0;
     for e in entries {
-        if is_private(&e.meta) {
+        let e = e.info;
+        if e.is_private() {
             hidden += 1;
-        } else if e.meta.is_dir() {
+        } else if e.dir {
             if is_secret_name(&e.name, true) {
                 hidden += 1;
             } else {
                 lines.push(format!("{}/", e.name));
             }
-        } else if e.meta.is_file() {
+        } else {
             if is_secret_name(&e.name, false) {
                 hidden += 1;
                 continue;
             }
-            let size = fs::metadata(&e.full).map_or_else(|_| "?".to_owned(), |m| fmt_size(m.len()));
-            lines.push(format!("{}  ({size})", e.name));
+            // The size from the folder listing: nothing is opened.
+            lines.push(format!("{}  ({})", e.name, fmt_size(e.size)));
         }
     }
     let shown: Vec<&str> = lines.iter().take(LIST_MAX).map(String::as_str).collect();
@@ -371,37 +396,45 @@ fn start_line(v: Option<&Value>) -> i64 {
     }
 }
 
-/// A plain file with one name only (a hard link could be the same file as one outside).
-fn check_single_link(abs: &Path) -> Result<(), ToolError> {
-    match win_fs::hard_link_count(abs) {
-        Ok(1) => Ok(()),
-        Ok(_) => Err(refused(format!(
+/// A plain file with one name only (a hard link could be the same file as one outside). The
+/// count comes from the open handle.
+fn check_single_link(opened: &win_fs::Opened, abs: &Path) -> Result<(), ToolError> {
+    if opened.links == 1 {
+        Ok(())
+    } else {
+        Err(refused(format!(
             "Refused: {} is a hard link (it may be a file outside the allowed folders), so it is never read.",
             abs.display()
-        ))),
-        Err(e) => Err(e.into()),
+        )))
     }
+}
+
+fn too_big_to_read(abs: &Path, size: u64) -> ToolError {
+    refused(format!(
+        "{} is too big to read ({}; the limit is 5 MiB).",
+        abs.display(),
+        fmt_size(size)
+    ))
 }
 
 fn read_file(folders: &[String], args: &serde_json::Map<String, Value>) -> ToolResult {
     let requested = as_text(args.get("path"))?;
-    let abs = resolve_allowed(folders, &requested)?.abs;
-    let st = fs::metadata(&abs)?;
-    if st.is_dir() {
+    let place = resolve_allowed(folders, &requested)?;
+    let abs = place.abs.clone();
+    let mut opened = open_allowed(&place)?;
+    if opened.dir {
         return Err(refused(format!(
             "{} is a folder. Use list_folder.",
             abs.display()
         )));
     }
-    if st.len() > READ_MAX_BYTES {
-        return Err(refused(format!(
-            "{} is too big to read ({}; the limit is 5 MiB).",
-            abs.display(),
-            fmt_size(st.len())
-        )));
+    if opened.size > READ_MAX_BYTES {
+        return Err(too_big_to_read(&abs, opened.size));
     }
-    check_single_link(&abs)?;
-    let bytes = fs::read(&abs)?;
+    check_single_link(&opened, &abs)?;
+    let Some(bytes) = read_capped(&mut opened, READ_MAX_BYTES)? else {
+        return Err(too_big_to_read(&abs, READ_MAX_BYTES + 1));
+    };
     let text = match detect_format(&bytes) {
         Some(Format::Pdf) => {
             return Err(refused(format!(
@@ -488,13 +521,21 @@ fn search_text(
                 stopped = true;
                 break 'outer;
             };
-            let Ok(st) = fs::metadata(&full) else {
+            // Opened once and checked to be exactly this file (no link swapped in on the way),
+            // then read through the same handle.
+            let Ok(mut opened) = open_exact(&full) else {
                 continue;
             };
-            if st.len() > SEARCH_MAX_FILE_BYTES || check_single_link(&full).is_err() {
+            if opened.dir
+                || opened.hidden_or_system
+                || opened.size > SEARCH_MAX_FILE_BYTES
+                || check_single_link(&opened, &full).is_err()
+            {
                 continue;
             }
-            let Ok(bytes) = fs::read(&full) else { continue };
+            let Ok(Some(bytes)) = read_capped(&mut opened, SEARCH_MAX_FILE_BYTES) else {
+                continue;
+            };
             if detect_format(&bytes).is_some() {
                 continue;
             }
