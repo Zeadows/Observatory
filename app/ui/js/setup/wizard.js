@@ -2,7 +2,9 @@
 // step and Next, and the place is saved in settings.json (`setup`), so closing it keeps the app
 // usable and opening it again resumes. Each choice it offers is an ordinary setting, saved at
 // once, with its default and Reset in Settings. Downloads happen only after the owner presses
-// the labelled Download button, and Ollama does them (models_pull). Text nodes only.
+// the labelled Download button, and Ollama does them (models_pull) through the shared download
+// state (pulls.js), so closing the setup never loses one. `setup: "skip"` stays as it is when
+// the setup is run by hand, unless it is finished. Text nodes only.
 
 import { el, setText, setHidden } from '../dom.js';
 import { announce } from '../announce.js';
@@ -13,7 +15,7 @@ import { CATALOG } from './catalog.js';
 import { pullNameFrom } from './modelref.js';
 import {
   STEPS, STEP_TITLES, TIER_TITLES, setupOf, visibleSteps, stepFrom, systemRows, pickTiers,
-  pullButtonText, pullProgressText, diskProblem, downloadSize,
+  pullButtonText, diskProblem, downloadSize, setupSaveAllowed, profileChoices,
 } from './setupfmt.js';
 import { interfaceOf } from '../settings/interfacefmt.js';
 import { THEMES, themeOf } from '../settings/prefs.js';
@@ -70,11 +72,12 @@ function checkRow(label, help, checked, onChange) {
 
 /**
  * Builds the setup. `api` is settingsApi; `settings` the shared settings; `localAi` the shared
- * Local AI control; `startTour()` runs the coach marks (resolves when they end);
+ * Local AI control; `pulls` the shared download state (pulls.js); `startTour()` runs the coach
+ * marks (resolves when they end);
  * `goChat(prompt)` shows Chat with `prompt` in the message box (not sent) and the cursor there.
  * Returns { open(step?), close(), isOpen(), element }.
  */
-export function createSetup({ api, settings, localAi, startTour, goChat }) {
+export function createSetup({ api, settings, localAi, pulls, startTour, goChat }) {
   const dlg = el('dialog', 'dialog setup-dialog');
   dlg.setAttribute('aria-labelledby', 'setup-title');
   const box = el('div', 'dialog-box setup-box');
@@ -102,13 +105,17 @@ export function createSetup({ api, settings, localAi, startTour, goChat }) {
   let snapshot = null; // telemetry
   let installed = []; // chat_models' models
   let cleanup = []; // timers of the step on screen
-  let pulling = null; // { name } while a download runs
+  let pullNote = ''; // how the last download from the setup ended, shown until the next one
+  let chosen = null; // the model card selected on the First model step (a tag)
   let ended = false; // finished or skipped: closing does not mark it paused
+  let keepSkip = false; // opened by hand while `setup` is "skip": only finishing changes that
 
   const ollamaReady = () => Boolean(check?.ollama?.running || localAi.status?.state === 'on');
   const steps = () => visibleSteps({ ollamaReady: ollamaReady(), current: step });
 
   function saveSetup(patch) {
+    // `setup: "skip"` stays (the notice and first-run window stay hidden) unless it is finished.
+    if (!setupSaveAllowed(keepSkip, patch)) return Promise.resolve();
     const s = setupOf(settings.current);
     const base = s === 'skip' ? {} : { state: s.state ?? 'active', step: s.step, path: s.path, noticeDismissed: s.noticeDismissed };
     return settings.save({ setup: { ...base, ...patch } }).catch((err) => toast(errorText(err), { kind: 'error' }));
@@ -146,6 +153,9 @@ export function createSetup({ api, settings, localAi, startTour, goChat }) {
       para('Observatory is a private AI assistant. Everything runs on this PC: nothing you type leaves it.'),
       para('The setup checks this PC, switches on the local AI engine (Ollama) and helps you get a first model. It only downloads something when you press a button that says what and how big. You can close it at any time and come back where you left off.'),
     );
+    if (keepSkip) {
+      body.append(para('The setup is turned off on this PC (setup: "skip" in settings.json), so it never opens or reminds you by itself. Running it by hand keeps it that way unless you finish it.', 'setup-p setup-muted'));
+    }
     const choices = el('div', 'setup-choices');
     const rec = btn('', 'setup-choice setup-choice-primary');
     rec.append(el('strong', '', 'Recommended'), el('span', '', 'Sensible choices for this PC. Local AI starts with Observatory.'));
@@ -260,75 +270,91 @@ export function createSetup({ api, settings, localAi, startTour, goChat }) {
     cleanup.push(() => clearInterval(timer), off);
   }
 
-  function pullUi(container, { name, sizeBytes = null, label }) {
+  /**
+   * The download row. While a download runs (whoever started it, even before the setup was
+   * closed and opened again) it shows its progress and Cancel; otherwise the Download button
+   * for `target()`: { name, sizeBytes (null when unknown), label, installed } or null.
+   * Returns { draw, off }: redraw after the target changes; stop following the download.
+   */
+  function downloadArea(container, target) {
     const row = el('div', 'setup-pull');
-    const start = btn(label, 'btn btn-primary');
+    const start = btn('', 'btn btn-primary');
     const bar = el('progress', 'setup-bar');
     bar.max = 100;
-    bar.hidden = true;
     const text = el('span', 'setup-pull-text');
     text.setAttribute('role', 'status');
     const cancel = btn('Cancel');
-    cancel.hidden = true;
     row.append(start, bar, text, cancel);
     container.append(row);
-    cancel.addEventListener('click', () => api.modelsPullCancel().catch(() => false));
-    start.addEventListener('click', async () => {
-      if (pulling) {
-        toast(`${pulling.name} is still downloading. Wait for it or cancel it first.`);
+    let lastPct = -1;
+    cancel.addEventListener('click', () => {
+      cancel.disabled = true;
+      pulls.cancel();
+    });
+    function draw() {
+      const cur = pulls.current;
+      const t = target();
+      if (cur) {
+        setHidden(start, true);
+        setHidden(bar, false);
+        setHidden(cancel, false);
+        const pct = cur.view?.pct ?? null;
+        if (pct === null) bar.removeAttribute('value');
+        else bar.value = pct;
+        setText(text, `${cur.name}: ${cur.view?.text ?? 'Downloading…'}`);
+        cancel.setAttribute('aria-label', `Cancel the download of ${cur.name}`);
+        // Said every 25 % so a screen reader isn't flooded.
+        if (pct !== null && Math.floor(pct / 25) !== Math.floor(lastPct / 25) && dlg.open) announce(text.textContent);
+        lastPct = pct ?? lastPct;
         return;
       }
-      const problem = sizeBytes ? diskProblem({ name, sizeBytes }, check?.models?.freeBytes) : null;
+      lastPct = -1;
+      cancel.disabled = false;
+      setHidden(bar, true);
+      setHidden(cancel, true);
+      const ready = t && !t.installed;
+      setHidden(start, !ready);
+      if (ready) setText(start, t.label);
+      setText(text, pullNote || (t?.installed ? `${t.name} is already on this PC. Press Next.` : ''));
+    }
+    start.addEventListener('click', async () => {
+      const t = target();
+      if (!t || pulls.current) return;
+      const problem = t.sizeBytes ? diskProblem({ name: t.name, sizeBytes: t.sizeBytes }, check?.models?.freeBytes) : null;
       if (problem) {
-        setText(text, problem);
+        pullNote = problem;
+        draw();
         announce(problem, { priority: 'assertive' });
         return;
       }
-      pulling = { name };
-      start.disabled = true;
-      cancel.hidden = false;
-      bar.hidden = false;
-      bar.removeAttribute('value');
-      setText(text, 'Starting the download…');
-      announce(`Downloading ${name}.`);
-      let lastPct = -1;
+      pullNote = '';
+      announce(`Downloading ${t.name}.`);
       try {
-        const done = await api.modelsPull(name, sizeBytes, (p) => {
-          const view = pullProgressText(p);
-          setText(text, view.text);
-          if (view.pct === null) bar.removeAttribute('value');
-          else bar.value = view.pct;
-          // Said every 25 % so a screen reader isn't flooded.
-          if (view.pct !== null && Math.floor(view.pct / 25) !== Math.floor(lastPct / 25)) announce(view.text);
-          lastPct = view.pct ?? lastPct;
-        });
+        const done = await pulls.start(t.name, t.sizeBytes);
         if (done?.outcome === 'completed') {
-          setText(text, `${name} is ready.`);
-          bar.value = 100;
-          toast(`${name} is downloaded and ready to chat.`);
-          window.dispatchEvent(new CustomEvent('observatory:models-changed'));
+          pullNote = `${done.name} is ready.`;
+          announce(pullNote);
           await refreshFacts();
           // The first model becomes the default when the current default isn't installed.
           const have = installed.map((m) => m.name);
           if (settings.current && !have.includes(settings.current.model)) {
             await settings.save({ model: done.name }).catch(() => null);
           }
+          if (dlg.open && step === 'model') go('model', { save: false });
         } else {
-          setText(text, 'Download cancelled. Nothing is kept half-done: Ollama resumes from where it stopped next time.');
-          bar.hidden = true;
+          pullNote = 'Download cancelled. Ollama keeps what it has, and continues from there next time.';
           announce('Download cancelled.');
         }
       } catch (err) {
-        setText(text, errorText(err));
-        bar.hidden = true;
-        announce(errorText(err), { priority: 'assertive' });
-      } finally {
-        pulling = null;
-        start.disabled = false;
-        cancel.hidden = true;
+        pullNote = errorText(err);
+        announce(pullNote, { priority: 'assertive' });
       }
+      draw();
     });
-    return row;
+    const off = pulls.onChange(() => draw());
+    cleanup.push(off);
+    draw();
+    return { draw, off };
   }
 
   function model() {
@@ -345,42 +371,78 @@ export function createSetup({ api, settings, localAi, startTour, goChat }) {
       cleanup.push(off);
       return;
     }
-    if (installed.length) {
-      body.append(para(`Already on this PC: ${installed.map((m) => m.name).join(', ')}. You can use them now, or add another below.`));
-    }
     const picks = pickTiers(CATALOG, { gpu: snapshot?.gpu, ramBytes: snapshot?.memory_total_bytes });
-    body.append(para(picks.cpuOnly
-      ? 'No NVIDIA graphics card was found, so models run on the processor. This one is small enough to be usable; replies will still be slower than with a graphics card.'
-      : 'Chosen for this PC’s graphics card, using the same fit check as the model picker. The sizes are estimates.'));
+    const have = (tag) => installed.some((x) => x.name === tag);
+    const intro = picks.cpuOnly
+      ? 'No NVIDIA graphics card was found, so models run on the processor (slower). These are small enough to be usable.'
+      : 'Three models that fit this PC’s graphics card. Sizes and fits are estimates.';
+    body.append(para(installed.length ? `${intro} You already have ${installed.length === 1 ? 'one model' : `${installed.length} models`}, ready to use.` : intro));
+    if (!picks.tiers.length) {
+      body.append(para('None of the curated models fit this PC. The next step shows how to find a smaller one.'));
+      return;
+    }
+    if (!picks.tiers.some((t) => t.model.tag === chosen)) chosen = picks.recommended;
     const list = el('div', 'setup-tiers');
+    list.setAttribute('role', 'radiogroup');
+    list.setAttribute('aria-label', 'Choose a first model');
+    const cards = [];
+    let area = null;
+    const mark = () => {
+      for (const c of cards) c.classList.toggle('setup-tier-on', c.dataset.tag === chosen);
+    };
     for (const t of picks.tiers) {
       const m = t.model;
-      const card = el('section', `setup-tier${m.tag === picks.recommended ? ' setup-tier-rec' : ''}`);
+      const card = el('div', 'setup-tier');
       card.dataset.tag = m.tag;
-      const h = el('h3', 'setup-tier-title', TIER_TITLES[t.id]);
-      const name = el('p', 'setup-tier-name');
+      cards.push(card);
+      const pick = el('label', 'setup-tier-pick');
+      const radio = el('input', 'setup-tier-radio');
+      radio.type = 'radio';
+      radio.name = 'setup-model';
+      radio.value = m.tag;
+      radio.checked = m.tag === chosen;
+      radio.addEventListener('change', () => {
+        if (!radio.checked) return;
+        chosen = m.tag;
+        mark();
+        area?.draw();
+      });
+      const head = el('span', 'setup-tier-head');
+      head.append(el('span', 'setup-tier-title', TIER_TITLES[t.id] ?? ''));
+      if (m.tag === picks.recommended) head.append(el('span', 'setup-rec', 'Recommended'));
+      const name = el('span', 'setup-tier-name');
       name.append(el('strong', '', m.name), el('code', 'setup-tag', m.tag));
-      const facts = el('ul', 'setup-facts');
-      facts.append(
-        el('li', '', m.about),
-        el('li', '', `Good for: ${m.goodFor}.`),
-        el('li', '', `Download: about ${downloadSize(m.sizeBytes)}. Guide: ${m.minVramGb} GB of video memory, ${m.minRamGb} GB of RAM.`),
-        el('li', '', `Licence: ${m.licence}`),
+      const lines = el('span', 'setup-tier-lines');
+      lines.append(
+        el('span', '', `About ${downloadSize(m.sizeBytes)} · ${m.context} context`),
+        el('span', '', m.goodFor),
       );
-      if (t.fit) facts.append(el('li', `setup-fit setup-fit-${t.fit.level}`, `${t.fit.label} on your graphics card (estimate).`));
-      card.append(h, name, facts);
+      if (t.fit) lines.append(el('span', `setup-fit setup-fit-${t.fit.level}`, `${t.fit.label} on your graphics card`));
+      else lines.append(el('span', 'setup-fit', 'Runs on the processor'));
+      if (have(m.tag)) lines.append(el('span', 'setup-ok', 'Already on this PC'));
+      pick.append(radio, head, name, lines);
+      const more = el('details', 'setup-more');
+      more.append(el('summary', '', 'More'));
+      more.append(
+        para(m.about, 'setup-p setup-more-line'),
+        para(`Can use: ${(m.features ?? []).join(', ') || 'text only'}.`, 'setup-p setup-more-line'),
+        para(m.licence ? `Licence: ${m.licence}` : 'Licence: see the model page.', 'setup-p setup-more-line'),
+      );
       const page = libraryPage(m.tag);
       if (page) {
-        const more = btn('About this model on ollama.com', 'btn-link');
-        more.addEventListener('click', () => api.openExternal(page).catch((err) => toast(errorText(err), { kind: 'error' })));
-        card.append(more);
+        const link = btn('Model page on ollama.com (opens in your browser)', 'btn-link');
+        link.addEventListener('click', () => api.openExternal(page).catch((err) => toast(errorText(err), { kind: 'error' })));
+        more.append(link);
       }
-      if (installed.some((x) => x.name === m.tag)) card.append(para('Already downloaded.', 'setup-p setup-ok'));
-      else pullUi(card, { name: m.tag, sizeBytes: m.sizeBytes, label: pullButtonText(m) });
+      card.append(pick, more);
       list.append(card);
     }
     body.append(list);
-    if (!picks.tiers.length) body.append(para('None of the curated models fit this PC. The next step shows how to find a smaller one.'));
+    mark();
+    area = downloadArea(body, () => {
+      const m = CATALOG.find((x) => x.tag === chosen);
+      return m ? { name: m.tag, sizeBytes: m.sizeBytes, label: pullButtonText(m), installed: have(m.tag) } : null;
+    });
   }
 
   function find() {
@@ -413,27 +475,39 @@ export function createSetup({ api, settings, localAi, startTour, goChat }) {
     const holder = el('div', 'setup-ref-pull');
     body.append(field, result, holder);
     let shown = '';
+    let area = null;
+    const clear = () => {
+      area?.off();
+      area = null;
+      holder.replaceChildren();
+    };
     const update = () => {
       const r = pullNameFrom(input.value);
       const key = r.ok ? r.name : '';
       if (!input.value.trim()) {
         setText(result, '');
-        holder.replaceChildren();
+        clear();
         shown = '';
         return;
       }
       if (!r.ok) {
         setText(result, r.reason);
-        holder.replaceChildren();
+        clear();
         shown = '';
         return;
       }
       setText(result, `Ollama name: ${r.name}${r.note ? `. ${r.note}` : ''}`);
       if (key === shown) return;
       shown = key;
-      holder.replaceChildren();
+      clear();
       const from = r.source === 'huggingface' ? 'huggingface.co' : 'ollama.com';
-      if (ollamaReady()) pullUi(holder, { name: r.name, label: `Download: Ollama will download ${r.name} from ${from} (the size shows as it starts)` });
+      // The size isn't known yet: Ollama says it as the download starts, and the core stops
+      // a download that won't fit on the drive then.
+      if (ollamaReady()) {
+        const label = `Download: Ollama will download ${r.name} from ${from} (the size shows as it starts; it stops if the drive is too full)`;
+        pullNote = '';
+        area = downloadArea(holder, () => ({ name: r.name, sizeBytes: null, label, installed: installed.some((x) => x.name === r.name) }));
+      }
       else holder.append(para('Turn on local AI first (Ollama step), then download.', 'setup-p setup-warn'));
     };
     input.addEventListener('input', update);
@@ -450,9 +524,7 @@ export function createSetup({ api, settings, localAi, startTour, goChat }) {
       const current = names.includes(s?.model) ? s.model : names[0];
       form.append(selectRow('Model for new chats', 'Each chat can still pick its own.', names.map((n) => [n, n]), current, (v) => save({ model: v })).el);
     }
-    const profiles = path === 'custom'
-      ? [['chat', 'Chat Only (recommended): the model sees only what you type and attach'], ['developer', 'Coding: may read folders you allow (Developer mode)']]
-      : [['chat', 'Chat Only (recommended): the model sees only what you type and attach']];
+    const profiles = profileChoices(path, s?.mode);
     const prof = selectRow('Permission profile for new chats',
       path === 'custom' ? 'Default: Chat Only. Coding asks you to confirm in a Windows dialog; choose its folders in Settings › Developer.' : 'Default: Chat Only. Coding (reading your folders) is in Custom setup or Settings › Developer.',
       profiles, s?.mode === 'developer' ? 'developer' : 'chat', async (v, select) => {
@@ -563,7 +635,7 @@ export function createSetup({ api, settings, localAi, startTour, goChat }) {
   dlg.addEventListener('close', () => {
     stopStepWork();
     if (!ended) saveSetup({ state: 'paused', step, path });
-    if (pulling) toast(`${pulling.name} keeps downloading in Ollama. Open the setup again to watch it.`);
+    if (pulls.current) toast(`${pulls.current.name} keeps downloading. The top bar shows it, with Cancel.`);
     window.dispatchEvent(new CustomEvent('observatory:setup-closed'));
   });
 
@@ -578,6 +650,7 @@ export function createSetup({ api, settings, localAi, startTour, goChat }) {
   async function open(at = null) {
     const s = setupOf(settings.current);
     ended = false;
+    keepSkip = s === 'skip';
     path = s === 'skip' ? 'recommended' : s.path;
     const to = at ?? (s === 'skip' || s.state === 'done' || s.state === 'skipped' ? 'welcome' : s.step);
     if (!dlg.open) dlg.showModal();

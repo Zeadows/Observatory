@@ -1,16 +1,23 @@
 // S8a: the curated first models the setup offers. Data only, shipped with the app (Observatory
-// never looks anything up online). Refresh it each release (docs/HANDOFF.md, "S8a": check
-// every tag, size and licence on its ollama.com/library page; Ollama shows the download size).
+// never looks anything up online). Refresh it each release (docs/HANDOFF.md, "S8a model list":
+// open each tag's ollama.com/library page, copy the default download size and context, and
+// update CATALOG_CHECKED).
 //
-// Why these: well-known general-purpose models from Ollama's own library with permissive or
-// widely used licences, in steps of size so each PC gets one that fits on its graphics card.
-// Qwen3 (Apache 2.0) is the backbone because it is strong for its size at every step and has
-// the plainest licence; Llama 3.2 and Gemma 3 add a second choice where they are good at the
-// same size. Sizes are Ollama's download sizes for the default (4-bit) tags.
+// Why these: current general-purpose models from Ollama's own library, in steps of size so
+// every PC gets three that fit: Qwen 3.5 (0.8B to 9B) and Qwen 3.6 27B, Gemma 4 (E2B to 31B),
+// gpt-oss 20B, and Llama 3.2 3B as a small, dependable fallback. Sizes are Ollama's download
+// sizes for the default tag (its default quantisation), so the page says "about". Never a
+// cloud or MLX tag: those don't run on this PC (cloud) or on Windows (MLX).
 //
-// Fields: tag (the Ollama name), name, sizeBytes (download), tier ('light' | 'balanced' |
-// 'best'), cpu (sensible without a graphics card), minVramGb / minRamGb (rough guides shown to
-// the owner; the fit check from chat/fit.js decides), goodFor, about, licence.
+// Licences: only stated where the model's ollama.com page states it (gpt-oss: Apache 2.0).
+// The others say "see the model page" and link it; a licence is never guessed.
+//
+// Fields: tag (the Ollama name), name, sizeBytes (download), context (in words), features,
+// tier (the kind of choice it is: 'light' fast and small, 'balanced' a strong all-rounder,
+// 'best' as good as fits), cpu (its place among the three offered without a graphics card:
+// 'light', 'balanced' or 'alt'; false when it is too slow without one), minRamGb (the computer's
+// memory it wants), goodFor, about (one short line), licence (only when its page states one).
+// The fit check from chat/fit.js decides what fits the graphics card.
 
 const GB = 1e9;
 
@@ -18,59 +25,76 @@ export const CATALOG_CHECKED = '2026-12-09';
 
 export const CATALOG = Object.freeze([
   {
-    tag: 'gemma3:1b', name: 'Gemma 3 1B', sizeBytes: 0.815 * GB, tier: 'light', cpu: true,
-    minVramGb: 2, minRamGb: 4,
+    tag: 'qwen3.5:0.8b', name: 'Qwen 3.5 0.8B', sizeBytes: 1.2 * GB, context: '256K', tier: 'light', cpu: 'light', minRamGb: 4,
+    features: ['vision', 'tools', 'thinking'],
     goodFor: 'Quick questions on almost any PC',
-    about: 'A very small model from Google. Fast even without a graphics card; simple answers only.',
-    licence: 'Gemma Terms of Use (free to use; Google’s use policy applies).',
+    about: 'Tiny and fast, even without a graphics card. Simple answers only.',
   },
   {
-    tag: 'llama3.2:3b', name: 'Llama 3.2 3B', sizeBytes: 2.0 * GB, tier: 'light', cpu: true,
-    minVramGb: 4, minRamGb: 8,
-    goodFor: 'Everyday questions, summaries, short writing',
-    about: 'A small, quick model from Meta. Good for everyday chat; weaker at hard reasoning.',
-    licence: 'Llama 3.2 Community License (free for most uses; Meta’s use policy applies).',
+    tag: 'llama3.2:3b', name: 'Llama 3.2 3B', sizeBytes: 2.0 * GB, context: '128K', tier: 'light', cpu: 'alt', minRamGb: 8,
+    features: ['tools'],
+    goodFor: 'Everyday chat, summaries, short writing',
+    about: 'A small, dependable model from Meta. Weaker at hard reasoning.',
   },
   {
-    tag: 'qwen3:4b', name: 'Qwen3 4B', sizeBytes: 2.5 * GB, tier: 'light', cpu: true,
-    minVramGb: 4, minRamGb: 8,
+    tag: 'qwen3.5:2b', name: 'Qwen 3.5 2B', sizeBytes: 2.7 * GB, context: '256K', tier: 'light', cpu: 'balanced', minRamGb: 8,
+    features: ['vision', 'tools', 'thinking'],
     goodFor: 'Everyday questions, with optional thinking',
-    about: 'A small model from Alibaba that can think step by step before answering.',
-    licence: 'Apache 2.0 (free for any use).',
+    about: 'Small and quick; can look at pictures and think step by step.',
   },
   {
-    tag: 'qwen3:8b', name: 'Qwen3 8B', sizeBytes: 5.2 * GB, tier: 'balanced', cpu: false,
-    minVramGb: 8, minRamGb: 16,
+    tag: 'qwen3.5:4b', name: 'Qwen 3.5 4B', sizeBytes: 3.3 * GB, context: '256K', tier: 'light', cpu: false, minRamGb: 8,
+    features: ['vision', 'tools', 'thinking'],
+    goodFor: 'Everyday questions and light coding help',
+    about: 'A capable small model; usable without a graphics card on a fast PC.',
+  },
+  {
+    tag: 'gemma4:e2b', name: 'Gemma 4 E2B', sizeBytes: 4.6 * GB, context: '128K', tier: 'light', cpu: false, minRamGb: 8,
+    features: ['vision', 'audio', 'tools', 'thinking'],
+    goodFor: 'Quick answers, pictures and sound',
+    about: 'Google’s smallest Gemma 4; also understands pictures and sound.',
+  },
+  {
+    tag: 'qwen3.5:9b', name: 'Qwen 3.5 9B', sizeBytes: 6.6 * GB, context: '256K', tier: 'balanced', cpu: false, minRamGb: 16,
+    features: ['vision', 'tools', 'thinking'],
     goodFor: 'Most things: writing, explaining, coding help',
-    about: 'A strong all-rounder that fits most gaming graphics cards. Can think step by step.',
-    licence: 'Apache 2.0 (free for any use).',
+    about: 'A strong all-rounder that fits most gaming graphics cards.',
   },
   {
-    tag: 'gemma3:12b', name: 'Gemma 3 12B', sizeBytes: 8.1 * GB, tier: 'balanced', cpu: false,
-    minVramGb: 10, minRamGb: 16,
+    tag: 'gemma4:e4b', name: 'Gemma 4 E4B', sizeBytes: 6.6 * GB, context: '128K', tier: 'light', cpu: false, minRamGb: 16,
+    features: ['vision', 'audio', 'tools', 'thinking'],
+    goodFor: 'Fast everyday chat, pictures and sound',
+    about: 'A small, quick Gemma 4; also understands pictures and sound.',
+  },
+  {
+    tag: 'gemma4:12b', name: 'Gemma 4 12B', sizeBytes: 7.7 * GB, context: '256K', tier: 'balanced', cpu: false, minRamGb: 16,
+    features: ['vision', 'tools', 'thinking'],
     goodFor: 'Writing and explaining, many languages',
-    about: 'A capable mid-size model from Google with good writing in many languages.',
-    licence: 'Gemma Terms of Use (free to use; Google’s use policy applies).',
+    about: 'A capable mid-size model from Google; good writing in many languages.',
   },
   {
-    tag: 'qwen3:14b', name: 'Qwen3 14B', sizeBytes: 9.3 * GB, tier: 'best', cpu: false,
-    minVramGb: 12, minRamGb: 16,
-    goodFor: 'Harder questions, longer answers, coding',
-    about: 'Noticeably stronger than the 8B at reasoning and code; needs a 12 GB card or more.',
-    licence: 'Apache 2.0 (free for any use).',
+    tag: 'gpt-oss:20b', name: 'gpt-oss 20B', sizeBytes: 14 * GB, context: '128K', tier: 'best', cpu: false, minRamGb: 16,
+    features: ['tools', 'thinking'],
+    goodFor: 'Reasoning, coding and longer answers (no pictures)',
+    about: 'OpenAI’s open-weight model, built for step-by-step reasoning.',
+    licence: 'Apache 2.0 (as its ollama.com page states).',
   },
   {
-    tag: 'gemma3:27b', name: 'Gemma 3 27B', sizeBytes: 17 * GB, tier: 'best', cpu: false,
-    minVramGb: 20, minRamGb: 32,
+    tag: 'gemma4:26b', name: 'Gemma 4 26B', sizeBytes: 16 * GB, context: '256K', tier: 'best', cpu: false, minRamGb: 32,
+    features: ['vision', 'tools', 'thinking'],
     goodFor: 'High-quality writing and explanation',
-    about: 'Google’s largest Gemma 3. Needs a large graphics card (20 GB or more).',
-    licence: 'Gemma Terms of Use (free to use; Google’s use policy applies).',
+    about: 'A large Gemma 4 for cards with 20 GB or more.',
   },
   {
-    tag: 'qwen3:32b', name: 'Qwen3 32B', sizeBytes: 20 * GB, tier: 'best', cpu: false,
-    minVramGb: 24, minRamGb: 32,
+    tag: 'qwen3.6:27b', name: 'Qwen 3.6 27B', sizeBytes: 18 * GB, context: '256K', tier: 'best', cpu: false, minRamGb: 32,
+    features: ['vision', 'tools', 'thinking'],
+    goodFor: 'Hard questions, long answers, coding',
+    about: 'A large Qwen for 24 GB graphics cards.',
+  },
+  {
+    tag: 'gemma4:31b', name: 'Gemma 4 31B', sizeBytes: 19 * GB, context: '256K', tier: 'best', cpu: false, minRamGb: 32,
+    features: ['vision', 'tools', 'thinking'],
     goodFor: 'The hardest questions this setup offers',
-    about: 'The largest model here. Needs a 24 GB graphics card.',
-    licence: 'Apache 2.0 (free for any use).',
+    about: 'The largest model here; needs a 24 GB graphics card.',
   },
 ]);

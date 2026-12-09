@@ -112,7 +112,9 @@
 //   'setupnote'  an existing user who never ran the setup: the "Quick setup available" notice
 //   'aioff'      Local AI is off (Ollama installed, not running); 'ainone' Ollama not installed;
 //                'aiout' running, started outside Observatory; 'aifail' the last start failed
-//   'pulling'    with 'setupat=model': press the recommended Download (progress halts at 40%)
+//   'pulling'    with 'setupat=model': press Download for the recommended model (progress halts
+//                at 40% until Cancel); add 'pullbar' to close the setup then (the top bar shows it)
+//                and 'reopen' to open it again (it shows the same download, with Cancel)
 //   'paste'      with 'setupat=find': paste a Hugging Face link (shows the Ollama name)
 //   'tour'       with 'setupat=tour': press Start the tour (the first coach mark)
 //   'backupdue'  the weekly backup reminder is due (last backup 9 days ago)
@@ -123,6 +125,7 @@
   const now = Date.now();
   const iso = (ms) => new Date(ms).toISOString();
   let seq = 0;
+  let pullDone = null; // S8a: ends the running mock download as cancelled
   // Zero-padded: padding with 'a' (itself a hex digit) made 0x5 and 0xa5 the same id above ~160 items.
   const hex = (n) => seq.toString(16).padStart(n, '0');
   const chatId = () => { seq += 1; return hex(24); };
@@ -929,7 +932,7 @@
       case 'setup_check': return {
         ollama: { installed: !has('ainone'), path: has('ainone') ? null : 'C:\\Users\\you\\AppData\\Local\\Programs\\Ollama\\ollama.exe', foundBy: has('ainone') ? null : 'install-folder',
           running: localAi.state === 'on', version: localAi.version, owner: localAi.owner },
-        models: { folder: 'C:\\Users\\you\\.ollama\\models', source: 'default', freeBytes: 182e9 },
+        models: { folder: 'C:\\Users\\you\\.ollama\\models', source: 'default', drive: 'C:', freeBytes: 182e9 },
         otherApps: ['LM Studio'], canInstallOllama: false,
       };
       case 'models_pull': {
@@ -938,15 +941,21 @@
         const steps = [{ status: 'pulling manifest' }, ...[10, 25, 40].map((p) => ({ status: 'pulling abc', completed: total * p / 100, total }))];
         if (!has('pulling')) steps.push({ status: 'pulling abc', completed: total, total }, { status: 'success' });
         return new Promise((resolve) => {
+          pullDone = () => resolve({ outcome: 'cancelled', name: a.name });
           let i = 0;
           const tick = () => {
             if (i < steps.length) { ch?.onmessage?.(steps[i]); i += 1; setTimeout(tick, 120); return; }
-            if (!has('pulling')) resolve({ outcome: 'completed', name: a.name });
+            if (!has('pulling')) { pullDone = null; resolve({ outcome: 'completed', name: a.name }); }
           };
           tick();
         });
       }
-      case 'models_pull_cancel': return true;
+      case 'models_pull_cancel': {
+        const done = pullDone;
+        pullDone = null;
+        done?.();
+        return Boolean(done);
+      }
       case 'app_info': return { version: '0.1.0', log_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\logs' };
       case 'log_ui_error': return null;
       case 'upload_add': return addUpload(a);
@@ -1276,7 +1285,9 @@
     // S8a: open the setup at a step ('setupat=model'), then press or type what the flags ask.
     const setupAt = FLAGS.find((f) => f.startsWith('setupat='))?.slice('setupat='.length);
     if (setupAt) later(200, () => window.dispatchEvent(new CustomEvent('observatory:open-setup', { detail: { step: setupAt } })));
-    if (setupAt === 'model' && has('pulling')) later(600, () => document.querySelector('.setup-tier-rec .setup-pull .btn-primary')?.click());
+    if (setupAt === 'model' && has('pulling')) later(600, () => document.querySelector('.setup-pull .btn-primary')?.click());
+    if (setupAt === 'model' && has('pullbar')) later(1400, () => document.querySelector('.setup-dialog .setup-head .btn')?.click());
+    if (setupAt === 'model' && has('reopen')) later(2200, () => window.dispatchEvent(new CustomEvent('observatory:open-setup', { detail: { step: 'model' } })));
     if (setupAt === 'find' && has('paste')) later(600, () => { const i = document.querySelector('.setup-input');
       if (!i) return;
       i.value = 'https://huggingface.co/bartowski/Qwen_Qwen3-8B-GGUF/blob/main/Qwen_Qwen3-8B-Q5_K_M.gguf';

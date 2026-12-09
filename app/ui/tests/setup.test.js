@@ -12,11 +12,13 @@ import { join } from 'node:path';
 import {
   STEPS, setupOf, setupMode, noticeText, visibleSteps, stepFrom, systemRows, pickTiers, modelFit,
   pullButtonText, diskProblem, pullProgressText, localAiView, localAiAnnouncement, backupDue, downloadSize,
+  setupSaveAllowed, profileChoices,
 } from '../js/setup/setupfmt.js';
 import { pullNameFrom, checkPullName, quantFromFile, MAX_NAME_CHARS } from '../js/setup/modelref.js';
 import { CATALOG } from '../js/setup/catalog.js';
 import { LINKS, libraryPage } from '../js/setup/links.js';
 import { TOUR_MARKS } from '../js/setup/tour.js';
+import { createPulls } from '../js/setup/pulls.js';
 import { meterShown } from '../js/chat/context.js';
 
 const ui = fileURLToPath(new URL('..', import.meta.url));
@@ -67,12 +69,30 @@ test('the Ollama step shows only when Ollama is missing or not running', () => {
   assert.ok(visibleSteps({ ollamaReady: true, current: 'ollama' }).includes('ollama'));
 });
 
+test('a setup run by hand keeps setup: "skip" unless it is finished', () => {
+  assert.equal(setupSaveAllowed(true, { state: 'active', step: 'system' }), false);
+  assert.equal(setupSaveAllowed(true, { state: 'paused', step: 'model' }), false);
+  assert.equal(setupSaveAllowed(true, { state: 'skipped', step: 'welcome' }), false);
+  assert.equal(setupSaveAllowed(true, { state: 'done', step: 'done' }), true, 'finishing turns it back on');
+  assert.equal(setupSaveAllowed(false, { state: 'active', step: 'system' }), true);
+  const wizard = read('js/setup/wizard.js');
+  assert.match(wizard, /if \(!setupSaveAllowed\(keepSkip, patch\)\) return/);
+  assert.match(wizard, /keepSkip = s === 'skip';/);
+});
+
+test('the profile list always holds the current profile', () => {
+  const ids = (path, mode) => profileChoices(path, mode).map(([id]) => id);
+  assert.deepEqual(ids('recommended', 'chat'), ['chat']);
+  assert.deepEqual(ids('recommended', 'developer'), ['chat', 'developer'], 'never a blank choice');
+  assert.deepEqual(ids('custom', 'chat'), ['chat', 'developer']);
+});
+
 // ---- the system check -----------------------------------------------------------------------
 
 const gpu = (gib, used = 0.6) => ({ state: 'running', name: 'NVIDIA GeForce RTX 4070', memory_total_bytes: gib * GIB, memory_used_bytes: used * GIB });
 const check = (o = {}) => ({
   ollama: { installed: true, path: 'C:\\Users\\a\\AppData\\Local\\Programs\\Ollama\\ollama.exe', running: true, version: '0.12.3', owner: 'observatory', ...o },
-  models: { folder: 'C:\\Users\\a\\.ollama\\models', source: 'default', freeBytes: 120e9 },
+  models: { folder: 'C:\\Users\\a\\.ollama\\models', source: 'default', drive: 'C:', freeBytes: 120e9 },
   otherApps: [],
 });
 
@@ -82,7 +102,10 @@ test('the system check says each fact in plain words', () => {
   assert.deepEqual(rows.map((r) => r.id), ['memory', 'gpu', 'disk', 'installed', 'running', 'others']);
   assert.equal(by.memory.value, '32 GB of memory (RAM)');
   assert.equal(by.gpu.value, 'NVIDIA GeForce RTX 4070, 12 GB of video memory');
-  assert.equal(by.disk.value, '120.0 GB free on the drive with Ollama’s models (C:\\Users\\a\\.ollama\\models)');
+  assert.equal(by.disk.value, '120.0 GB free on drive C: (Ollama’s models folder: C:\\Users\\a\\.ollama\\models)');
+  // Which drive and why: OLLAMA_MODELS when it is set.
+  const moved = systemRows({}, { ...check(), models: { folder: 'D:\\ai', source: 'ollama-models', drive: 'D:', freeBytes: 50e9 } });
+  assert.equal(moved.find((r) => r.id === 'disk').value, '50.0 GB free on drive D: (Ollama’s models folder, set by OLLAMA_MODELS: D:\\ai)');
   assert.match(by.installed.value, /^Yes \(C:\\Users/);
   assert.equal(by.running.value, 'Yes, version 0.12.3');
   assert.equal(by.others.value, 'None found');
@@ -115,8 +138,8 @@ test('no NVIDIA card, Ollama missing, little room: each says so clearly', () => 
 
 // ---- picking models ------------------------------------------------------------------------
 
-test('the curated list is well-formed: valid names, sizes, tiers and licences', () => {
-  assert.ok(CATALOG.length >= 6);
+test('the curated list is well-formed: valid names, sizes, tiers, no cloud or MLX, no guessed licence', () => {
+  assert.ok(CATALOG.length >= 9);
   const tags = new Set();
   for (const m of CATALOG) {
     assert.equal(checkPullName(m.tag).ok, true, m.tag);
@@ -124,44 +147,88 @@ test('the curated list is well-formed: valid names, sizes, tiers and licences', 
     tags.add(m.tag);
     assert.ok(['light', 'balanced', 'best'].includes(m.tier), m.tag);
     assert.ok(m.sizeBytes > 1e8 && m.sizeBytes < 50e9, m.tag);
-    for (const k of ['name', 'goodFor', 'about', 'licence']) assert.ok(typeof m[k] === 'string' && m[k].length > 3, `${m.tag} ${k}`);
-    assert.ok(m.minVramGb > 0 && m.minRamGb > 0, m.tag);
-    assert.ok(!/cloud/i.test(m.tag));
+    for (const k of ['name', 'goodFor', 'about', 'context']) assert.ok(typeof m[k] === 'string' && m[k].length > 2, `${m.tag} ${k}`);
+    assert.ok(Array.isArray(m.features) && m.features.length, m.tag);
+    assert.ok(m.minRamGb > 0, m.tag);
+    assert.ok([false, 'light', 'balanced', 'alt'].includes(m.cpu), m.tag);
+    assert.ok(!/cloud|mlx/i.test(m.tag), `never a cloud or MLX tag: ${m.tag}`);
+    assert.ok(libraryPage(m.tag), `${m.tag} has a model page to link`);
   }
+  // A licence only where the model's page states one (checked 2026-12-09: gpt-oss only).
+  assert.deepEqual(CATALOG.filter((m) => m.licence).map((m) => m.tag), ['gpt-oss:20b']);
   for (const tier of ['light', 'balanced', 'best']) assert.ok(CATALOG.some((m) => m.tier === tier), tier);
-  assert.ok(CATALOG.some((m) => m.cpu), 'a CPU-only choice');
+  for (const role of ['light', 'balanced', 'alt']) assert.equal(CATALOG.filter((m) => m.cpu === role).length, 1, role);
 });
 
-test('tiers follow the graphics card: 8 GB, 12 GB, 24 GB, and none', () => {
-  const tagsOf = (p) => Object.fromEntries(p.tiers.map((t) => [t.id, t.model.tag]));
+test('three tiers follow the graphics card, Balanced in the middle and recommended', () => {
+  const tagsOf = (p) => p.tiers.map((t) => `${t.id}=${t.model.tag}`);
+  // A 10 GB card (with other models loaded now: judged on the whole card).
+  const ten = pickTiers(CATALOG, { gpu: gpu(10, 7.2), ramBytes: 32 * GIB });
+  assert.equal(ten.cpuOnly, false);
+  assert.deepEqual(tagsOf(ten), ['light=gemma4:e4b', 'balanced=qwen3.5:9b', 'best=gemma4:12b']);
+  assert.equal(ten.recommended, 'qwen3.5:9b');
+  for (const t of ten.tiers) assert.equal(t.fit.level, 'fits', t.model.tag);
   const eight = pickTiers(CATALOG, { gpu: gpu(8), ramBytes: 16 * GIB });
-  assert.equal(eight.cpuOnly, false);
-  assert.deepEqual(tagsOf(eight), { light: 'qwen3:4b', balanced: 'qwen3:8b' }, 'nothing bigger fits 8 GB');
-  assert.equal(eight.recommended, 'qwen3:8b');
-  const twelve = pickTiers(CATALOG, { gpu: gpu(12), ramBytes: 32 * GIB });
-  assert.deepEqual(tagsOf(twelve), { light: 'qwen3:4b', balanced: 'gemma3:12b', best: 'qwen3:14b' });
+  assert.deepEqual(tagsOf(eight), ['light=qwen3.5:4b', 'balanced=gemma4:e2b', 'best=qwen3.5:9b']);
+  const sixteen = pickTiers(CATALOG, { gpu: gpu(16), ramBytes: 32 * GIB });
+  assert.deepEqual(tagsOf(sixteen), ['light=gemma4:e4b', 'balanced=gemma4:12b', 'best=gpt-oss:20b']);
   const big = pickTiers(CATALOG, { gpu: gpu(24), ramBytes: 64 * GIB });
-  assert.equal(tagsOf(big).best, 'qwen3:32b', 'the largest model fits a 24 GB card');
-  for (const t of big.tiers) assert.equal(t.fit.level, 'fits', t.model.tag);
-  // No NVIDIA card: one CPU-only choice by the computer's memory.
+  assert.equal(big.tiers.at(-1).model.tag, 'gemma4:31b', 'the largest model fits a 24 GB card');
+  // The computer's memory limits too: 16 GB of RAM keeps the 32 GB models out.
+  assert.ok(pickTiers(CATALOG, { gpu: gpu(24), ramBytes: 16 * GIB }).tiers.every((t) => t.model.minRamGb <= 16));
+  // A small card: still the smallest choices, the balanced one recommended.
+  const four = pickTiers(CATALOG, { gpu: gpu(4), ramBytes: 16 * GIB });
+  assert.deepEqual(tagsOf(four), ['light=qwen3.5:0.8b', 'balanced=llama3.2:3b', 'best=qwen3.5:2b']);
+  assert.equal(four.recommended, 'llama3.2:3b');
+  // No NVIDIA card: the three CPU picks, as the memory allows.
   const cpu16 = pickTiers(CATALOG, { gpu: { state: 'unavailable' }, ramBytes: 16 * GIB });
   assert.equal(cpu16.cpuOnly, true);
-  assert.deepEqual(cpu16.tiers.map((t) => [t.id, t.model.tag]), [['cpu', 'qwen3:4b']]);
+  assert.deepEqual(tagsOf(cpu16), ['light=qwen3.5:0.8b', 'balanced=qwen3.5:2b', 'alt=llama3.2:3b']);
+  assert.equal(cpu16.recommended, 'qwen3.5:2b');
   const cpu4 = pickTiers(CATALOG, { gpu: null, ramBytes: 4 * GIB });
-  assert.equal(cpu4.recommended, 'gemma3:1b');
-  // A small card: only light models.
-  const four = pickTiers(CATALOG, { gpu: gpu(4), ramBytes: 16 * GIB });
-  assert.equal(four.tiers.some((t) => t.id === 'balanced'), false);
+  assert.deepEqual(tagsOf(cpu4), ['light=qwen3.5:0.8b']);
+  assert.equal(cpu4.recommended, 'qwen3.5:0.8b');
   assert.equal(modelFit(CATALOG[0], null), null);
 });
 
 test('the download button says who downloads how much from where', () => {
-  const qwen = CATALOG.find((m) => m.tag === 'qwen3:8b');
-  assert.equal(pullButtonText(qwen), 'Download: Ollama will download about 5.2 GB from ollama.com');
+  const qwen = CATALOG.find((m) => m.tag === 'qwen3.5:9b');
+  assert.equal(pullButtonText(qwen), 'Download: Ollama will download about 6.6 GB from ollama.com');
   assert.equal(downloadSize(815e6), '815 MB');
   assert.equal(diskProblem(qwen, 100e9), null);
   assert.equal(diskProblem(qwen, null), null, 'unknown: the core checks again');
-  assert.match(diskProblem(qwen, 5.5e9), /^Not enough free space: Qwen3 8B needs about 5\.2 GB plus 1 GB to spare, and the drive has 5\.5 GB free\.$/);
+  assert.match(diskProblem(qwen, 7e9), /^Not enough free space: Qwen 3\.5 9B needs about 6\.6 GB plus 1 GB to spare, and the drive has 7\.0 GB free\.$/);
+});
+
+test('the shared download: one at a time, progress for every listener, Cancel from anywhere', async () => {
+  const sent = [];
+  let finish = null;
+  let cancelled = 0;
+  const api = {
+    modelsPull: (name, size, onEvent) => new Promise((resolve) => {
+      sent.push([name, size]);
+      onEvent({ status: 'pulling abc', completed: 1e9, total: 4e9 });
+      finish = resolve;
+    }),
+    modelsPullCancel: async () => { cancelled += 1; finish?.({ outcome: 'cancelled', name: sent.at(-1)[0] }); return true; },
+  };
+  const events = [];
+  globalThis.window ??= { dispatchEvent() {} };
+  const pulls = createPulls(api);
+  pulls.onChange((cur) => events.push(cur ? `${cur.name} ${cur.view.pct}` : 'none'));
+  const ends = [];
+  pulls.onEnd((r, err) => ends.push([r?.outcome ?? null, err ? String(err.message) : null]));
+  const run = pulls.start('qwen3.5:9b', 6.6e9);
+  assert.equal(pulls.current.name, 'qwen3.5:9b');
+  assert.equal(pulls.current.view.pct, 25, 'a setup opened again sees how far it is');
+  await assert.rejects(pulls.start('gemma4:12b', 7.7e9), /qwen3\.5:9b is still downloading/);
+  await pulls.cancel();
+  assert.deepEqual(await run, { outcome: 'cancelled', name: 'qwen3.5:9b' });
+  assert.equal(pulls.current, null);
+  assert.equal(cancelled, 1);
+  assert.deepEqual(sent, [['qwen3.5:9b', 6.6e9]]);
+  assert.deepEqual(events, ['qwen3.5:9b null', 'qwen3.5:9b 25', 'none']);
+  assert.deepEqual(ends, [['cancelled', null]]);
 });
 
 test('download progress in plain words', () => {
@@ -272,7 +339,7 @@ test('the context meter hides when there is nothing to measure', () => {
 
 // ---- page rules --------------------------------------------------------------------------------
 
-const NEW_FILES = ['setup/links.js', 'setup/catalog.js', 'setup/modelref.js', 'setup/setupfmt.js', 'setup/wizard.js', 'setup/tour.js',
+const NEW_FILES = ['setup/links.js', 'setup/catalog.js', 'setup/modelref.js', 'setup/setupfmt.js', 'setup/pulls.js', 'setup/wizard.js', 'setup/tour.js',
   'setup/notices.js', 'localai.js', 'settings/localaicard.js'];
 
 test('every outside address is in links.js, and each opens only through the core', () => {

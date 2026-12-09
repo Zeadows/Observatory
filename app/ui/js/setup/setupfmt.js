@@ -2,7 +2,7 @@
 // which steps it shows, the system check's rows, which curated models fit this PC, and the
 // words for each Local AI state. Pure: runs under `node --test`.
 
-import { fitCheck, gpuMemory, OLLAMA_CONTEXT } from '../chat/fit.js';
+import { fitCheck, gpuMemory, OLLAMA_CONTEXT, ROUGH_KV_PER_TOKEN, WORKING_ALLOWANCE } from '../chat/fit.js';
 
 export const STEPS = ['welcome', 'system', 'ollama', 'model', 'find', 'prefs', 'tour', 'done'];
 
@@ -31,6 +31,25 @@ export function setupOf(settings) {
     path: o.path === 'custom' ? 'custom' : 'recommended',
     noticeDismissed: o.noticeDismissed === true,
   };
+}
+
+/**
+ * Whether the setup may save its progress. When it was opened by hand while `setup` is "skip"
+ * (`skipAtOpen`), only finishing it does: the skip stays otherwise, so it never opens or shows
+ * its notice by itself.
+ */
+export function setupSaveAllowed(skipAtOpen, patch) {
+  return !skipAtOpen || patch?.state === 'done';
+}
+
+/**
+ * The permission profiles the Preferences step offers: Chat Only always; Coding on the Custom
+ * path, and whenever it is already the setting (so the list never shows a blank choice).
+ */
+export function profileChoices(path, mode) {
+  const list = [['chat', 'Chat Only (recommended): the model sees only what you type and attach']];
+  if (path === 'custom' || mode === 'developer') list.push(['developer', 'Coding: may read folders you allow (Developer mode)']);
+  return list;
 }
 
 /**
@@ -116,10 +135,13 @@ export function systemRows(snapshot, check) {
   }
   const free = check?.models?.freeBytes;
   const folder = check?.models?.folder;
+  const drive = typeof check?.models?.drive === 'string' && check.models.drive ? `drive ${check.models.drive}` : 'the drive';
+  // Which folder and why: the one Ollama really downloads into.
+  const why = check?.models?.source === 'ollama-models' ? 'Ollama’s models folder, set by OLLAMA_MODELS' : 'Ollama’s models folder';
   rows.push({
     id: 'disk', label: 'Free disk space',
     value: positive(free)
-      ? `${downloadSize(free)} free on the drive with Ollama’s models${folder ? ` (${folder})` : ''}`
+      ? `${downloadSize(free)} free on ${drive} (${why}${folder ? `: ${folder}` : ''})`
       : folder ? `Can’t tell how much space is free for ${folder}` : 'Can’t tell where Ollama keeps its models',
     state: !positive(free) ? 'unknown' : free < 10e9 ? 'warn' : 'ok',
   });
@@ -149,43 +171,74 @@ export function systemRows(snapshot, check) {
 
 export const TIER_TITLES = {
   light: 'Fast and light',
-  balanced: 'Balanced (recommended)',
+  balanced: 'Balanced',
   best: 'Best quality that fits',
-  cpu: 'Runs without a graphics card',
+  alt: 'A dependable alternative',
 };
 
 const context = { tokens: OLLAMA_CONTEXT, source: 'Ollama’s default', assumed: true };
 
+/**
+ * The graphics card as the setup judges it: its whole memory, as if nothing else were loaded
+ * (models loaded now are unloaded again after a few minutes; the model picker uses what is
+ * free right now). Null without a card reading.
+ */
+function wholeCard(gpu) {
+  return gpu ? gpuMemory({ ...gpu, memory_used_bytes: 0 }) : null;
+}
+
 /** The fit of one catalogue model on this PC's graphics card, or null without a card. */
 export function modelFit(model, gpu) {
-  const memory = gpuMemory(gpu);
+  const memory = wholeCard(gpu);
   return memory ? fitCheck({ size: model.sizeBytes, context, memory }) : null;
 }
 
+/** "Balanced" leaves this share of the card for a longer chat (a bigger context). */
+export const BALANCED_SHARE = 0.75;
+
 /**
- * The tiers to offer: [{ id, model, fit }], best first only where something fits, and
- * `recommended` (a tag). Without an NVIDIA card (no memory reading), one CPU-only choice by
- * the computer's memory. `gpu` is the telemetry sample's `gpu`; `ramBytes` its total memory.
+ * The three choices to offer: { cpuOnly, tiers: [{ id, model, fit }], recommended } with the
+ * tiers in the order shown (light, balanced in the middle, best or alt) and `recommended` the
+ * balanced one's tag (it is pre-selected). `gpu` is the telemetry sample's `gpu`; `ramBytes`
+ * its total memory.
+ *
+ * With a graphics card: of the models that fit it (and the computer's memory), Best is the
+ * largest; Balanced the largest that still leaves a quarter of the card free, preferring an
+ * all-rounder over a light model; Light the largest light model no bigger than Balanced.
+ * Without one (no NVIDIA reading): the catalogue's three CPU picks that the memory allows.
  */
 export function pickTiers(catalog, { gpu, ramBytes }) {
   const ram = positive(ramBytes) ? ramBytes : 8 * GIB;
   const enoughRam = (m) => m.minRamGb * GIB * 0.95 <= ram;
-  if (!gpuMemory(gpu)) {
-    const cpu = catalog.filter((m) => m.cpu && enoughRam(m)).sort((a, b) => b.sizeBytes - a.sizeBytes);
-    const pick = cpu[0] ?? catalog.filter((m) => m.cpu).sort((a, b) => a.sizeBytes - b.sizeBytes)[0];
-    return { cpuOnly: true, tiers: pick ? [{ id: 'cpu', model: pick, fit: null }] : [], recommended: pick?.tag ?? null };
+  const card = wholeCard(gpu);
+  if (!card) {
+    const role = (r) => catalog.find((m) => m.cpu === r && enoughRam(m)) ?? null;
+    const picks = [['light', role('light')], ['balanced', role('balanced')], ['alt', role('alt')]].filter(([, m]) => m);
+    const tiers = picks.map(([id, model]) => ({ id, model, fit: null }));
+    // Too little memory for any: the smallest CPU pick, so there is always one choice.
+    if (!tiers.length) {
+      const small = catalog.filter((m) => m.cpu).sort((a, b) => a.sizeBytes - b.sizeBytes)[0];
+      if (small) tiers.push({ id: 'light', model: small, fit: null });
+    }
+    const rec = tiers.find((t) => t.id === 'balanced') ?? tiers[0];
+    return { cpuOnly: true, tiers, recommended: rec?.model.tag ?? null };
   }
-  const fits = (m) => modelFit(m, gpu)?.level === 'fits' && enoughRam(m);
-  const bySizeDown = (list) => [...list].sort((a, b) => b.sizeBytes - a.sizeBytes);
-  const light = catalog.filter((m) => m.tier === 'light' && m.cpu).sort((a, b) => b.sizeBytes - a.sizeBytes)
-    .find((m) => fits(m) && m.sizeBytes <= 3e9) ?? catalog.filter((m) => m.tier === 'light')[0];
-  const balanced = bySizeDown(catalog.filter((m) => m.tier === 'balanced')).find(fits) ?? null;
-  const bestPick = bySizeDown(catalog.filter((m) => m.tier === 'best')).find(fits) ?? null;
+  const need = (m) => fitCheck({ size: m.sizeBytes, context, memory: card });
+  const fitting = catalog
+    .filter((m) => need(m)?.level === 'fits' && enoughRam(m))
+    .sort((a, b) => b.sizeBytes - a.sizeBytes); // stable: equal sizes keep the catalogue order
+  const best = fitting[0] ?? null;
+  // The memory a model needs at Ollama's default context, as the fit check counts it.
+  const needBytes = (m) => m.sizeBytes + ROUGH_KV_PER_TOKEN * OLLAMA_CONTEXT + WORKING_ALLOWANCE;
+  const roomy = (m) => m !== best && needBytes(m) <= card.total * BALANCED_SHARE;
+  const balanced = fitting.find((m) => roomy(m) && m.tier !== 'light') ?? fitting.find(roomy) ?? null;
+  const top = balanced ?? best;
+  const light = fitting.find((m) => m.tier === 'light' && m !== best && m !== balanced && top && m.sizeBytes <= top.sizeBytes) ?? null;
   const tiers = [];
   if (light) tiers.push({ id: 'light', model: light, fit: modelFit(light, gpu) });
   if (balanced) tiers.push({ id: 'balanced', model: balanced, fit: modelFit(balanced, gpu) });
-  if (bestPick) tiers.push({ id: 'best', model: bestPick, fit: modelFit(bestPick, gpu) });
-  return { cpuOnly: false, tiers, recommended: (balanced ?? light)?.tag ?? null };
+  if (best) tiers.push({ id: 'best', model: best, fit: modelFit(best, gpu) });
+  return { cpuOnly: false, tiers, recommended: (balanced ?? best ?? light)?.tag ?? null };
 }
 
 /** The Download button's words: who downloads what, from where. */

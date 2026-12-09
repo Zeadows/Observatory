@@ -19,6 +19,7 @@ import { plainError } from './errorfmt.js';
 import { syncErrorDetails } from './errorview.js';
 import { createLocalAi, mountLocalAiButton } from './localai.js';
 import { createSetup } from './setup/wizard.js';
+import { createPulls, mountPullIndicator } from './setup/pulls.js';
 import { runTour } from './setup/tour.js';
 import { setupMode } from './setup/setupfmt.js';
 import { startSetupNotice, startBackupReminder } from './setup/notices.js';
@@ -89,10 +90,14 @@ async function start() {
   });
   mountLocalAiButton(document.querySelector('#local-ai'), localAi);
   localAi.refresh();
+  // The running model download, shared by the setup and the top bar (Cancel works from both).
+  const pulls = createPulls(settings.api);
+  mountPullIndicator(document.querySelector('#pull-indicator'), pulls, { setupOpen: () => setup?.isOpen() ?? false });
   setup = createSetup({
     api: settings.api,
     settings,
     localAi,
+    pulls,
     startTour: () => runTour({ navigate }),
     // "Try your first message": Chat, with a suggested message in the box (not sent).
     goChat: (prompt) => navigate('chat', () => {

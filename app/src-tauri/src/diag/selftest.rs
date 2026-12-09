@@ -343,7 +343,7 @@ impl ChatSelfTest {
 
     /// S8a: the setup step (`js/selftest-setup.js`): the system check showed Ollama running,
     /// the Local AI control said so, and the download went to the fake as one `/api/pull` of
-    /// [`SETUP_PULL`] whose progress the page showed.
+    /// [`SETUP_PULL`] whose progress the page showed, in the setup and in the top bar.
     fn verify_setup(&self, report: &PageReport, problems: &mut Vec<String>) {
         let Some(setup) = report.setup.as_ref() else {
             return problems.push("the page did not report the setup step".to_owned());
@@ -361,6 +361,11 @@ impl ChatSelfTest {
         }
         if setup["progressSeen"] != true || setup["pulled"] != true {
             problems.push(format!("the download was not shown to the end: {setup}"));
+        }
+        if setup["indicatorSeen"] != true {
+            problems.push(format!(
+                "the top bar's download line (with Cancel) was not shown: {setup}"
+            ));
         }
         let pulls: Vec<Value> = self
             ._fake

@@ -239,20 +239,37 @@
 .setup-ollama { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: flex-start; }
 .setup-ollama .setup-steps { flex-basis: 100%; }
 .setup-status { margin: 0; color: var(--text-2); }
-.setup-tiers { display: grid; gap: var(--s3); grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
-.setup-tier { border: 1px solid var(--border-strong); border-radius: var(--r); padding: var(--s3); display: flex; flex-direction: column; gap: var(--s2); background: var(--surface); }
-.setup-tier-rec { border-color: var(--accent); }
-.setup-tier-title { margin: 0; font: 600 var(--t-md) var(--font-display); }
-.setup-tier-name { margin: 0; display: flex; gap: var(--s2); align-items: baseline; flex-wrap: wrap; }
+.setup-tiers { display: grid; gap: var(--s2); grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+.setup-tier { border: 1px solid var(--border-strong); border-radius: var(--r); padding: var(--s2) var(--s3); display: flex; flex-direction: column; gap: var(--s1); background: var(--surface); }
+.setup-tier-on { border-color: var(--accent); background: var(--accent-soft); }
+.setup-tier:focus-within { box-shadow: var(--focus); }
+.setup-tier-pick { display: grid; grid-template-columns: auto 1fr; column-gap: var(--s2); row-gap: 2px; cursor: pointer; }
+.setup-tier-radio { grid-row: 1 / span 3; align-self: start; margin: 3px 0 0; accent-color: var(--accent); }
+.setup-tier-radio:focus-visible { outline: none; }
+.setup-tier-head { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.setup-tier-title { font: 600 var(--t-sm) var(--font-display); color: var(--text-2); }
+.setup-rec { font-size: var(--t-xs); font-weight: 600; padding: 0 6px; border-radius: 999px; color: var(--accent); border: 1px solid currentColor; }
+.setup-tier-name { display: flex; gap: var(--s2); align-items: baseline; flex-wrap: wrap; }
 .setup-tag { font: 500 var(--t-xs) var(--font-mono); padding: 1px 6px; border-radius: 4px; background: var(--surface-3); }
+.setup-tier-lines { grid-column: 2; display: grid; gap: 1px; color: var(--text-2); font-size: var(--t-sm); }
+.setup-more { font-size: var(--t-sm); color: var(--text-2); padding-left: calc(13px + var(--s2)); }
+.setup-more summary { cursor: pointer; color: var(--accent); width: max-content; }
+.setup-more summary:focus-visible { outline: none; box-shadow: var(--focus); border-radius: 4px; }
+.setup-more[open] { display: grid; gap: var(--s1); }
+.setup-more-line { font-size: var(--t-sm); }
 .setup-facts { margin: 0; padding-left: 1.1em; display: grid; gap: var(--s1); color: var(--text-2); font-size: var(--t-sm); }
 .setup-fit-fits { color: var(--ok); }
 .setup-fit-tight { color: var(--warn); }
 .setup-fit-no { color: var(--bad); }
-.setup-pull { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; margin-top: auto; }
+.setup-pull { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
 .setup-pull .btn { white-space: normal; text-align: left; }
 .setup-bar { flex: 1 1 100%; height: 8px; accent-color: var(--accent); }
 .setup-bar[hidden], .setup-pull .btn[hidden] { display: none; }
+/* S8a: the running download in the top bar, beside the Local AI control */
+.pull-indicator { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--t-sm); color: var(--text-2); }
+.pull-indicator[hidden] { display: none; }
+.pull-indicator-bar { width: 72px; height: 6px; accent-color: var(--accent); }
+.pull-indicator-text { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .setup-pull-text { flex: 1 1 auto; font-size: var(--t-sm); color: var(--text-2); }
 .setup-links { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .setup-form { display: grid; gap: var(--s3); }

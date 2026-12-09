@@ -1,7 +1,8 @@
 // S8a: the chat self-test's setup step. Through the real UI: the Local AI control in the top
 // bar, the setup's system check (the fake Ollama answers, so it shows as running, started
 // outside Observatory), and a download from "Find your own model": the name is pasted, the
-// Download button pressed, the progress shown to the end. The core checks the fake got exactly
+// Download button pressed, the progress shown to the end (in the setup and in the top bar's
+// download line, which has Cancel). The core checks the fake got exactly
 // one `/api/pull` of that name (diag/selftest.rs `verify_setup`). Nothing is started: the
 // self-test's Local AI can't start programs.
 
@@ -9,7 +10,7 @@
 const PULL = 'selftest/tiny:1b';
 
 export async function runSetupSelftest({ waitFor }) {
-  const out = { rows: {}, localAi: null, progressSeen: false, pulled: false };
+  const out = { rows: {}, localAi: null, progressSeen: false, indicatorSeen: false, pulled: false };
   try {
     const control = await waitFor('the Local AI control', () => {
       const b = document.querySelector('#local-ai');
@@ -29,7 +30,9 @@ export async function runSetupSelftest({ waitFor }) {
     button.click();
     const text = document.querySelector('.setup-dialog .setup-ref-pull .setup-pull-text');
     await waitFor('the download to finish', () => {
-      if (/^Downloading… /.test(text.textContent)) out.progressSeen = true;
+      if (/Downloading… /.test(text.textContent)) out.progressSeen = true;
+      const bar = document.querySelector('#pull-indicator');
+      if (bar && !bar.hidden && bar.querySelector('button')?.textContent === 'Cancel') out.indicatorSeen = true;
       return text.textContent === `${PULL} is ready.`;
     });
     out.pulled = true;
