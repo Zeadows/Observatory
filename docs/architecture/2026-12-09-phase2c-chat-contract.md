@@ -117,7 +117,8 @@ when its JSON type matches the default):
 
 Stored at `<app data dir>/settings.json` as `{ "version": 1, ...keys }`, written atomically.
 Unknown keys in the file are kept on disk but not returned. A damaged file reads as defaults and
-is renamed to `settings.damaged.json` on the next save.
+is renamed to `settings.damaged.json` on the next save. **S1a:** replaced by a timestamped copy
+that is never overwritten; see "S1a: storage integrity" at the end.
 
 ### Commands
 
@@ -453,3 +454,81 @@ The model picker's fit check uses it for the KV-cache estimate.
   loads a model.
 - The Monitor's "Loaded models" card calls `models_loaded` every 5 s, only while the Monitor is
   shown and the window is visible.
+
+## S1a: storage integrity (added 2026-12-09)
+
+**Scope:** review item F1, durable writes, the version guard, settings robustness, damaged-file
+visibility and D12. Code: `crates/observatory-chats/src/{local_v1,store,settings,uploads,
+uploads_import,fault}.rs`, `app/src-tauri/src/chat/{request_record,request_body,bridge}.rs`,
+`chat/service/{turn,extras,mod}.rs`, `settings/service.rs`. Page: `app/ui/js/chat/{sentfmt,
+sentview,stream,turns,view}.js`, `app/ui/js/settings/{datahealth,datahealthfmt}.js`.
+
+### Compact `request` (F1)
+
+New replies no longer store `request.messages`, a copy of every earlier message that made a
+chat file grow with the square of its length. They store this instead:
+
+```
+history: { count, fingerprint: "fnv1a64:<16 hex>",
+           listed: [{ index, id, role, chars, ... }] }   // the `messages` entry shape, plus index
+```
+
+- `count` is the number of messages before the reply. `fingerprint` hashes each message's id,
+  role and the content actually sent (`-` when skipped), plus its image count. `listed` keeps
+  the entries after the last assistant message only (this turn's user message), each with its
+  position. `version` stays 1; the change is additive.
+- `chat_request_body` rebuilds the conversation from the chat file as before and now also
+  returns `messages` (the full list in the old entry shape, `listed` entries winning where the
+  ids match), `messagesLeftOut` and `messagesFrom: "rebuilt" | "stored"`. When the chat's
+  message count or fingerprint no longer matches, `exact` is false with a note ("The chat had N
+  messages before this reply when it was sent, and has M now.", or "…has changed since it was
+  sent…").
+- Records written before S1a (with `messages`) are shown and checked as before
+  (`messagesFrom: "stored"`).
+- Trimming the oldest messages to stay under 256 KB is one pass, with the same result as before.
+- A synthetic 3,000-message chat is 8.3 MiB (it was quadratic before) and opens in under 0.5 s
+  in a debug build.
+
+### Stream (added)
+
+`{ type: "save_failed", reason, message }`: the reply was written but could not be saved (disk
+full, access denied, a read-only chat). `reason` is plain English, for example "This reply
+could not be saved: the disk is full (…). Free some space…". `message` is the reply as it
+would have been stored. The page keeps it on screen with "Not saved: copy it before you leave
+this chat" and the reason.
+
+### Commands (added)
+
+| Command | Args | Returns |
+|---|---|---|
+| `chats_damaged` | none | `{ folder, damagedFolder, files: [{ file, reason, bytes, modified }] }`: chat files that could not be read (damaged, too big, id mismatch), so they are missing from the list. Chats from a newer version are not here; they are listed, read-only |
+| `chat_move_aside` | `{ file }` (a name from `chats_damaged`) | `{ path, folder }`. Moves the file into `chats/damaged/` under an unused name; nothing is deleted. Refused for a file that reads as a chat, or a name that is not a plain chat file name. The page asks first |
+
+Both folders are inside the app data dir, so `open_folder` accepts them (Show folder).
+
+### Version guard (added fields)
+
+- A chat, settings file or upload description whose `version` is a number above what this
+  build knows is opened **read-only**. It is read and shown; every change is refused with
+  "This chat was saved by a newer version of Observatory (format N; …), so it is open read-only
+  and nothing in it is changed."; its bytes are never rewritten. An import from LOCAL copies it
+  verbatim. A missing `version` counts as known.
+- `chats_list` summaries gain `read_only: true`, and `chat_get` gains `readOnly: "<reason>"`
+  next to `chat`/`busy`/`asking`, each only when it applies. The page shows a banner.
+- `settings_get` gains `fileState: { readOnly, problem, setAside, folder }`, only when the
+  settings file is not fine (newer, damaged or the wrong shape). Settings › Data shows it.
+
+### Files and start-up
+
+- Every save writes a temp file, `sync_all`s it, then renames it over the old file (on Windows
+  `MoveFileExW` with write-through; the folder itself is not synced there).
+- Unknown keys are kept on every round trip. Chat, settings and upload reads accept a UTF-8 BOM,
+  which is never written. LOCAL v1 encoding, decoding and version checks live in
+  `crates/observatory-chats/src/local_v1.rs` (D12).
+- A damaged or wrong-shape `settings.json` is copied to
+  `settings.damaged-<YYYYMMDDTHHMMSS-mmmZ>.json` (`-2`, `-3`… if taken) before it is replaced.
+  Copies are never overwritten.
+- At start-up, temp files (`<name>.<8 hex>.tmp`) older than 60 s are removed from the data,
+  chats, uploads and exports folders. Upload data files with no description (a cut-short import
+  or attach) older than 60 s are moved to `uploads/orphans/`, and an import no longer treats a
+  data file without its description as already copied. The log gives counts, never full paths.

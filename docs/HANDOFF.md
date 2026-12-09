@@ -32,6 +32,21 @@ backup/restore/migration tests pass; new crates (e.g. tauri-plugin-single-instan
 review and the owner's approval; report every requirement as PASS/FAIL/BLOCKED/NOT TESTED
 with evidence.
 
+**S1a storage integrity (2026-12-09, branch `worktree-agent-aebe91477d1e90d66`, not merged).**
+Request records are now compact (`request.history: {count, fingerprint, listed}` instead of a
+copy of every earlier message; "What was sent" rebuilds the list from the chat file, and old
+records still show). A synthetic 3,000-message chat is 8.3 MiB and opens in under 0.5 s
+(debug). Saves `sync_all` before the rename; start-up removes stale temp files and moves
+orphaned upload data aside. Newer-version chats, settings and uploads open read-only and are
+never rewritten. Settings accept a BOM, and a damaged or wrong-shape settings file is copied
+to `settings.damaged-<time>.json` first. New commands `chats_damaged` and `chat_move_aside`
+feed Settings › Data › "Files that need attention"; a failed save sends `save_failed` to the
+page. LOCAL v1 encoding is in `crates/observatory-chats/src/local_v1.rs` (D12). Contract:
+the "S1a" section of `docs/architecture/2026-12-09-phase2c-chat-contract.md`. Follow-ups: the
+system prompt and tool definitions are still stored in every record (linear, not quadratic);
+the folder is not fsynced on Windows; the new Settings card has not been looked at in a
+real window.
+
 
 **2026-12-09: unified app under way.** The owner approved the unified architecture (Tauri 2,
 vanilla JS with no build step, Rust backend, localhost-only Ollama, read-only GPU telemetry)
