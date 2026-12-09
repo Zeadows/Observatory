@@ -1,6 +1,6 @@
 // S8a: Settings › General › Local AI (the On/Off control, "Start local AI when Observatory
 // opens", "Stop local AI when Observatory closes", S8b's "Allow an unsigned Ollama", Run setup
-// again, Find your own model) and
+// again, Find your own model; S9: on Linux the last two switches give way to plain notes) and
 // Settings › Data › Backup reminder. Every switch says its default and has its own Reset.
 
 import { el, setText } from '../dom.js';
@@ -9,6 +9,10 @@ import { resetLine } from './resetrow.js';
 import { toast } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
 import { localAiView } from '../setup/setupfmt.js';
+import { isLinux } from '../platform.js';
+
+/** S9: what Linux checks instead of a signature, said plainly in Settings. */
+export const LINUX_OWNERSHIP_NOTE = 'On Linux, Ollama’s program has no signature to check. Before starting it, Observatory checks who owns it instead: it must belong to you or to the system (root), and no other account may be able to change it. Otherwise it is refused. This stops a program someone else replaced, not one you or the system installed.';
 
 const LOCAL_AI_DEFAULTS = { startOnOpen: false, stopOnClose: true, allowUnsigned: false };
 const REMINDER_CHOICES = [['off', 'Off'], ['weekly', 'Every week'], ['monthly', 'Every month']];
@@ -70,6 +74,17 @@ export function buildLocalAiCard(panel, settings, localAi, { openSetup }) {
   const rows = [
     switchRow('startOnOpen', 'Start local AI when Observatory opens',
       'Starts Ollama for you when the app opens, if it isn’t already running.', 'Start Ollama with Observatory'),
+  ];
+  if (isLinux()) {
+    // S9: an Ollama Observatory started always stops with it on Linux, and there is no
+    // signature to waive, so neither switch is offered; the ownership check is explained.
+    const r = row(c, 'Ollama program check', LINUX_OWNERSHIP_NOTE);
+    r.row.dataset.setting = 'local-ai-ownership';
+    r.row.classList.add('set-row-wide');
+    const stops = row(c, 'When Observatory closes', 'An Ollama that Observatory started stops when Observatory closes. An Ollama that runs as a system service is never stopped by Observatory.');
+    stops.row.dataset.setting = 'local-ai-stop-linux';
+    stops.row.classList.add('set-row-wide');
+  } else rows.push(
     switchRow('stopOnClose', 'Stop local AI when Observatory closes',
       'Unloads models and stops Ollama when the app closes. Applies only to an Ollama that Observatory started.', 'Stop Ollama when Observatory closes'),
     // S8b: turning this on is a raise: Windows asks first (the core's permission engine). A
@@ -83,7 +98,7 @@ export function buildLocalAiCard(panel, settings, localAi, { openSetup }) {
           toast(errorText(err), { kind: 'error' });
         }
       }),
-  ];
+  );
 
   const setupRow = row(c, 'Setup', 'Check this PC again, switch local AI on, or get another model. Your settings are kept.');
   const again = button('Run setup again');

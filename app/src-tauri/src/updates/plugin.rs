@@ -99,7 +99,23 @@ impl<R: Runtime> Source for PluginSource<R> {
             })
             .build()
             .map_err(|e| plain(&e))?;
-        let found = tauri::async_runtime::block_on(updater.check()).map_err(|e| plain(&e))?;
+        let found = match tauri::async_runtime::block_on(updater.check()) {
+            Ok(found) => found,
+            // S9: update information with no entry for this system (Observatory's latest.json
+            // lists Windows only) is no update here, not a failure. (The plugin looks for the
+            // entry before comparing versions, so this is also what an equal version gives.)
+            #[cfg(not(windows))]
+            Err(tauri_plugin_updater::Error::TargetsNotFound(targets)) => {
+                crate::applog::event(
+                    crate::applog::Level::Info,
+                    "updates",
+                    "no update for this system",
+                    &[("targets", crate::applog::text(targets.join(" ")))],
+                );
+                None
+            }
+            Err(e) => return Err(plain(&e)),
+        };
         *self.bytes.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let release = found.as_ref().map(|u| Release {
             version: u.version.clone(),
@@ -119,6 +135,10 @@ impl<R: Runtime> Source for PluginSource<R> {
         progress: &mut dyn FnMut(u64, Option<u64>),
         cancel: &AtomicBool,
     ) -> Result<(), String> {
+        // S9: never on Linux (the service refuses first; this is the second lock).
+        if !super::CAN_INSTALL {
+            return Err(super::service::NO_DOWNLOAD_HERE.to_owned());
+        }
         let update = self
             .found
             .lock()

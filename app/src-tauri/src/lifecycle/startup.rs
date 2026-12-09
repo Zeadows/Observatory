@@ -118,6 +118,8 @@ pub struct StartupStatus {
     /// S8a: nothing was here before this start (no settings file and no chats), so the page
     /// opens the setup. Worked out before anything writes `settings.json`.
     pub first_run: bool,
+    /// S9: `windows`, `linux` or `macos` (`diag::bridge::PLATFORM`), filled in when the page asks.
+    pub platform: &'static str,
 }
 
 /// S8a: a first run has no settings file and no chat files yet. An unreadable chats folder

@@ -35,14 +35,27 @@ export const MODE_HELP = Object.freeze({
 });
 
 /**
- * What a check contacts and sends, for the setup and Settings. `host` comes from the core
- * (updates::HOST), so the words follow the code.
+ * S9: whether this status comes from a system where Observatory only says a version exists
+ * (Linux: the core's `canInstall` is false) and the owner downloads it from the releases page.
  */
-export function disclosureText(host = 'github.com') {
+export function notifyOnly(status) {
+  return status?.canInstall === false;
+}
+
+/** S9: what the modes mean on Linux, where nothing is downloaded. */
+export const LINUX_MODE_NOTE = 'On Linux, Observatory only tells you a new version exists (“Check, download and ask to restart” checks the same way). You download the new package from the releases page yourself.';
+
+/**
+ * What a check contacts and sends, for the setup and Settings. `host` comes from the core
+ * (updates::HOST), so the words follow the code. `notify` (S9, Linux): nothing is downloaded.
+ */
+export function disclosureText(host = 'github.com', { notify = false } = {}) {
   return [
     `A check asks ${host} for one small file (latest.json) from Observatory’s releases page; GitHub may pass the request on to its download server (githubusercontent.com).`,
     'The request carries only what every web request does (your IP address) and the program name “tauri-plugin-updater”. It doesn’t send your chats, settings, files, an ID, or even which version you have.',
-    'A download comes from the same place. Before it is installed, Observatory checks its signature against the key built into this app and refuses anything else.',
+    notify
+      ? 'On Linux nothing is downloaded or installed by Observatory: when there is a newer version, it opens the releases page in your browser so you can download it yourself.'
+      : 'A download comes from the same place. Before it is installed, Observatory checks its signature against the key built into this app and refuses anything else.',
   ];
 }
 
@@ -97,8 +110,12 @@ export function statusLine(status) {
   const v = s.release?.version;
   switch (s.state) {
     case 'checking': return 'Checking for updates…';
-    case 'none': return s.current ? `You have the newest version (${s.current}).` : 'You have the newest version.';
-    case 'available': return `Observatory ${v} is available. You have ${s.current}.`;
+    case 'none':
+      if (notifyOnly(s)) return `No newer version for Linux was found${s.current ? ` (you have ${s.current})` : ''}. New versions are also listed on the releases page.`;
+      return s.current ? `You have the newest version (${s.current}).` : 'You have the newest version.';
+    case 'available':
+      if (notifyOnly(s)) return `Observatory ${v} is available. You have ${s.current}. Download it from the releases page.`;
+      return `Observatory ${v} is available. You have ${s.current}.`;
     case 'downloading': return `Downloading Observatory ${v}: ${bytesText(s.received, s.total)}.`;
     case 'ready': return `Observatory ${v} is downloaded and ready. Restart to update; your chats and settings are kept.`;
     case 'installing': return `Closing Observatory to install ${v}…`;
@@ -120,9 +137,17 @@ export function checkedLine(status) {
 
 /**
  * The buttons a status offers, in order. `check` (Check for updates now), `notes` (What’s
- * new), `download`, `cancel`, `install` (Restart and update).
+ * new), `download`, `cancel`, `install` (Restart and update), `releases` (S9, Linux: open the
+ * releases page; Linux never offers download or install).
  */
 export function updateActions(status) {
+  if (notifyOnly(status)) {
+    switch (status.state) {
+      case 'checking': return [];
+      case 'available': return ['notes', 'releases'];
+      default: return ['check', 'releases'];
+    }
+  }
   switch (status?.state) {
     case 'checking': case 'installing': return [];
     case 'available': return ['notes', 'download'];
@@ -138,6 +163,7 @@ export function updateActions(status) {
 export function noticeFor(status) {
   const v = status?.release?.version;
   if (!v) return null;
+  if (status.state === 'available' && notifyOnly(status)) return { text: `Observatory ${v} is available. Download it from the releases page.`, action: 'notes', label: 'What’s new…' };
   if (status.state === 'available') return { text: `Observatory ${v} is available.`, action: 'notes', label: 'What’s new…' };
   if (status.state === 'ready') return { text: `Observatory ${v} is downloaded. Restart to update; your chats and settings are kept.`, action: 'notes', label: 'What’s new and restart…' };
   if (status.state === 'failed') return { text: `Observatory ${v} wasn’t updated. ${status.reason ?? ''}`.trim(), action: 'notes', label: 'Details…' };

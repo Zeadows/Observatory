@@ -7,14 +7,18 @@
 //! ever installed: `install` is only called where it must refuse.
 
 use super::plugin::PluginSource;
-use super::service::{NoSource, Release, Source, Status, UpdateService};
+#[cfg(windows)]
+use super::service::Source;
+use super::service::{NoSource, Release, Status, UpdateService};
 use crate::diag::fake_ollama::FakeOllama;
 use crate::test_support::TempDir;
 use observatory_chats::SettingsStore;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(windows)]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 const PAYLOAD: &[u8] = include_bytes!("fixtures/update-payload.bin");
@@ -33,6 +37,8 @@ struct Answer {
     /// The payload served (the signature is always the real payload's).
     payload: Vec<u8>,
     status: u16,
+    /// S9: whether `latest.json` also lists Linux (Observatory's real one lists Windows only).
+    linux: bool,
 }
 
 impl Github {
@@ -53,14 +59,19 @@ impl Github {
             }
             match req.path.as_str() {
                 "/latest.json" => {
+                    let entry = json!({
+                        "signature": PAYLOAD_SIG.trim(),
+                        "url": format!("{}/payload.exe", base_for_server.lock().unwrap()),
+                    });
+                    let mut platforms = json!({"windows-x86_64": entry.clone()});
+                    if answer.linux {
+                        platforms["linux-x86_64"] = entry;
+                    }
                     let body = json!({
                         "version": answer.version,
                         "notes": "Fixes:\n- <b>not bold</b>, shown as text\n- faster start",
                         "pub_date": "2026-12-20T10:00:00Z",
-                        "platforms": {"windows-x86_64": {
-                            "signature": PAYLOAD_SIG.trim(),
-                            "url": format!("{}/payload.exe", base_for_server.lock().unwrap()),
-                        }},
+                        "platforms": platforms,
                     })
                     .to_string();
                     let _ = write!(
@@ -100,6 +111,7 @@ fn answer(version: &'static str) -> Answer {
         version,
         payload: PAYLOAD.to_vec(),
         status: 200,
+        linux: true,
     }
 }
 
@@ -246,8 +258,13 @@ fn ask_checks_once_shows_version_and_notes_and_downloads_nothing() {
         assert!(!head.contains(leak), "the check sent {leak:?}: {head}");
     }
     assert_eq!(*r.seen.lock().unwrap(), ["checking", "available"]);
+    assert!(s.can_install);
+    downloads_when_asked(&r, &github);
+}
 
-    // The owner says yes: downloaded and its signature checked, then it asks to restart.
+/// The owner says yes: downloaded and its signature checked, then it asks to restart.
+#[cfg(windows)]
+fn downloads_when_asked(r: &Rig, github: &Github) {
     let mut progress = Vec::new();
     let s = r.service.download(|p| progress.push(p)).unwrap();
     assert_eq!(s.state, "ready");
@@ -259,7 +276,23 @@ fn ask_checks_once_shows_version_and_notes_and_downloads_nothing() {
     assert_eq!(r.exits.load(Ordering::Acquire), 0, "nothing was installed");
 }
 
+/// S9, Linux: the owner is told a version exists; nothing is downloaded, and the page opens the
+/// releases page instead.
+#[cfg(not(windows))]
+fn downloads_when_asked(r: &Rig, github: &Github) {
+    let err = r.service.download(|_| {}).unwrap_err();
+    assert_eq!(err, super::service::NO_DOWNLOAD_HERE);
+    let s = r.service.status();
+    assert_eq!(s.state, "available", "still says a version exists");
+    assert!(!s.can_install);
+    assert_eq!(s.releases_page, super::RELEASES_PAGE);
+    assert_eq!(github.requests().len(), 1, "nothing downloaded");
+    assert!(r.service.install().is_err());
+    assert_eq!(r.exits.load(Ordering::Acquire), 0);
+}
+
 #[test]
+#[cfg(windows)]
 fn download_mode_checks_and_downloads_then_waits_to_be_asked_to_restart() {
     let github = Github::start(answer("0.2.0"));
     let r = rig(&github, told("download"));
@@ -275,6 +308,38 @@ fn download_mode_checks_and_downloads_then_waits_to_be_asked_to_restart() {
     );
 }
 
+/// S9: Linux's `download` mode only checks.
+#[test]
+#[cfg(not(windows))]
+fn download_mode_only_checks_on_linux() {
+    let github = Github::start(answer("0.2.0"));
+    let r = rig(&github, told("download"));
+    assert_eq!(r.service.on_startup(), "checked");
+    let s = r.service.status();
+    assert_eq!(s.state, "available");
+    assert_eq!(s.release.unwrap().version, "0.2.0");
+    assert_eq!(github.requests().len(), 1);
+}
+
+/// S9: update information that doesn't list this system is no update, not a failure (the
+/// real latest.json lists Windows only).
+#[test]
+#[cfg(not(windows))]
+fn update_information_without_this_system_is_no_update() {
+    for version in ["0.2.0", "0.1.0"] {
+        let github = Github::start(Answer {
+            linux: false,
+            ..answer(version)
+        });
+        let r = rig(&github, told("ask"));
+        assert_eq!(r.service.on_startup(), "checked");
+        let s = r.service.status();
+        assert_eq!(s.state, "none", "{version}: {s:?}");
+        assert_eq!(s.release, None);
+        assert_eq!(s.reason, None);
+    }
+}
+
 #[test]
 fn up_to_date_says_so() {
     let github = Github::start(answer("0.1.0"));
@@ -286,6 +351,7 @@ fn up_to_date_says_so() {
 }
 
 #[test]
+#[cfg(windows)]
 fn a_payload_that_does_not_match_its_signature_is_refused() {
     let mut bad = PAYLOAD.to_vec();
     bad[1000] ^= 0xFF;
@@ -364,8 +430,10 @@ fn install_needs_a_downloaded_and_checked_update() {
 }
 
 /// A source that blocks its download until cancelled, to test Cancel without a network.
+#[cfg(windows)]
 struct Slow;
 
+#[cfg(windows)]
 impl Source for Slow {
     fn check(&self) -> Result<Option<Release>, String> {
         Ok(Some(Release {
@@ -393,6 +461,7 @@ impl Source for Slow {
 }
 
 #[test]
+#[cfg(windows)]
 fn cancel_stops_a_download_and_goes_back_to_asking() {
     let dir = TempDir::new();
     std::fs::create_dir_all(&dir.0).unwrap();

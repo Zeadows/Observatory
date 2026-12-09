@@ -12,7 +12,7 @@ import { errorText } from '../chat/chatfmt.js';
 import { showReleaseNotes } from '../updates.js';
 import {
   UPDATE_MODES, DEFAULT_UPDATE_MODE, MODE_HELP, modeLabel, updatesOf, disclosureText, statusLine,
-  checkedLine, updateActions, percent,
+  checkedLine, updateActions, percent, notifyOnly, LINUX_MODE_NOTE,
 } from '../updatesfmt.js';
 
 /** Builds the card in `panel`. Returns { sync, rows } (rows: for the command palette). */
@@ -59,7 +59,11 @@ export function buildUpdatesCard(panel, settings, updates) {
   const cancel = button('Cancel download');
   const install = button('Restart and update…', 'btn btn-primary');
   install.title = 'Observatory closes, the update installs over this version (your chats and settings are kept), and Observatory opens again';
-  box.append(check, download, cancel, install);
+  // S9, Linux: the releases page instead of download and install.
+  const releases = button('Open the releases page', 'btn btn-primary');
+  releases.title = 'Opens Observatory’s releases page on github.com in your browser';
+  releases.addEventListener('click', () => updates.openReleases());
+  box.append(check, download, cancel, install, releases);
   stateRow.control.append(box);
   check.addEventListener('click', async () => {
     check.disabled = true;
@@ -82,6 +86,7 @@ export function buildUpdatesCard(panel, settings, updates) {
     setText(download, s?.state === 'failed' ? 'Download again…' : 'Download and install…');
     setHidden(cancel, !acts.includes('cancel'));
     setHidden(install, !acts.includes('install'));
+    setHidden(releases, !acts.includes('releases'));
     const when = checkedLine(s);
     setText(stateRow.help, when ? `${statusLine(s)} ${when}` : statusLine(s));
     stateRow.help.classList.toggle('set-help-error', s?.state === 'failed');
@@ -97,8 +102,9 @@ export function buildUpdatesCard(panel, settings, updates) {
     select.disabled = !s;
     line.sync(u.mode === DEFAULT_UPDATE_MODE);
     modeRow.row.classList.toggle('changed', u.mode !== DEFAULT_UPDATE_MODE);
-    setText(modeRow.help, MODE_HELP[u.mode]);
-    list.replaceChildren(...disclosureText(updates.status?.host ?? 'github.com').map((t) => el('li', '', t)));
+    const notify = notifyOnly(updates.status);
+    setText(modeRow.help, notify ? `${MODE_HELP[u.mode]} ${LINUX_MODE_NOTE}` : MODE_HELP[u.mode]);
+    list.replaceChildren(...disclosureText(updates.status?.host ?? 'github.com', { notify }).map((t) => el('li', '', t)));
     drawStatus(updates.status);
   }
   updates.onChange(sync);

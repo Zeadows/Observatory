@@ -82,6 +82,11 @@ pub struct Status {
     pub checked_at: Option<String>,
     /// What a check contacts, for the disclosure.
     pub host: &'static str,
+    /// S9: whether this system downloads and installs updates (false on Linux: the page opens
+    /// [`super::RELEASES_PAGE`] instead).
+    pub can_install: bool,
+    /// S9: the releases page, for systems that don't install updates themselves.
+    pub releases_page: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +145,9 @@ pub struct UpdateService {
 
 pub const BUSY: &str = "An update check or download is already under way.";
 
+/// S9: why there is no download on Linux.
+pub const NO_DOWNLOAD_HERE: &str = "On Linux, Observatory doesn't download or install updates. Open the releases page to get the new version.";
+
 fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -197,6 +205,8 @@ impl UpdateService {
             reason: inner.reason.clone(),
             checked_at: inner.checked_at.clone(),
             host: super::HOST,
+            can_install: super::CAN_INSTALL,
+            releases_page: super::RELEASES_PAGE,
         }
     }
 
@@ -212,7 +222,8 @@ impl UpdateService {
     }
 
     /// At start-up (on a thread of its own): nothing at all when the mode is `off` or the owner
-    /// has not been told yet; otherwise one check, and in `download` mode the download too.
+    /// has not been told yet; otherwise one check, and in `download` mode the download too
+    /// (S9: not on Linux, which never downloads).
     /// Returns what it did, for the log.
     pub fn on_startup(&self) -> &'static str {
         let (mode, disclosed) = self.choices();
@@ -223,10 +234,13 @@ impl UpdateService {
             return "not checked: the owner hasn't been told yet";
         }
         match self.check() {
-            Ok(s) if s.state == "available" && mode == "download" => match self.download(|_| {}) {
-                Ok(_) => "checked and downloaded",
-                Err(_) => "checked; download failed",
-            },
+            // S9: never downloaded where updates aren't installed (Linux).
+            Ok(s) if s.state == "available" && mode == "download" && super::CAN_INSTALL => {
+                match self.download(|_| {}) {
+                    Ok(_) => "checked and downloaded",
+                    Err(_) => "checked; download failed",
+                }
+            }
             Ok(_) => "checked",
             Err(_) => "check failed",
         }
@@ -288,6 +302,9 @@ impl UpdateService {
     /// Downloads the release found by the last check (after the owner said yes, or at start-up
     /// in `download` mode). `progress` gets `{received, total}`.
     pub fn download(&self, mut progress: impl FnMut(Value)) -> Result<Status, String> {
+        if !super::CAN_INSTALL {
+            return Err(NO_DOWNLOAD_HERE.to_owned());
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut inner = lock(&self.inner);

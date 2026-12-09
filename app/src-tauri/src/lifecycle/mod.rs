@@ -56,8 +56,12 @@ pub fn window_visibility_changed<R: Runtime>(window: &Window<R>) {
     }
 }
 
-/// What the page asks before anything else: whether start-up failed and why, and any notices.
+/// What the page asks before anything else: whether start-up failed and why, and any notices
+/// (S9: and which system this is, so the pages can word things for it).
 #[tauri::command]
 pub fn startup_status(status: State<'_, StartupStatus>) -> StartupStatus {
-    status.inner().clone()
+    StartupStatus {
+        platform: crate::diag::bridge::PLATFORM,
+        ..status.inner().clone()
+    }
 }

@@ -10,7 +10,8 @@ import { el, setText, setHidden } from '../dom.js';
 import { announce } from '../announce.js';
 import { toast } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
-import { LINKS, libraryPage } from './links.js';
+import { LINKS, libraryPage, OLLAMA_LINUX_INSTALL_COMMAND } from './links.js';
+import { isLinux } from '../platform.js';
 import { CATALOG } from './catalog.js';
 import { pullNameFrom } from './modelref.js';
 import {
@@ -248,6 +249,36 @@ export function createSetup({ api, settings, localAi, pulls, startTour, goChat }
     installView?.onDone();
   }
 
+  /**
+   * S9, Linux: Observatory installs nothing itself. Ollama's own command, to copy and run in a terminal (it
+   * asks for the owner's password); Observatory never runs it.
+   */
+  function linuxInstall(area) {
+    area.append(para('On Linux, Ollama installs with one command in a terminal. Observatory never runs it for you.', 'setup-p'));
+    const line = el('div', 'path-line');
+    const command = el('code', 'set-path', OLLAMA_LINUX_INSTALL_COMMAND);
+    const copy = btn('Copy');
+    copy.setAttribute('aria-label', 'Copy the install command');
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(OLLAMA_LINUX_INSTALL_COMMAND);
+        toast('Copied the install command.');
+      } catch {
+        toast('Couldn’t copy. Select the command and copy it yourself.', { kind: 'error' });
+      }
+    });
+    line.append(command, copy);
+    const guide = el('ol', 'setup-steps');
+    guide.append(
+      el('li', '', 'Open a terminal (on Ubuntu: Ctrl+Alt+T).'),
+      el('li', '', 'Paste the command and press Enter. It asks for your password, because it installs Ollama for the whole computer and sets it up to start by itself as a service.'),
+      el('li', '', 'Come back here. This page notices by itself, or press Check again.'),
+    );
+    const page = btn('Open Ollama’s Linux download page');
+    page.addEventListener('click', () => api.openExternal(LINKS.ollamaDownloadLinux).catch((err) => toast(errorText(err), { kind: 'error' })));
+    area.append(line, guide, page);
+  }
+
   function ollama() {
     body.append(para('Ollama is the free program that runs AI models on this PC. Observatory talks to it on this PC only; it never sends your chats anywhere.'));
     const status = el('p', 'setup-status', '');
@@ -294,7 +325,10 @@ export function createSetup({ api, settings, localAi, pulls, startTour, goChat }
         setText(status, 'Ollama is running. Press Next to choose a model.');
         return;
       }
-      if (!o.installed) {
+      if (!o.installed && isLinux()) {
+        linuxInstall(area);
+        setText(status, 'Ollama isn’t installed yet.');
+      } else if (!o.installed) {
         const dl = btn('Download Ollama (opens ollama.com in your browser)', check?.canInstallOllama ? 'btn' : 'btn btn-primary');
         dl.addEventListener('click', () => api.openExternal(LINKS.ollamaDownload).catch((err) => toast(errorText(err), { kind: 'error' })));
         const guide = el('ol', 'setup-steps');
@@ -314,7 +348,8 @@ export function createSetup({ api, settings, localAi, pulls, startTour, goChat }
         setText(status, s?.state === 'starting' ? 'Starting Ollama…'
           : s?.state === 'failed' ? `Ollama could not start. ${s.reason ?? ''}`.trim()
             : install.note?.ok ? install.note.text
-              : 'Ollama is installed but not running. Turn it on here, or start it from the Start menu.');
+              : isLinux() ? 'Ollama is installed but not running. Turn it on here, or start its service in a terminal: sudo systemctl start ollama'
+                : 'Ollama is installed but not running. Turn it on here, or start it from the Start menu.');
       }
       const again = btn('Check again');
       again.addEventListener('click', async () => {
@@ -583,7 +618,7 @@ export function createSetup({ api, settings, localAi, pulls, startTour, goChat }
     const save = (changes) => settings.save(changes).catch((err) => toast(errorText(err), { kind: 'error' }));
     body.append(para('Every choice here is an ordinary setting: Settings shows its default and a Reset.'));
     const form = el('div', 'setup-form');
-    form.append(selectRow('Theme', 'Default: System (follows Windows).', THEMES, themeOf(s), (v) => save({ theme: v })).el);
+    form.append(selectRow('Theme', isLinux() ? 'Default: System (follows your desktop).' : 'Default: System (follows Windows).', THEMES, themeOf(s), (v) => save({ theme: v })).el);
     const names = installed.map((m) => m.name);
     if (names.length) {
       const current = names.includes(s?.model) ? s.model : names[0];
@@ -591,7 +626,8 @@ export function createSetup({ api, settings, localAi, pulls, startTour, goChat }
     }
     const profiles = profileChoices(path, s?.mode);
     const prof = selectRow('Permission profile for new chats',
-      path === 'custom' ? 'Default: Chat Only. Coding asks you to confirm in a Windows dialog; choose its folders in Settings › Developer.' : 'Default: Chat Only. Coding (reading your folders) is in Custom setup or Settings › Developer.',
+      isLinux() ? 'Default: Chat Only. Coding asks you to confirm in a dialog. On Linux it can’t read folders yet.'
+        : path === 'custom' ? 'Default: Chat Only. Coding asks you to confirm in a Windows dialog; choose its folders in Settings › Developer.' : 'Default: Chat Only. Coding (reading your folders) is in Custom setup or Settings › Developer.',
       profiles, s?.mode === 'developer' ? 'developer' : 'chat', async (v, select) => {
         try {
           const r = await api.permissionSetProfile(null, v === 'developer' ? 'coding' : 'chatOnly', 'default');
@@ -609,8 +645,11 @@ export function createSetup({ api, settings, localAi, pulls, startTour, goChat }
       REMINDERS, s?.backupReminder ?? 'off', (v) => save({ backupReminder: v })).el);
     form.append(checkRow('Start local AI when Observatory opens', 'Default: off (the Recommended setup turns it on).',
       s?.localAi?.startOnOpen === true, (on) => save({ localAi: { startOnOpen: on } })).el);
-    form.append(checkRow('Stop local AI when Observatory closes', 'Default: on. Only an Ollama that Observatory started is stopped.',
-      s?.localAi?.stopOnClose !== false, (on) => save({ localAi: { stopOnClose: on } })).el);
+    // S9: on Linux an Ollama Observatory started always stops with it, so there's no choice.
+    if (!isLinux()) {
+      form.append(checkRow('Stop local AI when Observatory closes', 'Default: on. Only an Ollama that Observatory started is stopped.',
+        s?.localAi?.stopOnClose !== false, (on) => save({ localAi: { stopOnClose: on } })).el);
+    }
     // S8b: what an update check contacts and sends is said here, next to the choice; showing it
     // counts as telling the owner, so start-up checks may begin from the next start.
     const upd = updatesOf(s);

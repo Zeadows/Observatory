@@ -80,6 +80,14 @@ export function sinceText(iso) {
 
 // ---- import from LOCAL -----------------------------------------------------------------
 
+/**
+ * S9: LOCAL is a Windows app, so on Linux the import shows only when a LOCAL data folder is
+ * set (`localDataFolder` in settings.json, say from a Windows backup).
+ */
+export function localImportShown(linux, settings) {
+  return !linux || (typeof settings?.localDataFolder === 'string' && settings.localDataFolder.trim() !== '');
+}
+
 /** What happens to one setting, in words. */
 export const ACTION_TEXT = {
   same: 'Already the same',
