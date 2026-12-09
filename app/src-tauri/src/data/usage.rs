@@ -246,8 +246,7 @@ pub fn read_replies(chats_dir: &Path) -> Replies {
 }
 
 /// Why a typed network folder is refused (review 07 G4).
-pub const NETWORK_FOLDER: &str =
-    "Network folders can’t be used here: Windows would connect to that computer and sign in to it. Use a folder on this PC.";
+pub const NETWORK_FOLDER: &str = "Network folders can’t be used here: Windows would connect to that computer and sign in to it. Use a folder on this PC.";
 
 /// A folder path typed by the owner (the Usage models folder and the LOCAL import folder):
 /// absolute, not too long, no NUL, and on this PC. `example` is shown when the path is not a

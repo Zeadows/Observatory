@@ -60,8 +60,10 @@ fn defaults_are_locals() {
     assert_eq!(s["theme"], "system");
     assert_eq!(s["showReasoning"], false);
     assert_eq!(s["perModel"], json!({}));
-    // LOCAL's ten keys, then Observatory's two.
-    assert_eq!(s.as_object().unwrap().len(), 12);
+    // LOCAL's ten keys, then Observatory's two, plus the core's `developer` answer (S2a; sent
+    // with every reply, never stored).
+    assert_eq!(s.as_object().unwrap().len(), 13);
+    assert_eq!(s["developer"]["requested"], false);
     assert_eq!(s["askBeforeLookup"], false);
     assert_eq!(
         s["interface"],

@@ -121,14 +121,25 @@ mod tests {
         // A weaker CSP already on the response is replaced, not added to.
         let mut r = respond(Some("text/javascript"), Some("default-src *"));
         apply(request("/x.js"), &mut r);
-        assert_eq!(r.headers().get_all(header::CONTENT_SECURITY_POLICY).iter().count(), 1);
+        assert_eq!(
+            r.headers()
+                .get_all(header::CONTENT_SECURITY_POLICY)
+                .iter()
+                .count(),
+            1
+        );
         assert_eq!(csp(&r), Some(WORKER_CSP));
     }
 
     #[test]
     fn html_documents_keep_the_apps_own_policy() {
         let app_csp = "default-src 'none'; script-src 'self'";
-        for kind in ["text/html", "text/html; charset=utf-8", "TEXT/HTML", "application/xhtml+xml"] {
+        for kind in [
+            "text/html",
+            "text/html; charset=utf-8",
+            "TEXT/HTML",
+            "application/xhtml+xml",
+        ] {
             let mut r = respond(Some(kind), Some(app_csp));
             apply(request("/index.html"), &mut r);
             assert_eq!(csp(&r), Some(app_csp), "{kind}");
@@ -145,7 +156,16 @@ mod tests {
         ] {
             assert!(WORKER_CSP.contains(part), "{part}");
         }
-        for bad in ["unsafe-eval", "wasm-unsafe-eval", "unsafe-inline", "blob:", "data:", "http:", "https:", "*"] {
+        for bad in [
+            "unsafe-eval",
+            "wasm-unsafe-eval",
+            "unsafe-inline",
+            "blob:",
+            "data:",
+            "http:",
+            "https:",
+            "*",
+        ] {
             assert!(!WORKER_CSP.contains(bad), "{bad}");
         }
     }
@@ -162,7 +182,8 @@ mod tests {
         let main = include_str!("main.rs");
         let setup = &main[main.find(".setup(").unwrap()..];
         assert!(
-            setup[..setup.find("app.path()").unwrap()].contains("worker_csp::create_main_window(app)"),
+            setup[..setup.find("app.path()").unwrap()]
+                .contains("worker_csp::create_main_window(app)"),
             "the window is built at the start of setup"
         );
     }

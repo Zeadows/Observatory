@@ -584,7 +584,10 @@ fn settings_replies_carry_the_cores_developer_state() {
         let public = crate::settings::service::public_with_refused(&settings);
         let setup = crate::settings::service::resolve_setup(&settings, tool_details("m"));
         // The page's answer and the turn's answer agree.
-        assert_eq!(public["developer"]["active"], setup.developer, "{mode} {folders:?}");
+        assert_eq!(
+            public["developer"]["active"], setup.developer,
+            "{mode} {folders:?}"
+        );
         assert_eq!(
             public["developer"]["usableFolders"],
             json!(setup.folders),
@@ -610,6 +613,11 @@ fn settings_replies_carry_the_cores_developer_state() {
     assert_eq!(d["reason"], "on");
     assert_eq!(d["usableFolders"], json!([good_path]));
     assert_eq!(d["refusedCount"], 1);
+    // The answer goes with replies only; it is never written to settings.json.
+    let stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(data.0.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(stored["mode"], "developer");
+    assert!(stored.get("developer").is_none(), "{stored}");
 }
 
 #[test]
@@ -1138,8 +1146,106 @@ fn picture_headers_follow_the_shared_fixture_and_fail_closed() {
             }
             "too_large" => assert_eq!(result.unwrap_err(), IMAGE_TOO_LARGE, "{name}"),
             "unreadable" => assert_eq!(result.unwrap_err(), IMAGE_UNREADABLE, "{name}"),
-            other => panic!("{name}: a PNG or JPEG case must be ok, too_large or unreadable, not {other}"),
+            other => panic!(
+                "{name}: a PNG or JPEG case must be ok, too_large or unreadable, not {other}"
+            ),
         }
     }
     assert!(checked >= 14, "every PNG and JPEG case ran");
+}
+
+/// Review 07 G8 (stage S2a): the self-test's listeners and probes ship in the release binary,
+/// because both self-tests must run on the exact binary that is released (a Cargo feature
+/// would test one binary and ship another). So their gate is checked here instead: nothing
+/// can start them except the two environment variables, together.
+#[test]
+fn self_test_listeners_and_probes_start_only_from_the_self_test_gate() {
+    let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut sources: Vec<(String, String)> = Vec::new();
+    let mut stack = vec![src_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let name = path
+                    .strip_prefix(&src_dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let is_test = name.ends_with("tests.rs") || name == "test_support.rs";
+                if !is_test {
+                    sources.push((
+                        name,
+                        String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned(),
+                    ));
+                }
+            }
+        }
+    }
+    let files_with = |needle: &str| -> Vec<String> {
+        let mut v: Vec<String> = sources
+            .iter()
+            .filter(|(_, text)| text.contains(needle))
+            .map(|(name, _)| name.clone())
+            .collect();
+        v.sort();
+        v
+    };
+    // Only the fake Ollama and the canary listen on a port.
+    assert_eq!(
+        files_with("TcpListener::bind"),
+        ["diag/fake_ollama.rs", "diag/selftest_preview.rs"]
+    );
+    // Both are started only by the chat self-test's set-up.
+    assert_eq!(files_with("Canary::start("), ["diag/selftest.rs"]);
+    assert_eq!(files_with("FakeOllama::start("), ["diag/selftest.rs"]);
+    assert_eq!(files_with("ChatSelfTest::start("), ["main.rs"]);
+    let main = &sources.iter().find(|(n, _)| n == "main.rs").unwrap().1;
+    assert_eq!(main.matches("ChatSelfTest::start(").count(), 1);
+    let at = main.find("ChatSelfTest::start(").unwrap();
+    let gate = &main[main[..at].rfind("let chat_selftest").unwrap()..at];
+    assert!(gate.contains("selftest_out.is_some()"), "{gate}");
+    assert!(
+        gate.contains("std::env::var(\"OBSERVATORY_SELFTEST_CHAT\").is_ok_and(|v| v == \"1\")"),
+        "{gate}"
+    );
+    let out = &main[main.find("let selftest_out").unwrap()..];
+    assert!(out.starts_with("let selftest_out = std::env::var_os(\"OBSERVATORY_SELFTEST_OUT\");"));
+    // The probe page is served only when the chat self-test gives one.
+    assert!(main.contains(
+        "PreviewState::new(\n                setup_chat.as_ref().map(|c| c.canary.probe_page()),"
+    ));
+    assert_eq!(files_with("probe_page()"), ["main.rs"], "called only there");
+    // The page learns the canary port and runs the chat steps only in that mode.
+    let bridge = &sources
+        .iter()
+        .find(|(n, _)| n == "telemetry/bridge.rs")
+        .unwrap()
+        .1;
+    assert!(bridge.contains("let chat = selftest.out.is_some() && selftest.chat.is_some();"));
+    assert!(bridge.contains("canary_port: selftest.chat.as_ref().map(|c| c.canary.port),"));
+    let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/js");
+    let page_main = fs::read_to_string(ui.join("main.js")).unwrap();
+    assert!(page_main.contains("if (mode.chat) runChatSelftest({ tauri, mode, monitor });"));
+    assert_eq!(page_main.matches("runChatSelftest(").count(), 1);
+    // The probe worker is started only by the self-test's page steps.
+    let mut users = Vec::new();
+    let mut stack = vec![ui.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if fs::read_to_string(&path)
+                .unwrap_or_default()
+                .contains("selftest-worker.js")
+                && !path.ends_with("selftest-worker.js")
+            {
+                users.push(path.file_name().unwrap().to_string_lossy().into_owned());
+            }
+        }
+    }
+    assert_eq!(users, ["selftest-preview.js"]);
 }

@@ -125,7 +125,7 @@ test('the frame gets a fully empty sandbox before its address, and only the core
 });
 
 test('no app code relaxes a sandbox, listens for frame messages or posts any (the self-test probe aside)', () => {
-  const selftestOnly = new Set(['selftest-preview.js']);
+  const selftestOnly = new Set(['selftest-preview.js', 'selftest-worker.js']);
   for (const p of walk(join(ui, 'js'))) {
     const src = readFileSync(p, 'utf8');
     const name = p.split(/[\\/]/).pop();
@@ -138,6 +138,14 @@ test('no app code relaxes a sandbox, listens for frame messages or posts any (th
   const st = read('js/selftest-preview.js');
   assert.match(st, /e\.source !== probeFrame\.contentWindow/);
   assert.match(st, /removeEventListener\('message'/);
+  // The worker probe (review 03 F5) is a dedicated worker: it may only hear its own parent and
+  // answer it once. No frames, no sandbox text, no other listener or sender.
+  const wk = read('js/selftest-worker.js');
+  assert.doesNotMatch(wk, /allow-|addEventListener|iframe|parent\.|top\.|opener/);
+  assert.equal(wk.match(/onmessage\s*=/g)?.length, 1);
+  assert.match(wk, /^self\.onmessage = /m);
+  assert.equal(wk.match(/postMessage\(/g)?.length, 1);
+  assert.match(wk, /^ {2}self\.postMessage\(r\);$/m);
 });
 
 test('the sanitiser never puts the model\'s code into the live app page', () => {
