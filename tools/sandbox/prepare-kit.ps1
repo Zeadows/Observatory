@@ -8,6 +8,7 @@
     upgrade\<file name>.exe and SHA256SUMS.txt                         (optional, -UpgradeInstaller)
     CHECKLIST.md                                                       (tools\sandbox\CHECKLIST.md)
     fixtures\                                                          (tools\sandbox\fixtures, synthetic)
+    commands\                                                          (tools\sandbox\commands: double-click a step's .cmd)
   and target\sandbox-kit\observatory-test.wsb pointing at that folder.
 
   It copies files only. It does not start Windows Sandbox, enable any Windows feature or run
@@ -48,6 +49,7 @@ Add-Installer $Installer 'installer'
 if ($UpgradeInstaller) { Add-Installer $UpgradeInstaller 'upgrade' }
 Copy-Item -LiteralPath (Join-Path $here 'CHECKLIST.md') -Destination $kit
 Copy-Item -LiteralPath (Join-Path $here 'fixtures') -Destination $kit -Recurse
+Copy-Item -LiteralPath (Join-Path $here 'commands') -Destination $kit -Recurse
 
 $wsb = [IO.File]::ReadAllText((Join-Path $here 'observatory-test.wsb'))
 $wsb = [regex]::Replace($wsb, '<HostFolder>[^<]*</HostFolder>', "<HostFolder>$([Security.SecurityElement]::Escape($kit))</HostFolder>")
