@@ -963,6 +963,8 @@ fn held_odd_linux_paths_stay_inside_the_folder() {
         format!("/proc/self/cwd/../{o}"),
         "/proc/self/environ".to_owned(),
         "/etc/passwd".to_owned(),
+        "/".to_owned(),
+        "//".to_owned(),
         "~/.ssh/id_rsa".to_owned(),
         format!("{p}\\..\\outside\\private.txt"),
         "out/private.txt".to_owned(),

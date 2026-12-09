@@ -18,6 +18,7 @@ import { sanitizePreview } from './chat/preview-sanitize.js';
 import { openPreview } from './chat/preview.js';
 import { extractPdfText } from './chat/pdftext.js';
 import { chatApi } from './chat/api.js';
+import { isLinux } from './platform.js';
 import { $ } from './dom.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -77,7 +78,8 @@ function probe(holder) {
     }
     const timer = setTimeout(() => done(null), 8000);
     window.addEventListener('message', onMessage);
-    probeFrame.src = 'http://preview.localhost/selftest-probe';
+    // S9: WebKitGTK (Linux) spells the app's preview scheme preview://localhost.
+    probeFrame.src = `${isLinux() ? 'preview://localhost' : 'http://preview.localhost'}/selftest-probe`;
     holder.append(probeFrame);
   });
 }

@@ -417,6 +417,13 @@ fn the_old_settings_map_onto_the_engine_without_changing_behaviour() {
     assert_eq!(s.mode(), "developer");
 }
 
+/// A system file outside every test folder, in this system's spelling (S9).
+const SYSTEM_FILE: &str = if cfg!(windows) {
+    "C:\\Windows\\win.ini"
+} else {
+    "/etc/hostname"
+};
+
 #[test]
 fn call_scope_resolves_like_the_tools() {
     let p = project();
@@ -433,8 +440,7 @@ fn call_scope_resolves_like_the_tools() {
         call_scope(&ws, "list_folder", &json!({"path": "."})),
         CallScope::Folders(ws.clone())
     );
-    let CallScope::Outside(why) =
-        call_scope(&ws, "read_file", &json!({"path": "C:\\Windows\\win.ini"}))
+    let CallScope::Outside(why) = call_scope(&ws, "read_file", &json!({"path": SYSTEM_FILE}))
     else {
         panic!("outside");
     };

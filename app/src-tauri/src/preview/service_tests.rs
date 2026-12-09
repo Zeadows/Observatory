@@ -65,7 +65,12 @@ fn refuses_empty_oversized_and_unprepared_pages() {
     );
     let ok = s.create(&doc("<p class=\"a\">ok</p>")).unwrap();
     assert!(is_preview_id(&ok.id));
-    assert_eq!(ok.url, format!("http://preview.localhost/{}", ok.id));
+    let origin = if cfg!(target_os = "linux") {
+        "preview://localhost"
+    } else {
+        "http://preview.localhost"
+    };
+    assert_eq!(ok.url, format!("{origin}/{}", ok.id));
     // Ids never repeat.
     let other = s.create(&doc("<p>b</p>")).unwrap();
     assert_ne!(ok.id, other.id);
@@ -182,4 +187,28 @@ fn direct_access_methods_and_tricky_ids_are_refused() {
     assert!(csp.starts_with("sandbox allow-scripts; default-src 'none'"));
     assert!(csp.contains("connect-src 'none'") && csp.contains("img-src data:"));
     assert!(!csp.contains("allow-same-origin"));
+}
+
+/// S9: the app's policy names the preview frame in this webview's spelling, and nothing else
+/// in it changes (Windows: not at all).
+#[test]
+fn the_app_policy_frames_previews_in_this_webviews_spelling() {
+    let conf: serde_json::Value =
+        serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+    let csp = conf["app"]["security"]["csp"].as_str().unwrap();
+    assert!(csp.contains("frame-src http://preview.localhost;"), "{csp}");
+    let here = app_csp_for_this_webview(csp);
+    if cfg!(target_os = "linux") {
+        assert!(here.contains("frame-src preview://localhost;"), "{here}");
+        assert!(!here.contains("preview.localhost"), "{here}");
+        assert_eq!(
+            here.replace(
+                "frame-src preview://localhost",
+                "frame-src http://preview.localhost"
+            ),
+            csp
+        );
+    } else {
+        assert_eq!(here, csp);
+    }
 }

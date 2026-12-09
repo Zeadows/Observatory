@@ -124,6 +124,14 @@ fn main() {
     let started = Instant::now();
 
     let mut context = tauri::generate_context!();
+    // S9: WebKitGTK spells the preview scheme `preview://localhost`; the policy in
+    // tauri.conf.json names WebView2's `http://preview.localhost`.
+    #[cfg(target_os = "linux")]
+    if let Some(tauri::utils::config::Csp::Policy(policy)) =
+        &mut context.config_mut().app.security.csp
+    {
+        *policy = preview::service::app_csp_for_this_webview(policy);
+    }
     if let Some(env) = &selftest_env {
         // The page's own storage (cached theme, last tab) goes to the temporary folder too.
         for window in &mut context.config_mut().app.windows {
@@ -453,11 +461,34 @@ fn main() {
                     }
                 }
                 Some(_) => {
+                    // S9, Linux: WebKitGTK treats the page of a window that was never shown as
+                    // hidden (`document.hidden`), so the page pauses and never reports. The CI
+                    // script runs the self-tests on a virtual display nobody sees (xvfb) and
+                    // asks for the window there with this variable; nothing else sets it.
+                    #[cfg(target_os = "linux")]
+                    if std::env::var("OBSERVATORY_SELFTEST_SHOW_ON_VIRTUAL_DISPLAY")
+                        .is_ok_and(|v| v == "1")
+                        && let Some(window) = app.get_webview_window("main")
+                    {
+                        window.show()?;
+                    }
                     let idle = app.state::<telemetry::bridge::SelfTest>().idle_secs;
                     let out: PathBuf = selftest_out.clone().map(Into::into).unwrap_or_default();
+                    // The self-test's own (temporary, redacted) log, shown when it times out so
+                    // a headless run says why (S9: the Linux CI job has no other window on it).
+                    let log_file = setup_env
+                        .as_ref()
+                        .map(|env| env.data_dir.join("logs").join("observatory.log"));
                     std::thread::spawn(move || {
                         std::thread::sleep(SELFTEST_TIMEOUT + Duration::from_secs(idle));
                         eprintln!("self-test timed out: the page never reported");
+                        if let Some(text) = log_file.and_then(|f| std::fs::read_to_string(f).ok()) {
+                            let lines: Vec<&str> = text.lines().collect();
+                            eprintln!("the self-test's log (last {} lines):", lines.len().min(60));
+                            for line in &lines[lines.len().saturating_sub(60)..] {
+                                eprintln!("  {line}");
+                            }
+                        }
                         if chat_mode {
                             // The release build has no console: leave the reason in the file.
                             let _ = std::fs::write(

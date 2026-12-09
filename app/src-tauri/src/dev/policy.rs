@@ -338,7 +338,12 @@ fn odd_name(name: &str) -> Option<String> {
 /// it makes a path absolute, so `folder.` would otherwise pass as `folder`. `.` and `..` are
 /// left to the normal checks.
 fn odd_text(s: &str) -> Option<String> {
-    let rest = if is_drive_absolute(s) { &s[2..] } else { s };
+    // Skips `C:` (S9: only on Windows; a Linux root is one `/`, which the split drops).
+    let rest = if cfg!(windows) && is_drive_absolute(s) {
+        &s[2..]
+    } else {
+        s
+    };
     rest.split(['\\', '/'])
         .filter(|n| !n.is_empty() && *n != "." && *n != "..")
         .find_map(odd_name)
