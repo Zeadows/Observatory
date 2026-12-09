@@ -81,6 +81,40 @@ Decisions D1, D8 and D13; contract doc section "Stage S1b".
 - **Needs the owner (not checkable headlessly):** double-launch focus in a real session,
   pausing on a real minimise/restore, and the fatal error page in a real window.
 
+**2026-12-09: Stage S4 (installer, release plumbing, CI, Sandbox kit) built in a worktree.**
+Decisions D4–D7, D22, D23. Full write-up: `docs/RELEASING.md` (section 8 is the installer design).
+- **Upgrades never delete data.** `app/src-tauri/nsis/hooks.nsh` (bundle.windows.nsis.installerHooks,
+  no custom template). When an installer replaces this version it runs the installed
+  `uninstall.exe` with `_?=` (in place); the uninstaller detects that (`$EXEDIR == $INSTDIR`, NSIS
+  never runs an uninstaller in place otherwise) and acts like `/UPDATE`: no confirmation page, no
+  delete box, data and shortcuts kept. Protects upgrades *from* this build on.
+- **D5 delete box kept**, unticked, new text "Also delete my chats and settings (cannot be undone)"
+  (`nsis/English.nsh`, customLanguageFiles). The hook clears the template's flag so its `RmDir /r`
+  never runs and deletes through `ObsRemoveDataFolder` (`nsis/data-safety.nsh`): refuses links,
+  reparse points, unreadable entries, odd paths, and names the folder to delete by hand.
+  `scripts/test-installer-safety.ps1`: 22 headless cases (temp folders, real junctions; symbolic
+  links skipped, this user may not create them) plus the real hooks in a harness.
+- **D4: kept `%LOCALAPPDATA%\Observatory`.** `/S` installs have no hook point early enough;
+  reasons in RELEASING §8.
+- **D6:** downloadBootstrapper kept and stated in config. Found (not tested): the stock template
+  downloads the bootstrapper with NSISdl, which is plain-HTTP only, and runs it unverified; `pv`
+  `0.0.0.0` counts as installed. Recommendation `embedBootstrapper` (owner's call, one online
+  build). Offline variant: RELEASING §9.
+- **D7:** version only in `[workspace.package]`; `tauri.conf.json` has none
+  (`src/release_tests.rs` checks). `THIRD-PARTY-LICENSES.txt` (39 distinct texts, copyright lines,
+  pdf.js) ships with the installer; `scripts/update-third-party.ps1` regenerates it and the notices
+  (`-Check` in the gate and CI). `scripts/checksums.ps1` writes `SHA256SUMS.txt`;
+  `scripts/check-installer.ps1` checks the generated `installer.nsi` and recompiles it with warnings
+  as errors.
+- **Tests not embedded:** `frontendDist` is `app/src-tauri/gen/ui`, a copy of `app/ui` minus `tests/`
+  made by `build.rs` on every build (plain `cargo build` too); `app/ui/tests` stays where it is.
+- **D22 CI:** `.github/workflows/ci.yml` (windows-latest, rustc 1.100.1 via `RUSTUP_TOOLCHAIN`,
+  actions pinned by SHA, `contents: read`). Not pushed, never run. No `rust-toolchain.toml`: it would
+  make every local offline build fail until the owner installs a toolchain named `1.100.1` (§1).
+  Local equivalent: `scripts/check.ps1`.
+- **D23:** `tools/sandbox/` (`observatory-test.wsb`, `CHECKLIST.md`, synthetic `fixtures/`,
+  `prepare-kit.ps1`). The owner runs it; nothing was started.
+
 
 **2026-12-09: unified app under way.** The owner approved the unified architecture (Tauri 2,
 vanilla JS with no build step, Rust backend, localhost-only Ollama, read-only GPU telemetry)
@@ -468,18 +502,17 @@ the review and addendum on `unified-architecture` were approved on 2026-12-09.
 - **Stage 6 done 2026-12-09:** MIT OR Apache-2.0, copyright "zead" (the owner wants all
   and only credits to "zead"; the repo stays private for now). `THIRD-PARTY-NOTICES.md` lists
   the shipped crates (generated from `cargo metadata --filter-platform x86_64-pc-windows-msvc`,
-  normal deps of observatory-app) and pdf.js; regenerate it when dependencies change. The
-  installer (later) must ship the full licence texts. Remote: private
+  normal deps of observatory-app) and pdf.js. Since S4 `scripts/update-third-party.ps1` regenerates it
+  and `THIRD-PARTY-LICENSES.txt` (full texts, shipped by the installer). Remote: private
   https://github.com/Zeadows/Observatory (default branch `phase0-tauri-spike`).
 - **Phase 5 decisions** (ACP crate, OpenCode permission config and network opt-outs).
 - **Installer built 2026-12-09** after the clean-up: `cargo tauri build --bundles nsis -- --locked --offline`
   from `app/src-tauri` gives `target/release/bundle/nsis/Observatory_0.0.1_x64-setup.exe` (4.33 MiB;
   per-user, publisher zead, ships LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-NOTICES.md). Not installed
-  or run by an agent.
+  or run by an agent. S4 rebuilt it with the hooks and THIRD-PARTY-LICENSES.txt (see the S4 entry).
 - **Waiting on the owner:** the first chat against the real Ollama, and a look at the real window
   (every screen since Phase 2 was checked only in the preview bundle and the hidden self-tests).
-- **Small leftovers:** `app/ui/tests` ships inside the app (frontendDist is `app/ui`, ~150 KiB);
-  some width `@media` rules still overlap the width classes; typed errors in Rust (start from
+- **Small leftovers:** some width `@media` rules still overlap the width classes; typed errors in Rust (start from
   `bridge_util.rs`); chat-list index after import (item 8); reply branching; Monitor
   temperature/power history. Residual security risks are listed under Security review.
 
