@@ -170,6 +170,17 @@ primitives in `crates/observatory-chats` (`store.rs`, `uploads.rs`, `uploads_imp
   ids (owned by the chat with that id here, as before S3) besides the copy's own copies; a
   restore of one trash entry that loses a race with a new same-id chat leaves its files put
   back as orphans. The folder dialog blocks one worker thread while open.
+- **S3 review fixes (verdict: merge after fixes).** Restore now has a commit point: the journal
+  is rewritten `committed` before the rollback copy goes and is removed last, so start-up tells
+  "roll back" (`applying`) from "finish tidying" (`committed`); a rollback folder with no journal
+  is moved to `restore/rollback-leftover-<time>` (never deleted or reused) before a new journal
+  is written. Files in replaced folders that are not data are listed by the check and kept in
+  `restore/kept-<time>`. Staging needs the check's `manifestSha256` and refuses if the backup
+  (or the staged copy) no longer has that manifest. A missing or damaged data manifest over
+  existing data counts as the oldest version (`manifest::OLDEST`), so it is migrated;
+  migrations must therefore be safe to re-run. Chat delete refuses if the reply is still
+  running after 3 s. Merged S4; THIRD-PARTY-LICENSES.txt regenerated with
+  `scripts/update-third-party.ps1`.
 
 **2026-12-09: unified app under way.** The owner approved the unified architecture (Tauri 2,
 vanilla JS with no build step, Rust backend, localhost-only Ollama, read-only GPU telemetry)
