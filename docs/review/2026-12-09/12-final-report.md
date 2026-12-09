@@ -3,7 +3,8 @@
 *2026-12-09, stage S7b. Branch `worktree-agent-aeaa3d539ec25371e` from `phase0-tauri-spike` at
 `f2778a7` (S1a, S1b, S2a, S2b, S3, S4, S5, S6a, S6b merged), then with S7a (`4beebac`: docs,
 design notes for D18 and D20, the owner-approved removal of the egui app) merged in as `0c911d6`.
-Every result below was re-run on the merged code.*
+The gate and the self-tests were re-run on the merged code; the store, Markdown and UI
+measurements in 11 were taken just before the merge, on code that S7a did not change.*
 
 The owner's rules for this report: *"Report each requirement as PASS, FAIL, BLOCKED or NOT
 TESTED, supported by evidence. Never claim successful verification without performing it."* and
@@ -35,7 +36,8 @@ NOT TESTED, then PASS with a part not tested, then PASS).
 | FAIL (open, not met yet: B8 and D7, the 0.1.0 installer, version, notes and checksums) | 2 |
 
 The two FAIL rows are release paperwork that does not exist yet. Neither is a defect in the app.
-**No functional defect was found in this stage.** Open questions for the owner are in section 6.
+**No functional defect was found in this stage.** Five of report 04's performance targets are
+still missed (section 5, items 4–8). Open questions for the owner are in section 6.
 
 Automated evidence in this stage (`scripts/check.ps1`, "All checks passed", full log in the gate
 section at the end): fmt, clippy `-D warnings`, **574 Rust tests passed / 0 failed / 5 ignored**
