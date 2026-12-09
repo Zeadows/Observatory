@@ -704,18 +704,16 @@ pub const MAX_CHAT_FILE_BYTES: u64 = 32 * 1024 * 1024;
 /// A symbolic link, a junction or any other reparse point. `meta` must come from
 /// `symlink_metadata`. Imports never follow one (the folder being read is not ours).
 pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        meta.file_type().is_symlink() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
     }
+    // S9: Linux has only symbolic links.
     #[cfg(not(windows))]
     {
-        false
+        meta.file_type().is_symlink()
     }
 }
 

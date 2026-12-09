@@ -85,7 +85,8 @@ fn ok(r: &observatory_chats::JsonObject) -> bool {
 }
 
 fn home() -> PathBuf {
-    PathBuf::from(std::env::var_os("USERPROFILE").expect("USERPROFILE"))
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    PathBuf::from(std::env::var_os(var).expect(var))
 }
 
 fn settings_in(dir: &TempDir) -> SettingsStore {
@@ -94,6 +95,7 @@ fn settings_in(dir: &TempDir) -> SettingsStore {
 
 // ---------- which folders may be allowed ----------
 
+#[cfg(windows)]
 #[test]
 fn whole_drives_the_home_folder_system_folders_links_and_relative_paths_are_refused() {
     let p = project();
@@ -140,6 +142,70 @@ fn whole_drives_the_home_folder_system_folders_links_and_relative_paths_are_refu
     );
 }
 
+/// S9: the same rules with Linux's places: `/`, the home folder and `/home`, the system
+/// folders, the home folder's settings folders, drive folders, hidden folders and links.
+#[cfg(not(windows))]
+#[test]
+fn whole_drives_the_home_folder_system_folders_links_and_relative_paths_are_refused_on_linux() {
+    let p = project();
+    let h = home();
+    let hidden = p.proj.join(".hidden-project");
+    fs::create_dir_all(&hidden).unwrap();
+    let bad = [
+        PathBuf::from("/"),
+        h.clone(),
+        PathBuf::from("/home"),
+        PathBuf::from("/etc"),
+        PathBuf::from("/usr/lib"),
+        PathBuf::from("/var"),
+        PathBuf::from("/tmp"),
+        PathBuf::from("/proc"),
+        PathBuf::from("/root"),
+        PathBuf::from("/mnt"),
+        PathBuf::from("/mnt/c"),
+        PathBuf::from("/media"),
+        PathBuf::from("/media/someone/USB"),
+        h.join(".config"),
+        h.join(".local").join("share"),
+        h.join(".cache"),
+        h.join(".ssh"),
+        PathBuf::from("//server/share"),
+        PathBuf::from("relative/folder"),
+        PathBuf::from("~/Projects"),
+        p.proj.join("README.md"), // a file
+        p.proj.parent().unwrap().join("does-not-exist"),
+        hidden,
+        p.proj.join(".ssh"),
+    ];
+    for b in &bad {
+        assert!(
+            check_folder_to_allow(&text(b)).is_err(),
+            "should refuse {}",
+            b.display()
+        );
+    }
+    assert!(
+        check_folder_to_allow("relative")
+            .unwrap_err()
+            .contains("/home/you/Projects/MyProject")
+    );
+    assert!(check_folder_to_allow("/etc").unwrap_err().contains("/etc"));
+    if p.junction {
+        let e = check_folder_to_allow(&text(&p.proj.join("link-out"))).unwrap_err();
+        assert!(e.contains("link"), "{e}");
+    }
+    // Linux names keep their case: the folder in another case is another (missing) folder.
+    assert_eq!(
+        check_folder_to_allow(&text(&p.proj)).unwrap(),
+        text(&p.proj)
+    );
+    let upper = text(&p.proj.parent().unwrap().join("PROJ"));
+    assert!(check_folder_to_allow(&upper).is_err());
+    // `.` and `..` are resolved by their text, and a trailing `/` is dropped.
+    let roundabout = format!("{}/../proj/./", text(&p.proj));
+    assert_eq!(check_folder_to_allow(&roundabout).unwrap(), text(&p.proj));
+}
+
 #[test]
 fn folders_are_added_and_removed() {
     let p = project();
@@ -155,8 +221,14 @@ fn folders_are_added_and_removed() {
         .collect();
     assert_eq!(list, [text(&p.proj).to_lowercase()]);
     assert_eq!(added["added"].as_str().unwrap().to_lowercase(), list[0]);
-    // The same folder again (any case) is not added twice.
-    let again = folder_add(&settings, &json!({ "path": text(&p.proj).to_uppercase() })).unwrap();
+    // The same folder again (any case on Windows; S9: with a trailing `/` on Linux, where
+    // another case is another folder) is not added twice.
+    let same = if cfg!(windows) {
+        text(&p.proj).to_uppercase()
+    } else {
+        format!("{}/", text(&p.proj))
+    };
+    let again = folder_add(&settings, &json!({ "path": same })).unwrap();
     assert_eq!(
         again["settings"]["allowedFolders"]
             .as_array()
@@ -231,6 +303,10 @@ fn read_file_reads_inside_refuses_outside_secrets_and_links() {
         text(&p.proj.join(".env")),
         text(&p.proj.join(".ssh").join("id_rsa")),
         text(&p.proj.join("server.key")),
+        // S9: the same ways out with `/` (Linux's spelling; Windows accepts it too).
+        format!("{}/../outside/private.txt", text(&p.proj)),
+        format!("{}/./../../outside/private.txt", text(&p.proj.join("src"))),
+        "/etc/passwd".to_owned(),
         // Observatory: Windows spellings that could reach the same file another way.
         format!("\\\\?\\{}", text(&p.proj.join("README.md"))),
         format!("\\\\.\\{}", text(&p.proj.join("README.md"))),
@@ -277,14 +353,19 @@ fn hidden_files_and_hard_links_are_never_read() {
     assert!(!output(&r).contains("outside text"));
     let s = run_tool(&f, "search_text", &json!({ "query": "outside text" }));
     assert!(output(&s).contains("0 matches"), "{}", output(&s));
-    // A hidden file.
-    let hidden = p.proj.join("notes.txt");
+    // A hidden file (S9: on Linux, a name starting with a dot).
+    let hidden = p.proj.join(if cfg!(windows) {
+        "notes.txt"
+    } else {
+        ".notes.txt"
+    });
     fs::write(&hidden, "hidden words\n").unwrap();
-    let made = Command::new("attrib")
-        .arg("+h")
-        .arg(&hidden)
-        .status()
-        .is_ok_and(|s| s.success());
+    let made = !cfg!(windows)
+        || Command::new("attrib")
+            .arg("+h")
+            .arg(&hidden)
+            .status()
+            .is_ok_and(|s| s.success());
     if made {
         let r = run_tool(&f, "read_file", &json!({ "path": text(&hidden) }));
         assert!(!ok(&r));
@@ -901,9 +982,14 @@ fn swap_for_junction(dir: &Path, target: &Path) {
     assert!(junction(dir, target), "the junction for the swap");
 }
 
-/// Undoes [`swap_for_junction`] (removing a junction removes only the link).
+/// Undoes [`swap_for_junction`] (removing a junction removes only the link; S9: on Linux the
+/// stand-in is a symlink, removed as a file).
 fn unswap(dir: &Path) {
-    fs::remove_dir(dir).unwrap();
+    if cfg!(windows) {
+        fs::remove_dir(dir).unwrap();
+    } else {
+        fs::remove_file(dir).unwrap();
+    }
     fs::rename(dir.with_extension("moved"), dir).unwrap();
 }
 

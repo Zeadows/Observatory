@@ -1,6 +1,6 @@
 # Handoff — Observatory Rust app
 
-Last updated 2026-12-09 (S8b merged; S9 Linux in progress). Active branch `phase0-tauri-spike` (see Branches below; `master` is
+Last updated 2026-12-10 (S9 Linux merged; 0.2.0 next). Active branch `phase0-tauri-spike` (see Branches below; `master` is
 untouched). Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
 
@@ -29,9 +29,165 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 ## Current status
 
-**Next: S9 Linux (in progress on branch `s9-linux`), then the 0.2.0 release** (Windows installer
-with setup and updates, plus the Linux `.deb`/`.AppImage` for the owner's friend on x86_64 Ubuntu).
-0.2.0 needs the owner's signing key from USB, passed via a private prompt at build time.
+**Next: the 0.2.0 release** (Windows installer with setup and updates, plus the Linux
+`.deb`/`.AppImage` for the owner's friend on x86_64 Ubuntu). It needs the owner's signing key
+from USB, passed via a private prompt at build time.
+
+**S9 Linux version (2026-12-10, merged into `phase0-tauri-spike`, tag `milestone/rev-s9`).** A `.deb` and an
+`.AppImage` for x86_64 Linux, built by CI's new Linux job (Ubuntu 22.04); Windows behaves as
+before. Commits: `5faacb9` (CI job, 8.3-path test fix), `d7915f1` (core: process groups),
+`ffac440` (logs: `~`), `f93b426` (files, xdg-open), `c35798e` (GTK confirmation), `3176440`
+(Local AI, Developer mode), `bdb25ca` (updates, page wording), `2b5e01e`, `357cbfa` (docs,
+release script), `2703391` (Developer mode ported to Linux paths), `30a9aeb` (a "/" path
+panic, previews on WebKitGTK, self-test window on xvfb), `95b4fff` (CI test fixes). **CI run
+48343272161 (commit `95b4fff`) is green on both jobs**; its artifact
+`observatory-linux-x86_64` holds `deb/Observatory_0.1.0_amd64.deb` (9,349,156 bytes; package
+`observatory`, `/usr/bin/observatory-app`, depends on `libwebkit2gtk-4.1-0` and `libgtk-3-0`,
+no maintainer scripts), `appimage/Observatory_0.1.0_amd64.AppImage` (89,008,632 bytes) and
+`SHA256SUMS-linux.txt`. Release steps: `docs/RELEASING.md` section 14; tester's guide:
+`docs/LINUX-TESTING.md`.
+
+**S9 review fixes (same branch).** Commits `2a96878` (items 3-6), `dd5ddba` (release script),
+`c8b1e49` (licences, docs), `2995470` (system-library list as CI found it; the chat self-test
+now waits for the new chat instead of reading the seeded list early). **CI run 48357778063
+(commit `2995470`) is green on both jobs**; the local gate passed. Checked in the artifact:
+the AppImage and the .deb ship the Linux crate lists and `THIRD-PARTY-SYSTEM-LIBRARIES.md` in
+`usr/lib/Observatory/`, and `system-libraries-linux.txt` lists 130 binary packages from 95
+source packages with versions. (1) Licences: `update-third-party.ps1` now writes the lists
+for both targets (`-Target all|windows|linux`); Windows' files are byte-for-byte unchanged, and
+`THIRD-PARTY-NOTICES-linux.md` / `THIRD-PARTY-LICENSES-linux.txt` (328 crates, 45 texts) are
+shipped on Linux under the usual names (`tauri.linux.conf.json` swaps the resources; a release
+test applies the overlay as Tauri does). `THIRD-PARTY-SYSTEM-LIBRARIES-linux.md` (shipped as
+`THIRD-PARTY-SYSTEM-LIBRARIES.md`) lists the ~94 Ubuntu 22.04 source packages whose libraries
+the AppImage carries, their licences and where to get the source; it is generated and checked
+by `scripts/linux-system-libraries.py` in CI's Linux job (dpkg's file lists → binary →
+source package; licences from the script's table), which also writes the exact versions to
+`system-libraries-linux.txt` in the artifact. Both CI jobs and the gate check the crate lists
+for drift. (2) Updates: `publish-release.ps1 -LinuxDir` signs the AppImage on the owner's PC
+(`cargo tauri signer sign --app-version`, key only through `TAURI_SIGNING_PRIVATE_KEY_PATH` /
+`_PASSWORD`; `TAURI_SIGNING_PRIVATE_KEY` is cleared for that call), checks the signature is
+minisign and by the installer's key, and adds `linux-x86_64` to `latest.json`; it also finds the
+packages inside the artifact's `deb/` and `appimage/` folders (it looked only at the top before,
+so `-LinuxDir` on a real `gh run download` folder would have stopped) and publishes
+`system-libraries-linux.txt`. A Linux test proves a signed Linux entry is only announced: no
+download, no install, only `latest.json` fetched, in every mode. CI never has the key (the dry
+run test checks the workflow). (3) Developer mode's "up" from a folder compares names
+case-sensitively on Linux. (4) A Linux listing skips an entry that vanishes or whose metadata
+fails, as Windows does (test with a hook between reading the names and their metadata).
+(5) Linux refuses `local_ai_allow_unsigned` with a plain error and no dialog, and through
+Settings; "Stop local AI when Observatory closes" is reported as fixed (`localAi.fixed` in the
+settings payload carries the reason; the page shows "Always on" and that reason).
+(6) Before the `/proc/self/fd` start, a file that isn't an ELF program (a script wrapper, say)
+is refused in plain words; Linux test with a `#!/bin/sh` wrapper, an empty and a short file.
+
+Per area, what Linux does differently:
+- **Started programs** (`observatory_core::child`): each leads its own process group and gets
+  `PR_SET_PDEATHSIG` = SIGKILL, set from one long-lived spawner thread (the signal follows the
+  *thread* that forked). Stop = SIGTERM to the group, half the wait, then SIGKILL; exits are
+  checked with `waitid(WNOWAIT)` so the group id can't be reused before the reap. A tree can't
+  be released (`OwnedTree::CAN_RELEASE` false), so **"Stop local AI when Observatory closes" is
+  fixed on Linux**: an Ollama Observatory started always stops with it (Settings shows
+  "Always on" with the reason; `local_ai::FIXED_SWITCHES`). Linux tests prove clean-up after stop, drop, a SIGTERM-ignoring child and a crash.
+  `libc` 0.2.191 (already locked) is a Linux-only dependency of core and app.
+- **GPU**: NVIDIA only, through `nvidia-smi` as before; with none the Monitor and the setup say
+  so (no AMD or Intel readings). The fake-tool tests run on Linux too.
+- **Paths and logs**: data in `~/.local/share/com.zead.observatory` (Tauri's app data dir). D19
+  redaction aliases `$HOME` as `~` (and accepts Unix roots); the export header says so;
+  `errorfmt.js` shortens `/home/<name>` and `/root` to `~`.
+- **Files** (`win_fs.rs`): `O_NOFOLLOW|O_NONBLOCK|O_NOCTTY|O_CLOEXEC`, a link re-opened with
+  `O_PATH` to be reported, `fstat`, the real path from `/proc/self/fd/N`, listing through the
+  open folder; hidden = dot-names, FIFOs, sockets and devices count as system items; network
+  folders from the mount table's file system type; free space from `statvfs`. Chats' store
+  already fsyncs the folder after a rename on Unix. The data lock is `File::try_lock` (flock on
+  Linux). The backup folder picker takes full Linux paths.
+- **Links**: `/usr/bin/xdg-open` (else `/bin/xdg-open`) by absolute path, no shell, one argument;
+  in the AppImage its library variables are removed first.
+- **Confirmations** (`permissions/confirm.rs`): the dialog plugin's backend is rfd 0.18 with
+  **gtk3** (tauri-plugin-dialog's default feature). rfd's GTK message dialog answers `Ok` or
+  `Cancel` for custom buttons, so the Windows mapping would have declined everything. Linux
+  builds its own modal `gtk::MessageDialog` on the main thread (`gtk` 0.19.0, already locked):
+  Cancel first and focused, only the action button (response 1) confirms; closing it declines.
+  No GTK on the main thread → Unavailable → declined. A Linux test runs every raise through the
+  permission engine with no display and checks nothing was applied. The folder picker still uses
+  the plugin (GTK file chooser); not testable headless.
+- **Local AI**: `ollama` in `/usr/local/bin`, `/usr/bin`, then absolute `PATH` entries. Before a
+  start the **ownership check** (`trust::check_ollama_owner`, on the open file): absolute path,
+  regular file, owned by root or this user, not group- or world-writable; the program then runs
+  through `/proc/self/fd/N`, so what was checked is what runs (argv[0] stays the real path).
+  "Allow an unsigned Ollama" doesn't apply: hidden, and refused with a plain error (no dialog)
+  if asked for anyway; Settings explains the check. A file that isn't an ELF program is refused
+  before the start. An
+  Ollama already answering (usually the `ollama` systemd service) is "started outside": Off
+  unloads models and says `systemctl stop ollama` (may ask for a password); Observatory never
+  runs it. The models folder follows the service's unit and drop-ins (`User=`,
+  `Environment=OLLAMA_MODELS`; an `EnvironmentFile` is never read and makes it "unknown"):
+  `/usr/share/ollama/.ollama/models`, the unit's folder, or "can't tell"; when Observatory
+  started its own Ollama, `OLLAMA_MODELS` or `~/.ollama/models`. Free space via `statvfs`.
+  **No one-click install**: the setup shows `curl -fsSL https://ollama.com/install.sh | sh` with
+  Copy, the link `https://ollama.com/download/linux` and a password note; never runs it.
+- **Developer mode** (`dev/policy.rs`): the same rules in Linux's spelling. A full path starts
+  with `/`; names keep their case (`/a/Proj` is not `/a/proj`, also for stored folders, restore
+  diffs, confirmation bindings and the turn's folder list); `.`/`..` are resolved by their text
+  and every part is still checked for links; only `/` separates. Refused: `/`, `$HOME` and
+  anything holding it (`/home` when `HOME` is unknown), the system folders (`/bin`, `/boot`,
+  `/dev`, `/etc`, `/lib*`, `/opt`, `/proc`, `/root`, `/run`, `/sbin`, `/snap`, `/sys`, `/tmp`,
+  `/usr`, `/var`) and `~/.config`, `~/.local`, `~/.cache`, `~/.var`, `~/snap`, drive folders
+  (`/mnt`, `/mnt/<drive>`, `/media`, `/media/<you>/<drive>`), network file systems (mount
+  table), any dot-named part, links, the secret names as on Windows. Dot-named files and folders
+  are hidden items (never listed or read). Stream, device and trailing-dot rules are
+  Windows-only; the `~digit` short-name refusal stays on both. The skills store's "inside the
+  skills folder" check also uses `/` on Linux. Tests: the Developer-mode suite now runs on
+  Linux, with Linux twins for the Windows-spelling tests.
+- **Updates**: a check only says a newer version exists; the page opens
+  `https://github.com/Zeadows/Observatory-releases/releases/latest`. The service and the
+  plugin source both refuse downloads; `download` mode only checks. A `latest.json` without a
+  Linux entry is "no update" (the plugin looks for the entry before comparing versions).
+  A release made with `-LinuxDir` lists `linux-x86_64` (the AppImage signed with the updater
+  key), so Linux copies are told about it; they still never download or install it.
+- **Page**: `startup_status.platform` → `js/platform.js` (`isLinux()`), set before any page
+  starts; Windows until the core says otherwise. LOCAL import shows on Linux only when a LOCAL
+  folder is set. Settings search and chat find already feature-detect the CSS Highlight API.
+- **HTML previews**: WebKitGTK spells the custom scheme `preview://localhost` (WebView2:
+  `http://preview.localhost`). `preview::service::ORIGIN` follows the platform, and on Linux
+  `main.rs` rewrites only the app policy's `frame-src` to it at start-up
+  (`app_csp_for_this_webview`, tested); the preview's own policy already allowed
+  `tauri://localhost` as a framer.
+- **Self-tests on Linux** (`scripts/linux-selftest.sh`, CI): WebKitGTK treats the page of a
+  never-shown window as hidden, so the page paused and never reported. The script runs under
+  `xvfb-run` and sets `OBSERVATORY_SELFTEST_SHOW_ON_VIRTUAL_DISPLAY=1`, which (Linux only)
+  shows the window on that virtual display. On a time-out the self-test prints its own
+  temporary, redacted log.
+- **Packages**: `tauri.linux.conf.json` (targets deb and appimage, `mkdir -p gen/ui` as the
+  before-build command). No remove script touches user data; uninstalling keeps
+  `~/.local/share/com.zead.observatory`. NSIS is Windows only.
+  `scripts/publish-release.ps1 -LinuxDir <folder>` adds both packages to the release and to
+  `SHA256SUMS.txt`, signs the AppImage for the update notice and publishes the system-library
+  versions (tested by `test-publish-release.ps1`). Licences: see the review fixes above.
+
+**Known Linux limits:** no auto-update install; no one-click Ollama install; "Stop on close"
+can't be turned off; NVIDIA-only GPU readings; Windows-only tests are cfg-gated (S8b's
+signature and installer tests, the Windows-spelling path tests, the release-of-a-tree tests),
+each with Linux equivalents where the behaviour exists. The AppImage carries GPL-licensed
+files besides the LGPL ones: `libjbig0` (jbigkit, GPL-2.0-or-later, pulled in by libtiff) and
+the `Dazzle-1.0` type data (libdazzle, GPL-3.0-or-later), plus GPL-or-other dual licences; see
+`THIRD-PARTY-SYSTEM-LIBRARIES-linux.md` (owner decision whether to keep them).
+
+**NOT TESTED** (no Linux desktop here; CI is headless):
+- the real window on a Linux desktop (layout, fonts, WebKitGTK rendering, CSP and the pdf.js
+  and Markdown workers beyond what the headless self-tests exercise);
+- the GTK confirmation dialog shown and answered by a person (only the no-display path and the
+  answer mapping are tested), and the GTK folder picker;
+- `xdg-open` opening a browser; the AppImage on another distribution; installing and removing
+  the `.deb` (`apt install` / `apt remove`) and that removal keeps the data;
+- a real Ollama on Linux: the systemd service, `systemctl`, the ownership check against the
+  installed `/usr/local/bin/ollama`, the service's models folder, a real download;
+- `statvfs` and the mount-table network check on real network mounts (NFS, SMB);
+- the update check against the real GitHub release; signing a real AppImage with the owner's
+  key (the CLI call was tried with a throwaway key; the release-script test uses a stand-in);
+- Wayland (CI used X11 under xvfb);
+- Developer mode on a real Linux desktop (CI ran its tests and the chat self-test's lookup in
+  a folder under the runner's home), and HTML previews seen by a person (the chat self-test
+  checked the frame's isolation on `preview://localhost`).
 
 **S8b one-click Ollama install, signature checks and signed updates (2026-12-09; merged as
 `bb92712`, tag `milestone/rev-s8b`, pushed).** Commits: `543d554` (core

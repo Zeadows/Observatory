@@ -78,7 +78,7 @@ pub fn folder_add(settings: &SettingsStore, body: &Value) -> Result<Value, Strin
                 s.allowed_folders().into_iter().map(str::to_owned).collect();
             if list
                 .iter()
-                .any(|f| f.to_lowercase() == folder.to_lowercase())
+                .any(|f| super::policy::same_folder_text(f, &folder))
             {
                 return;
             }
@@ -102,13 +102,13 @@ pub fn folder_remove(settings: &SettingsStore, body: &Value) -> Result<Value, St
     only_keys(body, &["path"])?;
     let p = body.get("path").cloned().unwrap_or(Value::Null);
     text(&p, "Folder", 1000, false)?;
-    let p = p.as_str().unwrap_or_default().to_lowercase();
+    let p = p.as_str().unwrap_or_default();
     let saved = settings
         .update(|s| {
             let list: Vec<String> = s
                 .allowed_folders()
                 .into_iter()
-                .filter(|f| f.to_lowercase() != p)
+                .filter(|f| !super::policy::same_folder_text(f, p))
                 .map(str::to_owned)
                 .collect();
             s.set("allowedFolders", folders_value(&list));
@@ -163,7 +163,9 @@ pub fn browse(settings: &SettingsStore, requested: Option<&str>) -> Result<Value
         .collect();
     let dir_text = dir.display().to_string();
     let root_text = place.root.display().to_string();
-    let parent = if dir_text.to_lowercase() == root_text.to_lowercase() {
+    // At the allowed folder itself there is no way up (Windows compares without case; S9:
+    // Linux with it, see `policy::same_folder_text`).
+    let parent = if super::policy::same_folder_text(&dir_text, &root_text) {
         None
     } else {
         dir.parent().map(|p| p.display().to_string())
@@ -237,6 +239,8 @@ pub fn pdf_bytes(settings: &SettingsStore, path: &str) -> Result<Vec<u8>, String
     Ok(bytes)
 }
 
+// S9: the same tests run on Linux; the ones about Windows-only spellings (drive letters,
+// streams, device names, the hidden attribute) have Linux twins in `tests.rs`.
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;

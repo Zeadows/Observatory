@@ -25,6 +25,26 @@ const ALIASES: [(&str, &str); 5] = [
     ("USERPROFILE", "%USERPROFILE%"),
 ];
 
+/// S9, Linux (and other Unix systems): the home folder (`$HOME`) is the one alias, written `~`.
+/// Everything a log names there (the data folder `~/.local/share/com.zead.observatory`, the
+/// models folder `~/.ollama/models`) is under it; `/tmp` names no account.
+#[cfg(not(windows))]
+const UNIX_ALIASES: [(&str, &str); 1] = [("HOME", "~")];
+
+/// The alias for the home folder on Unix systems.
+pub const HOME_ALIAS: &str = "~";
+
+/// Every alias a log line may start a path with (free text keeps the alias and cuts the rest).
+fn alias_tokens() -> impl Iterator<Item = &'static str> {
+    let unix: &[&str] = if cfg!(windows) { &[] } else { &[HOME_ALIAS] };
+    ALIASES.iter().map(|(_, a)| *a).chain(unix.iter().copied())
+}
+
+/// Whether `text` starts with an alias (so it names one of the owner's folders).
+fn is_aliased(text: &str) -> bool {
+    text.starts_with('%') || (!cfg!(windows) && text.starts_with(HOME_ALIAS))
+}
+
 /// Keys whose value is always replaced by `<redacted>` (`key=value` or `key: value`).
 const SECRET_KEYS: [&str; 7] = [
     "authorization",
@@ -78,10 +98,14 @@ fn starts_token(prev: Option<char>) -> bool {
 
 impl Redactor {
     /// The owner's folders from the environment (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`,
-    /// `TEMP`, `TMP`).
+    /// `TEMP`, `TMP`; on Linux `HOME`).
     pub fn from_env() -> Self {
+        #[cfg(windows)]
+        let aliases = &ALIASES;
+        #[cfg(not(windows))]
+        let aliases = &UNIX_ALIASES;
         Self::with_roots(
-            ALIASES
+            aliases
                 .iter()
                 .filter_map(|(var, alias)| Some((PathBuf::from(std::env::var_os(var)?), *alias))),
         )
@@ -101,8 +125,12 @@ impl Redactor {
             while chars.last() == Some(&'\\') {
                 chars.pop();
             }
-            // Never alias a whole drive or a relative folder.
-            if chars.len() < 4 || chars.get(1) != Some(&':') {
+            // Never alias a whole drive or a relative folder. On Unix systems a folder is
+            // absolute when it starts with `/` (stored here as `\`); `/` alone and one-letter
+            // folders are never aliased.
+            let drive = chars.len() >= 4 && chars.get(1) == Some(&':');
+            let unix = !cfg!(windows) && chars.len() >= 3 && chars.first() == Some(&'\\');
+            if !drive && !unix {
                 continue;
             }
             if !list.iter().any(|r| r.chars == chars) {
@@ -165,7 +193,7 @@ impl Redactor {
     pub fn path(&self, path: &Path, verbose: bool) -> String {
         let text = path.display().to_string();
         let aliased = self.alias_paths(&text);
-        if aliased.starts_with('%') || verbose {
+        if is_aliased(&aliased) || verbose {
             redact_secrets(&aliased)
         } else {
             PATH.to_owned()
@@ -336,12 +364,10 @@ fn collapse_paths(text: &str) -> String {
             !(p.is_alphanumeric() || matches!(p, '%' | '/' | '\\' | ':' | '_' | '-' | '.'))
         });
         if boundary {
-            // %ALIAS%\…
-            if s[i] == '%'
-                && let Some(alias) = ALIASES
-                    .iter()
-                    .map(|(_, a)| *a)
-                    .find(|a| s[i..].iter().take(a.len()).copied().eq(a.chars()))
+            // %ALIAS%\… (and, on Linux, ~/…)
+            if (s[i] == '%' || (!cfg!(windows) && s[i] == '~'))
+                && let Some(alias) =
+                    alias_tokens().find(|a| s[i..].iter().take(a.len()).copied().eq(a.chars()))
             {
                 let after = i + alias.chars().count();
                 out.push_str(alias);

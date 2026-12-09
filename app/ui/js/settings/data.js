@@ -20,6 +20,7 @@
 import { formatInt, formatBytes } from './prefs.js';
 import {
   reportHeadline, partSummary, partFiles, settingsSummary, settingsRows, hasWork, progressText, runNotes,
+  localImportShown,
 } from './datafmt.js';
 import { errorText } from '../chat/chatfmt.js';
 import { confirmDialog, toast } from '../chat/dialog.js';
@@ -27,6 +28,7 @@ import { el, setText, setHidden } from '../dom.js';
 import { card, row, button, note, showNote } from './ui.js';
 import { announce } from '../announce.js';
 import { progressMilestone } from '../announcefmt.js';
+import { isLinux } from '../platform.js';
 
 const WINNERS = [
   ['observatory', 'Keep Observatory’s'],
@@ -49,6 +51,8 @@ export function startDataTab(panel, api, { onImported, settings } = {}) {
 
   const c = card(panel, 'Import from LOCAL',
     'Copies your chats, attached files and settings from LOCAL into Observatory. LOCAL’s folder is only read, never changed. Nothing here is replaced: a chat that differs comes in as a separate copy, and importing twice adds nothing new. Your data is backed up first.');
+  const syncShown = () => setHidden(c, !localImportShown(isLinux(), settings?.current));
+  syncShown();
 
   // Folder
   const pathRow = row(c, 'LOCAL’s data folder', '');
@@ -300,6 +304,7 @@ export function startDataTab(panel, api, { onImported, settings } = {}) {
   }
 
   async function refresh() {
+    syncShown();
     if (defaultPath) return;
     try {
       defaultPath = await api.importDefaultPath();

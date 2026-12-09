@@ -370,9 +370,11 @@ impl Logger {
                 quote(&self.render(&Value::Plain(value.clone())))
             ));
         }
-        out.push_str(
-            "redaction=folders as %USERPROFILE% %APPDATA% %LOCALAPPDATA% %TEMP%; other paths <path>; credentials <redacted>; skill names /<skill>; no message text\n",
-        );
+        out.push_str(if cfg!(windows) {
+            "redaction=folders as %USERPROFILE% %APPDATA% %LOCALAPPDATA% %TEMP%; other paths <path>; credentials <redacted>; skill names /<skill>; no message text\n"
+        } else {
+            "redaction=the home folder as ~; other paths <path>; credentials <redacted>; skill names /<skill>; no message text\n"
+        });
         {
             let _guard = lock(&self.write);
             for n in (0..=KEEP).rev() {

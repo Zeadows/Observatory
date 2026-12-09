@@ -122,8 +122,11 @@ export async function runHistorySelftest({ mode, waitFor, open }) {
     back.click();
     await waitFor('the first version shown', () => label(lastReply()) === '1 / 2');
     out.versions.switchedBack = label(lastReply());
-    const users = rows().filter((r) => r.classList.contains('msg-user') && !r.classList.contains('is-stub'));
-    const question = users.at(-2);
+    // The earlier question may still be a stub for a moment (S9: WebKitGTK draws the rows in
+    // view a little later than WebView2), so wait until it is drawn.
+    const question = await waitFor('the earlier question drawn', () => rows()
+      .filter((r) => r.classList.contains('msg-user') && !r.classList.contains('is-stub'))
+      .at(-2));
     const qIndex = rows().indexOf(question);
     question.querySelector('.icon-btn[aria-label="Edit"]').click();
     const ta = await waitFor('the edit box', () => question.querySelector('.edit-box textarea'));

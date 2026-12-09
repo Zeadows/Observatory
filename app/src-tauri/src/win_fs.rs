@@ -8,6 +8,16 @@
 //! and its final path as Windows resolved it). Callers check that, then read through the same
 //! handle, so nothing can be swapped between the check and the read. [`list_dir`] lists a
 //! folder from its open handle in the same way.
+//!
+//! S9, Linux: the same facts from the kernel. [`open_no_follow`] opens with `O_NOFOLLOW` (a
+//! symlink in the last part is opened as itself with `O_PATH` and reported as `link`), reads
+//! what it opened with `fstat`, and takes its final path from `/proc/self/fd/<n>`, so a folder
+//! on the way swapped for a symlink shows as a different final path. [`list_dir`] lists the
+//! opened folder through `/proc/self/fd/<n>` and reads each entry without following it. Hidden
+//! means a name starting with a dot; FIFOs, sockets and device files count
+//! as system items. Links are symlinks only (Linux has no junctions or reparse points). Network
+//! folders are recognised by their file-system type in `/proc/self/mountinfo` (NFS, SMB/CIFS,
+//! SSHFS, GNOME's gvfs and others), without touching the folder. Free space is `statvfs`.
 
 use std::fs::{File, Metadata};
 use std::io;
@@ -51,28 +61,30 @@ fn attrs_offline(attributes: u32) -> bool {
 /// A symbolic link, a junction or any other reparse point (Windows), or a symlink elsewhere.
 /// `meta` must come from `symlink_metadata` (it must not follow the link).
 pub fn is_link(meta: &Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        attrs_link(meta.file_attributes())
+        meta.file_type().is_symlink() || attrs_link(meta.file_attributes())
     }
     #[cfg(not(windows))]
     {
-        false
+        meta.file_type().is_symlink()
     }
 }
 
-/// Hidden or system (Windows attributes), so never listed or read.
+/// Hidden or system (Windows attributes), so never listed or read. Linux: a FIFO, socket or
+/// device file (a hidden name, starting with a dot, is judged from the name).
 pub fn is_hidden_or_system(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         attrs_hidden_or_system(meta.file_attributes())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::is_special(meta)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = meta;
         false
@@ -148,7 +160,11 @@ pub fn open_no_follow(path: &Path) -> io::Result<Opened> {
     {
         windows::open_no_follow(path)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::open_no_follow(path)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         use std::os::unix::fs::MetadataExt;
         if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
@@ -176,7 +192,11 @@ pub fn list_dir(dir: &Opened) -> io::Result<Vec<DirEntryInfo>> {
     {
         windows::list_dir(&dir.file)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::list_dir(&dir.file)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let mut out = Vec::new();
         for e in std::fs::read_dir(&dir.final_path)? {
@@ -425,7 +445,11 @@ pub fn is_network_drive(path: &Path) -> bool {
         // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call.
         unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::is_network_folder(path)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = path;
         false
@@ -439,10 +463,213 @@ pub fn free_space(path: &Path) -> Option<u64> {
     {
         windows_space::free_bytes(path)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::free_bytes(path)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = path;
         None
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::{DirEntryInfo, Opened};
+    use std::ffi::{CString, OsStr};
+    use std::fs::{File, Metadata, OpenOptions};
+    use std::io;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+    use std::os::unix::io::AsRawFd;
+    use std::path::{Path, PathBuf};
+
+    #[cfg(test)]
+    thread_local! {
+        /// Test hook: runs once in [`list_dir`] after the names are read and before each entry
+        /// is looked at, so a test can remove an entry in exactly that window.
+        pub static AFTER_NAMES: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Linux hides names that start with a dot.
+    fn is_hidden_name(name: &OsStr) -> bool {
+        name.as_bytes().first() == Some(&b'.')
+    }
+
+    /// A FIFO, socket or device file: never read (reading could block or never end).
+    pub fn is_special(meta: &Metadata) -> bool {
+        let t = meta.file_type();
+        t.is_fifo() || t.is_socket() || t.is_block_device() || t.is_char_device()
+    }
+
+    /// `/proc/self/fd/<n>` for an open file: the kernel's own name for what is open.
+    fn fd_path(file: &File) -> PathBuf {
+        PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+    }
+
+    pub fn open_no_follow(path: &Path) -> io::Result<Opened> {
+        // Read only; O_NONBLOCK so opening a FIFO never waits for a writer (regular files and
+        // folders ignore it); O_NOCTTY so a terminal never becomes ours.
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC)
+            .open(path);
+        let file = match opened {
+            Ok(file) => file,
+            // ELOOP: the last part is a symlink. Open the link itself (O_PATH: it can't be
+            // read through) so the caller sees `link` and refuses it, as on Windows.
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(path)?,
+            Err(e) => return Err(e),
+        };
+        let meta = file.metadata()?; // fstat on the open file
+        let final_path = std::fs::read_link(fd_path(&file))?;
+        if !final_path.is_absolute() {
+            return Err(io::Error::other("an unexpected kind of path"));
+        }
+        let hidden = final_path.file_name().is_some_and(is_hidden_name);
+        Ok(Opened {
+            link: meta.file_type().is_symlink(),
+            dir: meta.is_dir(),
+            hidden_or_system: hidden || is_special(&meta),
+            offline: false,
+            links: meta.nlink(),
+            size: meta.len(),
+            final_path,
+            file,
+        })
+    }
+
+    /// The opened folder's entries, read through `/proc/self/fd/<n>` (the folder that is open,
+    /// whatever its name is now); each entry is looked at without following it. An entry that
+    /// is gone (or can't be looked at) by the time it is looked at is left out, as on Windows,
+    /// where the listing itself carries each entry's details.
+    pub fn list_dir(dir: &File) -> io::Result<Vec<DirEntryInfo>> {
+        let base = fd_path(dir);
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(&base)? {
+            names.push(entry?.file_name());
+        }
+        #[cfg(test)]
+        if let Some(f) = AFTER_NAMES.with(|h| h.borrow_mut().take()) {
+            f();
+        }
+        let mut out = Vec::new();
+        for name in names {
+            let Ok(meta) = std::fs::symlink_metadata(base.join(&name)) else {
+                continue;
+            };
+            out.push(DirEntryInfo {
+                name: name.to_string_lossy().into_owned(),
+                link: meta.file_type().is_symlink(),
+                dir: meta.is_dir(),
+                hidden_or_system: is_hidden_name(&name) || is_special(&meta),
+                offline: false,
+                size: meta.len(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// File systems that reach another computer.
+    const NETWORK_TYPES: &[&str] = &[
+        "nfs",
+        "nfs4",
+        "cifs",
+        "smb3",
+        "smbfs",
+        "ncpfs",
+        "afs",
+        "9p",
+        "ceph",
+        "glusterfs",
+        "lustre",
+        "davfs",
+        "fuse.sshfs",
+        "fuse.rclone",
+        "fuse.s3fs",
+        "fuse.davfs2",
+        "fuse.gvfsd-fuse",
+        "fuse.gvfs-fuse-daemon",
+        "fuse.glusterfs",
+        "fuse.cephfs",
+    ];
+
+    /// A mount point as `/proc/self/mountinfo` writes it (spaces and the like as `\040`).
+    fn unescape(field: &str) -> Vec<u8> {
+        let b = field.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'\\'
+                && i + 3 < b.len()
+                && b[i + 1..i + 4].iter().all(|c| (b'0'..=b'7').contains(c))
+            {
+                out.push((b[i + 1] - b'0') * 64 + (b[i + 2] - b'0') * 8 + (b[i + 3] - b'0'));
+                i += 4;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// The file-system type of the mount holding `path`, from `mountinfo`'s text: the longest
+    /// mount point that is `path` or one of its parents (by name; nothing is resolved).
+    pub fn fs_type_from(mountinfo: &str, path: &Path) -> Option<String> {
+        let target = path.as_os_str().as_bytes();
+        let mut best: Option<(usize, String)> = None;
+        for line in mountinfo.lines() {
+            let Some((left, right)) = line.split_once(" - ") else {
+                continue;
+            };
+            let (Some(mount), Some(fs)) = (left.split(' ').nth(4), right.split(' ').next()) else {
+                continue;
+            };
+            let (mount, fs) = (unescape(mount), fs.to_owned());
+            let inside = target == mount.as_slice()
+                || mount == b"/"
+                || (target.starts_with(&mount) && target.get(mount.len()) == Some(&b'/'));
+            if inside && best.as_ref().is_none_or(|(n, _)| mount.len() >= *n) {
+                best = Some((mount.len(), fs));
+            }
+        }
+        best.map(|(_, fs)| fs)
+    }
+
+    /// Whether `fs` is a network file system.
+    pub fn is_network_type(fs: &str) -> bool {
+        NETWORK_TYPES.contains(&fs)
+    }
+
+    /// Whether `path` (absolute) is on a network file system. Only the mount table is read:
+    /// the folder itself is never touched, so a slow share can't hold anything up.
+    pub fn is_network_folder(path: &Path) -> bool {
+        if !path.is_absolute() {
+            return false;
+        }
+        let Ok(text) = std::fs::read_to_string("/proc/self/mountinfo") else {
+            return false;
+        };
+        fs_type_from(&text, path).is_some_and(|fs| is_network_type(&fs))
+    }
+
+    /// Bytes this user may still write on the file system holding `path` (`statvfs`).
+    pub fn free_bytes(path: &Path) -> Option<u64> {
+        let c = CString::new(OsStr::as_bytes(path.as_os_str())).ok()?;
+        // SAFETY: an all-zero statvfs is valid; the call writes into it.
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `c` is a NUL-terminated path alive for the call; `st` is valid for writing.
+        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+            return None;
+        }
+        // Both fields are type aliases of u64 on x86_64 Linux.
+        Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
     }
 }
 
@@ -474,5 +701,36 @@ mod windows_space {
         // are valid, aligned u64s the call writes into.
         let ok = unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut free, &mut total, &mut all_free) };
         (ok != 0).then_some(free)
+    }
+}
+
+/// S9: the Linux listing leaves out an entry that is gone by the time it is looked at.
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use crate::test_support::TempDir;
+
+    fn names(opened: &super::Opened) -> Vec<String> {
+        let mut names: Vec<String> = super::list_dir(opened)
+            .expect("the listing works")
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn an_entry_removed_during_a_listing_is_left_out() {
+        let dir = TempDir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        std::fs::write(dir.0.join("stays.txt"), "a").unwrap();
+        std::fs::write(dir.0.join("goes.txt"), "b").unwrap();
+        let opened = super::open_no_follow(&dir.0).unwrap();
+        assert_eq!(names(&opened), ["goes.txt", "stays.txt"]);
+        let gone = dir.0.join("goes.txt");
+        super::linux::AFTER_NAMES.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || std::fs::remove_file(&gone).unwrap()));
+        });
+        assert_eq!(names(&opened), ["stays.txt"]);
     }
 }

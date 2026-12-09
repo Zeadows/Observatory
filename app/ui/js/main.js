@@ -24,6 +24,7 @@ import { runTour } from './setup/tour.js';
 import { setupMode } from './setup/setupfmt.js';
 import { startSetupNotice, startBackupReminder } from './setup/notices.js';
 import { createUpdates, startUpdateNotice } from './updates.js';
+import { setPlatform } from './platform.js';
 
 const tauri = window.__TAURI__;
 
@@ -66,6 +67,7 @@ async function start() {
   // Asked before anything else: when the core could not open its data, no page starts and the
   // window explains why instead (lifecycle/startup.rs).
   const status = tauri?.core ? await startupStatus(tauri) : null;
+  setPlatform(status?.platform); // S9: before any page words things for its system
   if (status?.fatal) {
     showFatal(status);
     return;

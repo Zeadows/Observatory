@@ -179,12 +179,56 @@ pub struct Supervisor {
 }
 
 const OUTSIDE_STARTED_NOTE: &str = "Another Ollama was already answering on its port, so Observatory's own start ended. That Ollama was started outside Observatory, so Off only unloads its models.";
+#[cfg(not(target_os = "linux"))]
 const OUTSIDE_NOTE: &str = "Models were unloaded to free memory. Ollama was started outside Observatory, so it keeps running: to quit it, right-click the Ollama icon in the notification area (beside the clock) and choose Quit Ollama.";
+/// S9: on Linux an Ollama started outside is usually the `ollama` system service that its
+/// installer sets up. Observatory never stops it (that needs the owner's password); it says how.
+#[cfg(target_os = "linux")]
+const OUTSIDE_NOTE: &str = "Models were unloaded to free memory. Ollama was started outside Observatory (usually as a system service), so it keeps running. To stop it, run this in a terminal: systemctl stop ollama (it may ask for your password). Observatory never runs it for you.";
+/// The plain name of the program file in messages.
+const EXE_NAME: &str = super::detect::EXE;
+#[cfg(not(target_os = "linux"))]
+const START_FAILED_HINT: &str = "Windows could not start Ollama";
+#[cfg(not(target_os = "linux"))]
+const START_FAILED_TRY: &str = "Try again, or start Ollama from the Start menu.";
+#[cfg(target_os = "linux")]
+const START_FAILED_HINT: &str = "Linux could not start Ollama";
+#[cfg(target_os = "linux")]
+const START_FAILED_TRY: &str = "Try again, or start it yourself in a terminal with: ollama serve";
 const STOPPED_NOTE: &str =
     "Local AI is off: models were unloaded and the Ollama that Observatory started was stopped.";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 pub const NOT_INSTALLED: &str =
     "Ollama isn't installed (or Observatory can't find it), so Local AI can't start.";
+
+/// S9, Linux: the start runs the open, checked file itself, which works only for a compiled
+/// program (an ELF file); a script would be read again by its interpreter through its path.
+/// So a file that doesn't start with the ELF mark is refused before anything is started.
+#[cfg(target_os = "linux")]
+fn require_program_file(exe: &std::path::Path, file: &File) -> Result<(), String> {
+    use std::os::unix::fs::FileExt;
+    let mut head = [0u8; 4];
+    let mut got = 0;
+    while got < head.len() {
+        match file.read_at(&mut head[got..], got as u64) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                return Err(format!(
+                    "Observatory could not read {EXE_NAME} to check it: {e}. Try again."
+                ));
+            }
+        }
+    }
+    if got == head.len() && head == *b"\x7fELF" {
+        return Ok(());
+    }
+    Err(format!(
+        "{} is not a compiled program (it may be a script that starts Ollama), so Observatory won't start it: it only starts Ollama's own program. Reinstall Ollama, or start it yourself in a terminal with: ollama serve",
+        exe.display()
+    ))
+}
 
 fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -449,9 +493,14 @@ impl Supervisor {
         // S8b: opened so nobody can change it, checked, and held open until it has started.
         let checked = observatory_core::signature::open_locked(&spec.exe)
             .map_err(|e| {
-                format!("Observatory could not open ollama.exe to check it: {e}. Try again.")
+                format!("Observatory could not open {EXE_NAME} to check it: {e}. Try again.")
             })
             .and_then(|file| (self.gate)(&spec.exe, &file).map(|()| file));
+        // S9, Linux: only a compiled program can be started through its open file (below), so
+        // anything else (a script that starts Ollama, say) is refused here in plain words.
+        #[cfg(target_os = "linux")]
+        let checked =
+            checked.and_then(|file| require_program_file(&spec.exe, &file).map(|()| file));
         let held = match checked {
             Ok(file) => file,
             Err(reason) => {
@@ -460,7 +509,20 @@ impl Supervisor {
                 return self.set(&mut inner, Phase::Failed);
             }
         };
+        #[cfg(not(target_os = "linux"))]
         let mut command = Command::new(&spec.exe);
+        // S9, Linux: nothing stops a file being replaced while it is open, so the program is
+        // started through the open, checked file itself (`/proc/self/fd/N`; the kernel resolves
+        // it before closing the descriptor at exec), never by its path again. Ollama is a
+        // compiled program, so this works; its own name stays the real path.
+        #[cfg(target_os = "linux")]
+        let mut command = {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::process::CommandExt;
+            let mut c = Command::new(format!("/proc/self/fd/{}", held.as_raw_fd()));
+            c.arg0(&spec.exe);
+            c
+        };
         command.args(&spec.args).stdin(Stdio::null());
         let output = spec
             .output
@@ -495,9 +557,7 @@ impl Supervisor {
                     "start failed",
                     &[("error", applog::text(&e))],
                 );
-                inner.reason = Some(format!(
-                    "Windows could not start Ollama: {e}. Try again, or start Ollama from the Start menu."
-                ));
+                inner.reason = Some(format!("{START_FAILED_HINT}: {e}. {START_FAILED_TRY}"));
                 return self.set(&mut inner, Phase::Failed);
             }
         };
@@ -700,8 +760,8 @@ impl Supervisor {
         Self::status_of(&inner)
     }
 
-    /// At exit: Off for what Observatory started when `stop_on_close`, otherwise it is released
-    /// to keep running. Never touches an Ollama it did not start. Returns what it did.
+    /// At exit: Off for what Observatory started when `stop_on_close` (always on Linux),
+    /// otherwise it is released to keep running. Never touches an Ollama it did not start. Returns what it did.
     pub fn shutdown(&self, stop_on_close: bool) -> &'static str {
         let tree = {
             let mut inner = lock(&self.inner);
@@ -711,7 +771,9 @@ impl Supervisor {
         let Some(mut tree) = tree else {
             return "nothing started";
         };
-        if !stop_on_close {
+        // S9: on Linux a tree can't outlive Observatory (`child.rs`), so it is always stopped
+        // properly (models unloaded first) instead of being killed by a failed release.
+        if !stop_on_close && OwnedTree::CAN_RELEASE {
             return match tree.release() {
                 Ok(_) => "left running",
                 Err(_) => "could not be left running",
@@ -720,6 +782,12 @@ impl Supervisor {
         let _ = self.unload_all();
         tree.terminate(self.timing.stop_wait);
         "stopped"
+    }
+
+    /// Whether a process Observatory started is held now (running, starting or failing to
+    /// answer). S9: on Linux the models folder depends on it.
+    pub fn started_ours(&self) -> bool {
+        lock(&self.inner).tree.is_some()
     }
 
     /// Waits (bounded) until no start or stop is under way. For the tests and the self-test.

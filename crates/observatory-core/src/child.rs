@@ -12,6 +12,16 @@
 //! Known gap: a child is assigned to the job just after it starts, so a crash inside that
 //! window of a few microseconds could still leave it running.
 //!
+//! Linux (S9): every child is started in a process group of its own with `PR_SET_PDEATHSIG` set
+//! to SIGKILL (in `pre_exec`, before the program runs), so the kernel kills it when Observatory
+//! ends for any reason, a crash included. The signal is tied to the *thread* that started the
+//! child, not the process, so every child is started from one long-lived spawner thread that
+//! never ends while Observatory runs. If Observatory is already gone when the child checks, the
+//! child refuses to run. [`OwnedTree::terminate`] sends SIGTERM to the whole group, waits, then
+//! SIGKILL. Known gaps: the kernel's signal reaches only the child itself, so grandchildren (an
+//! Ollama runner) end with it only if they notice it is gone; a normal Off or exit ends the
+//! whole group. A tree can't be released to outlive Observatory (see [`OwnedTree::release`]).
+//!
 //! Other platforms: children are spawned normally. Callers still kill them on drop.
 //!
 //! S8a: [`spawn_tree`] is for a long-lived service that starts children of its own (Ollama's
@@ -41,7 +51,11 @@ pub fn spawn_supervised(command: &mut Command) -> io::Result<Child> {
         }
         Ok(child)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::spawn_guarded(command)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         command.spawn()
     }
@@ -54,6 +68,21 @@ pub struct OwnedTree {
     child: Child,
     #[cfg(windows)]
     job: Option<windows::Job>,
+    /// Linux: the tree's process group still has to be ended when this is dropped (cleared by
+    /// [`OwnedTree::terminate`], which ends it itself).
+    #[cfg(target_os = "linux")]
+    armed: bool,
+}
+
+/// Linux: dropping a tree that was neither terminated nor released ends its whole process group
+/// (on Windows, dropping the job does the same).
+#[cfg(target_os = "linux")]
+impl Drop for OwnedTree {
+    fn drop(&mut self) {
+        if self.armed {
+            linux::end_group(&mut self.child, Duration::ZERO);
+        }
+    }
 }
 
 /// Starts `command` as an [`OwnedTree`], without a console window. Fails closed: if the job
@@ -77,7 +106,14 @@ pub fn spawn_tree(command: &mut Command) -> io::Result<OwnedTree> {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        Ok(OwnedTree {
+            child: linux::spawn_guarded(command)?,
+            armed: true,
+        })
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Ok(OwnedTree {
             child: command.spawn()?,
@@ -98,11 +134,35 @@ impl OwnedTree {
 
     /// `Some(code)` once the first process has ended (`None` inside when it had no code).
     pub fn exited(&mut self) -> Option<Option<i32>> {
-        self.child.try_wait().ok().flatten().map(|s| s.code())
+        // Linux: asked without reaping it, so its process id (which is also its group's id)
+        // can't be reused by another program before the group is ended.
+        #[cfg(target_os = "linux")]
+        {
+            linux::exited_no_reap(&self.child)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.child.try_wait().ok().flatten().map(|s| s.code())
+        }
     }
 
-    /// Ends the whole tree and waits (bounded) for the first process to be gone.
+    /// Ends the whole tree and waits (bounded) for the first process to be gone. On Linux the
+    /// group gets SIGTERM first and SIGKILL after half of `wait` (at once when the first process
+    /// already ended), so Ollama can close cleanly.
     pub fn terminate(&mut self, wait: Duration) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.armed = false;
+            linux::end_group(&mut self.child, wait)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.terminate_other(wait)
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn terminate_other(&mut self, wait: Duration) -> bool {
         #[cfg(windows)]
         if let Some(job) = &self.job {
             job.terminate();
@@ -120,9 +180,13 @@ impl OwnedTree {
         }
     }
 
+    /// Whether [`OwnedTree::release`] can work on this platform (S9: not on Linux).
+    pub const CAN_RELEASE: bool = !cfg!(target_os = "linux");
+
     /// Lets the tree outlive Observatory: the job stops being kill-on-close and its handle is
     /// closed. Used only when the owner turned "Stop local AI when Observatory closes" off.
     /// Returns the first process's handle (dropping it does not end the process).
+    #[cfg(not(target_os = "linux"))]
     pub fn release(mut self) -> io::Result<Child> {
         #[cfg(windows)]
         if let Some(job) = self.job.take() {
@@ -131,16 +195,202 @@ impl OwnedTree {
         Ok(self.child)
     }
 
-    /// How many processes the tree has now (Windows only; `None` elsewhere or on failure).
+    /// Linux: a tree can't outlive Observatory, because the kernel's parent-death signal can't
+    /// be taken back once the child runs. Answers `Unsupported`; dropping `self` here ends the
+    /// tree, so a tree Observatory started always stops with Observatory.
+    #[cfg(target_os = "linux")]
+    pub fn release(self) -> io::Result<Child> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            linux::CANNOT_RELEASE,
+        ))
+    }
+
+    /// How many processes the tree has now (Windows: in its job; Linux: running in its process
+    /// group; `None` elsewhere or on failure).
     pub fn active_processes(&self) -> Option<u32> {
         #[cfg(windows)]
         {
             self.job.as_ref().and_then(windows::Job::active_processes)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            linux::group_members(self.child.id())
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             None
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) mod linux {
+    use std::io;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command};
+    use std::sync::mpsc::{Sender, channel};
+    use std::sync::{Mutex, OnceLock, PoisonError};
+    use std::time::{Duration, Instant};
+
+    pub const CANNOT_RELEASE: &str =
+        "on Linux a program Observatory started always stops when Observatory closes";
+
+    type Job = Box<dyn FnOnce() + Send>;
+
+    /// The one thread every child is started from. `PR_SET_PDEATHSIG` fires when the thread
+    /// that forked the child ends, so a short-lived thread (a command handler, a worker that is
+    /// paused) would kill its children early. This thread waits for work for as long as
+    /// Observatory runs.
+    fn spawner() -> io::Result<&'static Mutex<Sender<Job>>> {
+        static SPAWNER: OnceLock<Result<Mutex<Sender<Job>>, String>> = OnceLock::new();
+        SPAWNER
+            .get_or_init(|| {
+                let (tx, rx) = channel::<Job>();
+                std::thread::Builder::new()
+                    .name("observatory-spawner".into())
+                    .spawn(move || {
+                        for job in rx {
+                            job();
+                        }
+                    })
+                    .map(|_| Mutex::new(tx))
+                    .map_err(|e| e.to_string())
+            })
+            .as_ref()
+            .map_err(|e| io::Error::other(format!("cannot start the spawner thread: {e}")))
+    }
+
+    /// Starts `command` in a process group of its own, with SIGKILL as its parent-death signal,
+    /// from the spawner thread. The child refuses to run if Observatory has already gone.
+    pub fn spawn_guarded(command: &mut Command) -> io::Result<Child> {
+        let parent = std::process::id() as libc::pid_t;
+        command.process_group(0);
+        let (kill, unused): (libc::c_ulong, libc::c_ulong) = (libc::SIGKILL as libc::c_ulong, 0);
+        // SAFETY: the closure runs in the forked child before exec and makes only
+        // async-signal-safe calls (prctl, getppid); its errors don't allocate.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, kill, unused, unused, unused) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // Observatory ended between the fork and the prctl: don't run orphaned.
+                if libc::getppid() != parent {
+                    return Err(io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+        // The command is lent to the spawner thread and given back.
+        let owned = std::mem::replace(command, Command::new("/"));
+        let (tx, rx) = channel();
+        let job: Job = Box::new(move || {
+            let mut owned = owned;
+            let result = owned.spawn();
+            let _ = tx.send((owned, result));
+        });
+        spawner()?
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .send(job)
+            .map_err(|_| io::Error::other("the spawner thread has ended"))?;
+        let (owned, result) = rx
+            .recv()
+            .map_err(|_| io::Error::other("the spawner thread has ended"))?;
+        *command = owned;
+        result
+    }
+
+    /// Whether `child` has ended, asked without reaping it (`WNOWAIT`): `Some(code)` with the
+    /// exit code, or `Some(None)` when a signal ended it.
+    pub fn exited_no_reap(child: &Child) -> Option<Option<i32>> {
+        // SAFETY: an all-zero siginfo_t is valid; waitid writes into it.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is valid for writing; WNOHANG makes the call return at once.
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                child.id() as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if r != 0 {
+            // ECHILD: already reaped, so certainly ended.
+            return Some(None);
+        }
+        // SAFETY: waitid filled `info`; si_pid stays 0 while the child is still running.
+        let (pid, code, status) = unsafe { (info.si_pid(), info.si_code, info.si_status()) };
+        if pid == 0 {
+            return None;
+        }
+        Some((code == libc::CLD_EXITED).then_some(status))
+    }
+
+    fn signal_group(leader: &Child, signal: libc::c_int) {
+        // SAFETY: a plain system call. The leader has not been reaped (it is asked about with
+        // `exited_no_reap` only), so its id is still this group's and can't name anyone else.
+        unsafe { libc::killpg(leader.id() as libc::pid_t, signal) };
+    }
+
+    /// Ends the group led by `child`: SIGTERM, up to half of `wait` for the leader to end, then
+    /// SIGKILL to whatever is left of the group (Ollama's runners may outlive the leader), and
+    /// the leader is reaped. Returns whether the leader is gone (within `wait`, or at least
+    /// half a second when `wait` is zero).
+    pub fn end_group(child: &mut Child, wait: Duration) -> bool {
+        let start = Instant::now();
+        if exited_no_reap(child).is_none() && !wait.is_zero() {
+            signal_group(child, libc::SIGTERM);
+            let grace = start + wait / 2;
+            while exited_no_reap(child).is_none() && Instant::now() < grace {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        signal_group(child, libc::SIGKILL);
+        let until = start + wait.max(Duration::from_millis(500));
+        loop {
+            if child.try_wait().ok().flatten().is_some() {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// How many processes in the group `pgid` are still running (zombies not counted), read
+    /// from `/proc`.
+    pub fn group_members(pgid: u32) -> Option<u32> {
+        let mut n = 0;
+        for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+            let name = entry.file_name();
+            if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+                continue; // ended while listing
+            };
+            if let Some((state, group)) = state_and_group(&stat)
+                && group == pgid
+                && state != 'Z'
+                && state != 'X'
+            {
+                n += 1;
+            }
+        }
+        Some(n)
+    }
+
+    /// The state and process group from a `/proc/<pid>/stat` line. The program name in
+    /// brackets may itself hold spaces and brackets, so the fields are read after the last `)`.
+    pub fn state_and_group(stat: &str) -> Option<(char, u32)> {
+        let rest = &stat[stat.rfind(')')? + 1..];
+        let mut fields = rest.split_whitespace();
+        let state = fields.next()?.chars().next()?;
+        let _ppid = fields.next()?;
+        let group = fields.next()?.parse().ok()?;
+        Some((state, group))
     }
 }
 
@@ -349,7 +599,17 @@ mod tests {
     #[test]
     fn terminating_a_tree_ends_its_children_too() {
         let mut tree = super::spawn_tree(&mut parent_with_child()).expect("spawn");
-        wait_until("cmd starts ping", || tree.active_processes() == Some(2));
+        // At least cmd and ping: on the GitHub runner a console host can join the job too.
+        let mut seen = None;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !seen.is_some_and(|n| n >= 2) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out: cmd starts ping (processes in the job: {seen:?})"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+            seen = tree.active_processes();
+        }
         assert!(
             tree.terminate(Duration::from_secs(5)),
             "the first process ended"
@@ -403,5 +663,220 @@ mod tests {
             in_job, 0,
             "the tree must be free to outlive Observatory when asked"
         );
+    }
+}
+
+/// S9: the same guarantees on Linux, with real processes (`sleep` and `sh`, no network).
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::linux;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    fn quiet(mut cmd: Command) -> Command {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd
+    }
+
+    fn long_running() -> Command {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30");
+        quiet(cmd)
+    }
+
+    /// `sh` with a `sleep` of its own: a parent with a child, like `ollama serve` and a runner.
+    fn parent_with_child(script: &str) -> Command {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]);
+        quiet(cmd)
+    }
+
+    fn wait_until(what: &str, within: Duration, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + within;
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn stat_of(pid: u32) -> Option<(char, u32)> {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|s| linux::state_and_group(&s))
+    }
+
+    /// Running (not ended, and not a zombie waiting to be reaped).
+    fn running(pid: u32) -> bool {
+        stat_of(pid).is_some_and(|(state, _)| state != 'Z' && state != 'X')
+    }
+
+    #[test]
+    fn stat_lines_are_read_after_the_program_name() {
+        assert_eq!(
+            linux::state_and_group("42 (sleep) S 1 42 42 0 -1"),
+            Some(('S', 42))
+        );
+        // A program name with spaces and brackets of its own.
+        assert_eq!(
+            linux::state_and_group("7 (a b) (c)) Z 1 99 99 0"),
+            Some(('Z', 99))
+        );
+        assert_eq!(linux::state_and_group("garbage"), None);
+    }
+
+    #[test]
+    fn supervised_children_lead_a_process_group_of_their_own() {
+        let mut child = super::spawn_supervised(&mut long_running()).expect("spawn");
+        let pid = child.id();
+        let group = stat_of(pid).map(|(_, g)| g);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(group, Some(pid), "the child leads its own group");
+        assert_ne!(stat_of(std::process::id()).map(|(_, g)| g), Some(pid));
+    }
+
+    #[test]
+    fn a_child_started_from_a_thread_that_ends_keeps_running() {
+        // PR_SET_PDEATHSIG fires when the *thread* that started the child ends; every child is
+        // started from the long-lived spawner thread, so a short-lived caller is harmless.
+        let mut child = std::thread::spawn(|| super::spawn_supervised(&mut long_running()))
+            .join()
+            .unwrap()
+            .expect("spawn");
+        std::thread::sleep(Duration::from_millis(500));
+        let alive = child.try_wait().unwrap().is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(alive, "the child outlived the thread that asked for it");
+    }
+
+    #[test]
+    fn terminating_a_tree_ends_its_children_too() {
+        let mut tree = super::spawn_tree(&mut parent_with_child("sleep 30 & wait")).expect("spawn");
+        wait_until("sh starts sleep", Duration::from_secs(5), || {
+            tree.active_processes() == Some(2)
+        });
+        assert!(
+            tree.terminate(Duration::from_secs(5)),
+            "the first process ended"
+        );
+        wait_until(
+            "every process in the tree ends",
+            Duration::from_secs(5),
+            || tree.active_processes() == Some(0),
+        );
+    }
+
+    #[test]
+    fn a_tree_that_ignores_sigterm_gets_sigkill_after_the_grace_time() {
+        // `trap '' TERM` is inherited by the sleep, so only SIGKILL can end either of them.
+        let mut tree = super::spawn_tree(&mut parent_with_child("trap '' TERM; sleep 30 & wait"))
+            .expect("spawn");
+        wait_until("sh starts sleep", Duration::from_secs(5), || {
+            tree.active_processes() == Some(2)
+        });
+        let started = Instant::now();
+        assert!(tree.terminate(Duration::from_secs(2)));
+        assert!(
+            started.elapsed() >= Duration::from_millis(900),
+            "SIGTERM was given its grace time first"
+        );
+        wait_until(
+            "every process in the tree ends",
+            Duration::from_secs(5),
+            || tree.active_processes() == Some(0),
+        );
+    }
+
+    #[test]
+    fn a_tree_dropped_without_stopping_is_still_killed() {
+        let tree = super::spawn_tree(&mut parent_with_child("sleep 30 & wait")).expect("spawn");
+        let pid = tree.id();
+        wait_until("sh starts sleep", Duration::from_secs(5), || {
+            linux::group_members(pid) == Some(2)
+        });
+        drop(tree);
+        wait_until(
+            "the dropped tree's processes end",
+            Duration::from_secs(5),
+            || linux::group_members(pid) == Some(0),
+        );
+    }
+
+    #[test]
+    fn a_tree_cannot_be_released_on_linux_and_ends_instead() {
+        let tree = super::spawn_tree(&mut long_running()).expect("spawn");
+        let pid = tree.id();
+        let err = tree.release().expect_err("release is refused on Linux");
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+        wait_until("the tree ends", Duration::from_secs(5), || !running(pid));
+    }
+
+    #[test]
+    fn exited_reports_the_code_without_reaping() {
+        let mut tree = super::spawn_tree(&mut parent_with_child("exit 3")).expect("spawn");
+        wait_until("sh exits", Duration::from_secs(5), || {
+            tree.exited().is_some()
+        });
+        // Asked again: still known, because the first answer did not reap the process.
+        assert_eq!(tree.exited(), Some(Some(3)));
+        assert!(tree.terminate(Duration::from_secs(1)));
+    }
+
+    /// Run by [`a_crash_of_observatory_kills_its_children`] in a second copy of this test
+    /// binary: starts a supervised child and a tree, prints their ids, then waits to be killed.
+    /// Does nothing in a normal test run.
+    #[test]
+    fn crash_helper() {
+        if std::env::var_os("OBSERVATORY_CHILD_CRASH_HELPER").is_none() {
+            return;
+        }
+        let child = super::spawn_supervised(&mut long_running()).expect("spawn");
+        let tree = super::spawn_tree(&mut long_running()).expect("spawn tree");
+        println!("OBSERVATORY-CHILD-PIDS {} {}", child.id(), tree.id());
+        std::thread::sleep(Duration::from_secs(60));
+        drop((child, tree));
+    }
+
+    #[test]
+    fn a_crash_of_observatory_kills_its_children() {
+        // A stand-in for Observatory (this test binary, running only `crash_helper`) is killed
+        // with SIGKILL, so none of our clean-up runs: the kernel must end its children.
+        let mut helper = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "child::linux_tests::crash_helper", "--nocapture"])
+            .args(["--test-threads", "1"])
+            .env("OBSERVATORY_CHILD_CRASH_HELPER", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start the helper");
+        let out = helper.stdout.take().unwrap();
+        let mut pids = Vec::new();
+        for line in BufReader::new(out).lines() {
+            let line = line.expect("helper output");
+            // The test harness may print "test … ... " on the same line first.
+            if let Some((_, rest)) = line.split_once("OBSERVATORY-CHILD-PIDS ") {
+                pids = rest
+                    .split_whitespace()
+                    .map(|p| p.parse::<u32>().unwrap())
+                    .collect();
+                break;
+            }
+        }
+        assert_eq!(pids.len(), 2, "the helper reported its children");
+        assert!(pids.iter().all(|p| running(*p)));
+        helper.kill().expect("kill the helper");
+        helper.wait().unwrap();
+        for pid in pids {
+            wait_until(
+                "a child of the killed helper ends",
+                Duration::from_secs(5),
+                || !running(pid),
+            );
+        }
     }
 }

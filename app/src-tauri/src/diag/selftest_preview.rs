@@ -176,7 +176,7 @@ pub fn verify(report: &PageReport, canary: &Canary, problems: &mut Vec<String>) 
                     text(&frame, "sandbox")
                 ));
             }
-            if !text(&frame, "src").starts_with("http://preview.localhost/") {
+            if !text(&frame, "src").starts_with(&format!("{}/", crate::preview::service::ORIGIN)) {
                 problems.push(format!("the preview frame loads {:?}", text(&frame, "src")));
             }
             match p.get("corpus").and_then(Value::as_array) {

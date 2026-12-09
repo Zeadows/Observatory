@@ -34,6 +34,16 @@ sha2 = "=0.11.3"
 # instead of rustls and ring.
 tauri-plugin-updater = { version = "=2.10.1", default-features = false, features = ["native-tls"] }
 
+# S9, Linux only. Both are already in Cargo.lock at these versions (libc through Tauri, sysinfo
+# and rfd; gtk through tauri, tauri-runtime and tauri-runtime-wry, with the same `v3_24`
+# feature), so no new package. libc: the handle-based file reads (`O_NOFOLLOW`, `O_PATH`),
+# `statvfs` and the current user's id (`win_fs.rs`, `local_ai/trust.rs`). gtk: the permission
+# confirmation (`permissions/confirm.rs`), built on GTK's main thread with Cancel first and as
+# the default, because rfd's GTK message dialog maps custom buttons to OK and Cancel.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "=0.2.191"
+gtk = { version = "=0.19.0", features = ["v3_24"] }
+
 [dev-dependencies]
 # Tests only: simulated disk-full, refused and crashed writes (observatory_chats::fault).
 observatory-chats = { path = "../../crates/observatory-chats", features = ["fault-injection"] }

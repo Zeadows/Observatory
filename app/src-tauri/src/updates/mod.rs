@@ -24,6 +24,11 @@
 //! ([`PUBKEY`], also in `tauri.conf.json`); the plugin refuses anything else before it is run.
 //! It runs in the NSIS installer's update mode (`/P /R /UPDATE`): no uninstaller runs, there is
 //! no delete box, data and shortcuts are kept (RELEASING.md section 8).
+//!
+//! **S9, Linux.** The same check, but nothing is ever downloaded or installed: when a newer
+//! version exists the page says so and opens [`RELEASES_PAGE`] in the browser for the owner to
+//! download the new package. A `latest.json` without a Linux entry (it lists Windows only) is
+//! "no update", not a failure. `download` mode only checks there.
 
 pub mod bridge;
 pub mod plugin;
@@ -35,6 +40,12 @@ mod tests;
 /// Where the update information comes from: the public releases-only repository.
 pub const ENDPOINT: &str =
     "https://github.com/Zeadows/Observatory-releases/releases/latest/download/latest.json";
+
+/// S9: the public releases page, opened on Linux, where Observatory only says a version exists.
+pub const RELEASES_PAGE: &str = "https://github.com/Zeadows/Observatory-releases/releases/latest";
+
+/// S9: whether this system downloads and installs updates itself (Windows only).
+pub const CAN_INSTALL: bool = cfg!(windows);
 
 /// The host named in the disclosure (the request goes there first).
 pub const HOST: &str = "github.com";

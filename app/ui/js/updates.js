@@ -10,7 +10,7 @@ import { toast } from './chat/dialog.js';
 import { errorText } from './chat/chatfmt.js';
 import {
   noticeFor, statusLine, releaseTitle, notesText, bytesText, percent, disclosureText, disclosureDue,
-  updatesOf, modeLabel, MODE_HELP,
+  updatesOf, modeLabel, MODE_HELP, notifyOnly,
 } from './updatesfmt.js';
 
 /**
@@ -62,6 +62,15 @@ export function createUpdates(api, { listen = null } = {}) {
     cancel: () => api.updatesCancel().then(() => api.updatesStatus()).then(apply).catch(() => status),
     /** "Restart and update": the core closes Observatory and runs the installer. */
     install: () => guarded(() => api.updatesInstall()),
+    /**
+     * S9, Linux: opens the releases page (the core's address, opened through its checked
+     * `open_external`) for the owner to download the new version.
+     */
+    openReleases() {
+      const url = status?.releasesPage;
+      if (typeof url !== 'string' || !url) return Promise.resolve();
+      return api.openExternal(url).catch((err) => toast(errorText(err), { kind: 'error' }));
+    },
     onChange(fn) {
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -116,13 +125,19 @@ export function showReleaseNotes(updates) {
       setText(line, state === 'downloading' ? `Downloading: ${bytesText(s.received, s.total)}`
         : state === 'failed' ? (s.reason ?? '') : state === 'installing' ? 'Closing Observatory to install…' : '');
       setHidden(cancel, state !== 'downloading');
+      const notify = notifyOnly(s); // S9, Linux: no download; the releases page instead
+      setHidden(keep, notify);
       setHidden(go, !(state === 'available' || state === 'ready' || state === 'failed'));
-      setText(go, state === 'ready' ? 'Restart and update' : state === 'failed' ? 'Download again' : 'Download and install');
+      setText(go, notify ? 'Open the releases page' : state === 'ready' ? 'Restart and update' : state === 'failed' ? 'Download again' : 'Download and install');
       go.disabled = false;
       if (!s?.release && state !== 'downloading') dlg.close();
     }
     const off = updates.onChange((s) => draw(s));
     go.addEventListener('click', () => {
+      if (notifyOnly(updates.status)) {
+        updates.openReleases();
+        return;
+      }
       go.disabled = true;
       if (updates.status?.state === 'ready') updates.install();
       else updates.download();

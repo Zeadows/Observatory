@@ -413,7 +413,10 @@ fn plan_folders(raw: &JsonValue, _here: &Settings, _winner: Winner) -> Change {
             continue;
         }
         match check_folder_to_allow(text) {
-            Ok(real) if seen.iter().any(|k| k.to_lowercase() == real.to_lowercase()) => {}
+            Ok(real)
+                if seen
+                    .iter()
+                    .any(|k| crate::dev::policy::same_folder_text(k, &real)) => {}
             Ok(real) => {
                 lines.push(format!("allowed {real}"));
                 seen.push(real);

@@ -2,7 +2,8 @@
 //! decision D1: protection against two processes writing the same data, independent of the
 //! single-instance plugin).
 //!
-//! `File::try_lock` is `LockFileEx` with an exclusive, fail-immediately lock on Windows. The OS
+//! `File::try_lock` is `LockFileEx` with an exclusive, fail-immediately lock on Windows (S9:
+//! `flock(LOCK_EX | LOCK_NB)` on Linux, the same behaviour). The OS
 //! drops the lock when the handle closes, which includes the process ending or crashing, so a
 //! stale lock file never blocks a later start: the file stays, the lock does not.
 

@@ -32,11 +32,22 @@ impl AppInfo {
     }
 }
 
+/// S9: the system Observatory runs on, for the page's wording (`windows`, `linux` or `macos`).
+pub const PLATFORM: &str = if cfg!(windows) {
+    "windows"
+} else if cfg!(target_os = "linux") {
+    "linux"
+} else {
+    "macos"
+};
+
 #[derive(Serialize)]
 pub struct AppInfoDto {
     version: &'static str,
     /// The folder holding `observatory.log` (and the two older files).
     log_dir: String,
+    /// S9: [`PLATFORM`].
+    platform: &'static str,
 }
 
 #[tauri::command]
@@ -44,6 +55,7 @@ pub fn app_info(info: State<'_, AppInfo>) -> AppInfoDto {
     AppInfoDto {
         version: info.version,
         log_dir: info.log_dir.clone(),
+        platform: PLATFORM,
     }
 }
 

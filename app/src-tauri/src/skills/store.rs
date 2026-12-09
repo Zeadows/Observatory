@@ -264,10 +264,23 @@ enum ReadError {
     Refused(String),
 }
 
-/// The comparison key for "inside the skills folder" (Windows compares without case).
+/// The comparison key for "inside the skills folder" (Windows compares without case). S9: on
+/// Linux the path is kept as it is, because a `\` there is part of a name, not a separator.
 fn path_key(p: &Path) -> String {
-    let s = p.to_string_lossy().replace('/', "\\");
-    if cfg!(windows) { s.to_lowercase() } else { s }
+    let s = p.to_string_lossy();
+    if cfg!(windows) {
+        s.replace('/', "\\").to_lowercase()
+    } else {
+        s.into_owned()
+    }
+}
+
+/// The separator in a [`path_key`].
+const KEY_SEP: char = if cfg!(windows) { '\\' } else { '/' };
+
+/// The [`path_key`] prefix every path inside `real_root` starts with.
+fn root_prefix(real_root: &Path) -> String {
+    format!("{}{KEY_SEP}", path_key(real_root).trim_end_matches(KEY_SEP))
 }
 
 /// What a skill needs to be saved (LOCAL's save body).
@@ -364,7 +377,7 @@ impl SkillStore {
             return Err(refuse("is too big"));
         }
         let real = real_path(file).map_err(|e| ReadError::Refused(e.to_string()))?;
-        let root = format!("{}\\", path_key(real_root).trim_end_matches('\\'));
+        let root = root_prefix(real_root);
         if !path_key(&real).starts_with(&root) {
             return Err(refuse("is outside the skills folder (refused)"));
         }
@@ -533,7 +546,7 @@ impl SkillStore {
 
     /// Makes sure `skills/<group>/<name>/` exist as real folders (never through a link).
     fn ensure_dir(&self, real_root: &Path, group: &str, name: &str) -> Result<(), SkillError> {
-        let root = format!("{}\\", path_key(real_root).trim_end_matches('\\'));
+        let root = root_prefix(real_root);
         for p in [self.dir.join(group), self.dir.join(group).join(name)] {
             match fs::symlink_metadata(&p) {
                 Ok(st) if win_fs::is_link(&st) => {

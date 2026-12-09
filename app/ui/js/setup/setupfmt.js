@@ -3,6 +3,7 @@
 // words for each Local AI state. Pure: runs under `node --test`.
 
 import { fitCheck, gpuMemory, OLLAMA_CONTEXT, ROUGH_KV_PER_TOKEN, WORKING_ALLOWANCE } from '../chat/fit.js';
+import { isLinux } from '../platform.js';
 
 export const STEPS = ['welcome', 'system', 'ollama', 'model', 'find', 'prefs', 'tour', 'done'];
 
@@ -18,6 +19,14 @@ export const STEP_TITLES = {
 };
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** Why that models folder (the core's `models.source`). S9 adds the Linux service's two. */
+const MODELS_SOURCE = {
+  'ollama-models': 'Ollama’s models folder, set by OLLAMA_MODELS',
+  default: 'Ollama’s models folder',
+  service: 'the Ollama service’s models folder',
+  'service-ollama-models': 'the Ollama service’s models folder, set by OLLAMA_MODELS in its settings',
+};
 const positive = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
 
 /** The `setup` setting with defaults: 'skip' or { state, step, path, noticeDismissed }. */
@@ -137,12 +146,14 @@ export function systemRows(snapshot, check) {
   const folder = check?.models?.folder;
   const drive = typeof check?.models?.drive === 'string' && check.models.drive ? `drive ${check.models.drive}` : 'the drive';
   // Which folder and why: the one Ollama really downloads into.
-  const why = check?.models?.source === 'ollama-models' ? 'Ollama’s models folder, set by OLLAMA_MODELS' : 'Ollama’s models folder';
+  const why = MODELS_SOURCE[check?.models?.source] ?? 'Ollama’s models folder';
   rows.push({
     id: 'disk', label: 'Free disk space',
     value: positive(free)
       ? `${downloadSize(free)} free on ${drive} (${why}${folder ? `: ${folder}` : ''})`
-      : folder ? `Can’t tell how much space is free for ${folder}` : 'Can’t tell where Ollama keeps its models',
+      : folder ? `Can’t tell how much space is free for ${folder}`
+        : isLinux() ? 'Can’t tell where Ollama keeps its models: the Ollama service’s settings don’t say. Check its free space yourself before a big download.'
+          : 'Can’t tell where Ollama keeps its models',
     state: !positive(free) ? 'unknown' : free < 10e9 ? 'warn' : 'ok',
   });
   const o = check?.ollama ?? {};
@@ -315,6 +326,11 @@ export function installOutcomeText(result) {
 
 // ---- Local AI ------------------------------------------------------------------------------
 
+/** The words for an Ollama started outside Observatory (S9: on Linux, usually its service). */
+const OUTSIDE_TITLE = () => (isLinux()
+  ? 'Running (started outside Observatory, usually as a system service). Turning it off here unloads models to free memory; Ollama itself keeps running until you stop it yourself (in a terminal: systemctl stop ollama).'
+  : 'Running (started outside Observatory). Turning it off here unloads models to free memory; Ollama itself keeps running until you quit it from its tray icon.');
+
 /**
  * The control's words for a status from the core: { label, dot, action, actionLabel, title,
  * busy }. `action` is what clicking does: 'start' | 'stop' | 'setup' | null (busy).
@@ -328,7 +344,7 @@ export function localAiView(status) {
       return { label: 'Local AI: stopping…', dot: 'busy', action: null, actionLabel: 'Stopping…', busy: true, title: 'Unloading models and stopping Ollama.' };
     case 'on':
       return s.owner === 'outside'
-        ? { label: 'Local AI: on', dot: 'on', action: 'stop', actionLabel: 'Turn off', busy: false, title: 'Running (started outside Observatory). Turning it off here unloads models to free memory; Ollama itself keeps running until you quit it from its tray icon.' }
+        ? { label: 'Local AI: on', dot: 'on', action: 'stop', actionLabel: 'Turn off', busy: false, title: OUTSIDE_TITLE() }
         : { label: 'Local AI: on', dot: 'on', action: 'stop', actionLabel: 'Turn off', busy: false, title: `Running${s.version ? ` (Ollama ${s.version})` : ''}. Turning it off unloads models and stops Ollama.` };
     case 'failed':
       return { label: 'Local AI: failed', dot: 'error', action: 'start', actionLabel: 'Retry', busy: false, title: s.reason || 'Ollama could not start.' };

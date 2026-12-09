@@ -179,7 +179,16 @@ owner says so. What a check sends is in the module docs and the contract's "Stag
   the page tests, the release build, both self-tests, the third-party files check and the
   uninstaller's data-safety test, offline. It must end with "All checks passed".
 - **CI:** [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs the same steps except the
-  self-tests and the data-safety test, on Windows, with actions pinned by SHA.
+  self-tests and the data-safety test, on Windows, with actions pinned by SHA. A second job
+  (S9) runs on Ubuntu 22.04: fmt, clippy, the Rust tests, the `.deb` and `.AppImage` build and
+  both self-tests under xvfb, and uploads the packages.
+- **Linux (S9):** the same app; what differs is behind `cfg(target_os = "linux")` in a few
+  places: `observatory_core::child` (process groups and a parent-death signal instead of job
+  objects), `win_fs.rs` (`O_NOFOLLOW`, `/proc/self/fd`, the mount table, `statvfs`),
+  `external.rs` (`xdg-open`), `permissions/confirm.rs` (a GTK dialog), `local_ai/` (where
+  Ollama is, an ownership check instead of a signature, the systemd service) and `updates/`
+  (notify only). The page learns its system from `startup_status.platform` (`js/platform.js`).
+  The list of differences is in HANDOFF (S9).
 - **Installer:** NSIS through `cargo tauri build --bundles nsis -- --locked --offline` from
   `app/src-tauri`, with hooks in `app/src-tauri/nsis/` that keep data on upgrades and guard the
   optional data deletion. Everything about releases is in [RELEASING.md](RELEASING.md).

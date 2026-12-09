@@ -46,9 +46,25 @@ pub const PREVIEW_TTL: Duration = Duration::from_secs(30 * 60);
 /// LOCAL's `MAX_CREATES_PER_MINUTE`.
 pub const MAX_CREATES_PER_MINUTE: usize = 30;
 
-/// The scheme the previews are served on, and its address as WebView2 shows it.
+/// The scheme the previews are served on, and its address as the webview shows it: WebView2
+/// spells a custom scheme `http://<scheme>.localhost`, WebKitGTK (S9, Linux) `<scheme>://localhost`.
 pub const SCHEME: &str = "preview";
-pub const ORIGIN: &str = "http://preview.localhost";
+pub const ORIGIN: &str = if cfg!(target_os = "linux") {
+    "preview://localhost"
+} else {
+    "http://preview.localhost"
+};
+
+/// The app's own policy (`tauri.conf.json`, written with WebView2's spelling) with the preview
+/// frame source in this webview's spelling. Unchanged on Windows; on Linux (S9) only the
+/// `frame-src` source changes, so the app may still frame nothing but previews.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn app_csp_for_this_webview(csp: &str) -> String {
+    csp.replace(
+        "frame-src http://preview.localhost",
+        &format!("frame-src {ORIGIN}"),
+    )
+}
 /// The app page's own origins (WebView2, then other platforms): the only ones that may frame
 /// a preview.
 pub const APP_ORIGINS: &str = "http://tauri.localhost tauri://localhost";

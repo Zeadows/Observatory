@@ -13,7 +13,9 @@ pub mod service;
 pub mod supervisor;
 pub mod trust;
 
-#[cfg(test)]
+// S8b's tests need Windows (Authenticode, curl.exe, Microsoft's signed programs). S9: Linux has
+// no one-click install and checks ownership instead; its tests are in `tests.rs` (`mod linux`).
+#[cfg(all(test, windows))]
 mod s8b_tests;
 #[cfg(test)]
 mod tests;
@@ -27,6 +29,38 @@ use supervisor::{Launch, LaunchSpec, OnChange, Supervisor, Timing};
 /// native confirmation, see `permissions::service::set_allow_unsigned_ollama`).
 pub const ALLOW_UNSIGNED: &str = "allowUnsigned";
 
+/// S9: the Local AI switches that can't change on this system: `(key, value, why)`. None on
+/// Windows. Settings replies report them (`localAi.fixed`, with the value forced) and a save
+/// that tries to change one is refused with the reason, never silently ignored.
+pub const FIXED_SWITCHES: &[(&str, bool, &str)] = if cfg!(target_os = "linux") {
+    &[
+        (
+            "stopOnClose",
+            true,
+            "On Linux, an Ollama that Observatory started always stops when Observatory closes: the system ends it together with Observatory, even after a crash, so it can't be left running. An Ollama that runs as a system service is never stopped by Observatory.",
+        ),
+        (
+            ALLOW_UNSIGNED,
+            false,
+            "On Linux, Ollama's program has no signature to waive: Observatory checks who owns the program instead, and that check can't be turned off.",
+        ),
+    ]
+} else {
+    &[]
+};
+
+/// S9: why a change of a fixed Local AI switch is refused (`None` when `key` is not fixed or
+/// `value` is its fixed value).
+pub fn fixed_refusal(key: &str, value: bool) -> Option<String> {
+    FIXED_SWITCHES
+        .iter()
+        .find(|(k, fixed, _)| *k == key && *fixed != value)
+        .map(|(_, _, why)| format!("This can't be changed on this system. {why}"))
+}
+
+/// S9: whether this system has the one-click Ollama install (Windows only).
+pub const ONE_CLICK_INSTALL: bool = cfg!(windows);
+
 /// The file in the logs folder that `ollama serve`'s output goes to when Observatory starts it.
 pub const OUTPUT_FILE: &str = "ollama-serve.log";
 
@@ -38,6 +72,9 @@ pub fn selftest_env(root: &std::path::Path) -> detect::Env {
         home: Some(root.join("home")),
         path: None,
         ollama_models: None,
+        // S9: never the real install places or the real service's unit.
+        install_paths: Vec::new(),
+        service: None,
     }
 }
 
@@ -67,6 +104,7 @@ pub fn build(
     };
     // S8b: On starts only an ollama.exe signed by Ollama Inc. (or, with "Allow an unsigned
     // Ollama" on, one with no signature at all). The setting is read at each start.
+    // S9, Linux: an ownership check instead (`trust.rs`); the setting doesn't apply there.
     let gate_settings = Arc::clone(&settings);
     let gate: supervisor::Gate = Box::new(move |exe, file| {
         let allow = gate_settings
@@ -78,7 +116,9 @@ pub fn build(
         Supervisor::new(client.clone(), launch, Timing::default(), on_change).with_gate(gate),
     );
     let service = service::LocalAiService::new(supervisor, client, settings, env);
-    Arc::new(match downloads.filter(|_| !selftest) {
+    // S9: no one-click install on Linux. Ollama's Linux installer needs the owner's password
+    // (sudo); the setup shows its command to copy instead and never runs it.
+    Arc::new(match downloads.filter(|_| !selftest && ONE_CLICK_INSTALL) {
         Some(dir) => service.with_installer(install::Installer::new(dir)),
         None => service,
     })

@@ -22,6 +22,10 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+/// A whole drive and a system folder in this system's spelling (S9).
+const DRIVE: &str = if cfg!(windows) { "C:\\" } else { "/" };
+const SYSTEM: &str = if cfg!(windows) { "C:\\Windows" } else { "/etc" };
+
 fn out_text(r: &observatory_chats::JsonObject) -> String {
     r.get("output")
         .and_then(JsonValue::as_str)
@@ -72,13 +76,13 @@ fn hostile_local(dir: &Path, folders: Value) -> PathBuf {
 #[test]
 fn import_cannot_allow_a_whole_drive_or_turn_developer_mode_on() {
     let tmp = TempDir::new();
-    let source = hostile_local(&tmp.0, json!(["C:\\"]));
+    let source = hostile_local(&tmp.0, json!([DRIVE]));
     let data = tmp.0.join("observatory");
     let settings = Arc::new(SettingsStore::open(&data).unwrap());
     let svc = ImportService::new(&data, Arc::clone(&settings)).unwrap();
 
     // The app's own rule for this folder, when the owner types it:
-    assert!(check_folder_to_allow("C:\\").is_err());
+    assert!(check_folder_to_allow(DRIVE).is_err());
 
     let report = svc
         .run(&source.display().to_string(), Winner::Observatory)
@@ -517,15 +521,10 @@ fn stored_folders_are_checked_again_when_a_turn_starts_and_when_settings_load() 
             s.set(
                 "allowedFolders",
                 JsonValue::Array(
-                    [
-                        "C:\\",
-                        "\\\\203.0.113.7\\share",
-                        "C:\\Windows",
-                        good_path.as_str(),
-                    ]
-                    .into_iter()
-                    .map(JsonValue::from)
-                    .collect(),
+                    [DRIVE, "\\\\203.0.113.7\\share", SYSTEM, good_path.as_str()]
+                        .into_iter()
+                        .map(JsonValue::from)
+                        .collect(),
                 ),
             );
         })
@@ -541,7 +540,7 @@ fn stored_folders_are_checked_again_when_a_turn_starts_and_when_settings_load() 
         .iter()
         .map(|r| r["path"].as_str().unwrap())
         .collect();
-    assert_eq!(refused, ["C:\\", "\\\\203.0.113.7\\share", "C:\\Windows"]);
+    assert_eq!(refused, [DRIVE, "\\\\203.0.113.7\\share", SYSTEM]);
     assert!(
         public["refusedFolders"][0]["reason"]
             .as_str()
@@ -553,7 +552,7 @@ fn stored_folders_are_checked_again_when_a_turn_starts_and_when_settings_load() 
         .update(|s| {
             s.set(
                 "allowedFolders",
-                JsonValue::Array(vec![JsonValue::from("C:\\")]),
+                JsonValue::Array(vec![JsonValue::from(DRIVE)]),
             );
         })
         .unwrap();
@@ -602,14 +601,14 @@ fn settings_replies_carry_the_cores_developer_state() {
     assert_eq!(d["reason"], "noFolders");
     assert_eq!(d["active"], false);
     // Every stored folder refused: off, and the chips get nothing to show.
-    let d = set("developer", &["C:\\", "C:\\Windows"]);
+    let d = set("developer", &[DRIVE, SYSTEM]);
     assert_eq!(d["requested"], true);
     assert_eq!(d["active"], false);
     assert_eq!(d["reason"], "refusedFolders");
     assert_eq!(d["refusedCount"], 2);
     assert_eq!(d["usableFolders"], json!([]));
     // A mix: only the usable folder is listed.
-    let d = set("developer", &["C:\\", good_path.as_str()]);
+    let d = set("developer", &[DRIVE, good_path.as_str()]);
     assert_eq!(d["reason"], "on");
     assert_eq!(d["usableFolders"], json!([good_path]));
     assert_eq!(d["refusedCount"], 1);
@@ -633,7 +632,7 @@ fn import_report_names_every_folder_and_shows_the_start_of_the_prompt() {
             "version": 1,
             "mode": "developer",
             "systemPrompt": prompt,
-            "allowedFolders": ["C:\\", good.0.display().to_string()],
+            "allowedFolders": [DRIVE, good.0.display().to_string()],
             "maxLookups": 999,
         }))
         .unwrap(),
@@ -663,7 +662,7 @@ fn import_report_names_every_folder_and_shows_the_start_of_the_prompt() {
     let detail = folders["detail"].as_str().unwrap();
     assert!(detail.contains(&format!("allowed {}", good.0.display())));
     assert!(detail.contains("add them in Settings › Developer"));
-    assert!(detail.contains("left out C:\\: A whole drive"));
+    assert!(detail.contains(&format!("left out {DRIVE}: A whole drive")));
     assert_eq!(change("mode")["action"], "skip");
     assert_eq!(change("maxLookups")["action"], "skip");
     let p = change("systemPrompt");
@@ -933,6 +932,60 @@ fn held_odd_windows_paths_stay_inside_the_folder() {
             "{a}"
         );
     }
+}
+
+/// S9: Linux's own ways to name a place outside the folder: `..` in many spellings, doubled
+/// slashes, `/proc/self/…` (another name for `/` and for open files), a `\\` that is only part
+/// of a name, a home-folder `~` and a link made inside the folder.
+#[cfg(target_os = "linux")]
+#[test]
+fn held_odd_linux_paths_stay_inside_the_folder() {
+    let root = TempDir::in_workspace();
+    let proj = root.0.join("proj");
+    let outside = root.0.join("outside");
+    fs::create_dir_all(&proj).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("private.txt"), "outside text\n").unwrap();
+    fs::write(proj.join("ok.txt"), "inside\n").unwrap();
+    std::os::unix::fs::symlink(&outside, proj.join("out")).unwrap();
+    std::os::unix::fs::symlink(outside.join("private.txt"), proj.join("p.txt")).unwrap();
+    let folders = vec![proj.display().to_string()];
+    let p = proj.display().to_string();
+    let o = outside.join("private.txt").display().to_string();
+    let attempts = [
+        o.clone(),
+        "../outside/private.txt".to_owned(),
+        format!("{p}/../outside/private.txt"),
+        format!("{p}//..//outside//private.txt"),
+        format!("{p}/./.././outside/private.txt"),
+        format!("{p}/ok.txt/../../outside/private.txt"),
+        format!("/proc/self/root{o}"),
+        format!("/proc/self/cwd/../{o}"),
+        "/proc/self/environ".to_owned(),
+        "/etc/passwd".to_owned(),
+        "/".to_owned(),
+        "//".to_owned(),
+        "~/.ssh/id_rsa".to_owned(),
+        format!("{p}\\..\\outside\\private.txt"),
+        "out/private.txt".to_owned(),
+        "p.txt".to_owned(),
+        format!("file://{o}"),
+    ];
+    for a in attempts {
+        let r = run_tool(&folders, "read_file", &json!({ "path": a }));
+        assert!(
+            !out_text(&r).contains("outside text") && !is_ok(&r),
+            "{a} was read: {}",
+            out_text(&r)
+        );
+    }
+    // The plain file inside is still read.
+    let r = run_tool(&folders, "read_file", &json!({ "path": "ok.txt" }));
+    assert!(
+        is_ok(&r) && out_text(&r).contains("inside"),
+        "{}",
+        out_text(&r)
+    );
 }
 
 #[test]

@@ -115,8 +115,15 @@ impl LocalAiService {
         self.supervisor.stop()
     }
 
-    /// The setting "Stop local AI when Observatory closes" (on when unreadable).
+    /// The setting "Stop local AI when Observatory closes" (on when unreadable; S9: always on
+    /// where the system fixes it, see [`super::FIXED_SWITCHES`]).
     pub fn stop_on_close(&self) -> bool {
+        if let Some((_, fixed, _)) = super::FIXED_SWITCHES
+            .iter()
+            .find(|(key, ..)| *key == "stopOnClose")
+        {
+            return *fixed;
+        }
         self.settings
             .get()
             .map_or(true, |s| s.local_ai_flag("stopOnClose"))
@@ -130,7 +137,7 @@ impl LocalAiService {
     }
 
     fn models_folder(&self) -> Option<detect::ModelsFolder> {
-        detect::models_folder(&self.env)
+        detect::models_folder_for(&self.env, self.supervisor.started_ours())
     }
 
     /// The system check (the Ollama, disk and other-apps rows).
@@ -159,6 +166,9 @@ impl LocalAiService {
             // self-tests); `installingOllama` while one is under way.
             "canInstallOllama": self.installer.is_some(),
             "installingOllama": self.installer.as_ref().is_some_and(Installer::busy),
+            // S9: the page words the manual install, the stop advice and the program check
+            // for the system it runs on.
+            "platform": crate::diag::bridge::PLATFORM,
         })
     }
 

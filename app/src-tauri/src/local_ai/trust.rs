@@ -20,11 +20,74 @@ pub const ALLOW_UNSIGNED_PLACE: &str = "Settings › General › Local AI › Al
 /// The check for the `ollama.exe` On starts. `file` is `path` opened with
 /// `signature::open_locked` (kept open by the caller until the program has started).
 /// `Ok(true)` when it passed only because unsigned programs are allowed.
+#[cfg(not(target_os = "linux"))]
 pub fn check_ollama_exe(path: &Path, file: &File, allow_unsigned: bool) -> Result<bool, String> {
     check_ollama_exe_with(path, file, allow_unsigned, signature::OLLAMA)
 }
 
+/// S9, Linux: there is no Authenticode, so On checks who owns the program instead
+/// ([`check_ollama_owner`]); "Allow an unsigned Ollama" doesn't apply. Always `Ok(false)` when
+/// it passes.
+#[cfg(target_os = "linux")]
+pub fn check_ollama_exe(path: &Path, file: &File, _allow_unsigned: bool) -> Result<bool, String> {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    check_ollama_owner(path, file, me).map(|()| false)
+}
+
+/// Where Linux's ownership check is explained, for messages.
+#[cfg(unix)]
+pub const OWNERSHIP_RULE: &str = "On Linux, Observatory starts only an ollama program that belongs to you or to the system (root) and that no other account can change";
+
+/// S9: the Linux check for the program On starts, read from the open file (`fstat`), so what
+/// was checked is what is open: `path` must be absolute, and the file a regular file owned by
+/// root or by `me` (the user Observatory runs as) that neither its group nor anyone else may
+/// change. This is an ownership check, not a signature check: it stops a program another
+/// account could have replaced, not one the owner or root installed.
+#[cfg(unix)]
+pub fn check_ollama_owner(path: &Path, file: &File, me: u32) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let refuse = |problem: &str, why: &str| {
+        applog::event(
+            applog::Level::Warn,
+            "local-ai",
+            "ollama refused",
+            &[("file", applog::path(path)), ("problem", problem.into())],
+        );
+        Err(format!(
+            "Observatory didn't start Ollama because {} {why}. {OWNERSHIP_RULE}. Reinstall Ollama (see ollama.com/download/linux), or fix the file's owner and permissions.",
+            path.display()
+        ))
+    };
+    if !path.is_absolute() {
+        return refuse("relative path", "is not a full path");
+    }
+    let meta = match file.metadata() {
+        Ok(m) => m,
+        Err(e) => {
+            return Err(format!(
+                "Observatory could not check {}: {e}. Try again.",
+                path.display()
+            ));
+        }
+    };
+    if !meta.file_type().is_file() {
+        return refuse("not a regular file", "is not a regular file");
+    }
+    if meta.uid() != 0 && meta.uid() != me {
+        return refuse("owned by another account", "belongs to another account");
+    }
+    if meta.mode() & 0o022 != 0 {
+        return refuse(
+            "writable by others",
+            "can be changed by other accounts (its group or everyone may write to it)",
+        );
+    }
+    Ok(())
+}
+
 /// [`check_ollama_exe`] with the publisher given (the tests pin another one).
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub fn check_ollama_exe_with(
     path: &Path,
     file: &File,
@@ -50,6 +113,7 @@ pub fn check_ollama_exe_with(
 }
 
 /// The plain reason On gives when it won't start `ollama.exe`.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub fn exe_refusal(e: &SignatureError) -> String {
     match e {
         SignatureError::Unsigned => format!(

@@ -137,6 +137,88 @@ fn embedded_page_is_app_ui_without_its_tests() {
     }
 }
 
+/// RFC 7396 JSON merge patch, which is how Tauri applies `tauri.<platform>.conf.json` over
+/// `tauri.conf.json` (a `null` removes the key).
+fn merge_patch(target: &mut Value, patch: &Value) {
+    let Value::Object(patch) = patch else {
+        *target = patch.clone();
+        return;
+    };
+    if !target.is_object() {
+        *target = Value::Object(serde_json::Map::new());
+    }
+    let map = target.as_object_mut().expect("an object");
+    for (key, value) in patch {
+        if value.is_null() {
+            map.remove(key);
+        } else {
+            merge_patch(map.entry(key.clone()).or_insert(Value::Null), value);
+        }
+    }
+}
+
+/// The shipped licence files, as published name -> source file, for one platform's config.
+fn shipped_resources(conf: &Value) -> BTreeSet<(String, String)> {
+    conf["bundle"]["resources"]
+        .as_object()
+        .expect("resources map")
+        .iter()
+        .map(|(source, target)| {
+            (
+                target.as_str().expect("a name").to_owned(),
+                source.trim_start_matches("../../").to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// S9: each platform ships its own third-party lists under the same names: Windows the
+/// Windows-target lists, Linux the Linux-target lists and the AppImage's system libraries.
+#[test]
+fn each_platform_ships_its_own_third_party_lists() {
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    let windows = shipped_resources(&tauri_conf());
+    assert_eq!(
+        windows,
+        BTreeSet::from([
+            pair("LICENSE-APACHE", "LICENSE-APACHE"),
+            pair("LICENSE-MIT", "LICENSE-MIT"),
+            pair("THIRD-PARTY-LICENSES.txt", "THIRD-PARTY-LICENSES.txt"),
+            pair("THIRD-PARTY-NOTICES.md", "THIRD-PARTY-NOTICES.md"),
+        ])
+    );
+    let mut linux = tauri_conf();
+    let overlay = fs::read_to_string(manifest_dir().join("tauri.linux.conf.json"))
+        .expect("tauri.linux.conf.json");
+    merge_patch(&mut linux, &serde_json::from_str(&overlay).expect("JSON"));
+    let linux = shipped_resources(&linux);
+    assert_eq!(
+        linux,
+        BTreeSet::from([
+            pair("LICENSE-APACHE", "LICENSE-APACHE"),
+            pair("LICENSE-MIT", "LICENSE-MIT"),
+            pair("THIRD-PARTY-LICENSES.txt", "THIRD-PARTY-LICENSES-linux.txt"),
+            pair("THIRD-PARTY-NOTICES.md", "THIRD-PARTY-NOTICES-linux.md"),
+            pair(
+                "THIRD-PARTY-SYSTEM-LIBRARIES.md",
+                "THIRD-PARTY-SYSTEM-LIBRARIES-linux.md"
+            ),
+        ])
+    );
+    let repo = manifest_dir().join("../..");
+    for (_, source) in windows.iter().chain(&linux) {
+        assert!(repo.join(source).is_file(), "{source} is missing");
+    }
+    let notices = fs::read_to_string(repo.join("THIRD-PARTY-NOTICES-linux.md")).unwrap();
+    for crate_name in ["| gtk |", "| webkit2gtk |", "| glib |"] {
+        assert!(
+            notices.contains(crate_name),
+            "the Linux list lacks {crate_name}"
+        );
+    }
+    assert!(!notices.contains("| webview2-com |"));
+}
+
 #[test]
 fn installer_ships_licences_and_uses_the_hooks() {
     let conf = tauri_conf();

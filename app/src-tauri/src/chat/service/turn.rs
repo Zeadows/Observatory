@@ -496,11 +496,19 @@ impl ChatService {
                             sink(json!({ "type": "lookup", "lookup": record_json(&running) }));
                         }
                         // Only the workspace folders the engine just checked, never the turn's
-                        // snapshot.
+                        // snapshot. S9: on Linux names keep their case (`/a/Proj` is not
+                        // `/a/proj`), so only the exact folder the engine checked counts.
                         let workspace = self.workspace_now(&run.chat_id);
+                        let same = |r: &String, f: &String| {
+                            if cfg!(windows) {
+                                r.eq_ignore_ascii_case(f)
+                            } else {
+                                r == f
+                            }
+                        };
                         let folders: Vec<String> = workspace
                             .into_iter()
-                            .filter(|f| running_folders.iter().any(|r| r.eq_ignore_ascii_case(f)))
+                            .filter(|f| running_folders.iter().any(|r| same(r, f)))
                             .collect();
                         let (result, late) =
                             run_tool_with_timeout(&folders, name, args, &cancel, TOOL_TIMEOUT);

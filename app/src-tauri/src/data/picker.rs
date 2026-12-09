@@ -15,7 +15,9 @@
 //! can show it (`open_folder` accepts only folders the app itself reported).
 
 use crate::win_fs::{is_link, is_network_drive};
-use std::path::{Component, Path, PathBuf, Prefix};
+#[cfg(windows)]
+use std::path::Prefix;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 /// What the folder is for.
@@ -146,15 +148,22 @@ pub fn check_chosen(
         return Err("That folder path is not valid.".to_owned());
     }
     let mut components = path.components();
+    // Windows: a drive letter. Linux (S9): a full path from `/` (network file systems are
+    // refused below by their type).
+    #[cfg(windows)]
     let local = match components.next() {
         Some(Component::Prefix(p)) => matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
         _ => false,
     };
+    #[cfg(not(windows))]
+    let local = matches!(components.next(), Some(Component::RootDir));
     if !local || !path.is_absolute() {
-        return Err(
+        return Err(if cfg!(windows) {
             "Choose a folder on a drive of this PC (such as D:\\Backups), not a network share."
-                .to_owned(),
-        );
+        } else {
+            "Choose a folder on this computer (a full path such as /home/you/Backups), not a network share."
+        }
+        .to_owned());
     }
     if components.any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
         return Err("That folder path is not valid.".to_owned());
@@ -313,5 +322,30 @@ mod tests {
                 p.display()
             );
         }
+    }
+
+    /// S9: on Linux a symlink on the way is refused the same way, and only full paths count.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_symlink_on_the_way_is_refused_on_linux() {
+        let (tmp, data, exports, backups) = setup();
+        let link = tmp.0.join("link");
+        std::os::unix::fs::symlink(tmp.0.join("elsewhere"), &link).unwrap();
+        for p in [link.clone(), link.join("below")] {
+            let got = check_chosen(&p, Purpose::Backup, &data, &exports, &backups);
+            assert!(
+                got.unwrap_err().contains("link or junction"),
+                "{}",
+                p.display()
+            );
+        }
+        let relative = check_chosen(
+            Path::new("Backups/x"),
+            Purpose::Backup,
+            &data,
+            &exports,
+            &backups,
+        );
+        assert!(relative.unwrap_err().contains("/home/you/Backups"));
     }
 }
