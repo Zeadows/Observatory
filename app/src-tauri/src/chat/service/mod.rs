@@ -18,8 +18,17 @@
 //! and `markSent`); the history sent to Ollama includes their text and images
 //! ([`crate::uploads::service::expand_history`]). Uploads live beside the chats, in
 //! `<data>/uploads`.
+//!
+//! Since S5 the model server is reached through the [`InferenceProvider`] trait (D21; Ollama
+//! is its only implementation), each reply knows its effective context
+//! ([`observatory_ollama::ContextLimits`]), records a pre-send estimate, flags a possible
+//! truncation, shows its retries, and may send summaries in place of older messages
+//! (`compact.rs`, `crate::chat::context`). Events go to the in-session event log
+//! (`crate::events`).
 
 use crate::applog::Logger;
+use crate::chat::context::ContextPolicy;
+use crate::events::EventLog;
 use crate::paths::AppPaths;
 use crate::settings::service::{Setup, resolve_setup};
 use crate::skills::session::{SkillAudit, SkillSession};
@@ -29,7 +38,9 @@ use observatory_chats::{
     Chat, ChatStore, ChatSummary, JsonValue, Message, SentMark, SettingsStore, UploadStore,
     default_title, is_valid_message_id,
 };
-use observatory_ollama::{CancelToken, OllamaClient, StreamConfig};
+use observatory_ollama::{
+    CancelToken, ContextLimits, InferenceProvider, OllamaClient, OllamaProvider, StreamConfig,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -147,6 +158,8 @@ struct TurnPlan {
     replaced_id: Option<String>,
     /// Skills for this reply (a `/name` was checked before anything was saved).
     skills: SkillSession,
+    /// S5: the context this reply runs in (never the trained length).
+    limits: ContextLimits,
 }
 
 pub struct ChatService {
@@ -164,7 +177,13 @@ pub struct ChatService {
     backups_dir: std::path::PathBuf,
     settings: Arc<SettingsStore>,
     client: OllamaClient,
+    /// S5 (D21): the main chat reaches the model server only through this (Ollama, local).
+    provider: Arc<dyn InferenceProvider>,
     config: StreamConfig,
+    /// S5: estimate, warning and truncation thresholds.
+    policy: ContextPolicy,
+    /// S5: the in-session event log (the app's shared one; tests get their own).
+    events: Arc<EventLog>,
     running: Running,
     /// Where turns are logged (ids, model, timings, counts; never any text).
     log: Option<Arc<Logger>>,
@@ -215,6 +234,9 @@ impl ChatService {
         // LOCAL keeps uploads beside the chats; the crate derives `uploads/` from the data
         // folder exactly as `paths.rs` does (pinned by a test there).
         let uploads = Arc::new(UploadStore::new(&paths.data));
+        // The client is loopback-only and Ollama declares itself local, so this cannot fail.
+        let provider: Arc<dyn InferenceProvider> =
+            Arc::new(OllamaProvider::new(client.clone()).expect("Ollama is a local provider"));
         Self {
             store: Arc::new(store),
             uploads,
@@ -230,10 +252,32 @@ impl ChatService {
             ask_timeout: ask::ASK_TIMEOUT,
             settings,
             client,
+            provider,
             config,
+            policy: ContextPolicy::default(),
+            events: Arc::new(EventLog::default()),
             running: Arc::default(),
             log: None,
         }
+    }
+
+    /// Records events in `events` (the app passes its one shared log).
+    pub fn with_events(mut self, events: Arc<EventLog>) -> Self {
+        self.events = events;
+        self
+    }
+
+    /// The event log this service writes to.
+    #[cfg(test)]
+    pub fn events(&self) -> &EventLog {
+        &self.events
+    }
+
+    /// Changes the S5 thresholds (tests).
+    #[cfg(test)]
+    pub fn with_policy(mut self, policy: ContextPolicy) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// Logs every finished turn to `log`.
@@ -300,8 +344,8 @@ impl ChatService {
 
     /// Installed local models. Never an error: when Ollama is off, `reachable` is false.
     pub fn models(&self) -> ModelsReply {
-        let version = match self.client.version() {
-            Ok(v) => v,
+        let version = match self.provider.health() {
+            Ok(h) => h.version,
             Err(e) => {
                 return ModelsReply {
                     reachable: false,
@@ -311,7 +355,7 @@ impl ChatService {
                 };
             }
         };
-        let (models, error) = match self.client.list_models() {
+        let (models, error) = match self.provider.list_models() {
             Ok(list) => (list, None),
             Err(e) => (Vec::new(), Some(e.message)),
         };
@@ -481,7 +525,11 @@ impl ChatService {
     /// LOCAL's `resolveModel`: the named model (or the default one from the settings when the
     /// name is empty) must be valid, installed and local; the settings decide the system
     /// prompt, thinking and generation options.
-    fn resolve_model(&self, requested: &str) -> Result<Setup, String> {
+    ///
+    /// S5: also the effective context (the `num_ctx` sent, else the model's, else the loaded
+    /// copy's, else Ollama's default; never the trained length). It becomes the reply's
+    /// `contextLimit`, so the meter and the skills budget use the real window.
+    fn resolve_model(&self, requested: &str) -> Result<(Setup, ContextLimits), String> {
         let settings = self.settings.get().map_err(store_error)?;
         let model = if requested.is_empty() {
             settings.model()
@@ -489,8 +537,11 @@ impl ChatService {
             requested
         };
         check_model_name(model)?;
-        let details = self.client.model_details(model).map_err(|e| e.message)?;
-        Ok(resolve_setup(&settings, details))
+        let details = self.provider.model_details(model).map_err(|e| e.message)?;
+        let mut setup = resolve_setup(&settings, details);
+        let limits = self.provider.context_limits(&setup.details, &setup.options);
+        setup.context_limit = Some(limits.effective);
+        Ok((setup, limits))
     }
 
     /// Sends a message without files (creating the chat when `chat_id` is `None`) and starts
@@ -520,7 +571,7 @@ impl ChatService {
     ) -> Result<Value, String> {
         let files = upload_service::resolve_new(&self.uploads, attachments)?;
         check_message(content, !files.is_empty())?;
-        let setup = self.resolve_model(model)?;
+        let (setup, limits) = self.resolve_model(model)?;
         // A /name that isn't a turned-on skill is refused before anything is saved.
         let skills = self.skills_for(&setup, content, chat_id)?;
         let chat = match chat_id {
@@ -590,6 +641,7 @@ impl ChatService {
                 user_message: Some(message),
                 replaced_id: None,
                 skills,
+                limits,
             },
             sink,
         )
@@ -608,7 +660,7 @@ impl ChatService {
         if !is_valid_message_id(message_id) {
             return Err("Invalid message id".to_owned());
         }
-        let setup = self.resolve_model(model)?;
+        let (setup, limits) = self.resolve_model(model)?;
         let skills = self.skills_for(&setup, content, Some(chat_id))?;
         let guard = self.claim(chat_id)?;
         let mut problem: Option<String> = None;
@@ -649,6 +701,7 @@ impl ChatService {
                 user_message: new_message,
                 replaced_id: Some(message_id.to_owned()),
                 skills,
+                limits,
             },
             sink,
         )
@@ -662,7 +715,7 @@ impl ChatService {
         sink: Sink,
     ) -> Result<Value, String> {
         check_chat_id(chat_id)?;
-        let setup = self.resolve_model(model)?;
+        let (setup, limits) = self.resolve_model(model)?;
         let existing = self
             .store
             .get(chat_id)
@@ -709,6 +762,7 @@ impl ChatService {
                 user_message: None,
                 replaced_id: removed_id,
                 skills,
+                limits,
             },
             sink,
         )
@@ -718,6 +772,8 @@ impl ChatService {
 /// "Ask before each lookup" (Developer mode): the wait for Allow or Deny.
 mod ask;
 mod checks;
+/// S5: the pre-send estimate and manual summaries ("Summarise older messages…").
+mod compact;
 /// Pin, export, delete all, and a reply's request bodies for "What was sent".
 mod extras;
 mod request;
@@ -725,3 +781,6 @@ mod turn;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod s5_tests;

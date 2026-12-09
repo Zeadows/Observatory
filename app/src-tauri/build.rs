@@ -32,6 +32,12 @@ const COMMANDS: &[&str] = &[
     "chats_delete_all",
     "chat_request_body",
     "chat_lookup_answer",
+    // S5: the pre-send estimate, manual summaries, the event log
+    "chat_estimate",
+    "chat_summarise",
+    "chat_summary_save",
+    "chat_summary_remove",
+    "diag_events",
     // S1a: damaged chat files listed and moved aside (Settings › Data)
     "chats_damaged",
     "chat_move_aside",

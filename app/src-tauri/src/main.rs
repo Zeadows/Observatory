@@ -35,6 +35,8 @@ mod chat;
 mod data;
 mod dev;
 mod diag;
+/// S5: the in-session event log (Monitor › Recent events).
+mod events;
 mod external;
 mod lifecycle;
 mod paths;
@@ -114,6 +116,7 @@ fn main() {
             diag::bridge::app_info,
             diag::bridge::log_ui_error,
             diag::bridge::diag_export,
+            diag::bridge::diag_events,
             chat::bridge::chat_models,
             chat::bridge::chats_list,
             chat::bridge::chat_get,
@@ -129,6 +132,10 @@ fn main() {
             chat::bridge::chats_delete_all,
             chat::bridge::chat_request_body,
             chat::bridge::chat_lookup_answer,
+            chat::bridge::chat_estimate,
+            chat::bridge::chat_summarise,
+            chat::bridge::chat_summary_save,
+            chat::bridge::chat_summary_remove,
             chat::bridge::chats_damaged,
             chat::bridge::chat_move_aside,
             settings::bridge::settings_get,

@@ -21,11 +21,16 @@
 //! the chat (`request_body.rs`) and checks it against the fingerprint. The `saved` event
 //! carries exactly the stored message, so the page fetches the list the same way. Records
 //! written before S1a keep their `messages` list and are read as they are.
+//!
+//! **S5 additions** (all additive keys): `estimate` (the pre-send token estimate, its parts,
+//! the effective context and the reply allowance), `summaries` (each summary sent in place of
+//! older messages, with its text, so the request can be rebuilt after an undo), each round's
+//! `retries`, and `possibleTruncation` when Ollama evaluated far fewer tokens than estimated.
 
 use crate::chat::service::js_len;
 use crate::dev::tools::js_slice;
 use observatory_chats::{Chat, JsonValue, Message, UploadStore};
-use observatory_ollama::{FinishReason, HistoryMessage, TurnStats};
+use observatory_ollama::{FinishReason, HistoryMessage, RetryRecord, SummarySpan, TurnStats};
 use serde_json::{Map, Value, json};
 
 pub const VERSION: u64 = 1;
@@ -45,6 +50,8 @@ pub struct Round {
     pub finish: Option<FinishReason>,
     /// Extra messages (earlier rounds' calls and results) sent with this round.
     pub extra_messages: usize,
+    /// S5: attempts that failed temporarily before this round's stream started.
+    pub retries: Vec<RetryRecord>,
 }
 
 impl Round {
@@ -66,6 +73,12 @@ impl Round {
             "promptEvalMs": s.prompt_eval_ms,
             "evalMs": s.eval_ms,
             "ollamaTotalMs": s.total_ms,
+            // S5 (D16): each retried attempt, oldest first ([] when the first one got through).
+            "retries": self.retries.iter().map(|r| json!({
+                "attempt": r.attempt,
+                "error": js_slice(&r.error, HEAD_CHARS),
+                "waitedMs": r.waited_ms,
+            })).collect::<Vec<_>>(),
         })
     }
 }
@@ -113,7 +126,15 @@ fn is_skipped(m: &Message, h: &HistoryMessage) -> bool {
 /// A fingerprint of exactly what was sent for `messages` (zipped with their expanded copies
 /// `history`): each message's id, role, and either "left out" or the text sent and how many
 /// images went with it. 64-bit FNV-1a: it detects change, it is not a security check.
-pub fn fingerprint(messages: &[Message], history: &[HistoryMessage]) -> String {
+///
+/// S5: a message covered by one of `spans` (a summary sent in its place) counts as
+/// "summarised", and each summary's text counts once, at its first message. With no summaries
+/// the result is what it was before S5, so older records still match.
+pub fn fingerprint_with(
+    messages: &[Message],
+    history: &[HistoryMessage],
+    spans: &[SummarySpan],
+) -> String {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
     let mut h = OFFSET;
@@ -123,12 +144,18 @@ pub fn fingerprint(messages: &[Message], history: &[HistoryMessage]) -> String {
             h = h.wrapping_mul(PRIME);
         }
     };
-    for (m, sent) in messages.iter().zip(history) {
+    for (i, (m, sent)) in messages.iter().zip(history).enumerate() {
         feed(m.id().as_bytes());
         feed(&[0x1f]);
         feed(m.role().as_bytes());
         feed(&[0x1f]);
-        if is_skipped(m, sent) {
+        if let Some(span) = spans.iter().find(|s| s.first <= i && i <= s.last) {
+            feed(b"S");
+            if i == span.first {
+                feed(&[0x1f]);
+                feed(span.text.as_bytes());
+            }
+        } else if is_skipped(m, sent) {
             feed(b"-");
         } else {
             feed(sent.content.as_bytes());
@@ -153,12 +180,13 @@ pub struct HistoryRef {
 }
 
 impl HistoryRef {
-    /// The reference for a request whose conversation is `chat`'s messages, sent as `history`.
-    pub fn of(chat: &Chat, history: &[HistoryMessage]) -> Self {
+    /// The reference for a request whose conversation is `chat`'s messages, sent as `history`
+    /// with `spans` summarised (S5).
+    pub fn of(chat: &Chat, history: &[HistoryMessage], spans: &[SummarySpan]) -> Self {
         let messages = chat.messages();
         Self {
             count: messages.len(),
-            fingerprint: fingerprint(messages, history),
+            fingerprint: fingerprint_with(messages, history, spans),
             tail_start: messages
                 .iter()
                 .rposition(|m| m.role() == "assistant")
@@ -232,6 +260,56 @@ pub fn describe_messages(
         .collect()
 }
 
+/// S5: marks the messages a summary was sent in place of. `summaries` are the record's
+/// `summaries` entries (`id`, `firstIndex`, `lastIndex`); a covered entry keeps its id and
+/// role and says which summary carried it.
+pub fn mark_summarised(list: &mut [Value], summaries: &[Value]) {
+    for s in summaries {
+        let index = |k: &str| s.get(k).and_then(Value::as_u64).map(|n| n as usize);
+        let (Some(first), Some(last)) = (index("firstIndex"), index("lastIndex")) else {
+            continue;
+        };
+        let id = s.get("id").cloned().unwrap_or(Value::Null);
+        for entry in list.iter_mut().take(last + 1).skip(first) {
+            let Some(o) = entry.as_object_mut() else {
+                continue;
+            };
+            let keep_id = o.get("id").cloned();
+            let keep_role = o.get("role").cloned();
+            o.clear();
+            if let Some(v) = keep_id {
+                o.insert("id".into(), v);
+            }
+            if let Some(v) = keep_role {
+                o.insert("role".into(), v);
+            }
+            o.insert(
+                "skipped".into(),
+                Value::from(format!(
+                    "not sent: the summary of messages {}–{} was sent instead",
+                    first + 1,
+                    last + 1
+                )),
+            );
+            o.insert("summarised".into(), id.clone());
+        }
+    }
+}
+
+/// The record's `summaries` entries as spans for `build_chat_request` (S5).
+pub fn spans_of(summaries: &[Value]) -> Vec<SummarySpan> {
+    summaries
+        .iter()
+        .filter_map(|s| {
+            Some(SummarySpan {
+                first: usize::try_from(s.get("firstIndex")?.as_u64()?).ok()?,
+                last: usize::try_from(s.get("lastIndex")?.as_u64()?).ok()?,
+                text: s.get("text")?.as_str()?.to_owned(),
+            })
+        })
+        .collect()
+}
+
 fn describe_attachment(a: &JsonValue, uploads: &UploadStore, vision: bool) -> Value {
     let field = |k: &str| {
         a.as_object()
@@ -295,6 +373,13 @@ pub struct RequestRecord {
     /// The tool calls and results sent back, all rounds (round N sent the first
     /// `extraMessages` of them).
     pub extra: Vec<Value>,
+    /// S5: the pre-send estimate of the first request (tokens, parts, method, the effective
+    /// context and the reply allowance).
+    pub estimate: Option<Value>,
+    /// S5: the summaries sent in place of older messages (see `context.rs`), with their text.
+    pub summaries: Vec<Value>,
+    /// S5: `{estimated, evaluated}` when the first request looked truncated.
+    pub possible_truncation: Option<Value>,
 }
 
 impl RequestRecord {
@@ -321,6 +406,9 @@ impl RequestRecord {
             "slash": self.slash,
             "toolDefs": self.tool_defs,
             "extra": self.extra,
+            "estimate": self.estimate,
+            "summaries": self.summaries,
+            "possibleTruncation": self.possible_truncation,
         })
     }
 
@@ -507,6 +595,8 @@ pub fn bounded(mut v: Value) -> Value {
             "totalMs",
             "vision",
             "slash",
+            "estimate",
+            "possibleTruncation",
         ];
         let mut small = Map::new();
         for k in keep {

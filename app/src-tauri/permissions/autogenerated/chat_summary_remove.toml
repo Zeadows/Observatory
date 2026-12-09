@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-summary-remove"
+description = "Enables the chat_summary_remove command without any pre-configured scope."
+commands.allow = ["chat_summary_remove"]
+
+[[permission]]
+identifier = "deny-chat-summary-remove"
+description = "Denies the chat_summary_remove command without any pre-configured scope."
+commands.deny = ["chat_summary_remove"]

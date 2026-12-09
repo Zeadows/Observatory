@@ -363,5 +363,9 @@ pub(crate) fn error_from_body(status: u16, body: &[u8]) -> OllamaError {
         .ok()
         .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
         .unwrap_or_else(|| format!("Ollama replied {status}"));
+    // S5: `truncate: false` turns a too-long prompt into HTTP 400 with the token counts.
+    if let Some(overflow) = OllamaError::context_overflow(&message) {
+        return overflow;
+    }
     OllamaError::new(ErrorKind::Http(status), message)
 }

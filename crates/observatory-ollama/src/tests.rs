@@ -352,6 +352,121 @@ fn busy_replies_are_retried_before_any_content() {
     assert_eq!(outcome.reason, FinishReason::Completed);
     assert_eq!(text(&events), "after retry");
     assert_eq!(server.join().unwrap().len(), 3);
+    // S5 (D16): each retry is announced before its wait and recorded in the outcome.
+    let retries: Vec<(u32, u32, String)> = events
+        .iter()
+        .filter_map(|e| match e {
+            ChatEvent::Retry {
+                attempt,
+                max_attempts,
+                message,
+                ..
+            } => Some((*attempt, *max_attempts, message.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        retries,
+        [
+            (2, 3, "Ollama is busy, retrying (2 of 3)…".to_owned()),
+            (3, 3, "Ollama is busy, retrying (3 of 3)…".to_owned()),
+        ]
+    );
+    assert_eq!(
+        outcome
+            .retries
+            .iter()
+            .map(|r| (r.attempt, r.error.as_str()))
+            .collect::<Vec<_>>(),
+        [(1, "server busy"), (2, "too many requests")]
+    );
+    // The retries come before anything was streamed.
+    let first_text = events
+        .iter()
+        .position(|e| matches!(e, ChatEvent::TextDelta { .. }))
+        .unwrap();
+    let last_retry = events
+        .iter()
+        .rposition(|e| matches!(e, ChatEvent::Retry { .. }))
+        .unwrap();
+    assert!(last_retry < first_text);
+}
+
+#[test]
+fn a_failed_model_load_is_not_retried() {
+    // HTTP 500 is also Ollama's answer to a model that cannot load: retrying only repeats it.
+    let (addr, server) = serve(vec![json_reply(
+        500,
+        &json!({"error": "model requires more system memory (12 GiB) than is available (8 GiB)"}),
+    )]);
+    let (outcome, events) = run(addr, &fast_config());
+    assert_eq!(outcome.error.unwrap().kind, ErrorKind::Http(500));
+    assert!(outcome.retries.is_empty());
+    assert!(!events.iter().any(|e| matches!(e, ChatEvent::Retry { .. })));
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
+fn no_policy_makes_more_than_three_attempts() {
+    let config = StreamConfig {
+        retry: RetryPolicy {
+            max_attempts: 10,
+            ..fast_config().retry
+        },
+        ..fast_config()
+    };
+    let busy = || json_reply(503, &json!({"error": "server busy"}));
+    // A fourth handler would accept a fourth connection; it must never be used.
+    let (addr, _server) = serve(vec![busy(), busy(), busy(), busy()]);
+    let (outcome, events) = run(addr, &config);
+    assert_eq!(outcome.retries.len(), 2);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, ChatEvent::Retry { .. }))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn a_stream_cut_after_content_is_never_retried() {
+    // Content arrived, then the server broke off: the turn fails, nothing is sent again.
+    let cut: Handler = Box::new(|s| {
+        stream_head(s);
+        chunk(s, &line(json!({"message": {"content": "partial"}})));
+    });
+    let (addr, server) = serve(vec![cut]);
+    let (outcome, events) = run(addr, &fast_config());
+    assert_eq!(outcome.reason, FinishReason::Failed);
+    assert!(outcome.retries.is_empty());
+    assert!(!events.iter().any(|e| matches!(e, ChatEvent::Retry { .. })));
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
+fn cancel_during_a_retry_wait_ends_the_turn_cancelled() {
+    let config = StreamConfig {
+        retry: RetryPolicy {
+            initial_delay: Duration::from_secs(5),
+            ..fast_config().retry
+        },
+        ..fast_config()
+    };
+    let (addr, _server) = serve(vec![json_reply(503, &json!({"error": "server busy"}))]);
+    let client = OllamaClient::new(addr).unwrap();
+    let cancel = CancelToken::new();
+    let mut events = Vec::new();
+    let started = Instant::now();
+    let outcome = client.stream_chat(&json!({}), &cancel, &config, |e| {
+        if matches!(e, ChatEvent::Retry { .. }) {
+            cancel.cancel();
+        }
+        events.push(e);
+    });
+    assert_eq!(outcome.reason, FinishReason::Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(finished_count(&events), 1);
 }
 
 #[test]
@@ -381,30 +496,74 @@ fn other_http_errors_are_not_retried() {
 }
 
 #[test]
-fn nothing_listening_fails_at_once_without_retry() {
+fn nothing_listening_is_retried_visibly_then_fails() {
+    // D16: "connection refused" is how Ollama looks while it starts, so it is retried, at most
+    // three attempts in all, each one announced.
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap();
     let started = Instant::now();
-    let (outcome, _) = run(port, &StreamConfig::default());
+    let (outcome, events) = run(port, &fast_config());
     let error = outcome.error.unwrap();
     assert_eq!(error.kind, ErrorKind::NotRunning);
     assert_eq!(error.message, "Ollama is not running");
+    assert_eq!(outcome.retries.len(), 2);
+    let notices: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            ChatEvent::Retry { message, .. } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices,
+        [
+            "Ollama is not answering yet (it may be starting), retrying (2 of 3)…",
+            "Ollama is not answering yet (it may be starting), retrying (3 of 3)…",
+        ]
+    );
+    // Windows answers a closed port after about 2 s of its own retries, so three attempts
+    // take about 6 s there; the bound only checks that the waits stay short.
     assert!(
-        started.elapsed() < Duration::from_secs(4),
+        started.elapsed() < Duration::from_secs(15),
         "{:?}",
         started.elapsed()
     );
 }
 
 #[test]
+fn a_silent_server_is_retried_before_the_first_byte_only() {
+    // The fake serves one connection at a time: the second attempt waits in the backlog until
+    // the silent first handler is done, then gets its answer at once.
+    let config = StreamConfig {
+        first_byte_timeout: Duration::from_millis(400),
+        ..fast_config()
+    };
+    let slow = || -> Handler { Box::new(|_| thread::sleep(Duration::from_millis(450))) };
+    let ok: Handler = Box::new(|s| {
+        stream_head(s);
+        chunk(s, &line(json!({"message": {"content": "late"}})));
+        chunk(s, &done_line("stop"));
+        end_chunks(s);
+    });
+    let (addr, server) = serve(vec![slow(), ok]);
+    let (outcome, events) = run(addr, &config);
+    assert_eq!(outcome.reason, FinishReason::Completed);
+    assert_eq!(text(&events), "late");
+    assert_eq!(outcome.retries.len(), 1);
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+#[test]
 fn retry_delays_grow_and_are_capped() {
+    // D16: 1 s, 2 s, then capped at 4 s; three attempts at most.
     let p = RetryPolicy::default();
-    assert_eq!(p.delay_after(1), Duration::from_secs(2));
-    assert_eq!(p.delay_after(2), Duration::from_secs(3));
-    assert_eq!(p.delay_after(3), Duration::from_millis(4500));
-    assert_eq!(p.delay_after(9), Duration::from_secs(15));
+    assert_eq!(p.max_attempts, 3);
+    assert_eq!(p.delay_after(1), Duration::from_secs(1));
+    assert_eq!(p.delay_after(2), Duration::from_secs(2));
+    assert_eq!(p.delay_after(3), Duration::from_secs(4));
+    assert_eq!(p.delay_after(9), Duration::from_secs(4));
 }
 
 #[test]
@@ -653,6 +812,8 @@ fn chat_request_keeps_only_real_turns() {
         ])
     );
     assert_eq!(request["stream"], json!(true));
+    // S5 (D14): Ollama must refuse an over-long prompt, never cut it silently.
+    assert_eq!(request["truncate"], json!(false));
     assert!(
         request.get("think").is_none(),
         "think only for thinking models"
@@ -674,6 +835,241 @@ fn blank_system_prompt_is_left_out_and_think_is_sent_when_supported() {
     assert_eq!(request["messages"], json!([]));
     assert_eq!(request["think"], json!(false));
     assert_eq!(request["tools"], json!([{"type": "function"}]));
+}
+
+#[test]
+fn summaries_replace_exactly_the_messages_they_cover() {
+    let request = build_chat_request(&ChatRequestInput {
+        model: "m".into(),
+        system_prompt: Some("Sys".into()),
+        history: vec![
+            msg("user", "u1"),
+            msg("assistant", "a1"),
+            msg("user", "u2"),
+            msg("assistant", "a2"),
+            msg("user", "u3"),
+        ],
+        summaries: vec![SummarySpan {
+            first: 0,
+            last: 3,
+            text: "They greeted twice.".into(),
+        }],
+        ..Default::default()
+    });
+    let messages = request["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3, "{messages:?}");
+    assert_eq!(messages[0], json!({"role": "system", "content": "Sys"}));
+    assert_eq!(messages[1]["role"], "user");
+    let summary = messages[1]["content"].as_str().unwrap();
+    assert!(summary.starts_with("[Summary of earlier messages 1–4 of this chat"));
+    assert!(summary.ends_with("They greeted twice."));
+    assert_eq!(messages[2], json!({"role": "user", "content": "u3"}));
+    for covered in ["u1", "a1", "u2", "a2"] {
+        assert!(!request.to_string().contains(&format!("\"{covered}\"")));
+    }
+    assert_eq!(request["truncate"], json!(false));
+}
+
+#[test]
+fn a_context_overflow_refusal_becomes_a_typed_error() {
+    // The exact body Ollama 0.40.21 sent in the D14 experiment.
+    let (addr, _server) = serve(vec![json_reply(
+        400,
+        &json!({"error": "request (2434 tokens) exceeds the available context size (2048 tokens), try increasing it"}),
+    )]);
+    let (outcome, events) = run(addr, &fast_config());
+    let error = outcome.error.unwrap();
+    assert_eq!(
+        error.kind,
+        ErrorKind::ContextOverflow {
+            needed: Some(2434),
+            available: Some(2048)
+        }
+    );
+    assert!(error.message.contains("needs about 2,434 tokens"));
+    assert!(error.message.contains("room for 2,048"));
+    assert!(error.message.contains("Nothing was cut"));
+    assert!(!error.retryable());
+    assert!(outcome.retries.is_empty(), "an overflow is never retried");
+    let overflow = events.iter().find_map(|e| match e {
+        ChatEvent::Error { overflow, .. } => overflow.clone(),
+        _ => None,
+    });
+    assert_eq!(overflow, Some(json!({"needed": 2434, "available": 2048})));
+}
+
+#[test]
+fn overflow_wording_without_numbers_and_in_the_stream() {
+    let e =
+        OllamaError::context_overflow("input length is longer than the context length").unwrap();
+    assert_eq!(
+        e.kind,
+        ErrorKind::ContextOverflow {
+            needed: None,
+            available: None
+        }
+    );
+    assert!(OllamaError::context_overflow("model not found").is_none());
+    // An error line inside an accepted stream is typed the same way.
+    let mid: Handler = Box::new(|s| {
+        stream_head(s);
+        chunk(
+            s,
+            &line(
+                json!({"error": "request (9000 tokens) exceeds the available context size (8192 tokens)"}),
+            ),
+        );
+        end_chunks(s);
+    });
+    let (addr, _server) = serve(vec![mid]);
+    let (outcome, _) = run(addr, &fast_config());
+    assert_eq!(
+        outcome.error.unwrap().kind,
+        ErrorKind::ContextOverflow {
+            needed: Some(9000),
+            available: Some(8192)
+        }
+    );
+}
+
+fn details(name: &str, configured: Option<u64>, trained: Option<u64>) -> ModelDetails {
+    ModelDetails {
+        name: name.into(),
+        family: None,
+        parameter_size: None,
+        quantization: None,
+        format: None,
+        max_context: trained,
+        configured_context: configured,
+        parameters: Map::new(),
+        capabilities: Vec::new(),
+        vision: false,
+        tools: false,
+        thinking: false,
+        shape: ModelShape::default(),
+    }
+}
+
+#[test]
+fn effective_context_is_never_the_trained_length() {
+    let loaded = vec![LoadedModel {
+        name: "m".into(),
+        size: None,
+        size_vram: None,
+        context_length: Some(4096),
+        expires_at: None,
+    }];
+    let mut options = Map::new();
+    // Nothing set, nothing loaded: Ollama's default, not the trained 131072.
+    let c = effective_context(&options, &details("m", None, Some(131_072)), None);
+    assert_eq!(
+        (c.effective, c.source, c.trained),
+        (
+            OLLAMA_DEFAULT_CONTEXT,
+            ContextSource::Default,
+            Some(131_072)
+        )
+    );
+    // The loaded copy's context_length (D14: 4096).
+    let c = effective_context(&options, &details("m", None, Some(131_072)), Some(&loaded));
+    assert_eq!((c.effective, c.source), (4096, ContextSource::Loaded));
+    // Another model loaded does not count.
+    let c = effective_context(&options, &details("x", None, None), Some(&loaded));
+    assert_eq!(c.source, ContextSource::Default);
+    // The model's own num_ctx beats what is loaded; the request's option beats both.
+    let c = effective_context(&options, &details("m", Some(8192), None), Some(&loaded));
+    assert_eq!((c.effective, c.source), (8192, ContextSource::Model));
+    options.insert("num_ctx".into(), json!(16_384));
+    let c = effective_context(&options, &details("m", Some(8192), None), Some(&loaded));
+    assert_eq!((c.effective, c.source), (16_384, ContextSource::Option));
+}
+
+/// A provider that claims to be in the cloud: refused at construction time.
+struct CloudPretender;
+
+impl InferenceProvider for CloudPretender {
+    fn id(&self) -> &'static str {
+        "pretender"
+    }
+    fn locality(&self) -> Locality {
+        Locality::Cloud
+    }
+    fn health(&self) -> Result<Health> {
+        unreachable!()
+    }
+    fn list_models(&self) -> Result<Vec<ModelSummary>> {
+        unreachable!()
+    }
+    fn model_details(&self, _: &str) -> Result<ModelDetails> {
+        unreachable!()
+    }
+    fn loaded_models(&self) -> Result<Vec<LoadedModel>> {
+        unreachable!()
+    }
+    fn build_request(&self, _: &ChatRequestInput) -> Value {
+        unreachable!()
+    }
+    fn chat_stream(
+        &self,
+        _: &Value,
+        _: &CancelToken,
+        _: &StreamConfig,
+        _: &mut dyn FnMut(ChatEvent),
+    ) -> TurnOutcome {
+        unreachable!()
+    }
+    fn unload(&self, _: &str) -> Result<()> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn only_local_providers_are_accepted() {
+    let error = checked(&CloudPretender).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Cloud);
+    let ollama = OllamaProvider::new(OllamaClient::default_local()).unwrap();
+    assert_eq!(ollama.locality(), Locality::Local);
+    assert!(checked(&ollama).is_ok());
+}
+
+#[test]
+fn the_ollama_provider_streams_and_reads_context_through_the_trait() {
+    let ok: Handler = Box::new(|s| {
+        stream_head(s);
+        chunk(s, &line(json!({"message": {"content": "via trait"}})));
+        chunk(s, &done_line("stop"));
+        end_chunks(s);
+    });
+    let ps = json_reply(
+        200,
+        &json!({"models": [{"name": "m", "context_length": 4096}]}),
+    );
+    let (addr, server) = serve(vec![ok, ps]);
+    let provider: Box<dyn InferenceProvider> =
+        Box::new(OllamaProvider::new(OllamaClient::new(addr).unwrap()).unwrap());
+    let request = provider.build_request(&ChatRequestInput {
+        model: "m".into(),
+        history: vec![msg("user", "hi")],
+        ..Default::default()
+    });
+    let mut events = Vec::new();
+    let outcome = provider.chat_stream(&request, &CancelToken::new(), &fast_config(), &mut |e| {
+        events.push(e)
+    });
+    assert_eq!(outcome.reason, FinishReason::Completed);
+    assert_eq!(text(&events), "via trait");
+    let limits = provider.context_limits(&details("m", None, Some(131_072)), &Map::new());
+    assert_eq!(
+        (limits.effective, limits.source),
+        (4096, ContextSource::Loaded)
+    );
+    let requests = server.join().unwrap();
+    assert!(
+        requests[0].contains("\"truncate\":false"),
+        "{}",
+        requests[0]
+    );
+    assert!(requests[1].starts_with("GET /api/ps"));
 }
 
 #[test]

@@ -369,7 +369,7 @@ fn synthetic_chat(store: &ChatStore, uploads: &UploadStore, replies: usize, full
             system_text: system.clone(),
             system_parts: vec![("Skills".to_owned(), js_len(&system))],
             messages,
-            history: (!full).then(|| HistoryRef::of(&chat, &history)),
+            history: (!full).then(|| HistoryRef::of(&chat, &history, &[])),
             rounds: vec![Round {
                 ms: 1200,
                 stats: Some(TurnStats {

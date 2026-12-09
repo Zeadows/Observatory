@@ -132,6 +132,43 @@ pub fn done_line() -> Value {
     })
 }
 
+/// S5: roughly what a real model counts for a request body (characters ÷ 4 plus a few tokens
+/// per message), so the app's truncation check sees believable numbers.
+#[cfg_attr(not(test), allow(dead_code))] // the chat self-test uses it next
+pub fn prompt_tokens_of(body: &Value) -> u64 {
+    let messages = body["messages"].as_array().map_or(&[][..], Vec::as_slice);
+    let chars: usize = messages
+        .iter()
+        .map(|m| {
+            m["content"]
+                .as_str()
+                .map_or(0, |t| t.encode_utf16().count())
+        })
+        .sum::<usize>()
+        + body.get("tools").map_or(0, |t| t.to_string().len());
+    (chars as u64).div_ceil(4) + 4 * messages.len() as u64
+}
+
+/// [`done_line`] with `prompt_eval_count` worked out from the request body.
+#[cfg_attr(not(test), allow(dead_code))] // the chat self-test uses it next
+pub fn done_line_for(body: &Value) -> Value {
+    let mut line = done_line();
+    line["prompt_eval_count"] = json!(prompt_tokens_of(body));
+    line
+}
+
+/// S5: Ollama 0.40.21's refusal of a request that does not fit (`truncate: false`, D14).
+#[cfg_attr(not(test), allow(dead_code))] // the chat self-test uses it next
+pub fn overflow_reply(s: &mut TcpStream, needed: u64, available: u64) {
+    json_reply(
+        s,
+        400,
+        &json!({ "error": format!(
+            "request ({needed} tokens) exceeds the available context size ({available} tokens), try increasing it"
+        ) }),
+    );
+}
+
 /// `/api/show` for a model that can think (when `thinking`) and has `num_ctx 8192` set.
 #[cfg(test)]
 pub fn show_reply(thinking: bool) -> Value {

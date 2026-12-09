@@ -1,0 +1,672 @@
+//! Context honesty (review stage S5, decisions D14 and D15): how big a request is before it is
+//! sent, whether a reply looks truncated afterwards, and manual summaries of older messages.
+//!
+//! **Estimate.** Before sending, the whole request is measured (system prompt, skills, tool
+//! definitions, history, attachments) and turned into tokens: characters divided by the
+//! chat's own ratio, taken from the last reply whose request size and `prompt_eval_count`
+//! are both known ("calibrated"), else characters ÷ 4. Images count a fixed
+//! [`IMAGE_TOKENS`] each and every message a few tokens of template. It is always labelled an
+//! estimate. A reply allowance ([`reserve_tokens`]) is kept free for the answer.
+//!
+//! **Truncation backstop.** Every request sends `truncate: false`, so Ollama refuses a prompt
+//! that does not fit. In case a future or older Ollama ignores it, a reply whose
+//! `prompt_eval_count` is more than [`ContextPolicy::truncation_gap_pct`] below the estimate
+//! is flagged "possible truncation" (D14 saw 1026 evaluated for about 2434 sent).
+//!
+//! **Summaries (D15).** A chat may carry `summaries`: an additive top-level key, a list of
+//! `{id, ids, firstId, lastId, text, model, createdAt, chars}`. Each covers a run of whole
+//! turns (from a user message to an assistant message). Requests send the summary in place of
+//! the covered messages; the messages themselves are never changed or deleted. Removing a
+//! summary (undo) sends the originals again. A summary whose messages are no longer all there,
+//! in order, is not applied (the originals are sent), so editing never loses history.
+
+use observatory_chats::{Chat, JsonObject, JsonValue, Message, is_valid_message_id};
+use observatory_ollama::{HistoryMessage, SummarySpan};
+use serde_json::{Map, Value, json};
+
+/// The chat key that holds the summaries.
+pub const SUMMARIES: &str = "summaries";
+/// Tokens counted for one image (a typical vision encoder's cost; an estimate).
+pub const IMAGE_TOKENS: u64 = 768;
+/// Template tokens counted for each message (role markers and separators; an estimate).
+pub const MESSAGE_OVERHEAD_TOKENS: u64 = 4;
+/// Characters per token when nothing better is known.
+pub const DEFAULT_CHARS_PER_TOKEN: f64 = 4.0;
+/// The longest summary text that can be saved.
+pub const MAX_SUMMARY_CHARS: usize = 20_000;
+
+/// The thresholds the meter, the send check and the truncation check use. Defaults per the
+/// S5 brief; they live here so tests and a later Settings row can change them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextPolicy {
+    /// Warn from this share of the effective context (estimate plus reply allowance).
+    pub warn_pct: u64,
+    /// Flag a reply when Ollama evaluated more than this share fewer tokens than estimated.
+    pub truncation_gap_pct: u64,
+    /// The reply allowance when `num_predict` is not set (at most a quarter of the context).
+    pub default_reserve: u64,
+}
+
+impl Default for ContextPolicy {
+    fn default() -> Self {
+        Self {
+            warn_pct: 85,
+            truncation_gap_pct: 30,
+            default_reserve: 1024,
+        }
+    }
+}
+
+/// How characters become tokens for one chat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Calibration {
+    pub chars_per_token: f64,
+    /// `"calibrated"` (from the last reply) or `"chars/4"`.
+    pub method: &'static str,
+}
+
+impl Default for Calibration {
+    fn default() -> Self {
+        Self {
+            chars_per_token: DEFAULT_CHARS_PER_TOKEN,
+            method: "chars/4",
+        }
+    }
+}
+
+/// The chat's ratio from its newest reply that recorded its request size (`request.estimate`)
+/// and got Ollama's real count for that first request, and was not flagged as truncated.
+pub fn calibration(chat: &Chat) -> Calibration {
+    for m in chat.messages().iter().rev() {
+        if m.role() != "assistant" {
+            continue;
+        }
+        let Some(request) = m.get("request").map(JsonValue::to_serde_json) else {
+            continue;
+        };
+        let chars = request.pointer("/estimate/chars").and_then(Value::as_u64);
+        let fixed = request
+            .pointer("/estimate/fixedTokens")
+            .and_then(Value::as_u64);
+        let tokens = request
+            .pointer("/rounds/0/promptTokens")
+            .and_then(Value::as_u64);
+        let truncated = request
+            .get("possibleTruncation")
+            .is_some_and(|v| !v.is_null());
+        if let (Some(chars), Some(tokens)) = (chars, tokens)
+            && !truncated
+        {
+            let text_tokens = tokens.saturating_sub(fixed.unwrap_or(0)).max(1);
+            let ratio = chars as f64 / text_tokens as f64;
+            if ratio.is_finite() && chars > 0 {
+                return Calibration {
+                    chars_per_token: ratio.clamp(1.0, 8.0),
+                    method: "calibrated",
+                };
+            }
+        }
+    }
+    Calibration::default()
+}
+
+/// What one request is made of, in UTF-16 characters (as the rest of the app counts).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Measured {
+    pub system: usize,
+    pub tools: usize,
+    /// Conversation text (summaries included), without attached files.
+    pub history: usize,
+    /// Text of attached files and notes about them, inside the conversation.
+    pub attachments: usize,
+    /// Summary text sent in place of older messages.
+    pub summaries: usize,
+    /// The message being written (estimate before sending only).
+    pub draft: usize,
+    pub messages: usize,
+    pub images: usize,
+}
+
+impl Measured {
+    pub fn chars(&self) -> usize {
+        self.system + self.tools + self.history + self.attachments + self.draft
+    }
+
+    /// Tokens that do not depend on characters: images and per-message template.
+    pub fn fixed_tokens(&self) -> u64 {
+        self.images as u64 * IMAGE_TOKENS + self.messages as u64 * MESSAGE_OVERHEAD_TOKENS
+    }
+
+    /// The estimate in tokens.
+    pub fn tokens(&self, calibration: Calibration) -> u64 {
+        let text = (self.chars() as f64 / calibration.chars_per_token).ceil() as u64;
+        text + self.fixed_tokens()
+    }
+
+    pub fn to_json(self) -> Value {
+        json!({
+            "system": self.system,
+            "tools": self.tools,
+            "history": self.history,
+            "attachments": self.attachments,
+            "summaries": self.summaries,
+            "draft": self.draft,
+            "messages": self.messages,
+            "images": self.images,
+        })
+    }
+}
+
+fn js_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// Measures a request body as built by `build_chat_request`. `attachment_chars` is how much of
+/// the conversation's text came from attached files (the caller knows; the body does not).
+pub fn measure(request: &Value, attachment_chars: usize, summary_chars: usize) -> Measured {
+    let mut m = Measured::default();
+    if let Some(tools) = request.get("tools").filter(|t| !t.is_null()) {
+        m.tools = serde_json::to_string(tools).map_or(0, |t| js_len(&t));
+    }
+    for msg in request
+        .get("messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        m.messages += 1;
+        let text = msg.get("content").and_then(Value::as_str).unwrap_or("");
+        let calls = msg
+            .get("tool_calls")
+            .map_or(0, |c| serde_json::to_string(c).map_or(0, |t| js_len(&t)));
+        if msg.get("role").and_then(Value::as_str) == Some("system") {
+            m.system += js_len(text);
+        } else {
+            m.history += js_len(text) + calls;
+        }
+        m.images += msg
+            .get("images")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+    }
+    m.attachments = attachment_chars.min(m.history);
+    m.history -= m.attachments;
+    m.summaries = summary_chars;
+    m
+}
+
+/// How much of the expanded history came from attached files: each user message's expanded
+/// text minus its own text (never below zero). Covered (summarised) messages are skipped.
+pub fn attachment_chars(chat: &Chat, history: &[HistoryMessage], spans: &[SummarySpan]) -> usize {
+    chat.messages()
+        .iter()
+        .zip(history)
+        .enumerate()
+        .filter(|(i, _)| !spans.iter().any(|s| s.first <= *i && *i <= s.last))
+        .filter(|(_, (m, _))| m.role() == "user")
+        .map(|(_, (m, h))| js_len(&h.content).saturating_sub(js_len(m.content())))
+        .sum()
+}
+
+/// The reply allowance: `num_predict` when set (at most half the context), else the policy's
+/// default (at most a quarter of the context).
+pub fn reserve_tokens(options: &Map<String, Value>, effective: u64, policy: ContextPolicy) -> u64 {
+    let predict = options
+        .get("num_predict")
+        .and_then(Value::as_f64)
+        .filter(|n| *n > 0.0 && n.fract() == 0.0)
+        .map(|n| n as u64);
+    match predict {
+        Some(n) => n.min(effective / 2),
+        None => policy.default_reserve.min(effective / 4),
+    }
+}
+
+/// `"ok"`, `"warn"` (from `warn_pct`) or `"over"` (estimate plus allowance above the context).
+pub fn level(estimate: u64, reserve: u64, effective: u64, policy: ContextPolicy) -> &'static str {
+    let need = u128::from(estimate) + u128::from(reserve);
+    let effective = u128::from(effective.max(1));
+    if need > effective {
+        "over"
+    } else if need * 100 >= effective * u128::from(policy.warn_pct) {
+        "warn"
+    } else {
+        "ok"
+    }
+}
+
+/// Whether Ollama evaluated so many fewer tokens than estimated that part of the prompt was
+/// probably dropped (the backstop for an Ollama that ignores `truncate: false`).
+/// A `truncation_gap_pct` of 100 or more turns the check off.
+pub fn possible_truncation(estimated: u64, evaluated: u64, policy: ContextPolicy) -> bool {
+    if policy.truncation_gap_pct >= 100 {
+        return false;
+    }
+    let gap = u128::from(policy.truncation_gap_pct);
+    u128::from(evaluated) * 100 < u128::from(estimated) * (100 - gap)
+}
+
+// ---- summaries ------------------------------------------------------------------------------
+
+/// One stored summary (see the module docs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Summary {
+    pub id: String,
+    pub ids: Vec<String>,
+    pub text: String,
+    pub model: String,
+    pub created_at: String,
+}
+
+/// A stored summary that applies to the chat as it is now: its messages are all there, in
+/// order and contiguous, at `first..=last`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Active {
+    pub summary: Summary,
+    pub first: usize,
+    pub last: usize,
+}
+
+impl Active {
+    pub fn span(&self) -> SummarySpan {
+        SummarySpan {
+            first: self.first,
+            last: self.last,
+            text: self.summary.text.clone(),
+        }
+    }
+
+    /// The record's (and the page's) description: which messages, by number and id.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "id": self.summary.id,
+            "firstIndex": self.first,
+            "lastIndex": self.last,
+            "firstId": self.summary.ids.first(),
+            "lastId": self.summary.ids.last(),
+            "count": self.summary.ids.len(),
+            "model": self.summary.model,
+            "createdAt": self.summary.created_at,
+            "chars": js_len(&self.summary.text),
+            "text": self.summary.text,
+        })
+    }
+}
+
+/// The chat's stored summaries (entries that are not well formed are skipped, and kept).
+pub fn summaries_of(chat: &Chat) -> Vec<Summary> {
+    let Some(JsonValue::Array(list)) = chat.get(SUMMARIES) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|entry| {
+            let o = entry.as_object()?;
+            let text = |k: &str| o.get(k).and_then(JsonValue::as_str).map(str::to_owned);
+            let ids: Vec<String> = match o.get("ids") {
+                Some(JsonValue::Array(ids)) => ids
+                    .iter()
+                    .filter_map(|i| i.as_str().map(str::to_owned))
+                    .collect(),
+                _ => return None,
+            };
+            (!ids.is_empty()).then_some(())?;
+            Some(Summary {
+                id: text("id")?,
+                ids,
+                text: text("text")?,
+                model: text("model").unwrap_or_default(),
+                created_at: text("createdAt").unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+/// The summaries that apply now, oldest range first; overlapping ones after the first are
+/// left out, as are summaries whose messages changed (see the module docs).
+pub fn active(chat: &Chat) -> Vec<Active> {
+    let messages = chat.messages();
+    let mut out: Vec<Active> = Vec::new();
+    for summary in summaries_of(chat) {
+        let Some(first) = messages.iter().position(|m| m.id() == summary.ids[0]) else {
+            continue;
+        };
+        let last = first + summary.ids.len() - 1;
+        let in_order = last < messages.len()
+            && messages[first..=last]
+                .iter()
+                .zip(&summary.ids)
+                .all(|(m, id)| m.id() == id);
+        let overlaps = out.iter().any(|a| first <= a.last && a.first <= last);
+        if in_order && !overlaps {
+            out.push(Active {
+                summary,
+                first,
+                last,
+            });
+        }
+    }
+    out.sort_by_key(|a| a.first);
+    out
+}
+
+/// The spans to hand to `build_chat_request`.
+pub fn spans(active: &[Active]) -> Vec<SummarySpan> {
+    active.iter().map(Active::span).collect()
+}
+
+/// The message ids a summary would cover from `first_id` to `last_id`, checked: both exist,
+/// in order, the range starts at a user message and ends at an assistant message (whole turns,
+/// so no reply is left without its question, D14 note 7), and it overlaps no active summary.
+pub fn covered_range(chat: &Chat, first_id: &str, last_id: &str) -> Result<(usize, usize), String> {
+    if !is_valid_message_id(first_id) || !is_valid_message_id(last_id) {
+        return Err("Invalid message id".to_owned());
+    }
+    let messages = chat.messages();
+    let find = |id: &str| messages.iter().position(|m| m.id() == id);
+    let (Some(first), Some(last)) = (find(first_id), find(last_id)) else {
+        return Err("Those messages are no longer in this chat".to_owned());
+    };
+    if first > last {
+        return Err("The first message must come before the last one".to_owned());
+    }
+    if messages[first].role() != "user" || messages[last].role() != "assistant" {
+        return Err(
+            "A summary covers whole turns: start at one of your messages and end at a reply"
+                .to_owned(),
+        );
+    }
+    if active(chat)
+        .iter()
+        .any(|a| first <= a.last && a.first <= last)
+    {
+        return Err(
+            "Some of these messages are already summarised. Undo that summary first.".to_owned(),
+        );
+    }
+    Ok((first, last))
+}
+
+/// Adds a summary of messages `first..=last` (from [`covered_range`]). Returns its entry.
+pub fn add_summary(
+    chat: &mut Chat,
+    first: usize,
+    last: usize,
+    text: &str,
+    model: &str,
+    id: &str,
+    created_at: &str,
+) -> Value {
+    let ids: Vec<JsonValue> = chat.messages()[first..=last]
+        .iter()
+        .map(|m| JsonValue::from(m.id()))
+        .collect();
+    let mut entry = JsonObject::new();
+    entry.insert("id", id);
+    entry.insert("firstId", chat.messages()[first].id());
+    entry.insert("lastId", chat.messages()[last].id());
+    entry.insert("ids", JsonValue::Array(ids));
+    entry.insert("text", text);
+    entry.insert("model", model);
+    entry.insert("createdAt", created_at);
+    entry.insert("chars", js_len(text) as u64);
+    let entry = JsonValue::Object(entry);
+    let mut list = match chat.get(SUMMARIES) {
+        Some(JsonValue::Array(list)) => list.clone(),
+        _ => Vec::new(),
+    };
+    list.push(entry.clone());
+    chat.set(SUMMARIES, JsonValue::Array(list));
+    entry.to_serde_json()
+}
+
+/// Removes the summary `id` (undo). The key itself goes when the list becomes empty, so an
+/// undone chat is byte-identical to one that never had a summary. `false` if there was none.
+pub fn remove_summary(chat: &mut Chat, id: &str) -> bool {
+    let Some(JsonValue::Array(list)) = chat.get(SUMMARIES) else {
+        return false;
+    };
+    let before = list.len();
+    let kept: Vec<JsonValue> = list
+        .iter()
+        .filter(|e| {
+            e.as_object()
+                .and_then(|o| o.get("id"))
+                .and_then(JsonValue::as_str)
+                != Some(id)
+        })
+        .cloned()
+        .collect();
+    if kept.len() == before {
+        return false;
+    }
+    if kept.is_empty() {
+        chat.remove(SUMMARIES);
+    } else {
+        chat.set(SUMMARIES, JsonValue::Array(kept));
+    }
+    true
+}
+
+/// The instructions sent with a summary request. Fixed and shown to the owner.
+pub const SUMMARY_INSTRUCTIONS: &str = "You write summaries of earlier parts of a conversation so \
+that it can continue without them. Keep every fact, decision, name, number, file name, open \
+question and preference of the user. Note what the assistant promised or already explained. \
+Write plain, compact bullet points with no preamble and no closing remarks. Do not invent \
+anything.";
+
+/// The conversation to summarise, as one text: "User:" and "Assistant:" turns, oldest first.
+/// Images are named only (the summary model gets no image data).
+pub fn transcript(
+    messages: &[Message],
+    history: &[HistoryMessage],
+    first: usize,
+    last: usize,
+) -> String {
+    let mut out = String::new();
+    for (m, h) in messages[first..=last].iter().zip(&history[first..=last]) {
+        let who = match m.role() {
+            "user" => "User",
+            "assistant" => "Assistant",
+            _ => continue,
+        };
+        if h.content.is_empty() && h.images.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(who);
+        out.push_str(": ");
+        out.push_str(&h.content);
+        if !h.images.is_empty() {
+            out.push_str(&format!("\n[{} image(s) attached]", h.images.len()));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chat_with(roles: &[&str]) -> Chat {
+        let mut text = String::from(
+            r#"{"version":1,"id":"aaaaaaaaaaaaaaaaaaaaaaaa","title":"t","messages":["#,
+        );
+        for (i, role) in roles.iter().enumerate() {
+            if i > 0 {
+                text.push(',');
+            }
+            text.push_str(&format!(
+                r#"{{"id":"{:016x}","role":"{role}","content":"m{i}"}}"#,
+                i + 1
+            ));
+        }
+        text.push_str("]}");
+        Chat::parse(&text).unwrap()
+    }
+
+    fn id(i: usize) -> String {
+        format!("{:016x}", i + 1)
+    }
+
+    #[test]
+    fn levels_warn_at_85_and_block_above_the_context() {
+        let p = ContextPolicy::default();
+        assert_eq!(level(2000, 1000, 4096, p), "ok");
+        assert_eq!(level(2500, 1000, 4096, p), "warn");
+        assert_eq!(level(3096, 1000, 4096, p), "warn"); // exactly full: not over
+        assert_eq!(level(3097, 1000, 4096, p), "over");
+    }
+
+    #[test]
+    fn the_reply_allowance_follows_num_predict_and_is_bounded() {
+        let p = ContextPolicy::default();
+        let mut o = Map::new();
+        assert_eq!(reserve_tokens(&o, 8192, p), 1024);
+        assert_eq!(reserve_tokens(&o, 2048, p), 512);
+        o.insert("num_predict".into(), json!(300));
+        assert_eq!(reserve_tokens(&o, 8192, p), 300);
+        o.insert("num_predict".into(), json!(-1)); // unlimited: the default allowance
+        assert_eq!(reserve_tokens(&o, 8192, p), 1024);
+        o.insert("num_predict".into(), json!(100_000));
+        assert_eq!(reserve_tokens(&o, 8192, p), 4096);
+    }
+
+    #[test]
+    fn truncation_is_flagged_only_well_below_the_estimate() {
+        let p = ContextPolicy::default();
+        // D14 row 5: about 2434 sent, 1026 evaluated.
+        assert!(possible_truncation(2434, 1026, p));
+        assert!(!possible_truncation(2434, 1800, p));
+        assert!(!possible_truncation(1000, 1200, p)); // above the estimate is fine
+        let strict = ContextPolicy {
+            truncation_gap_pct: 10,
+            ..p
+        };
+        assert!(possible_truncation(2434, 2000, strict));
+        let off = ContextPolicy {
+            truncation_gap_pct: 100,
+            ..p
+        };
+        assert!(!possible_truncation(2434, 1, off));
+    }
+
+    #[test]
+    fn measuring_splits_the_request_into_its_parts() {
+        let request = json!({
+            "messages": [
+                {"role": "system", "content": "abcd"},
+                {"role": "user", "content": "0123456789", "images": ["x", "y"]},
+                {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "f"}}]},
+            ],
+            "tools": [{"type": "function"}],
+        });
+        let m = measure(&request, 6, 0);
+        let calls = js_len(r#"[{"function":{"name":"f"}}]"#);
+        assert_eq!(
+            (m.system, m.history, m.attachments, m.images, m.messages),
+            (4, 10 + calls - 6, 6, 2, 3)
+        );
+        assert_eq!(m.tools, js_len(r#"[{"type":"function"}]"#));
+        let tokens = m.tokens(Calibration::default());
+        assert_eq!(
+            tokens,
+            (m.chars() as f64 / 4.0).ceil() as u64 + 2 * IMAGE_TOKENS + 3 * 4
+        );
+    }
+
+    #[test]
+    fn calibration_uses_the_last_measured_reply_and_skips_truncated_ones() {
+        let mut chat = chat_with(&["user", "assistant", "user", "assistant"]);
+        assert_eq!(calibration(&chat).method, "chars/4");
+        let record = |chars: u64, tokens: u64, truncated: bool| {
+            let mut v = json!({"estimate": {"chars": chars, "fixedTokens": 0}, "rounds": [{"promptTokens": tokens}]});
+            if truncated {
+                v["possibleTruncation"] = json!({"estimated": 1, "evaluated": 1});
+            }
+            JsonValue::from(v)
+        };
+        chat.messages_mut()[1].set("request", record(3000, 1000, false));
+        let c = calibration(&chat);
+        assert_eq!((c.chars_per_token, c.method), (3.0, "calibrated"));
+        chat.messages_mut()[3].set("request", record(9000, 1000, true));
+        assert_eq!(
+            calibration(&chat).chars_per_token,
+            3.0,
+            "a truncated reply is skipped"
+        );
+        chat.messages_mut()[3].set("request", record(100_000, 1000, false));
+        assert_eq!(calibration(&chat).chars_per_token, 8.0, "clamped");
+    }
+
+    #[test]
+    fn summaries_cover_whole_turns_and_undo_restores_the_chat_exactly() {
+        let mut chat = chat_with(&["user", "assistant", "user", "assistant", "user"]);
+        let original = chat.to_json_string();
+        assert!(
+            covered_range(&chat, &id(1), &id(2)).is_err(),
+            "must start at a user message"
+        );
+        assert!(
+            covered_range(&chat, &id(0), &id(2)).is_err(),
+            "must end at a reply"
+        );
+        assert!(covered_range(&chat, &id(2), &id(1)).is_err(), "in order");
+        assert!(covered_range(&chat, "zz", &id(1)).is_err());
+        let (first, last) = covered_range(&chat, &id(0), &id(3)).unwrap();
+        let entry = add_summary(
+            &mut chat,
+            first,
+            last,
+            "S",
+            "m:1",
+            "00000000000000aa",
+            "now",
+        );
+        assert_eq!(entry["ids"].as_array().unwrap().len(), 4);
+        let act = active(&chat);
+        assert_eq!((act[0].first, act[0].last), (0, 3));
+        assert!(
+            covered_range(&chat, &id(2), &id(3)).is_err(),
+            "overlap refused"
+        );
+        // Every message is still there, unchanged.
+        assert_eq!(chat.messages().len(), 5);
+        assert!(chat.to_json_string().contains("\"m0\""));
+        assert!(remove_summary(&mut chat, "00000000000000aa"));
+        assert!(!remove_summary(&mut chat, "00000000000000aa"));
+        assert_eq!(chat.to_json_string(), original, "undo leaves no trace");
+    }
+
+    #[test]
+    fn a_summary_whose_messages_changed_is_not_applied() {
+        let mut chat = chat_with(&["user", "assistant", "user", "assistant"]);
+        add_summary(&mut chat, 0, 1, "S", "m", "00000000000000aa", "now");
+        assert_eq!(active(&chat).len(), 1);
+        // An edit replaced message 2 (the reply): the summary no longer matches.
+        chat.messages_mut().remove(1);
+        assert!(active(&chat).is_empty());
+    }
+
+    #[test]
+    fn transcripts_name_the_speakers_and_skip_empty_replies() {
+        let chat = chat_with(&["user", "assistant", "user", "assistant"]);
+        let mut history: Vec<HistoryMessage> = chat
+            .messages()
+            .iter()
+            .map(|m| HistoryMessage {
+                role: m.role().into(),
+                content: m.content().into(),
+                images: Vec::new(),
+            })
+            .collect();
+        history[3].content.clear();
+        history[2].images = vec!["x".into()];
+        let t = transcript(chat.messages(), &history, 0, 3);
+        assert_eq!(
+            t,
+            "User: m0\n\nAssistant: m1\n\nUser: m2\n[1 image(s) attached]"
+        );
+    }
+}

@@ -6,7 +6,10 @@
 //!   finished exactly once), with cancellation, a first-byte timeout, a stall timeout and a
 //!   retry policy for "busy" replies.
 //! - [`build_chat_request`]: the request body, with generation options checked against
-//!   [`OPTION_LIMITS`] (unknown or out-of-range values are dropped).
+//!   [`OPTION_LIMITS`] (unknown or out-of-range values are dropped), `truncate: false` and any
+//!   summaries in place of the messages they cover (S5).
+//! - [`InferenceProvider`] (D21): the minimal provider boundary, with [`OllamaProvider`] its
+//!   only implementation, local only, and [`effective_context`] (S5).
 //!
 //! # Local only
 //! The client refuses any address that is not loopback, and never offers or describes cloud
@@ -20,16 +23,22 @@ mod client;
 mod error;
 mod http;
 mod models;
+mod provider;
 
 pub use chat::{
-    ChatEvent, ChatRequestInput, FinishReason, HistoryMessage, MAX_REPLY_BYTES, OPTION_LIMITS,
-    RetryPolicy, StreamConfig, TurnOutcome, TurnStats, build_chat_request, filter_options,
+    ChatEvent, ChatRequestInput, FinishReason, HistoryMessage, MAX_ATTEMPTS, MAX_REPLY_BYTES,
+    OPTION_LIMITS, RetryPolicy, RetryRecord, StreamConfig, SummarySpan, TurnOutcome, TurnStats,
+    build_chat_request, filter_options, overflow_detail,
 };
 pub use client::{DEFAULT_ADDR, OllamaClient};
-pub use error::{ErrorKind, OllamaError, Result};
+pub use error::{ErrorKind, OllamaError, Result, overflow_text};
 pub use http::CancelToken;
 pub use models::{
     LoadedModel, ModelDetails, ModelShape, ModelSummary, is_cloud_model, parse_parameters,
+};
+pub use provider::{
+    ContextLimits, ContextSource, Health, InferenceProvider, Locality, OLLAMA_DEFAULT_CONTEXT,
+    OllamaProvider, ProviderError, checked, effective_context,
 };
 
 #[cfg(test)]

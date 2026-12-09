@@ -4,14 +4,32 @@
 
 use super::turn::TurnRun;
 use super::{ChatService, js_len};
+use crate::chat::context::{self, Active};
 use crate::chat::tool_permissions::assert_request_allowed;
 use crate::dev::tools as dev_tools;
 use crate::settings::service::Setup;
-use crate::skills::session::{SkillSession, Where, load_skill_definition, prepare_skills};
-use observatory_chats::is_valid_chat_id;
-use observatory_ollama::{ChatRequestInput, HistoryMessage, build_chat_request};
+use crate::skills::session::{
+    SkillSession, Where, load_skill_definition, prepare_skills, strip_slash,
+};
+use crate::uploads::service as upload_service;
+use observatory_chats::{Chat, is_valid_chat_id};
+use observatory_ollama::{ChatRequestInput, HistoryMessage, SummarySpan, build_chat_request};
 use serde_json::Value;
 use std::sync::Arc;
+
+/// What a reply's first request is built from (shared by the reply and the S5 estimate).
+pub(super) struct Prepared {
+    /// The conversation as sent (the model's copy), one entry per stored message.
+    pub history: Vec<HistoryMessage>,
+    pub system_prompt: String,
+    /// The chat plus the system prompt without skills, for the skills budget.
+    pub base_chars: usize,
+    /// `(label, chars)` of each part of the system prompt.
+    pub parts: Vec<(String, usize)>,
+    /// S5: the summaries sent in place of older messages.
+    pub active: Vec<Active>,
+    pub spans: Vec<SummarySpan>,
+}
 
 impl ChatService {
     /// Sets up skills for a reply (LOCAL's `skillsFor`): a `/name` that isn't a turned-on skill
@@ -38,6 +56,68 @@ impl ChatService {
         )
     }
 
+    /// The model's copy of `chat` and the system prompt for one reply (what `start_turn` used
+    /// to build inline): the `/name` prefix removed from the last question, files expanded
+    /// (images only when `vision`), summaries applied (S5), the skills fitted to the budget.
+    pub(super) fn prepare(
+        &self,
+        chat: &Chat,
+        setup: &Setup,
+        skills: &mut SkillSession,
+        vision: bool,
+    ) -> Prepared {
+        // The model's copy of the last user message loses its /name prefix (the saved one
+        // keeps it).
+        let mut model_copy = chat.clone();
+        if let Some(slash) = skills.slash.clone()
+            && let Some(last) = model_copy
+                .messages_mut()
+                .iter_mut()
+                .rev()
+                .find(|m| m.role() == "user")
+        {
+            let stripped = strip_slash(last.content(), &slash);
+            last.set_content(&stripped);
+        }
+        let history = upload_service::expand_history(&self.uploads, &model_copy, vision);
+        let active = context::active(chat);
+        let spans = context::spans(&active);
+
+        // Budget first: the chat so far, then /name's skill only if it fits.
+        let base_chars =
+            chars_of_history_with(&history, &spans) + js_len(&compose_system_prompt(setup, ""));
+        skills.place.chat_id = Some(chat.id().to_owned());
+        skills.fit_chat(base_chars); // a nearly full chat drops the skill list, then CORE
+        if let Some(slash) = skills.slash.clone() {
+            skills.load_by_slash(&slash.name);
+        }
+        let skill_block = skills.system_block();
+        let system_prompt = compose_system_prompt(setup, &skill_block);
+
+        let mut parts = Vec::new();
+        if setup.developer {
+            parts.push((
+                "Developer mode".to_owned(),
+                js_len(&developer_lines(&setup.folders, setup.max_lookups)),
+            ));
+        }
+        parts.extend(skills.block_parts());
+        if !setup.system_prompt.is_empty() {
+            parts.push((
+                "Your custom instructions".to_owned(),
+                js_len(&setup.system_prompt),
+            ));
+        }
+        Prepared {
+            history,
+            system_prompt,
+            base_chars,
+            parts,
+            active,
+            spans,
+        }
+    }
+
     /// One request of a reply (LOCAL's `makeRequest`), checked against what the mode allows.
     pub(super) fn make_request(
         run: &TurnRun,
@@ -45,34 +125,70 @@ impl ChatService {
         dev_tools: bool,
         skill_tool: bool,
     ) -> Result<Value, String> {
-        let setup = &run.setup;
-        let mut tools = if dev_tools {
-            dev_tools::tool_definitions()
-        } else {
-            Vec::new()
-        };
-        if skill_tool {
-            tools.push(load_skill_definition(&run.skills.names()));
-        }
-        let request = build_chat_request(&ChatRequestInput {
-            model: setup.details.name.clone(),
-            history: run.history.clone(),
-            system_prompt: Some(run.system_prompt.clone()),
-            think: setup.think,
-            supports_thinking: setup.details.thinking,
-            options: setup.options.clone(),
-            tools,
-            extra_messages: extra.to_vec(),
-        });
-        let mode = if setup.developer { "developer" } else { "chat" };
-        assert_request_allowed(mode, &request, run.skills.active())?;
-        Ok(request)
+        build_request(
+            &run.setup,
+            &run.history,
+            &run.system_prompt,
+            &run.skills,
+            &run.summaries,
+            extra,
+            dev_tools,
+            skill_tool,
+        )
     }
 }
 
-/// LOCAL's `charsOf` for the history sent.
-pub(super) fn chars_of_history(history: &[HistoryMessage]) -> usize {
-    history.iter().map(|m| js_len(&m.content)).sum()
+/// One `/api/chat` body, checked against what the mode allows ([`ChatService::make_request`]
+/// for a running reply; the S5 estimate builds the first request the same way).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_request(
+    setup: &Setup,
+    history: &[HistoryMessage],
+    system_prompt: &str,
+    skills: &SkillSession,
+    summaries: &[SummarySpan],
+    extra: &[Value],
+    dev_tools: bool,
+    skill_tool: bool,
+) -> Result<Value, String> {
+    let mut tools = if dev_tools {
+        dev_tools::tool_definitions()
+    } else {
+        Vec::new()
+    };
+    if skill_tool {
+        tools.push(load_skill_definition(&skills.names()));
+    }
+    let request = build_chat_request(&ChatRequestInput {
+        model: setup.details.name.clone(),
+        history: history.to_vec(),
+        system_prompt: Some(system_prompt.to_owned()),
+        think: setup.think,
+        supports_thinking: setup.details.thinking,
+        options: setup.options.clone(),
+        tools,
+        extra_messages: extra.to_vec(),
+        summaries: summaries.to_vec(),
+    });
+    let mode = if setup.developer { "developer" } else { "chat" };
+    assert_request_allowed(mode, &request, skills.active())?;
+    Ok(request)
+}
+
+/// LOCAL's `charsOf` for the history sent, with summaries sent in place of the messages they
+/// cover (S5).
+pub(super) fn chars_of_history_with(history: &[HistoryMessage], spans: &[SummarySpan]) -> usize {
+    let covered = |i: usize| spans.iter().any(|s| s.first <= i && i <= s.last);
+    let own: usize = history
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !covered(*i))
+        .map(|(_, m)| js_len(&m.content))
+        .sum();
+    own + spans
+        .iter()
+        .map(|s| js_len(&s.message_text()))
+        .sum::<usize>()
 }
 
 /// LOCAL's `charsOf` for this reply's tool messages.

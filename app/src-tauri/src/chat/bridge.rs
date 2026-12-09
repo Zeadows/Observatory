@@ -35,7 +35,8 @@ impl ChatState {
     ) -> Result<Self, String> {
         let service = ChatService::open(paths, settings, client, StreamConfig::default())?
             .with_logger(log)
-            .with_picker(picker, chosen);
+            .with_picker(picker, chosen)
+            .with_events(crate::events::global());
         // LOCAL's start-up clean-up: attached a day ago and never sent. Not fatal.
         let _ = service.uploads().clean_unsent();
         // S1a: what a crash or a cut-off save left behind. Not fatal either.
@@ -322,6 +323,70 @@ pub async fn chats_damaged(state: State<'_, ChatState>) -> Result<Value, String>
 pub async fn chat_move_aside(state: State<'_, ChatState>, file: String) -> Result<Value, String> {
     off_main(state.service(), "chat_move_aside", TASK, move |s| {
         s.move_aside(&file)
+    })
+    .await
+}
+
+/// S5: the context meter's pre-send estimate for the next message (reads model details only).
+#[tauri::command]
+pub async fn chat_estimate(
+    state: State<'_, ChatState>,
+    chat_id: Option<String>,
+    model: String,
+    draft: Option<String>,
+    attachments: Option<Vec<String>>,
+) -> Result<Value, String> {
+    off_main(state.service(), "chat_estimate", TASK, move |s| {
+        s.estimate(
+            chat_id.as_deref(),
+            &model,
+            draft.as_deref().unwrap_or_default(),
+            &attachments.unwrap_or_default(),
+        )
+    })
+    .await
+}
+
+/// S5 (D15): writes a summary of whole turns for review; nothing is saved. `chat_stop` cancels.
+#[tauri::command]
+pub async fn chat_summarise(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    first_id: String,
+    last_id: String,
+    model: String,
+) -> Result<Value, String> {
+    off_main(state.service(), "chat_summarise", TASK, move |s| {
+        s.summarise(&chat_id, &first_id, &last_id, &model)
+    })
+    .await
+}
+
+/// S5 (D15): saves a reviewed summary as derived context; the messages stay as they are.
+#[tauri::command]
+pub async fn chat_summary_save(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    first_id: String,
+    last_id: String,
+    text: String,
+    model: String,
+) -> Result<Value, String> {
+    off_main(state.service(), "chat_summary_save", TASK, move |s| {
+        s.summary_save(&chat_id, &first_id, &last_id, &text, &model)
+    })
+    .await
+}
+
+/// S5 (D15): removes a summary (undo); the original messages are sent again.
+#[tauri::command]
+pub async fn chat_summary_remove(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    summary_id: String,
+) -> Result<Value, String> {
+    off_main(state.service(), "chat_summary_remove", TASK, move |s| {
+        s.summary_remove(&chat_id, &summary_id)
     })
     .await
 }

@@ -76,7 +76,15 @@ pub async fn models_loaded(state: State<'_, SettingsState>) -> Result<Value, Str
 #[tauri::command]
 pub async fn models_unload(state: State<'_, SettingsState>, name: String) -> Result<bool, String> {
     off_main(state.service(), "models_unload", TASK, move |s| {
-        s.unload(&name)
+        let unloaded = s.unload(&name)?;
+        // S5: the event log (the name was checked by `unload`).
+        if unloaded {
+            crate::events::global().record(
+                crate::events::EventKind::ModelUnload,
+                format!("{name} was unloaded from memory (Monitor › Loaded models)"),
+            );
+        }
+        Ok(unloaded)
     })
     .await
 }
