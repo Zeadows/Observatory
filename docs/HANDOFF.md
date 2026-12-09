@@ -1,6 +1,6 @@
 # Handoff — Observatory Rust app
 
-Last updated 2026-12-09 (0.1.0 built). Active branch `phase0-tauri-spike` (see Branches below; `master` is
+Last updated 2026-12-09 (S8b merged; S9 Linux in progress). Active branch `phase0-tauri-spike` (see Branches below; `master` is
 untouched). Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
 
@@ -29,8 +29,12 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 ## Current status
 
-**S8b one-click Ollama install, signature checks and signed updates (2026-12-09, branch
-`worktree-agent-a1cfd07a222f348bb`, not merged, not pushed).** Commits: `543d554` (core
+**Next: S9 Linux (in progress on branch `s9-linux`), then the 0.2.0 release** (Windows installer
+with setup and updates, plus the Linux `.deb`/`.AppImage` for the owner's friend on x86_64 Ubuntu).
+0.2.0 needs the owner's signing key from USB, passed via a private prompt at build time.
+
+**S8b one-click Ollama install, signature checks and signed updates (2026-12-09; merged as
+`bb92712`, tag `milestone/rev-s8b`, pushed).** Commits: `543d554` (core
 Authenticode check), `e1215c5` (Local AI install and the On gate), `0853a75` (updates through
 `tauri-plugin-updater`), `c8a406a` (rustfmt), `4a7f9f8` (UI), `398b4db` (release script), then
 docs. Contract: "Stage S8b" in `docs/architecture/2026-12-09-phase2c-chat-contract.md`; release
