@@ -469,15 +469,16 @@ pub fn info(message: &str) {
     event(Level::Info, "app", "note", &[("text", text(message))]);
 }
 
-/// The start-up line: version, run mode and the data folder (aliased).
-pub fn startup(logger: &Logger, data_dir: &Path, mode: &str) {
+/// The start-up line: version, run mode and the data folder (aliased; `-` when Windows did not
+/// say where it is).
+pub fn startup(logger: &Logger, data_dir: Option<&Path>, mode: &str) {
     logger.info(
         "app",
         "startup",
         &[
             ("version", env!("CARGO_PKG_VERSION").into()),
             ("mode", mode.into()),
-            ("data_dir", path(data_dir)),
+            ("data_dir", data_dir.map_or_else(|| "-".into(), path)),
             ("verbose", logger.verbose().into()),
         ],
     );

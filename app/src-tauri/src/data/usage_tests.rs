@@ -151,7 +151,11 @@ fn folders_are_measured_with_their_paths_and_cached_for_a_minute() {
     let models = home.join(".ollama").join("models").join("blobs");
     fs::create_dir_all(&models).unwrap();
     fs::write(models.join("sha256-1"), vec![0u8; 4096]).unwrap();
-    let svc = UsageService::new(&dir.0, &dir.0.join("logs"), Some(home.clone()));
+    let svc = UsageService::new(
+        &crate::paths::AppPaths::under(&dir.0),
+        &dir.0.join("logs"),
+        Some(home.clone()),
+    );
     let u = svc.usage(false, None).unwrap();
     assert_eq!(u["from_cache"], false);
     assert_eq!(u["folders"]["uploads"]["bytes"], 7);
@@ -187,7 +191,11 @@ fn a_chosen_models_folder_is_measured_instead_and_bad_paths_are_refused() {
     let mine = dir.0.join("my-models");
     fs::create_dir_all(mine.join("manifests")).unwrap();
     fs::write(mine.join("manifests").join("m"), "abc").unwrap();
-    let svc = UsageService::new(&dir.0, &dir.0.join("logs"), None);
+    let svc = UsageService::new(
+        &crate::paths::AppPaths::under(&dir.0),
+        &dir.0.join("logs"),
+        None,
+    );
     let u = svc.usage(false, Some(&mine.display().to_string())).unwrap();
     assert_eq!(u["models_dir_source"], "chosen");
     assert_eq!(u["folders"]["models"]["bytes"], 3);
@@ -221,7 +229,11 @@ fn open_roots_are_the_app_folders_and_the_measured_models_folder() {
     let data = dir.0.join("data");
     let home = dir.0.join("home");
     fs::create_dir_all(&data).unwrap();
-    let svc = UsageService::new(&data, &data.join("logs"), Some(home.clone()));
+    let svc = UsageService::new(
+        &crate::paths::AppPaths::under(&data),
+        &data.join("logs"),
+        Some(home.clone()),
+    );
     let default_models = home.join(".ollama").join("models");
     assert_eq!(
         svc.open_roots(),
@@ -248,7 +260,9 @@ fn open_roots_are_the_app_folders_and_the_measured_models_folder() {
 fn network_folders_are_refused_before_any_access() {
     let dir = TempDir::new();
     fs::create_dir_all(&dir.0).unwrap();
-    let svc = UsageService::new(&dir.0, &dir.0.join("logs"), None);
+    let paths = AppPaths::under(&dir.0);
+    let settings = Arc::new(SettingsStore::open(&dir.0).unwrap());
+    let svc = UsageService::new(&paths, &paths.logs, None).with_settings(Arc::clone(&settings));
     for typed in [
         r"\\localhost\c$",
         r"\\localhost\c$\Users",
@@ -280,4 +294,40 @@ fn network_folders_are_refused_before_any_access() {
         r"\\server\share"
     )));
     assert!(!crate::win_fs::is_network_drive(std::path::Path::new("x")));
+    // A network path written into settings.json by hand (S1b's `modelsFolder`) is never used:
+    // the stored value fails the same check, so Usage falls back to Ollama's default.
+    settings
+        .update(|s| s.set(MODELS_FOLDER_KEY, r"\\server\share\models".to_owned()))
+        .unwrap();
+    assert_eq!(svc.saved_models_dir(), None);
+    let u = svc.usage_saved(true).unwrap();
+    assert_eq!(u["models_dir_source"], "default");
+    assert!(!u.to_string().contains("server"), "{u}");
+}
+
+/// S1b: the models folder comes from `settings.json` (`modelsFolder`), not from the page.
+#[test]
+fn the_models_folder_saved_in_the_settings_is_the_one_measured() {
+    let dir = TempDir::new();
+    fs::create_dir_all(&dir.0).unwrap();
+    let chosen = dir.0.join("elsewhere");
+    fs::create_dir_all(&chosen).unwrap();
+    fs::write(chosen.join("blob"), vec![0u8; 100]).unwrap();
+    let settings = Arc::new(SettingsStore::open(&dir.0).unwrap());
+    let paths = AppPaths::under(&dir.0);
+    let svc = UsageService::new(&paths, &paths.logs, None).with_settings(Arc::clone(&settings));
+    assert_eq!(svc.saved_models_dir(), None);
+    let u = svc.usage_saved(true).unwrap();
+    assert_eq!(u["models_dir_source"], "default");
+
+    settings
+        .update(|s| s.set(MODELS_FOLDER_KEY, chosen.display().to_string()))
+        .unwrap();
+    assert_eq!(svc.saved_models_dir(), Some(chosen.display().to_string()));
+    let u = svc.usage_saved(true).unwrap();
+    assert_eq!(u["models_dir_source"], "chosen");
+    assert_eq!(u["folders"]["models"]["path"], chosen.display().to_string());
+    assert_eq!(u["folders"]["models"]["bytes"], 100);
+    // "Open folder" may show the measured folder.
+    assert!(svc.open_roots().contains(&chosen));
 }

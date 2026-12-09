@@ -915,7 +915,13 @@ fn slash_python_loads_that_skill_even_without_tool_support_and_the_saved_message
     assert!(msg["skillCost"]["loaded"].as_u64().unwrap() > 600);
     // "What was sent" shows that the model's copy differs, and the skill as a system part.
     let request = &msg["request"];
-    let last = request["messages"].as_array().unwrap().last().unwrap();
+    // S1a: the stored record lists this turn's message under `history.listed` (by index).
+    let last = request["history"]["listed"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert_eq!(last["index"], 0);
     assert!(last.get("same").is_none());
     assert_eq!(last["sentHead"], "[Skill: python] how do I read a file?");
     assert!(
@@ -1305,7 +1311,7 @@ fn the_audit_log_records_each_load_and_refusal_but_no_chat_text() {
 fn the_audit_log_rotates_past_512_kb_keeping_one_old_copy() {
     let dir = TempDir::new();
     fs::create_dir_all(&dir.0).unwrap();
-    let audit = SkillAudit::new(&dir.0);
+    let audit = SkillAudit::new(&crate::paths::AppPaths::under(&dir.0));
     fs::write(audit.file(), "x".repeat(512 * 1024 + 1)).unwrap();
     let mut entry = JsonObject::new();
     entry.insert("skill", "a");

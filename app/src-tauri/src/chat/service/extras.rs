@@ -60,11 +60,7 @@ pub fn export_name(title: &str, iso_time: &str, ext: &str) -> String {
 impl ChatService {
     /// `<app data dir>/exports`.
     pub fn exports_dir(&self) -> PathBuf {
-        self.store
-            .dir()
-            .parent()
-            .unwrap_or(self.store.dir())
-            .join("exports")
+        self.exports.clone()
     }
 
     /// Pins or unpins a chat; returns its list row.
@@ -138,6 +134,33 @@ impl ChatService {
         // The chats are gone either way; a file that could not be removed is only disk space.
         let _ = self.uploads.delete_all_sent();
         Ok(json!({ "deleted": deleted }))
+    }
+
+    /// Chat files the list had to leave out (S1a, review 02 D5), for Settings › Data:
+    /// `{ folder, damagedFolder, files: [{file, reason, bytes, modified}] }`. `folder` is the
+    /// chats folder (for Show folder, through `open_folder`'s rules).
+    pub fn damaged(&self) -> Result<Value, String> {
+        let files = self.store.damaged().map_err(store_error)?;
+        Ok(json!({
+            "folder": self.store.dir().display().to_string(),
+            "damagedFolder": self.store.damaged_dir().display().to_string(),
+            "files": files.iter().map(|d| json!({
+                "file": d.file,
+                "reason": d.reason,
+                "bytes": d.bytes,
+                "modified": d.modified,
+            })).collect::<Vec<_>>(),
+        }))
+    }
+
+    /// Moves one damaged chat file (a name from [`Self::damaged`]) into `chats/damaged/`.
+    /// Nothing is deleted; a file that reads as a chat is refused. Returns where it went.
+    pub fn move_aside(&self, file: &str) -> Result<Value, String> {
+        let moved = self.store.move_aside(file).map_err(store_error)?;
+        Ok(json!({
+            "path": moved.display().to_string(),
+            "folder": self.store.damaged_dir().display().to_string(),
+        }))
     }
 
     /// The request bodies behind one reply, images replaced by placeholders (see

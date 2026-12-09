@@ -319,7 +319,9 @@ fn path_fields_are_aliased_or_hidden() {
     let log = open(&dir, false);
     startup(
         &log,
-        Path::new(r"C:\Users\Sam Smith\AppData\Roaming\com.zead.observatory"),
+        Some(Path::new(
+            r"C:\Users\Sam Smith\AppData\Roaming\com.zead.observatory",
+        )),
         "normal",
     );
     log.info(

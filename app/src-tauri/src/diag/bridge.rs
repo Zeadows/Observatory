@@ -4,32 +4,31 @@
 
 use crate::applog::Logger;
 use crate::bridge_util::blocking;
+use crate::paths::AppPaths;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::State;
 
-/// Managed state: the app's version, its log folder and its data folder.
+/// Managed state: the app's version, its log folder and where a diagnostics export goes.
 pub struct AppInfo {
     pub version: &'static str,
     pub log_dir: String,
-    /// `<app data dir>`; diagnostics go to its `exports` folder.
+    /// The data folder, named (aliased) in the export's header.
     pub data_dir: PathBuf,
+    /// [`AppPaths::exports`], the same folder chat exports use.
+    pub exports: PathBuf,
 }
 
 impl AppInfo {
-    pub fn new(logger: &Logger, data_dir: &Path) -> Self {
+    pub fn new(logger: &Logger, paths: &AppPaths) -> Self {
         Self {
             version: env!("CARGO_PKG_VERSION"),
             log_dir: logger.dir().display().to_string(),
-            data_dir: data_dir.to_path_buf(),
+            data_dir: paths.data.clone(),
+            exports: paths.exports.clone(),
         }
-    }
-
-    /// `<app data dir>/exports`, the same folder chat exports use.
-    pub fn exports_dir(&self) -> PathBuf {
-        self.data_dir.join("exports")
     }
 }
 
@@ -90,7 +89,7 @@ pub async fn diag_export(
     info: State<'_, AppInfo>,
 ) -> Result<Value, String> {
     let logger = Arc::clone(&logger);
-    let (version, data_dir, exports) = (info.version, info.data_dir.clone(), info.exports_dir());
+    let (version, data_dir, exports) = (info.version, info.data_dir.clone(), info.exports.clone());
     blocking("diag_export", "The diagnostics export failed", move || {
         export_diagnostics(&logger, version, &data_dir, &exports)
     })

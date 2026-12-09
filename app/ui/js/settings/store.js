@@ -29,8 +29,9 @@ export function settingsApi(tauri) {
     /** The newest telemetry sample (the Settings page reads the graphics card's memory). */
     telemetry: () => invoke('telemetry_snapshot'),
     // ---- Usage and Data (2d-5) ----
-    /** Disk space and per-model totals; `fresh` measures now, `modelsDir` null = Ollama's default. */
-    usage: (fresh, modelsDir) => invoke('usage_get', { fresh, modelsDir }),
+    /** Disk space and per-model totals; `fresh` measures now. The models folder is the saved
+     *  `modelsFolder` setting (Ollama's default when empty). */
+    usage: (fresh) => invoke('usage_get', { fresh }),
     /** { path, exists }: LOCAL's default data folder. Nothing inside it is read. */
     importDefaultPath: () => invoke('import_default_path'),
     /** A dry run: what an import would do, file by file. `winner`: 'observatory' | 'local'. */
@@ -62,6 +63,10 @@ export function settingsApi(tauri) {
     devPdfBytes: (path) => invoke('dev_pdf_bytes', { path }),
     /** Deletes every chat; `confirm` must be "DELETE ALL". { deleted }. */
     chatsDeleteAll: (confirm) => invoke('chats_delete_all', { confirm }),
+    /** S1a: chat files the list left out. { folder, damagedFolder, files: [{file, reason, bytes, modified}] }. */
+    chatsDamaged: () => invoke('chats_damaged'),
+    /** S1a: moves one damaged chat file into chats\damaged (never deletes). { path, folder }. */
+    chatMoveAside: (file) => invoke('chat_move_aside', { file }),
   };
 }
 

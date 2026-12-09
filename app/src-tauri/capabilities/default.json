@@ -5,6 +5,7 @@
   "windows": ["main"],
   "permissions": [
     "core:event:default",
+    "allow-startup-status",
     "allow-telemetry-snapshot",
     "allow-telemetry-history",
     "allow-selftest-report",
@@ -27,6 +28,8 @@
     "allow-chats-delete-all",
     "allow-chat-request-body",
     "allow-chat-lookup-answer",
+    "allow-chats-damaged",
+    "allow-chat-move-aside",
     "allow-settings-get",
     "allow-settings-save",
     "allow-settings-save-model",

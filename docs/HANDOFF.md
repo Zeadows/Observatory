@@ -32,6 +32,55 @@ backup/restore/migration tests pass; new crates (e.g. tauri-plugin-single-instan
 review and the owner's approval; report every requirement as PASS/FAIL/BLOCKED/NOT TESTED
 with evidence.
 
+**S1a storage integrity (2026-12-09, merged, tag `milestone/rev-s1a`).**
+Request records are now compact (`request.history: {count, fingerprint, listed}` instead of a
+copy of every earlier message; "What was sent" rebuilds the list from the chat file, and old
+records still show). A synthetic 3,000-message chat is 8.3 MiB and opens in under 0.5 s
+(debug). Saves `sync_all` before the rename; start-up removes stale temp files and moves
+orphaned upload data aside. Newer-version chats, settings and uploads open read-only and are
+never rewritten. Settings accept a BOM, and a damaged or wrong-shape settings file is copied
+to `settings.damaged-<time>.json` first. New commands `chats_damaged` and `chat_move_aside`
+feed Settings › Data › "Files that need attention"; a failed save sends `save_failed` to the
+page. LOCAL v1 encoding is in `crates/observatory-chats/src/local_v1.rs` (D12). Contract:
+the "S1a" section of `docs/architecture/2026-12-09-phase2c-chat-contract.md`. Follow-ups: the
+system prompt and tool definitions are still stored in every record (linear, not quadratic);
+the folder is not fsynced on Windows; the new Settings card has not been looked at in a
+real window.
+
+**2026-12-09: Stage S1b (lifecycle and paths) merged (tag `milestone/rev-s1b`).**
+Decisions D1, D8 and D13; contract doc section "Stage S1b".
+- **One instance (D1).** `tauri-plugin-single-instance = "=2.5.5"` (Apache-2.0 OR MIT, the
+  only new crate; Cargo.lock +17 lines, plugin only). Registered first in the builder; a second
+  launch unminimises, shows and focuses the running window, then exits
+  (`lifecycle/instance.rs`). Never registered in self-test mode. THIRD-PARTY-NOTICES.md
+  regenerated (245 crates) from `cargo metadata --filter-platform x86_64-pc-windows-msvc`,
+  normal deps of observatory-app.
+- **Data lock.** `observatory.lock` in the data folder, held with `File::try_lock` for the
+  whole run (`lifecycle/lock.rs`, tested across two processes). If it is taken the app touches
+  nothing and shows "Observatory is already using this data folder".
+- **Start-up faults** (`lifecycle/startup.rs`, 13 temp-folder tests). Data folder a file /
+  unreadable / not creatable, chats a file, settings garbage, logs a file, uploads/skills/exports
+  a file: the window shows an error page (fatal) or notices (warnings) through the new
+  `startup_status` command and `js/startup.js`. Nothing is ever deleted. Preview flags:
+  `?startfatal`, `?startinuse`, `?startwarn`.
+- **Paths (D13).** `src/paths.rs` (`AppPaths`) is the one place that names folders; a test fails
+  if another module builds them. The models folder and the LOCAL folder moved from
+  localStorage into settings.json (`modelsFolder`, `localDataFolder`, "" = default); old
+  localStorage values move once (`js/settings/migrate.js`) and are then removed.
+- **Shutdown** (`lifecycle/shutdown.rs`). On exit: stop every reply (partial text saved as
+  stopped, waits up to 3 s), stop the side chat, stop telemetry and nvidia-smi, log one summary
+  line. A panic hook writes to the log (or `%TEMP%\Observatory\logs` before the log opens).
+- **Telemetry while hidden.** Hidden or minimised main window pauses the sampler and ends
+  nvidia-smi; showing it resumes both (`Sampler::pause/resume`, `GpuMonitor::pause/resume`).
+- **Self-tests.** The plain self-test now also runs in a fresh temp folder with the fake
+  Ollama (it never touches real data). New env flag `OBSERVATORY_SELFTEST_HIDDEN_IDLE=1`
+  pauses telemetry before the idle measurement, as for a hidden window.
+- **Idle CPU** (30 s idle, share of one core, process tree): before S1b chat self-test 0.89 %
+  (a second run 2.13 %); after, chat self-test 0.73 % shown / 0.47 % paused; plain self-test
+  9.98 % shown (Monitor drawing) / 2.28 % paused. Single runs, WebView noise is large.
+- **Needs the owner (not checkable headlessly):** double-launch focus in a real session,
+  pausing on a real minimise/restore, and the fatal error page in a real window.
+
 
 **2026-12-09: unified app under way.** The owner approved the unified architecture (Tauri 2,
 vanilla JS with no build step, Rust backend, localhost-only Ollama, read-only GPU telemetry)
@@ -304,7 +353,12 @@ Residual risks left open:
   (aliased, not removed). Verbose logging is an environment variable, not a setting.
 - The Usage folder walk (G4) still has no entry cap or cancel.
 - `security_tests::self_test_listeners_and_probes_start_only_from_the_self_test_gate` reads
-  `main.rs` text, so moving the self-test start-up (S1b) means updating its expectations.
+  `main.rs` text (ignoring layout), so moving the self-test start-up again means updating its
+  expectations. Since S1b both self-tests start the temporary folder and fake Ollama; only the
+  chat steps and the canary probe page need `OBSERVATORY_SELFTEST_CHAT=1` as well.
+- Some log calls (telemetry pause/resume, second launch, shutdown report) still pass one free
+  sentence through `applog::info` (`INFO app note: text="…"`, redacted as free text) instead of
+  key=value fields.
 
 ### Branches and rollback points
 
@@ -352,9 +406,9 @@ Residual risks left open:
 ```
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-cargo test --workspace --locked --offline          # 342 Rust tests, 3 ignored (2026-12-09, after S2a)
+cargo test --workspace --locked --offline          # 411 Rust tests, 5 ignored (2026-12-09, S1a + S1b + S2a merged)
 cargo test -p observatory-ollama --locked --offline -- --ignored live --nocapture   # read-only check of the real Ollama
-node --test "app/ui/tests/*.test.js"               # 149 UI tests; a directory arg fails on Node 24
+node --test "app/ui/tests/*.test.js"               # 167 UI tests; a directory arg fails on Node 24
 cargo build -p observatory-app --release --locked --offline
 OBSERVATORY_SELFTEST_OUT=<scratch>/st.json OBSERVATORY_SELFTEST_IDLE_SECS=30 target/release/observatory-app.exe
 ```
@@ -400,7 +454,10 @@ check each rule). `OBSERVATORY_LOG_VERBOSE=1` keeps full aliased paths and skill
 texts, never content. Rotation at 1 MiB keeps `observatory.1.log` and `observatory.2.log`; at
 start-up extra files and rotated files older than 14 days are deleted. The `diag_export` command
 writes version, OS, aliased folders and the log, redacted again, to
-`<app data dir>/exports/observatory-diagnostics-<time>.txt` (no UI button yet). Settings, General,
+`AppPaths::exports` (`<app data dir>/exports/observatory-diagnostics-<time>.txt`), or under
+`%TEMP%\Observatory\exports` after a fatal start-up fault, when the data folder must not be
+touched (no UI button yet). Start-up faults and warnings are logged as
+`app startup fault: kind=… title=… path=… detail=…`. Settings, General,
 shows the log folder path (text only). Add any new log call with the same rules in mind.
 Current baseline (Phase 1, GPU on): data in 2.4 s, ~224 MiB private (nvidia-smi 22 MiB),
 6.8–7.9 % of one core idle (7.4 % after the chart redesign).

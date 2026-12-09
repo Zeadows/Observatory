@@ -11,10 +11,20 @@
 //! skill's result is referred to by the lookup id or the skill name (the reply already keeps
 //! them). The whole record is capped at [`MAX_RECORD_BYTES`]; when it would be bigger, the
 //! largest parts are shortened and the record says so in `trimmed`.
+//!
+//! **Stored compactly (S1a, review 04 F1).** Listing every earlier message in every reply made
+//! a chat file grow with the square of its length (unreadable at about 900 messages). The
+//! record kept *in the chat file* ([`RequestRecord::to_stored_value`]) therefore holds, instead
+//! of `messages`, a `history` reference: how many messages came before the reply, a
+//! fingerprint of exactly what was sent for them, and only the messages new in this turn
+//! (`listed`, each with its `index`). "What was sent" rebuilds the full list on demand from
+//! the chat (`request_body.rs`) and checks it against the fingerprint. The `saved` event
+//! carries exactly the stored message, so the page fetches the list the same way. Records
+//! written before S1a keep their `messages` list and are read as they are.
 
 use crate::chat::service::js_len;
 use crate::dev::tools::js_slice;
-use observatory_chats::{Chat, JsonValue, UploadStore};
+use observatory_chats::{Chat, JsonValue, Message, UploadStore};
 use observatory_ollama::{FinishReason, HistoryMessage, TurnStats};
 use serde_json::{Map, Value, json};
 
@@ -94,6 +104,69 @@ pub fn tool_names(tools: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// Whether a message was left out of the request (another role, or an empty reply).
+fn is_skipped(m: &Message, h: &HistoryMessage) -> bool {
+    (m.role() != "user" && m.role() != "assistant")
+        || (m.role() == "assistant" && h.content.is_empty())
+}
+
+/// A fingerprint of exactly what was sent for `messages` (zipped with their expanded copies
+/// `history`): each message's id, role, and either "left out" or the text sent and how many
+/// images went with it. 64-bit FNV-1a: it detects change, it is not a security check.
+pub fn fingerprint(messages: &[Message], history: &[HistoryMessage]) -> String {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut h = OFFSET;
+    let mut feed = |bytes: &[u8]| {
+        for b in bytes {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(PRIME);
+        }
+    };
+    for (m, sent) in messages.iter().zip(history) {
+        feed(m.id().as_bytes());
+        feed(&[0x1f]);
+        feed(m.role().as_bytes());
+        feed(&[0x1f]);
+        if is_skipped(m, sent) {
+            feed(b"-");
+        } else {
+            feed(sent.content.as_bytes());
+            feed(&[0x1f]);
+            feed(sent.images.len().to_string().as_bytes());
+        }
+        feed(&[0x1e]);
+    }
+    format!("fnv1a64:{h:016x}")
+}
+
+/// What a stored record keeps of the conversation before the reply (see the module docs).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HistoryRef {
+    /// How many messages came before the reply.
+    pub count: usize,
+    /// [`fingerprint`] of them, as sent.
+    pub fingerprint: String,
+    /// The first message new in this turn (after the last reply); from here on, messages are
+    /// listed in full in the stored record.
+    pub tail_start: usize,
+}
+
+impl HistoryRef {
+    /// The reference for a request whose conversation is `chat`'s messages, sent as `history`.
+    pub fn of(chat: &Chat, history: &[HistoryMessage]) -> Self {
+        let messages = chat.messages();
+        Self {
+            count: messages.len(),
+            fingerprint: fingerprint(messages, history),
+            tail_start: messages
+                .iter()
+                .rposition(|m| m.role() == "assistant")
+                .map_or(0, |i| i + 1),
+        }
+    }
+}
+
 /// Each stored message and what was sent for it. `history` is the expanded copy sent to the
 /// model (same order and length as the chat's messages). When the copy differs from the
 /// stored text (files in front of it, or a `/name` replaced), only its first [`HEAD_CHARS`]
@@ -115,7 +188,7 @@ pub fn describe_messages(
                 o.insert("skipped".into(), Value::from("not a chat message"));
                 return Value::Object(o);
             }
-            if m.role() == "assistant" && h.content.is_empty() {
+            if is_skipped(m, h) {
                 o.insert(
                     "skipped".into(),
                     Value::from("an empty reply (stopped before any text) is not sent"),
@@ -205,7 +278,11 @@ pub struct RequestRecord {
     /// `(label, chars)` of each part of the system prompt, in order.
     pub system_parts: Vec<(String, usize)>,
     pub system_note: Option<String>,
+    /// Every message before the reply, described (`messages[i]` is the chat's i-th message).
     pub messages: Vec<Value>,
+    /// The compact reference stored instead of `messages` (see the module docs). `None`
+    /// stores the full list, as records did before S1a.
+    pub history: Option<HistoryRef>,
     pub rounds: Vec<Round>,
     pub total_ms: u64,
     pub context_limit: Option<u64>,
@@ -264,9 +341,41 @@ impl RequestRecord {
         }
     }
 
-    /// The record as stored, at most [`MAX_RECORD_BYTES`] long.
+    /// The record with every earlier message listed, at most [`MAX_RECORD_BYTES`] long: the
+    /// form records had before S1a. The app no longer writes it; tests use it for the trimming
+    /// rules and as a fixture for old records.
+    #[cfg(test)]
     pub fn to_value(&self) -> Value {
         bounded(self.full_value())
+    }
+
+    /// The record as kept in the chat file, at most [`MAX_RECORD_BYTES`] long. With a
+    /// [`HistoryRef`] its size no longer grows with the chat: `messages` is replaced by
+    /// `history: {count, fingerprint, listed}`, where `listed` holds only the messages new in
+    /// this turn (each with its `index`).
+    pub fn to_stored_value(&self) -> Value {
+        let mut v = self.full_value();
+        if let (Some(h), Some(o)) = (&self.history, v.as_object_mut()) {
+            o.remove("messages");
+            let listed: Vec<Value> = self
+                .messages
+                .iter()
+                .enumerate()
+                .skip(h.tail_start)
+                .map(|(i, m)| {
+                    let mut m = m.clone();
+                    if let Some(entry) = m.as_object_mut() {
+                        entry.insert("index".into(), Value::from(i));
+                    }
+                    m
+                })
+                .collect();
+            o.insert(
+                "history".into(),
+                json!({ "count": h.count, "fingerprint": h.fingerprint, "listed": listed }),
+            );
+        }
+        bounded(v)
     }
 }
 
@@ -274,12 +383,44 @@ fn size(v: &Value) -> usize {
     serde_json::to_string(v).map_or(usize::MAX, |s| s.len())
 }
 
+/// The listed messages of a record: `messages` (full form) or `history.listed` (stored form).
+fn message_list(v: &mut Value) -> Option<&mut Vec<Value>> {
+    if v.get("messages").is_some() {
+        return v.get_mut("messages").and_then(Value::as_array_mut);
+    }
+    v.get_mut("history")
+        .and_then(|h| h.get_mut("listed"))
+        .and_then(Value::as_array_mut)
+}
+
 fn each_message(v: &mut Value, f: impl Fn(&mut Map<String, Value>)) {
-    if let Some(list) = v.get_mut("messages").and_then(Value::as_array_mut) {
+    if let Some(list) = message_list(v) {
         for m in list.iter_mut().filter_map(Value::as_object_mut) {
             f(m);
         }
     }
+}
+
+/// How many entries to drop from the front of `list` so the rest serialises (as a JSON array)
+/// to under `limit` bytes, dropping at least one and keeping at least one. One pass: each
+/// entry is measured once (review 04 R10; it used to re-serialise after every removal).
+fn oldest_to_drop(list: &[Value], limit: usize) -> usize {
+    let n = list.len();
+    if n <= 1 {
+        return 0;
+    }
+    let lens: Vec<usize> = list.iter().map(size).collect();
+    // `[` + entries + commas + `]`, for entries k..n.
+    let mut rest = 2 + lens.iter().sum::<usize>() + (n - 1);
+    let mut dropped = 0;
+    while n - dropped > 1 {
+        rest -= lens[dropped] + 1; // the entry and the comma after it
+        dropped += 1;
+        if rest < limit {
+            break;
+        }
+    }
+    dropped
 }
 
 /// Shortens a record until it fits: first the starts of attachments and tool results, then
@@ -331,17 +472,10 @@ pub fn bounded(mut v: Value) -> Value {
     }
     // 3. The oldest messages (their count stays).
     if size(&v) > MAX_RECORD_BYTES
-        && let Some(list) = v.get_mut("messages").and_then(Value::as_array_mut)
+        && let Some(list) = message_list(&mut v)
     {
-        let mut dropped = 0;
-        while list.len() > 1 {
-            list.remove(0);
-            dropped += 1;
-            let probe = serde_json::to_string(&list).map_or(0, |s| s.len());
-            if probe < MAX_RECORD_BYTES / 2 {
-                break;
-            }
-        }
+        let dropped = oldest_to_drop(list, MAX_RECORD_BYTES / 2);
+        list.drain(..dropped);
         if dropped > 0 {
             v["messagesLeftOut"] = Value::from(dropped);
             notes.push("the oldest messages are not listed");

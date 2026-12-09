@@ -20,6 +20,7 @@
 //! `<data>/uploads`.
 
 use crate::applog::Logger;
+use crate::paths::AppPaths;
 use crate::settings::service::{Setup, resolve_setup};
 use crate::skills::session::{SkillAudit, SkillSession};
 use crate::skills::store::SkillStore;
@@ -68,11 +69,16 @@ pub struct SummaryDto {
     pub snippet: Option<String>,
     /// Observatory's own: pinned to the top of the list (`pinned: true` in the chat file).
     pub pinned: bool,
+    /// S1a: the file is from a newer version and is never saved over here. Sent only when
+    /// true, so the usual row is unchanged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 impl From<ChatSummary> for SummaryDto {
     fn from(s: ChatSummary) -> Self {
         Self {
+            read_only: s.read_only,
             id: s.id,
             title: s.title,
             model: s.model,
@@ -153,6 +159,8 @@ pub struct ChatService {
     skills: Arc<SkillStore>,
     /// `<data>/skills-audit.jsonl`.
     audit: Arc<SkillAudit>,
+    /// `<data>/exports` ("Export chat…").
+    exports: std::path::PathBuf,
     /// Lookups waiting for the owner's Allow or Deny, by chat id ("Ask before each lookup").
     asks: ask::Asks,
     /// How long a lookup waits for an answer before it counts as denied.
@@ -160,20 +168,46 @@ pub struct ChatService {
 }
 
 impl ChatService {
+    /// The app's chat service over the folders in `paths` (chats, uploads, skills, the skill
+    /// audit log and exports; see `paths.rs`).
+    pub fn open(
+        paths: &AppPaths,
+        settings: Arc<SettingsStore>,
+        client: OllamaClient,
+        config: StreamConfig,
+    ) -> Result<Self, String> {
+        let store = ChatStore::open(&paths.data).map_err(|e| e.to_string())?;
+        Ok(Self::with_paths(paths, store, settings, client, config))
+    }
+
+    /// For tests: a service over `store`'s data folder (the store's parent folder).
+    #[cfg(test)]
     pub fn new(
         store: ChatStore,
         settings: Arc<SettingsStore>,
         client: OllamaClient,
         config: StreamConfig,
     ) -> Self {
-        // `<data>/chats` → `<data>/uploads`, as LOCAL keeps them.
         let data_dir = store.dir().parent().unwrap_or(store.dir()).to_path_buf();
-        let uploads = UploadStore::new(&data_dir);
+        Self::with_paths(&AppPaths::under(data_dir), store, settings, client, config)
+    }
+
+    fn with_paths(
+        paths: &AppPaths,
+        store: ChatStore,
+        settings: Arc<SettingsStore>,
+        client: OllamaClient,
+        config: StreamConfig,
+    ) -> Self {
+        // LOCAL keeps uploads beside the chats; the crate derives `uploads/` from the data
+        // folder exactly as `paths.rs` does (pinned by a test there).
+        let uploads = UploadStore::new(&paths.data);
         Self {
             store,
             uploads,
-            skills: Arc::new(SkillStore::new(data_dir.join("skills"))),
-            audit: Arc::new(SkillAudit::new(&data_dir)),
+            skills: Arc::new(SkillStore::new(paths.skills.clone())),
+            audit: Arc::new(SkillAudit::new(paths)),
+            exports: paths.exports.clone(),
             asks: Arc::default(),
             ask_timeout: ask::ASK_TIMEOUT,
             settings,
@@ -267,12 +301,38 @@ impl ChatService {
     /// in it right now (LOCAL's `GET /api/chats/:id`).
     pub fn get(&self, id: &str) -> Result<Value, String> {
         check_chat_id(id)?;
-        let chat = self
-            .store
-            .get(id)
-            .map_err(store_error)?
-            .map_or(Value::Null, |c| c.to_value().to_serde_json());
-        Ok(json!({ "chat": chat, "busy": self.is_busy(id), "asking": self.asking(id) }))
+        let chat = self.store.get(id).map_err(store_error)?;
+        let read_only = chat.as_ref().and_then(Chat::read_only_reason);
+        let chat = chat.map_or(Value::Null, |c| c.to_value().to_serde_json());
+        let mut reply =
+            json!({ "chat": chat, "busy": self.is_busy(id), "asking": self.asking(id) });
+        // S1a: a chat from a newer version opens read-only; the page says why. Only when so.
+        if let Some(reason) = read_only {
+            reply["readOnly"] = Value::from(reason);
+        }
+        Ok(reply)
+    }
+
+    /// Gives uploads back after a message that held them could not be saved (best effort: a
+    /// failure is logged, and the file then reads as sent, as before).
+    fn unmark_sent(&self, ids: &[String], chat_id: &str) {
+        for id in ids {
+            if let Err(e) = self.uploads.unmark_sent(id, chat_id) {
+                let text = format!("Could not give back attachment {id}: {e}");
+                eprintln!("{text}");
+                if let Some(log) = &self.log {
+                    log.error(
+                        "chat",
+                        "attachment not given back",
+                        &[
+                            ("chat", chat_id.into()),
+                            ("upload", id.as_str().into()),
+                            ("error", crate::applog::text(e)),
+                        ],
+                    );
+                }
+            }
+        }
     }
 
     /// Whether a reply is being written in this chat.
@@ -316,6 +376,27 @@ impl ChatService {
                 true
             }
             None => false,
+        }
+    }
+
+    /// At exit: stops every running reply, as Stop does, and waits up to `wait` until each
+    /// has saved its partial text (`stopped: true`). Returns how many were stopped and how
+    /// many were still running when the wait ran out (those are lost with the process).
+    pub fn stop_all(&self, wait: std::time::Duration) -> (usize, usize) {
+        let stopped = {
+            let running = lock(&self.running);
+            for cancel in running.values() {
+                cancel.cancel();
+            }
+            running.len()
+        };
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            let left = lock(&self.running).len();
+            if left == 0 || std::time::Instant::now() >= deadline {
+                return (stopped, left);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
 
@@ -394,34 +475,52 @@ impl ChatService {
                     .ok_or_else(|| NOT_FOUND.to_owned())?
             }
         };
+        // A chat from a newer Observatory can't take the message: say so before any file is
+        // given to it (S1a review).
+        if let Some(reason) = chat.read_only_reason() {
+            return Err(reason);
+        }
         let guard = self.claim(chat.id())?;
         let mut metas = Vec::with_capacity(files.len());
+        let mut marked = Vec::with_capacity(files.len());
         for file in &files {
-            match self
-                .uploads
-                .mark_sent(file.id(), chat.id())
-                .map_err(store_error)?
-            {
-                SentMark::Marked(upload) => metas.push(JsonValue::Object(upload.public_meta())),
-                SentMark::Missing => return Err(MISSING.to_owned()),
-                SentMark::AlreadySent => return Err(ALREADY_SENT.to_owned()),
-            }
+            let mark = match self.uploads.mark_sent(file.id(), chat.id()) {
+                Ok(SentMark::Marked(upload)) => {
+                    marked.push(file.id().to_owned());
+                    metas.push(JsonValue::Object(upload.public_meta()));
+                    continue;
+                }
+                Ok(SentMark::Missing) => MISSING.to_owned(),
+                Ok(SentMark::AlreadySent) => ALREADY_SENT.to_owned(),
+                Err(e) => store_error(e),
+            };
+            self.unmark_sent(&marked, chat.id());
+            return Err(mark);
         }
         let title = default_title(&title_source(content, &metas));
         let message = Message::user(content, metas);
         let saved = message.clone();
-        let chat = self
-            .store
-            .update(chat.id(), move |c| {
-                c.messages_mut().push(saved);
-                let users = c.messages().iter().filter(|m| m.role() == "user").count();
-                if !c.title_set_by_user() && users == 1 {
-                    c.set_title(&title);
-                }
-                true
-            })
-            .map_err(store_error)?
-            .ok_or_else(|| NOT_FOUND.to_owned())?;
+        let updated = self.store.update(chat.id(), move |c| {
+            c.messages_mut().push(saved);
+            let users = c.messages().iter().filter(|m| m.role() == "user").count();
+            if !c.title_set_by_user() && users == 1 {
+                c.set_title(&title);
+            }
+            true
+        });
+        let chat = match updated {
+            Ok(Some(chat)) => chat,
+            // The message was not saved, so its files were not sent: give them back, so a
+            // retry doesn't meet "That file was already sent".
+            Ok(None) => {
+                self.unmark_sent(&marked, chat.id());
+                return Err(NOT_FOUND.to_owned());
+            }
+            Err(e) => {
+                self.unmark_sent(&marked, chat.id());
+                return Err(store_error(e));
+            }
+        };
         self.start_turn(
             TurnPlan {
                 chat,

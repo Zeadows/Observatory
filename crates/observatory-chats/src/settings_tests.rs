@@ -220,10 +220,125 @@ fn a_damaged_file_reads_as_defaults_and_is_set_aside() {
     assert_eq!(store.get().unwrap(), Settings::default());
     store.update(|s| s.set("theme", "light")).unwrap();
     assert_eq!(store.get().unwrap().theme(), "light");
+    // S1a: the copy is timestamped (settings.damaged-<time>.json) so no copy is overwritten.
+    let copies = set_aside_copies(dir.path());
+    assert_eq!(copies.len(), 1, "{copies:?}");
     assert_eq!(
-        fs::read_to_string(dir.path().join("settings.damaged.json")).unwrap(),
+        fs::read_to_string(dir.path().join(&copies[0])).unwrap(),
         "{ not json"
     );
+}
+
+/// The `settings.damaged*.json` copies in `dir`, sorted.
+fn set_aside_copies(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with("settings.damaged"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_byte_order_mark_is_accepted_and_the_values_are_kept() {
+    let dir = TempDir::new("bom");
+    let store = SettingsStore::open(dir.path()).unwrap();
+    // What Windows PowerShell 5.1's `Set-Content -Encoding utf8` writes.
+    let mut bytes = b"\xEF\xBB\xBF".to_vec();
+    bytes
+        .extend_from_slice(b"{\n  \"version\": 1,\n  \"theme\": \"dark\",\n  \"maxLookups\": 7\n}");
+    fs::write(store.file(), &bytes).unwrap();
+    let s = store.get().unwrap();
+    assert_eq!(s.theme(), "dark");
+    assert!(store.file_state().unwrap().is_fine());
+    store.update(|s| s.set("showReasoning", true)).unwrap();
+    let s = store.get().unwrap();
+    assert_eq!(s.theme(), "dark", "the BOM file was not reset");
+    assert!(
+        set_aside_copies(dir.path()).is_empty(),
+        "nothing to set aside"
+    );
+    assert!(!fs::read(store.file()).unwrap().starts_with(b"\xEF\xBB\xBF"));
+}
+
+#[test]
+fn wrong_shape_files_are_copied_aside_byte_for_byte_before_any_reset() {
+    for (i, text) in [
+        "[1,2]",
+        "null",
+        "\"x\"",
+        "{\"perModel\":[],\"allowedFolders\":7}",
+        "{\"theme\": 3}",
+        "{\"mode\": \"agent\", \"maxLookups\": 80}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = TempDir::new(&format!("shape{i}"));
+        let store = SettingsStore::open(dir.path()).unwrap();
+        fs::write(store.file(), text).unwrap();
+        let state = store.file_state().unwrap();
+        assert!(
+            state.problem.as_deref().unwrap().contains("wrong kind"),
+            "{text}: {state:?}"
+        );
+        store.update(|s| s.set("theme", "light")).unwrap();
+        let copies = set_aside_copies(dir.path());
+        assert_eq!(copies.len(), 1, "{text}: {copies:?}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join(&copies[0])).unwrap(),
+            text,
+            "the copy is byte-identical"
+        );
+        // Fixed now: the next save keeps no further copy.
+        store.update(|s| s.set("theme", "dark")).unwrap();
+        assert_eq!(set_aside_copies(dir.path()).len(), 1, "{text}");
+        assert!(store.file_state().unwrap().problem.is_none());
+    }
+}
+
+#[test]
+fn two_damages_leave_two_copies() {
+    let dir = TempDir::new("twice");
+    let store = SettingsStore::open(dir.path()).unwrap();
+    fs::write(store.file(), "{ first").unwrap();
+    store.update(|s| s.set("theme", "light")).unwrap();
+    fs::write(store.file(), "{ second").unwrap();
+    store.update(|s| s.set("theme", "light")).unwrap();
+    let copies = set_aside_copies(dir.path());
+    assert_eq!(copies.len(), 2, "{copies:?}");
+    let texts: Vec<String> = copies
+        .iter()
+        .map(|c| fs::read_to_string(dir.path().join(c)).unwrap())
+        .collect();
+    assert!(texts.contains(&"{ first".to_owned()));
+    assert!(texts.contains(&"{ second".to_owned()));
+    assert_eq!(store.file_state().unwrap().set_aside, copies);
+}
+
+#[test]
+fn a_newer_settings_file_is_read_but_never_saved_over() {
+    let dir = TempDir::new("newer");
+    let store = SettingsStore::open(dir.path()).unwrap();
+    let text = "{\n  \"version\": 2,\n  \"theme\": \"dark\",\n  \"perModel\": [\"new shape\"],\n  \"maxLookups\": 80,\n  \"mode\": \"agent\",\n  \"future\": {\"x\": 1}\n}";
+    fs::write(store.file(), text).unwrap();
+    assert_eq!(store.get().unwrap().theme(), "dark");
+    let state = store.file_state().unwrap();
+    assert!(
+        state
+            .read_only
+            .as_deref()
+            .unwrap()
+            .contains("newer version"),
+        "{state:?}"
+    );
+    let err = store.update(|s| s.set("theme", "light")).unwrap_err();
+    assert!(matches!(err, ChatError::ReadOnly { .. }), "{err}");
+    assert!(err.to_string().contains("read-only"));
+    assert_eq!(fs::read_to_string(store.file()).unwrap(), text, "untouched");
+    assert!(set_aside_copies(dir.path()).is_empty());
 }
 
 #[test]

@@ -3,14 +3,17 @@
 
 use crate::chat::{Chat, ChatSummary, Message};
 use crate::error::{ChatError, Result};
-use crate::ids::{is_valid_chat_id, js_collapse_spaces, js_trim, new_chat_id, now_iso, random_u64};
+use crate::ids::{
+    is_valid_chat_id, iso_timestamp, js_collapse_spaces, js_trim, new_chat_id, now_iso, random_u64,
+};
+use crate::local_v1::{self, VersionCheck};
 use std::collections::HashSet;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// How much text a search snippet keeps on each side of the match (UTF-16 units).
 const SNIPPET_RADIUS: usize = 40;
@@ -68,13 +71,17 @@ impl ChatStore {
     }
 
     /// Reads, changes and saves a chat under its lock, setting `updatedAt`. `change` may return
-    /// `false` to skip saving; the chat is still returned. `None` if there is no such chat.
+    /// `false` to skip saving; the chat is still returned. `None` if there is no such chat. A
+    /// chat from a newer Observatory is refused ([`ChatError::ReadOnly`]) before `change` runs.
     pub fn update(&self, id: &str, change: impl FnOnce(&mut Chat) -> bool) -> Result<Option<Chat>> {
         let file = self.file(id)?;
         let _lock = self.locks.lock(id);
         let Some(mut chat) = read_chat(&file)? else {
             return Ok(None);
         };
+        // A chat from a newer Observatory is refused before the change runs, so it is never
+        // changed (or saved over), and the caller learns why.
+        refuse_read_only(local_v1::chat_version(&chat), &file)?;
         if !change(&mut chat) {
             return Ok(Some(chat));
         }
@@ -95,6 +102,7 @@ impl ChatStore {
         if chat.pinned() == pinned {
             return Ok(Some(chat));
         }
+        refuse_read_only(local_v1::chat_version(&chat), &file)?;
         if pinned {
             chat.set("pinned", true);
         } else {
@@ -233,6 +241,74 @@ impl ChatStore {
         Ok(chats)
     }
 
+    /// Chat files that could not be read, so they are missing from [`Self::list`]: damaged or
+    /// unreadable files, files over the size limit, and files whose inner id does not match
+    /// their name. Chats from a newer Observatory are not here: they are listed, read-only.
+    pub fn damaged(&self) -> Result<Vec<DamagedChat>> {
+        let mut out = Vec::new();
+        for id in self.all_ids()? {
+            let file = self.file(&id)?;
+            let reason = match read_chat(&file) {
+                Ok(Some(chat)) if chat.id() == id => continue,
+                Ok(None) => continue, // removed meanwhile
+                Ok(Some(_)) => "the id inside does not match the file name".to_owned(),
+                Err(ChatError::Damaged { reason, .. }) => reason,
+                Err(ChatError::Io { source, .. }) => format!("could not be read ({source})"),
+                Err(other) => other.to_string(),
+            };
+            let meta = fs::symlink_metadata(&file).ok();
+            out.push(DamagedChat {
+                file: format!("{id}.json"),
+                reason,
+                bytes: meta.as_ref().map_or(0, fs::Metadata::len),
+                modified: meta.and_then(|m| m.modified().ok()).map(iso_timestamp),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Moves a damaged chat file (named as [`Self::damaged`] names it) into `chats/damaged/`,
+    /// where the list no longer looks. Nothing is deleted, and a file that reads as a chat is
+    /// refused. Returns the new path.
+    pub fn move_aside(&self, file_name: &str) -> Result<PathBuf> {
+        let Some(id) = file_name
+            .strip_suffix(".json")
+            .filter(|id| is_valid_chat_id(id))
+        else {
+            return Err(ChatError::InvalidId(file_name.to_owned()));
+        };
+        let file = self.file(id)?;
+        let _lock = self.locks.lock(id);
+        match read_chat(&file) {
+            Ok(None) => {
+                return Err(ChatError::io(
+                    "move aside",
+                    &file,
+                    io::Error::new(io::ErrorKind::NotFound, "the file is no longer there"),
+                ));
+            }
+            Ok(Some(chat)) if chat.id() == id => {
+                return Err(ChatError::io(
+                    "move aside",
+                    &file,
+                    io::Error::other("it reads as a chat, so it is not damaged"),
+                ));
+            }
+            _ => {}
+        }
+        let aside = self.damaged_dir();
+        fs::create_dir_all(&aside)
+            .map_err(|e| ChatError::io("create the folder for damaged chats", &aside, e))?;
+        let target = unused_name(&aside, id, "json");
+        fs::rename(&file, &target).map_err(|e| ChatError::io("move aside", &file, e))?;
+        Ok(target)
+    }
+
+    /// The folder [`Self::move_aside`] moves damaged chat files into.
+    pub fn damaged_dir(&self) -> PathBuf {
+        self.dir.join(DAMAGED_DIR)
+    }
+
     /// Every chat, newest first by `updatedAt`.
     pub fn list(&self) -> Result<Vec<ChatSummary>> {
         let mut list: Vec<ChatSummary> = self.read_all()?.iter().map(Chat::summary).collect();
@@ -322,7 +398,7 @@ impl ChatStore {
                     continue;
                 }
             };
-            match Chat::parse(&String::from_utf8_lossy(&bytes)) {
+            match local_v1::decode_chat(&bytes) {
                 Ok(chat) if chat.id() == id => {}
                 Ok(_) => {
                     report.skipped_damaged.push(skip(
@@ -361,6 +437,37 @@ pub struct ImportReport {
     pub skipped_damaged: Vec<SkippedFile>,
     /// Files that are not chat files (other names, temporary files).
     pub ignored: Vec<String>,
+}
+
+/// A chat file [`ChatStore::list`] had to leave out, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DamagedChat {
+    /// The file name inside the `chats` folder (`<id>.json`).
+    pub file: String,
+    pub reason: String,
+    pub bytes: u64,
+    /// When the file was last changed (`toISOString()` format), if known.
+    pub modified: Option<String>,
+}
+
+/// Where damaged chat files are moved: inside `chats`, but outside the `<id>.json` pattern.
+const DAMAGED_DIR: &str = "damaged";
+
+/// `<dir>/<stem>.<ext>`, or `<stem>-2.<ext>`, `-3`, ... if that name is taken.
+pub(crate) fn unused_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let mut n = 1u32;
+    loop {
+        let name = if n == 1 {
+            format!("{stem}.{ext}")
+        } else {
+            format!("{stem}-{n}.{ext}")
+        };
+        let path = dir.join(name);
+        if fs::symlink_metadata(&path).is_err() {
+            return path;
+        }
+        n += 1;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -490,7 +597,7 @@ fn read_chat(path: &Path) -> Result<Option<Chat>> {
         }
     };
     // Like Node's readFile(..., 'utf8'), bad byte sequences become U+FFFD.
-    Chat::parse(&String::from_utf8_lossy(&bytes))
+    local_v1::decode_chat(&bytes)
         .map(Some)
         .map_err(|reason| ChatError::Damaged {
             path: path.to_owned(),
@@ -498,21 +605,43 @@ fn read_chat(path: &Path) -> Result<Option<Chat>> {
         })
 }
 
-/// Writes `bytes` to a temporary file beside `path`, then renames it over `path`, so a crash
-/// never leaves half a chat on disk. Windows can briefly lock a file (antivirus, the search
-/// indexer), so the rename is retried a few times, as LOCAL does.
+/// Refuses to save over a chat this build must not rewrite (D12 version guard).
+fn refuse_read_only(version: VersionCheck, path: &Path) -> Result<()> {
+    match version {
+        VersionCheck::Known => Ok(()),
+        VersionCheck::ReadOnly(reason) => Err(ChatError::ReadOnly {
+            path: path.to_owned(),
+            reason,
+        }),
+    }
+}
+
+/// Writes `bytes` to a temporary file beside `path`, flushes it to the disk, then renames it
+/// over `path`, so neither a crash nor a power cut leaves half a file: the old file or the new
+/// one is there, whole. On Windows the rename itself is written through to the disk too.
+/// Windows can briefly lock a file (antivirus, the search indexer), so the rename is retried
+/// a few times, as LOCAL does.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let name = path
         .file_name()
         .map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
     let tmp = path.with_file_name(format!("{name}.{:08x}.tmp", random_u64() as u32));
-    if let Err(e) = fs::write(&tmp, bytes) {
+    if let Err(e) = write_synced(&tmp, bytes) {
         let _ = fs::remove_file(&tmp);
         return Err(ChatError::io("save", path, e));
     }
+    #[cfg(any(test, feature = "fault-injection"))]
+    if crate::fault::for_path(path) == Some(crate::fault::Fault::CrashBeforeRename) {
+        // As if the process died here: the temporary file stays, the target is untouched.
+        return Err(ChatError::io(
+            "save",
+            path,
+            io::Error::other("simulated crash before the rename"),
+        ));
+    }
     let mut attempt = 0;
     loop {
-        match fs::rename(&tmp, path) {
+        match rename_durable(&tmp, path) {
             Ok(()) => return Ok(()),
             Err(e) if attempt < 5 && is_briefly_locked(&e) => {
                 attempt += 1;
@@ -524,6 +653,110 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
             }
         }
     }
+}
+
+/// Creates `tmp` (never over an existing file), writes `bytes` and flushes them to the disk.
+fn write_synced(tmp: &Path, bytes: &[u8]) -> io::Result<()> {
+    #[cfg(any(test, feature = "fault-injection"))]
+    if let Some(crate::fault::Fault::WriteFails(kind)) = crate::fault::for_path(tmp) {
+        return Err(crate::fault::error(kind));
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Renames `from` over `to`. On Windows, `MoveFileExW` with `MOVEFILE_WRITE_THROUGH` returns
+/// only once the rename is on the disk; if it refuses, std's rename (which can also replace a
+/// file another program holds open for reading) is tried instead.
+#[cfg(windows)]
+fn rename_durable(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain(Some(0)).collect() };
+    let (a, b) = (wide(from), wide(to));
+    // SAFETY: both are NUL-terminated UTF-16 strings that live until the call returns.
+    let ok = unsafe {
+        MoveFileExW(
+            a.as_ptr(),
+            b.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok != 0 {
+        return Ok(());
+    }
+    fs::rename(from, to)
+}
+
+/// Renames `from` over `to`, then flushes the folder so the rename itself is on the disk.
+#[cfg(not(windows))]
+fn rename_durable(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)?;
+    if let Some(dir) = to.parent()
+        && let Ok(d) = fs::File::open(dir)
+    {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
+/// Whether `name` is a temporary file [`write_atomic`] makes: `<name>.<8 hex>.tmp`.
+pub fn is_temp_name(name: &str) -> bool {
+    let Some(rest) = name.strip_suffix(".tmp") else {
+        return false;
+    };
+    let Some((stem, hex)) = rest.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && hex.len() == 8
+        && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Removes temporary files [`write_atomic`] left in `dir` (not in its subfolders) when a
+/// write was cut short. Only plain files named `<name>.<8 hex>.tmp` and older than `min_age`
+/// are touched, so a save running right now is never disturbed. Returns the names removed.
+/// A folder that cannot be read gives an empty list.
+pub fn sweep_temp_files(dir: &Path, min_age: Duration) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let now = SystemTime::now();
+    let mut removed = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !is_temp_name(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() || is_link(&meta) {
+            continue;
+        }
+        let old_enough = meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age >= min_age);
+        if old_enough && fs::remove_file(&path).is_ok() {
+            removed.push(name);
+        }
+    }
+    removed.sort();
+    removed
 }
 
 /// LOCAL retries EPERM, EACCES and EBUSY. On Windows these show up as "access denied" and

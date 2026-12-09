@@ -60,11 +60,13 @@ fn defaults_are_locals() {
     assert_eq!(s["theme"], "system");
     assert_eq!(s["showReasoning"], false);
     assert_eq!(s["perModel"], json!({}));
-    // LOCAL's ten keys, then Observatory's two, plus the core's `developer` answer (S2a; sent
-    // with every reply, never stored).
-    assert_eq!(s.as_object().unwrap().len(), 13);
+    // LOCAL's ten keys, then Observatory's four (S1b added the two folder settings), plus the
+    // core's `developer` answer (S2a; sent with every reply, never stored): 10 + 4 + 1.
+    assert_eq!(s.as_object().unwrap().len(), 15);
     assert_eq!(s["developer"]["requested"], false);
     assert_eq!(s["askBeforeLookup"], false);
+    assert_eq!(s["modelsFolder"], "");
+    assert_eq!(s["localDataFolder"], "");
     assert_eq!(
         s["interface"],
         json!({"textSize": "default", "density": "comfortable", "sendKey": "enter", "composerHint": true})
@@ -476,6 +478,74 @@ fn card_defaults_fill_only_unset_values() {
     assert!(card_defaults(&other).is_empty());
 }
 
+/// S1b: the models folder and LOCAL's data folder live in `settings.json` (they used to be only
+/// in the page's localStorage), with an empty value meaning the default.
+#[test]
+fn folder_settings_are_saved_checked_and_reset_to_the_default() {
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let s = svc
+        .save(
+            &json!({"modelsFolder": r"  D:\Ollama\models  ", "localDataFolder": r"E:\LOCAL\data"}),
+        )
+        .unwrap();
+    assert_eq!(s["modelsFolder"], r"D:\Ollama\models");
+    assert_eq!(s["localDataFolder"], r"E:\LOCAL\data");
+    // Stored as Observatory's own keys, kept with the rest of the file.
+    let stored = std::fs::read_to_string(dir.0.join("settings.json")).unwrap();
+    assert!(
+        stored.contains(r#""modelsFolder": "D:\\Ollama\\models""#),
+        "{stored}"
+    );
+    assert_eq!(svc.get().unwrap()["modelsFolder"], r"D:\Ollama\models");
+
+    for (body, error) in [
+        (
+            json!({"modelsFolder": "models"}),
+            r"Use a full folder path, such as D:\Ollama\models",
+        ),
+        (json!({"modelsFolder": 7}), "Models folder must be text"),
+        (
+            json!({"localDataFolder": "relative"}),
+            r"Use a full folder path, such as S:\AI\LOCAL\app\data",
+        ),
+        (
+            json!({"localDataFolder": "C:\\a\u{0}b"}),
+            "That folder path is not valid",
+        ),
+    ] {
+        assert_eq!(err(svc.save(&body)), error, "{body}");
+    }
+    assert_eq!(
+        svc.get().unwrap()["modelsFolder"],
+        r"D:\Ollama\models",
+        "unchanged"
+    );
+
+    let s = svc
+        .save(&json!({"modelsFolder": "", "localDataFolder": "  "}))
+        .unwrap();
+    assert_eq!(s["modelsFolder"], "");
+    assert_eq!(s["localDataFolder"], "");
+}
+
+/// A hand-edited folder setting that is not a full path is ignored (the default is used).
+#[test]
+fn a_hand_edited_bad_folder_setting_reads_as_the_default() {
+    let fake = fake();
+    let dir = TempDir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    std::fs::write(
+        dir.0.join("settings.json"),
+        r#"{"modelsFolder": "relative\\path", "localDataFolder": 5}"#,
+    )
+    .unwrap();
+    let s = service(fake.addr, &dir).get().unwrap();
+    assert_eq!(s["modelsFolder"], "");
+    assert_eq!(s["localDataFolder"], "");
+}
+
 /// Read-only: details and loaded models of the real local Ollama. Never chats, loads or
 /// unloads anything.
 #[test]
@@ -488,4 +558,92 @@ fn real_ollama_details_and_loaded() {
     );
     eprintln!("LOADED {:?}", svc.loaded());
     eprintln!("DEFAULT {:?}", svc.model_details(DEFAULT_MODEL));
+}
+
+// ---- S1a: settings.json itself (byte-order mark, damage, wrong shape, newer version) --------
+
+fn copies(dir: &TempDir) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with("settings.damaged"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_settings_file_with_a_byte_order_mark_keeps_its_values() {
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let mut bytes = b"\xEF\xBB\xBF".to_vec();
+    bytes.extend_from_slice(br#"{"version": 1, "theme": "light", "systemPrompt": "Be brief."}"#);
+    std::fs::write(dir.0.join("settings.json"), bytes).unwrap();
+    let s = svc.get().unwrap();
+    assert_eq!(s["theme"], "light");
+    assert_eq!(s["systemPrompt"], "Be brief.");
+    assert!(s.get("fileState").is_none(), "nothing wrong: {s}");
+    svc.save(&json!({"showReasoning": true})).unwrap();
+    assert_eq!(svc.get().unwrap()["theme"], "light");
+    assert!(copies(&dir).is_empty());
+}
+
+#[test]
+fn a_damaged_or_wrong_shape_settings_file_is_named_and_copied_before_the_reset() {
+    let fake = fake();
+    for (i, text) in ["{ not json", "[1,2]", r#"{"perModel": [], "theme": 3}"#]
+        .into_iter()
+        .enumerate()
+    {
+        let dir = TempDir::new();
+        let svc = service(fake.addr, &dir);
+        std::fs::write(dir.0.join("settings.json"), text).unwrap();
+        let state = &svc.get().unwrap()["fileState"];
+        assert!(
+            state["problem"]
+                .as_str()
+                .unwrap()
+                .contains("settings.damaged-"),
+            "{i}: {state}"
+        );
+        assert_eq!(state["readOnly"], Value::Null);
+        assert_eq!(
+            state["folder"].as_str().unwrap(),
+            dir.0.display().to_string()
+        );
+        svc.save(&json!({"theme": "dark"})).unwrap();
+        let kept = copies(&dir);
+        assert_eq!(kept.len(), 1, "{i}: {kept:?}");
+        assert_eq!(std::fs::read_to_string(dir.0.join(&kept[0])).unwrap(), text);
+        // Fixed: only the kept copy is mentioned now.
+        let state = &svc.get().unwrap()["fileState"];
+        assert_eq!(state["problem"], Value::Null);
+        assert_eq!(state["setAside"], json!(kept));
+    }
+}
+
+#[test]
+fn a_settings_file_from_a_newer_version_is_read_but_every_save_is_refused() {
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let text = r#"{"version": 3, "theme": "dark", "perModel": {"x": []}, "newThing": true}"#;
+    std::fs::write(dir.0.join("settings.json"), text).unwrap();
+    let s = svc.get().unwrap();
+    assert_eq!(s["theme"], "dark");
+    assert!(
+        s["fileState"]["readOnly"]
+            .as_str()
+            .unwrap()
+            .contains("newer version")
+    );
+    let e = err(svc.save(&json!({"theme": "light"})));
+    assert!(e.contains("read-only"), "{e}");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("settings.json")).unwrap(),
+        text
+    );
+    assert!(copies(&dir).is_empty());
 }

@@ -11,6 +11,7 @@
 //! The webview contract is `docs/architecture/2026-12-09-phase2c-chat-contract.md` (2d-1).
 
 use crate::chat::service::check_model_name;
+use crate::paths::{LOCAL_DEFAULT_DATA_DIR, LOCAL_FOLDER_KEY, MODELS_FOLDER_KEY};
 use observatory_chats::{
     ASK_BEFORE_LOOKUP, INTERFACE, INTERFACE_CHOICES, JsonObject, JsonValue, Settings, SettingsStore,
 };
@@ -200,6 +201,21 @@ fn store_error(e: observatory_chats::ChatError) -> String {
     e.to_string()
 }
 
+/// `fileState` for the page: `readOnly` (why the file is never saved over, or null),
+/// `problem` (what is wrong, or null), `setAside` (earlier copies kept, by name) and `folder`
+/// (the data folder that holds them, for Show folder).
+pub fn file_state_json(
+    state: &observatory_chats::SettingsFileState,
+    file: &std::path::Path,
+) -> Value {
+    json!({
+        "readOnly": state.read_only,
+        "problem": state.problem,
+        "setAside": state.set_aside,
+        "folder": file.parent().map(|p| p.display().to_string()),
+    })
+}
+
 /// The labels the Interface tab uses, for error messages.
 fn interface_label(key: &str) -> &'static str {
     match key {
@@ -234,6 +250,44 @@ fn public(settings: &Settings) -> Value {
     public_with_refused(settings)
 }
 
+/// The folder settings Observatory keeps for itself (S1b, moved out of the page's
+/// `localStorage`): `(key, label, example)`. Empty text means the default folder.
+const FOLDER_SETTINGS: [(&str, &str, &str); 2] = [
+    (MODELS_FOLDER_KEY, "Models folder", r"D:\Ollama\models"),
+    (
+        LOCAL_FOLDER_KEY,
+        "LOCAL’s data folder",
+        LOCAL_DEFAULT_DATA_DIR,
+    ),
+];
+
+/// A stored folder setting as text: empty when unset, not text, or no longer a valid full
+/// path (a hand-edited file), so the page and the services fall back to the default.
+pub(crate) fn folder_setting(settings: &Settings, key: &str) -> String {
+    let example = FOLDER_SETTINGS
+        .iter()
+        .find(|(k, ..)| *k == key)
+        .map_or("", |(_, _, e)| e);
+    settings
+        .get(key)
+        .and_then(JsonValue::as_str)
+        .filter(|t| !t.is_empty() && crate::data::usage::check_folder(t, example).is_ok())
+        .map(|t| t.trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// Checks a folder setting from the page: text, empty (the default) or a full folder path.
+fn folder_change(value: &Value, label: &str, example: &str) -> Result<JsonValue, String> {
+    let Some(text) = value.as_str() else {
+        return Err(format!("{label} must be text"));
+    };
+    if text.trim().is_empty() {
+        return Ok(JsonValue::from(""));
+    }
+    let path = crate::data::usage::check_folder(text, example)?;
+    Ok(JsonValue::from(path.display().to_string()))
+}
+
 /// The stored `allowedFolders`, as text.
 pub(crate) fn stored_folders(settings: &Settings) -> Vec<String> {
     settings
@@ -248,6 +302,11 @@ pub(crate) fn stored_folders(settings: &Settings) -> Vec<String> {
 /// 2026-12-09).
 pub(crate) fn public_with_refused(settings: &Settings) -> Value {
     let mut v = settings.app_value().to_serde_json();
+    if let Some(o) = v.as_object_mut() {
+        for (key, ..) in FOLDER_SETTINGS {
+            o.insert(key.to_owned(), Value::from(folder_setting(settings, key)));
+        }
+    }
     let (_, refused) = crate::dev::policy::split_allowed(&stored_folders(settings));
     // Review 03 F7/R9 (stage S2a): the page's one source for "is Developer mode on".
     if let Some(o) = v.as_object_mut() {
@@ -315,9 +374,23 @@ impl SettingsService {
         Self { store, client }
     }
 
-    /// The cleaned settings, in LOCAL's shape.
+    /// The cleaned settings, in LOCAL's shape. When something is wrong with `settings.json`
+    /// itself (S1a), `fileState` says what: `{readOnly, problem, setAside}` (see
+    /// [`file_state_json`]). It is left out when the file is fine.
     pub fn get(&self) -> Result<Value, String> {
-        self.store.get().map(|s| public(&s)).map_err(store_error)
+        let mut v = self.store.get().map(|s| public(&s)).map_err(store_error)?;
+        if let Some(state) = self.file_state()?
+            && let Some(o) = v.as_object_mut()
+        {
+            o.insert("fileState".to_owned(), state);
+        }
+        Ok(v)
+    }
+
+    /// `settings.json`'s state for the page, or `None` when it is fine.
+    pub fn file_state(&self) -> Result<Option<Value>, String> {
+        let state = self.store.file_state().map_err(store_error)?;
+        Ok((!state.is_fine()).then(|| file_state_json(&state, self.store.file())))
     }
 
     /// LOCAL's `POST /api/settings`: a partial update. Every field is checked before anything
@@ -335,9 +408,16 @@ impl SettingsService {
                 "maxLookups",
                 ASK_BEFORE_LOOKUP,
                 INTERFACE,
+                MODELS_FOLDER_KEY,
+                LOCAL_FOLDER_KEY,
             ],
         )?;
         let mut changes: Vec<(&str, JsonValue)> = Vec::new();
+        for (key, label, example) in FOLDER_SETTINGS {
+            if let Some(v) = body.get(key) {
+                changes.push((key, folder_change(v, label, example)?));
+            }
+        }
         if let Some(v) = body.get(ASK_BEFORE_LOOKUP) {
             boolean(v, "Ask before each lookup")?;
             changes.push((ASK_BEFORE_LOOKUP, v.clone().into()));

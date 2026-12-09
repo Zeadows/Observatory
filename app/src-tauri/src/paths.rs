@@ -1,0 +1,224 @@
+//! Every path Observatory uses, resolved in one place (owner decision D13, review 07 R-G7).
+//!
+//! The data folder is decided once at start-up (`%APPDATA%\com.zead.observatory` from Tauri's
+//! `app_data_dir`, or a temporary folder in the self-tests) and [`AppPaths::under`] derives
+//! everything else from it. Services are given the path they need; nothing derives a path from
+//! another store's folder. To move a folder later (D13 defers that), change it here.
+//!
+//! Two stores still build their own sub-path from the data folder inside crates this module
+//! cannot change without touching their owners' code: `observatory-chats` (`ChatStore` →
+//! `chats/`, `UploadStore` → `uploads/`, `SettingsStore` → `settings.json`) and `applog`
+//! (`Logger::open` → `logs/`). The tests below pin them to the values here, so a change on
+//! either side fails a test instead of splitting the layout.
+//!
+//! Settings that are paths (the Ollama models folder, LOCAL's data folder) live in
+//! `settings.json` (see `settings/service.rs`, keys [`MODELS_FOLDER_KEY`] and
+//! [`LOCAL_FOLDER_KEY`]), so backup and reset reach them. They used to live only in the
+//! page's `localStorage`; the page moves an old value over once (`js/settings/migrate.js`).
+
+use std::path::{Path, PathBuf};
+
+/// The file the running app holds an exclusive OS lock on (see `lifecycle/lock.rs`). It stays
+/// empty; deleting it while the app is closed is harmless.
+pub const LOCK_FILE: &str = "observatory.lock";
+
+/// LOCAL's default data folder (`APP_ROOT/data` in its `server/config.js`). LOCAL can be told
+/// to use another folder with an environment variable, which Observatory never reads.
+pub const LOCAL_DEFAULT_DATA_DIR: &str = r"S:\AI\LOCAL\app\data";
+
+/// `settings.json` key (Observatory's own): the Ollama models folder the owner chose for
+/// Settings › Usage. Empty or missing means Ollama's default ([`ollama_models_default`]).
+pub const MODELS_FOLDER_KEY: &str = "modelsFolder";
+/// `settings.json` key (Observatory's own): LOCAL's data folder for Settings › Data › Import.
+/// Empty or missing means [`LOCAL_DEFAULT_DATA_DIR`].
+pub const LOCAL_FOLDER_KEY: &str = "localDataFolder";
+
+/// Observatory's folders and files under one data folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppPaths {
+    /// The data folder itself.
+    pub data: PathBuf,
+    /// One `<id>.json` per chat.
+    pub chats: PathBuf,
+    /// Attached files, in LOCAL's layout.
+    pub uploads: PathBuf,
+    /// The owner's skills (seeded with the starter skills on first start).
+    pub skills: PathBuf,
+    /// One JSON line per skill load, refusal or change, and its one older copy.
+    pub skills_audit: PathBuf,
+    pub skills_audit_old: PathBuf,
+    /// LOCAL's settings file plus Observatory's own keys.
+    pub settings: PathBuf,
+    /// `observatory.log` and its two older files.
+    pub logs: PathBuf,
+    /// Chat exports ("Export chat…").
+    pub exports: PathBuf,
+    /// Held locked while the app runs, so a second process never writes the same data.
+    pub lock_file: PathBuf,
+}
+
+impl AppPaths {
+    /// The layout under `data`.
+    pub fn under(data: impl Into<PathBuf>) -> Self {
+        let data = data.into();
+        Self {
+            chats: data.join("chats"),
+            uploads: data.join("uploads"),
+            skills: data.join("skills"),
+            skills_audit: data.join("skills-audit.jsonl"),
+            skills_audit_old: data.join("skills-audit.old.jsonl"),
+            settings: data.join("settings.json"),
+            logs: data.join("logs"),
+            exports: data.join("exports"),
+            lock_file: data.join(LOCK_FILE),
+            data,
+        }
+    }
+}
+
+/// Where the log goes when `<data>/logs` cannot be used (it is a file, or the data folder
+/// cannot be written): `Logger::open` on this base writes into `%TEMP%\Observatory\logs`.
+pub fn fallback_log_base() -> PathBuf {
+    std::env::temp_dir().join("Observatory")
+}
+
+/// Ollama's default models folder, `<home>\.ollama\models`. Observatory deliberately does not
+/// read `OLLAMA_MODELS` (see `data/usage.rs`).
+pub fn ollama_models_default(home: &Path) -> PathBuf {
+    home.join(".ollama").join("models")
+}
+
+/// The self-tests' folders under their temporary root: the data folder and the WebView's
+/// own profile (so neither the owner's data nor their cached page settings are touched).
+pub fn selftest_data(root: &Path) -> PathBuf {
+    root.join("data")
+}
+
+pub fn selftest_webview(root: &Path) -> PathBuf {
+    root.join("webview")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TempDir;
+    use observatory_chats::{ChatStore, SettingsStore, UploadStore};
+
+    #[test]
+    fn every_path_is_under_the_data_folder() {
+        let p = AppPaths::under(r"C:\data");
+        for path in [
+            &p.chats,
+            &p.uploads,
+            &p.skills,
+            &p.skills_audit,
+            &p.skills_audit_old,
+            &p.settings,
+            &p.logs,
+            &p.exports,
+            &p.lock_file,
+        ] {
+            assert_eq!(path.parent(), Some(p.data.as_path()), "{}", path.display());
+        }
+        assert_eq!(p.lock_file, Path::new(r"C:\data\observatory.lock"));
+    }
+
+    /// The stores that still build their own sub-path agree with this module.
+    #[test]
+    fn the_stores_use_the_same_layout() {
+        let dir = TempDir::new();
+        let p = AppPaths::under(&dir.0);
+        assert_eq!(ChatStore::open(&p.data).unwrap().dir(), p.chats);
+        assert_eq!(UploadStore::new(&p.data).dir(), p.uploads);
+        assert_eq!(SettingsStore::open(&p.data).unwrap().file(), p.settings);
+        assert_eq!(crate::applog::Logger::open(&p.data).unwrap().dir(), p.logs);
+        let fallback = crate::applog::Logger::open(&TempDir::new().0).unwrap();
+        assert!(fallback.dir().ends_with("logs"));
+        let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    /// No production source builds an Observatory sub-path itself (review 07 R-G7). Test code
+    /// (after `#[cfg(test)]` and in `*tests.rs` files) may.
+    ///
+    /// It is a line scanner, so it has limits. It flags a line that both builds a path
+    /// (`.join(`, `.push(`, `format!(`, `Path::new(`, `PathBuf::from(`) and names a known folder
+    /// (`"chats"`, or `\chats` / `/chats` inside a string). It misses a name held in a constant
+    /// or variable defined elsewhere, and a call split over several lines with the name on a
+    /// line of its own, so new path code still needs a look in review.
+    #[test]
+    fn no_other_module_builds_observatory_paths() {
+        let names = [
+            "\"chats\"",
+            "\"uploads\"",
+            "\"skills\"",
+            "\"logs\"",
+            "\"exports\"",
+            "\"settings.json\"",
+            "\"skills-audit",
+            "\"webview\"",
+            "observatory.lock",
+        ];
+        let folders = [
+            "chats",
+            "uploads",
+            "skills",
+            "logs",
+            "exports",
+            "settings.json",
+        ];
+        let builders = [
+            ".join(",
+            ".push(",
+            "format!(",
+            "Path::new(",
+            "PathBuf::from(",
+        ];
+        // `applog/mod.rs` keeps its own `join("logs")` (pinned by the test above).
+        // `data/import.rs` reads LOCAL's folder, whose layout is LOCAL's, not Observatory's.
+        // Matched by the path under `src/`, so another `mod.rs` or `import.rs` is still scanned.
+        let allowed = ["paths.rs", "applog/mod.rs", "data/import.rs"];
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src = root.clone();
+        let mut found = Vec::new();
+        let mut stack = vec![root];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                let under_src = path
+                    .strip_prefix(&src)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if !name.ends_with(".rs")
+                    || name.ends_with("tests.rs")
+                    || allowed.contains(&under_src.as_str())
+                {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let production = text.split("#[cfg(test)]").next().unwrap_or_default();
+                for (n, line) in production.lines().enumerate() {
+                    let code = line.split("//").next().unwrap_or_default();
+                    let builds = builders.iter().any(|b| code.contains(b));
+                    let names_a_folder = names.iter().any(|w| code.contains(w))
+                        || folders.iter().any(|f| {
+                            code.contains(&format!("\\\\{f}")) || code.contains(&format!("/{f}"))
+                        });
+                    if builds && names_a_folder {
+                        found.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
+                    }
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "paths built outside paths.rs:\n{}",
+            found.join("\n")
+        );
+    }
+}

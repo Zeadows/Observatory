@@ -1176,10 +1176,14 @@ fn self_test_listeners_and_probes_start_only_from_the_self_test_gate() {
                     .replace('\\', "/");
                 let is_test = name.ends_with("tests.rs") || name == "test_support.rs";
                 if !is_test {
-                    sources.push((
-                        name,
-                        String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned(),
-                    ));
+                    // Production code only: an inline `mod tests` block is cut off.
+                    let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+                    let production = text
+                        .split("#[cfg(test)]\nmod tests {")
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned();
+                    sources.push((name, production));
                 }
             }
         }
@@ -1198,25 +1202,39 @@ fn self_test_listeners_and_probes_start_only_from_the_self_test_gate() {
         files_with("TcpListener::bind"),
         ["diag/fake_ollama.rs", "diag/selftest_preview.rs"]
     );
-    // Both are started only by the chat self-test's set-up.
+    // Both are started only by the self-test environment's set-up (S1b: the plain self-test
+    // uses it too, so neither self-test touches the owner's data or the real Ollama).
     assert_eq!(files_with("Canary::start("), ["diag/selftest.rs"]);
     assert_eq!(files_with("FakeOllama::start("), ["diag/selftest.rs"]);
     assert_eq!(files_with("ChatSelfTest::start("), ["main.rs"]);
+    // Compared without layout, so `cargo fmt` reflowing a line does not matter.
+    let squash = |s: &str| s.split_whitespace().collect::<String>();
     let main = &sources.iter().find(|(n, _)| n == "main.rs").unwrap().1;
     assert_eq!(main.matches("ChatSelfTest::start(").count(), 1);
     let at = main.find("ChatSelfTest::start(").unwrap();
-    let gate = &main[main[..at].rfind("let chat_selftest").unwrap()..at];
-    assert!(gate.contains("selftest_out.is_some()"), "{gate}");
+    let gate = squash(&main[main[..at].rfind("let selftest_env").unwrap()..at]);
     assert!(
-        gate.contains("std::env::var(\"OBSERVATORY_SELFTEST_CHAT\").is_ok_and(|v| v == \"1\")"),
+        gate.starts_with("letselftest_env=ifselftest_out.is_some(){"),
         "{gate}"
     );
     let out = &main[main.find("let selftest_out").unwrap()..];
     assert!(out.starts_with("let selftest_out = std::env::var_os(\"OBSERVATORY_SELFTEST_OUT\");"));
-    // The probe page is served only when the chat self-test gives one.
-    assert!(main.contains(
-        "PreviewState::new(\n                setup_chat.as_ref().map(|c| c.canary.probe_page()),"
-    ));
+    let main_squashed = squash(main);
+    // The chat steps need both variables.
+    assert!(main_squashed.contains(&squash(
+        "let chat_mode = selftest_out.is_some()
+            && std::env::var(\"OBSERVATORY_SELFTEST_CHAT\").is_ok_and(|v| v == \"1\");"
+    )));
+    assert_eq!(main.matches("let chat_mode").count(), 1);
+    assert!(main_squashed.contains("chat:chat_mode,"));
+    // The probe page is served only in the chat self-test.
+    assert!(main_squashed.contains(&squash(
+        "PreviewState::new(
+            setup_env
+                .as_ref()
+                .filter(|_| chat_mode)
+                .map(|env| env.canary.probe_page()),"
+    )));
     assert_eq!(files_with("probe_page()"), ["main.rs"], "called only there");
     // The page learns the canary port and runs the chat steps only in that mode.
     let bridge = &sources
@@ -1224,8 +1242,9 @@ fn self_test_listeners_and_probes_start_only_from_the_self_test_gate() {
         .find(|(n, _)| n == "telemetry/bridge.rs")
         .unwrap()
         .1;
-    assert!(bridge.contains("let chat = selftest.out.is_some() && selftest.chat.is_some();"));
-    assert!(bridge.contains("canary_port: selftest.chat.as_ref().map(|c| c.canary.port),"));
+    assert!(bridge.contains("self.env.as_ref().filter(|_| self.chat)"));
+    assert!(bridge.contains("let chat = selftest.out.is_some() && selftest.chat_env().is_some();"));
+    assert!(bridge.contains("canary_port: selftest.chat_env().map(|c| c.canary.port),"));
     let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/js");
     let page_main = fs::read_to_string(ui.join("main.js")).unwrap();
     assert!(page_main.contains("if (mode.chat) runChatSelftest({ tauri, mode, monitor });"));
