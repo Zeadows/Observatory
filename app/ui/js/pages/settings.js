@@ -711,6 +711,23 @@ export function startSettings(settings) {
   syncAll(current());
   page.dataset.ready = 'true';
 
+  // S5: "Increase context" on the Chat page (a refused chat, the context banner) opens the
+  // context window of the chat's model here, where its memory fit check is shown.
+  window.addEventListener('observatory:open-setting', (e) => {
+    const { key, model } = e.detail ?? {};
+    const entry = fieldRows.get(key);
+    if (!entry) return;
+    navigate('settings', () => {
+      showTab('generation');
+      if (model && genSelect.value !== model && [...genSelect.options].some((o) => o.value === model)) {
+        genSelect.value = model;
+        genSelect.dispatchEvent(new Event('change'));
+      }
+      entry.row.scrollIntoView({ block: 'center' });
+      entry.input.focus();
+    });
+  });
+
   const go = (id, then) => () => {
     showTab(id);
     then?.();

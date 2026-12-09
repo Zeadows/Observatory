@@ -186,7 +186,8 @@ export function startTurns(ctx) {
       live: null, frame: 0, dirty: false, stopping: false, stopRequested: false, ended: false, saveTimer: 0,
     };
     turns.set(view, ctl);
-    ctl.live = view.startLive();
+    // S5: Cancel next to "Ollama is busy, retrying…" stops the turn like Stop does.
+    ctl.live = view.startLive({ onCancel: () => stop(view) });
     view.setBusy(true);
     ctx.renderStage();
     if (view === state.current) {

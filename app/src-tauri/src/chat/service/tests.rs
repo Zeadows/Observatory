@@ -808,6 +808,8 @@ fn history_follows_locals_rules() {
             ],
             "stream": true,
             "think": false,
+            // S5 (D14): Ollama refuses an over-long prompt instead of cutting it silently.
+            "truncate": false,
         })
     );
 
@@ -818,7 +820,7 @@ fn history_follows_locals_rules() {
     svc.send(None, "Hi", "llama3:8b", sink).unwrap();
     until_saved(&rx);
     let body = plain.chat_bodies().pop().unwrap();
-    assert_eq!(keys(&body), ["messages", "model", "stream"]);
+    assert_eq!(keys(&body), ["messages", "model", "stream", "truncate"]);
 }
 
 // ---- Settings in requests (LOCAL's resolveModel and makeRequest) -------------------------
@@ -954,7 +956,10 @@ fn an_empty_model_name_uses_the_default_model_from_settings() {
     assert_eq!(start["chat"]["model"], "plain:latest");
     assert_eq!(saved["message"]["model"], "plain:latest");
     assert_eq!(saved["message"]["think"], Value::Null, "cannot think");
-    assert_eq!(saved["message"]["stats"]["contextLimit"], Value::Null);
+    // S5: no num_ctx anywhere and nothing loaded: Ollama's default, never "unknown" and never
+    // the trained length.
+    assert_eq!(saved["message"]["stats"]["contextLimit"], 4096);
+    assert_eq!(saved["message"]["request"]["estimate"]["source"], "default");
     // A broken default is refused like any other bad name.
     settings_store(&svc)
         .update(|s| s.set("model", "../x"))

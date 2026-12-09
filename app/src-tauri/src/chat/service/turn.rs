@@ -1,21 +1,23 @@
 //! A running reply: `start`, the tool loop (ask, run read-only lookups or skill loads, ask
 //! again), the caps on tool calls and reply size, the stored stats, saving and the log line.
 
-use super::request::{chars_of_extra, chars_of_history, compose_system_prompt, developer_lines};
+use super::request::{Prepared, chars_of_extra};
 use super::{ChatService, Sink, TurnGuard, TurnPlan, ask, en_gb, js_len, message_json, summary_of};
 use crate::applog;
+use crate::chat::context::{self, Active};
 use crate::chat::request_record::{self, RequestRecord, Round};
 use crate::dev::tools::{self as dev_tools, js_slice};
+use crate::events::EventKind;
 use crate::permissions::engine::{
     CallFacts, TOOL_TIMEOUT, Verdict, call_scope, evaluate, verdict_json,
 };
 use crate::permissions::model::Decision;
 use crate::settings::service::Setup;
-use crate::skills::session::{LOAD_SKILL, MAX_LOADS_PER_REPLY, SkillSession, strip_slash};
-use crate::uploads::service::{self as upload_service};
+use crate::skills::session::{LOAD_SKILL, MAX_LOADS_PER_REPLY, SkillSession};
 use observatory_chats::{AssistantReply, JsonObject, JsonValue, Message, new_message_id, now_iso};
 use observatory_ollama::{
-    ChatEvent, FinishReason, HistoryMessage, MAX_REPLY_BYTES, OllamaError, TurnStats,
+    ChatEvent, ContextLimits, ErrorKind, FinishReason, HistoryMessage, MAX_REPLY_BYTES,
+    OllamaError, SummarySpan, TurnOutcome, TurnStats, overflow_detail,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -36,48 +38,21 @@ impl ChatService {
             user_message,
             replaced_id,
             mut skills,
+            limits,
         } = plan;
         let started_at = now_iso();
-        // The model's copy of the last user message loses its /name prefix (the saved one
-        // keeps it).
-        let mut model_copy = chat.clone();
-        if let Some(slash) = skills.slash.clone()
-            && let Some(last) = model_copy
-                .messages_mut()
-                .iter_mut()
-                .rev()
-                .find(|m| m.role() == "user")
-        {
-            let stripped = strip_slash(last.content(), &slash);
-            last.set_content(&stripped);
-        }
-        let history =
-            upload_service::expand_history(&self.uploads, &model_copy, setup.details.vision);
-
-        // Budget first: the chat so far, then /name's skill only if it fits.
-        let base_chars = chars_of_history(&history) + js_len(&compose_system_prompt(&setup, ""));
-        skills.place.chat_id = Some(chat.id().to_owned());
-        skills.fit_chat(base_chars); // a nearly full chat drops the skill list, then CORE
-        if let Some(slash) = skills.slash.clone() {
-            skills.load_by_slash(&slash.name);
-        }
-        let skill_block = skills.system_block();
-        let system_prompt = compose_system_prompt(&setup, &skill_block);
-
-        let mut parts = Vec::new();
-        if setup.developer {
-            parts.push((
-                "Developer mode".to_owned(),
-                js_len(&developer_lines(&setup.folders, setup.max_lookups)),
-            ));
-        }
-        parts.extend(skills.block_parts());
-        if !setup.system_prompt.is_empty() {
-            parts.push((
-                "Your custom instructions".to_owned(),
-                js_len(&setup.system_prompt),
-            ));
-        }
+        let Prepared {
+            history,
+            system_prompt,
+            base_chars,
+            parts,
+            active,
+            spans,
+        } = self.prepare(&chat, &setup, &mut skills, setup.details.vision);
+        let summaries: Vec<Value> = active.iter().map(Active::to_json).collect();
+        let mut described =
+            request_record::describe_messages(&chat, &history, &self.uploads, setup.details.vision);
+        request_record::mark_summarised(&mut described, &summaries);
         let record = RequestRecord {
             started_at: started_at.clone(),
             model: setup.details.name.clone(),
@@ -87,17 +62,13 @@ impl ChatService {
             system_text: system_prompt.clone(),
             system_parts: parts,
             system_note: skills.trimmed().map(str::to_owned),
-            messages: request_record::describe_messages(
-                &chat,
-                &history,
-                &self.uploads,
-                setup.details.vision,
-            ),
+            messages: described,
             // Stored instead of the list above, so the chat file grows linearly (S1a, F1).
-            history: Some(request_record::HistoryRef::of(&chat, &history)),
+            history: Some(request_record::HistoryRef::of(&chat, &history, &spans)),
             context_limit: setup.context_limit,
             vision: setup.details.vision,
             slash: skills.slash.as_ref().map(|s| s.name.clone()),
+            summaries,
             ..RequestRecord::default()
         };
         let dev = setup.developer;
@@ -113,10 +84,24 @@ impl ChatService {
             started_at,
             assistant_id: new_message_id(),
             request: Value::Null,
+            summaries: spans,
+            estimated_tokens: None,
         };
         // Built up front so a refused request fails before streaming.
-        run.request = Self::make_request(&run, &[], dev, skill_tool)?;
+        run.request = self.make_request(&run, &[], dev, skill_tool)?;
         run.record.note_tools(&run.request);
+        // S5: the pre-send estimate, kept with the record (the truncation check and the next
+        // reply's calibration read it).
+        let estimate = self.estimate_of(
+            &chat,
+            &run.history,
+            &run.request,
+            &active,
+            &run.setup,
+            limits,
+        );
+        run.estimated_tokens = estimate.get("tokens").and_then(Value::as_u64);
+        run.record.estimate = Some(estimate);
 
         let start = json!({
             "type": "start",
@@ -193,6 +178,8 @@ impl ChatService {
         let mut error: Option<String> = None;
         let mut final_reason = FinishReason::Completed;
         let mut final_stats = TurnStats::default();
+        // S5: the kind of failure the page can act on (a context overflow), with its detail.
+        let mut failure: Option<(&str, Value)> = None;
         let with_tools = run.request.get("tools").is_some();
         let max_lookups = usize::try_from(run.setup.max_lookups).unwrap_or(usize::MAX);
         // Security review 2026-12-09: every tool call counts, unknown and refused ones too.
@@ -212,9 +199,11 @@ impl ChatService {
                 ..Round::default()
             };
             let mut calls: Vec<(String, Value)> = Vec::new();
-            let outcome = self
-                .client
-                .stream_chat(&current, &cancel, &self.config, |event| match &event {
+            let outcome = self.provider.chat_stream(
+                &current,
+                &cancel,
+                &self.config,
+                &mut |event| match &event {
                     // One turn for the page, however many requests it takes.
                     ChatEvent::TurnStarted if round_no > 0 => {}
                     ChatEvent::TurnFinished { .. } => {}
@@ -229,7 +218,8 @@ impl ChatService {
                         }
                         sink(serde_json::to_value(&event).unwrap_or(Value::Null));
                     }
-                });
+                },
+            );
             self.log_turn(
                 &run.chat_id,
                 &run.setup.details.name,
@@ -239,6 +229,17 @@ impl ChatService {
             round.ms = millis(round_started);
             round.stats = Some(outcome.stats.clone());
             round.finish = Some(outcome.reason);
+            round.retries = outcome.retries.clone();
+            // S5: the event log, and the truncation backstop on the first request.
+            self.note_round(&run, &outcome);
+            if round_no == 0
+                && let Some(flag) = self.truncation_check(&run, &outcome)
+            {
+                run.record.possible_truncation = Some(flag);
+            }
+            if let Some(e) = &outcome.error {
+                failure = overflow_detail(e).map(|detail| ("context_overflow", detail));
+            }
             // Security review 2026-12-09: capped before anything is recorded or run.
             let dropped = limit_tool_calls(&mut calls, &mut calls_used, max_calls);
             round.tool_calls = calls
@@ -584,7 +585,7 @@ impl ChatService {
                 && lookups.len() < max_lookups
                 && self.read_still_granted(&run.chat_id);
             let skill_next = known_count > 0 && run.skills.can_offer_tool();
-            match Self::make_request(&run, &extra, dev_next, skill_next) {
+            match self.make_request(&run, &extra, dev_next, skill_next) {
                 Ok(next) => {
                     run.record.note_tools(&next);
                     current = next;
@@ -617,6 +618,20 @@ impl ChatService {
         let skills = run.skills;
         let skill_cost = (skills.active() || !skills.records.is_empty())
             .then(|| JsonValue::Object(skills.cost()));
+        let mut extra_stats = last_good
+            .as_ref()
+            .map(extra_stats_object)
+            .unwrap_or_default();
+        // S5: the reply's stats say when its prompt looked truncated (and by how much).
+        if let Some(flag) = &run.record.possible_truncation {
+            extra_stats.insert("possibleTruncation", JsonValue::from(flag.clone()));
+        }
+        if stopped {
+            self.events.record(
+                EventKind::Cancellation,
+                format!("A reply from {} was stopped", details.name),
+            );
+        }
         let mut message = Message::assistant(AssistantReply {
             id: run.assistant_id,
             content,
@@ -632,15 +647,17 @@ impl ChatService {
             error,
             stats: last_good.as_ref().map(stats_object),
             context_limit: setup.context_limit,
-            extra_stats: last_good
-                .as_ref()
-                .map(extra_stats_object)
-                .unwrap_or_default(),
+            extra_stats,
             developer: setup.developer,
             lookups,
             skills: skills.records.into_iter().map(JsonValue::Object).collect(),
             skill_cost,
         });
+        // S5: what the page needs to offer the overflow actions (additive keys).
+        if let Some((kind, detail)) = failure {
+            message.set("errorKind", kind);
+            message.set("errorDetail", JsonValue::from(detail));
+        }
         // The compact record (S1a): "What was sent" rebuilds the message list on demand.
         message.set("request", JsonValue::from(run.record.to_stored_value()));
         let to_save = message.clone();
@@ -754,6 +771,19 @@ impl ChatService {
             extra.push(("timedOut", Value::Bool(true)));
         }
         round.permissions.push(verdict_json(verdict, &extra));
+        // The event log (no content): the tool's name only when it is a plain identifier,
+        // because a model can put anything in a tool call's name.
+        self.events.record(
+            EventKind::PermissionDecision,
+            format!(
+                "{} {} under the {} profile ({}{})",
+                decision_word(verdict.decision),
+                event_tool_name(tool),
+                verdict.profile.id(),
+                verdict.rule,
+                if timed_out { ", timed out" } else { "" }
+            ),
+        );
         if let Some(log) = &self.log {
             let mut fields: Vec<(&str, applog::Value)> = vec![
                 ("chat", chat_id.into()),
@@ -771,6 +801,28 @@ impl ChatService {
             }
             log.info("permissions", "decision", &fields);
         }
+    }
+}
+
+/// "Allowed", "Asked about", "Denied" for the event log.
+fn decision_word(d: Decision) -> &'static str {
+    match d {
+        Decision::Allow => "Allowed",
+        Decision::Ask => "Asked about",
+        Decision::Deny => "Denied",
+    }
+}
+
+/// A tool's name as the event log may show it: a plain identifier (letters, digits, `_`, at
+/// most 40 characters), otherwise "a tool with an unusual name".
+pub(super) fn event_tool_name(tool: &str) -> String {
+    let plain = !tool.is_empty()
+        && tool.len() <= 40
+        && tool.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if plain {
+        tool.to_owned()
+    } else {
+        "a tool with an unusual name".to_owned()
     }
 }
 
@@ -841,6 +893,163 @@ pub(super) struct TurnRun {
     pub(super) assistant_id: String,
     /// The first request (built before `start`, so a refused one fails first).
     pub(super) request: Value,
+    /// S5: summaries sent in place of the messages they cover.
+    pub(super) summaries: Vec<SummarySpan>,
+    /// S5: the pre-send estimate of the first request, in tokens.
+    pub(super) estimated_tokens: Option<u64>,
+}
+
+impl ChatService {
+    /// S5: the event log's view of one finished request (no content: model names, timings,
+    /// counts and error kinds only).
+    fn note_round(&self, run: &TurnRun, outcome: &TurnOutcome) {
+        let model = &run.setup.details.name;
+        for r in &outcome.retries {
+            self.events.record(
+                EventKind::Retry,
+                format!(
+                    "Attempt {} for {model} failed ({}); retried after {:.1} s",
+                    r.attempt,
+                    retry_reason(&r.error),
+                    r.waited_ms as f64 / 1000.0
+                ),
+            );
+        }
+        if let Some(ms) = outcome
+            .stats
+            .load_ms
+            .filter(|ms| *ms >= MODEL_LOAD_EVENT_MS)
+        {
+            self.events.record(
+                EventKind::ModelLoad,
+                format!(
+                    "{model} was loaded for a reply ({:.1} s)",
+                    ms as f64 / 1000.0
+                ),
+            );
+        }
+        match outcome.error.as_ref().map(|e| e.kind) {
+            Some(ErrorKind::ContextOverflow { needed, available }) => {
+                let n = |v: Option<u64>| v.map_or_else(|| "?".to_owned(), en_gb);
+                self.events.record(
+                    EventKind::ContextOverflow,
+                    format!(
+                        "Ollama refused a request to {model}: about {} tokens for a context of {}",
+                        n(needed),
+                        n(available)
+                    ),
+                );
+            }
+            Some(kind) => {
+                self.events.record(
+                    EventKind::Error,
+                    format!("A reply from {model} failed ({})", error_kind_text(kind)),
+                );
+            }
+            None => {}
+        }
+    }
+
+    /// S5: `{estimated, evaluated, gapPct}` when Ollama evaluated far fewer prompt tokens than
+    /// the pre-send estimate (the backstop for an Ollama that ignores `truncate: false`).
+    fn truncation_check(&self, run: &TurnRun, outcome: &TurnOutcome) -> Option<Value> {
+        let estimated = run.estimated_tokens?;
+        let evaluated = outcome.stats.prompt_tokens?;
+        if !context::possible_truncation(estimated, evaluated, self.policy) {
+            return None;
+        }
+        self.events.record(
+            EventKind::PossibleTruncation,
+            format!(
+                "{} evaluated {} prompt tokens where about {} were estimated: part of the prompt may be missing",
+                run.setup.details.name,
+                en_gb(evaluated),
+                en_gb(estimated)
+            ),
+        );
+        Some(json!({
+            "estimated": estimated,
+            "evaluated": evaluated,
+            "gapPct": self.policy.truncation_gap_pct,
+        }))
+    }
+
+    /// S5: the pre-send estimate of `request` for `chat` (as sent: `history` with `active`
+    /// summaries), with the effective context and the reply allowance. Labelled an estimate.
+    pub(super) fn estimate_of(
+        &self,
+        chat: &observatory_chats::Chat,
+        history: &[HistoryMessage],
+        request: &Value,
+        active: &[Active],
+        setup: &Setup,
+        limits: ContextLimits,
+    ) -> Value {
+        let spans = context::spans(active);
+        let summary_chars: usize = spans.iter().map(|s| js_len(&s.message_text())).sum();
+        let measured = context::measure(
+            request,
+            context::attachment_chars(chat, history, &spans),
+            summary_chars,
+        );
+        let calibration = context::calibration(chat);
+        let tokens = measured.tokens(calibration);
+        let reserve = context::reserve_tokens(&setup.options, limits.effective, self.policy);
+        json!({
+            "tokens": tokens,
+            "chars": measured.chars(),
+            "fixedTokens": measured.fixed_tokens(),
+            "parts": measured.to_json(),
+            "method": calibration.method,
+            "charsPerToken": js_number((calibration.chars_per_token * 100.0).round() / 100.0),
+            "reserve": reserve,
+            "effective": limits.effective,
+            "source": limits.source,
+            "trained": limits.trained,
+            "level": context::level(tokens, reserve, limits.effective, self.policy),
+        })
+    }
+}
+
+/// A number as JavaScript writes it: whole numbers without a fraction, so the `saved` event
+/// and the message read back from disk are the same value.
+fn js_number(n: f64) -> Value {
+    if n.fract() == 0.0 && (0.0..1e15).contains(&n) {
+        json!(n as u64)
+    } else {
+        json!(n)
+    }
+}
+
+/// Ollama's `load_duration` from which a reply counts as having loaded the model (a warm model
+/// reports a few milliseconds).
+const MODEL_LOAD_EVENT_MS: u64 = 1000;
+
+/// A retried error in a few words (the event log never quotes an error's own text).
+fn retry_reason(error: &str) -> &'static str {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("not running") {
+        "Ollama not answering"
+    } else if lower.contains("too long") || lower.contains("in time") {
+        "no answer in time"
+    } else {
+        "Ollama busy"
+    }
+}
+
+/// An error kind in a few words, for the event log.
+fn error_kind_text(kind: ErrorKind) -> String {
+    match kind {
+        ErrorKind::NotRunning => "Ollama not running".to_owned(),
+        ErrorKind::Timeout => "timed out".to_owned(),
+        ErrorKind::Http(status) => format!("Ollama answered HTTP {status}"),
+        ErrorKind::Protocol => "unreadable reply".to_owned(),
+        ErrorKind::Cloud => "cloud model refused".to_owned(),
+        ErrorKind::NotLoopback => "address refused".to_owned(),
+        ErrorKind::Cancelled => "cancelled".to_owned(),
+        ErrorKind::ContextOverflow { .. } => "context overflow".to_owned(),
+        ErrorKind::Io => "connection problem".to_owned(),
+    }
 }
 
 /// What `load_skill` answers when it was not offered in the request the model answered.
@@ -988,10 +1197,19 @@ pub fn extra_stats_object(stats: &TurnStats) -> JsonObject {
 
 /// The stored error for a failed reply, with LOCAL's wording for an over-long chat.
 pub(super) fn failure_text(error: Option<&OllamaError>, context_limit: Option<u64>) -> String {
+    // S5: a typed overflow carries its plain-English text and token counts. Without counts
+    // (Ollama's older wording) LOCAL's text below is kept.
+    if let Some(e) = error
+        && let ErrorKind::ContextOverflow { needed, available } = e.kind
+        && (needed.is_some() || available.is_some())
+    {
+        return e.message.clone();
+    }
     let message = error.map(|e| e.message.as_str()).unwrap_or_default();
     if message
         .to_lowercase()
         .contains("longer than the context length")
+        || error.is_some_and(|e| matches!(e.kind, ErrorKind::ContextOverflow { .. }))
     {
         let limit = context_limit
             .map(|n| format!(" ({} tokens)", en_gb(n)))

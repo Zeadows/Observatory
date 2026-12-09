@@ -15,8 +15,12 @@
 //! **Images are never copied.** Each base64 image in the body is replaced by a placeholder
 //! such as `"<image: photo.png, 123 KiB>"` before the text leaves Rust, so the page and the
 //! clipboard never see image data.
+//!
+//! **Summaries (S5).** The record keeps each summary that was sent, with its text and the
+//! messages it stood for, so the body is rebuilt exactly as sent even after the summary was
+//! removed (undo); the covered messages are listed as "not sent".
 
-use crate::chat::request_record::{describe_messages, fingerprint};
+use crate::chat::request_record::{describe_messages, fingerprint_with, mark_summarised, spans_of};
 use crate::chat::service::{en_gb, js_len};
 use crate::dev::tools::js_slice;
 use crate::skills::session::{Slash, strip_slash};
@@ -126,12 +130,23 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
         .iter()
         .map(|m| image_names(m, uploads))
         .collect();
+    // S5: the summaries this request sent in place of older messages.
+    let summaries: Vec<Value> = record
+        .get("summaries")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let spans = spans_of(&summaries);
     // Records since S1a keep a fingerprint instead of the list (request_record.rs): the list
     // is rebuilt here and checked against it. Older records keep their own list.
     let compact = record.get("history").is_some_and(Value::is_object);
     let messages = if compact {
-        check_history(&record, &model_copy, &history, &mut notes);
-        listed_messages(&record, &before, &history, uploads, vision.unwrap_or(true))
+        check_history(&record, &model_copy, &history, &spans, &mut notes);
+        let mut list = listed_messages(&record, &before, &history, uploads, vision.unwrap_or(true));
+        if let Some(list) = list.as_array_mut() {
+            mark_summarised(list, &summaries);
+        }
+        list
     } else {
         check_messages(&record, &model_copy, &history, &mut notes);
         record
@@ -167,8 +182,15 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
     // `names` is shifted by one when a system message leads.
     let lead = usize::from(!system_text.trim().is_empty());
     let mut shifted: Vec<Vec<String>> = vec![Vec::new(); lead];
-    // build_chat_request drops empty assistant turns and other roles; keep names aligned.
-    for (n, h) in names.iter().zip(&history) {
+    // build_chat_request drops empty assistant turns and other roles, and sends one message
+    // per summary in place of the ones it covers (S5); keep names aligned.
+    for (i, (n, h)) in names.iter().zip(&history).enumerate() {
+        if let Some(span) = spans.iter().find(|s| s.first <= i && i <= s.last) {
+            if i == span.first {
+                shifted.push(Vec::new());
+            }
+            continue;
+        }
         match h.role.as_str() {
             "user" => shifted.push(n.clone()),
             "assistant" if !h.content.is_empty() => shifted.push(Vec::new()),
@@ -222,6 +244,7 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
             options: options.clone(),
             tools,
             extra_messages,
+            summaries: spans.clone(),
         });
         images_hidden += hide_images(&mut body, &shifted);
         let json = serde_json::to_string_pretty(&body).unwrap_or_default();
@@ -252,6 +275,7 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
         "messages": messages,
         "messagesLeftOut": if compact { 0 } else { record.get("messagesLeftOut").and_then(Value::as_u64).unwrap_or(0) },
         "messagesFrom": if compact { "rebuilt" } else { "stored" },
+        "summaries": summaries,
     }))
 }
 
@@ -288,7 +312,13 @@ fn listed_messages(
 }
 
 /// Checks the rebuilt conversation against a compact record's count and fingerprint.
-fn check_history(record: &Value, chat: &Chat, history: &[HistoryMessage], notes: &mut Vec<String>) {
+fn check_history(
+    record: &Value,
+    chat: &Chat,
+    history: &[HistoryMessage],
+    spans: &[observatory_ollama::SummarySpan],
+    notes: &mut Vec<String>,
+) {
     let count = record
         .pointer("/history/count")
         .and_then(Value::as_u64)
@@ -308,7 +338,7 @@ fn check_history(record: &Value, chat: &Chat, history: &[HistoryMessage], notes:
         return;
     }
     let kept = text(record.get("history").unwrap_or(&Value::Null), "fingerprint");
-    if kept != Some(fingerprint(chat.messages(), history).as_str()) {
+    if kept != Some(fingerprint_with(chat.messages(), history, spans).as_str()) {
         notes.push(
             "The conversation before this reply has changed since it was sent (a message was changed, or an attached file changed or went), so the conversation shown may not be exactly what was sent."
                 .to_owned(),

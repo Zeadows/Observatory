@@ -12,6 +12,8 @@ import { openSentView } from './sentview.js';
 import { isSendKey } from '../settings/interfacefmt.js';
 import { sendKeyNow } from '../settings/interface.js';
 import { setHidden } from '../dom.js';
+import { OVERFLOW_ACTIONS, overflowLine } from './estimatefmt.js';
+import { activeSummaries, activeKey, dividerText } from './compactfmt.js';
 
 /** Outline icons for the chat page (24 × 24 paths, LOCAL's set). */
 export const CHAT_ICONS = {
@@ -96,7 +98,8 @@ function typingDots() {
  * is called at most once per animation frame by the page.
  */
 export class LiveReply {
-  constructor() {
+  /** `onCancel()`: the Cancel button shown while the core waits to retry (S5, D16). */
+  constructor({ onCancel = null } = {}) {
     this.el = document.createElement('article');
     this.el.className = 'msg msg-assistant is-live';
     this.reasoning = reasoningBlock(true);
@@ -110,7 +113,13 @@ export class LiveReply {
     this.dots = typingDots();
     this.note = document.createElement('span');
     this.note.className = 'msg-meta live-note';
-    this.status.append(this.dots, this.note);
+    this.cancel = document.createElement('button');
+    this.cancel.type = 'button';
+    this.cancel.className = 'btn btn-small live-cancel';
+    this.cancel.textContent = 'Cancel';
+    this.cancel.hidden = true;
+    this.cancel.addEventListener('click', () => onCancel?.());
+    this.status.append(this.dots, this.note, this.cancel);
     this.chips = new LiveChips(); // skills loaded and lookups made while it writes (2d-3/4)
     this.el.append(this.reasoning.details, this.chips.el, this.body, this.status);
     this.collapsed = false;
@@ -142,12 +151,15 @@ export class LiveReply {
     // The dots stay while anything can still arrive, so a pause never looks like the end.
     setHidden(this.dots, stopping);
     this.el.classList.toggle('has-notice', Boolean(turn.notice));
+    // S5: "Ollama is busy, retrying (2 of 3)…" comes with Cancel (Stop works as well).
+    setHidden(this.cancel, !(turn.notice && turn.retries?.length && !stopping));
   }
 }
 
 /**
  * A chat's messages. `handlers`: { copy(text, button), edit(view, msg), regenerate(view),
- * retry(view), fileChip(meta) → element }. `chat` is the stored Chat (LOCAL v1); this view
+ * retry(view), fileChip(meta) → element, overflow(view, actionId), summaryView(view, active),
+ * summaryUndo(view, active) }. `chat` is the stored Chat (LOCAL v1); this view
  * keeps chat.messages in step with what it shows.
  */
 export class ChatView {
@@ -175,8 +187,68 @@ export class ChatView {
     this.retryRow.hidden = true;
     this.el.append(this.retryRow);
     this.waitingRow = null; // "a reply is still being written" (one this page did not start)
+    this.dividers = new Map(); // S5: summary key → the line above the messages it replaces
     for (const msg of chat.messages ?? []) this.#push(msg);
     this.refresh();
+  }
+
+  /** S5: the summaries applied now ([{ summary, first, last }], see compactfmt.js). */
+  get activeSummaries() {
+    return activeSummaries(this.chat);
+  }
+
+  /** S5: replaces the chat's stored summaries (after a save or an undo) and redraws the marks. */
+  setSummaries(list) {
+    if (Array.isArray(list) && list.length) this.chat.summaries = list;
+    else delete this.chat.summaries;
+    this.refresh();
+  }
+
+  /**
+   * S5: marks the messages a summary is sent in place of, with a line above them (View, Undo).
+   * Dividers are kept per summary and only moved or removed; rows only toggle a class.
+   */
+  #syncSummaries() {
+    const active = activeSummaries(this.chat);
+    const want = new Map(active.map((a) => [activeKey([a]), a]));
+    for (const [key, d] of this.dividers) {
+      if (!want.has(key)) {
+        d.el.remove();
+        this.dividers.delete(key);
+      }
+    }
+    for (const [key, a] of want) {
+      let d = this.dividers.get(key);
+      if (!d) {
+        d = this.#divider(a);
+        this.dividers.set(key, d);
+      }
+      setHidden(d.undo, Boolean(this.busy || this.readOnly));
+      const at = this.rows[a.first]?.el;
+      if (at && at.previousSibling !== d.el) this.el.insertBefore(d.el, at);
+    }
+    this.rows.forEach((row, i) => {
+      row.el.classList.toggle('is-summarised', active.some((a) => a.first <= i && i <= a.last));
+    });
+  }
+
+  #divider(a) {
+    const el = div('msg-summary-line');
+    el.setAttribute('role', 'note');
+    const text = div('msg-summary-text', dividerText(a));
+    const view = document.createElement('button');
+    view.type = 'button';
+    view.className = 'btn btn-small';
+    view.textContent = 'View summary';
+    view.addEventListener('click', () => this.handlers.summaryView?.(this, a));
+    const undo = document.createElement('button');
+    undo.type = 'button';
+    undo.className = 'btn btn-small';
+    undo.textContent = 'Undo';
+    undo.title = 'Send the original messages again instead of the summary';
+    undo.addEventListener('click', () => this.handlers.summaryUndo?.(this, a));
+    el.append(chatIcon('file'), text, view, undo);
+    return { el, undo };
   }
 
   get isEmpty() {
@@ -276,13 +348,50 @@ export class ChatView {
     } else if (msg.stopped) {
       status.append(div('tag', msg.content ? 'Stopped' : 'Stopped before it answered'));
     }
+    // S5: Ollama evaluated far fewer tokens than estimated, so part of the prompt may be missing.
+    if (msg.stats?.possibleTruncation) {
+      const tag = div('tag tag-warn', 'Possible truncation: see What was sent');
+      tag.title = 'Ollama read far fewer tokens than Observatory estimated for this request. Part of it may have been left out.';
+      status.append(tag);
+    }
+    let fixes = null;
+    let retry = null;
     if (msg.error) {
       const err = div('msg-error');
       err.setAttribute('role', 'alert');
+      const text = div('msg-error-text');
       const t = document.createElement('span');
       t.textContent = msg.error;
-      err.append(chatIcon('alert', 'md'), t);
+      text.append(t);
+      if (msg.errorKind === 'context_overflow') {
+        // S5: Ollama refused a chat too long for the model's memory; nothing was cut.
+        err.classList.add('is-overflow');
+        // The core's own wording already gives the numbers; the short line is for older wording.
+        if (!/Nothing was cut/i.test(msg.error)) text.append(div('msg-error-detail', overflowLine(msg.errorDetail)));
+        fixes = div('msg-error-actions');
+        for (const a of OVERFLOW_ACTIONS) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'btn btn-small';
+          b.dataset.action = a.id;
+          b.textContent = a.label;
+          b.addEventListener('click', () => this.handlers.overflow?.(this, a.id));
+          fixes.append(b);
+        }
+        text.append(fixes);
+      }
+      err.append(chatIcon('alert', 'md'), text);
       status.append(err);
+    }
+    if (msg.error || msg.interrupted) {
+      // S5 (D16): sends the same question again; the failed reply is replaced, never repeated.
+      retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'btn btn-small msg-retry-btn';
+      retry.append(chatIcon('refresh'), document.createTextNode('Retry'));
+      retry.title = 'Ask again: your message is sent once more, without adding a copy of it';
+      retry.addEventListener('click', () => this.handlers.regenerate(this));
+      status.append(retry);
     }
     if (status.childElementCount) el.append(status);
 
@@ -305,7 +414,7 @@ export class ChatView {
       actions.append(meta);
     }
     el.append(actions);
-    return { msg, el, regen };
+    return { msg, el, regen, retry, fixes };
   }
 
   /** Shows Edit / Regenerate / Get a reply only where LOCAL allows them. */
@@ -319,8 +428,11 @@ export class ChatView {
       // Edit needs a stored id (not the optimistic copy) and the last question.
       setHidden(row.edit, !(idle && i === lastUser && !row.msg.pending));
       setHidden(row.regen, !(idle && i === lastIdx && this.chat.id));
+      setHidden(row.retry, !(idle && i === lastIdx && this.chat.id));
+      setHidden(row.fixes, !(idle && i === lastIdx && this.chat.id));
       row.el.classList.toggle('is-last', i === lastIdx);
     });
+    this.#syncSummaries();
     setHidden(this.retryRow, !(idle && msgs[lastIdx]?.role === 'user' && !msgs[lastIdx].pending && this.chat.id));
   }
 
@@ -384,8 +496,8 @@ export class ChatView {
     for (const msg of messages) this.append(msg);
   }
 
-  startLive() {
-    this.live = new LiveReply();
+  startLive(options) {
+    this.live = new LiveReply(options);
     this.liveEl = this.live.el;
     this.el.insertBefore(this.liveEl, this.retryRow);
     return this.live;

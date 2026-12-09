@@ -84,12 +84,22 @@ export function openSentView(msg, { requestBody = null } = {}) {
     const n = el('p', 'set-note set-note-warn', `${view.trimmed} The reply itself is complete.`);
     body.append(n);
   }
+  if (view.truncation) {
+    const n = el('p', 'set-note set-note-warn sent-truncation', view.truncation);
+    n.setAttribute('role', 'note');
+    body.append(n);
+  }
 
   const overview = section(body, 'Overview');
   facts(overview, view.summary);
   overview.append(el('p', 'sent-sub', view.options.length
     ? `Options: ${view.options.join(' · ')}`
     : 'Options: none sent, so the model used its own settings.'));
+  if (view.estimate.length) {
+    // S5: the estimate made before sending, next to what Ollama counted.
+    const ctxSection = section(body, 'Context', 'Checked before sending. Observatory asks Ollama to refuse a request that does not fit instead of cutting it.');
+    facts(ctxSection, view.estimate);
+  }
 
   if (view.system) {
     const sys = section(body, 'System prompt', view.system.text
@@ -120,6 +130,11 @@ export function openSentView(msg, { requestBody = null } = {}) {
   const ms = section(body, 'Messages', view.messagesLeftOut
     ? leftOutText(view.messagesLeftOut)
     : 'The chat so far, oldest first. Earlier reasoning is never sent again.');
+  // S5: summaries the owner saved, sent in place of the messages they cover (marked below).
+  for (const sm of view.summaries) {
+    ms.append(el('p', 'sent-sub sent-summary', sm.line));
+    if (sm.text) ms.append(details('Show the summary as sent', pre(sm.text)));
+  }
   const list = el('ol', 'sent-messages');
   const fillMessages = (messages) => {
     list.replaceChildren();
@@ -188,10 +203,16 @@ export function openSentView(msg, { requestBody = null } = {}) {
     if (r.finish) head.append(el('span', 'tag', r.finish));
     box.append(head);
     for (const line of r.lines) box.append(el('p', 'sent-detail', line));
+    for (const line of r.retries) box.append(el('p', 'sent-detail sent-retry', line));
     if (r.cameBack.length) {
       const back = el('div', 'sent-back');
       back.append(el('p', 'sent-back-title', 'What came back'));
-      facts(back, r.cameBack);
+      if (r.cameBackCounts.length) facts(back, r.cameBackCounts);
+      if (r.timeline.length) {
+        // S5: each step says whether it was measured or worked out from the others.
+        back.append(el('p', 'sent-back-title', 'Timeline'));
+        facts(back, r.timeline.map((t) => [t.label, `${t.value} · ${t.how}`]));
+      }
       box.append(back);
     } else if (r.timing) {
       box.append(el('p', 'sent-detail num', r.timing));

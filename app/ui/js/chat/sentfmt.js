@@ -67,6 +67,92 @@ export function cameBackRows(r) {
   return rows;
 }
 
+const num = (v) => typeof v === 'number' && Number.isFinite(v);
+
+/**
+ * S5: the request's timeline, each step labelled 'measured' (Ollama's own timings, or the
+ * app's clock for the first word and the round trip) or 'estimated' (worked out from the others
+ * when Ollama did not report it). [{ label, value, how }].
+ */
+export function timelineRows(r) {
+  const rows = [];
+  const add = (label, ms, how) => { if (num(ms) && ms >= 0) rows.push({ label, value: msText(ms), how }); };
+  const waited = (r.retries ?? []).reduce((t, x) => t + (num(x.waitedMs) ? x.waitedMs : 0), 0);
+  if (waited) add('Waiting to retry', waited, 'measured');
+  if (num(r.loadMs) && r.loadMs > 0) add('Loading the model', r.loadMs, 'measured');
+  let promptMs = r.promptEvalMs;
+  let promptHow = 'measured';
+  if (!num(promptMs) && num(r.ollamaTotalMs) && num(r.evalMs)) {
+    promptMs = Math.max(0, r.ollamaTotalMs - (r.loadMs || 0) - r.evalMs);
+    promptHow = 'estimated';
+  }
+  add('Reading the prompt', promptMs, promptHow);
+  if (num(r.firstTokenMs)) add('First word after', r.firstTokenMs, 'measured');
+  else if (num(promptMs)) add('First word after', (r.loadMs || 0) + promptMs + waited, 'estimated');
+  add('Writing the reply', r.evalMs, 'measured');
+  add('Ollama’s total', r.ollamaTotalMs, 'measured');
+  add('Round trip', r.ms, 'measured');
+  return rows;
+}
+
+/**
+ * S5 (D16): the attempts behind one request when Ollama was busy or not answering at first.
+ * Retries only happen before anything arrived, so no text or tool call is ever repeated.
+ */
+export function retryLines(r) {
+  const list = Array.isArray(r?.retries) ? r.retries : [];
+  if (!list.length) return [];
+  const lines = list.map((x) => `Attempt ${x.attempt ?? '?'} did not start (${x.error || 'Ollama did not answer'})`
+    + `${num(x.waitedMs) && x.waitedMs > 0 ? `; tried again after ${msText(x.waitedMs)}` : ''}.`);
+  lines.push(`Attempt ${list.length + 1} ${r.finish === 'failed' ? 'failed as well; Observatory stopped trying' : 'went through'}.`);
+  return lines;
+}
+
+/** Where the effective context came from (estimatefmt.js SOURCE_TEXT, shorter). */
+const SOURCE_SHORT = {
+  option: 'set in Settings',
+  model: 'the model’s own setting',
+  loaded: 'as Ollama loaded the model',
+  default: 'Ollama’s default',
+};
+
+/**
+ * S5: the estimate made before sending against what Ollama counted: [label, value] pairs.
+ * `promptTokens` is the first request's real count (or null).
+ */
+export function estimateRows(est, promptTokens) {
+  if (!est || typeof est !== 'object' || !num(est.tokens)) return [];
+  const rows = [];
+  const method = est.method === 'calibrated' ? 'calibrated from the previous reply' : 'about 4 characters per token';
+  rows.push(['Estimated before sending', `about ${fmt(est.tokens)} tokens (${method})`]);
+  if (num(promptTokens)) rows.push(['Counted by Ollama', `${fmt(promptTokens)} tokens`]);
+  if (num(est.reserve)) rows.push(['Kept for the reply', `${fmt(est.reserve)} tokens`]);
+  if (num(est.effective)) {
+    const trained = num(est.trained) && est.trained > est.effective ? `; the model supports up to ${fmt(est.trained)}` : '';
+    rows.push(['Context', `${fmt(est.effective)} tokens (${SOURCE_SHORT[est.source] ?? 'source unknown'}${trained})`]);
+  }
+  return rows;
+}
+
+/** S5: the warning when Ollama read far fewer tokens than estimated, or null. */
+export function truncationText(flag) {
+  if (!flag || typeof flag !== 'object') return null;
+  return `Possible truncation: Ollama read ${fmt(flag.evaluated)} tokens, far fewer than the ${fmt(flag.estimated)} estimated `
+    + 'before sending. Part of this request may have been left out (cut from the start). Check the context size in Settings.';
+}
+
+/** S5: the summaries sent in place of older messages: [{ line, text }]. */
+export function summaryLines(list) {
+  return (Array.isArray(list) ? list : []).filter((s) => s && typeof s === 'object').map((s) => {
+    const n = num(s.count) ? s.count : (num(s.lastIndex) && num(s.firstIndex) ? s.lastIndex - s.firstIndex + 1 : null);
+    return {
+      line: `Summary of messages ${num(s.firstIndex) ? s.firstIndex + 1 : '?'}–${num(s.lastIndex) ? s.lastIndex + 1 : '?'}`
+        + ` sent instead of ${n === null ? 'the originals' : `those ${fmt(n)} messages`} · ${charsText(s.chars ?? (s.text ?? '').length)}`,
+      text: typeof s.text === 'string' ? s.text : '',
+    };
+  });
+}
+
 /** The header facts: [label, value] pairs. */
 export function summaryRows(req) {
   const rows = [['Model', req.model || '?']];
@@ -137,7 +223,12 @@ export function roundView(r, i, total) {
       skill: x.skill ?? null,
     };
   });
+  const timeKeys = new Set(['Reading the prompt', 'Writing the reply', 'Loading the model', 'Ollama’s total', 'Round trip', 'First word after']);
   return {
+    // S5: tokens and done reason here; the timings go in `timeline`, labelled measured or estimated.
+    cameBackCounts: cameBackRows(r).filter(([k]) => !timeKeys.has(k)),
+    timeline: timelineRows(r),
+    retries: retryLines(r),
     title: total > 1 ? `Request ${i + 1} of ${total}` : 'The request',
     finish: r.finish === 'completed' && calls.length ? 'asked for tools' : FINISH[r.finish] || r.finish || '',
     lines,
@@ -186,5 +277,9 @@ export function sentView(req) {
     messageCount: typeof req.history?.count === 'number' ? req.history.count : null,
     rounds: rounds.map((r, i) => roundView(r, i, rounds.length)),
     trimmed: req.trimmed ?? null,
+    // S5
+    estimate: estimateRows(req.estimate, rounds[0]?.promptTokens ?? null),
+    truncation: truncationText(req.possibleTruncation),
+    summaries: summaryLines(req.summaries),
   };
 }

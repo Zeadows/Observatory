@@ -971,3 +971,133 @@ uses it yet (subagents are not built).
 - "What was sent" lists each round's permission decisions.
 - Modules: `chat/permfmt.js` (pure), `chat/permpicker.js`, `settings/permrules.js`.
 - Preview flags: `+rules`, `+picker`, `+noconfirm`.
+
+## Stage S5: context and inference reliability (added 2026-12-09)
+
+Review stage S5 (decisions D15, D16, D21; evidence in `09-d14`). Rust: `crates/observatory-ollama`
+(`provider.rs`, `chat.rs`, `error.rs`, `http.rs`), `app/src-tauri/src/chat/context.rs`,
+`chat/service/compact.rs`, `src/events.rs`. No new crates. LOCAL v1 stays compatible: the only
+new chat key is the additive `summaries`, and removing the last summary deletes the key again.
+
+### Never truncate silently
+
+- Every `/api/chat` body has `"truncate": false` (also the side chat and summaries). Ollama
+  0.40.21 then answers a request that does not fit with HTTP 400 `{"error":"request (N tokens)
+  exceeds the available context size (M tokens), try increasing it"}` instead of dropping the
+  oldest messages.
+- That answer (and Ollama's older "longer than the context length" wording, also as a stream
+  error line) becomes `ErrorKind::ContextOverflow { needed, available }` with the message "This
+  chat no longer fits the model's memory. It needs about N tokens and the model has room for M.
+  Nothing was cut or lost: Ollama refused the request instead. …". It is never retried.
+- Stream: the `error` event gains `overflow: { needed, available }` (absent otherwise). The
+  stored reply gains `errorKind: "context_overflow"` and `errorDetail: { needed, available }`.
+- Backstop: if the first request's `prompt_eval_count` is more than `truncation_gap_pct` (30, in
+  `ContextPolicy`; 100 or more turns it off) below the pre-send estimate, the reply's stats get
+  `possibleTruncation: { estimated, evaluated }` and its record gets `possibleTruncation`.
+
+### Effective context
+
+`provider::effective_context`: `options.num_ctx` (Settings or a model card) → the model's own
+`num_ctx` (`/api/show` parameters) → `context_length` of the loaded model (`/api/ps`, asked only
+when nothing above set it) → Ollama's default 4096. The trained length (`model_info
+*.context_length`) is reported as `trained` and never used as the limit. Every reply's
+`stats.contextLimit` is now set (it was null when nothing set `num_ctx`).
+
+### Commands (added)
+
+| Command | Args | Returns | Errors |
+|---|---|---|---|
+| `chat_estimate` | `{ chatId: string \| null, model, draft?, attachments?: uploadId[] }` | `{ model, estimate, summaries: Active[], excluded, messages, lastReply, warnPct }` | model unknown, chat not found, draft too long |
+| `chat_summarise` | `{ chatId, firstId, lastId, model }` | `{ text, firstId, lastId, firstIndex, lastIndex, count, model, instructions, promptTokens, outputTokens, truncatedReply, effective }`; nothing saved | not whole turns, overlaps a summary, busy chat, stopped, overflow ("Pick fewer messages"), empty summary |
+| `chat_summary_save` | `{ chatId, firstId, lastId, text, model }` | `{ summaries: stored[], active: Active[] }` | empty or over 20,000 characters, not whole turns, overlap, read-only chat |
+| `chat_summary_remove` | `{ chatId, summaryId }` | `{ summaries, active }` | unknown summary, read-only chat |
+| `diag_events` | `{ since?: seq }` | `{ events: [{ seq, at, kind, text }], dropped, capacity }` | none |
+
+`estimate` is `{ tokens, chars, fixedTokens, parts: { system, tools, history, attachments,
+summaries, draft, messages, images }, method: "calibrated" | "chars", charsPerToken, reserve,
+effective, source: "option" | "model" | "loaded" | "default", trained, level: "ok" | "warn" |
+"over" }`. Parts are characters. Tokens: characters ÷ `charsPerToken` (calibrated from the last
+reply's `prompt_eval_count`, clamped 1–8, else 4) + 768 per image + 4 per message. `reserve`:
+`num_predict` (at most half the context) else 1024 (at most a quarter). `level`: over when
+tokens + reserve > effective, warn from `warnPct` (85). `chat_estimate` never sends to the model
+and never writes the skills audit. `chat_summarise` claims the chat, so `chat_stop` cancels it.
+
+### Summaries (derived context, D15)
+
+Stored in the chat as `summaries: [{ id, firstId, lastId, ids: [...], text, model, createdAt,
+chars }]`. A summary applies only while its `ids` are still in the chat, contiguous and in order,
+and it overlaps no earlier one (else the originals are sent; the entry is kept). A range must
+start at a user message and end at an assistant message. Requests send, in place of the covered
+messages, one user message: `[Summary of earlier messages X–Y of this chat, written at the user's
+request. The original messages are not included.]` followed by the text. Original messages are
+never changed or deleted. `Active` is `{ id, firstIndex, lastIndex, firstId, lastId, count, model,
+createdAt, chars, text }`. The record (`request.summaries`) keeps each applied summary; the
+fingerprint covers the summary text, and `chat_request_body` marks covered messages `skipped: "not
+sent: the summary of messages X–Y was sent instead"` with `summarised: id`. Undo
+(`chat_summary_remove`) removes the entry, and the `summaries` key when it was the last: the
+messages are identical to before, but the file is not byte-identical, because the save moves
+`updatedAt` on like any change (the store is not changed for this).
+
+### Retries (D16)
+
+At most 3 attempts, waits 1 s, 2 s (4 s cap), only before the first byte of a reply and only
+for: connection refused / not running, a timeout before the first byte, HTTP 503 and 429. A
+first-byte timeout is retried at most once per turn (`MAX_TIMEOUT_RETRIES`): each one already
+waited `first_byte_timeout` (120 s), so a reply that never starts fails after about 241 s, not
+363 s; its notice reads "(2 of 2)". A connection reset or abort is an I/O error and is not
+retried. A failed model load (500), a 400, and anything after content or a tool call are never
+retried, so nothing is duplicated. Stream (snake_case like every chat event; a Rust test pins
+the names): `{ type: "retry", attempt, max_attempts, wait_ms, message }` (e.g.
+"Ollama is busy, retrying (2 of 3)…"); `error.retryable` is always false now. Each record round
+gains `retries: [{ attempt, error (≤200 chars), waitedMs }]`. This replaces the earlier silent
+10-retry loop.
+
+### Provider (D21)
+
+`InferenceProvider` (Send + Sync): `id`, `locality`, `health`, `list_models`, `model_details`,
+`loaded_models`, `context_limits`, `build_request`, `chat_stream(body, cancel, config, on_event)
+-> TurnOutcome`, `unload`. Errors are the typed `OllamaError`. `OllamaProvider::new` (the only
+implementation) goes through `provider::checked`, which refuses `Locality::Cloud`. The chat
+service holds `Arc<dyn InferenceProvider>` and asks everything of the model through it: health,
+models, details, effective context, the request body, the reply stream and summaries. Tools,
+permissions, skills and storage stay outside it. Settings (model checks, loaded models, unload)
+and the Skills page (one model's details) keep the plain loopback client: model management, not
+inference. "What was sent" rebuilds bodies offline with `build_chat_request`, the same builder
+`OllamaProvider::build_request` uses. The side chat holds one too (`SideChatService::new` still takes the loopback `OllamaClient`
+and wraps it, as the chat service does): model details, the request body and the stream go
+through the trait. Request bodies are Ollama wire JSON.
+
+### Event log
+
+`src/events.rs`: an in-memory ring (500, this run only) of `model_load` (load ≥ 1 s),
+`model_unload`, `retry`, `error`, `context_overflow`, `possible_truncation`, `compaction`,
+`cancellation`, `permission_decision` (S2b's engine decided a tool call: "Denied read_file under
+the chatOnly profile (rule)"; a tool name that is not plain letters, digits and `_` up to 40
+characters is shown as "a tool with an unusual name"; never the call's arguments, paths or
+results). Texts are fixed wording, model names and counts; never message content, paths or
+an error's own text. New kinds: add a variant and call `record`.
+
+### UI rules (added)
+
+- `chat/stream.js`: `retry` sets the notice (with Cancel in `LiveReply`); `error.overflow` sets
+  `errorKind`/`errorDetail` on the live message.
+- `chat/view.js`: an overflow error shows "Summarise older messages…", "Start a new chat with a
+  summary" and "Increase context in Settings" (Settings › Generation › Context window, which has
+  the memory fit check); a failed or interrupted last reply shows "Retry" (regenerate: the
+  question is not added again); "Possible truncation" tag; summarised messages are dimmed under
+  a line "Summary of messages X–Y is sent instead…" with View summary and Undo.
+- `chat/meter.js` + `estimatefmt.js`: the meter shows `~used / effective` from `chat_estimate`
+  (debounced 350 ms; falls back to real counts), the dialog shows the parts, source, trained
+  length, summaries (View/Undo) and excluded messages. Banner from `warn`; at `over` Send is held
+  back with the three actions and "Send anyway" (Ollama then refuses; nothing is cut).
+- `chat/compact.js` + `compactfmt.js`: the summary dialog (range, write, Stop, edit, save; or put
+  it in a new chat's message box).
+- "What was sent": a Context section (estimate vs Ollama's count), summaries sent, retries per
+  request, a timeline labelled measured / estimated, and the possible-truncation note.
+- Monitor › "Recent events" (`pages/eventscard.js`, `eventsfmt.js`): polls `diag_events` every
+  3 s only while the Monitor is shown, filter by kind.
+- Preview flags: `+retry`, `+retrywait`, `+overflow`, `+over`, `+summarised`, `+summarise`.
+- Chat self-test (`js/selftest-context.js`, `diag/selftest_context.rs`): a visible retry then
+  the reply; summarise, edit, save, a follow-up that sends the summary, Undo; an oversized
+  message held back, sent anyway, refused by the fake exactly as Ollama does, shown with its
+  three actions.

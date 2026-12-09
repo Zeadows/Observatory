@@ -9,6 +9,7 @@
 import { navigate } from './shell.js';
 import { caught } from './diag.js';
 import { runPreviewSelftest } from './selftest-preview.js';
+import { runContextSelftest } from './selftest-context.js';
 import { $ } from './dom.js';
 
 const STEP_MS = 8000;
@@ -41,9 +42,19 @@ async function open(route) {
  */
 export async function runChatSelftest({ tauri, mode, monitor }) {
   const out = {};
+  // Milliseconds per part, so a slow run shows where its time went.
+  const timings = {};
+  let mark = performance.now();
+  const lap = (name) => {
+    const now = performance.now();
+    timings[name] = Math.round(now - mark);
+    mark = now;
+  };
   let fields = null;
   try {
     fields = await waitFor('live Monitor data', () => monitor.selftest.ready() && monitor.selftest.fields(), 15000);
+
+    lap('monitor');
 
     // 1. Chat, with the model picked from the list.
     await open('chat');
@@ -82,6 +93,8 @@ export async function runChatSelftest({ tauri, mode, monitor }) {
       out.request_body = { error: String(err?.message ?? err) };
     }
 
+    lap('chat');
+
     // 4. Settings, with the log folder row that the About card shows.
     await open('settings');
     await waitFor('the Settings page to render', () => {
@@ -89,9 +102,16 @@ export async function runChatSelftest({ tauri, mode, monitor }) {
       return page.querySelector('.settings-panel:not([hidden]) .set-card') && page.querySelector('[data-log-dir]')?.dataset.logDir;
     });
     out.settings_rendered = true;
+    lap('settings');
 
     // 5. Side chat and the HTML preview's isolation (2d-5, js/selftest-preview.js).
     Object.assign(out, await runPreviewSelftest({ tauri, mode, waitFor, open }));
+    lap('side_chat_and_preview');
+
+    // 6. S5: a visible retry, a compaction round trip and a refused oversized chat
+    // (js/selftest-context.js).
+    out.context = await runContextSelftest({ mode, waitFor, open });
+    lap('context');
   } catch (err) {
     out.chat_error = String(err?.message ?? err);
   }
@@ -99,6 +119,7 @@ export async function runChatSelftest({ tauri, mode, monitor }) {
   out.settings_rendered ??= false;
   await sleep(300); // let a late error surface
   out.js_errors = caught.slice();
+  out.timings_ms = timings;
   const base = fields ?? { samples_received: 0, cpu_text: '', ram_text: '', gpu_text: '', vram_text: '', chart_points: 0 };
   await tauri.core.invoke('selftest_report', { report: { ...base, ...out } }).catch(() => {});
 }

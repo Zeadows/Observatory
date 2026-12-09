@@ -363,6 +363,9 @@ pub fn details_json(d: &ModelDetails) -> Value {
 
 pub struct SettingsService {
     store: Arc<SettingsStore>,
+    /// The loopback client directly, not `InferenceProvider`: Settings only manages models
+    /// (checks a chosen model exists, shows its details, lists and unloads loaded ones) and
+    /// never runs inference. The chat and side chat go through the provider (D21).
     client: OllamaClient,
 }
 

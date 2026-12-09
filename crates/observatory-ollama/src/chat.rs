@@ -7,8 +7,19 @@
 //! Timeouts (patterns from goose, see the Phase 0 decision record):
 //! - *first byte*: generous (default 120 s), because Ollama may be loading the model;
 //! - *stall*: armed only after the first streamed byte, so model loading is never a stall;
-//! - *retry*: only when Ollama says it is busy (HTTP 429, 500 or 503) **before** anything was
-//!   streamed; never after content, and never when nothing is listening.
+//! - *retry* (D16, S5): at most [`RetryPolicy::max_attempts`] (3) attempts with bounded
+//!   exponential backoff (1 s, 2 s, capped at 4 s), only for temporary failures **before**
+//!   anything was streamed: nothing listening yet (Ollama starting), no first byte in time, or
+//!   "busy" (HTTP 429 or 503). A first-byte timeout is retried at most once per turn
+//!   ([`MAX_TIMEOUT_RETRIES`]): each costs a whole `first_byte_timeout`, so two attempts bound
+//!   a turn that never starts at about 2 × 120 s instead of 3 × 120 s, while a model that was
+//!   still loading gets a second chance. Never after content or a tool call, so a reply or a tool call
+//!   is never repeated. Each retry is announced with [`ChatEvent::Retry`] before its wait, and
+//!   recorded in [`TurnOutcome::retries`].
+//!
+//! Every request carries `"truncate": false` (S5, D14): Ollama then refuses a prompt that does
+//! not fit with HTTP 400 ([`crate::ErrorKind::ContextOverflow`]) instead of silently dropping
+//! the start of the conversation.
 
 use crate::client::OllamaClient;
 use crate::error::{ErrorKind, OllamaError, Result};
@@ -44,6 +55,29 @@ pub struct HistoryMessage {
     pub images: Vec<String>,
 }
 
+/// Messages `first..=last` of the history (indexes into [`ChatRequestInput::history`]) are
+/// sent as one summary instead (S5, D15: manual compaction). The originals stay in the chat.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SummarySpan {
+    pub first: usize,
+    pub last: usize,
+    pub text: String,
+}
+
+impl SummarySpan {
+    /// The message sent in place of the covered ones (a user turn, so every chat template
+    /// accepts it; the wording says what it is).
+    pub fn message_text(&self) -> String {
+        format!(
+            "[Summary of earlier messages {}–{} of this chat, written at the user's request. \
+             The original messages are not included.]\n{}",
+            self.first + 1,
+            self.last + 1,
+            self.text
+        )
+    }
+}
+
 /// Everything needed to build one `/api/chat` request.
 #[derive(Clone, Debug, Default)]
 pub struct ChatRequestInput {
@@ -59,6 +93,8 @@ pub struct ChatRequestInput {
     pub tools: Vec<Value>,
     /// This reply's own tool calls and results so far (later phases).
     pub extra_messages: Vec<Value>,
+    /// Ranges of `history` sent as a summary instead (S5). Must not overlap.
+    pub summaries: Vec<SummarySpan>,
 }
 
 /// Keeps only known options with finite, in-range values (and whole numbers where required).
@@ -89,7 +125,13 @@ pub fn build_chat_request(input: &ChatRequestInput) -> Value {
     {
         messages.push(json!({ "role": "system", "content": system }));
     }
-    for m in &input.history {
+    for (i, m) in input.history.iter().enumerate() {
+        if let Some(span) = input.summaries.iter().find(|s| s.first <= i && i <= s.last) {
+            if i == span.first {
+                messages.push(json!({ "role": "user", "content": span.message_text() }));
+            }
+            continue;
+        }
         match m.role.as_str() {
             "user" => {
                 let mut out = json!({ "role": "user", "content": m.content });
@@ -107,7 +149,13 @@ pub fn build_chat_request(input: &ChatRequestInput) -> Value {
         }
     }
     messages.extend(input.extra_messages.iter().cloned());
-    let mut request = json!({ "model": input.model, "messages": messages, "stream": true });
+    // S5 (D14): never let Ollama cut the prompt silently; it refuses with HTTP 400 instead.
+    let mut request = json!({
+        "model": input.model,
+        "messages": messages,
+        "stream": true,
+        "truncate": false,
+    });
     if !input.tools.is_empty() {
         request["tools"] = json!(input.tools);
     }
@@ -196,6 +244,18 @@ pub enum ChatEvent {
     Error {
         message: String,
         retryable: bool,
+        /// S5: set when the request did not fit the model's context, so the page can offer
+        /// its actions. `{needed, available}` in tokens (either may be null).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        overflow: Option<Value>,
+    },
+    /// S5 (D16): a temporary failure before anything was streamed; the request is sent again
+    /// after `wait_ms`. `attempt` is the attempt about to be made, of `max_attempts`.
+    Retry {
+        attempt: u32,
+        max_attempts: u32,
+        wait_ms: u64,
+        message: String,
     },
     TurnFinished {
         reason: FinishReason,
@@ -203,7 +263,8 @@ pub enum ChatEvent {
     },
 }
 
-/// Retry policy for "Ollama is busy" replies (goose's load-aware retry).
+/// Retry policy for temporary failures before the stream starts (D16: at most three visible
+/// attempts, bounded exponential backoff). `max_attempts` above [`MAX_ATTEMPTS`] counts as 3.
 #[derive(Clone, Debug)]
 pub struct RetryPolicy {
     pub max_attempts: u32,
@@ -215,10 +276,10 @@ pub struct RetryPolicy {
 impl Default for RetryPolicy {
     fn default() -> Self {
         Self {
-            max_attempts: 10,
-            initial_delay: Duration::from_secs(2),
-            multiplier: 1.5,
-            max_delay: Duration::from_secs(15),
+            max_attempts: MAX_ATTEMPTS,
+            initial_delay: Duration::from_secs(1),
+            multiplier: 2.0,
+            max_delay: Duration::from_secs(4),
         }
     }
 }
@@ -253,6 +314,26 @@ impl Default for StreamConfig {
     }
 }
 
+/// One attempt that failed with a temporary error and was retried (S5, for "What was sent").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RetryRecord {
+    /// The attempt that failed (1-based).
+    pub attempt: u32,
+    /// What went wrong, in Ollama's or the client's words (never request content).
+    pub error: String,
+    /// The wait before the next attempt.
+    pub waited_ms: u64,
+}
+
+/// The most attempts any policy may make (D16).
+pub const MAX_ATTEMPTS: u32 = 3;
+
+/// The most retries after a first-byte timeout in one turn. Each timed-out attempt already
+/// waited `first_byte_timeout` (120 s by default, long enough for a model to load), so a
+/// third wait of that length would only keep the owner waiting; refused connections and
+/// "busy" replies fail fast and keep all [`MAX_ATTEMPTS`].
+pub const MAX_TIMEOUT_RETRIES: u32 = 1;
+
 /// The result of a turn, matching its `TurnFinished` event.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TurnOutcome {
@@ -260,6 +341,19 @@ pub struct TurnOutcome {
     pub stats: TurnStats,
     /// Why the turn failed, when it did.
     pub error: Option<OllamaError>,
+    /// Attempts that failed temporarily and were retried, in order (empty when the first
+    /// attempt got through).
+    pub retries: Vec<RetryRecord>,
+}
+
+/// The `overflow` detail of an error event: `{needed, available}` for a context overflow.
+pub fn overflow_detail(e: &OllamaError) -> Option<Value> {
+    match e.kind {
+        ErrorKind::ContextOverflow { needed, available } => {
+            Some(json!({ "needed": needed, "available": available }))
+        }
+        _ => None,
+    }
 }
 
 /// Splits a byte stream into newline-delimited JSON values, across arbitrary piece boundaries
@@ -300,6 +394,16 @@ impl LineSplitter {
     }
 }
 
+/// The page's notice for a retry: "Ollama is busy, retrying (2 of 3)…".
+fn retry_text(error: &OllamaError, attempt: u32, of: u32) -> String {
+    let why = match error.kind {
+        ErrorKind::NotRunning => "Ollama is not answering yet (it may be starting)",
+        ErrorKind::Timeout => "Ollama did not start answering in time",
+        _ => "Ollama is busy",
+    };
+    format!("{why}, retrying ({attempt} of {of})…")
+}
+
 /// Sleeps for `d` unless cancelled first. Returns false if cancelled.
 fn wait_unless_cancelled(d: Duration, cancel: &CancelToken) -> bool {
     let until = Instant::now() + d;
@@ -324,14 +428,26 @@ impl OllamaClient {
         on_event(ChatEvent::TurnStarted);
         let started = Instant::now();
         let mut stats = TurnStats::default();
-        let result = self.run_turn(request, cancel, config, started, &mut stats, &mut on_event);
+        let mut retries = Vec::new();
+        let result = self.run_turn(
+            request,
+            cancel,
+            config,
+            started,
+            &mut stats,
+            &mut retries,
+            &mut on_event,
+        );
         let (reason, error) = match result {
             Ok(reason) => (reason, None),
             Err(e) if e.kind == ErrorKind::Cancelled => (FinishReason::Cancelled, None),
             Err(e) => {
                 on_event(ChatEvent::Error {
                     message: e.message.clone(),
-                    retryable: e.retryable(),
+                    // Any retry has already happened, visibly (ChatEvent::Retry): the turn
+                    // has ended, and the page offers a manual Retry.
+                    retryable: false,
+                    overflow: overflow_detail(&e),
                 });
                 (FinishReason::Failed, Some(e))
             }
@@ -344,9 +460,37 @@ impl OllamaClient {
             reason,
             stats,
             error,
+            retries,
         }
     }
 
+    /// One attempt at opening the stream: connects, sends and reads the status line. A non-2xx
+    /// answer becomes its error (with Ollama's text).
+    fn open_stream(
+        &self,
+        body: &[u8],
+        cancel: &CancelToken,
+        config: &StreamConfig,
+    ) -> Result<Conn> {
+        let mut conn = Conn::send(
+            self.addr,
+            "POST",
+            "/api/chat",
+            Some(body),
+            cancel,
+            config.first_byte_timeout,
+        )?;
+        let head = conn.read_head()?;
+        if (200..300).contains(&head.status) {
+            return Ok(conn);
+        }
+        Err(error_from_body(
+            head.status,
+            &conn.read_body(MAX_BODY_BYTES).unwrap_or_default(),
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)] // private; its one caller owns every piece
     fn run_turn(
         &self,
         request: &Value,
@@ -354,32 +498,50 @@ impl OllamaClient {
         config: &StreamConfig,
         started: Instant,
         stats: &mut TurnStats,
+        retries: &mut Vec<RetryRecord>,
         on_event: &mut impl FnMut(ChatEvent),
     ) -> Result<FinishReason> {
         let body = serde_json::to_vec(request).expect("JSON values always serialise");
+        let max_attempts = config.retry.max_attempts.clamp(1, MAX_ATTEMPTS);
         let mut attempt = 1;
+        let mut timeout_retries = 0;
+        // Only this loop retries, and it ends before the first streamed byte is read, so no
+        // content or tool call can ever be received twice (D16).
         let mut conn = loop {
-            let mut conn = Conn::send(
-                self.addr,
-                "POST",
-                "/api/chat",
-                Some(&body),
-                cancel,
-                config.first_byte_timeout,
-            )?;
-            let head = conn.read_head()?;
-            if (200..300).contains(&head.status) {
-                break conn;
-            }
-            let error = error_from_body(
-                head.status,
-                &conn.read_body(MAX_BODY_BYTES).unwrap_or_default(),
-            );
-            let busy = matches!(head.status, 429 | 500 | 503);
-            if !busy || attempt >= config.retry.max_attempts {
+            let error = match self.open_stream(&body, cancel, config) {
+                Ok(conn) => break conn,
+                Err(e) => e,
+            };
+            let timed_out = error.kind == ErrorKind::Timeout;
+            if !error.retryable()
+                || attempt >= max_attempts
+                || (timed_out && timeout_retries >= MAX_TIMEOUT_RETRIES)
+                || cancel.is_cancelled()
+            {
                 return Err(error);
             }
-            if !wait_unless_cancelled(config.retry.delay_after(attempt), cancel) {
+            // After a timeout, the attempt about to be made is the last unless the next
+            // failure is a different, fast one; the notice says so ("2 of 2").
+            let of = if timed_out {
+                timeout_retries += 1;
+                (attempt + 1).min(max_attempts)
+            } else {
+                max_attempts
+            };
+            let wait = config.retry.delay_after(attempt);
+            let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+            retries.push(RetryRecord {
+                attempt,
+                error: error.message.clone(),
+                waited_ms: wait_ms,
+            });
+            on_event(ChatEvent::Retry {
+                attempt: attempt + 1,
+                max_attempts: of,
+                wait_ms,
+                message: retry_text(&error, attempt + 1, of),
+            });
+            if !wait_unless_cancelled(wait, cancel) {
                 return Err(OllamaError::cancelled());
             }
             attempt += 1;
@@ -400,6 +562,9 @@ impl OllamaClient {
             }
             if let Some(err) = line.get("error") {
                 let message = err.as_str().map_or_else(|| err.to_string(), str::to_owned);
+                if let Some(overflow) = OllamaError::context_overflow(&message) {
+                    return Err(overflow);
+                }
                 return Err(OllamaError::new(ErrorKind::Http(500), message));
             }
             let message = line.get("message").unwrap_or(&Value::Null);

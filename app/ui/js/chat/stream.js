@@ -29,12 +29,14 @@ export function newTurn(now = 0) {
     unsaved: null,
     skills: [],
     lookups: [],
+    retries: [],
+    overflow: null,
   };
 }
 
 /**
  * Applies one channel message to `turn` (mutated and returned as `changed`).
- * Returns the parts the view must update: a Set of 'start' | 'text' | 'thinking' | 'status' |
+ * Returns the parts the view must update ('retry' only changes 'status'): a Set of 'start' | 'text' | 'thinking' | 'status' |
  * 'finished' | 'saved' | 'saveFailed' | 'tools'. Unknown event types change nothing. 'skill' and 'lookup' (2d-3/4)
  * add a chip record; a lookup arrives twice with the same id (running, then done) and is
  * replaced in place.
@@ -101,10 +103,20 @@ export function applyEvent(turn, ev, now = 0) {
     case 'usage':
       turn.stats = ev.stats ?? turn.stats;
       break;
+    case 'retry':
+      // S5 (D16): Ollama is busy or not answering yet; the core waits and tries again (at
+      // most 3 attempts, only before anything arrived). Shown with Cancel; nothing is lost.
+      // The core's event fields are snake_case like every ChatEvent (pinned by a Rust test).
+      turn.retries.push({ attempt: ev.attempt ?? null, maxAttempts: ev.max_attempts ?? null, waitMs: ev.wait_ms ?? null });
+      turn.notice = ev.message || 'Ollama is busy, retrying…';
+      changed.add('status');
+      break;
     case 'error':
-      // A retryable error is a pause (Ollama busy, retrying); anything else ends the reply.
+      // Older cores sent a retryable error as a pause; S5 sends 'retry' instead and every
+      // error ends the reply. `overflow` (S5) means Ollama refused a chat too long to fit.
       if (ev.retryable) turn.notice = ev.message || 'Ollama is busy. Trying again…';
       else turn.error = ev.message || 'The model stopped with an error.';
+      if (ev.overflow && typeof ev.overflow === 'object') turn.overflow = ev.overflow;
       changed.add('status');
       break;
     case 'turn_finished':
@@ -159,6 +171,7 @@ export function liveMessage(turn, { model = null, interrupted = false } = {}) {
     model,
     stopped: turn.reason === 'cancelled',
     error: turn.error,
+    ...(turn.overflow ? { errorKind: 'context_overflow', errorDetail: turn.overflow } : {}),
     stats: turn.stats,
     interrupted,
     ...(turn.skills.length ? { skills: turn.skills } : {}),

@@ -83,6 +83,15 @@ pub fn export_diagnostics(
     }))
 }
 
+/// S5: the in-session event log after `since` (all when absent), with how many were dropped.
+/// Events carry no message content (see `events.rs`).
+#[tauri::command]
+pub fn diag_events(since: Option<u64>) -> Value {
+    let log = crate::events::global();
+    let (events, dropped) = log.list(since);
+    json!({ "events": events, "dropped": dropped, "capacity": log.capacity() })
+}
+
 #[tauri::command]
 pub async fn diag_export(
     logger: State<'_, Arc<Logger>>,
