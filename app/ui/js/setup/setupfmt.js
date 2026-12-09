@@ -282,6 +282,37 @@ export function pullProgressText(p) {
   return { text: words[status] ?? `${status.charAt(0).toUpperCase()}${status.slice(1)}…`, pct: null };
 }
 
+// ---- S8b: installing Ollama for the owner ----------------------------------------------------
+
+/** The install button's words: what it downloads, from where, and what happens next. */
+export const INSTALL_OLLAMA_LABEL = 'Install Ollama for me: download OllamaSetup.exe from ollama.com, check it is signed by Ollama Inc., then open its installer';
+
+/** The progress line for ollama_install's events: { text, pct } (pct null when unknown). */
+export function installProgressText(p) {
+  if (p?.phase === 'checking') return { text: 'Checking the installer’s signature (it must be signed by Ollama Inc.)…', pct: 100 };
+  if (p?.phase === 'installing') return { text: 'Ollama’s installer is open in its own window. Follow it there; this page waits for it to finish.', pct: null };
+  const total = positive(p?.total) ? p.total : 0;
+  const done = positive(p?.received) ? p.received : 0;
+  if (total) {
+    const pct = Math.min(100, Math.floor((done / total) * 100));
+    return { text: `Downloading Ollama’s installer from ollama.com… ${downloadSize(done)} of ${downloadSize(total)} (${pct}%)`, pct };
+  }
+  return { text: done ? `Downloading Ollama’s installer from ollama.com… ${downloadSize(done)}` : 'Asking ollama.com for the installer…', pct: null };
+}
+
+/** What ollama_install's answer means, in one line: { text, ok }. */
+export function installOutcomeText(result) {
+  switch (result?.outcome) {
+    case 'installed': return { text: 'Ollama is installed. Turn on local AI to continue.', ok: true };
+    case 'cancelled': return { text: 'The download was cancelled and the part downloaded was deleted. Nothing was installed.', ok: false };
+    case 'not-installed': {
+      const code = Number.isInteger(result.exitCode) ? ` (it ended with code ${result.exitCode})` : '';
+      return { text: `The installer closed without installing Ollama${code}. You can try again, or download it yourself.`, ok: false };
+    }
+    default: return { text: 'The installer finished, but Observatory couldn’t tell whether Ollama was installed. Press Check again.', ok: false };
+  }
+}
+
 // ---- Local AI ------------------------------------------------------------------------------
 
 /**

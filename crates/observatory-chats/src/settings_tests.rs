@@ -433,7 +433,8 @@ fn observatory_keys_are_cleaned_and_kept_out_of_locals_shape() {
     );
     let app = s.app_value();
     let keys: Vec<&str> = app.as_object().unwrap().iter().map(|(k, _)| k).collect();
-    // Observatory's own keys follow LOCAL's ten, in this order (S8a added the last four).
+    // Observatory's own keys follow LOCAL's ten, in this order (S8a added `localAi` to
+    // `lastBackupAt`, S8b `updates`).
     assert_eq!(&keys[..SETTINGS_KEYS.len()], SETTINGS_KEYS);
     assert_eq!(
         &keys[SETTINGS_KEYS.len()..],
@@ -443,7 +444,8 @@ fn observatory_keys_are_cleaned_and_kept_out_of_locals_shape() {
             "localAi",
             "setup",
             "backupReminder",
-            "lastBackupAt"
+            "lastBackupAt",
+            "updates"
         ]
     );
     // A non-boolean ask switch is off.
@@ -459,6 +461,7 @@ fn s8a_setup_local_ai_and_reminder_keys_are_cleaned() {
     let ai = s.local_ai();
     assert_eq!(ai.get("startOnOpen"), Some(&JsonValue::Bool(false)));
     assert_eq!(ai.get("stopOnClose"), Some(&JsonValue::Bool(true)));
+    assert_eq!(ai.get("allowUnsigned"), Some(&JsonValue::Bool(false)));
     assert_eq!(s.setup(), JsonValue::Null, "never started");
     assert_eq!(s.backup_reminder(), "off");
     assert_eq!(s.last_backup_at(), JsonValue::Null);
@@ -508,5 +511,56 @@ fn s8a_setup_local_ai_and_reminder_keys_are_cleaned() {
     let public = s.public_value();
     for key in ["localAi", "setup", "backupReminder", "lastBackupAt"] {
         assert!(public.as_object().unwrap().get(key).is_none(), "{key}");
+    }
+}
+
+/// S8b: the update choices are cleaned value by value (an odd mode falls back to "ask"; only
+/// `true` counts as disclosed), "Allow an unsigned Ollama" is off unless saved as `true`, and
+/// LOCAL's shape never shows them.
+#[test]
+fn s8b_updates_and_allow_unsigned_are_cleaned() {
+    let s = Settings::default();
+    assert_eq!(s.update_mode(), "ask");
+    assert_eq!(s.updates().get("disclosed"), Some(&JsonValue::Bool(false)));
+    assert!(!s.local_ai_flag("allowUnsigned"));
+    for (text, mode, disclosed) in [
+        (
+            r#"{"updates": {"mode": "off", "disclosed": true}}"#,
+            "off",
+            true,
+        ),
+        (r#"{"updates": {"mode": "download"}}"#, "download", false),
+        (
+            r#"{"updates": {"mode": "always", "disclosed": "yes"}}"#,
+            "ask",
+            false,
+        ),
+        (r#"{"updates": "off"}"#, "ask", false),
+        (r#"{"updates": {"mode": 1, "x": 2}}"#, "ask", false),
+    ] {
+        let s = Settings::clean(&JsonValue::parse(text).unwrap());
+        assert_eq!(s.update_mode(), mode, "{text}");
+        let u = s.updates();
+        assert_eq!(
+            u.get("disclosed"),
+            Some(&JsonValue::Bool(disclosed)),
+            "{text}"
+        );
+        assert!(u.get("x").is_none());
+        assert!(
+            s.public_value()
+                .as_object()
+                .unwrap()
+                .get("updates")
+                .is_none()
+        );
+    }
+    for (text, on) in [
+        (r#"{"localAi": {"allowUnsigned": true}}"#, true),
+        (r#"{"localAi": {"allowUnsigned": "true"}}"#, false),
+        (r#"{"localAi": {"allowUnsigned": 1}}"#, false),
+    ] {
+        let s = Settings::clean(&JsonValue::parse(text).unwrap());
+        assert_eq!(s.local_ai_flag("allowUnsigned"), on, "{text}");
     }
 }

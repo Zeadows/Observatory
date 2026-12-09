@@ -16,7 +16,9 @@ import { pullNameFrom } from './modelref.js';
 import {
   STEPS, STEP_TITLES, TIER_TITLES, setupOf, visibleSteps, stepFrom, systemRows, pickTiers,
   pullButtonText, diskProblem, downloadSize, setupSaveAllowed, profileChoices,
+  INSTALL_OLLAMA_LABEL, installProgressText, installOutcomeText,
 } from './setupfmt.js';
+import { UPDATE_MODES, updatesOf, setupUpdateHelp } from '../updatesfmt.js';
 import { interfaceOf } from '../settings/interfacefmt.js';
 import { THEMES, themeOf } from '../settings/prefs.js';
 
@@ -109,6 +111,11 @@ export function createSetup({ api, settings, localAi, pulls, startTour, goChat }
   let chosen = null; // the model card selected on the First model step (a tag)
   let ended = false; // finished or skipped: closing does not mark it paused
   let keepSkip = false; // opened by hand while `setup` is "skip": only finishing changes that
+  // S8b: "Install Ollama for me". Kept here, not in the step, so closing the setup or changing
+  // step never loses it: { running, phase, progress: {text, pct}, note: {text, ok} | null }.
+  const install = { running: false, phase: null, progress: null, note: null };
+  // The Ollama step on screen listens here: onProgress(), and onDone() when it ends.
+  let installView = null;
 
   const ollamaReady = () => Boolean(check?.ollama?.running || localAi.status?.state === 'on');
   const steps = () => visibleSteps({ ollamaReady: ollamaReady(), current: step });
@@ -219,13 +226,68 @@ export function createSetup({ api, settings, localAi, pulls, startTour, goChat }
     }
   }
 
+  /** Runs "Install Ollama for me". The Ollama step, when shown, follows it (installView). */
+  async function runInstall() {
+    if (install.running) return;
+    Object.assign(install, { running: true, phase: 'downloading', progress: installProgressText(null), note: null });
+    installView?.onDone();
+    try {
+      const result = await api.ollamaInstall((p) => {
+        install.phase = p?.phase ?? install.phase;
+        install.progress = installProgressText(p);
+        installView?.onProgress();
+      });
+      if (result?.check) check = result.check;
+      install.note = installOutcomeText(result);
+    } catch (err) {
+      install.note = { text: errorText(err), ok: false };
+    } finally {
+      Object.assign(install, { running: false, phase: null, progress: null });
+    }
+    announce(install.note.text, { priority: install.note.ok ? 'polite' : 'assertive' });
+    installView?.onDone();
+  }
+
   function ollama() {
     body.append(para('Ollama is the free program that runs AI models on this PC. Observatory talks to it on this PC only; it never sends your chats anywhere.'));
     const status = el('p', 'setup-status', '');
     status.setAttribute('role', 'status');
     const area = el('div', 'setup-ollama');
-    body.append(area, status);
+    // S8b: "Install Ollama for me", built once and updated in place (progress arrives many times
+    // a second; rebuilding would move the keyboard focus off Cancel). The manual way stays below.
+    const installBox = el('div', 'setup-install');
+    const installRow = el('div', 'setup-pull');
+    const go = btn(INSTALL_OLLAMA_LABEL, 'btn btn-primary');
+    const bar = el('progress', 'setup-bar');
+    bar.max = 100;
+    const installText = el('span', 'setup-pull-text', '');
+    const cancel = btn('Cancel');
+    cancel.setAttribute('aria-label', 'Cancel the Ollama download (the part downloaded is deleted)');
+    installRow.append(go, bar, installText, cancel);
+    installBox.append(installRow, para('Ollama’s installer is a normal Windows installer: it installs for you only, needs no administrator rights, and you can uninstall it from Windows Settings like any app. If it isn’t signed by Ollama Inc., Observatory deletes it without running it.', 'setup-p setup-muted'));
+    go.addEventListener('click', () => {
+      runInstall();
+      cancel.focus(); // the button hides while it runs: keep the keyboard on this row
+    });
+    cancel.addEventListener('click', () => api.ollamaInstallCancel().catch((err) => toast(errorText(err), { kind: 'error' })));
+    body.append(installBox, area, status);
+    function drawInstall() {
+      const o = check?.ollama ?? {};
+      const running = install.running || check?.installingOllama === true;
+      setHidden(installBox, Boolean(o.installed) || ollamaReady() || !(check?.canInstallOllama === true || running));
+      const p = install.progress ?? (running ? { text: 'An Ollama installation is running…', pct: null } : null);
+      setHidden(go, running);
+      setHidden(bar, !running);
+      if (p?.pct === null || p?.pct === undefined) bar.removeAttribute('value');
+      else bar.value = p.pct;
+      setText(installText, running ? (p?.text ?? '') : (install.note?.text ?? ''));
+      installText.classList.toggle('setup-warn', !running && install.note?.ok === false);
+      // Cancel only while downloading: once Ollama's installer is open, it closes there.
+      setHidden(cancel, !running || install.phase === 'installing' || install.phase === 'checking');
+      return running;
+    }
     function draw() {
+      const running = drawInstall();
       area.replaceChildren();
       const o = check?.ollama ?? {};
       if (ollamaReady()) {
@@ -233,7 +295,7 @@ export function createSetup({ api, settings, localAi, pulls, startTour, goChat }
         return;
       }
       if (!o.installed) {
-        const dl = btn('Download Ollama (opens ollama.com in your browser)', 'btn btn-primary');
+        const dl = btn('Download Ollama (opens ollama.com in your browser)', check?.canInstallOllama ? 'btn' : 'btn btn-primary');
         dl.addEventListener('click', () => api.openExternal(LINKS.ollamaDownload).catch((err) => toast(errorText(err), { kind: 'error' })));
         const guide = el('ol', 'setup-steps');
         guide.append(
@@ -241,8 +303,9 @@ export function createSetup({ api, settings, localAi, pulls, startTour, goChat }
           el('li', '', 'Follow the installer. Ollama starts by itself and shows a llama icon by the clock.'),
           el('li', '', 'Come back here. This page notices by itself, or press Check again.'),
         );
+        if (check?.canInstallOllama) area.append(para('Or do it yourself:', 'setup-p'));
         area.append(dl, guide);
-        setText(status, 'Ollama isn’t installed yet.');
+        setText(status, running ? 'Installing Ollama…' : 'Ollama isn’t installed yet.');
       } else {
         const on = btn('Turn on local AI', 'btn btn-primary');
         on.addEventListener('click', () => localAi.start());
@@ -250,7 +313,8 @@ export function createSetup({ api, settings, localAi, pulls, startTour, goChat }
         const s = localAi.status;
         setText(status, s?.state === 'starting' ? 'Starting Ollama…'
           : s?.state === 'failed' ? `Ollama could not start. ${s.reason ?? ''}`.trim()
-            : 'Ollama is installed but not running. Turn it on here, or start it from the Start menu.');
+            : install.note?.ok ? install.note.text
+              : 'Ollama is installed but not running. Turn it on here, or start it from the Start menu.');
       }
       const again = btn('Check again');
       again.addEventListener('click', async () => {
@@ -267,7 +331,8 @@ export function createSetup({ api, settings, localAi, pulls, startTour, goChat }
       if (step === 'ollama') draw();
     }, OLLAMA_POLL_MS);
     const off = localAi.onChange(() => { if (step === 'ollama') draw(); });
-    cleanup.push(() => clearInterval(timer), off);
+    installView = { onProgress: drawInstall, onDone: draw };
+    cleanup.push(() => clearInterval(timer), off, () => { installView = null; });
   }
 
   /**
@@ -546,6 +611,12 @@ export function createSetup({ api, settings, localAi, pulls, startTour, goChat }
       s?.localAi?.startOnOpen === true, (on) => save({ localAi: { startOnOpen: on } })).el);
     form.append(checkRow('Stop local AI when Observatory closes', 'Default: on. Only an Ollama that Observatory started is stopped.',
       s?.localAi?.stopOnClose !== false, (on) => save({ localAi: { stopOnClose: on } })).el);
+    // S8b: what an update check contacts and sends is said here, next to the choice; showing it
+    // counts as telling the owner, so start-up checks may begin from the next start.
+    const upd = updatesOf(s);
+    form.append(selectRow('Updates', setupUpdateHelp(), UPDATE_MODES, upd.mode,
+      (v) => save({ updates: { mode: v, disclosed: true } })).el);
+    if (s && !upd.disclosed) save({ updates: { disclosed: true } });
     if (path === 'custom') {
       const model = names.includes(s?.model) ? s.model : null;
       if (model) {

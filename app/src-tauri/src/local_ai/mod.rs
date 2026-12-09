@@ -2,16 +2,19 @@
 //! check reads about this PC (`detect.rs`), the strict check of model names and Hugging Face
 //! links (`names.rs`), downloads through Ollama (`service.rs`) and the commands (`bridge.rs`).
 //!
-//! S8b hook: a one-click Ollama install would add a command here that downloads and runs the
-//! installer after an explicit click, then call [`supervisor::Supervisor::start`]; `setup_check`
-//! already reports `canInstallOllama` (false today) so the page shows no button until then.
+//! S8b: the one-click Ollama install (`install.rs`) and the signature checks (`trust.rs`) for
+//! both the downloaded installer and the `ollama.exe` that On starts.
 
 pub mod bridge;
 pub mod detect;
+pub mod install;
 pub mod names;
 pub mod service;
 pub mod supervisor;
+pub mod trust;
 
+#[cfg(test)]
+mod s8b_tests;
 #[cfg(test)]
 mod tests;
 
@@ -19,6 +22,10 @@ use observatory_chats::SettingsStore;
 use observatory_ollama::OllamaClient;
 use std::sync::Arc;
 use supervisor::{Launch, LaunchSpec, OnChange, Supervisor, Timing};
+
+/// S8b: the `localAi` switch "Allow an unsigned Ollama" (off by default; turning it on needs the
+/// native confirmation, see `permissions::service::set_allow_unsigned_ollama`).
+pub const ALLOW_UNSIGNED: &str = "allowUnsigned";
 
 /// The file in the logs folder that `ollama serve`'s output goes to when Observatory starts it.
 pub const OUTPUT_FILE: &str = "ollama-serve.log";
@@ -37,12 +44,14 @@ pub fn selftest_env(root: &std::path::Path) -> detect::Env {
 /// The app's Local AI service, looking at `env` (`detect::Env::from_process` normally,
 /// [`selftest_env`] in the self-tests). `selftest` turns starting off (the self-tests never
 /// start a program); `on_change` is told every state change (the app emits it as the
-/// `local-ai` event).
+/// `local-ai` event). `downloads` (S8b) is the folder the one-click install downloads into;
+/// `None` offers no install (the self-tests).
 pub fn build(
     client: OllamaClient,
     settings: Arc<SettingsStore>,
     env: detect::Env,
     selftest: bool,
+    downloads: Option<std::path::PathBuf>,
     on_change: OnChange,
 ) -> Arc<service::LocalAiService> {
     let launch = if selftest {
@@ -56,13 +65,21 @@ pub fn build(
                 .map(|f| LaunchSpec::ollama_serve(f.exe).with_output(output.clone()))
         }))
     };
-    let supervisor = Arc::new(Supervisor::new(
-        client.clone(),
-        launch,
-        Timing::default(),
-        on_change,
-    ));
-    Arc::new(service::LocalAiService::new(
-        supervisor, client, settings, env,
-    ))
+    // S8b: On starts only an ollama.exe signed by Ollama Inc. (or, with "Allow an unsigned
+    // Ollama" on, one with no signature at all). The setting is read at each start.
+    let gate_settings = Arc::clone(&settings);
+    let gate: supervisor::Gate = Box::new(move |exe, file| {
+        let allow = gate_settings
+            .get()
+            .is_ok_and(|s| s.local_ai_flag(ALLOW_UNSIGNED));
+        trust::check_ollama_exe(exe, file, allow).map(|_| ())
+    });
+    let supervisor = Arc::new(
+        Supervisor::new(client.clone(), launch, Timing::default(), on_change).with_gate(gate),
+    );
+    let service = service::LocalAiService::new(supervisor, client, settings, env);
+    Arc::new(match downloads.filter(|_| !selftest) {
+        Some(dir) => service.with_installer(install::Installer::new(dir)),
+        None => service,
+    })
 }

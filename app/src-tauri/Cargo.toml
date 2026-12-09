@@ -28,10 +28,18 @@ rfd = { version = "=0.18.0", default-features = false, features = ["common-contr
 # D2 (owner-approved 2026-12-09): SHA-256 for backup manifests, at the version already locked
 # (it was in Cargo.lock through Tauri's build tooling).
 sha2 = "=0.11.3"
+# S8b (owner-approved 2026-12-09, Apache-2.0 OR MIT): Tauri's official updater, called from Rust
+# only (the webview gets no `updater:*` permission). Default features off: no `zip` (Windows
+# updates are the NSIS installer itself) and Windows' own TLS (schannel, through native-tls)
+# instead of rustls and ring.
+tauri-plugin-updater = { version = "=2.10.1", default-features = false, features = ["native-tls"] }
 
 [dev-dependencies]
 # Tests only: simulated disk-full, refused and crashed writes (observatory_chats::fault).
 observatory-chats = { path = "../../crates/observatory-chats", features = ["fault-injection"] }
+# S8b, tests only: Tauri's mock runtime (`tauri::test`; the feature adds no packages), so the
+# update tests drive the real updater plugin against a local stand-in for GitHub.
+tauri = { version = "=2.13.0", features = ["test"] }
 
 [build-dependencies]
 tauri-build = { version = "=2.8.0", features = [] }

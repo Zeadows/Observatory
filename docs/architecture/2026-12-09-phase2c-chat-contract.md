@@ -1201,7 +1201,7 @@ Rust: `app/src-tauri/src/local_ai/` (`supervisor.rs`, `detect.rs`, `names.rs`, `
 | `local_ai_status` | — | `Status` (below), after asking `/api/version` (2 s limit) |
 | `local_ai_start` | — | `Status` at once: `starting` while the waiter runs, `on` when Ollama already answers, `not-installed` or `failed` |
 | `local_ai_stop` | — | `Status` after models are unloaded and what Observatory started has ended |
-| `setup_check` | — | `{ ollama: { installed, path, foundBy: "install-folder"\|"path"\|null, running, version, owner }, models: { folder, source: "ollama-models"\|"default", drive: "C:"\|null, freeBytes }, otherApps: [names], canInstallOllama: false }` |
+| `setup_check` | — | `{ ollama: { installed, path, foundBy: "install-folder"\|"path"\|null, running, version, owner }, models: { folder, source: "ollama-models"\|"default", drive: "C:"\|null, freeBytes }, otherApps: [names], canInstallOllama }` (S8b: `canInstallOllama` true in the app, plus `installingOllama`; see below) |
 | `models_pull` | `name`, `expectedBytes?`, `onProgress: Channel` | `{ outcome: "completed"\|"cancelled", name }`; progress events `{ status, completed, total }` (bytes summed over layers, at most every 200 ms plus each new status) |
 | `models_pull_cancel` | — | whether a download was running |
 
@@ -1263,3 +1263,98 @@ the name or a known size is refused.
 - Chat self-test (`js/selftest-setup.js`, `diag/selftest.rs` `verify_setup`): the Local AI
   control shows on (the fake answers, started outside), the system check's rows, and a download
   of `selftest/tiny:1b` through the fake's `/api/pull` with its progress shown to the end.
+
+## Stage S8b: installing Ollama, signature checks, updates (added 2026-12-09)
+
+Rust: `crates/observatory-core/src/signature.rs` (WinVerifyTrust, offline: cached revocation
+data only), `app/src-tauri/src/local_ai/install.rs` and `trust.rs`, the supervisor's start gate,
+`app/src-tauri/src/updates/` (`service.rs`, `plugin.rs`, `bridge.rs`). Page: `js/updates.js`,
+`js/updatesfmt.js`, `js/settings/updatescard.js`, the Ollama and Preferences steps of the setup,
+`js/settings/localaicard.js`. New crate: `tauri-plugin-updater` 2.10.1 (Rust only: the page has
+no `updater:*` permission and never calls the plugin).
+
+### Commands (added)
+
+| Command | Args | Returns |
+|---|---|---|
+| `ollama_install` | `onProgress: Channel` | `{ outcome: "installed"\|"not-installed"\|"cancelled", exitCode: number\|null, check }` (`check` is a fresh `setup_check`); progress `{ phase: "downloading", received, total\|null }` (at most every 200 ms), then `{ phase: "checking", received, total }`, then `{ phase: "installing" }` while Ollama's own installer window is open |
+| `ollama_install_cancel` | — | whether a download was running (the part file is deleted) |
+| `local_ai_allow_unsigned` | `allow: bool` | the app's settings. `true` is a raise: the native confirmation first ("Allow an unsigned Ollama?"), refused when declined or unavailable. `false` applies at once |
+| `updates_status` | — | `UpdateStatus` (below) |
+| `updates_check` | — | `UpdateStatus` after one check ("Check for updates now": works in every mode, also Off) |
+| `updates_download` | `onProgress: Channel` | `UpdateStatus` (`ready`, or `available` after Cancel); progress `{ received, total\|null }` |
+| `updates_cancel` | — | whether a download was running |
+| `updates_install` | — | `UpdateStatus` `installing`; then Observatory shuts down in order and the installer runs in update mode (`/UPDATE`, passive), which starts Observatory again. Refused unless the state is `ready` |
+
+`ollama_install` errors (plain words): already installed; another install running; not enough
+free space (the size + 256 MiB); curl's failure ("ollama.com answered with an error (404)",
+"couldn't connect", "the connection was cut"); the file is not a program; and the signature
+refusal: "The downloaded Ollama installer was not run because it {has no signature | was changed
+after it was signed | is signed by X, not by Ollama Inc.}. It was deleted…". The download is
+`curl.exe` in the folder `GetSystemDirectoryW` names (not the `SystemRoot` variable), with
+`-q` and an empty environment but `SystemRoot` (no CA bundle, proxy or `.curlrc` from
+variables), HTTPS only, also for redirects, at most 4 GiB (curl's `--max-filesize` when the size
+is announced, and Observatory stops it past the limit when it isn't), into `<data>\downloads\`
+(never in a backup; removed with the rest of the data by the uninstaller's "Delete app data";
+an installer left there by a crash is deleted at the next start); the installer is opened deny-write, checked (Authenticode, subject O and
+CN both "Ollama Inc."; the issuer is not pinned), run from that same locked file for this
+Windows user (no elevation, no silent switches), and deleted afterwards whatever happened.
+
+`setup_check` gains `canInstallOllama` (true in the app, false in the self-tests) and
+`installingOllama`.
+
+**Local AI On (S8b):** before `ollama serve` starts, `ollama.exe` is opened deny-write and its
+signature is checked; the handle is held until the program has started. Not signed by Ollama
+Inc. → state `failed` with the reason ("Observatory didn't start Ollama because its ollama.exe
+{has no signature | …}"). "Allow an unsigned Ollama" lets only the *unsigned* case through; a
+wrong publisher or a changed file is refused whatever it says.
+
+`UpdateStatus`: `{ state: "idle"|"checking"|"none"|"available"|"downloading"|"ready"|"installing"|"failed",
+mode: "ask"|"download"|"off", disclosed: bool, current: "0.1.0", release: { version, notes,
+date: RFC 3339|null } | null, received, total: number|null, reason: string|null, checkedAt:
+ISO time|null, host: "github.com" }`. Every change is also emitted as the `updates` event with the
+same shape. `failed` keeps `release` when the download or install failed, so it can be tried
+again.
+
+**No downgrades:** the plugin offers only a version above the running one (no
+`version_comparator` is set), and `bundle.windows.allowDowngrades: false` makes every installer
+refuse to go below the installed version in silent, passive and update mode (the bundler's
+`ALLOWDOWNGRADES`), because the minisign signature covers the installer, not the version label
+in `latest.json`. A manual, interactive install can still downgrade after uninstalling first.
+
+**What a check sends** (from tauri-plugin-updater 2.10.1's code): one HTTPS `GET` of
+`https://github.com/Zeadows/Observatory-releases/releases/latest/download/latest.json` (GitHub
+redirects to a `*.githubusercontent.com` file server), headers `User-Agent: tauri-plugin-updater/2.10.1`
+and `Accept: application/json`. The URL has no `{{current_version}}`, `{{target}}` or `{{arch}}`
+placeholders, so neither the version nor the platform is sent. A download fetches the
+installer URL from `latest.json` and checks its minisign signature against the public key in
+`tauri.conf.json` (key ID `FED2AEFFE05C5DF1`) before anything is kept.
+
+**When:** a few seconds after start-up, once, only when `updates.mode` is not `off` *and*
+`updates.disclosed` is true (the owner has been shown what a check sends). `download` mode also
+downloads what it finds; neither mode installs without "Restart and update". Off means no
+request at all (test `off_makes_no_request_at_all`).
+
+### Settings keys (added)
+
+- `updates: { mode: "ask"|"download"|"off" (default "ask"), disclosed: bool (default false) }`
+  (merged on save; unknown fields refused).
+- `localAi.allowUnsigned` (default false). `settings_save` refuses `true` (the raise goes through
+  `local_ai_allow_unsigned`); `false` saves normally. A restore treats it like the other
+  permission settings: a backup with it on is a raise ("Allow an unsigned Ollama: off → on"),
+  restored only after the native confirmation; otherwise the value in use is kept
+  (`permissions/restore.rs`). LOCAL import never carries it (not one of LOCAL's keys).
+
+### UI rules (added)
+
+- "Install Ollama for me" is shown only when `canInstallOllama` is true (or an install is
+  running) and Ollama isn't installed; its label says what (OllamaSetup.exe), from where
+  (ollama.com), the signature check and that its installer opens. The manual download link stays.
+- Download and Restart and update open the release notes dialog first: the version, its date and
+  the notes, as text (`<pre>`, never HTML), with the button that acts.
+- The setup's Preferences step shows the update choice with what a check sends; showing it saves
+  `disclosed: true`. Without the setup, a one-time notice says it (`#update-notice`), with OK and
+  Change…. Choosing a mode in Settings also counts as told.
+- Every setting has its default and Reset: the update mode (Check and ask) and Allow an unsigned
+  Ollama (Off; its Reset uses `local_ai_allow_unsigned`).
+

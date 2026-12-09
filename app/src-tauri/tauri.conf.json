@@ -29,6 +29,17 @@
       "freezePrototype": true
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZFRDJBRUZGRTA1QzVERjEKUldUeFhWemcvNjdTL25jR1VKWGlNdEk1Unl4Z1NuWWRkdXpoWkEzOTJKNGJkRHVrbUZvcUxvclQK",
+      "endpoints": [
+        "https://github.com/Zeadows/Observatory-releases/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
   "bundle": {
     "active": true,
     "icon": [
@@ -53,6 +64,7 @@
       "../../THIRD-PARTY-LICENSES.txt": "THIRD-PARTY-LICENSES.txt"
     },
     "windows": {
+      "allowDowngrades": false,
       "webviewInstallMode": {
         "type": "embedBootstrapper",
         "silent": true

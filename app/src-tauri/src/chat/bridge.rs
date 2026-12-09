@@ -100,6 +100,13 @@ pub(crate) fn startup_cleanup(paths: &AppPaths, service: &ChatService) -> Vec<St
             ));
         }
     }
+    // S8b: an Ollama installer left by an install that never finished (crash, power cut).
+    let installer = crate::local_ai::install::sweep_leftovers(&paths.downloads);
+    if installer > 0 {
+        notes.push(format!(
+            "start-up: removed {installer} file(s) left by an unfinished Ollama install in downloads"
+        ));
+    }
     // Skills save `CORE.md` at the top and `<group>/<skill>/SKILL.md` below it, through the
     // same atomic write; the same rule applies in each of those folders.
     let skills: usize = skill_folders(&paths.skills)

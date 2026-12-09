@@ -1173,6 +1173,11 @@ fn commands_match_everywhere_and_the_page_gets_no_dialog_or_fs_permission() {
             "{p} must not be granted to the page"
         );
         assert!(!p.contains("shell") && !p.contains("http"), "{p}");
+        // S8b: the updater plugin is called from Rust only.
+        assert!(
+            !p.starts_with("updater:"),
+            "{p} must not be granted to the page"
+        );
     }
     let mut want: Vec<String> = declared
         .iter()
@@ -1192,8 +1197,40 @@ fn commands_match_everywhere_and_the_page_gets_no_dialog_or_fs_permission() {
         "restore_stage",
         "trash_empty",
         "import_cancel",
+        // S8b
+        "ollama_install",
+        "local_ai_allow_unsigned",
+        "updates_check",
+        "updates_install",
     ] {
         assert!(declared.contains(&c), "{c}");
+    }
+    // S8b: the updater plugin is registered, and only Rust calls it.
+    assert!(main.contains("tauri_plugin_updater::Builder::new().build()"));
+    fn page_sources(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                page_sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "js" || e == "html") {
+                out.push((
+                    path.display().to_string(),
+                    std::fs::read_to_string(&path).unwrap(),
+                ));
+            }
+        }
+    }
+    let mut sources = Vec::new();
+    page_sources(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/js"),
+        &mut sources,
+    );
+    assert!(!sources.is_empty());
+    for (name, text) in &sources {
+        assert!(
+            !text.contains("plugin:updater"),
+            "{name} calls the updater plugin"
+        );
     }
 }
 

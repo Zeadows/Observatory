@@ -13,8 +13,12 @@
 //!   before it starts when the size is known (the curated list), and again as soon as Ollama
 //!   says how big the download is (every pull, so a pasted name is checked too): a download
 //!   that won't fit is stopped with the reason. One download at a time; Cancel stops it.
+//! - [`LocalAiService::install_ollama`] (S8b): the one-click Ollama install (`install.rs`):
+//!   download with Windows' curl, check Ollama's signature, run its visible installer, then
+//!   look again.
 
 use super::detect::{self, Env};
+use super::install::{Installer, Outcome};
 use super::names;
 use super::supervisor::{Status, Supervisor};
 use crate::applog;
@@ -38,6 +42,8 @@ pub struct LocalAiService {
     env: Env,
     pull: Mutex<Option<(String, CancelToken)>>,
     pull_config: PullConfig,
+    /// S8b: the one-click install; `None` in the self-tests (no button is shown then).
+    installer: Option<Installer>,
 }
 
 /// Plain words for a byte count, as the page writes them (1 decimal, GB/MB).
@@ -77,7 +83,14 @@ impl LocalAiService {
             env,
             pull: Mutex::new(None),
             pull_config: PullConfig::default(),
+            installer: None,
         }
+    }
+
+    /// S8b: offers the one-click Ollama install.
+    pub fn with_installer(mut self, installer: Installer) -> Self {
+        self.installer = Some(installer);
+        self
     }
 
     #[cfg(test)]
@@ -142,9 +155,10 @@ impl LocalAiService {
                 "freeBytes": free,
             },
             "otherApps": detect::other_apps(&self.env),
-            // S8b: a one-click Ollama install will set this when it exists; the page shows no
-            // install button while it is false.
-            "canInstallOllama": false,
+            // S8b: the one-click install is offered while Ollama isn't found (never in the
+            // self-tests); `installingOllama` while one is under way.
+            "canInstallOllama": self.installer.is_some(),
+            "installingOllama": self.installer.as_ref().is_some_and(Installer::busy),
         })
     }
 
@@ -237,6 +251,35 @@ impl LocalAiService {
             &[("model", name.as_str().into()), ("outcome", word.into())],
         );
         result
+    }
+
+    /// S8b: the one-click Ollama install (see `install.rs`), after the owner pressed the labelled
+    /// button. `progress` gets `{phase, received, total}`. Returns `{outcome, exitCode, check}`:
+    /// `outcome` is `cancelled`, `installed` (Ollama is found now) or `not-installed` (the
+    /// installer closed without installing); `check` is a fresh system check.
+    pub fn install_ollama(&self, progress: impl FnMut(Value)) -> Result<Value, String> {
+        let Some(installer) = &self.installer else {
+            return Err("The one-click install isn't available here. Download Ollama yourself from ollama.com.".to_owned());
+        };
+        if detect::find_ollama(&self.env).is_some() {
+            return Err("Ollama is already installed. Turn on Local AI to start it.".to_owned());
+        }
+        let outcome = installer.install(progress)?;
+        let check = self.check();
+        let installed = check["ollama"]["installed"].as_bool() == Some(true);
+        Ok(match outcome {
+            Outcome::Cancelled => json!({"outcome": "cancelled", "exitCode": null, "check": check}),
+            Outcome::Ran(code) => json!({
+                "outcome": if installed { "installed" } else { "not-installed" },
+                "exitCode": code,
+                "check": check,
+            }),
+        })
+    }
+
+    /// S8b: cancels the install's download, if one is running.
+    pub fn cancel_install(&self) -> bool {
+        self.installer.as_ref().is_some_and(Installer::cancel)
     }
 
     /// Cancels the running download, if any. Returns whether one was running.

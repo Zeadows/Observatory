@@ -294,3 +294,24 @@
 .coach-bar .btn[hidden] { display: none; }
 .coach-target { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: var(--r-sm); }
 @media (prefers-reduced-motion: no-preference) { .coach { transition: top var(--dur) var(--ease), left var(--dur) var(--ease); } }
+
+/* ---- S8b: updates (js/updates.js, settings/updatescard.js) and Install Ollama ------------- */
+.dialog.update-dialog { width: min(620px, calc(100vw - 32px)); }
+.update-box { max-height: calc(100vh - 64px); overflow: auto; }
+.update-notes-label { margin: 0; font: 600 var(--t-xs) var(--font); letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
+.update-notes { margin: 0; min-height: 80px; max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: var(--t-sm) / 1.5 var(--font); color: var(--text); background: var(--surface); border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm); padding: var(--s2) var(--s3); }
+.update-notes:focus-visible { outline: none; box-shadow: var(--focus); }
+.update-keep { margin: 0; }
+.update-line { margin: 0; font-size: var(--t-sm); color: var(--text-2); }
+.update-line:empty { display: none; }
+.update-dialog .setup-bar[hidden], .set-row .setup-bar[hidden] { display: none; }
+.set-row-text .setup-bar { margin-top: var(--s1); }
+.set-disclosure { margin-top: var(--s1); font-size: var(--t-sm); color: var(--text-2); }
+.set-disclosure summary { cursor: pointer; color: var(--accent); width: max-content; max-width: 100%; }
+.set-disclosure summary:focus-visible { outline: none; box-shadow: var(--focus); border-radius: 4px; }
+.set-disclosure-list { margin: var(--s1) 0 0; padding-left: 1.2em; display: grid; gap: var(--s1); }
+.set-help.set-help-error { color: var(--bad); }
+.setup-install { display: grid; gap: var(--s2); }
+.setup-install[hidden] { display: none; }

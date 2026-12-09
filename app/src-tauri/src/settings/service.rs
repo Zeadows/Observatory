@@ -15,7 +15,7 @@ use crate::paths::{LOCAL_DEFAULT_DATA_DIR, LOCAL_FOLDER_KEY, MODELS_FOLDER_KEY};
 use observatory_chats::{
     ASK_BEFORE_LOOKUP, BACKUP_REMINDER, BACKUP_REMINDERS, INTERFACE, INTERFACE_CHOICES, JsonObject,
     JsonValue, LOCAL_AI, LOCAL_AI_DEFAULTS, SETUP, SETUP_CHOICES, SETUP_SKIP, Settings,
-    SettingsStore,
+    SettingsStore, UPDATE_MODES, UPDATES,
 };
 use observatory_ollama::{ModelDetails, OPTION_LIMITS, OllamaClient, filter_options};
 use serde_json::{Map, Number, Value, json};
@@ -261,6 +261,26 @@ fn local_ai_changes(value: &Value) -> Result<Vec<(String, bool)>, String> {
     Ok(out)
 }
 
+/// S8b: a partial `updates` change: `mode` (one of [`UPDATE_MODES`]) and/or `disclosed`
+/// (true or false).
+fn updates_changes(value: &Value) -> Result<Vec<(String, JsonValue)>, String> {
+    let Some(o) = value.as_object() else {
+        return Err("updates must be an object".to_owned());
+    };
+    let mut out = Vec::new();
+    for (key, v) in o {
+        match key.as_str() {
+            "mode" => one_of(v, &UPDATE_MODES, "Updates")?,
+            "disclosed" => {
+                boolean(v, "disclosed")?;
+            }
+            _ => return Err(format!("Unknown updates setting: {key}")),
+        }
+        out.push((key.clone(), v.clone().into()));
+    }
+    Ok(out)
+}
+
 /// S8a: the setup's progress: `"skip"`, or a `{ state, step, path, noticeDismissed }` object
 /// whose values are each one of the allowed ones. Returns it as stored.
 fn setup_value(value: &Value) -> Result<JsonValue, String> {
@@ -455,6 +475,8 @@ impl SettingsService {
                 LOCAL_AI,
                 SETUP,
                 BACKUP_REMINDER,
+                // S8b: the update choices.
+                UPDATES,
             ],
         )?;
         let mut changes: Vec<(&str, JsonValue)> = Vec::new();
@@ -469,6 +491,7 @@ impl SettingsService {
         }
         let interface = body.get(INTERFACE).map(interface_changes).transpose()?;
         let local_ai = body.get(LOCAL_AI).map(local_ai_changes).transpose()?;
+        let updates = body.get(UPDATES).map(updates_changes).transpose()?;
         if let Some(v) = body.get(SETUP) {
             changes.push((SETUP, setup_value(v)?));
         }
@@ -529,6 +552,13 @@ impl SettingsService {
                         ai.insert(key, value);
                     }
                     s.set(LOCAL_AI, ai);
+                }
+                if let Some(partial) = updates {
+                    let mut u = s.updates();
+                    for (key, value) in partial {
+                        u.insert(key, value);
+                    }
+                    s.set(UPDATES, u);
                 }
             })
             .map_err(store_error)?;

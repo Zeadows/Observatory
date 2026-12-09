@@ -274,8 +274,45 @@ pub fn refuse_raise_in_settings(
     if body.get(ASK_BEFORE_LOOKUP) == Some(&Value::Bool(false)) && current.ask_before_lookup() {
         return Err(RAISE_ASK.to_owned());
     }
+    // S8b: starting an unsigned Ollama is a raise too.
+    let unsigned = body
+        .get(observatory_chats::LOCAL_AI)
+        .and_then(|v| v.get(crate::local_ai::ALLOW_UNSIGNED));
+    if unsigned == Some(&Value::Bool(true))
+        && !current.local_ai_flag(crate::local_ai::ALLOW_UNSIGNED)
+    {
+        return Err(RAISE_UNSIGNED.to_owned());
+    }
     Ok(())
 }
 
+/// S8b: "Allow an unsigned Ollama". On is a raise (native confirmation); off is a lowering.
+/// Returns the app's settings.
+pub fn set_allow_unsigned_ollama(
+    engine: &PermissionEngine,
+    settings: &SettingsStore,
+    allow: bool,
+) -> Result<Value, String> {
+    let key = crate::local_ai::ALLOW_UNSIGNED;
+    let current = settings.get().map_err(store_error)?.local_ai_flag(key);
+    let save = || {
+        settings
+            .update(|s| {
+                let mut ai = s.local_ai();
+                ai.insert(key, allow);
+                s.set(observatory_chats::LOCAL_AI, ai);
+            })
+            .map(|_| ())
+            .map_err(store_error)
+    };
+    if allow && !current {
+        engine.raise(&RaiseAction::AllowUnsignedOllama, save)?;
+    } else if allow != current {
+        save()?;
+    }
+    Ok(public_with_refused(&settings.get().map_err(store_error)?))
+}
+
 pub const RAISE_MODE: &str = "Switching to Developer mode (Coding) gives the model more access, so it needs your confirmation: use the profile picker.";
+pub const RAISE_UNSIGNED: &str = "Allowing an unsigned Ollama lets Observatory start a program it can't confirm is Ollama's, so it needs your confirmation: use the switch in Settings › General › Local AI.";
 pub const RAISE_ASK: &str = "Turning off “Ask before each lookup” gives the model more access, so it needs your confirmation: use the switch in Settings › Developer.";

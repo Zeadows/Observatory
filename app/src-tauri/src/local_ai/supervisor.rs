@@ -6,7 +6,8 @@
 //! usually Ollama's own tray app).
 //!
 //! **On** asks Ollama's `/api/version` first: if it answers, nothing is started. Otherwise the
-//! verified `ollama.exe` (see `detect.rs`) is started as `ollama serve` in a job object of its
+//! verified `ollama.exe` (see `detect.rs`), once its signature has passed the [`Gate`] (S8b,
+//! `trust.rs`: signed by Ollama Inc.; refused with the reason otherwise), is started as `ollama serve` in a job object of its
 //! own (`observatory_core::child::spawn_tree`: no console window, killed with Observatory if it
 //! crashes), with `OLLAMA_HOST=127.0.0.1:11434` so it only ever listens on this PC. Its output
 //! goes to a file of its own (`logs/ollama-serve.log`, emptied at each start), never to pipes:
@@ -78,6 +79,12 @@ pub enum Launch {
     /// Starting is turned off (the self-tests), with the reason shown.
     Disabled(&'static str),
 }
+
+/// S8b: the last check before a start: `(program, the program opened with
+/// `signature::open_locked`)` → `Ok(())` to start it, or the reason it is refused (shown as the
+/// `failed` state's reason). The handle stays open until the program has started, so the file
+/// that was checked is the file that runs.
+pub type Gate = Box<dyn Fn(&Path, &File) -> Result<(), String> + Send + Sync>;
 
 /// Time limits.
 #[derive(Clone, Copy, Debug)]
@@ -168,6 +175,7 @@ pub struct Supervisor {
     timing: Timing,
     inner: Mutex<Inner>,
     on_change: OnChange,
+    gate: Gate,
 }
 
 const OUTSIDE_STARTED_NOTE: &str = "Another Ollama was already answering on its port, so Observatory's own start ended. That Ollama was started outside Observatory, so Off only unloads its models.";
@@ -278,7 +286,15 @@ impl Supervisor {
                 announced: None,
             }),
             on_change,
+            gate: Box::new(|_, _| Ok(())),
         }
+    }
+
+    /// S8b: checks each program before it is started (the app's is `trust::check_ollama_exe`).
+    /// Without one, every program found is started (the stand-in tests).
+    pub fn with_gate(mut self, gate: Gate) -> Self {
+        self.gate = gate;
+        self
     }
 
     fn status_of(inner: &Inner) -> Status {
@@ -430,6 +446,20 @@ impl Supervisor {
         if matches!(inner.phase, Phase::Starting | Phase::Stopping) || inner.tree.is_some() {
             return Self::status_of(&inner);
         }
+        // S8b: opened so nobody can change it, checked, and held open until it has started.
+        let checked = observatory_core::signature::open_locked(&spec.exe)
+            .map_err(|e| {
+                format!("Observatory could not open ollama.exe to check it: {e}. Try again.")
+            })
+            .and_then(|file| (self.gate)(&spec.exe, &file).map(|()| file));
+        let held = match checked {
+            Ok(file) => file,
+            Err(reason) => {
+                inner.reason = Some(reason);
+                inner.note = None;
+                return self.set(&mut inner, Phase::Failed);
+            }
+        };
         let mut command = Command::new(&spec.exe);
         command.args(&spec.args).stdin(Stdio::null());
         let output = spec
@@ -473,6 +503,8 @@ impl Supervisor {
         };
         // The child holds its own handles to the file; ours were closed by `Command`.
         drop(command);
+        // Started: the program's image is mapped, so it can no longer be swapped.
+        drop(held);
         if let Some(path) = output {
             let stop = Arc::new(AtomicBool::new(false));
             tail_to_log(path, Arc::clone(&stop));

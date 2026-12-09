@@ -131,6 +131,36 @@ export function settingsApi(tauri) {
     },
     /** Resolves whether a download was running. */
     modelsPullCancel: () => invoke('models_pull_cancel'),
+    // ---- S8b: installing Ollama, signature checks, updates (the contract's "Stage S8b") ----
+    /**
+     * Downloads Ollama's installer from ollama.com, checks its signature (Ollama Inc.) and runs
+     * it, visible, for this Windows user. `onEvent` gets { phase: 'downloading' | 'checking' |
+     * 'installing', received, total }. Resolves { outcome: 'installed' | 'not-installed' |
+     * 'cancelled', exitCode, check } (`check` is a fresh setupCheck).
+     */
+    ollamaInstall: (onEvent = () => {}) => {
+      const ch = new tauri.core.Channel();
+      ch.onmessage = onEvent;
+      return invoke('ollama_install', { onProgress: ch });
+    },
+    /** Stops the installer download. Resolves whether one was running. */
+    ollamaInstallCancel: () => invoke('ollama_install_cancel'),
+    /** "Allow an unsigned Ollama": on shows a Windows confirmation first. Resolves the settings. */
+    localAiAllowUnsigned: (allow) => invoke('local_ai_allow_unsigned', { allow }),
+    /** { state, mode, disclosed, current, release: {version, notes, date} | null, received, total, reason, checkedAt, host }. Also the `updates` event. */
+    updatesStatus: () => invoke('updates_status'),
+    /** "Check for updates now" (works in every mode). Resolves the status. */
+    updatesCheck: () => invoke('updates_check'),
+    /** Downloads the update found; `onEvent` gets { received, total }. Resolves the status. */
+    updatesDownload: (onEvent = () => {}) => {
+      const ch = new tauri.core.Channel();
+      ch.onmessage = onEvent;
+      return invoke('updates_download', { onProgress: ch });
+    },
+    /** Stops a running update download. Resolves whether one was running. */
+    updatesCancel: () => invoke('updates_cancel'),
+    /** "Restart and update": Observatory closes and the installer runs in update mode. */
+    updatesInstall: () => invoke('updates_install'),
     /** Opens one of the setup's outside links (js/setup/links.js) in the browser, after the core's checks. */
     openExternal: (url) => invoke('open_external', { url }),
     /** { first_run, ... }: what start-up found (the setup opens on a first run). */

@@ -781,7 +781,7 @@ fn put_back_permissions(paths: &AppPaths, kept: &Value) -> String {
     let put = observatory_chats::SettingsStore::open(&paths.data)
         .and_then(|store| store.update(|s| crate::permissions::restore::put_back(s, kept)));
     match put {
-        Ok(_) => " Your permission settings (profile, folders, asking, saved permissions) were kept as they were, as you chose.".to_owned(),
+        Ok(_) => " Your permission settings (profile, folders, asking, saved permissions, Allow an unsigned Ollama) were kept as they were, as you chose.".to_owned(),
         Err(e) => format!(
             " Your earlier permission settings could not be put back ({e}); check Settings › Developer."
         ),

@@ -86,8 +86,8 @@ fn plain(p: PathBuf) -> PathBuf {
 /// Checks a candidate: it must be absolute, exist as a file, resolve (through any link) to a
 /// file still named `ollama.exe`, and sit on a local drive (not `\\server\share` or a mapped
 /// network drive). Returns the resolved path.
-// TODO(S8b): this trusts `ollama.exe` by its location only. S8b adds a signature check (for the
-// downloaded installer and for the program started here) before it is trusted.
+// S8b: finding is by location only; the signature is checked right before each start (the
+// supervisor's gate, `trust.rs`), on a handle that stops the file being swapped meanwhile.
 pub fn verify_exe(candidate: &Path) -> Option<PathBuf> {
     if !candidate.is_absolute() || !candidate.is_file() {
         return None;

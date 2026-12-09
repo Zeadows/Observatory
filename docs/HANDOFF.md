@@ -29,6 +29,112 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 ## Current status
 
+**S8b one-click Ollama install, signature checks and signed updates (2026-12-09, branch
+`worktree-agent-a1cfd07a222f348bb`, not merged, not pushed).** Commits: `543d554` (core
+Authenticode check), `e1215c5` (Local AI install and the On gate), `0853a75` (updates through
+`tauri-plugin-updater`), `c8a406a` (rustfmt), `4a7f9f8` (UI), `398b4db` (release script), then
+docs. Contract: "Stage S8b" in `docs/architecture/2026-12-09-phase2c-chat-contract.md`; release
+steps: `docs/RELEASING.md` section 13.
+- **Signature check** (`crates/observatory-core/src/signature.rs`): WinVerifyTrust with cached
+  revocation data only (no network), then the leaf signer's subject O and CN, both pinned to
+  "Ollama Inc." (`OLLAMA`); the issuer is not pinned. The file is opened deny-write and the same
+  handle is held until the program has started, so it can't be swapped after the check.
+  Reasons in plain words: no signature, changed after signing, signed by someone else, not
+  trusted. The real installed `ollama.exe` on this PC passes (ignored test
+  `installed_ollama_passes_the_pin`, run by hand: O and CN "Ollama Inc.").
+- **Local AI On** checks `ollama.exe` before starting it (supervisor gate). Refused → `failed`
+  with the reason. New Advanced switch **Settings › General › Local AI › Allow an unsigned
+  Ollama** (default Off, Reset); On is a raise through the permission engine's native
+  confirmation (`RaiseAction::AllowUnsignedOllama`); `settings_save` refuses it. It lets only an
+  *unsigned* exe through, never a wrong publisher or a changed file.
+- **Install Ollama for me** (setup, Ollama step; `local_ai/install.rs`): `%SystemRoot%\System32\curl.exe`
+  downloads `https://ollama.com/download/OllamaSetup.exe` (HTTPS only, redirects too, 4 GiB cap,
+  free-space check) into `<data>\downloads\` with progress and Cancel; the file is checked as
+  above, then run *visible* for this user (no elevation, no silent switches) from the locked
+  handle; Observatory waits, deletes it, and checks again. The manual "Download Ollama" link
+  stays. The button shows only when the core offers it.
+- **Updates** (`app/src-tauri/src/updates/`, `js/updates.js`, `js/settings/updatescard.js`):
+  `tauri-plugin-updater` 2.10.1, called from Rust only (no `updater:*` permission; a security
+  test checks). Endpoint `https://github.com/Zeadows/Observatory-releases/releases/latest/download/latest.json`,
+  public key ID `FED2AEFFE05C5DF1`. Setting `updates.mode`: **Check and ask** (default),
+  **Check, download and ask to restart**, **Off**; `updates.disclosed`. A check runs 5 s after
+  start-up only when not Off *and* the owner has been told what a check sends (setup's
+  Preferences step, or a one-time notice at the top, or choosing in Settings). "Check for updates
+  now" works in every mode. The release notes dialog (version, date, notes as text) comes before
+  Download and before Restart and update. A check sends one GET with `User-Agent:
+  tauri-plugin-updater/2.10.1`; no version, platform, ID or chats (read from the plugin's code;
+  the endpoint has no placeholders; a test checks the request head).
+- **Installing an update** uses NSIS update mode (`/P /R /UPDATE`): no uninstaller, no "Delete
+  app data" box, data folder untouched, Observatory restarts. Our orderly shutdown runs first
+  (`orderly_shutdown`, once). Details: RELEASING.md section 13.
+- **Release tooling:** `scripts/publish-release.ps1` (dry run by default; `-Build` signs with the
+  owner's `TAURI_SIGNING_PRIVATE_KEY_PATH`/`_PASSWORD` through the release-only overlay
+  `app/src-tauri/tauri.updater.conf.json`; `-Publish` alone runs `gh release create`).
+  `scripts/test-publish-release.ps1` joins the gate. The normal config has no
+  `createUpdaterArtifacts`, so keyless builds and the gate work unchanged.
+- **New packages:** 36 in `Cargo.lock` (459 → 495; no existing version changed), all
+  permissive: tauri-plugin-updater 2.10.1 (Apache-2.0 OR MIT), minisign-verify 0.2.5 (MIT),
+  base64 0.22.1, native-tls 0.2.18, rustls-pki-types 1.16.0, dirs 6.0.0, tar 0.4.46, xattr
+  1.7.0, osakit 0.3.1, security-framework 3.7.0, security-framework-sys 2.17.0, openssl-probe
+  0.2.2, windows-sys 0.60.2, windows-targets 0.53.5 and the eight windows_* 0.53.1 (MIT OR
+  Apache-2.0); zeroize 1.9.2 (Apache-2.0 OR MIT); filetime 0.2.30, foreign-types 0.3.2,
+  foreign-types-shared 0.1.1, hyper-tls 0.6.0, openssl-macros 0.1.1, vcpkg 0.2.15
+  (MIT/Apache-2.0); objc2-osa-kit 0.3.2 (Zlib OR Apache-2.0 OR MIT); cfb 0.7.3, infer 0.19.0,
+  schannel 0.1.31, tokio-native-tls 0.3.1, openssl-sys 0.9.118 (MIT); openssl 0.10.82
+  (Apache-2.0). The openssl, security-framework, osakit, tar, xattr, dirs and filetime crates
+  are for other platforms and not in the Windows build. Shipped crates 247 → 286 (reqwest,
+  hyper and friends were locked before but are now compiled in). Third-party files regenerated.
+  **RustSec:** the agent had no advisory database offline; the lead checked `Cargo.lock` against
+  the RustSec database (cloned 2026-12-09): no vulnerabilities; four "unmaintained" notices (chrono, zbus_names, zvariant, zvariant_derive), none compiled for Windows. windows-sys 0.61.2 (ours) gained the features
+  `Win32_Security_Cryptography`, `Win32_Security_Cryptography_Catalog`,
+  `Win32_Security_Cryptography_Sip`, `Win32_Security_WinTrust` (no new packages).
+- **Review fixes (2026-12-09, verdict "merge after fixes"):**
+  1. *Restore no longer turns on "Allow an unsigned Ollama" silently:* a backup with it on is a
+     permission raise like the others (listed, native confirmation; without a yes the value in
+     use is kept, the backup's other Local AI switches still come back). LOCAL import can't
+     carry it (not one of LOCAL's keys); `settings_save` already refused it. Tests:
+     `restore_treats_allow_unsigned_ollama_as_a_permission`, and the restore end-to-end test
+     now includes it.
+  2. *No downgrades:* `bundle.windows.allowDowngrades: false`; confirmed in tauri-bundler
+     2.11.0's `installer.nsi` that it stops only silent, passive and update installs (manual
+     installs can still downgrade after uninstalling). The plugin offers only higher versions.
+     Config test plus a `check-installer.ps1` check.
+  3. *curl:* path from `GetSystemDirectoryW` (`observatory_core::sysdirs`; new windows-sys
+     feature `Win32_System_SystemInformation`, no new package); an empty environment but
+     `SystemRoot` (so `CURL_CA_BUNDLE`, `SSL_CERT_*`, the proxy variables, `CURL_HOME`,
+     `HOME`/`APPDATA` for `.curlrc` and the rest can't apply); `-q` first. A proxy set only by
+     variables is therefore not used: the manual download still works then.
+  4. *Size and leftovers:* the growing file is watched and curl stopped past 4 GiB when no
+     Content-Length came; leftovers (`OllamaSetup.exe`, `.part`, `.headers`) are deleted at
+     start-up (`startup_cleanup`); `downloads` is never in a backup (test) and goes with the data
+     folder under "Delete app data".
+  5. *Flaky test* `an_ollama_that_answers_after_our_start_ended_is_not_claimed_as_ours`:
+     a timing assumption in the test, not S8b. Looped 30 times beside a full parallel test run
+     it failed 20 of 30 (our stand-in, the test binary itself, was often still starting one
+     50 ms poll after the fake began answering, so it was claimed as ours). With S8b's locked
+     open replaced by a plain open it failed 21 of 30: the lock step is not the cause. (Not
+     looped on `phase0-tauri-spike` itself: a second checkout is outside this worktree; the
+     code path from spawn to the claim is unchanged by S8b.) Fix: the fake starts answering
+     only when the stand-in says "ending now" (it waits for the reply, then exits), so the
+     answer can't come while ours is still starting and always comes before ours is gone; the
+     one step left to timing (reply to exit) gets the production 250 ms poll. After: 0 of 40
+     under the same load plus a concurrent release build. No retry added.
+- **Choices made by the agent:** the setup shows the update choice as the same three-way list
+  as Settings (not a two-way toggle), with what a check sends under it; showing that step counts
+  as telling the owner. Choosing a mode in Settings also counts. Reset of the mode leaves
+  `disclosed` as it is. A download or install that failed keeps the release so it can be tried
+  again.
+- **Known limits:** the publish script can't check the `.sig` against the public key (no
+  minisign verifier in PowerShell; the plugin checks it on every download, and the build makes
+  it); the Ollama installer's own window may ask for things Observatory can't see; an installer
+  that needs elevation fails with a plain message (Ollama's doesn't today); revocation is not
+  checked online; `latest.json` covers Windows x86_64 only; the setup's "OK" on the disclosure
+  notice takes effect from the next start (no check right away).
+- **NOT TESTED:** the real Ollama installer download and run (stand-ins only: a local plain-HTTP
+  test server, allowed in test builds only, and signed Microsoft binaries), a real update from GitHub (stand-in server with a
+  throwaway key), a real signed release build with the owner's key, `-Publish`, the NSIS update
+  install on a real PC, the real window, a screen reader. Gate (`scripts/check.ps1`, no key) after the review fixes: all passed; 655 Rust tests (7 ignored), 306 UI tests, both self-tests, data-safety 40/0/2, publish-release dry run 36 checks; `check-installer.ps1` passed on a keyless installer build.
+
 **S8a setup wizard and Local AI On/Off (2026-12-09, branch `worktree-agent-a877d8a7137ca8c66`,
 not merged; review verdict "merge" after the review fixes below).** Commits: `d5ca9cb` (process
 trees in their own Job Object; Ollama pull with progress and cancel), `6a1c34f` (settings keys
@@ -68,7 +174,7 @@ self-test), `37a7a5e` (the UI), `d89bea6` (docs), then the review-fix commits.
   `app/ui/tests/setup.test.js`; check the First model step in the preview at 800×500
   (`live+setupat=model`). The app never checks sizes online.
 - **Outside URLs** are all in `app/ui/js/setup/links.js` and open in the browser. Observatory
-  itself still makes no internet connections; Ollama downloads, after a labelled click
+  itself made no internet connections until S8b (update checks and the Ollama installer download, above); Ollama downloads, after a labelled click
   ("Download: Ollama will download about 6.6 GB from ollama.com"), with a free-disk check
   (size + 1 GiB) and Cancel.
 - **Fixes:** the empty context meter is hidden (`meterShown`); the "no models" banner now
@@ -84,12 +190,10 @@ self-test), `37a7a5e` (the UI), `d89bea6` (docs), then the review-fix commits.
   keeps `setup: "skip"` unless it is finished; ownership is claimed only while our process
   lives; Ollama's output goes to a file so it survives Observatory closing (stand-in test:
   `an_ollama_left_running_at_exit_outlives_observatory_and_keeps_writing_its_log`, which fails
-  with pipes). `TODO(S8b)` at `detect.rs` `verify_exe`: trusted by location, not signature.
+  with pipes). (S8b replaced the location-only trust with a signature check.)
 - **Env-var exception:** detection reads `PATH` and `OLLAMA_MODELS` (to find `ollama.exe` and
   the models drive). Self-tests use `local_ai::selftest_env` with neither.
-- **S8b hook:** `setup_check` returns `canInstallOllama: false`; the doc comment in
-  `local_ai/mod.rs` says where an installer step goes. No disabled or placeholder button is
-  shown. Auto-update is S8b.
+- **S8b hook:** done in S8b (above).
 - **Known limits:** no moving the data folder; "Developer mode" in Preferences means the
   Coding permission profile; other local AI apps are found by install path only;
   `logs/ollama-serve.log` is emptied at each start but not capped while one run lasts; an
@@ -100,8 +204,8 @@ self-test), `37a7a5e` (the UI), `d89bea6` (docs), then the review-fix commits.
 - **NOT TESTED:** the real Ollama (start, stop, a real pull), the real window, a screen
   reader, the installer. Tests used a fake Ollama and a stand-in program only.
 
-**2026-12-09 (latest): S8a first-run setup merged (tag `milestone/rev-s8a`); S8b waits on the
-owner.** S8b (one-click Ollama install via `curl.exe` plus an Authenticode check pinned to
+**2026-12-09: S8a first-run setup merged (tag `milestone/rev-s8a`); S8b then waited on the
+owner (since built, above).** S8b (one-click Ollama install via `curl.exe` plus an Authenticode check pinned to
 "Ollama Inc." for both the downloaded installer and the `ollama.exe` that On starts; updates via
 `tauri-plugin-updater` from a public releases-only repo, check then ask) needs two things from
 the owner first: the update signing key (`cargo tauri signer generate -w
