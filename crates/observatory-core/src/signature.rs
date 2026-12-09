@@ -108,9 +108,9 @@ pub fn verify_file(path: &Path, file: &File) -> Result<Signer, SignatureError> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Security::WinTrust::{
         WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_FILE_INFO,
-        WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOCATION_CHECK_NONE,
-        WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
-        WTD_UICONTEXT_EXECUTE, WinVerifyTrust,
+        WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOCATION_CHECK_NONE, WTD_REVOKE_NONE,
+        WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE, WTD_UICONTEXT_EXECUTE,
+        WinVerifyTrust,
     };
 
     let wide: Vec<u16> = path
@@ -198,8 +198,7 @@ unsafe fn signer_from_state(
 ) -> Result<Signer, SignatureError> {
     use windows_sys::Win32::Security::Cryptography::{szOID_COMMON_NAME, szOID_ORGANIZATION_NAME};
     use windows_sys::Win32::Security::WinTrust::{
-        WTHelperGetProvCertFromChain, WTHelperGetProvSignerFromChain,
-        WTHelperProvDataFromStateData,
+        WTHelperGetProvCertFromChain, WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData,
     };
     let missing = || SignatureError::Failed("Windows did not report the signer".to_owned());
     // SAFETY (all three): the pointers come from Windows for the open state and are checked for
@@ -300,9 +299,8 @@ mod tests {
         candidates
             .into_iter()
             .find(|c| {
-                File::open(c).is_ok_and(|f| {
-                    verify_file(c, &f).is_ok_and(|s| is_publisher(&s, MICROSOFT))
-                })
+                File::open(c)
+                    .is_ok_and(|f| verify_file(c, &f).is_ok_and(|s| is_publisher(&s, MICROSOFT)))
             })
             .expect("no Microsoft-signed program with an embedded signature on this PC")
     }
@@ -329,7 +327,10 @@ mod tests {
         let copy = dir.join("signed.exe");
         std::fs::copy(&exe, &copy).unwrap();
         let signer = check(&copy, MICROSOFT).expect("a copy keeps its signature");
-        assert_eq!(signer.organization.as_deref(), Some("Microsoft Corporation"));
+        assert_eq!(
+            signer.organization.as_deref(),
+            Some("Microsoft Corporation")
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
