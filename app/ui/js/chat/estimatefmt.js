@@ -124,14 +124,14 @@ export function estimateBanner(u) {
   if (u.level === 'over') {
     return {
       level: 'over',
-      text: `This will not fit the model’s memory: about ${fmt(u.used)} tokens plus ${fmt(u.reserve)} for the reply, `
+      text: `This will not fit the model’s context: about ${fmt(u.used)} tokens plus ${fmt(u.reserve)} for the reply, `
         + `and the model has room for ${fmt(u.limit)} (estimate). Ollama would refuse it; nothing is ever cut without telling you.`,
     };
   }
   if (u.level === 'warn') {
     return {
       level: 'warn',
-      text: `This chat uses about ${u.pct}% of the model’s memory with the reply allowance (estimate). `
+      text: `This chat uses about ${u.pct}% of the model’s context with the reply allowance (estimate). `
         + 'Summarise older messages or start a new chat before it fills up.',
     };
   }
@@ -141,18 +141,18 @@ export function estimateBanner(u) {
 /** Why Send is held back (over 100% and not overridden), or null. */
 export function overBlocker(u, overridden = false) {
   if (!u || u.level !== 'over' || overridden) return null;
-  return 'Too long for the model’s memory (estimate): summarise older messages, start a new chat, or use Send anyway';
+  return 'Too long for the model’s context (estimate): summarise older messages, start a new chat, or use Send anyway';
 }
 
 /** The error box's text for a refused chat (`errorDetail` / the stream's `overflow`). */
 export function overflowLine(detail) {
-  if (!detail || typeof detail !== 'object') return 'Ollama refused the request: the chat no longer fits the model’s memory.';
+  if (!detail || typeof detail !== 'object') return 'Ollama refused the request: the chat no longer fits the model’s context.';
   const parts = [];
   if (finite(detail.needed)) parts.push(`needs about ${fmt(detail.needed)} tokens`);
   if (finite(detail.available)) parts.push(`the model has room for ${fmt(detail.available)}`);
   return parts.length
-    ? `Too long for the model’s memory: it ${parts.join(' and ')}. Nothing was cut.`
-    : 'Too long for the model’s memory. Nothing was cut.';
+    ? `Too long for the model’s context: it ${parts.join(' and ')}. Nothing was cut.`
+    : 'Too long for the model’s context. Nothing was cut.';
 }
 
 /**

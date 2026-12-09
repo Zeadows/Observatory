@@ -65,7 +65,7 @@ test('the overflow box offers the three ways out and says nothing was cut', () =
   assert.match(OVERFLOW_ACTIONS[1].label, /new chat with a summary/);
   assert.match(OVERFLOW_ACTIONS[2].label, /Increase context in Settings/);
   assert.equal(overflowLine({ needed: 2434, available: 2048 }),
-    'Too long for the model’s memory: it needs about 2,434 tokens and the model has room for 2,048. Nothing was cut.');
+    'Too long for the model’s context: it needs about 2,434 tokens and the model has room for 2,048. Nothing was cut.');
   assert.match(overflowLine({}), /Nothing was cut/);
   assert.match(overflowLine(null), /refused/);
 });
@@ -249,7 +249,7 @@ test('the record shows the estimate, the summaries sent and possible truncation'
 // ---- the event log ------------------------------------------------------------------------
 
 test('events: plain kind names, new kinds still readable, newest first, filtered', () => {
-  assert.equal(kindLabel('context_overflow'), 'Too long for memory');
+  assert.equal(kindLabel('context_overflow'), 'Too long for the context');
   assert.equal(kindLabel('permission_decision'), 'Permission');
   assert.equal(kindLabel('sandbox_start'), 'Sandbox start', 'later kinds show without a page change');
   assert.equal(kindTone('error'), 'bad');

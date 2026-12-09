@@ -94,6 +94,17 @@ fn done_line(reason: &str) -> Vec<u8> {
     }))
 }
 
+/// A handler that sends nothing and keeps the connection open until the client gives up and
+/// closes it (or 10 s pass). Unlike a fixed sleep, the server can never hang up first on a
+/// slow machine, which would turn the client's timeout into a "connection closed" error.
+fn silent_until_the_client_leaves() -> Handler {
+    Box::new(|s| {
+        let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+        let mut buf = [0u8; 256];
+        while matches!(s.read(&mut buf), Ok(n) if n > 0) {}
+    })
+}
+
 fn fast_config() -> StreamConfig {
     StreamConfig {
         first_byte_timeout: Duration::from_secs(3),
@@ -535,19 +546,18 @@ fn nothing_listening_is_retried_visibly_then_fails() {
 #[test]
 fn a_silent_server_is_retried_before_the_first_byte_only() {
     // The fake serves one connection at a time: the second attempt waits in the backlog until
-    // the silent first handler is done, then gets its answer at once.
+    // the silent first handler sees the client give up, then gets its answer at once.
     let config = StreamConfig {
         first_byte_timeout: Duration::from_millis(400),
         ..fast_config()
     };
-    let slow = || -> Handler { Box::new(|_| thread::sleep(Duration::from_millis(450))) };
     let ok: Handler = Box::new(|s| {
         stream_head(s);
         chunk(s, &line(json!({"message": {"content": "late"}})));
         chunk(s, &done_line("stop"));
         end_chunks(s);
     });
-    let (addr, server) = serve(vec![slow(), ok]);
+    let (addr, server) = serve(vec![silent_until_the_client_leaves(), ok]);
     let (outcome, events) = run(addr, &config);
     assert_eq!(outcome.reason, FinishReason::Completed);
     assert_eq!(text(&events), "late");
@@ -1147,8 +1157,10 @@ fn a_first_byte_timeout_is_retried_only_once() {
         first_byte_timeout: Duration::from_millis(300),
         ..fast_config()
     };
-    let silent = || -> Handler { Box::new(|_| thread::sleep(Duration::from_millis(350))) };
-    let (addr, server) = serve(vec![silent(), silent()]);
+    let (addr, server) = serve(vec![
+        silent_until_the_client_leaves(),
+        silent_until_the_client_leaves(),
+    ]);
     let (outcome, events) = run(addr, &config);
     assert_eq!(outcome.error.unwrap().kind, ErrorKind::Timeout);
     assert_eq!(outcome.retries.len(), MAX_TIMEOUT_RETRIES as usize);

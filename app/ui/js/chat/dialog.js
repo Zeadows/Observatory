@@ -1,6 +1,8 @@
 // Confirm and prompt dialogs and short toasts, ported from LOCAL (public/js/dialog.js) and
 // drawn in Observatory's palette style. Text only, no HTML.
 
+import { announce } from '../announce.js';
+
 function buildDialog({ title, message, danger }) {
   const dlg = document.createElement('dialog');
   dlg.className = 'dialog';
@@ -95,8 +97,9 @@ export function toast(message, { kind = 'info', timeout = 4000 } = {}) {
   if (!host) return;
   const t = document.createElement('div');
   t.className = `toast toast-${kind}`;
-  t.setAttribute('role', kind === 'error' ? 'alert' : 'status');
   t.textContent = message;
+  // S6b: screen readers hear it through the one rate-limited announcer (errors at once).
+  announce(message, { priority: kind === 'error' ? 'assertive' : 'polite' });
   host.append(t);
   while (host.children.length > 3) host.firstElementChild.remove();
   setTimeout(() => {

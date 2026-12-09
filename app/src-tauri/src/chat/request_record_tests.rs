@@ -621,20 +621,42 @@ fn trimming_the_oldest_messages_is_one_pass_and_matches_the_old_rule() {
             );
         }
     }
-    // 10,000 listed messages: a few milliseconds in a release build (it took 404 ms at 4,000
-    // before R10). The bound is loose for unoptimised test builds.
-    let record = RequestRecord {
+    // Growth, not a wall-clock limit, so a slow CI runner can't fail it: 4x the messages may
+    // cost at most 10x the time (one pass is ~4x; the pre-R10 loop was quadratic, ~16x, and took
+    // 404 ms at 4,000). A flagged result is measured twice more and fails only if it is slow
+    // every time. A generous backstop still catches a gross regression.
+    let record_of = |n: usize| {
+        RequestRecord {
         model: "m".to_owned(),
-        messages: (0..10_000)
+        messages: (0..n)
             .map(|i| json!({"id": format!("{i:016x}"), "role": "user", "chars": 300, "same": true, "pad": "y".repeat(40)}))
             .collect(),
         ..RequestRecord::default()
+    }
     };
-    let t = Instant::now();
+    let (small, record) = (record_of(2_500), record_of(10_000));
+    let best = |r: &RequestRecord| {
+        (0..3)
+            .map(|_| {
+                let t = Instant::now();
+                std::hint::black_box(r.to_value());
+                t.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let mut slow = None;
+    for _ in 0..3 {
+        let (t_small, t_big) = (best(&small), best(&record));
+        eprintln!("2,500 messages: {t_small:?}; 10,000 messages: {t_big:?}");
+        let ratio_ok = t_big.as_secs_f64() <= 10.0 * t_small.as_secs_f64().max(0.002);
+        slow = (!ratio_ok || t_big.as_secs() >= 10).then_some((t_small, t_big));
+        if slow.is_none() {
+            break;
+        }
+    }
+    assert!(slow.is_none(), "grows faster than linear: {slow:?}");
     let v = record.to_value();
-    let took = t.elapsed();
-    eprintln!("bounded at 10,000 messages: {took:?}");
-    assert!(took.as_millis() < 1000, "{took:?}");
     assert!(serde_json::to_string(&v).unwrap().len() <= MAX_RECORD_BYTES);
     assert!(v["messagesLeftOut"].as_u64().unwrap() > 0);
 }

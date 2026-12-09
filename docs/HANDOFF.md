@@ -206,6 +206,97 @@ Decisions D15, D16, D21; evidence 09-d14; contract doc section "Stage S5". No ne
 - **Needs a live check (agents must not contact the real Ollama):** see "S5 live check" under
   Not done yet.
 
+**2026-12-09: Stage S6b (accessibility and interface polish) built in a worktree, not merged.**
+Review 05 findings A1–A5, S4, M1–M6, T1, T3, C4; plan section 7 (Wave 4). No new crates or
+packages. S6a (chat list, transcript, branching) ran in parallel in another worktree.
+- **Focus and contrast.** `:focus-visible` is a solid 2 px outline in `--focus-ring`, 2 px out
+  (was a translucent shadow at 1.4:1 light / 2.2:1 dark). `--focus` (the same ring as a
+  box-shadow) remains for wrappers such as the message box. New tokens `--focus-ring`,
+  `--border-field` (text boxes, selects, the message box: 3:1+) and `--on-bad` (danger button
+  text). Light theme darkened: muted `#6f7884`→`#5a6270`, accent/series-1 `#0f8f7f`→`#0a7466`,
+  ok `#1f9d55`→`#157a45`, warn `#b7791f`→`#8f5c12`, bad `#c93a3a`→`#b83232`; dark muted
+  `#838b97`→`#8f97a3`. `app/ui/tests/contrast.test.js` reads `tokens.css` and checks every
+  text pair at 4.5:1 and the ring, field borders and chart lines at 3:1 in both themes, and that
+  the two light blocks are identical. Windows contrast themes (`forced-colors`): Highlight
+  outlines everywhere, selected tabs/pressed buttons/switches/meters keep system colours (end
+  of `app.css`). Reduced motion: every animation and smooth scroll stops (`tokens.css`; jump to
+  latest in `pages/chat.js` too). Fit toggle 24 px tall.
+- **Announcer** `js/announce.js`: one polite and one assertive `aria-live` region, rate-limited
+  (1.5 s / 0.4 s between messages per region, same text dropped for 4 s, keyed messages replace
+  their queued older version, at most 3 waiting). Pure texts in `js/announcefmt.js`. Wired:
+  reply started / retrying (S5 `retry`) / failed / too long for the context / finished /
+  stopped / not saved (`chat/turns.js`, one line), ask cards (`chat/askcard.js`, once per ask),
+  every toast (`chat/dialog.js`; toasts and `#status` are no longer live regions), error notes in
+  Settings (`settings/ui.js showNote`), import progress by quarters, backup start, restore check,
+  the page error banner, and topbar status *changes* (fresh ↔ stale, Ollama up/down) instead of
+  every tick. **For S6a and later:** `import { announce } from '../announce.js'`;
+  `announce(text, { priority: 'assertive' | 'polite', key })` at milestones only.
+- **Monitor layout.** Loaded models sits right under "Now". The page is a size container:
+  from 1400 px of page width Loaded models and Recent events form a column beside the cards and
+  charts (the cards stretch to Loaded models' height rather than leave a hole); from 2300 px the
+  four charts sit in one row; the page stops at 2400 px. Recent events kept; polling unchanged
+  (only while shown and visible). Empty chart notes on a chip (no gridline through the words),
+  Fit disabled with no readings, the VRAM card says why it is empty, the history error banner
+  says what to do and clears itself when history works again.
+- **Errors and wording.** `js/errorfmt.js` `plainError` cleans every error the page shows
+  (`chat/chatfmt.js errorText` delegates to it): no `(os error N)`, Rust `Os { … }` debug text,
+  stack/panic lines or `unwrap` noise; profile folders aliased like the log (D19); a fault in the
+  page's own code becomes one plain sentence with a next step. `failedTo(what, err)` builds
+  "Couldn't …. <reason>". The bridge's join-failure text is now a plain sentence. Page-start
+  failures get a "Reload the window" button. Context is called context, not memory (C4). A test
+  fails if page code interpolates a raw error into text. Review fixes: stack lines are matched
+  case-sensitively and only in a frame's shape, so "At least one folder…" is kept; Windows'
+  `\\?\` long-path prefix is stripped before aliasing. The main message stops at 400
+  characters; when it had to cut, the whole cleaned text stays reachable through a "Show
+  details" disclosure (`js/errorview.js`, `errorDetails` in `errorfmt.js`) under the window's
+  error banner and under Settings error/warning notes. Toasts and chat error cards (S6a's) do
+  not have it yet. `cancelAnnouncements()` in `announce.js` also stops a pending region write.
+- **Settings search** (`settings/search.js`, filtering in `settings/searchfmt.js`): box over
+  the page; matching cards and rows from every tab at once under section headings, words
+  highlighted (CSS Custom Highlight API), match counts on tabs, a no-matches card with Clear.
+  Ctrl+F or `/` on Settings (Ctrl+F stays Find on Chat), Enter = first match, Esc = clear;
+  in the shortcut list and the palette ("Settings: search"). Choosing a tab ends the search
+  (a click, or Arrow/Home/End/Enter/Space in the tab strip; Tab, Shift, Ctrl+F do not). Hidden
+  cards and rows (hidden themselves or by an ancestor inside the panel) are not matches.
+  Fix found on the way: `pages/settings.js` looked its page up with `[data-page="settings"]`,
+  which matched `.content` (the shell writes `data-page` there too) when the app started on
+  the Settings route; it now uses `.page[data-page="settings"]`. (`pages/chat.js` has the same
+  pattern for `data-ready`; left for S6a, harmless today.)
+- **Narrow window.** Minimum size kept at 800×500 logical pixels (`tauri.conf.json`): it is
+  the smallest size where the chat header, a reply and the composer still fit with the chat
+  list folded (Ctrl+B, folded by default below 960 px), and it fits every common screen at
+  its usual scaling (1366×768 at 100 %, 1920×1080 at 200 % = 960×540, 2560×1440 at 250 % =
+  1024×576). Because it is logical, 200 % scale shows the same 800×500 layout at double
+  density (checked headlessly). Settings tabs, as a scrolling row below 900 px, fade at the end.
+- **Wording rules** (for every new message):
+  1. Say what happened in plain words, then why if known, then what the user can do; put a
+     button there when an action exists (Try again, Reload the window, Clear the search, Open
+     settings, choose a folder). Say when it retries by itself.
+  2. Never show raw error objects, Rust or JS error text, codes, stack lines or internal
+     names: pass errors through `plainError` / `errorText` / `failedTo`.
+  3. No paths the log would alias: profile folders show as `%USERPROFILE%`, `%APPDATA%`,
+     `%LOCALAPPDATA%`, `%TEMP%`. Paths the owner chose and asked to see (log folder, backup
+     folder, What was sent) stay as they are.
+  4. "Couldn't …" for failures, "context" for the model's window (never "memory", which means
+     RAM or VRAM here), sentence case, no exclamation marks, keys written `Ctrl+F`.
+  5. Empty states say why it is empty and what fills it ("No models are loaded. Ollama loads
+     one when it is sent a message.").
+  6. Screen-reader announcements are milestones, never streamed text.
+- **States checked** against inventory 08 (preview bundle, headless Edge screenshots in
+  `docs/review/2026-12-09/s6b-shots/`): Monitor starting / collecting / no GPU / stale /
+  history error / Loaded models none and error / Recent events empty, filtered-empty and error;
+  Chat offline, no models, empty chat, error card, overflow actions, ask card, delete dialog at
+  800×500; Settings load failure (banner with Try again), search no-matches, every tab at
+  800×500 with Large text; Roadmap. Details in the S6b report.
+- **NOT TESTED (owner):** the look and feel in the real window; a real screen reader (NVDA or
+  Narrator) hearing the announcements once each; a real Windows contrast theme; real 200 %
+  display scaling; the real Windows reduced-motion setting. Screenshots come from headless Edge
+  over the preview bundle (`app/preview/bundle.py` + `mock.js`), not WebView2.
+- **Known limits:** the out-of-memory reply card still has no "See VRAM / Unload" buttons (the
+  transcript is S6a's); the chat list's hover actions are still under 24 px (S6a's list);
+  radio groups without arrow keys (review 05 A4) are unchanged; the announcer cannot know
+  whether a screen reader is running, so it always writes (cheap, rate-limited).
+
 **2026-12-09: Stage S4 (installer, release plumbing, CI, Sandbox kit) built in a worktree.**
 Decisions D4–D7, D22, D23. Full write-up: `docs/RELEASING.md` (section 8 is the installer design).
 - **Upgrades never delete data.** `app/src-tauri/nsis/hooks.nsh` (bundle.windows.nsis.installerHooks,

@@ -36,10 +36,18 @@ function Read-Text([string]$path) {
 
 function Sort-Ordinal([object[]]$items, [scriptblock]$key) {
     # Ordinal (byte-wise) sort on a string key: the same order on every machine and PowerShell
-    # version (Sort-Object is culture-aware and differs between 5.1 and 7).
+    # version (Sort-Object is culture-aware and differs between 5.1 and 7). List.Sort is not
+    # stable and .NET Framework and .NET break ties differently, so equal keys keep their
+    # input order through the index.
     $l = New-Object 'System.Collections.Generic.List[object]'
-    foreach ($i in $items) { $l.Add([pscustomobject]@{ K = [string](& $key $i); V = $i }) }
-    $l.Sort([Comparison[object]] { param($a, $b) $ordinal.Compare($a.K, $b.K) })
+    $n = 0
+    foreach ($i in $items) { $l.Add([pscustomobject]@{ K = [string](& $key $i); N = $n; V = $i }); $n++ }
+    $l.Sort([Comparison[object]] {
+            param($a, $b)
+            $c = $ordinal.Compare($a.K, $b.K)
+            if ($c -ne 0) { return $c }
+            return $a.N.CompareTo($b.N)
+        })
     return @($l | ForEach-Object { $_.V })
 }
 
@@ -203,7 +211,10 @@ $orderList.Sort([Comparison[object]] {
         if ($c -ne 0) { return $c }
         $c = $b.Members.Count.CompareTo($a.Members.Count)
         if ($c -ne 0) { return $c }
-        return $ordinal.Compare([string]$a.Members[0].Crate, [string]$b.Members[0].Crate)
+        $c = $ordinal.Compare([string]$a.Members[0].Crate, [string]$b.Members[0].Crate)
+        if ($c -ne 0) { return $c }
+        # Never a tie: each group is one distinct licence text
+        return $ordinal.Compare([string]$a.Text, [string]$b.Text)
     })
 $order = @($orderList.ToArray())
 $pdfDir = Join-Path $repo 'app\ui\vendor\pdfjs'
@@ -257,7 +268,7 @@ foreach ($g in $order) {
     Add-Line $g.Text
     Add-Line
     Add-Line "Crates that ship text 2.${i}:"
-    foreach ($mem in @(Sort-Ordinal @($g.Members) { param($m) $m.Crate })) {
+    foreach ($mem in @(Sort-Ordinal @($g.Members) { param($m) "$($m.Crate)`0$($m.File)" })) {
         Add-Line "  - $($mem.Crate) ($($mem.Expr)), file $($mem.File)"
         foreach ($line in $mem.Copyright) { Add-Line "      $line" }
     }

@@ -11,7 +11,7 @@
 import re, sys
 ui, mock, out, mode = sys.argv[1:5]
 route = sys.argv[5] if len(sys.argv) > 5 else ''
-ORDER = ['js/diag.js', 'js/dom.js', 'js/startup.js', 'js/format.js', 'js/chartmath.js', 'js/chart.js', 'js/areas.js', 'js/icons.js', 'js/pages/roadmap.js',
+ORDER = ['js/diag.js', 'js/dom.js', 'js/errorfmt.js', 'js/errorview.js', 'js/announce.js', 'js/announcefmt.js', 'js/startup.js', 'js/format.js', 'js/chartmath.js', 'js/chart.js', 'js/areas.js', 'js/icons.js', 'js/pages/roadmap.js',
          'js/shell.js', 'js/pages/monitor.js',
          'js/chat/markdown.js', 'js/chat/chatfmt.js', 'js/chat/context.js', 'js/settings/prefs.js', 'js/settings/store.js', 'js/settings/interfacefmt.js', 'js/settings/interface.js', 'js/shortcuts.js', 'js/chat/stream.js', 'js/chat/api.js', 'js/chat/render.js',
          'js/chat/dialog.js', 'js/chat/toolfmt.js', 'js/chat/permfmt.js', 'js/chat/askfmt.js', 'js/chat/askcard.js', 'js/chat/sentfmt.js', 'js/chat/toolchips.js', 'js/chat/sentview.js',
@@ -23,7 +23,7 @@ ORDER = ['js/diag.js', 'js/dom.js', 'js/startup.js', 'js/format.js', 'js/chartma
          'js/chat/composer.js', 'js/chat/replyactions.js', 'js/chat/commands.js',
          'js/pages/chat.js', 'js/settings/skillstab.js', 'js/settings/devtab.js',
          'js/settings/resetrow.js', 'js/settings/uitab.js', 'js/settings/askcard.js', 'js/settings/permrules.js', 'js/settings/chatdata.js', 'js/settings/datahealthfmt.js', 'js/settings/datahealth.js',
-         'js/settings/backupfmt.js', 'js/settings/backup.js', 'js/settings/trash.js', 'js/pages/settings.js',
+         'js/settings/backupfmt.js', 'js/settings/backup.js', 'js/settings/trash.js', 'js/settings/searchfmt.js', 'js/settings/search.js', 'js/pages/settings.js',
          'js/pages/loadedfmt.js', 'js/pages/loadedcard.js', 'js/pages/eventsfmt.js', 'js/pages/eventscard.js',
          'js/selftest-preview.js', 'js/selftest-context.js', 'js/selftest-history.js', 'js/selftest.js', 'js/main.js']
 h = open(f'{ui}/index.html', encoding='utf-8').read()

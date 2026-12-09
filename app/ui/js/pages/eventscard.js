@@ -6,11 +6,12 @@
 
 import { el, setText, setHidden } from '../dom.js';
 import { filterChoices, eventRows, mergeEvents, emptyText } from './eventsfmt.js';
+import { failedTo } from '../errorfmt.js';
 
 export const REFRESH_MS = 3000;
 
 /**
- * Adds the card to the Monitor page, after the "Loaded models" card when there is one.
+ * Adds the card to the Monitor page, after the charts.
  * `invoke(cmd, args)` is the bridge. Returns { setActive(bool), refresh(), section }.
  */
 export function startEventsCard(invoke, page = document.querySelector('.page[data-page="monitor"]')) {
@@ -33,7 +34,8 @@ export function startEventsCard(invoke, page = document.querySelector('.page[dat
   dropped.hidden = true;
   box.append(list, empty, dropped);
   section.append(head, box);
-  const after = page?.querySelector('#loaded-models');
+  // S6b: after the charts (beside them in a wide window; css/app.css "Monitor layout").
+  const after = page?.querySelector('.monitor-trend') ?? page?.querySelector('#loaded-models');
   const sources = page?.querySelector('.sources');
   if (after) after.after(section);
   else if (sources) sources.before(section);
@@ -98,7 +100,7 @@ export function startEventsCard(invoke, page = document.querySelector('.page[dat
       droppedCount = typeof got?.dropped === 'number' ? got.dropped : droppedCount;
       setText(checked, `Checked ${new Date().toLocaleTimeString('en-GB')} · this session only`);
     } catch (err) {
-      setText(checked, `Couldn't read the events: ${typeof err === 'string' ? err : err?.message ?? err}`);
+      setText(checked, `${failedTo('read the events', err)} Trying again in 3 s.`);
     }
     render();
   }

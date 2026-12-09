@@ -2,6 +2,7 @@
 // Pure functions only, so they run under `node --test` with no browser or Tauri.
 
 import { bytesText } from '../format.js';
+import { plainError } from '../errorfmt.js';
 
 const DAY_MS = 86400000;
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -241,9 +242,10 @@ export function outboundLinkDialog(shown, href, { deceptive = false, readFiles =
   };
 }
 
-/** A plain-English message from a rejected invoke (Tauri rejects with a string). */
+/**
+ * A plain-English message from a rejected invoke (Tauri rejects with a string). Since S6b it is
+ * cleaned by errorfmt.js: no Rust debug text, stack lines or raw profile paths reach the page.
+ */
 export function errorText(err) {
-  if (typeof err === 'string') return err;
-  if (err && typeof err.message === 'string') return err.message;
-  return String(err ?? 'Something went wrong');
+  return plainError(err);
 }

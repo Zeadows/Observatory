@@ -144,3 +144,41 @@
   .events-row { grid-template-columns: auto auto 1fr; }
   .events-text { grid-column: 2 / -1; }
 }
+.events-card .section-title { white-space: nowrap; }
+
+/* ---- Settings search (S6b, settings/search.js) ------------------------------------------
+   A box over the whole page. While searching, every tab's matching cards and rows show at
+   once under a heading per section; tabs without matches are dimmed; words are highlighted. */
+.settings-search { grid-column: 1 / -1; position: relative; display: flex; align-items: center; gap: var(--s2);
+  max-width: 560px; color: var(--muted); }
+.settings-search > svg.icon { position: absolute; left: 11px; pointer-events: none; }
+.settings-search-input { flex: 1; min-width: 0; height: 36px; font: inherit; font-size: var(--t-md); color: var(--text);
+  background: var(--surface); border: 1px solid var(--border-field); border-radius: var(--r-sm); padding: 0 12px 0 34px; outline: none; }
+.settings-search-input::placeholder { color: var(--muted); }
+.settings-search-input:focus { border-color: var(--accent); box-shadow: var(--focus); }
+.settings-search-keys { position: absolute; right: 10px; pointer-events: none; }
+.settings-search-input:focus ~ .settings-search-keys, .settings-search-input:not(:placeholder-shown) ~ .settings-search-keys { display: none; }
+.settings-search-result { grid-column: 1 / -1; margin: calc(-1 * var(--s3)) 0 0; font-size: var(--t-sm); color: var(--muted); }
+.settings-search-result:empty { display: none; }
+.settings-search-heading { display: none; margin: var(--s2) 0 0; font: 600 var(--t-xs) var(--font); letter-spacing: .07em;
+  text-transform: uppercase; color: var(--muted); }
+.settings-page.is-searching .settings-panel.search-hit { display: grid !important; }
+.settings-page.is-searching .settings-panel:not(.search-hit) { display: none !important; }
+.settings-page.is-searching .settings-search-heading { display: block; }
+.settings-page.is-searching .search-miss { display: none !important; }
+.settings-page.is-searching .settings-tab.search-none { opacity: .5; }
+.settings-tab[data-matches]::after { content: attr(data-matches); margin-left: auto; font-size: var(--t-xs); color: var(--muted);
+  padding: 0 6px; border-radius: 999px; background: var(--surface-2); }
+.settings-search-empty { display: grid; gap: var(--s2); justify-items: start; padding: var(--s4) var(--s5); border: 1px dashed var(--border-strong);
+  border-radius: var(--r); background: var(--surface); }
+.settings-search-empty > p { margin: 0; color: var(--text-2); font-size: var(--t-md); }
+::highlight(settings-search) { background-color: rgb(242 184 75 / .45); color: var(--text); }
+@media (forced-colors: active) { ::highlight(settings-search) { background-color: Highlight; color: HighlightText; } }
+/* While searching no tab is "open": the selected one looks like the others. */
+.settings-page.is-searching .settings-tab[aria-selected="true"] { background: none; color: var(--text-2); font-weight: 400; }
+/* Narrow window (review 05 T1): the one-row tab strip fades at its end, so it reads as more to
+   scroll to; the padding lets the last tab scroll clear of the fade. */
+@media (max-width: 900px) {
+  .settings-tabs { padding-right: 32px; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); }
+}

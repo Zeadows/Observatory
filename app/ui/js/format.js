@@ -1,6 +1,13 @@
 // Display rules for telemetry, mirroring observatory-core's `readings` module.
 // Pure functions only, so they run under `node --test` with no browser or Tauri.
 
+import { failedTo } from './errorfmt.js';
+
+/** The Monitor's banner when the chart history cannot be read (it clears once it works again). */
+export function historyErrorText(err) {
+  return `${failedTo('load the chart history', err)} The cards above still show live values, and the charts try again every second.`;
+}
+
 /** Shown wherever a value is unavailable. Never show 0 for missing data. */
 export const DASH = '—';
 
@@ -126,7 +133,8 @@ export function gpuView(gpu) {
       gpuValue: starting ? 'Starting…' : 'Unavailable',
       gpuDetail: starting ? 'Looking for an NVIDIA GPU' : (gpu?.reason || 'No GPU readings'),
       vramValue: DASH,
-      vramDetail: DASH,
+      // The VRAM card says why it is empty too (review 05 M4), not a bare dash.
+      vramDetail: starting ? 'Looking for an NVIDIA GPU' : `No VRAM readings: ${gpu?.reason || 'no GPU found'}`,
       title: gpu?.reason ?? '',
     };
   }
