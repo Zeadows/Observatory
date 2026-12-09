@@ -173,3 +173,11 @@ apart.
   few for its own working (`SystemRoot` for Explorer, the log's verbose switch, the self-test
   switches), and these two are of the same kind, but this is a recorded exception for the owner
   to confirm (see HANDOFF, S8a).
+- **2026-12-09, owner confirmations.**
+  - The S8a reads of `PATH` and `OLLAMA_MODELS` (in `local_ai/detect.rs`) are **approved**.
+  - Linux comes **last**, after S8b. First tester: the owner's friend, on a 2017 MacBook Pro
+    (Intel, so **x86_64**) freshly running Ubuntu, probably with Ollama already installed, no
+    NVIDIA GPU (CPU-only tiers). Target packages: `.deb` and `.AppImage` for
+    `x86_64-unknown-linux-gnu`.
+  - Release signing: the owner supplies the update key from their USB at release time (path and
+    password through a private prompt; the build tool reads it, agents never read it).
