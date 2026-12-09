@@ -1101,3 +1101,72 @@ an error's own text. New kinds: add a variant and call `record`.
   the reply; summarise, edit, save, a follow-up that sends the summary, Undo; an oversized
   message held back, sent anyway, refused by the fake exactly as Ollama does, shown with its
   three actions.
+
+## Stage S6a: performance and history (added 2026-12-09)
+
+Review stage S6a (report 04 F2/R2 and the branching item). Rust: `crates/observatory-chats`
+(`index.rs`, `branches.rs`, `store.rs`), `app/src-tauri/src/chat/service/mod.rs`,
+`data/smart_import.rs`. No new crates. LOCAL v1 stays compatible: the only new chat key is the
+additive `branches`, absent unless a chat has versions.
+
+### Chat index
+
+`<data>/chat-index.json` holds each chat's list row with the size and modified time of the file
+it came from. `chats_list` reads the folder's names, sizes and times and re-reads only files
+that changed, are new, or changed less than 2 s before their entry was made. The index is a
+cache, never the source of truth: it is written atomically, checked by a checksum and rebuilt
+when missing, damaged, stale or from a newer version (a newer version's index is never
+overwritten). It is saved at most every 30 s from a list, and at exit. Results and errors of
+`chats_list` are unchanged. A search that a newer search overtakes returns an empty list (the
+page ignores it, as it already ignored stale answers).
+
+### Versions (branching)
+
+- `messages` is always the conversation shown (the active path). Versions not shown are stored
+  under `branches: [{ parent: <id of the message before> | null, message: {…} }]`. No versions
+  means no key, so older chats read and save byte for byte as before. LOCAL keeps unknown keys
+  and sees the active path. `chat_get` and the stream events never include `branches`.
+- `chat_edit` (unchanged args) now accepts any user message in `messages`, not just the last.
+  The message and everything after it become a version; the edited message and its new reply
+  follow. Errors: `EDIT_GONE` "That message is no longer in this chat", `ONLY_YOURS` "Only your
+  own messages can be edited", plus the existing busy and read-only errors.
+- `chat_regenerate` keeps the replaced reply as a version instead of deleting it.
+- Versions of one message share its parent and are ordered oldest first by `createdAt` (then id).
+- Summaries apply only while all the messages they cover are on the active path, contiguous
+  and in order (the S5 rule). A summary over a part that was switched away is kept but not sent.
+- Request records and "What was sent" describe the active path at the time of the request.
+- The trash, restore and backups move whole files, so versions go with them.
+- Smart import (D11) compares LOCAL's messages with every version, including hidden ones, so a
+  conversation that differs only because a version was switched here is never imported again
+  as a copy. Files attached by hidden versions come along too, in a copy.
+
+| Command | Args | Returns | Errors |
+|---|---|---|---|
+| `chat_version_switch` | `{ chatId, messageId }` (`messageId`: one of the `ids` in `versions`) | what `chat_get` returns | busy chat, read-only chat, chat not found, invalid or unknown message id, unreadable `branches` |
+
+Switching moves the shown tail from that point into `branches`, then shows the chosen version
+followed by its most recently shown continuation. `updatedAt` does not change, so the chat keeps
+its place in the list.
+
+`versions` is added to the `chat_get` reply and to the `start` and `saved` events:
+`{ <message id>: { index, count, ids } }` for each shown message that has other versions
+(`index` is 1-based; `ids` are every version's id, oldest first). It is `{}` when none.
+
+### UI rules (added)
+
+- `chat/list.js` + `virtualfmt.js`: the chat list draws only the rows near the view (spacers
+  stand in for the rest). Each group is `role="list"`, each chat `role="listitem"` with
+  `aria-setsize`/`aria-posinset`. One tab stop; Arrow, Home, End, PageUp and PageDown move between
+  chats, F2 renames, Delete moves to the trash. Scroll position and focus survive a re-render.
+  `#chat-list` carries `data-total` (the number of chats listed).
+- `chat/view.js` + `msgwindow.js`: a chat with more than 60 messages draws only the messages
+  within 1600 px of the view; the others are `article.msg.is-stub` placeholders (`aria-hidden`,
+  same height, same `data-read-files` mark), drawn in full as they come near.
+- `chat/find.js` + `findfmt.js`: find counts matches in placeholders from the stored text (the
+  same pieces the drawn message would have) and draws a placeholder when its match is reached.
+- `chat/view.js` + `versionfmt.js`: a message with versions shows a `‹ 2 / 3 ›` control
+  (`role="group"`, named "Version 2 of 3"); Edit appears on every one of your messages when idle.
+- Preview: the mock's `chat_edit` and `chat_regenerate` keep versions, and it answers
+  `chat_version_switch`.
+- Chat self-test (`js/selftest-history.js`, `diag/selftest_history.rs`): 124 chats and an
+  80-turn chat; list roles and keys, windowing, find far up, regenerate, switch and edit.

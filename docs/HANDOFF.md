@@ -81,6 +81,80 @@ Decisions D1, D8 and D13; contract doc section "Stage S1b".
 - **Needs the owner (not checkable headlessly):** double-launch focus in a real session,
   pausing on a real minimise/restore, and the fatal error page in a real window.
 
+**2026-12-09: Stage S6a (performance and history) built in a worktree, not merged.**
+Report 04 F2/R2 and the branching item; contract doc section "Stage S6a". No new crates or npm
+packages. Branch `worktree-agent-afa1351f5d0464c6e` (based on phase0-tauri-spike before S6b).
+- **Chat index** (`crates/observatory-chats/src/index.rs`). `<data>/chat-index.json` keeps each
+  chat's list row with its file's size and modified time; a list reads only the folder's
+  metadata and re-reads changed, new or "racy" (changed within 2 s of indexing) files. It is a
+  cache: atomic write, FNV-1a checksum, rebuilt when missing, damaged, stale or newer; a newer
+  version's index is never overwritten; read-only and damaged chats behave as before; the
+  start-up sweep cleans its temp file; saved at most every 30 s and at exit (`flush_index` in
+  `lifecycle/shutdown.rs`). Searches can be overtaken (an overtaken one returns nothing).
+- **Versions (branching)** (`branches.rs`). `messages` stays the conversation shown; versions
+  not shown live under the new top-level key `branches: [{ parent, message }]`. Editing any of
+  your messages or regenerating moves the old tail into `branches`; `chat_version_switch` swaps
+  it back (refused while busy and for read-only chats; `updatedAt` does not move). Why this is
+  compatible: no versions = no key, so every existing chat reads and saves byte for byte as
+  before (tested); LOCAL v1 keeps unknown keys and only ever sees `messages`, a normal linear
+  chat; exports, "What was sent", request records and summaries all keep working on
+  `messages`, so nothing that reads a chat had to learn about versions. No migration. A
+  `branches` value this build cannot read blocks changes to versions rather than risk data.
+  Summaries apply only while their messages are shown. Trash, restore and backups move whole
+  files. Smart import (D11) compares LOCAL with every version, so switching versions here never
+  makes LOCAL's copy look new, and an old version is never imported twice; files of hidden
+  versions come along in a copy. Why: duplicates are worse than a missed import, and the
+  owner's history is all kept either way.
+- **UI.** Virtualised chat list (`chat/list.js`, `virtualfmt.js`): only rows near the view are
+  drawn; list roles with set size and position, one tab stop, Arrow/Home/End/Page keys, F2,
+  Delete; scroll and focus kept across updates. Windowed messages (`chat/view.js`,
+  `msgwindow.js`) in chats over 60 messages: same-height placeholders, drawn in full within
+  1600 px of the view; scroll-to-bottom, follow, find, copy/edit/regenerate, summaries,
+  excluded markers and the read-files link rule keep working. Find counts matches in
+  placeholders from the stored text (`findfmt.messagePieces`) and draws the one you go to. A
+  `‹ 2 / 3 ›` control on messages with versions (`versionfmt.js`). New styles only in
+  `css/virtual.css`. `TODO(S6b)` in `chat/turns.js`: announce "Showing version 2 of 3".
+- **Also fixed (shared file, separate commit):** `shell.js` hid every `[data-page]`, which
+  includes `.content`, so after the first page change the whole content area got `hidden`
+  (present since Phase 2c). It now hides only `.page[data-page]`. `monitor.js` and
+  `settings.js` still use `$('[data-page=...]')` selectors that could match `.content`: not
+  changed, worth a look.
+- **Measurements.** Rust (release, 2,001 chats incl. one 3,000-message chat of 107 MB, list =
+  `chats_list` with no query): before ~613 ms and 342 MiB peak on every list; after, first list
+  without an index 825 ms / 48 MiB, then 2.8 ms warm and 12–16 ms / 8 MiB in a new process
+  with the saved index (639 KB). Search still reads every file: 513–677 ms, but 48 MiB peak
+  instead of 342. UI (headless Edge, preview bundle with the mock; the mock's ids collide
+  above ~160 chats so 2,000 requested = 1,885 listed):
+
+  | Case | Before | After |
+  |---|---|---|
+  | 1,885 chats: list nodes / re-render | 45,246 / 372 ms | 800 / 63 ms |
+  | 1,885 chats: page nodes, JS heap | 102,918, 4.7 MiB | 5,574, 3.6 MiB |
+  | 19,885 chats: list nodes / re-render | did not finish in 10 min (renderer at 1.8 GB, stalled); report 04 measured a 2,988 ms re-render and 477k nodes at 20,000 | 800 / 1,336 ms (mostly the mock sorting 20,000 chats) |
+  | 3,000-message chat: open | 1,424 ms, 109,507 nodes in the chat | 75 ms, 3,282 nodes (8 drawn in full) |
+  | 3,000-message chat: page nodes, JS heap | 179,646, 11.9 MiB | 8,198, 9.5 MiB |
+- **Tests.** Crate: index and branches tests (91 pass in observatory-chats). App:
+  `chat/service/s6a_tests.rs` (9: edit earlier question, switching keeps "What was sent"
+  right, repeated regenerate, editing within a version, summaries, trash/restore byte for byte,
+  LOCAL v1 export of the shown path, refusals, no-versions chats unchanged), two smart import
+  tests, the self-test seed test. JS: `tests/history.test.js` (17). Chat self-test
+  (`js/selftest-history.js`, `diag/selftest_history.rs`): 124 chats and an 80-turn chat; list
+  roles, one tab stop, End/ArrowUp/Home; the long chat windowed and at the end; find far up
+  counts and draws the match; regenerate "2 / 2", switch "1 / 2", edit an earlier question
+  "2 / 2"; the file keeps the versions and decodes as LOCAL v1.
+- **Known limits.** Search still reads every chat file (the index holds no text). Placeholder
+  heights are estimates until drawn, so the scrollbar can shift a little while scrolling a long
+  chat (browser scroll anchoring keeps the view still). "Jump to message" exists only through
+  find and the version switch. A version switch does not announce itself yet (S6b).
+- **NOT TESTED.** Anything that needs a visible window: real scrolling feel, the self-test's
+  scroll checks run in a hidden WebView; a real screen reader; very slow disks or FAT/network
+  drives for the index's racy rule (unit-tested only); the real LOCAL app opening a chat with
+  `branches` (the LOCAL v1 encoder keeps the key and tests decode it; LOCAL itself not run).
+- **Shared files touched** (keep in mind when merging with S6b): `main.rs`, `build.rs`,
+  `capabilities/default.json`, `lifecycle/shutdown.rs`, `data/smart_import.rs`, `ui/index.html`
+  (one stylesheet link), `preview/mock.js`, `preview/bundle.py`, `js/shell.js`, `js/selftest.js`,
+  `telemetry/bridge.rs`, `diag/selftest.rs`, `diag/mod.rs`.
+
 **2026-12-09: Stage S5 (context and inference reliability) built in a worktree, not merged.**
 Decisions D15, D16, D21; evidence 09-d14; contract doc section "Stage S5". No new crates.
 - **S2b merged in** (phase0-tauri-spike at milestone/rev-s2b). Both sides kept: `Round` has
