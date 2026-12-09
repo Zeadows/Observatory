@@ -54,6 +54,28 @@ const NARROW_BELOW = 620;
 const TIGHT_BELOW = 520;
 
 /**
+ * The open chats' views by chat id. A view that leaves the cache (dropped, replaced or
+ * cleared) is disposed, so its windowing observer lets go of its rows (S6a review).
+ */
+class ViewCache extends Map {
+  set(id, view) {
+    const old = this.get(id);
+    if (old && old !== view) old.dispose?.();
+    return super.set(id, view);
+  }
+
+  delete(id) {
+    this.get(id)?.dispose?.();
+    return super.delete(id);
+  }
+
+  clear() {
+    for (const view of this.values()) view.dispose?.();
+    super.clear();
+  }
+}
+
+/**
  * Starts the Chat page against the Tauri bridge and the shared settings (settings/store.js).
  * Returns { setActive(bool), actions, recentChats } for the shell. Never throws for "Ollama is
  * off": that is a state the page shows.
@@ -92,7 +114,7 @@ export function startChat(tauri, settings) {
     models: { reachable: null, version: null, models: [], error: null },
     selectedModel: null,
   };
-  const views = new Map(); // chat id → ChatView (built once)
+  const views = new ViewCache(); // chat id → ChatView (built once)
   const turns = new Map(); // ChatView → running turn controller
   const waiting = new Map(); // ChatView → { timer, stopping } for replies this page did not start
   const details = new Map(); // model → its details (thinking, context) or null when unknown
@@ -245,7 +267,7 @@ export function startChat(tauri, settings) {
     let view = views.get(id);
     if (!view) {
       try {
-        const { chat, busy, asking, readOnly, versions } = (await api.get(id)) ?? {};
+        const { chat, busy, asking, readOnly, versions, versionsNotice } = (await api.get(id)) ?? {};
         if (token !== openToken) return;
         if (!chat) {
           toast('That chat no longer exists.', { kind: 'error' });
@@ -255,6 +277,7 @@ export function startChat(tauri, settings) {
         chat.messages = Array.isArray(chat.messages) ? chat.messages : [];
         view = makeView(chat, versions ?? null);
         view.setReadOnly(readOnly ?? null); // a chat from a newer version (S1a)
+        view.setVersionsNotice(versionsNotice ?? null); // saved versions set aside (S6a review)
         views.set(id, view);
         trimCache();
         if (busy) {

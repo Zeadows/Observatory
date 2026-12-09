@@ -383,7 +383,12 @@ export function startTurns(ctx) {
       // the newest, through the shared key).
       const v = shown ? versionOf(reply.versions, shown) : null;
       if (v) announce(`Showing ${versionName(v).toLowerCase()}.`, { key: 'chat-version' });
-      if (hadFocus && shown) {
+      else if (dir === 0) announce('The earlier reply is shown again.', { key: 'chat-version' });
+      if (dir === 0) {
+        // "Show the earlier reply" (a version after the end): focus goes to the reply shown.
+        const back = reply.chat.messages?.[i + 1]?.id;
+        if (hadFocus && back) view.ensure(back)?.querySelector('.msg-actions button:not([hidden])')?.focus({ preventScroll: true });
+      } else if (hadFocus && shown) {
         const el = view.ensure(shown);
         const arrow = el?.querySelector(`.msg-versions [data-dir="${dir}"]:not(:disabled)`)
           ?? el?.querySelector('.msg-versions button:not(:disabled)');

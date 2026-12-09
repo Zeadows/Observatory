@@ -8,8 +8,8 @@ import { dirname, join } from 'node:path';
 import {
   ESTIMATE, listRows, estimateRow, offsetsOf, rowAt, windowOf, rangesWith, anchorAt, scrollFor, moveIndex,
 } from '../js/chat/virtualfmt.js';
-import { WINDOW_MIN, estimateHeight, readsFiles, tailStart } from '../js/chat/msgwindow.js';
-import { versionOf, versionLabel, versionName, versionNeighbour, versionKey } from '../js/chat/versionfmt.js';
+import { WINDOW_MIN, estimateHeight, readsFiles, tailStart, stubLabel } from '../js/chat/msgwindow.js';
+import { versionOf, versionLabel, versionName, versionNeighbour, versionKey, endVersions } from '../js/chat/versionfmt.js';
 import { messagePieces, countMatches, findMatches } from '../js/chat/findfmt.js';
 import { newTurn, applyEvent } from '../js/chat/stream.js';
 
@@ -114,7 +114,9 @@ test('placeholders keep the read-files mark of the message they stand for', () =
   assert.equal(readsFiles({ role: 'assistant' }), false);
   const src = read('js/chat/msgwindow.js');
   assert.ok(/if \(readsFiles\(msg\)\) el\.dataset\.readFiles = '1'/.test(src));
-  assert.ok(src.includes("setAttribute('aria-hidden', 'true')"), 'placeholders are hidden from screen readers');
+  assert.ok(!src.includes('aria-hidden'), 'placeholders stay reachable by a screen reader');
+  assert.ok(src.includes("el.setAttribute('aria-label', stubLabel(msg, position));") && src.includes('el.tabIndex = -1;'),
+    'placeholders are named and can take focus without adding a Tab stop');
   assert.ok(!/innerHTML|textContent\s*=/.test(src), 'placeholders never carry message text');
 });
 
@@ -240,4 +242,41 @@ test('S6a moments go through the shared announcer, once and keyed (no own live r
 test('chat error cards use the plain wording and "Show details" for cut errors', () => {
   const view = read('js/chat/view.js');
   assert.ok(view.includes('const said = plainError(msg.error);') && view.includes('syncErrorDetails(t, said);'));
+});
+
+// ---- After the S6a review ----------------------------------------------------------------
+
+test('placeholders say which message they are and how to load it, never its text', () => {
+  assert.equal(stubLabel({ role: 'user', content: 'secret' }, 12), 'Message 12, from you, not loaded yet. Move here to load it.');
+  assert.equal(stubLabel({ role: 'assistant' }, null), 'Message, from the assistant, not loaded yet. Move here to load it.');
+  const view = read('js/chat/view.js');
+  assert.ok(view.includes("el.addEventListener('focus', () => {") && view.includes('const full = this.#hydrate(row);'),
+    'focusing a placeholder draws it and moves focus onto the message');
+});
+
+test('a reply kept by an unfinished regenerate is offered after the last message', () => {
+  const versions = { end: { after: 'u2', ids: ['a2', 'b2'] } };
+  assert.deepEqual(endVersions(versions, 'u2'), ['a2', 'b2']);
+  assert.equal(endVersions(versions, 'other'), null, 'only right after the message it belongs to');
+  assert.deepEqual(endVersions({ end: { after: null, ids: ['a'] } }, null), ['a']);
+  for (const bad of [null, {}, { end: null }, { end: { after: 'u2', ids: [] } }, { end: { after: 'u2', ids: 'a2' } },
+    { end: { after: 'u2', ids: [3] } }]) {
+    assert.equal(endVersions(bad, 'u2'), null);
+  }
+  assert.equal(versionOf(versions, 'end'), null, "never read as a message's versions");
+  const view = read('js/chat/view.js');
+  assert.ok(view.includes("'Show the earlier reply'") && view.includes('ids[ids.length - 1], 0)'));
+  assert.ok(read('js/chat/turns.js').includes("announce('The earlier reply is shown again.', { key: 'chat-version' })"));
+});
+
+test('saved versions that could not be read show one line; dropped views stop observing', () => {
+  const chat = read('js/pages/chat.js');
+  assert.ok(chat.includes('view.setVersionsNotice(versionsNotice ?? null);'));
+  assert.ok(chat.includes('const views = new ViewCache();'));
+  for (const s of ['old.dispose?.();', 'this.get(id)?.dispose?.();', 'for (const view of this.values()) view.dispose?.();']) {
+    assert.ok(chat.includes(s), s);
+  }
+  const view = read('js/chat/view.js');
+  assert.ok(view.includes('this.io?.disconnect();') && view.includes('if (this.disposed) return null;'));
+  assert.ok(view.includes("div('chat-versions-notice-text', String(text))"), 'the notice is text, never HTML');
 });

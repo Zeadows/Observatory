@@ -99,8 +99,7 @@ in `4a6ef9c` with no conflicts.
   compatible: no versions = no key, so every existing chat reads and saves byte for byte as
   before (tested); LOCAL v1 keeps unknown keys and only ever sees `messages`, a normal linear
   chat; exports, "What was sent", request records and summaries all keep working on
-  `messages`, so nothing that reads a chat had to learn about versions. No migration. A
-  `branches` value this build cannot read blocks changes to versions rather than risk data.
+  `messages`, so nothing that reads a chat had to learn about versions. No migration.
   Summaries apply only while their messages are shown. Trash, restore and backups move whole
   files. Smart import (D11) compares LOCAL with every version, so switching versions here never
   makes LOCAL's copy look new, and an old version is never imported twice; files of hidden
@@ -121,15 +120,41 @@ in `4a6ef9c` with no conflicts.
   you type or step (its own `aria-live` is gone, and the quiet re-counts while a reply streams
   are not spoken). Chat error cards now use `plainError` and S6b's "Show details" disclosure
   for a cut error (`errorview.syncErrorDetails`).
+- **Review fixes (verdict "merge after fixes"; no way to lose data was found).**
+  - *Growth cap.* Every chat save goes through `chat_text_to_save` (store.rs): a save that
+    would pass the 32 MiB read limit is refused with `ChatError::TooLarge` and nothing is
+    written ("This chat is too large to keep more versions: it would be N MB, over the 32 MB
+    limit for one chat. Start a new chat to carry on. Nothing in this chat was changed.";
+    "…to save more…" when the chat has no versions). `insert_new` (imports) refuses too.
+    **Deleting versions is not built:** it would be the first way to delete part of a chat, so
+    it needs the owner's say (a confirm, and whether it goes to the trash). Until then the
+    answer is a new chat.
+  - *Hidden old reply.* A regenerate that never produced a reply (the app closed mid-way) left
+    the old reply as a child of the last message with nothing shown in its place.
+    `Chat::hidden_after_end` lists it; `versions.end = { after, ids }` carries it to the page,
+    which shows "Show the earlier reply" beside "Get a reply"; the switch brings it back.
+    Chosen over restoring it on its own because it writes nothing until you ask.
+  - *Damaged `branches`.* A value that is not a list no longer locks the chat: the next edit,
+    regenerate or switch moves it untouched to `branchesDamaged` (`branchesDamaged2`, … if
+    taken) and carries on. `chat_get` adds `versionsNotice` (one line, shown at the top of the
+    chat) while the value is unread and after it was set aside.
+  - *Placeholders and screen readers.* No longer `aria-hidden`: each has a label ("Message 12,
+    from you, not loaded yet. Move here to load it.") and `tabindex=-1`; focusing one draws it
+    and moves the focus onto the message.
+  - *Observer leak.* `ChatView.dispose()` disconnects the windowing observer; the page's view
+    cache (`ViewCache` in pages/chat.js) calls it whenever a view is dropped, replaced or cleared.
+  - Selectors and the TODO(S6b) announcement were already done after the merge (above).
 - **Also fixed (shared file, separate commit):** `shell.js` hid every `[data-page]`, which
   includes `.content`, so after the first page change the whole content area got `hidden`
   (present since Phase 2c). It now hides only `.page[data-page]`, and so do `monitor.js` (fixed
   after the merge) and `settings.js` (fixed by S6b); a test keeps loose lookups out. The preview
   mock padded ids with `a`, a hex digit, so ids collided above ~160 items; now zero-padded.
-- **Measurements.** Rust (release, 2,001 chats incl. one 3,000-message chat of 107 MB, list =
+- **Measurements.** Rust (release, 2,001 chats, 107 MB in all; the one 3,000-message chat is
+  10.1 MiB, under the 32 MiB read limit, and every list counted all 2,001 rows. List =
   `chats_list` with no query): before ~613 ms and 342 MiB peak on every list; after, first list
-  without an index 825 ms / 48 MiB, then 2.8 ms warm and 12–16 ms / 8 MiB in a new process
-  with the saved index (639 KB). Search still reads every file: 513–677 ms, but 48 MiB peak
+  without an index 619–825 ms / 47–48 MiB, then 2.7–3.0 ms warm and 12–19 ms / 8 MiB in a new
+  process with the saved index (639 KB). Re-run after the review on the merged branch: 619 ms
+  cold, 3.0 / 2.7 ms warm, 18.8 ms in a new process, rows=2001 each time. Search still reads every file: 513–677 ms, but 48 MiB peak
   instead of 342. UI (headless Edge, preview bundle with the mock; measured before the mock's
   id fix, so 2,000 requested = 1,885 listed; after the fix 2,008 list with 822 list nodes and a
   68 ms re-render):
@@ -141,11 +166,14 @@ in `4a6ef9c` with no conflicts.
   | 19,885 chats: list nodes / re-render | did not finish in 10 min (renderer at 1.8 GB, stalled); report 04 measured a 2,988 ms re-render and 477k nodes at 20,000 | 800 / 1,336 ms (mostly the mock sorting 20,000 chats) |
   | 3,000-message chat: open | 1,424 ms, 109,507 nodes in the chat | 75 ms, 3,282 nodes (8 drawn in full) |
   | 3,000-message chat: page nodes, JS heap | 179,646, 11.9 MiB | 8,198, 9.5 MiB |
-- **Tests.** Crate: index and branches tests (91 pass in observatory-chats). App:
-  `chat/service/s6a_tests.rs` (9: edit earlier question, switching keeps "What was sent"
-  right, repeated regenerate, editing within a version, summaries, trash/restore byte for byte,
-  LOCAL v1 export of the shown path, refusals, no-versions chats unchanged), two smart import
-  tests, the self-test seed test. JS: `tests/history.test.js` (21). Chat self-test
+- **Tests.** Crate: index, branches and size-cap tests (93 pass in observatory-chats, including
+  the damaged-`branches` set-aside, the version after the end, and a save over the cap refused
+  with the file unchanged). App: `chat/service/s6a_tests.rs` (11: edit earlier question,
+  switching keeps "What was sent" right, repeated regenerate, editing within a version,
+  summaries, trash/restore byte for byte, LOCAL v1 export of the shown path, refusals,
+  no-versions chats unchanged, the unfinished regenerate's reply offered and restored, damaged
+  versions set aside with a notice while editing still works), two smart import tests, the
+  self-test seed test. JS: `tests/history.test.js` (24). Chat self-test
   (`js/selftest-history.js`, `diag/selftest_history.rs`): 124 chats and an 80-turn chat; list
   roles, one tab stop, End/ArrowUp/Home; the long chat windowed and at the end; find far up
   counts and draws the match; regenerate "2 / 2", switch "1 / 2", edit an earlier question
@@ -153,7 +181,7 @@ in `4a6ef9c` with no conflicts.
 - **Known limits.** Search still reads every chat file (the index holds no text). Placeholder
   heights are estimates until drawn, so the scrollbar can shift a little while scrolling a long
   chat (browser scroll anchoring keeps the view still). "Jump to message" exists only through
-  find and the version switch.
+  find and the version switch. Versions can't be deleted yet (see the growth cap above).
 - **NOT TESTED.** Anything that needs a visible window: real scrolling feel, the self-test's
   scroll checks run in a hidden WebView; a real screen reader; very slow disks or FAT/network
   drives for the index's racy rule (unit-tested only); the real LOCAL app opening a chat with

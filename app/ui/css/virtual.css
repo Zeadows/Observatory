@@ -19,3 +19,10 @@
 .msg-versions-label { min-width: 3.4em; text-align: center; font-variant-numeric: tabular-nums; }
 .msg-versions .icon-btn:disabled { opacity: .35; cursor: default; }
 .msg-user .msg-versions { order: -1; }
+
+/* S6a review: one line when saved versions could not be read and were set aside. */
+.chat-versions-notice { display: flex; align-items: flex-start; gap: var(--s2); padding: var(--s2) var(--s3); border-radius: var(--r);
+  border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text-2); font-size: var(--t-sm); }
+.chat-versions-notice svg.icon { flex: none; color: var(--warn); margin-top: 1px; }
+/* "Show the earlier reply" sits beside "Get a reply". */
+.msg-retry .msg-actions { gap: var(--s2); }

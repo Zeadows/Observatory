@@ -32,3 +32,15 @@ export function versionNeighbour(v, dir) {
 export function versionKey(v) {
   return v ? `${v.index}/${v.count}/${v.ids.join(',')}` : '';
 }
+
+/**
+ * Versions kept after the last message shown (a regenerate that never produced a reply): the
+ * core sends them as `versions.end = { after: <last shown id | null>, ids }` (oldest first).
+ * The ids when `end` belongs to `lastId`, else null.
+ */
+export function endVersions(versions, lastId) {
+  const e = versions && typeof versions === 'object' ? versions.end : null;
+  if (!e || typeof e !== 'object' || !Array.isArray(e.ids) || !e.ids.length) return null;
+  if ((e.after ?? null) !== (lastId ?? null)) return null;
+  return e.ids.every((id) => typeof id === 'string' && id) ? e.ids : null;
+}

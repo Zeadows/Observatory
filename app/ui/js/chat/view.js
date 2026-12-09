@@ -19,7 +19,7 @@ import { setHidden } from '../dom.js';
 import { OVERFLOW_ACTIONS, overflowLine } from './estimatefmt.js';
 import { activeSummaries, activeKey, dividerText } from './compactfmt.js';
 import { WINDOW_MIN, MARGIN_PX, estimateHeight, tailStart, makeStub } from './msgwindow.js';
-import { versionOf, versionLabel, versionName, versionNeighbour, versionKey } from './versionfmt.js';
+import { versionOf, versionLabel, versionName, versionNeighbour, versionKey, endVersions } from './versionfmt.js';
 import { plainError } from '../errorfmt.js';
 import { syncErrorDetails } from '../errorview.js';
 
@@ -195,6 +195,7 @@ export class ChatView {
     this.model = null; // the model picked while this chat was shown
     this.readOnly = null; // why the chat can't be changed (S1a), see setReadOnly
     this.readOnlyEl = null;
+    this.noticeEl = null; // S6a review: saved versions that could not be read (setVersionsNotice)
     this.retryRow = div('msg msg-assistant msg-retry');
     const retryActions = div('msg-actions');
     const retry = document.createElement('button');
@@ -202,7 +203,21 @@ export class ChatView {
     retry.className = 'btn';
     retry.append(chatIcon('refresh'), document.createTextNode('Get a reply'));
     retry.addEventListener('click', () => this.handlers.retry(this));
-    retryActions.append(retry);
+    // S6a review: a regenerate that never produced a reply left the old one as a version after
+    // the end; it is offered here (nothing is restored on its own).
+    this.endBtn = document.createElement('button');
+    this.endBtn.type = 'button';
+    this.endBtn.className = 'btn';
+    this.endBtn.append(chatIcon('chevronLeft'), document.createTextNode('Show the earlier reply'));
+    this.endBtn.title = 'The reply before the last regenerate was kept as a version';
+    this.endBtn.hidden = true;
+    this.endBtn.addEventListener('click', () => {
+      const msgs = this.chat.messages;
+      const ids = endVersions(this.versions, msgs[msgs.length - 1]?.id ?? null);
+      if (ids) this.handlers.switchVersion?.(this, msgs[msgs.length - 1]?.id ?? null, ids[ids.length - 1], 0);
+    });
+    this.getReplyBtn = retry;
+    retryActions.append(retry, this.endBtn);
     this.retryRow.append(retryActions);
     this.retryRow.hidden = true;
     this.el.append(this.retryRow);
@@ -292,6 +307,17 @@ export class ChatView {
    * over (`chat_get`'s `readOnly`). Says so above the messages, hides edit, regenerate and
    * retry, and the composer is switched off for it (`composer.js`); the core refuses anyway.
    */
+  /** S6a review: one line when this chat's saved versions could not be read (null removes it). */
+  setVersionsNotice(text) {
+    this.noticeEl?.remove();
+    this.noticeEl = null;
+    if (!text) return;
+    const box = div('chat-versions-notice');
+    box.append(chatIcon('alert'), div('chat-versions-notice-text', String(text)));
+    this.noticeEl = box;
+    this.el.prepend(box);
+  }
+
   setReadOnly(reason) {
     this.readOnlyEl?.remove();
     this.readOnlyEl = null;
@@ -322,7 +348,7 @@ export class ChatView {
   #rowFor(msg, { stub = false } = {}) {
     const row = { msg, el: null, full: false };
     if (stub) {
-      row.el = makeStub(msg, this.heights.get(msg.id) ?? estimateHeight(msg));
+      row.el = this.#stub(row, this.heights.get(msg.id) ?? estimateHeight(msg), this.rows.length + 1);
       this.byEl.set(row.el, row);
     } else {
       this.#build(row);
@@ -518,7 +544,11 @@ export class ChatView {
     }
     this.rows.forEach((row, i) => this.#apply(row, i === lastIdx, idle));
     this.#syncSummaries();
-    setHidden(this.retryRow, !(idle && msgs[lastIdx]?.role === 'user' && !msgs[lastIdx].pending && this.chat.id));
+    const endIds = idle && this.chat.id ? endVersions(this.versions, msgs[lastIdx]?.id ?? null) : null;
+    const unanswered = Boolean(idle && msgs[lastIdx]?.role === 'user' && !msgs[lastIdx].pending && this.chat.id);
+    setHidden(this.endBtn, !endIds);
+    setHidden(this.getReplyBtn, !unanswered);
+    setHidden(this.retryRow, !(unanswered || endIds));
   }
 
   /** The position-dependent parts of one row (S6a: any of your stored messages can be edited). */
@@ -535,7 +565,15 @@ export class ChatView {
 
   // ---- windowing (S6a) -------------------------------------------------------------------
 
+  /** The view is dropped (pages/chat.js's cache): the observer lets go of its rows. */
+  dispose() {
+    this.disposed = true;
+    this.io?.disconnect();
+    this.io = null;
+  }
+
   #observer() {
+    if (this.disposed) return null;
     if (this.io || typeof IntersectionObserver !== 'function') return this.io;
     this.io = new IntersectionObserver((entries) => this.#onIntersect(entries), {
       root: this.handlers.scroller?.() ?? null,
@@ -592,6 +630,23 @@ export class ChatView {
     if (old.classList.contains('is-summarised')) row.el.classList.add('is-summarised');
   }
 
+  /**
+   * A placeholder for `row` (at `position`, 1-based). Focus (a screen reader or a script moving
+   * there) draws it in full and moves the focus onto the drawn message.
+   */
+  #stub(row, height, position) {
+    const el = makeStub(row.msg, height, position);
+    el.addEventListener('focus', () => {
+      if (row.el !== el) return;
+      const full = this.#hydrate(row);
+      full.tabIndex = -1;
+      full.addEventListener('blur', () => full.removeAttribute('tabindex'), { once: true });
+      full.focus({ preventScroll: true });
+      this.handlers.windowChanged?.(this);
+    });
+    return el;
+  }
+
   #hydrate(row) {
     if (row.full) return row.el;
     const old = row.el;
@@ -606,7 +661,7 @@ export class ChatView {
     const h = row.el.offsetHeight;
     if (h) this.heights.set(row.msg.id, h);
     const old = row.el;
-    Object.assign(row, { el: makeStub(row.msg, h || estimateHeight(row.msg)), full: false,
+    Object.assign(row, { el: this.#stub(row, h || estimateHeight(row.msg), this.rows.indexOf(row) + 1), full: false,
       edit: null, regen: null, retry: null, fixes: null, actions: null, ver: null, verKey: '' });
     this.byEl.set(row.el, row);
     this.#swap(row, old);

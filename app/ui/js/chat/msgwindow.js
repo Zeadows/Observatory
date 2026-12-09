@@ -54,13 +54,28 @@ export function tailStart(heights, px) {
   return i;
 }
 
-/** The placeholder for `msg`: the same kind of row, its id, its height and its read-files mark. */
-export function makeStub(msg, height) {
+/**
+ * What a screen reader hears on a placeholder (it holds no text): which message it is and how to
+ * load it. `position` is 1-based; null leaves it out.
+ */
+export function stubLabel(msg, position) {
+  const who = msg?.role === 'user' ? 'from you' : 'from the assistant';
+  const at = Number.isInteger(position) && position > 0 ? ` ${position}` : '';
+  return `Message${at}, ${who}, not loaded yet. Move here to load it.`;
+}
+
+/**
+ * The placeholder for `msg`: the same kind of row, its id, its height and its read-files mark.
+ * It stays reachable by a screen reader (never hidden from it): it has a label and can take
+ * focus (tabindex -1, so it adds no Tab stop); the view draws it in full when focused.
+ */
+export function makeStub(msg, height, position = null) {
   const el = document.createElement('article');
   el.className = `msg ${msg.role === 'user' ? 'msg-user' : 'msg-assistant'} is-stub`;
   if (msg.id) el.dataset.id = msg.id;
   if (readsFiles(msg)) el.dataset.readFiles = '1';
-  el.setAttribute('aria-hidden', 'true');
+  el.setAttribute('aria-label', stubLabel(msg, position));
+  el.tabIndex = -1;
   el.style.height = `${Math.max(1, Math.round(height))}px`;
   return el;
 }

@@ -1151,6 +1151,18 @@ its place in the list.
 `versions` is added to the `chat_get` reply and to the `start` and `saved` events:
 `{ <message id>: { index, count, ids } }` for each shown message that has other versions
 (`index` is 1-based; `ids` are every version's id, oldest first). It is `{}` when none.
+It may also hold `end: { after: <last shown id> | null, ids }`: versions kept after the last
+message shown (a regenerate that never produced a reply). The page offers "Show the earlier
+reply", which calls `chat_version_switch` with the newest of `ids`.
+
+`chat_get` adds `versionsNotice` (one sentence) when the chat's `branches` value is not a list,
+or was set aside: the next edit, regenerate or switch moves such a value untouched to
+`branchesDamaged` (`branchesDamaged2`, … if taken) and carries on, so the chat is never locked.
+
+Every save of a chat is refused, with nothing written, when the file would pass the 32 MiB read
+limit: "This chat is too large to keep more versions: it would be N MB, over the 32 MB limit for
+one chat. Start a new chat to carry on. Nothing in this chat was changed." ("…to save more…"
+without versions). Send, edit, regenerate and a reply's save report it like any save error.
 
 ### UI rules (added)
 
@@ -1160,8 +1172,9 @@ its place in the list.
   chats, F2 renames, Delete moves to the trash. Scroll position and focus survive a re-render.
   `#chat-list` carries `data-total` (the number of chats listed).
 - `chat/view.js` + `msgwindow.js`: a chat with more than 60 messages draws only the messages
-  within 1600 px of the view; the others are `article.msg.is-stub` placeholders (`aria-hidden`,
-  same height, same `data-read-files` mark), drawn in full as they come near.
+  within 1600 px of the view; the others are `article.msg.is-stub` placeholders (same height,
+  same `data-read-files` mark, an `aria-label` such as "Message 12, from you, not loaded yet. Move
+  here to load it." and `tabindex=-1`), drawn in full as they come near or when focused.
 - `chat/find.js` + `findfmt.js`: find counts matches in placeholders from the stored text (the
   same pieces the drawn message would have) and draws a placeholder when its match is reached.
 - `chat/view.js` + `versionfmt.js`: a message with versions shows a `‹ 2 / 3 ›` control
