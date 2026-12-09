@@ -52,8 +52,12 @@ export function settingsApi(tauri) {
     backupCreate: () => invoke('backup_create'),
     /** Opens the folder dialog, checks the backup; { cancelled: true } or the dry-run report. */
     restoreCheck: () => invoke('restore_check'),
-    /** Stages the backup the last check passed, for the next start. Resolves the pending restore. */
-    restoreStage: () => invoke('restore_stage'),
+    /**
+     * Stages the backup the last check passed, for the next start. `manifest` is that check's
+     * manifestSha256: the core refuses if the backup is no longer what the owner saw (a hash,
+     * not a path). Resolves the pending restore.
+     */
+    restoreStage: (manifest) => invoke('restore_stage', { manifest }),
     /** { cancelled }: whether a staged restore was dropped. */
     restoreCancel: () => invoke('restore_cancel'),
     /** { items: [{ id, chatId, title, deletedAt, daysLeft, messages, uploads, bytes }], days, folder }. */

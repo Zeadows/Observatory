@@ -706,7 +706,7 @@ libraries, the fs plugin is not registered).
 | `backup_status` | none | `{ automaticBackups, pendingRestore: Pending \| null, trashDays, emptyConfirm }` | none |
 | `backup_create` | none | `{ cancelled: true }` or `{ folder, name, counts, excluded, skipped, verified: true }` | folder refused, no space, write or verify failed (the `.partial` folder is removed) |
 | `restore_check` | none | `{ cancelled: true }` or the dry-run report | the backup is refused, with the reason |
-| `restore_stage` | none | `Pending` | no check first, the backup changed since, a restore is half applied, no space |
+| `restore_stage` | `{ manifest }` (the check report's `manifestSha256`) | `Pending` | no check first, another report's hash, the backup changed since (its manifest hash differs, even if it is again a valid backup), a restore is half applied, no space |
 | `restore_cancel` | none | `{ cancelled }` (whether one was staged) | a restore is half applied |
 | `trash_list` | none | `{ items: Item[], days, folder }` | none |
 | `trash_restore` | `{ id }` | `{ chatId }` | not in the trash; a chat with that id is here (never overwritten); a file would replace a different one |
@@ -768,8 +768,10 @@ does not list, a missing file, a size or SHA-256 mismatch, a chat whose inner id
 
 `restore_check` runs the full check and compares with the data here (per store: in the backup,
 here, unchanged, replaced, added, removed; chats replaced/added/removed with titles, 20 listed
-each). `restore_stage` checks again, copies the backup into `<data>/restore/staged`, checks the
-copy, and writes `restore/pending.json`. At the next start: the staged copy is checked again, a
+each) and carries `manifestSha256`, the SHA-256 of the backup's manifest (which names every
+file's hash). `restore_stage` takes that value back: it must be the last check's, the backup is
+checked again and must still have that manifest, and so must the copy in `<data>/restore/staged`;
+`restore/pending.json` records it and the start-up step refuses a staged copy that differs. At the next start: the staged copy is checked again, a
 `pre-restore` backup is written, a journal records which state entries existed, each is moved
 into `restore/rollback`, the staged entries are moved in, and every file is re-hashed. A failure
 rolls back at once; a crash leaves the journal, and the next start rolls back (idempotent) and

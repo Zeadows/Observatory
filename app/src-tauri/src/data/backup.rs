@@ -411,6 +411,10 @@ pub struct CheckOptions {
 pub struct Checked {
     pub dir: PathBuf,
     pub manifest: Manifest,
+    /// SHA-256 of the manifest.json bytes this check read. The manifest names every file with
+    /// its own SHA-256, so this one value identifies the backup's whole content: a restore is
+    /// staged only if it still matches the check the owner saw.
+    pub manifest_sha256: String,
 }
 
 /// Size limits per file, as the stores apply them.
@@ -607,6 +611,7 @@ pub fn check(dir: &Path, opts: &CheckOptions) -> Result<Checked, String> {
     Ok(Checked {
         dir: dir.to_path_buf(),
         manifest,
+        manifest_sha256: sha256_hex(&text),
     })
 }
 

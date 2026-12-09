@@ -7,6 +7,10 @@
 //!    the chats named. Nothing is written.
 //! 2. **Stage** ([`stage`]): the backup is copied into `<data>/restore/staged/` (same layout,
 //!    verified again) and `<data>/restore/pending.json` written. The data in use is untouched.
+//!    The check's report carries `manifestSha256` (the backup manifest's SHA-256, which names
+//!    every file's hash); staging refuses unless the backup, and then the staged copy, still
+//!    have that manifest, so what is staged is exactly what the owner saw. The start-up step
+//!    checks the staged copy against the same value in `pending.json`.
 //!    [`cancel`] removes both.
 //! 3. **Apply** ([`apply_at_start`], at the next start, under the data lock, before any store
 //!    opens and before migrations):
@@ -154,15 +158,24 @@ pub fn dry_run(paths: &AppPaths, folder: &Path) -> Result<(Checked, Value), Stri
         })).collect::<Vec<_>>(),
         "chats": { "replaced": list(chats.0), "added": list(chats.1), "removed": list(chats.2) },
         "excludedHere": here.excluded,
+        "manifestSha256": checked.manifest_sha256,
     });
     Ok((checked, report))
 }
 
+/// The owner is told this when the backup changed between the check and staging.
+pub const CHANGED_SINCE_CHECK: &str = "This backup changed after it was checked, so it was not prepared. Choose Restore from backup… again to check it as it is now.";
+
 /// Copies a checked backup into `restore/staged/`, verifies the copy and records the restore
-/// as pending for the next start. The data in use is not touched.
-pub fn stage(paths: &AppPaths, checked: &Checked) -> Result<Value, String> {
+/// as pending for the next start. The data in use is not touched. `seen` is the
+/// `manifestSha256` of the check the owner saw: the backup and the staged copy must both still
+/// have that manifest.
+pub fn stage(paths: &AppPaths, checked: &Checked, seen: &str) -> Result<Value, String> {
     if journal_file(paths).exists() {
         return Err("A restore is being applied. Restart Observatory first.".to_owned());
+    }
+    if checked.manifest_sha256 != seen {
+        return Err(CHANGED_SINCE_CHECK.to_owned());
     }
     let need: u64 = checked.manifest.files.iter().map(|f| f.bytes).sum();
     let current: u64 = layout::collect(&paths.data)
@@ -193,13 +206,16 @@ pub fn stage(paths: &AppPaths, checked: &Checked) -> Result<Value, String> {
             &staged.join(backup::MANIFEST_FILE),
         )
         .map_err(|e| e.to_string())?;
-        backup::check(&staged, &options())?;
+        if backup::check(&staged, &options())?.manifest_sha256 != seen {
+            return Err(CHANGED_SINCE_CHECK.to_owned());
+        }
         let pending = json!({
             "source": checked.dir.display().to_string(),
             "createdAt": checked.manifest.created_at,
             "stagedAt": now_iso(),
             "files": checked.manifest.files.len(),
             "bytes": need,
+            "manifestSha256": seen,
         });
         write_atomic(&pending_file(paths), pending.to_string().as_bytes())
             .map_err(|e| e.to_string())
@@ -357,7 +373,14 @@ pub fn apply_with(paths: &AppPaths, hook: Hook<'_>) -> Vec<Notice> {
         return Vec::new();
     }
     let staged = staged_dir(paths);
-    let checked = match backup::check(&staged, &options()) {
+    let seen = pending(paths).and_then(|p| p["manifestSha256"].as_str().map(str::to_owned));
+    let checked = match backup::check(&staged, &options()).and_then(|c| {
+        if seen.as_deref() == Some(c.manifest_sha256.as_str()) {
+            Ok(c)
+        } else {
+            Err("it is not the backup that was checked".to_owned())
+        }
+    }) {
         Ok(c) => c,
         Err(e) => {
             let _ = clear_staging(paths);

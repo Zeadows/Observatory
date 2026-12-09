@@ -77,8 +77,9 @@ pub struct Safety {
     stores: Stores,
     picker: Arc<dyn FolderPicker>,
     chosen: Arc<ChosenFolders>,
-    /// The backup folder the last restore check passed (only it can be staged).
-    checked: Mutex<Option<PathBuf>>,
+    /// The backup folder the last restore check passed, with its manifest's SHA-256 (only that
+    /// folder with that content can be staged).
+    checked: Mutex<Option<(PathBuf, String)>>,
     /// Where the owner last saved a backup (the dialog starts there).
     last_backup: Mutex<Option<PathBuf>>,
     /// One backup, restore check or staging at a time.
@@ -215,18 +216,26 @@ impl Safety {
             return Ok(json!({ "cancelled": true }));
         };
         *lock(&self.checked) = None;
-        let (_, report) = restore::dry_run(&self.paths, &folder)?;
-        *lock(&self.checked) = Some(folder.clone());
+        let (checked, report) = restore::dry_run(&self.paths, &folder)?;
+        *lock(&self.checked) = Some((folder.clone(), checked.manifest_sha256));
         self.chosen.add(&folder);
         Ok(report)
     }
 
-    /// Stages the backup the last check passed, for the next start. It is checked again first.
-    pub fn restore_stage(&self) -> Result<Value, String> {
+    /// Stages the backup the last check passed, for the next start. `seen` is the
+    /// `manifestSha256` of the report the owner confirmed; it must be the last check's, and the
+    /// backup is checked again and must still match it.
+    pub fn restore_stage(&self, seen: &str) -> Result<Value, String> {
         let _busy = self.try_busy()?;
-        let folder = lock(&self.checked)
+        let (folder, hash) = lock(&self.checked)
             .clone()
             .ok_or("Check a backup first: choose Restore from backup… again.")?;
+        if hash != seen {
+            return Err(
+                "The report shown is not from the last check. Choose Restore from backup… again."
+                    .to_owned(),
+            );
+        }
         let checked = backup::check(
             &folder,
             &backup::CheckOptions {
@@ -235,7 +244,7 @@ impl Safety {
             },
         )
         .map_err(|e| format!("The backup no longer checks out: {e}"))?;
-        let pending = restore::stage(&self.paths, &checked)?;
+        let pending = restore::stage(&self.paths, &checked, seen)?;
         *lock(&self.checked) = None;
         self.info("restore", "staged for the next start", &[]);
         Ok(pending)

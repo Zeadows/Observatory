@@ -105,7 +105,7 @@ fn a_restore_is_checked_then_staged_only_for_the_backup_that_was_checked() {
     // Staging before any check is refused.
     assert!(
         first
-            .restore_stage()
+            .restore_stage("")
             .unwrap_err()
             .contains("Check a backup first")
     );
@@ -131,25 +131,36 @@ fn a_restore_is_checked_then_staged_only_for_the_backup_that_was_checked() {
         "a check writes nothing"
     );
 
+    let seen = report["manifestSha256"].as_str().unwrap().to_owned();
+    assert!(
+        safety2
+            .restore_stage(&"0".repeat(64))
+            .unwrap_err()
+            .contains("not from the last check")
+    );
+
     // The backup changed after it was checked: staging checks again and refuses.
     let settings = folder.join(backup::DATA_FOLDER).join("settings.json");
     let good = fs::read(&settings).unwrap();
     fs::write(&settings, "changed").unwrap();
     assert!(
         safety2
-            .restore_stage()
+            .restore_stage(&seen)
             .unwrap_err()
             .contains("no longer checks out")
     );
     fs::write(&settings, &good).unwrap();
 
-    let pending = safety2.restore_stage().unwrap();
+    let pending = safety2.restore_stage(&seen).unwrap();
     assert!(pending["files"].as_u64().unwrap() > 0);
     assert_eq!(
         safety2.status()["pendingRestore"]["files"],
         pending["files"]
     );
-    assert!(safety2.restore_stage().is_err(), "a check is used once");
+    assert!(
+        safety2.restore_stage(&seen).is_err(),
+        "a check is used once"
+    );
     assert_eq!(safety2.restore_cancel(), Ok(true));
     assert!(safety2.status()["pendingRestore"].is_null());
     // A restore check of the data folder itself is refused.

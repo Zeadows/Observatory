@@ -108,8 +108,10 @@ safety_command!(backup_status, "backup_status", |s| Ok(s.status()));
 safety_command!(backup_create, "backup_create", |s| s.backup_now());
 // "Restore from backup…": opens the folder dialog, checks the backup, reports (writes nothing).
 safety_command!(restore_check, "restore_check", |s| s.restore_check());
-// Stages the backup the last check passed, applied at the next start.
-safety_command!(restore_stage, "restore_stage", |s| s.restore_stage());
+// Stages the backup the last check passed, applied at the next start. `manifest` is the
+// check report's `manifestSha256`: the backup must still be exactly what the owner saw.
+safety_command!(restore_stage, "restore_stage", |s, manifest: String| s
+    .restore_stage(&manifest));
 safety_command!(restore_cancel, "restore_cancel", |s| s
     .restore_cancel()
     .map(|had| json!({ "cancelled": had })));

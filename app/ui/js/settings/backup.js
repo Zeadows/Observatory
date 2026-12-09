@@ -157,7 +157,7 @@ export function buildBackup(panel, api) {
     if (!ok) return;
     setBusy(true);
     try {
-      const p = await api.restoreStage();
+      const p = await api.restoreStage(r.manifestSha256);
       status = { ...(status ?? {}), pendingRestore: p };
       report.hidden = true;
       renderPending();

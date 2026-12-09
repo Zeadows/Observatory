@@ -143,7 +143,7 @@ fn a_staged_restore_is_applied_at_the_next_start_byte_for_byte() {
     let (_tmp, paths, folder, backed, now) = changed_since_backup();
     let others = not_state(&paths);
     let (checked, _) = dry_run(&paths, &folder).unwrap();
-    let staged = stage(&paths, &checked).unwrap();
+    let staged = stage(&paths, &checked, &checked.manifest_sha256).unwrap();
     assert_eq!(
         staged["files"].as_u64(),
         Some(checked.manifest.files.len() as u64)
@@ -184,7 +184,7 @@ fn a_failure_while_applying_rolls_everything_back() {
     ] {
         let (_tmp, paths, folder, _backed, now) = changed_since_backup();
         let (checked, _) = dry_run(&paths, &folder).unwrap();
-        stage(&paths, &checked).unwrap();
+        stage(&paths, &checked, &checked.manifest_sha256).unwrap();
         let hook = |s: &Step| {
             if *s == at {
                 Err(Stop::Fail("simulated failure".into()))
@@ -213,7 +213,7 @@ fn a_crash_at_any_step_is_rolled_back_at_the_next_start() {
     let steps = {
         let (_tmp, paths, folder, _backed, _now) = changed_since_backup();
         let (checked, _) = dry_run(&paths, &folder).unwrap();
-        stage(&paths, &checked).unwrap();
+        stage(&paths, &checked, &checked.manifest_sha256).unwrap();
         let seen = RefCell::new(Vec::new());
         apply_with(&paths, &|s: &Step| {
             seen.borrow_mut().push(s.clone());
@@ -225,12 +225,12 @@ fn a_crash_at_any_step_is_rolled_back_at_the_next_start() {
     for at in steps {
         let (_tmp, paths, folder, _backed, now) = changed_since_backup();
         let (checked, _) = dry_run(&paths, &folder).unwrap();
-        stage(&paths, &checked).unwrap();
+        stage(&paths, &checked, &checked.manifest_sha256).unwrap();
         let hook = |s: &Step| if *s == at { Err(Stop::Crash) } else { Ok(()) };
         assert_eq!(apply_with(&paths, &hook), vec![], "{at:?}");
         assert!(paths.restore.join("journal.json").exists(), "{at:?}");
         // A new restore can't be staged or cancelled over a half-applied one.
-        assert!(stage(&paths, &checked).is_err());
+        assert!(stage(&paths, &checked, &checked.manifest_sha256).is_err());
         assert!(cancel(&paths).is_err());
 
         let notices = apply_at_start(&paths);
@@ -248,7 +248,7 @@ fn a_crash_at_any_step_is_rolled_back_at_the_next_start() {
 fn a_rollback_cut_short_finishes_on_the_start_after() {
     let (_tmp, paths, folder, _backed, now) = changed_since_backup();
     let (checked, _) = dry_run(&paths, &folder).unwrap();
-    stage(&paths, &checked).unwrap();
+    stage(&paths, &checked, &checked.manifest_sha256).unwrap();
     apply_with(&paths, &|s: &Step| {
         if *s == Step::Verified {
             Err(Stop::Crash)
@@ -269,13 +269,13 @@ fn a_rollback_cut_short_finishes_on_the_start_after() {
 fn a_staged_restore_can_be_cancelled_and_a_tampered_one_is_never_applied() {
     let (_tmp, paths, folder, _backed, now) = changed_since_backup();
     let (checked, _) = dry_run(&paths, &folder).unwrap();
-    stage(&paths, &checked).unwrap();
+    stage(&paths, &checked, &checked.manifest_sha256).unwrap();
     assert_eq!(cancel(&paths), Ok(true));
     assert_eq!(cancel(&paths), Ok(false));
     assert_eq!(apply_at_start(&paths), vec![]);
     assert_eq!(fx::state(&paths.data), now);
 
-    stage(&paths, &checked).unwrap();
+    stage(&paths, &checked, &checked.manifest_sha256).unwrap();
     let staged_file = paths
         .restore
         .join("staged")
@@ -312,7 +312,7 @@ fn an_older_backup_without_a_data_manifest_is_migrated_after_the_restore() {
     assert!(paths.manifest.exists());
 
     let (checked, _) = dry_run(&paths, Path::new(&w.folder)).unwrap();
-    stage(&paths, &checked).unwrap();
+    stage(&paths, &checked, &checked.manifest_sha256).unwrap();
     let notices = apply_at_start(&paths);
     assert!(notices[0].title.contains("Restored"), "{notices:?}");
     assert!(!paths.manifest.exists(), "the backup had no manifest");
@@ -343,4 +343,57 @@ fn an_older_backup_without_a_data_manifest_is_migrated_after_the_restore() {
         chat.get("migrated"),
         Some(&observatory_chats::JsonValue::Bool(true))
     );
+}
+
+#[test]
+fn only_the_backup_the_owner_saw_is_staged_and_applied() {
+    let (_tmp, paths, folder, _backed, now) = changed_since_backup();
+    let (checked, report) = dry_run(&paths, &folder).unwrap();
+    assert_eq!(report["manifestSha256"], checked.manifest_sha256.as_str());
+    assert_eq!(checked.manifest_sha256.len(), 64);
+
+    // Another report's value is refused, and nothing is staged.
+    assert_eq!(
+        stage(&paths, &checked, &"0".repeat(64)),
+        Err(CHANGED_SINCE_CHECK.to_owned())
+    );
+    assert!(pending(&paths).is_none() && !paths.restore.join("staged").exists());
+
+    // The backup replaced after the check by another complete, valid backup (different
+    // content, consistent manifest): a fresh check passes, but it is not what was seen.
+    fs::remove_dir_all(&folder).unwrap();
+    fs::write(
+        paths.settings.as_path(),
+        "{\"version\":1,\"theme\":\"light\"}",
+    )
+    .unwrap();
+    backup::write(
+        &paths.data,
+        folder.parent().unwrap(),
+        folder.file_name().unwrap().to_str().unwrap(),
+        "manual",
+        &manifest::known(),
+        &NoLocks,
+    )
+    .unwrap();
+    let again = backup::check(&folder, &options()).unwrap();
+    assert_ne!(again.manifest_sha256, checked.manifest_sha256);
+    assert_eq!(
+        stage(&paths, &again, &checked.manifest_sha256),
+        Err(CHANGED_SINCE_CHECK.to_owned())
+    );
+    assert!(pending(&paths).is_none());
+
+    // Staged, then pending.json no longer names that manifest: not applied.
+    let staged = stage(&paths, &again, &again.manifest_sha256).unwrap();
+    assert_eq!(staged["manifestSha256"], again.manifest_sha256.as_str());
+    let mut p = pending(&paths).unwrap();
+    p["manifestSha256"] = json!("f".repeat(64));
+    fs::write(paths.restore.join("pending.json"), p.to_string()).unwrap();
+    let before = fx::state(&paths.data);
+    let notices = apply_at_start(&paths);
+    assert!(notices[0].title.contains("not applied"), "{notices:?}");
+    assert_eq!(fx::state(&paths.data), before);
+    assert_ne!(before, now, "settings were changed above");
+    assert!(pre_restore_backups(&paths).is_empty());
 }

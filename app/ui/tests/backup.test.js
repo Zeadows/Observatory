@@ -145,7 +145,9 @@ test('backup, restore and export never send a path: the core opens the folder di
   const store = read('settings/store.js');
   assert.match(store, /backupCreate: \(\) => invoke\('backup_create'\)/);
   assert.match(store, /restoreCheck: \(\) => invoke\('restore_check'\)/);
-  assert.match(store, /restoreStage: \(\) => invoke\('restore_stage'\)/);
+  // Staging sends only the check's manifest hash, never a path.
+  assert.match(store, /restoreStage: \(manifest\) => invoke\('restore_stage', \{ manifest \}\)/);
+  assert.match(read('settings/backup.js'), /api\.restoreStage\(r\.manifestSha256\)/);
   assert.match(store, /trashEmpty: \(confirm\) => invoke\('trash_empty', \{ confirm \}\)/);
   assert.match(store, /invoke\('import_run', \{ path, winner, onEvent: ch \}\)/);
   const api = read('chat/api.js');
