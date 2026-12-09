@@ -73,13 +73,41 @@ fn defaults_are_locals() {
         json!({"textSize": "default", "density": "comfortable", "sendKey": "enter", "sideChat": "remember", "composerHint": true})
     );
     assert_eq!(
-        s["localAi"],
+        switches(&s["localAi"]),
         json!({"startOnOpen": false, "stopOnClose": true, "allowUnsigned": false})
     );
+    fixed_switches_are_reported(&s["localAi"]);
     assert_eq!(s["updates"], json!({"mode": "ask", "disclosed": false}));
     assert_eq!(s["setup"], Value::Null);
     assert_eq!(s["backupReminder"], "off");
     assert_eq!(s["lastBackupAt"], Value::Null);
+}
+
+/// The Local AI switches without S9's `fixed` (present only where the system fixes some).
+fn switches(local_ai: &Value) -> Value {
+    let mut v = local_ai.clone();
+    if let Some(o) = v.as_object_mut() {
+        o.remove("fixed");
+    }
+    v
+}
+
+/// S9: Windows fixes no switch (the reply has no `fixed`); Linux reports "Stop on close" as
+/// always on and "Allow an unsigned Ollama" as always off, each with the reason.
+fn fixed_switches_are_reported(local_ai: &Value) {
+    if cfg!(target_os = "linux") {
+        assert_eq!(local_ai["stopOnClose"], true);
+        assert_eq!(local_ai["allowUnsigned"], false);
+        let why = local_ai["fixed"]["stopOnClose"].as_str().unwrap();
+        assert!(
+            why.contains("always stops when Observatory closes"),
+            "{why}"
+        );
+        let why = local_ai["fixed"]["allowUnsigned"].as_str().unwrap();
+        assert!(why.contains("checks who owns the program"), "{why}");
+    } else {
+        assert!(local_ai.get("fixed").is_none(), "{local_ai}");
+    }
 }
 
 /// S8a: the setup's progress, the Local AI switches and the backup reminder are checked and
@@ -102,19 +130,37 @@ fn s8a_setup_local_ai_and_reminder_are_checked_and_saved() {
         json!({"state": "active", "step": "model", "path": "custom", "noticeDismissed": false})
     );
     assert_eq!(
-        s["localAi"],
+        switches(&s["localAi"]),
         json!({"startOnOpen": true, "stopOnClose": true, "allowUnsigned": false}),
         "the other switch keeps its value"
     );
     assert_eq!(s["backupReminder"], "monthly");
     assert_eq!(s["interface"]["sideChat"], "open");
-    let s = svc
-        .save(&json!({"localAi": {"stopOnClose": false}}))
-        .unwrap();
-    assert_eq!(
-        s["localAi"],
-        json!({"startOnOpen": true, "stopOnClose": false, "allowUnsigned": false})
-    );
+    if cfg!(target_os = "linux") {
+        // S9: fixed on Linux: refused with the reason, and nothing is stored.
+        let e = err(svc.save(&json!({"localAi": {"stopOnClose": false}})));
+        assert!(
+            e.starts_with("This can't be changed on this system."),
+            "{e}"
+        );
+        assert!(e.contains("always stops when Observatory closes"), "{e}");
+        let e = err(svc.save(&json!({"localAi": {"allowUnsigned": true}})));
+        assert!(e.contains("checks who owns the program"), "{e}");
+        let s = svc.get().unwrap();
+        assert_eq!(s["localAi"]["stopOnClose"], true);
+        fixed_switches_are_reported(&s["localAi"]);
+        // Saving the fixed value itself is fine.
+        svc.save(&json!({"localAi": {"stopOnClose": true}}))
+            .unwrap();
+    } else {
+        let s = svc
+            .save(&json!({"localAi": {"stopOnClose": false}}))
+            .unwrap();
+        assert_eq!(
+            s["localAi"],
+            json!({"startOnOpen": true, "stopOnClose": false, "allowUnsigned": false})
+        );
+    }
     let s = svc.save(&json!({"setup": "skip"})).unwrap();
     assert_eq!(s["setup"], "skip");
     for (body, message) in [
@@ -805,7 +851,9 @@ fn s8b_updates_are_checked_and_saved_and_allow_unsigned_is_refused() {
     assert_eq!(
         svc.save(&json!({"localAi": {"allowUnsigned": true}}))
             .unwrap_err(),
-        crate::permissions::service::RAISE_UNSIGNED
+        // S9: on Linux the switch doesn't exist, so the plain reason instead.
+        crate::local_ai::fixed_refusal(crate::local_ai::ALLOW_UNSIGNED, true)
+            .unwrap_or_else(|| crate::permissions::service::RAISE_UNSIGNED.to_owned())
     );
     let s = svc
         .save(&json!({"localAi": {"allowUnsigned": false}}))

@@ -81,9 +81,15 @@ export function buildLocalAiCard(panel, settings, localAi, { openSetup }) {
     const r = row(c, 'Ollama program check', LINUX_OWNERSHIP_NOTE);
     r.row.dataset.setting = 'local-ai-ownership';
     r.row.classList.add('set-row-wide');
-    const stops = row(c, 'When Observatory closes', 'An Ollama that Observatory started stops when Observatory closes. An Ollama that runs as a system service is never stopped by Observatory.');
+    // The core reports the switch as fixed (`localAi.fixed.stopOnClose`) with the reason,
+    // which this row shows; until settings arrive, the same meaning in short.
+    const stops = row(c, 'Stop local AI when Observatory closes', 'Always on, on Linux: an Ollama that Observatory started stops when Observatory closes.');
     stops.row.dataset.setting = 'local-ai-stop-linux';
-    stops.row.classList.add('set-row-wide');
+    stops.control.append(el('span', 'set-note', 'Always on'));
+    syncs.push((s) => {
+      const why = s?.localAi?.fixed?.stopOnClose;
+      if (typeof why === 'string' && why) setText(stops.help, why);
+    });
   } else rows.push(
     switchRow('stopOnClose', 'Stop local AI when Observatory closes',
       'Unloads models and stops Ollama when the app closes. Applies only to an Ollama that Observatory started.', 'Stop Ollama when Observatory closes'),

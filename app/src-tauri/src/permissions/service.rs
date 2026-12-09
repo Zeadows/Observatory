@@ -281,7 +281,11 @@ pub fn refuse_raise_in_settings(
     if unsigned == Some(&Value::Bool(true))
         && !current.local_ai_flag(crate::local_ai::ALLOW_UNSIGNED)
     {
-        return Err(RAISE_UNSIGNED.to_owned());
+        // S9: where the switch doesn't exist (Linux) the plain reason, not "use the switch".
+        return Err(
+            crate::local_ai::fixed_refusal(crate::local_ai::ALLOW_UNSIGNED, true)
+                .unwrap_or_else(|| RAISE_UNSIGNED.to_owned()),
+        );
     }
     Ok(())
 }
@@ -294,6 +298,10 @@ pub fn set_allow_unsigned_ollama(
     allow: bool,
 ) -> Result<Value, String> {
     let key = crate::local_ai::ALLOW_UNSIGNED;
+    // S9: on Linux there is no signature to waive: refused plainly, before any dialog.
+    if let Some(why) = crate::local_ai::fixed_refusal(key, allow) {
+        return Err(why);
+    }
     let current = settings.get().map_err(store_error)?.local_ai_flag(key);
     let save = || {
         settings

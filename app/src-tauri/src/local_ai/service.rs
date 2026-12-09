@@ -115,8 +115,15 @@ impl LocalAiService {
         self.supervisor.stop()
     }
 
-    /// The setting "Stop local AI when Observatory closes" (on when unreadable).
+    /// The setting "Stop local AI when Observatory closes" (on when unreadable; S9: always on
+    /// where the system fixes it, see [`super::FIXED_SWITCHES`]).
     pub fn stop_on_close(&self) -> bool {
+        if let Some((_, fixed, _)) = super::FIXED_SWITCHES
+            .iter()
+            .find(|(key, ..)| *key == "stopOnClose")
+        {
+            return *fixed;
+        }
         self.settings
             .get()
             .map_or(true, |s| s.local_ai_flag("stopOnClose"))

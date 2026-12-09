@@ -201,6 +201,35 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 pub const NOT_INSTALLED: &str =
     "Ollama isn't installed (or Observatory can't find it), so Local AI can't start.";
 
+/// S9, Linux: the start runs the open, checked file itself, which works only for a compiled
+/// program (an ELF file); a script would be read again by its interpreter through its path.
+/// So a file that doesn't start with the ELF mark is refused before anything is started.
+#[cfg(target_os = "linux")]
+fn require_program_file(exe: &std::path::Path, file: &File) -> Result<(), String> {
+    use std::os::unix::fs::FileExt;
+    let mut head = [0u8; 4];
+    let mut got = 0;
+    while got < head.len() {
+        match file.read_at(&mut head[got..], got as u64) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                return Err(format!(
+                    "Observatory could not read {EXE_NAME} to check it: {e}. Try again."
+                ));
+            }
+        }
+    }
+    if got == head.len() && head == *b"\x7fELF" {
+        return Ok(());
+    }
+    Err(format!(
+        "{} is not a compiled program (it may be a script that starts Ollama), so Observatory won't start it: it only starts Ollama's own program. Reinstall Ollama, or start it yourself in a terminal with: ollama serve",
+        exe.display()
+    ))
+}
+
 fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -467,6 +496,11 @@ impl Supervisor {
                 format!("Observatory could not open {EXE_NAME} to check it: {e}. Try again.")
             })
             .and_then(|file| (self.gate)(&spec.exe, &file).map(|()| file));
+        // S9, Linux: only a compiled program can be started through its open file (below), so
+        // anything else (a script that starts Ollama, say) is refused here in plain words.
+        #[cfg(target_os = "linux")]
+        let checked =
+            checked.and_then(|file| require_program_file(&spec.exe, &file).map(|()| file));
         let held = match checked {
             Ok(file) => file,
             Err(reason) => {

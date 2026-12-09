@@ -1161,6 +1161,38 @@ mod linux {
         assert_eq!(sup.child_id(), None, "nothing was started");
     }
 
+    /// A script (here a wrapper that would start Ollama) can't run through its open file, so it
+    /// is refused in plain words before anything is started; so is an empty or short file.
+    #[test]
+    fn a_script_in_ollamas_place_is_refused_before_it_is_started() {
+        let dir = TempDir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let exe = dir.0.join("ollama");
+        let marker = dir.0.join("ran");
+        for text in [
+            format!(
+                "#!/bin/sh\ntouch '{}'\nexec /usr/bin/true\n",
+                marker.display()
+            ),
+            String::new(),
+            "\u{7f}EL".to_owned(),
+        ] {
+            std::fs::write(&exe, &text).unwrap();
+            mode(&exe, 0o755);
+            let addr = free_addr();
+            let spec = LaunchSpec::ollama_serve(exe.clone());
+            let (sup, _) = supervisor(addr, launch_of(spec), fast());
+            let status = sup.start();
+            assert_eq!(status.state, "failed", "{text:?}: {status:?}");
+            let reason = status.reason.as_deref().unwrap();
+            assert!(reason.contains("is not a compiled program"), "{reason}");
+            assert!(reason.contains(&exe.display().to_string()), "{reason}");
+            assert_eq!(sup.child_id(), None, "nothing was started");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!marker.exists(), "the script never ran");
+    }
+
     /// The checked file itself is what runs (through `/proc/self/fd`), under its real name.
     #[test]
     fn on_runs_the_checked_file_under_its_own_name() {

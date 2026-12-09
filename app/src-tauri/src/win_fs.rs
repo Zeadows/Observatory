@@ -485,6 +485,14 @@ mod linux {
     use std::os::unix::io::AsRawFd;
     use std::path::{Path, PathBuf};
 
+    #[cfg(test)]
+    thread_local! {
+        /// Test hook: runs once in [`list_dir`] after the names are read and before each entry
+        /// is looked at, so a test can remove an entry in exactly that window.
+        pub static AFTER_NAMES: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
     /// Linux hides names that start with a dot.
     fn is_hidden_name(name: &OsStr) -> bool {
         name.as_bytes().first() == Some(&b'.')
@@ -537,14 +545,24 @@ mod linux {
     }
 
     /// The opened folder's entries, read through `/proc/self/fd/<n>` (the folder that is open,
-    /// whatever its name is now); each entry is looked at without following it.
+    /// whatever its name is now); each entry is looked at without following it. An entry that
+    /// is gone (or can't be looked at) by the time it is looked at is left out, as on Windows,
+    /// where the listing itself carries each entry's details.
     pub fn list_dir(dir: &File) -> io::Result<Vec<DirEntryInfo>> {
         let base = fd_path(dir);
-        let mut out = Vec::new();
+        let mut names = Vec::new();
         for entry in std::fs::read_dir(&base)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let meta = std::fs::symlink_metadata(base.join(&name))?;
+            names.push(entry?.file_name());
+        }
+        #[cfg(test)]
+        if let Some(f) = AFTER_NAMES.with(|h| h.borrow_mut().take()) {
+            f();
+        }
+        let mut out = Vec::new();
+        for name in names {
+            let Ok(meta) = std::fs::symlink_metadata(base.join(&name)) else {
+                continue;
+            };
             out.push(DirEntryInfo {
                 name: name.to_string_lossy().into_owned(),
                 link: meta.file_type().is_symlink(),
@@ -683,5 +701,36 @@ mod windows_space {
         // are valid, aligned u64s the call writes into.
         let ok = unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut free, &mut total, &mut all_free) };
         (ok != 0).then_some(free)
+    }
+}
+
+/// S9: the Linux listing leaves out an entry that is gone by the time it is looked at.
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use crate::test_support::TempDir;
+
+    fn names(opened: &super::Opened) -> Vec<String> {
+        let mut names: Vec<String> = super::list_dir(opened)
+            .expect("the listing works")
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn an_entry_removed_during_a_listing_is_left_out() {
+        let dir = TempDir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        std::fs::write(dir.0.join("stays.txt"), "a").unwrap();
+        std::fs::write(dir.0.join("goes.txt"), "b").unwrap();
+        let opened = super::open_no_follow(&dir.0).unwrap();
+        assert_eq!(names(&opened), ["goes.txt", "stays.txt"]);
+        let gone = dir.0.join("goes.txt");
+        super::linux::AFTER_NAMES.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || std::fs::remove_file(&gone).unwrap()));
+        });
+        assert_eq!(names(&opened), ["stays.txt"]);
     }
 }

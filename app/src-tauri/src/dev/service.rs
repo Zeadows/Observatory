@@ -163,7 +163,9 @@ pub fn browse(settings: &SettingsStore, requested: Option<&str>) -> Result<Value
         .collect();
     let dir_text = dir.display().to_string();
     let root_text = place.root.display().to_string();
-    let parent = if dir_text.to_lowercase() == root_text.to_lowercase() {
+    // At the allowed folder itself there is no way up (Windows compares without case; S9:
+    // Linux with it, see `policy::same_folder_text`).
+    let parent = if super::policy::same_folder_text(&dir_text, &root_text) {
         None
     } else {
         dir.parent().map(|p| p.display().to_string())

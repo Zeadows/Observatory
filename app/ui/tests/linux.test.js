@@ -84,6 +84,9 @@ test('Settings on Linux: the ownership check is explained; no unsigned or stop-o
   const linux = card.slice(card.indexOf('if (isLinux())'), card.indexOf('} else rows.push('));
   assert.match(linux, /LINUX_OWNERSHIP_NOTE/);
   assert.doesNotMatch(linux, /switchRow/);
+  // "Stop on close" is shown as fixed, with the reason the core sends.
+  assert.match(linux, /s\?\.localAi\?\.fixed\?\.stopOnClose/);
+  assert.match(linux, /'Always on'/);
   const rest = card.slice(card.indexOf('} else rows.push('));
   assert.match(rest, /switchRow\('stopOnClose'/);
   assert.match(rest, /switchRow\('allowUnsigned'/);

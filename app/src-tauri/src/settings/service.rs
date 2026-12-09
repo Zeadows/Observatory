@@ -258,7 +258,12 @@ fn local_ai_changes(value: &Value) -> Result<Vec<(String, bool)>, String> {
         if !LOCAL_AI_DEFAULTS.iter().any(|(k, _)| k == key) {
             return Err(format!("Unknown Local AI setting: {key}"));
         }
-        out.push((key.clone(), boolean(v, "A Local AI setting")?));
+        let on = boolean(v, "A Local AI setting")?;
+        // S9: a switch this system fixes is refused with the reason (none on Windows).
+        if let Some(why) = crate::local_ai::fixed_refusal(key, on) {
+            return Err(why);
+        }
+        out.push((key.clone(), on));
     }
     Ok(out)
 }
@@ -365,6 +370,18 @@ pub(crate) fn public_with_refused(settings: &Settings) -> Value {
     if let Some(o) = v.as_object_mut() {
         for (key, ..) in FOLDER_SETTINGS {
             o.insert(key.to_owned(), Value::from(folder_setting(settings, key)));
+        }
+    }
+    // S9: the Local AI switches this system fixes, reported with their value and the reason
+    // (nothing on Windows, so its reply is unchanged).
+    if let Some(ai) = v.get_mut(LOCAL_AI).and_then(Value::as_object_mut) {
+        let mut fixed = serde_json::Map::new();
+        for (key, value, why) in crate::local_ai::FIXED_SWITCHES {
+            ai.insert((*key).to_owned(), Value::Bool(*value));
+            fixed.insert((*key).to_owned(), Value::from(*why));
+        }
+        if !fixed.is_empty() {
+            ai.insert("fixed".to_owned(), Value::Object(fixed));
         }
     }
     let (_, refused) = crate::dev::policy::split_allowed(&stored_folders(settings));

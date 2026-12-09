@@ -837,6 +837,31 @@ fn restore_permission_differences_are_split_into_raises_and_lowers() {
     }
 }
 
+/// S9, Linux: "Allow an unsigned Ollama" has nothing to waive, so turning it on is refused with
+/// a plain reason before any dialog; turning it off still works.
+#[cfg(target_os = "linux")]
+#[test]
+fn allow_unsigned_is_refused_on_linux_without_a_dialog() {
+    let scripted = Arc::new(Scripted::new(&[true]));
+    let engine = PermissionEngine::new(scripted.clone());
+    let dir = TempDir::new();
+    let store = SettingsStore::open(&dir.0).unwrap();
+    let e = service::set_allow_unsigned_ollama(&engine, &store, true).unwrap_err();
+    assert!(
+        e.starts_with("This can't be changed on this system."),
+        "{e}"
+    );
+    assert!(e.contains("checks who owns the program"), "{e}");
+    assert!(
+        scripted.seen.lock().unwrap().is_empty(),
+        "no dialog was shown"
+    );
+    assert!(!store.get().unwrap().local_ai_flag("allowUnsigned"));
+    let s = service::set_allow_unsigned_ollama(&engine, &store, false).unwrap();
+    assert_eq!(s["localAi"]["allowUnsigned"], false);
+    assert!(scripted.seen.lock().unwrap().is_empty());
+}
+
 /// S8b review: "Allow an unsigned Ollama" in a backup is a raise like the others; keeping puts
 /// only that switch back, not the backup's other Local AI switches.
 #[test]
