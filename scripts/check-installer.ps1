@@ -62,7 +62,22 @@ Check 'NSIS_HOOK_PREFINISHPAGE comes after the variables and before MUI_LANGUAGE
 Check 'NSIS_HOOK_PREUNINSTALL is the first thing in Section Uninstall' ($uninstSection -lt $preUninst -and $preUninst -lt $appCheck)
 Check 'the template has exactly two RmDir /r lines, both after PREUNINSTALL and before POSTUNINSTALL' ($rmdirs.Count -eq 2 -and $rmdirs[0] -gt $preUninst -and $rmdirs[1] -lt $postUninst)
 Check 'those RmDir /r lines are guarded by $DeleteAppDataCheckboxState' ($guard.Count -eq 1 -and $guard[0] -lt $rmdirs[0] -and $rmdirs[0] - $guard[0] -lt 15)
-Check 'WebView2: downloadBootstrapper' ((LineOf '^!define INSTALLWEBVIEW2MODE "downloadBootstrapper"$') -gt 0)
+Check 'WebView2: embedBootstrapper' ((LineOf '^!define INSTALLWEBVIEW2MODE "embedBootstrapper"$') -gt 0)
+$webview2Include = LineOf '^!include "webview2\.nsh"$'
+Check 'the WebView2 repair (in NSIS_HOOK_PREFINISHPAGE) is declared before the stock WebView2 section' ($prefinish -gt 0 -and $prefinish -lt $webview2Include)
+$hookSources = Get-ChildItem -LiteralPath (Join-Path $repo 'app\src-tauri\nsis') -Filter '*.nsh' | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }
+Check 'no test-only switch is defined in the shipped .nsh files' (-not (($hookSources -join "`n") -match '(?m)^\s*!define\s+OBS_(TEST_|WV2_TEST)'))
+$bootstrapperLine = [regex]::Match([IO.File]::ReadAllText($script), '(?m)^!define WEBVIEW2BOOTSTRAPPERPATH "([^"]+)"').Groups[1].Value
+if ($bootstrapperLine -and (Test-Path -LiteralPath $bootstrapperLine)) {
+    $sig = Get-AuthenticodeSignature -LiteralPath $bootstrapperLine
+    $signer = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' }
+    Check 'embedded WebView2 bootstrapper has a valid Microsoft signature' ($sig.Status -eq 'Valid' -and $signer -match '^CN=Microsoft Corporation,') "$($sig.Status) $signer"
+    Write-Host "      bootstrapper: $bootstrapperLine"
+    Write-Host "      sha256:       $((Get-FileHash -LiteralPath $bootstrapperLine -Algorithm SHA256).Hash)"
+    Write-Host "      signer:       $signer"
+} else {
+    Check 'embedded WebView2 bootstrapper found' $false $bootstrapperLine
+}
 Check 'per-user install (currentUser)' ((LineOf '^!define INSTALLMODE "currentUser"$') -gt 0)
 Check 'default folder is %LOCALAPPDATA%\Observatory, previous location and /D= respected' (
     (LineOf '^\s*StrCpy \$INSTDIR "\$LOCALAPPDATA\\\$\{PRODUCTNAME\}"$') -gt 0 -and

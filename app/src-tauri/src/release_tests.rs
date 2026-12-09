@@ -159,9 +159,17 @@ fn installer_ships_licences_and_uses_the_hooks() {
             .any(|l| l.trim_start().to_ascii_lowercase().starts_with("rmdir /r")),
         "only data-safety.nsh may delete recursively, after its checks"
     );
-    // D6: the small installer that fetches the Evergreen WebView2 runtime when it is missing
+    // D6: Microsoft's signed bootstrapper is embedded (the download mode fetches it over plain
+    // HTTP and runs it unchecked), and hooks.nsh repairs a runtime registered as 0.0.0.0
     assert_eq!(
         bundle["windows"]["webviewInstallMode"]["type"],
-        "downloadBootstrapper"
+        "embedBootstrapper"
     );
+    for needle in [
+        "!include \"${TAURIDIR}\\nsis\\webview2-repair.nsh\"",
+        "Section \"-ObsWebView2Repair\"",
+        "Call ObsWebView2NeedsRepair",
+    ] {
+        assert!(hooks.contains(needle), "hooks.nsh lost `{needle}`");
+    }
 }

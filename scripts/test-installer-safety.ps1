@@ -11,12 +11,19 @@
     (at any depth, also a dangling one), a symbolic link (when Windows lets this user create
     one), a path that is not canonical, relative, a network path, a file or the wrong folder
     name is refused and nothing in it, or behind its links, is touched.
-  - Upgrade detection: the test uninstaller reports "in place" only when started with
-    `_?=<folder>` (how an installer runs it), never when started normally.
+  - Listing errors fail closed: a forced FindNextFile error and a folder this user may not list
+    are both refused.
+  - Upgrade detection: the test uninstaller reports "not in place" only when NSIS has run it
+    from its %TEMP%\~nsuN.tmp copy (a normal uninstall). Started with `_?=<folder>` (how an
+    installer runs it) it reports "in place", also with a trailing backslash, other letter case,
+    8.3 short names or through a junction, and from any unrecognised location.
   - The real hooks.nsh (app/src-tauri/nsis/tests/hooks-test.nsi): box unticked deletes nothing;
     box ticked deletes through the guard and never through the template's own RmDir /r; a
     junction inside is refused; an in-place (upgrade) run with /DELETEAPPDATA switches to update
     mode, skips the confirmation page and deletes nothing.
+  - WebView2 (app/src-tauri/nsis/tests/webview2-test.nsi): a registered version of "0.0.0.0"
+    (and no real version elsewhere) is repaired; a real version, or none at all, is not. Uses a
+    temporary key under HKCU\Software, removed at the end.
 
   It never touches Observatory's real data folders, never runs the real installer or
   uninstaller, opens no window and needs no admin rights. Exit code 0 = every case passed.
@@ -311,8 +318,50 @@ try {
         $c = Join-Path $root 'h-upgrade'; $d = Join-Path $c $leaf; New-FileTree $d
         Test-HookRun 'hooks: upgrade (in place), even with /DELETEAPPDATA: update mode, page skipped, nothing deleted' (Invoke-HookRun 'upgrade' @("/TARGET=$d", '/DELETEAPPDATA') $true) '1|1|1|0|0|0|0|not-run' @((Join-Path $d 'settings.json')) @()
     }
+
+    # 13. WebView2 repair decision (webview2-repair.nsh), against a throw-away key under HKCU.
+    $wv2Key = "Software\ObservatoryNsisTest-$([guid]::NewGuid().ToString('N'))"
+    $script:wv2KeyPath = "HKCU:\$wv2Key"
+    $wv2Exe = Join-Path $root 'webview2-test.exe'
+    $ErrorActionPreference = 'Continue'
+    $log = & $makensis -V2 -WX -INPUTCHARSET UTF8 "/DOUTFILE=$wv2Exe" "/DOBS_NSIS_DIR=$nsisDir" "/DOBS_WV2_TEST_KEY=$wv2Key" (Join-Path $nsisDir 'tests\webview2-test.nsi') 2>&1
+    $compileExit = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($compileExit -ne 0) {
+        Write-Result 'WebView2 harness compiles' 'FAIL' (($log | Select-Object -Last 10) -join ' ')
+    } else {
+        function Test-Wv2([string]$name, $machine, $user, [string]$want) {
+            Remove-Item -LiteralPath $script:wv2KeyPath -Recurse -Force -ErrorAction SilentlyContinue
+            foreach ($pair in @(@('machine', $machine), @('user', $user))) {
+                if ($null -ne $pair[1]) {
+                    $k = New-Item -Path (Join-Path $script:wv2KeyPath $pair[0]) -Force
+                    New-ItemProperty -LiteralPath $k.PSPath -Name 'pv' -Value $pair[1] -PropertyType String | Out-Null
+                }
+            }
+            $script:wv2Index++
+            $out = Join-Path $root "wv2-$($script:wv2Index).txt"
+            Start-Process -FilePath $wv2Exe -ArgumentList @("/OUT=$out") -Wait -WindowStyle Hidden | Out-Null
+            if (-not (Test-Path -LiteralPath $out)) { Write-Result "webview2: $name" 'FAIL' 'no result file'; return }
+            $got = [IO.File]::ReadAllText($out, [Text.Encoding]::Unicode).TrimStart([char]0xFEFF)
+            if ($got -eq $want) { Write-Result "webview2: $name" 'PASS' $got } else { Write-Result "webview2: $name" 'FAIL' "got '$got', expected '$want'" }
+        }
+        $script:wv2Index = 0
+        # Fields: needs repair|machine pv|user pv. "Not registered" is left to the stock section.
+        Test-Wv2 'not registered: left to the stock section' $null $null '0||'
+        Test-Wv2 'installed per machine: no repair' '120.0.2210.91' $null '0|120.0.2210.91|'
+        Test-Wv2 'installed per user: no repair' $null '120.0.2210.91' '0||120.0.2210.91'
+        Test-Wv2 'per machine 0.0.0.0, nothing per user: repair' '0.0.0.0' $null '1|0.0.0.0|'
+        Test-Wv2 'per user 0.0.0.0 only: repair' $null '0.0.0.0' '1||0.0.0.0'
+        Test-Wv2 'both 0.0.0.0: repair' '0.0.0.0' '0.0.0.0' '1|0.0.0.0|0.0.0.0'
+        Test-Wv2 'per machine 0.0.0.0, valid per user: no repair' '0.0.0.0' '120.0.2210.91' '0|0.0.0.0|120.0.2210.91'
+        Test-Wv2 'valid per machine, per user 0.0.0.0: no repair' '120.0.2210.91' '0.0.0.0' '0|120.0.2210.91|0.0.0.0'
+        Test-Wv2 'per machine empty value, per user 0.0.0.0: repair' '' '0.0.0.0' '1||0.0.0.0'
+    }
 }
 finally {
+    if (Get-Variable -Name wv2KeyPath -Scope Script -ErrorAction SilentlyContinue) {
+        Remove-Item -LiteralPath $script:wv2KeyPath -Recurse -Force -ErrorAction SilentlyContinue
+    }
     # Remove links first (rmdir on a junction removes only the link), then the rest.
     Get-ChildItem -LiteralPath $root -Recurse -Force -Attributes ReparsePoint -ErrorAction SilentlyContinue |
         Sort-Object { $_.FullName.Length } -Descending |

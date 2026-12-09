@@ -19,6 +19,11 @@
 ;    or other reparse point, or whose path is not the expected one, and then names the folder
 ;    the user can remove by hand.
 ;
+; 3. WebView2 (embedBootstrapper, or the offlineInstaller variant): a runtime whose registered
+;    version is "0.0.0.0" is treated as missing, as Microsoft's guidance says, and repaired
+;    with the embedded installer before the stock WebView2 section runs (webview2-repair.nsh).
+;    The stock check would count it as installed and skip it, and the app would not start.
+;
 ; How the bundler includes this file: near the top of installer.nsi, after MUI2 and before the
 ; template declares its variables ($PassiveMode, $UpdateMode, $DeleteAppDataCheckboxState).
 ; So code that needs those variables lives in the NSIS_HOOK_* macros, which are expanded where
@@ -34,6 +39,8 @@
 !include "${TAURIDIR}\nsis\data-safety.nsh"
 !insertmacro OBS_DATA_SAFETY_FUNCTIONS "un."
 !insertmacro OBS_UPGRADE_DETECT_FUNCTION
+!include "${TAURIDIR}\nsis\webview2-repair.nsh"
+!insertmacro OBS_WEBVIEW2_REPAIR_FUNCTION
 
 ; 1 when an installer is replacing this version (see 1. above)
 Var ObsUpgradeUninstall
@@ -45,6 +52,10 @@ Var ObsGuiInitChangedMode
 ; Result of ObsRemoveDataFolder
 Var ObsRemoveStatus
 Var ObsRemoveDetail
+; WebView2 repair (see 3. above)
+Var ObsWv2Repair
+Var ObsWv2Detail
+Var ObsWv2ExitCode
 
 !define MUI_CUSTOMFUNCTION_UNGUIINIT un.ObsUninstallGuiInit
 
@@ -67,6 +78,43 @@ Var ObsRemoveDetail
       StrCpy $UpdateMode 1
     ${EndIf}
   FunctionEnd
+
+  ; Sections run in the order they are declared. This hook is expanded above the template's
+  ; `!include "webview2.nsh"`, so this section runs before `Section WebView2`.
+  ; The installer that is shipped inside this one: the bootstrapper (normal build) or the
+  ; offline runtime installer (the offline variant in docs/RELEASING.md). The download mode is
+  ; not supported: it fetches over plain HTTP and runs the file unchecked.
+  !if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
+    !define OBS_WV2_SOURCE "${WEBVIEW2BOOTSTRAPPERPATH}"
+    !define OBS_WV2_TEMPFILE "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+  !else if "${INSTALLWEBVIEW2MODE}" == "offlineInstaller"
+    !define OBS_WV2_SOURCE "${WEBVIEW2INSTALLERPATH}"
+    !define OBS_WV2_TEMPFILE "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
+  !else
+    !error "Observatory hooks.nsh: webviewInstallMode must be embedBootstrapper (or offlineInstaller); see docs/RELEASING.md"
+  !endif
+  Section "-ObsWebView2Repair"
+    ; As the stock section: an update never installs WebView2
+    ${If} $UpdateMode <> 1
+      Call ObsWebView2NeedsRepair
+      Pop $ObsWv2Repair
+      Pop $ObsWv2Detail
+      ${If} $ObsWv2Repair = 1
+        DetailPrint "WebView2 is registered but not installed (version values: $ObsWv2Detail)"
+        DetailPrint "$(installingWebview2)"
+        Delete "${OBS_WV2_TEMPFILE}"
+        File "/oname=${OBS_WV2_TEMPFILE}" "${OBS_WV2_SOURCE}"
+        ExecWait '"${OBS_WV2_TEMPFILE}" ${WEBVIEW2INSTALLERARGS} /install' $ObsWv2ExitCode
+        Delete "${OBS_WV2_TEMPFILE}"
+        ${If} $ObsWv2ExitCode = 0
+          DetailPrint "$(webview2InstallSuccess)"
+        ${Else}
+          DetailPrint "WebView2 setup ended with exit code $ObsWv2ExitCode"
+          Abort "$(webview2AbortError)"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  SectionEnd
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

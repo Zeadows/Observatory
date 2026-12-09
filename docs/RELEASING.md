@@ -14,6 +14,7 @@ release happens, and only the owner pushes tags.
 | Node.js (UI tests only) | 24 | `node --version` |
 | Tauri CLI | **2.13.0** (bundles tauri-bundler 2.11.0) | `cargo tauri --version` prints `tauri-cli 2.13.0` |
 | NSIS and the Tauri NSIS plugin | 3.13 and nsis_tauri_utils 0.6.1 | `%LOCALAPPDATA%\tauri\NSIS-3.13`; the bundler downloads them on its first run |
+| WebView2 bootstrapper | Microsoft's current one | `%LOCALAPPDATA%\tauri\MicrosoftEdgeWebview2Setup.exe`; the bundler downloads it on its first run (section 9) |
 
 Versions recorded on 2026-12-09. The Tauri CLI is a global install (`~/.cargo/bin`), not pinned
 by the repository. A different CLI can produce a different installer and can break the
@@ -72,7 +73,9 @@ cd app\src-tauri
 cargo tauri build --bundles nsis -- --locked --offline
 ```
 
-Output: `target\release\bundle\nsis\Observatory_<version>_x64-setup.exe` (about 4.4 MiB).
+Output: `target\release\bundle\nsis\Observatory_<version>_x64-setup.exe` (about 6.2 MiB, of which
+1.9 MB is Microsoft's WebView2 bootstrapper). The first build on a PC needs internet once to fetch
+that bootstrapper (section 9); after that, builds are offline.
 
 The page is embedded from `app/src-tauri/gen/ui`, a plain copy of `app/ui` without
 `app/ui/tests` that `app/src-tauri/build.rs` refreshes on every build (also for a plain
@@ -87,9 +90,10 @@ powershell -ExecutionPolicy Bypass -File scripts\test-installer-safety.ps1
 ```
 
 `check-installer.ps1` reads the generated `target\release\nsis\x64\installer.nsi`: version,
-hook positions, the guarded `RmDir /r`, WebView2 mode, install folder logic, shipped licence
-files, our English strings against the bundler's, and a recompile with warnings as errors. It
-prints the installer's size and SHA-256.
+hook positions, the guarded `RmDir /r`, WebView2 mode and repair-section order, the embedded
+bootstrapper's Microsoft signature, install folder logic, shipped licence files, our English
+strings against the bundler's, and a recompile with warnings as errors. It prints the
+installer's size and SHA-256, and the bootstrapper's.
 
 ## 5. Checksums
 
@@ -148,9 +152,14 @@ custom template.
 offers "Uninstall before installing" (selected by default) and then runs the *installed*
 version's `uninstall.exe` with `_?=<install folder>`. Stock uninstallers then show their
 confirmation page with the "delete the application data" box. Observatory's uninstaller
-recognises that case: NSIS only ever runs an uninstaller in its own folder when `_?=` is given
-(otherwise it copies itself to `%TEMP%` first), so "running in place" means "an installer is
-replacing this version". It then behaves like Tauri's update mode (`/UPDATE`): no confirmation
+recognises that case (`un.ObsIsInPlaceUninstall`). Without `_?=`, NSIS always copies the
+uninstaller to `%TEMP%\~nsuN.tmp\` and runs the copy, so a normal uninstall is exactly "running
+from a `~nsu*.tmp` folder directly inside `%TEMP%`". Anything else counts as in place: the
+program folder (`$EXEDIR`) equal to `$INSTDIR` after both are made full, long (no 8.3 names),
+without a trailing backslash and compared ignoring case, or equal after following junctions, and
+also any location the uninstaller does not recognise, so an unclear case keeps the data rather
+than offering to delete it. (`_?=` itself cannot be read: NSIS removes it from `$CMDLINE` before
+the uninstaller's code runs.) It then behaves like Tauri's update mode (`/UPDATE`): no confirmation
 page, no box, data, shortcuts and the autostart value kept, window closes by itself. The "app is
 running" question still appears. Because the uninstaller that runs is the one already installed,
 this protects upgrades *from* the first build that carries it; nothing was installed before.
@@ -163,9 +172,16 @@ flag, so the template's unguarded `RmDir /r` never runs; the hook then deletes
 folder to remove by hand when the path is not a plain absolute drive path in canonical form, does
 not end in `com.zead.observatory`, is a file, or when the folder or anything inside it is a
 reparse point (junction, symbolic link, mount point, cloud placeholder) or cannot be inspected
-(access error, path longer than the classic limit). Proved headlessly by
-`scripts/test-installer-safety.ps1` (temporary folders only, real junctions; symbolic links are
-tested when the user may create them).
+(access error, path longer than the classic limit, a folder that cannot be listed, or any listing
+error other than "no more files"). Proved headlessly by `scripts/test-installer-safety.ps1`
+(temporary folders only, real junctions; symbolic links are tested when the user may create them;
+a listing error is forced in a test-only build).
+
+When the box is ticked, the uninstaller also removes Observatory's registry keys
+(`HKCU\Software\zead\Observatory`, which holds the install location and the installer language).
+It does that **even when the guard refuses a data folder**: the keys hold no user data and only
+help a later install find the old folder, so keeping them would not protect anything. The refused
+folder stays exactly as it was and the uninstaller names it.
 
 **Install folder (D4): kept at `%LOCALAPPDATA%\Observatory`.** `%LOCALAPPDATA%\Programs\Observatory`
 was tried on paper and rejected because it cannot be made reliable for all three modes with
@@ -195,25 +211,50 @@ suppresses both); downgrades allowed; unsigned.
 
 ## 9. WebView2 (D6)
 
-`webviewInstallMode` is `downloadBootstrapper` (stated explicitly in `tauri.conf.json`). The
-installer reads the runtime's version from
-`HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}`
-(`pv`), then the same key under HKCU. Only when both are empty does it download Microsoft's
-bootstrapper to `%TEMP%` and run it with `/silent /install`; a failed download or install stops
-the installer with "Failed to install WebView2! The app can't run without it." Windows 11 always
-has the runtime, so on the owner's PC nothing is downloaded.
+`webviewInstallMode` is `embedBootstrapper` (lead decision in the S4 review). Microsoft's small
+WebView2 bootstrapper is shipped inside the installer (about 1.9 MB) and runs only when the
+runtime is missing. The stock `downloadBootstrapper` mode was dropped because it downloads with
+NSIS's `NSISdl` plugin, which only speaks plain HTTP (it drops the `https://` of Microsoft's
+link and connects to port 80; NSIS source `Contrib/NSISdl/httpget.cpp`), then runs the file
+without checking a signature.
 
-Two weaknesses of the stock template, found in S4 and **not tested** (they need a PC without
-WebView2):
-- The download uses NSIS's `NSISdl` plugin, which only speaks plain HTTP: it drops the `https://`
-  of Microsoft's link and connects to port 80 (NSIS source, `Contrib/NSISdl/httpget.cpp`), and the
-  bootstrapper is run without checking its signature. The download may fail, or be open to
-  tampering on the network. `embedBootstrapper` (about 1.8 MB more, the bootstrapper is fetched once
-  at build time and shipped inside the installer) avoids it; it needs one online build. Owner's
-  decision.
-- A `pv` of `0.0.0.0` (left by a broken runtime uninstall) counts as installed, although
-  Microsoft's guidance treats it as missing.
+**The one network access of a build.** The first `cargo tauri build` on a PC fetches the
+bootstrapper once, over HTTPS, from Microsoft's link
+`https://go.microsoft.com/fwlink/p/?LinkId=2124703`, and keeps it as
+`%LOCALAPPDATA%\tauri\MicrosoftEdgeWebview2Setup.exe`; later builds reuse that file and are fully
+offline (cargo itself always runs `--offline`). The bundler does not check the file, so
+`scripts/check-installer.ps1` does: it fails unless the file embedded in the build has a valid
+Authenticode signature from "CN=Microsoft Corporation", and prints its SHA-256. Microsoft
+updates the bootstrapper from time to time, so the hash changes and the signature is what is
+checked. The file fetched in S4 (2026-12-09):
 
+| | |
+|---|---|
+| Source | `https://go.microsoft.com/fwlink/p/?LinkId=2124703` |
+| SHA-256 | `73A3C800E8F46029116BEBD78E617A8036510FADB4D09F0285535B6B009EBCAC` |
+| Size, version | 1,994,464 bytes, 1.3.327.23 |
+| Signer | CN=Microsoft Corporation (issuer Microsoft Code Signing PCA 2024), time-stamped |
+
+Record the new hash in the release notes when it changes. To fetch a fresh copy, delete the
+cached file and build again.
+
+**When it runs.** The installer reads the runtime's version (`pv`) from
+`HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}`,
+then the same key under HKCU. Only when both are empty does the stock section run the bootstrapper
+with `/silent /install`; a failure stops the installer with "Failed to install WebView2! The app
+can't run without it." Windows 11 always has the runtime, so on the owner's PC it never runs.
+Updates (`/UPDATE`) never install WebView2.
+
+**A broken runtime is repaired (hook).** The stock check counts any non-empty `pv` as installed,
+but Microsoft's guidance treats `0.0.0.0` (left by a failed or partly removed runtime) as missing.
+`hooks.nsh` declares a hidden section, `-ObsWebView2Repair`, at `NSIS_HOOK_PREFINISHPAGE`, which
+the template expands above its `!include "webview2.nsh"`, so it runs first. It runs the same
+embedded bootstrapper when the stock check would say "installed" but neither value is a real
+version (`webview2-repair.nsh`), and stops the installer if that fails. When no value exists at
+all it does nothing and the stock section installs as usual. `check-installer.ps1` checks the
+section order; the decision is tested against a temporary HKCU key in
+`test-installer-safety.ps1`. Running the bootstrapper itself is **not tested** (it needs a PC
+without a working runtime, and network).
 **Offline installer, later.** To build a variant that needs no internet on a PC without WebView2
 (about 127 MB bigger), without changing `tauri.conf.json`:
 
@@ -223,7 +264,8 @@ cargo tauri build --bundles nsis --config "{\"bundle\":{\"windows\":{\"webviewIn
 ```
 
 The first such build downloads Microsoft's offline runtime installer into `%LOCALAPPDATA%\tauri`
-(so it is online once). Rename the result (for example `Observatory_X.Y.Z_x64-offline-setup.exe`)
+(so it is online once); check its signature as above before shipping it. The repair hook supports
+this mode too (it then runs the offline installer). Not built or tested in S4. Rename the result (for example `Observatory_X.Y.Z_x64-offline-setup.exe`)
 before building the normal one, which uses the same file name, and give it its own line in
 `SHA256SUMS.txt`.
 
