@@ -1,4 +1,4 @@
-use observatory::telemetry::{Sampler, Snapshot};
+use observatory_core::telemetry::{Sampler, Snapshot};
 use std::time::{Duration, Instant};
 
 #[test]

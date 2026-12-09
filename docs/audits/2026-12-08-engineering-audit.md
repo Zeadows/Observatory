@@ -1,5 +1,10 @@
 # Observatory engineering audit — 2026-12-08
 
+> **Note (2026-12-09, S7a):** the egui app this audit cites (`src/`, `tests/`) was retired from
+> the working branch. Its code lives on the branch `telemetry-stages-0-3` (and `master`, and the
+> tag `rollback/pre-egui-removal`), so the finding IDs F1…F22 and the file links below refer to
+> that code. The core's tests moved to `crates/observatory-core/tests/`.
+
 Scope: the whole `rust-observatory` repository at commit `d3aeee6` (branch `master`, clean tree).
 Method: read every tracked file, the Git history and all six work packets; checked behaviour against the installed eframe 0.33.3 and sysinfo 0.37.2 sources; ran an independent build, test, clippy and fmt pass; and ran four runtime probes that compile the **unmodified** source files into a throwaway crate (`probe/probe.rs` next to this file).
 No application code, dependency or lockfile was changed. The monitoring stack in the parent `Observatory` folder (Prometheus, Telegraf, Perses, scripts) was not touched.

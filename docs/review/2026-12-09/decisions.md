@@ -137,3 +137,9 @@ Work in stages that can each be tested on its own, with rollback points and an i
 ledger (`ledger.md`). Don't declare a release ready until the gates have genuinely passed.
 Keep automated checks, manual checks, unresolved defects and untested assumptions clearly
 apart.
+
+## Later decisions
+- **2026-12-09, egui retirement (asked during S7a).** The owner chose "Remove it now" over
+  waiting for their real-window check of the Tauri Monitor. The old egui app is recoverable from
+  the tag `rollback/pre-egui-removal` and the branches `master` and `telemetry-stages-0-3`. The
+  installer was not affected (it ships only the Tauri app).
