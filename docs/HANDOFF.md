@@ -100,7 +100,17 @@ self-test), `37a7a5e` (the UI), `d89bea6` (docs), then the review-fix commits.
 - **NOT TESTED:** the real Ollama (start, stop, a real pull), the real window, a screen
   reader, the installer. Tests used a fake Ollama and a stand-in program only.
 
-**2026-12-09 (latest): 0.1.0 built; waiting for the owner's checks.** Every stage of the
+**2026-12-09 (latest): S8a first-run setup merged (tag `milestone/rev-s8a`); S8b waits on the
+owner.** S8b (one-click Ollama install via `curl.exe` plus an Authenticode check pinned to
+"Ollama Inc." for both the downloaded installer and the `ollama.exe` that On starts; updates via
+`tauri-plugin-updater` from a public releases-only repo, check then ask) needs two things from
+the owner first: the update signing key (`cargo tauri signer generate -w
+"%USERPROFILE%\.tauri\observatory-updater.key"`, the owner keeps the private key; agents read only
+the `.pub`) and the public repo's name (suggested `Zeadows/Observatory-releases`). A Linux build
+(.deb/.AppImage) is a later stage: never built or tested on Linux yet. The 0.1.0 installer
+predates S8a; a new installer is built with S8b.
+
+**Earlier: 0.1.0 built; waiting for the owner's checks.** Every stage of the
 comprehensive review (S1a to S7b) is merged, gated and tagged; see the ledger
 `docs/review/2026-12-09/ledger.md` and the final report `docs/review/2026-12-09/12-final-report.md`.
 Version 0.1.0 (`9f455ee`): installer `target/release/bundle/nsis/Observatory_0.1.0_x64-setup.exe`
