@@ -1,9 +1,9 @@
 # Review 12: final requirement report (before 0.1.0)
 
 *2026-12-09, stage S7b. Branch `worktree-agent-aeaa3d539ec25371e` from `phase0-tauri-spike` at
-`f2778a7` (S1a, S1b, S2a, S2b, S3, S4, S5, S6a, S6b merged). S7a (docs, design notes for D18 and
-D20, removing the egui crate) was running in parallel and was **not merged** when this was
-written; where a requirement depends on it, it says so.*
+`f2778a7` (S1a, S1b, S2a, S2b, S3, S4, S5, S6a, S6b merged), then with S7a (`4beebac`: docs,
+design notes for D18 and D20, the owner-approved removal of the egui app) merged in as `0c911d6`.
+Every result below was re-run on the merged code.*
 
 The owner's rules for this report: *"Report each requirement as PASS, FAIL, BLOCKED or NOT
 TESTED, supported by evidence. Never claim successful verification without performing it."* and
@@ -22,25 +22,26 @@ untested assumptions."*
 
 ## 1. Summary
 
-58 requirement rows in sections 2–4 (10 deliverables, 23 findings, 25 decisions and the general
+58 requirement rows in sections 2, 3 and 4 (10 deliverables, 23 findings, 25 decisions and the general
 instruction). A row with mixed parts is counted under its weakest part (FAIL, then BLOCKED, then
 NOT TESTED, then PASS with a part not tested, then PASS).
 
 | Status | Rows |
 |---|---|
-| PASS, nothing outstanding (auto or doc) | 21 |
+| PASS, nothing outstanding (auto or doc) | 24 |
 | PASS (auto) with a named part NOT TESTED (manual, live or Sandbox) | 29 |
-| NOT TESTED (D22 CI never run; D23 Sandbox checklist never run) | 2 |
-| BLOCKED (B9, D18, D20 wait on S7a; F20 waits on S7a's egui-test move and has CI never run) | 4 |
+| NOT TESTED (F20 and D22: CI never run; D23: Sandbox checklist never run) | 3 |
+| BLOCKED | 0 |
 | FAIL (open, not met yet: B8 and D7, the 0.1.0 installer, version, notes and checksums) | 2 |
 
 The two FAIL rows are release paperwork that does not exist yet. Neither is a defect in the app.
 **No functional defect was found in this stage.** Open questions for the owner are in section 6.
 
 Automated evidence in this stage (`scripts/check.ps1`, "All checks passed", full log in the gate
-section at the end): fmt, clippy `-D warnings`, **597 Rust tests passed / 0 failed / 5 ignored**
-(live-Ollama and opt-in), **270 UI tests passed** (265 + 5 added in S7b), release build, plain
-self-test (page after 2.7 s), chat self-test (`chat_verification.ok = true`, page after 11.3 s),
+section at the end): fmt, clippy `-D warnings`, **574 Rust tests passed / 0 failed / 5 ignored**
+(live-Ollama and opt-in; 597 before the merge, the difference is the 23 egui-screen tests removed
+with the egui app), **270 UI tests passed** (265 + 5 added in S7b), release build, plain
+self-test (page after 2.7 s), chat self-test (`chat_verification.ok = true`, page after 12.1 s),
 third-party files up to date, installer data-safety test 40 passed / 0 failed / 2 skipped
 (symbolic links need admin or Developer Mode on this machine).
 
@@ -49,14 +50,14 @@ third-party files up to date, installer data-safety test 40 passed / 0 failed / 
 | # | Requirement | Status | Kind | Evidence | Remaining |
 |---|---|---|---|---|---|
 | B1 | Prioritised findings and implementation plan | PASS (doc) | — | `00-plan.md`, reports 01–07, 09; ledger | — |
-| B2 | Security, dependency and licence review | PASS (doc) + NOT TESTED (`cargo audit`) | review | 03, 06, 07; licences: `update-third-party.ps1 -Check` passed today (248 crates, no GPL/LGPL, 5 MPL-2.0 unmodified) | See section 8: `cargo audit` has never been run; the six crates added since (D1, D3, D3a) have no advisory check on record except the single-instance plugin |
+| B2 | Security, dependency and licence review | PASS (doc) + NOT TESTED (`cargo audit`) | review | 03, 06, 07; licences: `update-third-party.ps1 -Check` passed today (247 shipped crates, no GPL/LGPL, 5 MPL-2.0 unmodified) | See section 8: `cargo audit` has never been run; the six crates added since (D1, D3, D3a) have no advisory check on record except the single-instance plugin |
 | B3 | Performance measurements | PASS (auto) | headless | 04 (baseline), `11-performance-remeasure.md` (this stage) | Real-window numbers NOT TESTED (11 lists them) |
 | B4 | Competitive feature-gap assessment | PASS (doc) as of 2026-12-09 | review | 05; section 9 below | Currency not re-checked online (this stage is offline) |
 | B5 | Reviewed and improved source | PASS (auto) | gate | 9 stages merged, each with gate + independent review + fixes (ledger) | — |
 | B6 | Repairs and enhancements | PASS (auto) + NOT TESTED (manual) | gate | Sections 3–4 | Real window, Sandbox, live Ollama |
 | B7 | Automated regression tests and manual checklist | PASS (auto) | gate | `10-regression-run.md` (88 feature rows, 77 commands); section 7 checklist | 8 rows manual only |
 | B8 | Versioned installer, checksum, release notes | **FAIL (open)** | — | Version is still `0.0.1` (`Cargo.toml [workspace.package]`); no `docs/releases/v0.1.0.md`; no `SHA256SUMS.txt`; the last installer built is `Observatory_0.0.1_x64-setup.exe`. The plumbing exists and is tested (`release_tests` 4, `checksums.ps1`, `check-installer.ps1`, RELEASING §2–7) | Bump to 0.1.0, build, `check-installer.ps1`, checksums, notes (RELEASING §2–7); then the Sandbox run |
-| B9 | Architecture and maintenance documentation | **BLOCKED** (S7a) | doc | S7a writes the architecture overview, "add a command" and the D18/D20 design notes; not merged when this was written. RELEASING.md and the chat contract exist | Check S7a's merge |
+| B9 | Architecture and maintenance documentation | PASS (doc) | doc | Merged with S7a and read in this stage: `docs/ARCHITECTURE.md`, `docs/ADDING-A-COMMAND.md`, `docs/RELEASING.md`, the chat contract, the D18/D20 design notes, `docs/architecture/2026-12-09-egui-retirement.md` | — |
 | B10 | Remaining limitations and future work | PASS (doc) | — | Sections 5, 6, 8 of this report; HANDOFF "Not done yet" | — |
 
 ## 3. Findings from the plan (00-plan §2)
@@ -77,12 +78,12 @@ third-party files up to date, installer data-safety test 40 passed / 0 failed / 
 | F12 | No provider abstraction | PASS | auto | `ollama::tests::the_ollama_provider_streams_and_reads_context_through_the_trait`, `only_local_providers_are_accepted`; `s5_tests::the_capability_check_still_sees_every_request` | Settings and Skills keep the loopback client for model management (documented) |
 | F13 | Page can raise permissions with one call | PASS + NOT TESTED (manual) | auto | `permissions::tests` (token, raise, dialog mapping, stacked dialogs); `settings_values_are_checked`; `permissions.test.js › "permissions change only through the permission commands"` | **The native confirmation dialog has never been seen in a real window** (button order, default, Esc come from reading rfd 0.18.0) |
 | F14 | pdf.js worker has no CSP | PASS | auto (real WebView2) | `worker_csp::tests` (4); chat self-test `page.preview.worker` (eval, Function, fetch to canary and IPC blocked; canary 0 connections) | `new WebSocket`/`new Worker` in a worker don't throw (blocked asynchronously; proven by the canary) |
-| F15 | Telemetry runs while hidden | PASS + NOT TESTED (manual) | auto | `gpu::tests::pause_ends_the_tool_and_resume_starts_it_again`, `a_quick_minimise_and_restore_…`; re-measure (11): paused idle CPU | A real minimise/restore |
+| F15 | Telemetry runs while hidden | PASS + NOT TESTED (manual) | auto | `gpu::tests::pause_ends_the_tool_and_resume_starts_it_again`, `a_quick_minimise_and_restore_…`; re-measure (11): paused, nvidia-smi is ended and idle falls from 9.3–12.1 % to 1.5–2.8 % of one core | A real minimise/restore. 04's R6 target (≤ 0.3 %) is missed: WebView2 keeps rendering (section 5) |
 | F16 | Accessibility (focus, contrast, announcements) | PASS + NOT TESTED (manual) | auto | `contrast.test.js` (4: every token pair AA, ring 3:1, forced colours, reduced motion); `announce.test.js` (18) | NVDA/Narrator, a real contrast theme, real 200 % scaling, reduced-motion setting. Radio groups without arrow keys (05 A4) unchanged |
 | F17 | Edit/regenerate destroy answers | PASS + NOT TESTED (manual) | auto | `branches::tests` (12), `s6a_tests` (11); ST versions steps | Real LOCAL opening a chat with `branches` |
 | F18 | Import: same id, progress, cancel, free space | PASS | auto | `data::smart_import::tests::an_earlier_copy_is_recognised_and_never_duplicated`, `data::import::tests::smart_import_sorts_every_chat_and_never_duplicates_on_repeat`; `backup.test.js` progress | Plan 3.5's "20,000-chat import cancels cleanly" was **not** measured at that size (cancel is tested on small sets) |
 | F19 | Plain self-test touches real data | PASS | auto | `diag::selftest::tests::the_self_test_environment_is_a_fresh_temporary_folder_with_the_fake_ollama`; both self-tests ran today in temp folders | — |
-| F20 | No CI; command lists and JS imports unenforced; core tests in the egui crate | PASS (lists, imports) / NOT TESTED (CI) / BLOCKED (egui tests, S7a) | auto | `commands_match_everywhere_…`, `every_command_is_registered_declared_and_granted_once`, `ipc.test.js` (S7b); a broken import fails both self-tests (real module graph) | `.github/workflows/ci.yml` has **never run** on GitHub; the egui-crate core tests (30) must survive S7a's move |
+| F20 | No CI; command lists and JS imports unenforced; core tests in the egui crate | PASS (lists, imports, core tests) / NOT TESTED (CI) | auto | `commands_match_everywhere_…`, `every_command_is_registered_declared_and_granted_once`, `ipc.test.js` (S7b); a broken import fails both self-tests (real module graph); the 30 core tests now live in `crates/observatory-core/tests/` and passed in the merged gate | `.github/workflows/ci.yml` has **never run** on GitHub |
 | F21 | Licence texts not shipped; tests inside the app | PASS | auto | `release_tests::installer_ships_licences_and_uses_the_hooks`, `embedded_page_is_app_ui_without_its_tests`; third-party check passed today | — |
 | F22 | Install folder `%LOCALAPPDATA%\Observatory` | PASS (decision) | doc | D4 ruling: kept, because silent installs can't be moved reliably (RELEASING §8) | — |
 | Low | Unsigned builds; version in six places; no tags/checksums; paths in log; link exfiltration; TOCTOU | PASS except signing | auto | `release_tests::version_is_written_once_in_the_workspace`; `applog::tests::owner_folders_become_aliases_…`; `security.test.js` outbound-link question; `dev::service::tests::a_folder_swapped_for_a_junction_between_check_and_read_is_refused`, `a_file_replaced_by_a_hard_link_after_the_check_is_refused_by_its_handle` | Unsigned by decision (D7). Release tags `v*` not yet made (B8) |
@@ -109,9 +110,9 @@ third-party files up to date, installer data-safety test 40 passed / 0 failed / 
 | D15 | Manual compaction; originals kept; show context, reply room, summaries, excluded; warn; never discard silently | PASS + NOT TESTED (live) | auto | `chat::context::tests` (8); `s5_tests::a_summary_round_trip_never_touches_the_original_messages`; `context.test.js` (meter, 85 % warning, hold above 100 %, ranges) | Chat templates accepting the summary as a user message (S5 live check) |
 | D16 | ≤ 3 visible retries, backoff, temporary failures only, cancel, manual retry, no duplicate message or tool call | PASS + NOT TESTED (live) + **open question** | auto | retry tests (above); `retry_after_a_failure_resends_the_same_turn_without_a_second_question`; `a_stream_cut_after_content_is_never_retried` (so no tool round is retried automatically) | Manual **Retry** after a reply that failed during a tool round regenerates it, so the model may call tools again (each call re-checked by the engine). See section 6 |
 | D17 | Four profiles, enforced in Rust at execution, explicit scopes, R/W/X separate, session approvals, default deny, no self-raise | PASS + NOT TESTED (manual) | auto | `permissions::tests` incl. `nothing_inside_a_chat_file_tool_output_or_a_skill_can_raise_a_profile`, `new_chats_default_to_chat_only_and_never_get_tools`, `revoking_mid_reply_refuses_the_next_call`; ST lookup through the engine | Only read exists; web profiles are greyed out; no shell tool exists, so nothing claims folder-limited execution. Dialog in a real window |
-| D18 | Search/retrieval design; SearXNG preferred; off by default | **BLOCKED** (S7a) | doc | Design note is S7a's | No web access exists in 0.1.0 (verified: no network tool in `dev::`; Chat + Web profiles greyed out) |
+| D18 | Search/retrieval design; SearXNG preferred; off by default | PASS (doc) | doc | `docs/architecture/2026-12-09-d18-search-design.md` (read): search interface with SearXNG first, off by default and explicit whenever data leaves the machine, SSRF and DNS-rebinding protection, retrieved content treated as untrusted, settings with defaults and resets, test plan, candidate crates for approval | A design only: no web access exists in 0.1.0 (no network tool in `dev::`; Chat + Web profiles greyed out) |
 | D19 | Structured, aliased, redacted logs; opt-in detail; rotation and retention; cleaned exports | PASS | auto | `applog::tests` (15) incl. credentials, aliases, retention, panics, export; ST `verify_log` (no message text) | Verbose mode is an environment variable, not a setting; redaction of paths is pattern-based |
-| D20 | Local MCP design, approvals per server/tool, no remote | **BLOCKED** (S7a) | doc | Design note is S7a's | No MCP code exists in 0.1.0 |
+| D20 | Local MCP design, approvals per server/tool, no remote | PASS (doc) | doc | `docs/architecture/2026-12-09-d20-mcp-design.md` (read): nothing configured automatically, no remote servers, verified executable and minimal environment, time limits, cancel and clean-up, per-tool approvals through the S2b engine, logging and "What was sent", test plan | A design only: no MCP code exists in 0.1.0 |
 | D21 | Minimal provider trait, Ollama only | PASS | auto | provider tests (F12) | — |
 | D22 | GitHub Actions, SHA-pinned, minimal permissions, synthetic only, matching local commands | PASS (written) / NOT TESTED (never run) | doc | `.github/workflows/ci.yml`: actions pinned by full SHA (checkout, setup-node, cache), `contents: read`; `scripts/check.ps1` is the local match | The workflow has never run on GitHub (not pushed by agents) |
 | D23 | Sandbox `.wsb` and full checklist for the owner | PASS (kit) / NOT TESTED (run) | doc | `tools/sandbox/` (`.wsb`, `CHECKLIST.md` §0–11, fixtures, `prepare-kit.ps1`, per-step commands); covers fresh install, duplicate launch, upgrade, downgrade, reinstall, silent, damaged data, uninstall kept/removed, junction safety | The owner runs it |
@@ -128,14 +129,30 @@ preview isolation probe, `local_v1::tests`, the third-party check) passed today.
 **None found in S7b.** Every test passed; no measurement showed a regression that breaks a
 requirement. Items that behave as designed but that the owner may call defects:
 
-1. **Importing into an empty store is about 2× slower than in report 04** (1,000 chats 3.0 s vs
-   1.7 s; 5,000 chats 16 s vs 9.3 s) because every file is now flushed to disk before its
-   rename (F8). Re-import of existing chats is faster than before. Trade-off, not a fault.
-   Reproduce: `11-performance-remeasure.md`, "import".
+1. **Writing many new chats is about 2× slower than in report 04** (store-level import into an
+   empty store: 1,000 chats 3.0 s vs 1.7 s; 20,000 chats 72 s vs 37.5 s) because every file is
+   now flushed to disk before its rename (F8). Re-import of existing chats is faster than
+   before. Trade-off, not a fault. Caveat: the bench times `ChatStore::import_from`, which the
+   app no longer calls; the app's smart import (`data/import.rs`) writes each new chat with
+   `insert_new`, which uses the same flushed write, so the per-file cost carries over, but **the
+   smart import's own time at 1,000–20,000 chats was not measured**. Reproduce:
+   `11-performance-remeasure.md`, "Import".
 2. **A list right after many files changed re-reads them** (the index's 2-second "racy" rule):
    100 chats written within the last 2 s list in ~30 ms instead of ~1 ms. By design.
 3. `chat_create` is declared but the page never calls it, and `diag_export` has no button (both
    known; `ipc.test.js` lists them).
+
+**Report 04 performance targets not met** (measured in 11; the fixes worked, these are the
+gaps left, none blocks a requirement of the brief):
+
+4. Paused (hidden) idle is 1.5–2.8 % of one core, not ≤ 0.3 % (R6). The Rust side and
+   nvidia-smi stop; WebView2 keeps rendering. A real minimise was not measured.
+5. Listing 20,000 chats with **no** saved index (first start after the upgrade) takes 5.1 s,
+   not ≤ 500 ms (R2); with the index it is 136 ms cold and 44 ms warm.
+6. The page payload at 800 messages is ~2.2 MiB (estimated), just over R5's 2 MiB.
+7. Re-importing 20,000 existing chats takes 8.1 s at store level, not ≤ 1 s (R9).
+8. The list re-render at 20,000 chats measured 1.9 s in headless Edge, not ≤ 50 ms (R4); the
+   figure includes the mock bridge's own sorting and was not separated from it.
 
 Known limits carried from the stages (ledger and HANDOFF), not new: search reads every file;
 system prompt and tool definitions stored per record; folder not fsynced; versions cannot be
@@ -169,12 +186,13 @@ setting.
 6. Chat templates accept a summary sent as a user message.
 7. The real LOCAL app opens Observatory-written chats, including ones with `branches` or
    `summaries` keys (the LOCAL v1 encoder keeps them; LOCAL itself not run).
-8. The chat index's racy-file rule holds on FAT and network drives (unit-tested on NTFS only).
-9. The installer hooks behave in a real NSIS run as in the harness (Sandbox).
-10. The embedded WebView2 bootstrapper installs the runtime on a PC without one.
-11. Headless Edge over the preview bundle looks like WebView2 in the real window (every screen
+8. A smart import of thousands of chats takes about as long as the store-level import measured
+   in 11 (same flushed write per file; the classification work on top was not timed at scale).
+9. The chat index's racy-file rule holds on FAT and network drives (unit-tested on NTFS only).
+10. The installer hooks behave in a real NSIS run as in the harness (Sandbox).
+11. The embedded WebView2 bootstrapper installs the runtime on a PC without one.
+12. Headless Edge over the preview bundle looks like WebView2 in the real window (every screen
     since Phase 2 was checked only this way).
-12. The `egui:` core tests keep running after S7a moves them (30 tests).
 13. No advisory affects the crates added since discovery (rfd, tauri-plugin-dialog,
     tauri-plugin-fs, tauri-plugin, objc2-uniform-type-identifiers) or any crate since
     2026-12-09 (section 8).
@@ -275,11 +293,27 @@ The automated gates have genuinely passed on this branch today (section 1 and th
 below). The release gates that are the owner's have not been run: the 0.1.0 installer does not
 exist yet (version 0.1.0, notes and checksums are FAIL (open)), the Windows Sandbox checklist,
 the real-window checks, the screen-reader check and the live Ollama check are all NOT TESTED,
-and S7a's documentation and egui removal were not merged when this was written. Per the owner's
+and the CI workflow has never run. Per the owner's
 rule, *"Do not declare Observatory release-ready until the required verification gates have
 genuinely passed"*, the release can be declared only after checklist items 1–5 pass.
 
 ## Gate evidence
 
-`powershell -File scripts/check.ps1` on this branch: see `10-regression-run.md` "What was run"
-and the final run recorded below.
+`powershell -File scripts/check.ps1` on the merged code (`0c911d6`: this branch's S7b test
+files plus S7a), run in this stage. Every step printed `ok`, and the run ended with **"All
+checks passed."**
+
+| Step | Result |
+|---|---|
+| toolchain, `cargo fmt --check` | ok |
+| `cargo clippy -D warnings` | ok |
+| `cargo test` | **574 passed, 0 failed, 5 ignored** (395 app, 93 chats, 42 ollama, 30 core in 5 files, the rest small suites) |
+| `node --test` | **270 passed, 0 failed** (265 + 5 added in S7b) |
+| release build | ok |
+| plain self-test | ok, page reported after 2.7 s |
+| chat self-test | ok, page after 12.1 s (chat 374 ms, context 2,081 ms, history 924 ms, monitor 2,030 ms, settings 51 ms, side chat and preview 5,636 ms); `chat_verification.ok = true` |
+| third-party files | up to date; 247 crates, 38 distinct licence texts |
+| installer data-safety test | 40 passed, 0 failed, 2 skipped (symbolic links need admin or Developer Mode) |
+
+The same gate also passed before the merge (597 Rust / 5 ignored, 270 UI, both self-tests,
+third-party, installer 40/0/2). Documentation edits made after this run do not affect it.

@@ -8,7 +8,7 @@ changed. Two small test files were added (below).*
 
 | Suite | Command | Result |
 |---|---|---|
-| Rust | `cargo test --workspace --locked --offline` (inside `scripts/check.ps1`) | **597 passed, 0 failed, 5 ignored** (the 3 live-Ollama tests, `real_ollama_lists_models`, `real_ollama_details_and_loaded`, `live_read_only_smoke`, plus 2 opt-in tests). 602 tests listed by `-- --list`. |
+| Rust | `cargo test --workspace --locked --offline` (inside `scripts/check.ps1`) | On the merged code: **574 passed, 0 failed, 5 ignored** (the 3 live-Ollama tests, `real_ollama_lists_models`, `real_ollama_details_and_loaded`, `live_read_only_smoke`, plus 2 opt-in tests). Before the S7a merge: 597 passed / 5 ignored (602 listed by `-- --list`); the 23 fewer are the egui-screen tests removed with the egui app. |
 | UI (Node) | `node --test "app/ui/tests/*.test.js"` | **265 passed, 0 failed** before this stage's tests; **270 passed** with the 5 added here (see the final gate below) |
 | Self-tests | plain and chat, release build, through `scripts/check.ps1` | see "Final gate" |
 | Whole gate | `powershell -File scripts/check.ps1` | see "Final gate" |
@@ -48,22 +48,23 @@ cited tests were **renamed or replaced** by later stages, each with a stronger s
 - **NOT TESTED (manual)**: no automated cover. One-line manual check given.
 - **FAIL / BLOCKED**: none found in this run.
 
-Rows marked `egui:` are tests of `observatory-core` that still live in the root (egui) crate on
-this commit. They ran and passed here. Stage S7a moves them into `crates/observatory-core`
-before the egui crate is removed; **whether they survive the move is S7a's to show** (the counts
-are: readings 7, sampler_lifecycle 8, telemetry_contract 5, telemetry_units 4, history core 6).
+**After the S7a merge** (`4beebac`, merged into this branch as `0c911d6`), the core tests that
+used to live in the root (egui) crate are in `crates/observatory-core/tests/` (readings 7,
+sampler_lifecycle 8, telemetry_contract 5, telemetry_units 4, history 6; 30 in all). Rows below
+cite them there, and they ran and passed in the merged gate. The tests of the egui screens went
+with the egui app, whose removal the owner approved; that is not counted as a regression.
 
 ## 1. Monitor
 
 | Item | Status | Evidence | Manual check |
 |---|---|---|---|
-| CPU / RAM cards (values, binary units, missing = dash) | PASS | `egui:` telemetry_contract (5), telemetry_units (4), readings (7); `format.test.js` (6); ST waits for live fields | — |
+| CPU / RAM cards (values, binary units, missing = dash) | PASS | `observatory-core/tests`: telemetry_contract (5), telemetry_units (4), readings (7); `format.test.js` (6); ST waits for live fields | — |
 | GPU / VRAM cards (usage, VRAM, temp, power, starting/unavailable, empty VRAM reason) | PASS | `gpu::tests::parses_a_real_rtx_3080_line`, `unsupported_fields_are_none_not_zero`, `impossible_values_are_dropped`, `non_data_lines_are_rejected`, `stale_readings_are_unavailable`, `missing_tool_is_reported_in_plain_words`; `gpu.test.js` (5); `announce.test.js › "the VRAM card says why it is empty"`; PST | — |
 | `nvidia-smi` supervised, stopped on drop, paused while hidden | PASS + NOT TESTED (manual) | `gpu::tests::reads_lines_from_a_fake_tool_and_stops_cleanly`, `pause_ends_the_tool_and_resume_starts_it_again`, `a_quick_minimise_and_restore_never_reports_the_tool_as_stopped`; `child::tests::closing_the_job_kills_its_processes`, `supervised_children_join_the_process_job` | Minimise the real window for 10 s: no `nvidia-smi.exe` in Task Manager; restore: GPU card live again |
-| Freshness / status line | PASS | `egui:` readings `freshness_*`, `a_sample_from_the_future_counts_as_zero_age`; `format.test.js`; PST | — |
-| Sampler lifecycle | PASS | `egui:` sampler_lifecycle (8), live_app (4) | — |
+| Freshness / status line | PASS | `observatory-core/tests/readings.rs` `freshness_*`, `a_sample_from_the_future_counts_as_zero_age`; `format.test.js`; PST | — |
+| Sampler lifecycle | PASS | `observatory-core/tests/sampler_lifecycle.rs` (8) (the 4 `live_app` tests drove egui screens and went with the app) | — |
 | History window picker (1 / 5 / 15 min) | PASS + NOT TESTED (manual) | `areas.test.js › "history window labels"`; ST/PST chart points. `telemetry_history` clamp still has no test | Switch 1 → 15 min: the charts redraw with the longer window |
-| Charts (bucketing, gaps, ticks, scale labels, hover nearest) | PASS | `egui:` history core (6); `chart.test.js` (9); `polish.test.js › "the chart labels both ends of its scale"` | — |
+| Charts (bucketing, gaps, ticks, scale labels, hover nearest) | PASS | `observatory-core/tests/history.rs` (6); `chart.test.js` (9); `polish.test.js › "the chart labels both ends of its scale"` | — |
 | Chart Fit toggle (remembered per chart; disabled when empty) | PASS + NOT TESTED (manual) | `chart.test.js › "fixed scale is 0–100; fit hugs"`; S6b screenshot of the disabled state only | Turn Fit on, restart: still on; on an empty chart Fit is greyed out |
 | Chart keyboard (←/→/Home/End/Esc) | NOT TESTED (manual) | none | Tab to a chart, press ←/→/Home/End: the crosshair moves; Esc hides it |
 | Sources line under the charts | NOT TESTED (manual) | none | The line under the charts names where each value comes from |
@@ -152,7 +153,7 @@ are: readings 7, sampler_lifecycle 8, telemetry_contract 5, telemetry_units 4, h
 | Palette (matching, ranking, chats, icons, keys) | PASS + NOT TESTED (manual) | `areas.test.js` palette (4); `polish.test.js` palette (2). Running each of ~35 actions is untested | Run five actions from Ctrl+K (theme, new chat, Settings: search, log folder, shortcuts) |
 | Ctrl+K, Ctrl+Shift+O, Ctrl+Shift+F, Ctrl+B, Ctrl+Shift+S, ↑, Esc | NOT TESTED (manual) for the effect; handlers present (static) | `shortcuts.test.js` (3) | Press each once in the real window |
 | Ctrl+F / Enter / Shift+Enter (find and Settings search) | PASS + NOT TESTED (manual) | `features.test.js › "next and previous wrap round"`; `settingssearch.test.js`; `shortcuts.test.js` | as above |
-| Roadmap page | PASS | `egui:catalogue` (3); `areas.test.js` planned areas (2) | — |
+| Roadmap page | PASS | `areas.test.js` planned areas (2) (`catalogue.rs` tested the egui pages and went with them) | — |
 | Navigation and routes | PASS | `areas.test.js › "routes: known pages open"`; `history.test.js › "the shell hides only pages"`, `"pages find their own root"`; ST | — |
 | Error banner, toasts, JS error capture | PASS | `applog::tests::page_errors_keep_only_type_and_location_and_are_limited_per_minute`; `announce.test.js` error text (6); **ST** (`js_errors` empty) | — |
 | Log file (structured, aliased, redacted, rotation, retention, export) | PASS | `applog::tests` (15); `a_turn_is_logged_with_ids_timings_and_counts_but_never_with_any_text`, `a_failed_turn_logs_its_kind_but_not_its_message`; **ST** `verify_log` | — |
@@ -174,7 +175,7 @@ stays **NOT TESTED** for the rest (07 G12, narrowed but not closed).
 
 | Commands | Status | Service-level evidence |
 |---|---|---|
-| 1–6 `telemetry_snapshot`, `telemetry_history`, `selftest_report`, `selftest_mode`, `app_info`, `log_ui_error` | PASS (ST/PST drive them) | `egui:` telemetry tests; `applog::tests::page_errors_…` |
+| 1–6 `telemetry_snapshot`, `telemetry_history`, `selftest_report`, `selftest_mode`, `app_info`, `log_ui_error` | PASS (ST/PST drive them) | `observatory-core/tests` telemetry (16); `applog::tests::page_errors_…` |
 | 7–21 chat commands (`chat_models` … `chat_lookup_answer`) | PASS at service level; wrappers through ST for `chat_models`, `chats_list`, `chat_get`, `chat_send`, `chat_edit`, `chat_regenerate`, `chat_request_body` | `chat::service::tests`, `s5_tests`, `s6a_tests`, `dev::` ask tests |
 | 22–27 settings and model commands | PASS at service level | `settings::service::tests` (19) |
 | 28 `open_external`, 40 `open_folder` | PASS (check only; launching is untested by design) | `external::tests` (6), `data::folders::tests` (5) |
@@ -209,5 +210,21 @@ better here. Commands: 76 of 77 PASS at service level, `import_default_path` NOT
 
 ## Final gate
 
-Filled in after the last run of `scripts/check.ps1` on this branch with the added tests: see the
-end of `12-final-report.md` ("Gate evidence").
+`powershell -File scripts/check.ps1` on the merged code (`0c911d6`: this branch's S7b test
+files plus S7a), run in this stage. Every step printed `ok`, and the run ended with **"All
+checks passed."**
+
+| Step | Result |
+|---|---|
+| toolchain, `cargo fmt --check` | ok |
+| `cargo clippy -D warnings` | ok |
+| `cargo test` | **574 passed, 0 failed, 5 ignored** (395 app, 93 chats, 42 ollama, 30 core in 5 files, the rest small suites) |
+| `node --test` | **270 passed, 0 failed** (265 + 5 added in S7b) |
+| release build | ok |
+| plain self-test | ok, page reported after 2.7 s |
+| chat self-test | ok, page after 12.1 s (chat 374 ms, context 2,081 ms, history 924 ms, monitor 2,030 ms, settings 51 ms, side chat and preview 5,636 ms); `chat_verification.ok = true` |
+| third-party files | up to date; 247 crates, 38 distinct licence texts |
+| installer data-safety test | 40 passed, 0 failed, 2 skipped (symbolic links need admin or Developer Mode) |
+
+The same gate also passed before the merge (597 Rust / 5 ignored, 270 UI, both self-tests,
+third-party, installer 40/0/2). Documentation edits made after this run do not affect it.
