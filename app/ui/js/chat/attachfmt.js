@@ -38,6 +38,8 @@ export function errorShort(name, error) {
   const ext = /\.([a-z0-9]{1,8})$/i.exec(String(name ?? ''))?.[1]?.toLowerCase();
   if (/can['’]t be read here/i.test(e)) return ext ? `Can’t read .${ext} files` : 'Can’t read this kind of file';
   if (/too big/i.test(e)) return 'Too big to attach';
+  if (/megapixels/i.test(e)) return 'Picture too large';
+  if (/size can['’]t be read/i.test(e)) return 'Can’t check this picture';
   if (/password/i.test(e)) return 'Password-protected';
   if (/scanned|pictures of text/i.test(e)) return 'No text (scanned pages?)';
   if (/empty|no text/i.test(e)) return 'No text in it';
@@ -61,6 +63,135 @@ export function describe(meta) {
 export const isBig = (meta) => Boolean(meta) && meta.kind !== 'image' && approxTokens(meta.chars) > WARN_TOKENS;
 
 const startsWith = (bytes, magic) => magic.every((b, i) => bytes[i] === b);
+
+// ---- picture size before decoding (review 07 G2) -------------------------------------------
+
+/** The most pixels a picture may have, as in Rust (`uploads/service.rs` MAX_IMAGE_PIXELS). */
+export const MAX_IMAGE_PIXELS = 40_000_000;
+export const IMAGE_TOO_LARGE =
+  'That picture is too large (over 40 megapixels). Make it smaller and attach it again.';
+export const IMAGE_UNREADABLE =
+  'That picture’s size can’t be read from its header, so it can’t be checked. Save it again as PNG or JPEG and attach it again.';
+
+const be16 = (b, i) => (i + 2 <= b.length ? (b[i] << 8) | b[i + 1] : null);
+const be32 = (b, i) => (i + 4 <= b.length ? ((b[i] << 24) >>> 0) + ((b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) : null);
+const le16 = (b, i) => (i + 2 <= b.length ? b[i] | (b[i + 1] << 8) : null);
+const le24 = (b, i) => (i + 3 <= b.length ? b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) : null);
+const ascii = (b, i, s) => [...s].every((c, k) => b[i + k] === c.charCodeAt(0));
+
+/** PNG and JPEG: exactly the Rust rule (`image_size` in observatory-chats/src/uploads.rs). */
+function pngJpegSize(b, format) {
+  if (format === 'png') {
+    if (!ascii(b, 12, 'IHDR')) return null;
+    const w = be32(b, 16);
+    const h = be32(b, 20);
+    return w === null || h === null ? null : [w, h];
+  }
+  let i = 2;
+  for (;;) {
+    if (i >= b.length || b[i] !== 0xff) return null;
+    while (b[i] === 0xff) i++; // fill bytes
+    if (i >= b.length) return null;
+    const marker = b[i++];
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue; // standalone
+    if (marker === 0x00 || marker === 0xd8 || marker === 0xd9 || marker === 0xda) return null;
+    const len = be16(b, i);
+    if (len === null || len < 2) return null;
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      const h = be16(b, i + 3);
+      const w = be16(b, i + 5);
+      return w === null || h === null ? null : [w, h];
+    }
+    i += len;
+  }
+}
+
+/** GIF: the larger of the screen and every frame's extent (frames may reach past the screen). */
+function gifSize(b) {
+  let w = le16(b, 6);
+  let h = le16(b, 8);
+  if (w === null || h === null || b.length < 13) return null;
+  let i = 13;
+  if (b[10] & 0x80) i += 3 * 2 ** ((b[10] & 7) + 1); // global colour table
+  const skipBlocks = () => {
+    while (i < b.length && b[i] !== 0) i += b[i] + 1;
+    i++;
+    return i <= b.length;
+  };
+  while (i < b.length) {
+    const kind = b[i++];
+    if (kind === 0x3b) break; // trailer
+    if (kind === 0x21) {
+      i++; // extension label
+      if (!skipBlocks()) return null;
+    } else if (kind === 0x2c) {
+      const left = le16(b, i);
+      const top = le16(b, i + 2);
+      const fw = le16(b, i + 4);
+      const fh = le16(b, i + 6);
+      if (fh === null || i + 9 > b.length) return null;
+      w = Math.max(w, left + fw);
+      h = Math.max(h, top + fh);
+      const packed = b[i + 8];
+      i += 9;
+      if (packed & 0x80) i += 3 * 2 ** ((packed & 7) + 1); // local colour table
+      i++; // LZW minimum code size
+      if (!skipBlocks()) return null;
+    } else return null;
+  }
+  return [w, h];
+}
+
+/** WebP: the VP8X canvas, or the VP8 / VP8L frame size. */
+function webpSize(b) {
+  if (ascii(b, 12, 'VP8X')) {
+    const w = le24(b, 24);
+    const h = le24(b, 27);
+    return w === null || h === null ? null : [w + 1, h + 1];
+  }
+  if (ascii(b, 12, 'VP8L')) {
+    if (b[20] !== 0x2f || b.length < 25) return null;
+    const bits = (b[21] | (b[22] << 8) | (b[23] << 16) | (b[24] << 24)) >>> 0;
+    return [(bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1];
+  }
+  if (ascii(b, 12, 'VP8 ')) {
+    if (b[23] !== 0x9d || b[24] !== 0x01 || b[25] !== 0x2a) return null;
+    const w = le16(b, 26);
+    const h = le16(b, 28);
+    return w === null || h === null ? null : [w & 0x3fff, h & 0x3fff];
+  }
+  return null;
+}
+
+/**
+ * A picture's format and size read from its header bytes, before anything decodes it:
+ * { format: 'png'|'jpeg'|'gif'|'webp', width, height }, { format, width: null } when the
+ * header can't be read, or null for any other kind of file.
+ */
+export function imageHeaderSize(bytes) {
+  const b = bytes;
+  let format = null;
+  if (startsWith(b, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) format = 'png';
+  else if (startsWith(b, [0xff, 0xd8, 0xff])) format = 'jpeg';
+  else if (ascii(b, 0, 'GIF87a') || ascii(b, 0, 'GIF89a')) format = 'gif';
+  else if (ascii(b, 0, 'RIFF') && ascii(b, 8, 'WEBP')) format = 'webp';
+  if (!format) return null;
+  const size = format === 'gif' ? gifSize(b) : format === 'webp' ? webpSize(b) : pngJpegSize(b, format);
+  if (!size || !(size[0] > 0) || !(size[1] > 0)) return { format, width: null, height: null };
+  return { format, width: size[0], height: size[1] };
+}
+
+/**
+ * Whether the page may decode these bytes as a picture: null when it may, otherwise the
+ * reason. Unknown kinds, unreadable headers and pictures over 40 megapixels are refused.
+ */
+export function imageRefusal(bytes) {
+  const info = imageHeaderSize(bytes);
+  if (!info) return 'This image type can’t be opened here. PNG, JPEG, WebP and GIF work.';
+  if (info.width === null) return IMAGE_UNREADABLE;
+  if (info.width * info.height > MAX_IMAGE_PIXELS) return IMAGE_TOO_LARGE;
+  return null;
+}
 
 /**
  * LOCAL's detectFormat on the first bytes of a file: 'pdf' (its header within the first KB),

@@ -1047,3 +1047,48 @@ fn held_links_that_are_not_plain_web_addresses_are_never_opened() {
     let ok = check_external_url("https://example.com/a,b?c=d,e#f,g").unwrap();
     assert!(!explorer_argument(&ok).contains(','));
 }
+
+/// Review 07 G2: the shared header fixture (also run by `app/ui/tests/attach.test.js`). A
+/// picture whose size can't be read is refused, not accepted with no limit: a JPEG with an
+/// extraneous byte before a 65,535 × 65,535 frame header, a PNG whose IHDR was moved, a cut
+/// header.
+#[test]
+fn picture_headers_follow_the_shared_fixture_and_fail_closed() {
+    use crate::uploads::service::{
+        IMAGE_TOO_LARGE, IMAGE_UNREADABLE, check_image, read_attachment,
+    };
+    use observatory_chats::{Format, detect_format};
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../ui/tests/fixtures/image-headers.json")).unwrap();
+    let cases = fixture["cases"].as_array().unwrap();
+    assert!(cases.len() >= 20);
+    let mut checked = 0;
+    for c in cases {
+        let name = c["name"].as_str().unwrap();
+        let hex = c["hex"].as_str().unwrap();
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let Some(format @ (Format::Png | Format::Jpeg)) = detect_format(&bytes) else {
+            // GIF, WebP and others: only the page decodes those (and re-encodes them as PNG
+            // or JPEG); the core refuses them as unsupported files.
+            assert!(read_attachment(&bytes, None).is_err(), "{name}");
+            continue;
+        };
+        checked += 1;
+        let result = read_attachment(&bytes, None);
+        match c["expect"].as_str().unwrap() {
+            "ok" => {
+                let up = result.unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(up.width, c["width"].as_u64(), "{name}");
+                assert_eq!(up.height, c["height"].as_u64(), "{name}");
+                assert!(check_image(&bytes, format).is_ok(), "{name}");
+            }
+            "too_large" => assert_eq!(result.unwrap_err(), IMAGE_TOO_LARGE, "{name}"),
+            "unreadable" => assert_eq!(result.unwrap_err(), IMAGE_UNREADABLE, "{name}"),
+            other => panic!("{name}: a PNG or JPEG case must be ok, too_large or unreadable, not {other}"),
+        }
+    }
+    assert!(checked >= 14, "every PNG and JPEG case ran");
+}
