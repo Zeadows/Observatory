@@ -231,7 +231,7 @@ fn start_up_removes_left_over_temporary_files_and_moves_orphaned_uploads() {
     fs::write(&deeper, "not ours").unwrap();
     age(&deeper);
 
-    let notes = startup_cleanup(&data.0, &svc);
+    let notes = startup_cleanup(&crate::paths::AppPaths::under(&data.0), &svc);
     for p in stale.iter().chain(&skill_temps) {
         assert!(!p.exists(), "{}", p.display());
     }
@@ -258,5 +258,5 @@ fn start_up_removes_left_over_temporary_files_and_moves_orphaned_uploads() {
         "no full paths in the log"
     );
     // A second start finds nothing more to do.
-    assert!(startup_cleanup(&data.0, &svc).is_empty());
+    assert!(startup_cleanup(&crate::paths::AppPaths::under(&data.0), &svc).is_empty());
 }

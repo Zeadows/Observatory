@@ -1,10 +1,20 @@
 //! Bridges `observatory-core` telemetry to the webview.
 //!
-//! The sampler thread is owned by [`TelemetryBridge`] (managed Tauri state), so it stops and
-//! joins when the app exits. After each sample the worker emits a `telemetry` event carrying a
-//! serialisable [`SampleDto`]; the page never polls for live values.
+//! The sampler thread is owned by [`TelemetryBridge`] (managed Tauri state). After each sample
+//! the worker emits a `telemetry` event carrying a serialisable [`SampleDto`]; the page never
+//! polls for live values.
 //!
 //! GPU readings come from a supervised `nvidia-smi` loop ([`GpuMonitor`]), also owned here.
+//!
+//! Lifetime: Tauri ends the process with `std::process::exit`, which never drops managed
+//! state, so dropping is not how this stops. [`TelemetryBridge::shutdown`] (called from
+//! `lifecycle/shutdown.rs` on exit) stops and joins the sampler, then ends nvidia-smi and
+//! joins its reader. If the process dies without that (a crash, Task Manager), the
+//! kill-on-close Job Object (`observatory-core/src/child.rs`) still ends nvidia-smi.
+//!
+//! While the window is hidden or minimised, [`TelemetryBridge::set_paused`] stops sampling and
+//! nvidia-smi (not just the drawing), so a hidden Observatory costs next to nothing; the
+//! history then has a gap for that time.
 
 use crate::applog;
 use crate::diag::selftest::{self, ChatSelfTest};
@@ -17,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 /// One measurement as sent to the page. `None` means unavailable (shown as a dash).
 #[derive(Clone, Debug, Serialize)]
@@ -115,11 +125,18 @@ fn series(history: &History, now: Instant, window: Duration) -> HistoryDto {
     }
 }
 
-/// Owns the sampler and the GPU monitor for the lifetime of the app. Fields drop in order:
-/// the sampler stops first, then nvidia-smi is killed.
-pub struct TelemetryBridge {
+/// The running parts. Fields drop in order: the sampler stops first, then nvidia-smi ends.
+struct Parts {
     sampler: Sampler,
     gpu: GpuMonitor,
+}
+
+/// Owns the sampler and the GPU monitor until [`TelemetryBridge::shutdown`]. The readers keep
+/// answering (with the last values) after that.
+pub struct TelemetryBridge {
+    parts: Mutex<Option<Parts>>,
+    reader: SnapshotReader,
+    gpu_reader: GpuReader,
 }
 
 impl TelemetryBridge {
@@ -139,7 +156,44 @@ impl TelemetryBridge {
             }
         })?;
         let _ = reader_slot.set(sampler.reader());
-        Ok(Self { sampler, gpu })
+        Ok(Self {
+            reader: sampler.reader(),
+            gpu_reader: gpu.reader(),
+            parts: Mutex::new(Some(Parts { sampler, gpu })),
+        })
+    }
+
+    fn parts(&self) -> std::sync::MutexGuard<'_, Option<Parts>> {
+        self.parts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Pauses (`true`) or resumes (`false`) sampling and nvidia-smi. Returns whether anything
+    /// changed (false after shutdown or when it already was so).
+    pub fn set_paused(&self, paused: bool) -> bool {
+        let parts = self.parts();
+        let Some(p) = parts.as_ref() else {
+            return false;
+        };
+        if p.sampler.is_paused() == paused {
+            return false;
+        }
+        if paused {
+            p.sampler.pause();
+            p.gpu.pause();
+        } else {
+            p.gpu.resume();
+            p.sampler.resume();
+        }
+        true
+    }
+
+    /// Stops and joins the sampler, then ends nvidia-smi and joins its reader. Returns whether
+    /// it was running. Later calls do nothing.
+    pub fn shutdown(&self) -> bool {
+        let parts = self.parts().take();
+        let running = parts.is_some();
+        drop(parts);
+        running
     }
 }
 
@@ -160,8 +214,8 @@ fn log_gpu_state(last: &Mutex<Option<String>>, gpu: &GpuDto) {
 #[tauri::command]
 pub fn telemetry_snapshot(bridge: State<'_, TelemetryBridge>) -> SampleDto {
     SampleDto::from_snapshot(
-        &bridge.sampler.snapshot(),
-        &bridge.gpu.reader(),
+        &bridge.reader.snapshot(),
+        &bridge.gpu_reader,
         Instant::now(),
     )
 }
@@ -169,7 +223,7 @@ pub fn telemetry_snapshot(bridge: State<'_, TelemetryBridge>) -> SampleDto {
 #[tauri::command]
 pub fn telemetry_history(bridge: State<'_, TelemetryBridge>, window_secs: u64) -> HistoryDto {
     let window = Duration::from_secs(window_secs.clamp(10, 15 * 60));
-    series(&bridge.sampler.history(), Instant::now(), window)
+    series(&bridge.reader.history(), Instant::now(), window)
 }
 
 /// Self-test configuration (see `main.rs`).
@@ -178,8 +232,20 @@ pub struct SelfTest {
     pub started: Instant,
     /// Seconds to keep running after the page reports, to measure idle CPU (0 = skip).
     pub idle_secs: u64,
-    /// The end-to-end chat self-test (`OBSERVATORY_SELFTEST_CHAT`), when it is on.
-    pub chat: Option<Arc<ChatSelfTest>>,
+    /// Both self-tests' environment: the temporary data folder and the fake Ollama.
+    pub env: Option<Arc<ChatSelfTest>>,
+    /// The end-to-end chat self-test (`OBSERVATORY_SELFTEST_CHAT`) is on.
+    pub chat: bool,
+    /// `OBSERVATORY_SELFTEST_HIDDEN_IDLE=1`: telemetry is paused as for a hidden window before
+    /// idle CPU is measured.
+    pub hidden_idle: bool,
+}
+
+impl SelfTest {
+    /// The chat self-test's environment, when that test is running.
+    fn chat_env(&self) -> Option<&Arc<ChatSelfTest>> {
+        self.env.as_ref().filter(|_| self.chat)
+    }
 }
 
 /// What the page is told at start-up: whether it runs in self-test mode and, for the chat
@@ -197,14 +263,14 @@ pub struct SelfTestMode {
 
 #[tauri::command]
 pub fn selftest_mode(selftest: State<'_, SelfTest>) -> SelfTestMode {
-    let chat = selftest.out.is_some() && selftest.chat.is_some();
+    let chat = selftest.out.is_some() && selftest.chat_env().is_some();
     SelfTestMode {
         enabled: selftest.out.is_some(),
         chat,
         prompt: chat.then_some(selftest::PROMPT),
         model: chat.then_some(selftest::MODEL),
         side_prompt: chat.then_some(crate::diag::selftest_preview::SIDE_PROMPT),
-        canary_port: selftest.chat.as_ref().map(|c| c.canary.port),
+        canary_port: selftest.chat_env().map(|c| c.canary.port),
     }
 }
 
@@ -267,6 +333,8 @@ struct Verification {
 
 #[derive(Serialize)]
 struct IdleCpu {
+    /// Whether telemetry was paused as for a hidden window (`OBSERVATORY_SELFTEST_HIDDEN_IDLE`).
+    telemetry_paused: bool,
     seconds: f64,
     cpu_ms: u64,
     /// Average share of ONE logical CPU over the interval.
@@ -322,7 +390,16 @@ fn descends_from(system: &sysinfo::System, pid: sysinfo::Pid, root: sysinfo::Pid
         if hops > 64 {
             return false; // guards against a parent cycle from PID reuse
         }
-        current = system.process(p).and_then(|proc_| proc_.parent());
+        let Some(proc_) = system.process(p) else {
+            return false;
+        };
+        // A parent that started after its child is a reused PID, not the real parent (a
+        // long-running browser whose launcher died can otherwise look like our child).
+        current = proc_.parent().filter(|parent| {
+            system
+                .process(*parent)
+                .is_some_and(|q| q.start_time() <= proc_.start_time())
+        });
     }
     false
 }
@@ -356,10 +433,15 @@ pub fn selftest_report(app: AppHandle, selftest: State<'_, SelfTest>, report: Pa
     let seconds_to_report = selftest.started.elapsed().as_secs_f64();
     let process_tree = process_tree_memory();
     let (out, idle_secs) = (out.clone(), selftest.idle_secs);
-    let chat = selftest.chat.clone();
+    let chat = selftest.chat_env().cloned();
+    let hidden_idle = selftest.hidden_idle;
     // Measure idle CPU off the IPC thread, then write the report and exit.
     std::thread::spawn(move || {
         let idle = (idle_secs > 0).then(|| {
+            let telemetry_paused = hidden_idle
+                && app
+                    .try_state::<TelemetryBridge>()
+                    .is_some_and(|t| t.set_paused(true));
             let before = process_tree_cpu_ms();
             let t0 = Instant::now();
             std::thread::sleep(Duration::from_secs(idle_secs));
@@ -375,6 +457,7 @@ pub fn selftest_report(app: AppHandle, selftest: State<'_, SelfTest>, report: Pa
             by_process.sort_by_key(|a| std::cmp::Reverse(a.1));
             let cpu_ms = by_process.iter().map(|(_, ms)| ms).sum::<u64>();
             IdleCpu {
+                telemetry_paused,
                 seconds,
                 cpu_ms,
                 percent_of_one_core: cpu_ms as f64 / (seconds * 10.0),

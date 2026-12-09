@@ -6,6 +6,10 @@
 // dry run that writes nothing). Opening this tab only asks the core whether LOCAL's default
 // folder exists, to fill in the path. "Import" runs the same steps for real, and the report
 // then lists every chat, file and setting with what happened to it.
+//
+// The folder typed here is kept in settings.json (`localDataFolder`, '' for the default) when
+// it is checked, since S1b; it used to live only in localStorage (moved over once by
+// migrate.js).
 
 import { formatInt, formatBytes } from './prefs.js';
 import {
@@ -16,29 +20,18 @@ import { confirmDialog, toast } from '../chat/dialog.js';
 import { el, setText, setHidden } from '../dom.js';
 import { card, row, button, note, showNote } from './ui.js';
 
-const PATH_KEY = 'observatory.import.path';
 const WINNERS = [
   ['observatory', 'Keep Observatory’s'],
   ['local', 'Use LOCAL’s'],
 ];
 const DEFAULT_WINNER = 'observatory';
 
-function recall() {
-  try { return localStorage.getItem(PATH_KEY) || ''; } catch { return ''; }
-}
-function remember(value) {
-  try {
-    if (value) localStorage.setItem(PATH_KEY, value);
-    else localStorage.removeItem(PATH_KEY);
-  } catch { /* a convenience only */ }
-}
-
 /**
- * Builds the Data tab in `panel`. `api` is
- * settings/store.js's; `onImported()` reloads what an import changed (settings, chat list).
- * Returns { refresh() } (called when the tab is shown).
+ * Builds the Data tab in `panel`. `api` is settings/store.js's, `settings` the shared settings
+ * (the saved folder is its `localDataFolder`); `onImported()` reloads what an import changed
+ * (settings, chat list). Returns { refresh() } (called when the tab is shown).
  */
-export function startDataTab(panel, api, { onImported } = {}) {
+export function startDataTab(panel, api, { onImported, settings } = {}) {
   let defaultPath = null; // { path, exists } from the core
   let winner = DEFAULT_WINNER;
   let busy = false;
@@ -128,15 +121,22 @@ export function startDataTab(panel, api, { onImported } = {}) {
     syncControls();
   }
 
+  /** Keeps the folder in settings.json ('' when it is the default). A failed save only
+   *  means it is not remembered; the check itself reports a bad path. */
+  async function remember(value) {
+    const saved = value === defaultPath?.path ? '' : value;
+    if (!settings || (settings.current?.localDataFolder ?? '') === saved) return;
+    try { await settings.save({ localDataFolder: saved }); } catch { /* shown by the check */ }
+  }
+
   pathInput.addEventListener('input', () => {
     showNote(problem, '');
-    remember(typedPath() === defaultPath?.path ? '' : typedPath());
     invalidate();
   });
   pathInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !checkBtn.disabled) check(); });
   pathReset.addEventListener('click', () => {
     pathInput.value = defaultPath?.path ?? '';
-    remember('');
+    remember(pathInput.value);
     showNote(problem, '');
     invalidate();
   });
@@ -219,6 +219,7 @@ export function startDataTab(panel, api, { onImported } = {}) {
     busy = true;
     showNote(problem, '');
     syncControls();
+    remember(path);
     try {
       const report = await api.importPreview(path, winner);
       checked = { path, winner, report };
@@ -264,7 +265,8 @@ export function startDataTab(panel, api, { onImported } = {}) {
     } catch {
       defaultPath = { path: null, exists: false };
     }
-    if (!pathInput.value) pathInput.value = recall() || (defaultPath.exists ? defaultPath.path : '');
+    const saved = settings?.current?.localDataFolder ?? '';
+    if (!pathInput.value) pathInput.value = saved || (defaultPath.exists ? defaultPath.path : '');
     syncControls();
   }
 

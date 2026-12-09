@@ -82,6 +82,11 @@
 //   'readonly' with 'open': the newest chat was saved by a newer version (banner, composer off)
 //   'setfile'  Settings: settings.json was damaged and a copy was set aside (with 'sdata': the
 //              notes under "Files that need attention", which always lists one damaged chat)
+// Start-up faults (S1b; shapes from lifecycle/startup.rs `StartupStatus`):
+//   'startfatal'  the core could not open its data (the chats folder is a file): error page only
+//   'startinuse'  another Observatory holds the data folder: error page only
+//   'startwarn'   the app runs with two notices (log moved to the temporary folder, settings
+//                 file unreadable)
 (() => {
   const [MODE, ...FLAGS] = (window.__MOCK_MODE__ || 'live').split('+');
   const has = (f) => FLAGS.includes(f);
@@ -208,6 +213,9 @@
       sendKey: has('ctrlenter') ? 'ctrl-enter' : 'enter',
       composerHint: !has('nohint'),
     },
+    // S1b: folder settings kept in settings.json ('' = the default folder).
+    modelsFolder: '',
+    localDataFolder: '',
     allowedFolders: has('dev') || has('sdev') || has('ask') ? ['C:\\Users\\sam\\projects\\observatory', 'D:\\notes\\recipes'] : [],
     maxLookups: has('sdev') ? 6 : 10,
     skills: { enabled: true, off: has('skilloff') ? ['sql'] : [], offGroups: has('skilloff') ? ['writing'] : [] },
@@ -300,9 +308,35 @@
       entries: list.map(([name, type, size]) => ({ name, path: `${path}\\${name}`, type, ...(size ? { size } : {}) })), more: false };
   }
   const clone = () => structuredClone(settings);
+  const DATA = 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory';
+  function startupStatus() {
+    const logs = `${DATA}\\logs`;
+    if (has('startfatal')) {
+      return { fatal: { kind: 'chats', title: 'The chats folder is a file',
+        detail: 'Observatory keeps one file per chat in this folder and can’t open your chats. Move or rename the file, then restart Observatory. Nothing was deleted or changed.',
+        path: `${DATA}\\chats` }, warnings: [], log_dir: logs };
+    }
+    if (has('startinuse')) {
+      return { fatal: { kind: 'in_use', title: 'Observatory is already using this data folder',
+        detail: 'Another Observatory (perhaps in another Windows session) has this folder open, and two copies writing the same chats would lose changes. Close the other one, then start Observatory again. Nothing was deleted or changed.',
+        path: DATA }, warnings: [], log_dir: 'C:\\Users\\you\\AppData\\Local\\Temp\\Observatory\\logs' };
+    }
+    const warnings = has('startwarn') ? [
+      { kind: 'log', title: 'The log folder can’t be used',
+        detail: 'Windows said: a file is in the way. Observatory writes its log to C:\\Users\\you\\AppData\\Local\\Temp\\Observatory\\logs for now. Nothing was deleted or changed.',
+        path: logs },
+      { kind: 'settings', title: 'Your settings file can’t be read',
+        detail: 'It isn’t a settings file Observatory understands (it may be damaged or edited by hand). Observatory is using the default settings for now. Nothing was deleted or changed.',
+        path: `${DATA}\\settings.json` },
+    ] : [];
+    return { fatal: null, warnings, log_dir: logs };
+  }
   function saveSettings(changes) {
     for (const [k, v] of Object.entries(changes ?? {})) {
-      if (!['theme', 'systemPrompt', 'showReasoning', 'model', 'mode', 'maxLookups', 'askBeforeLookup', 'interface'].includes(k)) return reject(`Unknown field: ${k}`);
+      if (!['theme', 'systemPrompt', 'showReasoning', 'model', 'mode', 'maxLookups', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder'].includes(k)) return reject(`Unknown field: ${k}`);
+      if ((k === 'modelsFolder' || k === 'localDataFolder') && typeof v === 'string' && v.trim() && !/^[A-Za-z]:\\/.test(v.trim())) {
+        return reject(k === 'modelsFolder' ? 'Use a full folder path, such as D:\\Ollama\\models' : 'Use a full folder path, such as S:\\AI\\LOCAL\\app\\data');
+      }
       if (k === 'interface') settings.interface = { ...settings.interface, ...v };
       else settings[k] = v;
     }
@@ -651,6 +685,7 @@
       case 'open_external': return null;
       case 'open_folder': return null; // the core opens Explorer; nothing to show in the preview
       case 'selftest_mode': return { enabled: false, chat: false, prompt: null, model: null };
+      case 'startup_status': return startupStatus();
       case 'app_info': return { version: '0.0.1', log_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\logs' };
       case 'log_ui_error': return null;
       case 'upload_add': return addUpload(a);
@@ -766,8 +801,8 @@
     const f = (path, bytes, files) => ({ path, exists: !none || isModels(path), bytes: none && !isModels(path) ? 0 : bytes, files: none && !isModels(path) ? 0 : files });
     return {
       folders: { chats: f(`${base}\\chats`, 3_480_000, 22), uploads: f(`${base}\\uploads`, 41_200_000, 36),
-        logs: f(`${base}\\logs`, 182_000, 3), models: f('C:\\Users\\you\\.ollama\\models', 15_300_000_000, 41) },
-      models_dir_source: 'default', models_dir_default: 'C:\\Users\\you\\.ollama\\models',
+        logs: f(`${base}\\logs`, 182_000, 3), models: f(settings.modelsFolder || 'C:\\Users\\you\\.ollama\\models', 15_300_000_000, 41) },
+      models_dir_source: settings.modelsFolder ? 'chosen' : 'default', models_dir_default: 'C:\\Users\\you\\.ollama\\models',
       settings_file: { path: `${base}\\settings.json`, exists: true, bytes: 1_204 },
       replies: { folder: `${base}\\chats`, chat_files: none ? 0 : 22, damaged_files: none ? 0 : 1, models,
         totals: { model: '', replies: sum('replies'), counted: sum('counted'), stopped: sum('stopped'), failed: sum('failed'), chats: 22,

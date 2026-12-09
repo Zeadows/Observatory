@@ -60,11 +60,7 @@ pub fn export_name(title: &str, iso_time: &str, ext: &str) -> String {
 impl ChatService {
     /// `<app data dir>/exports`.
     pub fn exports_dir(&self) -> PathBuf {
-        self.store
-            .dir()
-            .parent()
-            .unwrap_or(self.store.dir())
-            .join("exports")
+        self.exports.clone()
     }
 
     /// Pins or unpins a chat; returns its list row.

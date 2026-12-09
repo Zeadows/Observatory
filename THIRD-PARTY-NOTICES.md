@@ -15,7 +15,7 @@ Regenerate this list when dependencies change (see `docs/HANDOFF.md`).
 
 ## Rust crates compiled into the app
 
-244 crates. Five are MPL-2.0 and used unmodified; their source is available from
+245 crates. Five are MPL-2.0 and used unmodified; their source is available from
 crates.io at the versions listed.
 
 | Crate | Version | Licence | Source |
@@ -190,6 +190,7 @@ crates.io at the versions listed.
 | tauri | 2.13.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
 | tauri-codegen | 2.8.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
 | tauri-macros | 2.8.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
+| tauri-plugin-single-instance | 2.5.5 | Apache-2.0 OR MIT | https://github.com/tauri-apps/plugins-workspace |
 | tauri-runtime | 2.13.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
 | tauri-runtime-wry | 2.13.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |
 | tauri-utils | 2.11.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri |

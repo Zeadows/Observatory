@@ -27,6 +27,7 @@
 use crate::gpu::{GpuReader, GpuReading};
 use crate::history::History;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -191,6 +192,10 @@ fn lock(shared: &Mutex<Published>) -> MutexGuard<'_, Published> {
 
 /// Owns the background sampling thread. Dropping it stops and joins the thread.
 ///
+/// [`Sampler::pause`] stops sampling (the thread sleeps until [`Sampler::resume`] or drop), so
+/// an app whose window is hidden costs nothing here. The history keeps its earlier samples and
+/// simply has a gap for the paused time.
+///
 /// `Sampler` cannot be cloned; share data through [`Sampler::reader`] instead:
 ///
 /// ```compile_fail
@@ -199,8 +204,10 @@ fn lock(shared: &Mutex<Published>) -> MutexGuard<'_, Published> {
 /// ```
 pub struct Sampler {
     reader: SnapshotReader,
-    /// Dropping this sender wakes the worker and tells it to exit.
+    /// Dropping this sender wakes the worker and tells it to exit; a message nudges it to look
+    /// at `paused` again.
     stop: Option<Sender<()>>,
+    paused: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -226,12 +233,24 @@ impl Sampler {
         let reader = SnapshotReader::default();
         let shared = Arc::clone(&reader.shared);
         let (stop, stop_rx) = mpsc::channel();
+        let paused = Arc::new(AtomicBool::new(false));
+        let paused_flag = Arc::clone(&paused);
 
         let worker = thread::Builder::new()
             .name("observatory-telemetry".into())
             .spawn(move || {
                 collector.warm_up();
-                while wait_or_stop(&stop_rx, interval) {
+                loop {
+                    match wait_or_stop(&stop_rx, interval, &paused_flag) {
+                        Wake::Stop => break,
+                        // A new baseline, so the first sample after a pause does not average
+                        // the whole paused time.
+                        Wake::Resumed => {
+                            collector.warm_up();
+                            continue;
+                        }
+                        Wake::Sample => {}
+                    }
                     let mut snapshot = collector.collect();
                     snapshot.sampled_at = Some(Instant::now());
                     {
@@ -246,8 +265,36 @@ impl Sampler {
         Ok(Self {
             reader,
             stop: Some(stop),
+            paused,
             worker: Some(worker),
         })
+    }
+
+    /// Stops sampling until [`Sampler::resume`]. Takes effect at once: no sample is taken
+    /// after this returns (one already being taken may still be published). Idempotent.
+    pub fn pause(&self) {
+        if !self.paused.swap(true, Ordering::SeqCst) {
+            self.nudge();
+        }
+    }
+
+    /// Starts sampling again after [`Sampler::pause`]: a fresh baseline, then one sample per
+    /// interval. Idempotent.
+    pub fn resume(&self) {
+        if self.paused.swap(false, Ordering::SeqCst) {
+            self.nudge();
+        }
+    }
+
+    /// Whether [`Sampler::pause`] is in effect.
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    fn nudge(&self) {
+        if let Some(stop) = &self.stop {
+            let _ = stop.send(());
+        }
     }
 
     /// A copy of the most recently published snapshot. Never blocks on hardware.
@@ -266,18 +313,40 @@ impl Sampler {
     }
 }
 
-/// Sleeps for at least `interval` unless a stop is requested first.
-/// Returns `true` to keep sampling, `false` to exit.
-fn wait_or_stop(stop: &Receiver<()>, interval: Duration) -> bool {
+/// How a wait between samples ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Wake {
+    /// The interval passed: take a sample.
+    Sample,
+    /// A pause ended: take a new baseline, then wait a full interval.
+    Resumed,
+    /// The sampler was dropped.
+    Stop,
+}
+
+/// Sleeps for at least `interval` unless a stop is requested first. While `paused` it sleeps
+/// without a timeout until it is resumed or stopped.
+fn wait_or_stop(stop: &Receiver<()>, interval: Duration, paused: &AtomicBool) -> Wake {
     let deadline = Instant::now() + interval;
     loop {
+        if paused.load(Ordering::SeqCst) {
+            loop {
+                if stop.recv().is_err() {
+                    return Wake::Stop;
+                }
+                if !paused.load(Ordering::SeqCst) {
+                    return Wake::Resumed;
+                }
+            }
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return true;
+            return Wake::Sample;
         }
         match stop.recv_timeout(remaining) {
-            Err(RecvTimeoutError::Timeout) => continue, // re-check: never wake early
-            Ok(()) | Err(RecvTimeoutError::Disconnected) => return false,
+            // Re-check: never wake early. A message is a pause or resume nudge.
+            Err(RecvTimeoutError::Timeout) | Ok(()) => continue,
+            Err(RecvTimeoutError::Disconnected) => return Wake::Stop,
         }
     }
 }
@@ -289,5 +358,92 @@ impl Drop for Sampler {
             // A collector panic already ended the thread; there is nothing left to clean up.
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod pause_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    /// Counts warm-ups and collections.
+    struct Counting {
+        warm_ups: Arc<AtomicUsize>,
+        collects: Arc<AtomicUsize>,
+    }
+
+    impl Collector for Counting {
+        fn warm_up(&mut self) {
+            self.warm_ups.fetch_add(1, Ordering::SeqCst);
+        }
+        fn collect(&mut self) -> Snapshot {
+            self.collects.fetch_add(1, Ordering::SeqCst);
+            Snapshot {
+                cpu_percent: Some(1.0),
+                ..Snapshot::default()
+            }
+        }
+    }
+
+    fn counting() -> (Counting, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let warm_ups = Arc::new(AtomicUsize::new(0));
+        let collects = Arc::new(AtomicUsize::new(0));
+        let c = Counting {
+            warm_ups: Arc::clone(&warm_ups),
+            collects: Arc::clone(&collects),
+        };
+        (c, warm_ups, collects)
+    }
+
+    fn wait_until(what: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !what() {
+            assert!(Instant::now() < deadline, "timed out");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_paused_sampler_takes_no_samples_and_resumes_with_a_new_baseline() {
+        let (collector, warm_ups, collects) = counting();
+        let sampler = Sampler::start_with(collector, Duration::from_millis(10), || {}).unwrap();
+        wait_until(|| collects.load(Ordering::SeqCst) >= 2);
+        sampler.pause();
+        assert!(sampler.is_paused());
+        // At most one sample that was already being taken.
+        thread::sleep(Duration::from_millis(30));
+        let paused_at = collects.load(Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            collects.load(Ordering::SeqCst),
+            paused_at,
+            "sampled while paused"
+        );
+        let history = sampler.history().len();
+
+        sampler.resume();
+        assert!(!sampler.is_paused());
+        wait_until(|| collects.load(Ordering::SeqCst) >= paused_at + 2);
+        assert_eq!(
+            warm_ups.load(Ordering::SeqCst),
+            2,
+            "one warm-up at start, one on resume"
+        );
+        assert!(sampler.history().len() > history, "the history carries on");
+    }
+
+    #[test]
+    fn pause_and_resume_are_idempotent_and_a_paused_sampler_still_drops_promptly() {
+        let (collector, _, collects) = counting();
+        let sampler = Sampler::start_with(collector, Duration::from_millis(10), || {}).unwrap();
+        sampler.pause();
+        sampler.pause();
+        sampler.resume();
+        sampler.resume();
+        wait_until(|| collects.load(Ordering::SeqCst) >= 1);
+        sampler.pause();
+        let started = Instant::now();
+        drop(sampler);
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }

@@ -645,8 +645,9 @@ export function startSettings(settings) {
   }
 
   // ---- Usage and Data (2d-5): built by their own modules ------------------------------------
-  const usageTab = startUsageTab(panels.get('usage'), api);
+  const usageTab = startUsageTab(panels.get('usage'), api, settings);
   const dataTab = startDataTab(panels.get('data'), api, {
+    settings,
     onImported: () => {
       settings.load();
       window.dispatchEvent(new Event('observatory:chats-changed'));

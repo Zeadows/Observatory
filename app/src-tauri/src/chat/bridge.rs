@@ -8,7 +8,8 @@
 use crate::applog::{self, Logger};
 use crate::bridge_util::off_main;
 use crate::chat::service::{ChatService, ModelsReply, Sink, SummaryDto};
-use observatory_chats::{ChatStore, SettingsStore};
+use crate::paths::AppPaths;
+use observatory_chats::SettingsStore;
 use observatory_ollama::{OllamaClient, StreamConfig};
 use serde_json::Value;
 use std::path::Path;
@@ -21,24 +22,23 @@ use tauri::ipc::Channel;
 pub struct ChatState(Arc<ChatService>);
 
 impl ChatState {
-    /// Opens (creating if needed) `<data_dir>/chats` and talks to Ollama through `client`
-    /// (the app passes the one for 127.0.0.1:11434). Replies follow `settings` (shared with the
-    /// Settings page); turns are logged to `log`.
+    /// Opens (creating if needed) the chats folder in `paths` and talks to Ollama through
+    /// `client` (the app passes the one for 127.0.0.1:11434). Replies follow `settings` (shared
+    /// with the Settings page); turns are logged to `log`.
     pub fn open(
-        data_dir: &Path,
+        paths: &AppPaths,
         settings: Arc<SettingsStore>,
         client: OllamaClient,
         log: Arc<Logger>,
     ) -> Result<Self, String> {
-        let store = ChatStore::open(data_dir).map_err(|e| e.to_string())?;
         let service =
-            ChatService::new(store, settings, client, StreamConfig::default()).with_logger(log);
+            ChatService::open(paths, settings, client, StreamConfig::default())?.with_logger(log);
         // LOCAL's start-up clean-up: attached a day ago and never sent. Not fatal.
         let _ = service.uploads().clean_unsent();
         // S1a: what a crash or a cut-off save left behind. Not fatal either.
-        startup_cleanup(data_dir, &service);
+        startup_cleanup(paths, &service);
         // The skills folder starts with LOCAL's starter skills (only when it does not exist).
-        if let Err(e) = crate::skills::store::seed_starters(&data_dir.join("skills")) {
+        if let Err(e) = crate::skills::store::seed_starters(&paths.skills) {
             applog::info(&format!(
                 "skills: could not create the starter skills ({e})"
             ));
@@ -60,13 +60,13 @@ const STALE_AFTER: Duration = Duration::from_secs(60);
 /// chats, uploads, exports and skills folders (skills: two levels down, never through a
 /// link), and moves upload data files that never got their
 /// description into `uploads/orphans/` (review 02 D7, D12). Each step is logged by count.
-pub(crate) fn startup_cleanup(data_dir: &Path, service: &ChatService) -> Vec<String> {
+pub(crate) fn startup_cleanup(paths: &AppPaths, service: &ChatService) -> Vec<String> {
     let mut notes = Vec::new();
     for dir in [
-        data_dir.to_path_buf(),
-        data_dir.join("chats"),
+        paths.data.clone(),
+        paths.chats.clone(),
         service.uploads().dir().to_path_buf(),
-        data_dir.join("exports"),
+        paths.exports.clone(),
     ] {
         let removed = observatory_chats::sweep_temp_files(&dir, STALE_AFTER);
         if !removed.is_empty() {
@@ -80,7 +80,7 @@ pub(crate) fn startup_cleanup(data_dir: &Path, service: &ChatService) -> Vec<Str
     }
     // Skills save `CORE.md` at the top and `<group>/<skill>/SKILL.md` below it, through the
     // same atomic write; the same rule applies in each of those folders.
-    let skills: usize = skill_folders(&data_dir.join("skills"))
+    let skills: usize = skill_folders(&paths.skills)
         .iter()
         .map(|dir| observatory_chats::sweep_temp_files(dir, STALE_AFTER).len())
         .sum();

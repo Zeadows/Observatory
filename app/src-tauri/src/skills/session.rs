@@ -21,7 +21,9 @@ use observatory_chats::{JsonObject, JsonValue, Settings, now_iso};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 pub const LOAD_SKILL: &str = "load_skill";
@@ -191,10 +193,10 @@ pub struct SkillAudit {
 }
 
 impl SkillAudit {
-    pub fn new(data_dir: &Path) -> Self {
+    pub fn new(paths: &crate::paths::AppPaths) -> Self {
         Self {
-            file: data_dir.join("skills-audit.jsonl"),
-            old: data_dir.join("skills-audit.old.jsonl"),
+            file: paths.skills_audit.clone(),
+            old: paths.skills_audit_old.clone(),
             lock: Mutex::new(()),
         }
     }

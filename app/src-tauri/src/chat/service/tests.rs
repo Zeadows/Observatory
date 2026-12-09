@@ -1179,7 +1179,11 @@ fn pin_export_and_delete_all() {
     );
     // "Open folder" in the export dialog: the folder it reports is one `open_folder` accepts,
     // because it sits inside the app data folder that Usage lists as a root.
-    let usage = crate::data::usage::UsageService::new(&dir.0, &dir.0.join("logs"), None);
+    let usage = crate::data::usage::UsageService::new(
+        &crate::paths::AppPaths::under(&dir.0),
+        &dir.0.join("logs"),
+        None,
+    );
     let shown = crate::data::folders::allowed_folder(
         json_export["folder"].as_str().unwrap(),
         &usage.open_roots(),

@@ -128,6 +128,12 @@ struct Shared {
     /// The running nvidia-smi, kept here so `GpuMonitor::drop` can kill it.
     child: Option<Child>,
     stopping: bool,
+    /// Set by [`GpuMonitor::pause`]: nvidia-smi is not running and is not restarted until
+    /// [`GpuMonitor::resume`].
+    paused: bool,
+    /// How many times [`GpuMonitor::pause`] took effect. A run that ends after this changed was
+    /// ended by a pause, even if a quick resume has already cleared `paused`.
+    pauses: u64,
 }
 
 /// Cloneable, read-only access to the latest GPU reading. Never blocks on the GPU.
@@ -185,6 +191,8 @@ impl GpuMonitor {
             latest: None,
             child: None,
             stopping: false,
+            paused: false,
+            pauses: 0,
         }));
         let reader = GpuReader {
             shared: Arc::clone(&shared),
@@ -211,6 +219,44 @@ impl GpuMonitor {
     pub fn reader(&self) -> GpuReader {
         self.reader.clone()
     }
+
+    /// Ends nvidia-smi and keeps it stopped until [`GpuMonitor::resume`] (for example while
+    /// the app's window is hidden). The reading is dropped; a running monitor reports
+    /// `Starting` again until the next line arrives after resuming. Idempotent.
+    pub fn pause(&self) {
+        let mut shared = lock(&self.reader.shared);
+        if shared.paused {
+            return;
+        }
+        shared.paused = true;
+        shared.pauses += 1;
+        shared.latest = None;
+        if shared.info.state == GpuState::Running {
+            shared.info.state = GpuState::Starting;
+        }
+        if let Some(child) = shared.child.as_mut() {
+            let _ = child.kill(); // ends the reader's blocking read with EOF
+        }
+    }
+
+    /// Starts nvidia-smi again after [`GpuMonitor::pause`]. Idempotent.
+    pub fn resume(&self) {
+        {
+            let mut shared = lock(&self.reader.shared);
+            if !shared.paused {
+                return;
+            }
+            shared.paused = false;
+        }
+        if let Some(stop) = &self.stop {
+            let _ = stop.send(()); // wakes the worker's paused wait
+        }
+    }
+
+    /// Whether [`GpuMonitor::pause`] is in effect.
+    pub fn is_paused(&self) -> bool {
+        lock(&self.reader.shared).paused
+    }
 }
 
 impl Drop for GpuMonitor {
@@ -236,6 +282,9 @@ fn set_state(shared: &Mutex<Shared>, state: GpuState) {
 /// Worker loop: run nvidia-smi, read its lines, restart after an unexpected stop.
 fn run(shared: &Mutex<Shared>, stop: &Receiver<()>, make_command: &dyn Fn() -> Command) {
     loop {
+        if !wait_while_paused(shared, stop) {
+            return;
+        }
         let mut cmd = make_command();
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -263,15 +312,19 @@ fn run(shared: &Mutex<Shared>, stop: &Receiver<()>, make_command: &dyn Fn() -> C
             }
         };
         let stdout = child.stdout.take();
-        {
+        let pauses_at_start = {
             let mut s = lock(shared);
-            if s.stopping {
+            if s.stopping || s.paused {
                 let _ = child.kill();
                 let _ = child.wait();
-                return;
+                if s.stopping {
+                    return;
+                }
+                continue; // paused while it started: wait at the top of the loop
             }
             s.child = Some(child);
-        }
+            s.pauses
+        };
 
         let last_other_line = stdout
             .map(|out| read_lines(shared, out))
@@ -282,8 +335,18 @@ fn run(shared: &Mutex<Shared>, stop: &Receiver<()>, make_command: &dyn Fn() -> C
             let _ = c.kill();
             c.wait().ok()
         });
-        if lock(shared).stopping {
-            return;
+        {
+            let s = lock(shared);
+            if s.stopping {
+                return;
+            }
+            if s.paused || s.pauses != pauses_at_start {
+                // Ended by pause(), not a failure. A quick resume may already have cleared
+                // `paused`; its wake-up nudge is stale now, so drop it before restarting.
+                drop(s);
+                while stop.try_recv().is_ok() {}
+                continue;
+            }
         }
         let reason = match (last_other_line, status) {
             (Some(line), _) => format!("nvidia-smi stopped: {line}"),
@@ -326,8 +389,23 @@ fn read_lines(shared: &Mutex<Shared>, out: impl io::Read) -> Option<String> {
     last_other
 }
 
+/// Waits `interval` before a restart. `false` when the monitor was dropped; a resume nudge
+/// ends the wait early.
 fn wait_or_stop(stop: &Receiver<()>, interval: Duration) -> bool {
-    matches!(stop.recv_timeout(interval), Err(RecvTimeoutError::Timeout))
+    !matches!(
+        stop.recv_timeout(interval),
+        Err(RecvTimeoutError::Disconnected)
+    )
+}
+
+/// Sleeps while the monitor is paused. `false` when it was dropped meanwhile.
+fn wait_while_paused(shared: &Mutex<Shared>, stop: &Receiver<()>) -> bool {
+    while lock(shared).paused {
+        if stop.recv().is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -404,6 +482,8 @@ mod tests {
                 latest: Some((Instant::now(), GpuReading::default())),
                 child: None,
                 stopping: false,
+                paused: false,
+                pauses: 0,
             })),
         };
         let now = Instant::now();
@@ -460,5 +540,108 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pause_ends_the_tool_and_resume_starts_it_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let starts = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&starts);
+        let monitor = GpuMonitor::start_with(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let mut cmd = Command::new("powershell");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "'0, Fake GPU, 42, 512, 1024, 50, 100'; Start-Sleep 30",
+            ]);
+            cmd
+        });
+        let reader = monitor.reader();
+        let wait_for = |state: GpuState| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while reader.info().state != state && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(reader.info().state, state);
+        };
+        wait_for(GpuState::Running);
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+
+        monitor.pause();
+        assert!(monitor.is_paused());
+        assert_eq!(reader.info().state, GpuState::Starting);
+        assert_eq!(reader.latest(Instant::now()), None);
+        // The tool was killed (its child slot empties) and nothing restarts it while paused.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lock(&reader.shared).child.is_some() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            lock(&reader.shared).child.is_none(),
+            "nvidia-smi still running"
+        );
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(starts.load(Ordering::SeqCst), 1, "restarted while paused");
+
+        monitor.resume();
+        assert!(!monitor.is_paused());
+        wait_for(GpuState::Running);
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
+
+        monitor.pause();
+        let started = Instant::now();
+        drop(monitor); // a paused monitor still stops promptly
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_quick_minimise_and_restore_never_reports_the_tool_as_stopped() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let starts = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&starts);
+        let monitor = GpuMonitor::start_with(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let mut cmd = Command::new("powershell");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "'0, Fake GPU, 42, 512, 1024, 50, 100'; Start-Sleep 30",
+            ]);
+            cmd
+        });
+        let reader = monitor.reader();
+        // Watches every state until Running comes back; Unavailable must never appear.
+        let watch_until_running = |round: usize| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let state = reader.info().state;
+                assert!(
+                    !matches!(state, GpuState::Unavailable(_)),
+                    "round {round}: {state:?}"
+                );
+                if state == GpuState::Running {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "round {round}: never ran again");
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        watch_until_running(0);
+        for round in 1..=3 {
+            // Resume straight after pause: the killed tool has not been reaped yet.
+            monitor.pause();
+            monitor.resume();
+            watch_until_running(round);
+            assert_eq!(starts.load(Ordering::SeqCst), round + 1, "round {round}");
+        }
+        // The restart came from the resume, not the failure path's restart delay.
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(reader.info().state, GpuState::Running);
+        assert_eq!(starts.load(Ordering::SeqCst), 4);
     }
 }

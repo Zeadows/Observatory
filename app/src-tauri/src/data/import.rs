@@ -38,9 +38,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// LOCAL's default data folder (`APP_ROOT/data` in its `server/config.js`). LOCAL can be told
-/// to use another folder with an environment variable, which Observatory never reads.
-pub const LOCAL_DEFAULT_DATA_DIR: &str = r"S:\AI\LOCAL\app\data";
+/// LOCAL's default data folder; defined with every other path in `paths.rs`.
+pub use crate::paths::LOCAL_DEFAULT_DATA_DIR;
 
 /// LOCAL's `MAX_SYSTEM_PROMPT_CHARS`.
 const MAX_SYSTEM_PROMPT_CHARS: usize = 20_000;

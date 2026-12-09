@@ -26,19 +26,12 @@ impl DataState {
 
 const TASK: &str = "The task failed";
 
-/// Disk space and per-model totals (kept for a minute unless `fresh`). `modelsDir`: the
-/// owner's models folder, `null` for Ollama's default.
+/// Disk space and per-model totals (kept for a minute unless `fresh`). The models folder is
+/// the one saved in the settings (`modelsFolder`), or Ollama's default.
 #[tauri::command]
-pub async fn usage_get(
-    state: State<'_, DataState>,
-    fresh: bool,
-    models_dir: Option<String>,
-) -> Result<Value, String> {
+pub async fn usage_get(state: State<'_, DataState>, fresh: bool) -> Result<Value, String> {
     let usage = Arc::clone(&state.usage);
-    blocking("usage_get", TASK, move || {
-        usage.usage(fresh, models_dir.as_deref())
-    })
-    .await
+    blocking("usage_get", TASK, move || usage.usage_saved(fresh)).await
 }
 
 /// `{ path, exists }` for LOCAL's default data folder. Nothing inside it is read.

@@ -3,16 +3,24 @@
 //! The Rust side owns every privileged operation (native telemetry, chat and settings storage,
 //! Ollama, and opening checked web links in the default browser).
 //! The webview gets data only through the commands registered below, the `telemetry` event and
-//! the chat commands' event channels, all limited by `capabilities/default.json`. No shell,
-//! filesystem or HTTP plugin is enabled.
+//! the chat commands' event channels, all limited by `capabilities/default.json`. The one
+//! plugin is the official single-instance plugin, which has no commands; no shell, filesystem
+//! or HTTP plugin is enabled.
+//!
+//! Lifecycle (`lifecycle/`, review stage S1b): one running instance (a second launch focuses
+//! this window and exits), an OS lock on the data folder, start-up faults shown in the window
+//! instead of a silent exit, telemetry paused while the window is hidden or minimised, and an
+//! orderly shutdown that saves streaming replies as stopped. Every path comes from `paths.rs`.
 //!
 //! Self-test mode (`OBSERVATORY_SELFTEST_OUT=<file>`): the window stays hidden; once the page
 //! has rendered live samples it reports back, the app measures the memory of its whole process
 //! tree (including WebView2), writes a JSON report to the file and exits. Used for headless
-//! verification and resource measurement without opening a window on the desktop.
+//! verification and resource measurement without opening a window on the desktop. Both
+//! self-tests use a temporary data folder, a temporary WebView profile and the fake Ollama
+//! (see `diag/selftest.rs`), and skip the single-instance plugin.
 //!
 //! Chat self-test (`OBSERVATORY_SELFTEST_CHAT=1` as well): the page also sends a chat and opens
-//! Settings, against a fake Ollama and a temporary data folder (see `diag/selftest.rs`).
+//! Settings, and the app checks what it stored.
 //!
 //! A local log (`<data dir>/logs/observatory.log`, see `applog.rs`) records start-up,
 //! shutdown, errors, chat turn timings and panics, never any message text.
@@ -26,6 +34,8 @@ mod data;
 mod dev;
 mod diag;
 mod external;
+mod lifecycle;
+mod paths;
 mod preview;
 #[cfg(test)]
 mod security_tests;
@@ -42,21 +52,22 @@ use observatory_ollama::OllamaClient;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{Manager, RunEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 
 /// How long self-test waits for the page before giving up (idle measurement time is added).
 const SELFTEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn main() {
+    lifecycle::install_early_panic_hook();
     let selftest_out = std::env::var_os("OBSERVATORY_SELFTEST_OUT");
-    // The chat self-test only exists together with the self-test output file.
-    let chat_selftest = if selftest_out.is_some()
-        && std::env::var("OBSERVATORY_SELFTEST_CHAT").is_ok_and(|v| v == "1")
-    {
+    let chat_mode = selftest_out.is_some()
+        && std::env::var("OBSERVATORY_SELFTEST_CHAT").is_ok_and(|v| v == "1");
+    // Both self-tests run in a temporary folder against the fake Ollama; normal runs never.
+    let selftest_env = if selftest_out.is_some() {
         match diag::selftest::ChatSelfTest::start() {
-            Ok(chat) => Some(Arc::new(chat)),
+            Ok(env) => Some(Arc::new(env)),
             Err(error) => {
-                eprintln!("Could not prepare the chat self-test: {error}");
+                eprintln!("Could not prepare the self-test: {error}");
                 std::process::exit(1);
             }
         }
@@ -66,24 +77,26 @@ fn main() {
     let started = Instant::now();
 
     let mut context = tauri::generate_context!();
-    if let Some(chat) = &chat_selftest {
+    if let Some(env) = &selftest_env {
         // The page's own storage (cached theme, last tab) goes to the temporary folder too.
         for window in &mut context.config_mut().app.windows {
-            window.data_directory = Some(chat.webview_dir());
+            window.data_directory = Some(env.webview_dir());
         }
     }
-    // The plain self-test keeps the app's real chats and settings (it never writes them), but
-    // its log goes to a temporary folder too, so a test run leaves nothing in the owner's log.
-    let log_scratch =
-        (selftest_out.is_some() && chat_selftest.is_none()).then(diag::selftest::scratch_root);
-    let cleanup_root: Option<PathBuf> = chat_selftest
-        .as_ref()
-        .map(|c| c.root.clone())
-        .or_else(|| log_scratch.clone());
-    let setup_chat = chat_selftest.clone();
+    let cleanup_root: Option<PathBuf> = selftest_env.as_ref().map(|e| e.root.clone());
+    let setup_env = selftest_env.clone();
 
-    let built = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // D1: the single-instance plugin must be the first one registered. The self-tests skip it
+    // so they also run while the owner's app is open.
+    if selftest_out.is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            lifecycle::instance::on_second_launch(app);
+        }));
+    }
+    let built = builder
         .invoke_handler(tauri::generate_handler![
+            lifecycle::startup_status,
             telemetry::bridge::telemetry_snapshot,
             telemetry::bridge::telemetry_history,
             telemetry::bridge::selftest_report,
@@ -141,71 +154,109 @@ fn main() {
             dev::bridge::dev_pdf_bytes,
         ])
         .register_uri_scheme_protocol(preview::bridge::scheme(), preview::bridge::protocol)
+        .on_window_event(|window, event| {
+            if matches!(
+                event,
+                WindowEvent::Resized(_) | WindowEvent::Focused(_) | WindowEvent::Moved(_)
+            ) {
+                lifecycle::window_visibility_changed(window);
+            }
+        })
         .setup(move |app| {
             let handle = app.handle().clone();
             // Chats, settings and the log live in Observatory's own data folder, never in
-            // LOCAL's. The chat self-test uses a temporary folder and its own fake Ollama.
-            let data_dir = match &setup_chat {
-                Some(chat) => chat.data_dir.clone(),
-                None => app.path().app_data_dir()?,
+            // LOCAL's. The self-tests use a temporary folder and the fake Ollama.
+            let data_dir = match &setup_env {
+                Some(env) => Ok(env.data_dir.clone()),
+                None => app.path().app_data_dir().map_err(|e| e.to_string()),
             };
-            let log_base = log_scratch.clone().unwrap_or_else(|| data_dir.clone());
-            let logger = applog::Logger::open(&log_base)?;
+            let client = match &setup_env {
+                Some(env) => env.client.clone(),
+                None => OllamaClient::default_local(),
+            };
+            let started_up = lifecycle::startup::start(
+                data_dir,
+                &client,
+                app.path().home_dir().ok(),
+                &paths::fallback_log_base(),
+            );
+            let mut started_up = match started_up {
+                Ok(s) => s,
+                Err(fault) => {
+                    // Not even a temporary log can be written: the window still says why.
+                    eprintln!("{}", fault.log_line());
+                    app.manage(lifecycle::startup::StartupStatus {
+                        fatal: Some(fault),
+                        ..Default::default()
+                    });
+                    if selftest_out.is_none()
+                        && let Some(window) = app.get_webview_window("main")
+                    {
+                        window.show()?;
+                    } else if selftest_out.is_some() {
+                        handle.exit(2);
+                    }
+                    return Ok(());
+                }
+            };
+            let logger = Arc::clone(&started_up.logger);
             applog::install(&logger);
             applog::install_panic_hook(&logger);
             logger.info(&format!(
                 "startup: Observatory {} (data dir {}){}",
                 env!("CARGO_PKG_VERSION"),
-                data_dir.display(),
-                if setup_chat.is_some() {
-                    " [chat self-test]"
-                } else if log_scratch.is_some() {
-                    " [self-test]"
-                } else {
-                    ""
+                started_up
+                    .paths
+                    .as_ref()
+                    .map_or_else(|| "unknown".to_owned(), |p| p.data.display().to_string()),
+                match (&setup_env, chat_mode) {
+                    (Some(_), true) => " [chat self-test]",
+                    (Some(_), false) => " [self-test]",
+                    (None, _) => "",
                 }
             ));
+            if let Some(fault) = &started_up.status.fatal {
+                logger.error(&fault.log_line());
+            }
+            for warning in &started_up.status.warnings {
+                logger.warn(&warning.log_line());
+            }
             app.manage(diag::bridge::AppInfo {
                 version: env!("CARGO_PKG_VERSION"),
                 log_dir: logger.dir().display().to_string(),
             });
             app.manage(Arc::clone(&logger));
-
-            let bridge = telemetry::bridge::TelemetryBridge::start(handle.clone())?;
-            app.manage(bridge);
-            let client = match &setup_chat {
-                Some(chat) => chat.client.clone(),
-                None => OllamaClient::default_local(),
-            };
-            let settings = Arc::new(observatory_chats::SettingsStore::open(&data_dir)?);
-            app.manage(chat::bridge::ChatState::open(
-                &data_dir,
-                Arc::clone(&settings),
-                client.clone(),
-                Arc::clone(&logger),
-            )?);
-            app.manage(settings::bridge::SettingsState::new(
-                Arc::clone(&settings),
-                client.clone(),
-            ));
-            // 2d-5: side chat, HTML preview (the chat self-test adds its isolation probe),
-            // Settings > Usage and Settings > Data.
-            let side = side_chat::bridge::SideChatState::open(
-                &data_dir,
-                Arc::clone(&settings),
-                client,
-                Arc::clone(&logger),
-            )?;
-            let usage =
-                data::usage::UsageService::new(&data_dir, logger.dir(), app.path().home_dir().ok())
-                    .with_side(side.service());
-            let import = data::import::ImportService::new(&data_dir, settings)?
-                .with_logger(Arc::clone(&logger));
-            app.manage(side);
-            app.manage(data::bridge::DataState::new(usage, import));
-            app.manage(preview::bridge::PreviewState::new(
-                setup_chat.as_ref().map(|c| c.canary.probe_page()),
-            ));
+            if let Some(lock) = started_up.lock.take() {
+                logger.info(&format!(
+                    "startup: holding the data lock {}",
+                    lock.path().display()
+                ));
+                app.manage(lock);
+            }
+            if let Some(services) = started_up.services.take() {
+                match telemetry::bridge::TelemetryBridge::start(handle.clone()) {
+                    Ok(bridge) => {
+                        app.manage(bridge);
+                    }
+                    Err(e) => {
+                        let fault = lifecycle::startup::Fault::telemetry(&e);
+                        logger.warn(&fault.log_line());
+                        started_up.status.warnings.push(fault);
+                    }
+                }
+                app.manage(services.chat);
+                app.manage(services.settings_state);
+                app.manage(services.side);
+                app.manage(services.data);
+                // The chat self-test adds its preview isolation probe.
+                app.manage(preview::bridge::PreviewState::new(
+                    setup_env
+                        .as_ref()
+                        .filter(|_| chat_mode)
+                        .map(|env| env.canary.probe_page()),
+                ));
+            }
+            app.manage(started_up.status);
             app.manage(telemetry::bridge::SelfTest {
                 out: selftest_out.clone().map(Into::into),
                 started,
@@ -213,10 +264,14 @@ fn main() {
                     .ok()
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(0),
-                chat: setup_chat.clone(),
+                env: setup_env.clone(),
+                chat: chat_mode,
+                hidden_idle: std::env::var("OBSERVATORY_SELFTEST_HIDDEN_IDLE")
+                    .is_ok_and(|v| v == "1"),
             });
             match &selftest_out {
                 None => {
+                    // Shown even after a fatal fault: the page then explains it.
                     if let Some(window) = app.get_webview_window("main") {
                         window.show()?;
                     }
@@ -224,7 +279,6 @@ fn main() {
                 Some(_) => {
                     let idle = app.state::<telemetry::bridge::SelfTest>().idle_secs;
                     let out: PathBuf = selftest_out.clone().map(Into::into).unwrap_or_default();
-                    let chat_mode = setup_chat.is_some();
                     std::thread::spawn(move || {
                         std::thread::sleep(SELFTEST_TIMEOUT + Duration::from_secs(idle));
                         eprintln!("self-test timed out: the page never reported");
@@ -245,16 +299,31 @@ fn main() {
         .build(context);
 
     match built {
-        Ok(app) => app.run(move |_, event| {
-            if let RunEvent::Exit = event {
-                applog::info("shutdown");
+        Ok(app) => app.run(move |app, event| match event {
+            RunEvent::ExitRequested { code, .. } => {
+                applog::info(&format!(
+                    "exit requested{}",
+                    code.map_or_else(String::new, |c| format!(" (code {c})"))
+                ));
+            }
+            RunEvent::Exit => {
+                let chat = app.try_state::<chat::bridge::ChatState>();
+                let side = app.try_state::<side_chat::bridge::SideChatState>();
+                let telemetry = app.try_state::<telemetry::bridge::TelemetryBridge>();
+                lifecycle::shutdown::run(
+                    chat.as_ref().map(|c| c.service()).as_deref(),
+                    side.as_ref().map(|s| s.service()).as_deref(),
+                    telemetry.as_ref().map(|t| t.inner()),
+                );
                 if let Some(root) = &cleanup_root {
                     diag::selftest::remove_root(root);
                 }
             }
+            _ => {}
         }),
         Err(error) => {
             eprintln!("Observatory failed to start: {error}");
+            applog::info(&format!("Observatory failed to start: {error}"));
             std::process::exit(1);
         }
     }

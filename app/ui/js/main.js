@@ -11,6 +11,8 @@ import { renderRoadmap } from './pages/roadmap.js';
 import { runChatSelftest } from './selftest.js';
 import { applyInterface, applyCachedInterface } from './settings/interface.js';
 import { startLoadedCard } from './pages/loadedcard.js';
+import { startupStatus, showFatal, showWarnings } from './startup.js';
+import { moveLocalStorageFolders } from './settings/migrate.js';
 
 const tauri = window.__TAURI__;
 
@@ -23,12 +25,20 @@ function showError(message) {
 async function start() {
   applyCachedTheme(); // the last theme at once, before the settings arrive from the core
   applyCachedInterface(); // text size, density and send key, likewise
+  // Asked before anything else: when the core could not open its data, no page starts and the
+  // window explains why instead (lifecycle/startup.rs).
+  const status = tauri?.core ? await startupStatus(tauri) : null;
+  if (status?.fatal) {
+    showFatal(status);
+    return;
+  }
   renderRoadmap();
   startShell();
   if (!tauri?.core) {
     showError('Observatory core is not connected. Open this page through the Observatory app.');
     return;
   }
+  showWarnings(status);
   // Settings and Chat first: they need no telemetry, so a Monitor failure must not take them
   // down. Loading the settings never throws (a failure is shown on the Settings page).
   const settings = createSettings(settingsApi(tauri));
@@ -50,6 +60,10 @@ async function start() {
     showError(`The Settings page failed to start: ${err}`);
   }
   await loaded;
+  // Once: the models folder and LOCAL's folder move from localStorage into settings.json.
+  let storage = null;
+  try { storage = window.localStorage; } catch { /* no storage: nothing to move */ }
+  await moveLocalStorageFolders(settings, storage).catch(() => []);
   // Asked once: the core says whether this is a self-test run (never true for the owner).
   const mode = (await tauri.core.invoke('selftest_mode').catch(() => null)) ?? { chat: false };
   const monitor = await startMonitor(tauri, { onError: showError, autoReport: !mode.chat });

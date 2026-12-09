@@ -1312,7 +1312,7 @@ fn the_audit_log_records_each_load_and_refusal_but_no_chat_text() {
 fn the_audit_log_rotates_past_512_kb_keeping_one_old_copy() {
     let dir = TempDir::new();
     fs::create_dir_all(&dir.0).unwrap();
-    let audit = SkillAudit::new(&dir.0);
+    let audit = SkillAudit::new(&crate::paths::AppPaths::under(&dir.0));
     fs::write(audit.file(), "x".repeat(512 * 1024 + 1)).unwrap();
     let mut entry = JsonObject::new();
     entry.insert("skill", "a");

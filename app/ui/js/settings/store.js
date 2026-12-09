@@ -29,8 +29,9 @@ export function settingsApi(tauri) {
     /** The newest telemetry sample (the Settings page reads the graphics card's memory). */
     telemetry: () => invoke('telemetry_snapshot'),
     // ---- Usage and Data (2d-5) ----
-    /** Disk space and per-model totals; `fresh` measures now, `modelsDir` null = Ollama's default. */
-    usage: (fresh, modelsDir) => invoke('usage_get', { fresh, modelsDir }),
+    /** Disk space and per-model totals; `fresh` measures now. The models folder is the saved
+     *  `modelsFolder` setting (Ollama's default when empty). */
+    usage: (fresh) => invoke('usage_get', { fresh }),
     /** { path, exists }: LOCAL's default data folder. Nothing inside it is read. */
     importDefaultPath: () => invoke('import_default_path'),
     /** A dry run: what an import would do, file by file. `winner`: 'observatory' | 'local'. */

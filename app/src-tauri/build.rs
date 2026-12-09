@@ -2,6 +2,8 @@
 //! `capabilities/default.json` (Tauri denies any command not granted there).
 
 const COMMANDS: &[&str] = &[
+    // S1b: start-up faults, asked first by the page
+    "startup_status",
     "telemetry_snapshot",
     "telemetry_history",
     "selftest_report",
