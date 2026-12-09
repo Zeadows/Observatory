@@ -25,8 +25,8 @@ use crate::chat::service::{
 use crate::settings::service::{Setup, resolve_setup};
 use observatory_chats::{ChatStore, JsonValue, SettingsStore, is_valid_chat_id, now_iso};
 use observatory_ollama::{
-    CancelToken, ChatEvent, ChatRequestInput, FinishReason, HistoryMessage, OllamaClient,
-    StreamConfig, build_chat_request,
+    CancelToken, ChatEvent, ChatRequestInput, FinishReason, HistoryMessage, InferenceProvider,
+    OllamaClient, OllamaProvider, StreamConfig,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -62,7 +62,8 @@ pub struct SideTally {
 pub struct SideChatService {
     chats: ChatStore,
     settings: Arc<SettingsStore>,
-    client: OllamaClient,
+    /// D21: the side chat talks to the model only through the provider, like the main chat.
+    provider: Arc<dyn InferenceProvider>,
     config: StreamConfig,
     running: Mutex<Option<CancelToken>>,
     tally: Mutex<BTreeMap<String, SideTally>>,
@@ -188,10 +189,12 @@ impl SideChatService {
         client: OllamaClient,
         config: StreamConfig,
     ) -> Result<Self, String> {
+        let provider: Arc<dyn InferenceProvider> =
+            Arc::new(OllamaProvider::new(client).map_err(|e| e.message)?);
         Ok(Self {
             chats: ChatStore::open(data_dir).map_err(|e| e.to_string())?,
             settings,
-            client,
+            provider,
             config,
             running: Mutex::new(None),
             tally: Mutex::default(),
@@ -232,7 +235,7 @@ impl SideChatService {
         let settings = self.settings.get().map_err(|e| e.to_string())?;
         let model = settings.model().to_owned();
         check_model_name(&model)?;
-        let details = self.client.model_details(&model).map_err(|e| e.message)?;
+        let details = self.provider.model_details(&model).map_err(|e| e.message)?;
         Ok(resolve_setup(&settings, details))
     }
 
@@ -296,7 +299,7 @@ impl SideChatService {
             .copied()
             .collect::<Vec<_>>()
             .join("\n\n");
-        let request = build_chat_request(&ChatRequestInput {
+        let request = self.provider.build_request(&ChatRequestInput {
             model: setup.details.name.clone(),
             history,
             system_prompt: Some(system_prompt),
@@ -343,8 +346,8 @@ impl SideChatService {
         let mut content = String::new();
         let mut thinking = String::new();
         let outcome = self
-            .client
-            .stream_chat(request, cancel, &self.config, |event| {
+            .provider
+            .chat_stream(request, cancel, &self.config, &mut |event| {
                 match &event {
                     ChatEvent::TextDelta { text } => content.push_str(text),
                     ChatEvent::ReasoningDelta { text } => thinking.push_str(text),
