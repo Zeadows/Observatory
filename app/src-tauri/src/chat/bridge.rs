@@ -32,10 +32,12 @@ impl ChatState {
         log: Arc<Logger>,
         picker: Arc<dyn crate::data::picker::FolderPicker>,
         chosen: Arc<crate::data::picker::ChosenFolders>,
+        confirmer: Arc<dyn crate::permissions::confirm::Confirmer>,
     ) -> Result<Self, String> {
         let service = ChatService::open(paths, settings, client, StreamConfig::default())?
             .with_logger(log)
-            .with_picker(picker, chosen);
+            .with_picker(picker, chosen)
+            .with_confirmer(confirmer);
         // LOCAL's start-up clean-up: attached a day ago and never sent. Not fatal.
         let _ = service.uploads().clean_unsent();
         // S1a: what a crash or a cut-off save left behind. Not fatal either.
@@ -332,9 +334,12 @@ pub async fn chat_lookup_answer(
     chat_id: String,
     lookup_id: String,
     allow: bool,
+    scope: Option<String>,
 ) -> Result<bool, String> {
     off_main(state.service(), "chat_lookup_answer", TASK, move |s| {
-        s.answer_lookup(&chat_id, &lookup_id, allow)
+        // S2b: `scope` is `once` (default), `chat` or `always` (native confirmation first).
+        let answer = crate::chat::service::Answer::from_page(allow, scope.as_deref())?;
+        s.answer_lookup_scoped(&chat_id, &lookup_id, answer)
     })
     .await
 }

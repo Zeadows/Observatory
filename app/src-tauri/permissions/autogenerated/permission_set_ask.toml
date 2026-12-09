@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-permission-set-ask"
+description = "Enables the permission_set_ask command without any pre-configured scope."
+commands.allow = ["permission_set_ask"]
+
+[[permission]]
+identifier = "deny-permission-set-ask"
+description = "Denies the permission_set_ask command without any pre-configured scope."
+commands.deny = ["permission_set_ask"]

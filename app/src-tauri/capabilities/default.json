@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: core events plus Observatory's own commands (telemetry, chat, settings, diagnostics, open_external for checked web links, open_folder for Observatory's own folders, uploads for attachments, skills, Developer mode folders and file picker, and since S3 backup, restore and the trash: folders are chosen in a native dialog opened from Rust, so no dialog or fs permission is granted here). No shell, fs or http plugins.",
+  "description": "Main window: core events plus Observatory's own commands (telemetry, chat, settings, diagnostics, open_external for checked web links, open_folder for Observatory's own folders, uploads for attachments, skills, Developer mode folders and file picker, the permission engine's commands (profiles, ask, saved rules), and since S3 backup, restore and the trash). Folders are chosen, and permission raises confirmed, in native dialogs opened from Rust, so no dialog or fs permission is granted here. No shell, fs or http plugins.",
   "windows": ["main"],
   "permissions": [
     "core:event:default",
@@ -70,6 +70,11 @@
     "allow-dev-folder-remove",
     "allow-dev-browse",
     "allow-dev-attach",
-    "allow-dev-pdf-bytes"
+    "allow-dev-pdf-bytes",
+    "allow-permissions-get",
+    "allow-permission-set-profile",
+    "allow-permission-set-ask",
+    "allow-permission-rule-remove",
+    "allow-permission-rules-reset"
   ]
 }

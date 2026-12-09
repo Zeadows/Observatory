@@ -21,6 +21,10 @@ tauri-plugin-single-instance = "=2.5.5"
 # pickers for backup, restore and export, called from Rust only. The webview gets no dialog or
 # fs permission, and tauri-plugin-fs is never registered as a plugin.
 tauri-plugin-dialog = "=2.9.0"
+# D3a (approved with the plugin): rfd directly, at the version the plugin already locks, for the
+# permission confirmation (S2b). The plugin maps a dismissed OkCancelCustom dialog (Escape, the
+# X button) to the second button's label, so the confirmation reads rfd's raw result itself.
+rfd = { version = "=0.18.0", default-features = false, features = ["common-controls-v6"] }
 # D2 (owner-approved 2026-12-09): SHA-256 for backup manifests, at the version already locked
 # (it was in Cargo.lock through Tauri's build tooling).
 sha2 = "=0.11.3"

@@ -1,5 +1,5 @@
-// Developer mode on the Chat page, ported from LOCAL's public/js/developer.js: the Chat /
-// Developer switch in the chat header, the bar above the message box (the folders the model
+// Developer mode on the Chat page, ported from LOCAL's public/js/developer.js: the permission
+// indicator in the chat header (S2b, permpicker.js), the bar above the message box (the folders the model
 // may read, add a folder, attach from them) and the browse dialog. Read-only: nothing here
 // writes to your folders. Folders are added by typing their path (no system dialog).
 //
@@ -12,6 +12,7 @@ import { MAX_FILES } from './attachfmt.js';
 import { extractPdfText } from './pdftext.js';
 import { promptDialog, toast } from './dialog.js';
 import { errorText } from './chatfmt.js';
+import { startPermissions } from './permpicker.js';
 import { el, setText, setHidden } from '../dom.js';
 
 const PDF_NOT_READ = 'This PDF could not be read.'; // the core's answer when a PDF comes without its text
@@ -163,48 +164,24 @@ export function browseDialog(settings, tray) {
 }
 
 /**
- * Starts the mode switch and the bar. `ctx`: { settings, formEl, headTools, tray,
- * details() → the picked model's details or null, busy() → a reply is being written }.
- * Returns { render() }.
+ * Starts the permission indicator and the bar. `ctx`: { settings, formEl, headTools, tray,
+ * details() → the picked model's details or null, busy() → a reply is being written,
+ * onChange() → the chat's permissions changed }. Returns { render(), setChat(id), refresh(),
+ * chatSettings() }.
+ *
+ * S2b: the old Chat / Developer switch is now the chat's profile (permpicker.js). The bar shows
+ * when the chat on screen may read files; showing it grants nothing (Rust decides each call).
  */
-export function startDevBar({ settings, formEl, headTools, tray, details, busy }) {
-  // ---- the Chat / Developer switch ---------------------------------------------------------
-  const seg = el('div', 'segmented mode-switch');
-  seg.setAttribute('role', 'radiogroup');
-  seg.setAttribute('aria-label', 'Mode');
-  const modes = [
-    ['chat', 'Chat', 'Chat: the model only sees what you type and attach.', 'chat'],
-    ['developer', 'Developer', 'Developer: the model may also look things up in the folders you allow (read-only).', 'code'],
-  ].map(([value, label, title, icon]) => {
-    // The icon stands alone when the header is narrow (the label is hidden by tools.css).
-    const b = el('button');
-    b.append(toolIcon(icon), el('span', 'mode-label', label));
-    b.type = 'button';
-    b.setAttribute('role', 'radio');
-    b.setAttribute('aria-label', label);
-    b.title = title;
-    b.dataset.mode = value;
-    b.addEventListener('click', () => setMode(value));
-    seg.append(b);
-    return b;
+export function startDevBar({ settings, formEl, headTools, tray, details, busy, onChange }) {
+  const perms = startPermissions({
+    settings,
+    headTools,
+    busy,
+    onChange: () => {
+      render();
+      onChange?.();
+    },
   });
-  headTools.prepend(seg);
-  let saving = false;
-
-  async function setMode(mode) {
-    const s = settings.current;
-    if (!s || saving || s.mode === mode) return;
-    saving = true;
-    render();
-    try {
-      await settings.save({ mode });
-      if (busy()) toast('The reply being written keeps its mode. The new one applies from your next message.');
-    } catch (err) {
-      toast(errorText(err), { kind: 'error' });
-    }
-    saving = false;
-    render();
-  }
 
   // ---- the bar above the message box -------------------------------------------------------
   const bar = el('div', 'dev-bar');
@@ -224,7 +201,7 @@ export function startDevBar({ settings, formEl, headTools, tray, details, busy }
   bar.append(head, noteEl);
   formEl.prepend(bar);
   add.addEventListener('click', async () => {
-    const st = devState(settings.current, null);
+    const st = devState(perms.chatSettings(), null);
     if (st.folders.length + st.refused >= MAX_FOLDERS) {
       toast(`Up to ${MAX_FOLDERS} folders.`, { kind: 'error' });
       return;
@@ -249,12 +226,8 @@ export function startDevBar({ settings, formEl, headTools, tray, details, busy }
   }
 
   function render() {
-    const s = settings.current;
+    const s = perms.chatSettings();
     const st = devState(s, details());
-    for (const b of modes) {
-      b.setAttribute('aria-checked', String((s?.mode ?? 'chat') === b.dataset.mode));
-      b.disabled = !s || saving;
-    }
     setHidden(bar, !st.developer);
     if (!st.developer) return;
     const key = `${st.refused}\n${st.folders.join('\n')}`;
@@ -273,5 +246,10 @@ export function startDevBar({ settings, formEl, headTools, tray, details, busy }
   }
 
   render();
-  return { render };
+  return {
+    render,
+    setChat: perms.setChat,
+    refresh: perms.refresh,
+    chatSettings: perms.chatSettings,
+  };
 }

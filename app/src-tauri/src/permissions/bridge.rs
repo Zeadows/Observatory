@@ -1,0 +1,73 @@
+//! The permission commands: thin wrappers over [`super::service`]. They share the chat
+//! service's engine and settings, so a change applies at the next tool call, even mid-reply.
+//! Each returns the permission state (see `state` in the service), with `settings` inside for
+//! the page to adopt. The contract is the "Stage S2b" section of
+//! `docs/architecture/2026-12-09-phase2c-chat-contract.md`.
+
+use super::service;
+use crate::bridge_util::off_main;
+use crate::chat::bridge::ChatState;
+use serde_json::Value;
+use tauri::State;
+
+const TASK: &str = "The permissions task failed";
+
+#[tauri::command]
+pub async fn permissions_get(
+    state: State<'_, ChatState>,
+    chat_id: Option<String>,
+) -> Result<Value, String> {
+    off_main(state.service(), "permissions_get", TASK, move |s| {
+        service::state(&s, chat_id.as_deref())
+    })
+    .await
+}
+
+/// `target`: `"chat"` (this chat; `chatId` null = the next new chat) or `"default"`.
+#[tauri::command]
+pub async fn permission_set_profile(
+    state: State<'_, ChatState>,
+    chat_id: Option<String>,
+    profile: String,
+    target: String,
+) -> Result<Value, String> {
+    off_main(state.service(), "permission_set_profile", TASK, move |s| {
+        service::set_profile(&s, chat_id.as_deref(), &profile, &target)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn permission_set_ask(
+    state: State<'_, ChatState>,
+    ask: bool,
+    chat_id: Option<String>,
+) -> Result<Value, String> {
+    off_main(state.service(), "permission_set_ask", TASK, move |s| {
+        service::set_ask(&s, ask, chat_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn permission_rule_remove(
+    state: State<'_, ChatState>,
+    rule: Value,
+    chat_id: Option<String>,
+) -> Result<Value, String> {
+    off_main(state.service(), "permission_rule_remove", TASK, move |s| {
+        service::remove_rule(&s, &rule, chat_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn permission_rules_reset(
+    state: State<'_, ChatState>,
+    chat_id: Option<String>,
+) -> Result<Value, String> {
+    off_main(state.service(), "permission_rules_reset", TASK, move |s| {
+        service::reset_rules(&s, chat_id.as_deref())
+    })
+    .await
+}

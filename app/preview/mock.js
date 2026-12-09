@@ -94,6 +94,10 @@
 //   'startinuse'  another Observatory holds the data folder: error page only
 //   'startwarn'   the app runs with two notices (log moved to the temporary folder, settings
 //                 file unreadable)
+// S2b (permissions; shapes from permissions/service.rs `state_json`):
+//   'rules'    two saved "Always for this folder" rules (Settings › Developer › Saved permissions)
+//   'picker'   open the chat's profile picker
+//   'noconfirm'  native confirmation unavailable (the production stub until S3): raises refused
 (() => {
   const [MODE, ...FLAGS] = (window.__MOCK_MODE__ || 'live').split('+');
   const has = (f) => FLAGS.includes(f);
@@ -529,7 +533,8 @@
     const events = [{ type: 'start', chat: summary(c), userMessage, replacedId, assistantId }, { type: 'turn_started' }];
     if (has('ask')) {
       const args = { path: 'crates/core/src/own.rs' };
-      events.push({ type: 'lookup', lookup: { id: 'lkask0000000001', tool: 'read_file', args, status: 'asking', askedAt: iso(Date.now() - 12e3), timeoutSecs: 300 } });
+      events.push({ type: 'lookup', lookup: { id: 'lkask0000000001', tool: 'read_file', args, status: 'asking', askedAt: iso(Date.now() - 12e3), timeoutSecs: 300,
+        scope: { profile: 'coding', capability: 'read', folders: ['C:\\Users\\sam\\projects\\observatory'], canAlways: true, rule: 'askFirst' } } });
       events.push({ type: 'halt-ask', args });
     }
     for (const part of THINKING.match(/.{1,24}/gs)) events.push({ type: 'reasoning_delta', text: part });
@@ -597,6 +602,39 @@
   }
 
   const reject = (msg) => Promise.reject(msg);
+
+  // ---- permissions (S2b): as permissions/service.rs; the mock "confirms" every raise unless
+  // 'noconfirm' (then it refuses, like the production stub until the native dialog lands) ----
+  const CONFIRM_PENDING = 'Giving the model more access needs a confirmation window, which isn’t available in this build yet. Nothing was changed.';
+  const PROFILES = [
+    { id: 'chatOnly', label: 'Chat Only', summary: 'The model only sees what you type and attach. No tools.', grants: [], available: true, reason: null },
+    { id: 'chatWeb', label: 'Chat + Web', summary: 'Chat, plus looking things up on the web.', grants: ['network'], available: false, reason: 'Web access isn’t built yet: Observatory has no web backend.' },
+    { id: 'coding', label: 'Coding', summary: 'The model may read files in your allowed folders (never change them).', grants: ['read'], available: true, reason: null },
+    { id: 'codingWeb', label: 'Coding + Web', summary: 'Coding, plus looking things up on the web.', grants: ['read', 'network'], available: false, reason: 'Web access isn’t built yet: Observatory has no web backend.' },
+  ];
+  const perm = {
+    chats: new Map(),
+    approvals: [],
+    rules: has('rules') ? [
+      { effect: 'allow', capability: 'read', tool: 'read_file', scopeKind: 'folder', scope: 'C:\\Users\\sam\\projects\\observatory', addedAt: '2026-12-08T10:15:00Z' },
+      { effect: 'allow', capability: 'read', tool: 'search_text', scopeKind: 'folder', scope: 'C:\\Users\\sam\\notes', addedAt: '2026-12-09T08:02:00Z' },
+    ] : [],
+  };
+  const defaultProfile = () => (settings.mode === 'developer' ? 'coding' : 'chatOnly');
+  const chatProfileOf = (id) => perm.chats.get(id ?? '') ?? defaultProfile();
+  function permState(chatId) {
+    return {
+      profiles: structuredClone(PROFILES),
+      defaultProfile: defaultProfile(),
+      chat: { id: chatId, profile: chatProfileOf(chatId), source: perm.chats.has(chatId ?? '') ? 'chat' : 'default',
+        approvals: perm.approvals.filter((x) => x.chat === chatId).map(({ capability, tool, scope }) => ({ capability, tool, scope })) },
+      workspace: [...settings.allowedFolders],
+      askFirst: settings.askBeforeLookup === true,
+      rules: structuredClone(perm.rules),
+      confirm: { available: !has('noconfirm'), note: has('noconfirm') ? CONFIRM_PENDING : null },
+      settings: clone(),
+    };
+  }
 
   async function invoke(cmd, a = {}) {
     switch (cmd) {
@@ -679,9 +717,41 @@
       }
       case 'chat_lookup_answer': {
         if (!askWaiting || askWaiting.id !== a.lookupId) return false;
+        if (a.allow && a.scope === 'always') {
+          if (has('noconfirm')) return reject(CONFIRM_PENDING);
+          perm.rules.push({ effect: 'allow', capability: 'read', tool: 'read_file', scopeKind: 'folder',
+            scope: settings.allowedFolders[0] ?? 'C:\\Users\\sam\\projects\\observatory', addedAt: iso(Date.now()) });
+        }
+        if (a.allow && a.scope === 'chat') perm.approvals.push({ chat: askWaiting.chatId, capability: 'read', tool: 'read_file', scope: settings.allowedFolders[0] ?? '' });
         askWaiting.answer(a.allow);
         return true;
       }
+      case 'permissions_get': return permState(a.chatId ?? null);
+      case 'permission_set_profile': {
+        const to = PROFILES.find((p) => p.id === a.profile);
+        if (!to) return reject(`Unknown profile: ${a.profile}`);
+        if (!to.available) return reject(`${to.label} can’t be chosen yet. ${to.reason}`);
+        const from = a.target === 'default' ? defaultProfile() : chatProfileOf(a.chatId ?? null);
+        const raise = to.grants.some((g) => !PROFILES.find((p) => p.id === from).grants.includes(g));
+        if (raise && has('noconfirm')) return reject(CONFIRM_PENDING);
+        if (a.target === 'default') settings.mode = a.profile === 'coding' ? 'developer' : 'chat';
+        else perm.chats.set(a.chatId ?? '', a.profile);
+        return permState(a.chatId ?? null);
+      }
+      case 'permission_set_ask': {
+        if (settings.askBeforeLookup && !a.ask && has('noconfirm')) return reject(CONFIRM_PENDING);
+        settings.askBeforeLookup = Boolean(a.ask);
+        return permState(a.chatId ?? null);
+      }
+      case 'permission_rule_remove': {
+        const n = perm.rules.length;
+        perm.rules = perm.rules.filter((r) => !(r.scope === a.rule?.scope && r.tool === a.rule?.tool && r.effect === a.rule?.effect));
+        if (perm.rules.length === n) return reject('That saved permission was already gone.');
+        return permState(a.chatId ?? null);
+      }
+      case 'permission_rules_reset':
+        perm.rules = [];
+        return permState(a.chatId ?? null);
       case 'settings_get': {
         const s = clone();
         // 'setfile': settings.json could not be read; a copy was kept before the defaults.
@@ -872,7 +942,8 @@
             added: { total: 1, items: [{ id: '8c1d2e3f4a5b6c7d8e9f0a13', title: 'Garden layout ideas' }] },
             removed: { total: 3, items: [{ id: 'a1', title: 'Today’s notes' }, { id: 'a2', title: 'GPU drivers' }, { id: 'a3', title: 'Recipe scaling' }] },
           },
-          excludedHere: ['logs', 'exports', 'observatory.lock'], keptAside: { total: 2, items: ['chats/my notes.txt', 'uploads/readme.md'] }, manifestSha256: '9f2c'.repeat(16) };
+          excludedHere: ['logs', 'exports', 'observatory.lock'], keptAside: { total: 2, items: ['chats/my notes.txt', 'uploads/readme.md'] }, manifestSha256: '9f2c'.repeat(16),
+          permissions: { raises: ['Profile for new chats: Chat Only → Coding', 'Workspace folder added: D:\\old\\project'], lowers: ['Ask before each lookup: off → on'] } };
       case 'restore_stage':
         if (a?.manifest !== '9f2c'.repeat(16)) return reject('The report shown is not from the last check. Choose Restore from backup… again.');
         pendingRestore = { source: 'D:\\Backups\\Observatory-backup-20261201-090000', createdAt: '2026-12-01T09:00:00.000Z', stagedAt: iso(Date.now()), files: 64, bytes: 3_210_000 };
@@ -1067,6 +1138,7 @@
       const openSent = (tries = 60) => (eye() ? eye().click() : tries > 0 && later(5, () => openSent(tries - 1)));
       later(60, () => openSent());
     }
+    if (has('picker')) later(80, () => document.querySelector('.perm-chip')?.click());
     if (has('dev') && has('browse')) {
       later(60, () => {
         [...document.querySelectorAll('.dev-bar button')].find((b) => b.textContent === 'Attach from folders')?.click();

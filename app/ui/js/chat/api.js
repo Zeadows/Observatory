@@ -71,7 +71,11 @@ export function chatApi(tauri) {
     openFolder: (path) => invoke('open_folder', { path }),
     /** The exact /api/chat bodies behind a reply, images as placeholders (see the contract). */
     requestBody: (chatId, messageId) => invoke('chat_request_body', { chatId, messageId }),
-    /** Answers a paused lookup; false when nothing was waiting (already answered or timed out). */
-    lookupAnswer: (chatId, lookupId, allow) => invoke('chat_lookup_answer', { chatId, lookupId, allow }),
+    /**
+     * Answers a paused lookup; false when nothing was waiting (already answered or timed out).
+     * `scope` (S2b): 'once', 'chat' or 'always' ("always" shows a native confirmation first).
+     */
+    lookupAnswer: (chatId, lookupId, allow, scope = 'once') =>
+      invoke('chat_lookup_answer', { chatId, lookupId, allow, scope }),
   };
 }

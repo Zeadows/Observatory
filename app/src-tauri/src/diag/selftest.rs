@@ -49,6 +49,51 @@ pub fn answer() -> String {
     ANSWER_PIECES.concat()
 }
 
+/// The file the fake model reads (with `read_file`) in the chat self-test's workspace folder.
+pub const NOTE_FILE: &str = "notes.txt";
+/// Its text. Like the prompt, it must never reach the log.
+pub const NOTE_TEXT: &str = "Self-test workspace note: the lookup reached the file.";
+/// The workspace folder's name prefix; [`remove_root`] deletes only a folder named like this.
+const WORKSPACE_PREFIX: &str = "observatory-selftest-ws-";
+/// Inside the temporary root: the path of the workspace folder (it can't live under the temp
+/// folder, because AppData can never be an allowed folder).
+const WORKSPACE_NOTE: &str = "workspace.txt";
+
+/// How many tool results a chat request carries.
+fn tool_results(body: &serde_json::Value) -> usize {
+    body["messages"]
+        .as_array()
+        .map_or(0, |m| m.iter().filter(|m| m["role"] == "tool").count())
+}
+
+/// Whether a chat request offers the tool `name`.
+fn offers(body: &serde_json::Value, name: &str) -> bool {
+    body["tools"]
+        .as_array()
+        .is_some_and(|t| t.iter().any(|t| t["function"]["name"] == name))
+}
+
+/// A new workspace folder for the chat self-test, beside the executable (outside AppData and
+/// the temp folder, so the folder rules accept it), holding [`NOTE_FILE`].
+fn make_workspace(root: &Path) -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("no executable path: {e}"))?;
+    let parent = exe.parent().ok_or("the executable has no folder")?;
+    let name = root
+        .file_name()
+        .map(|n| {
+            n.to_string_lossy()
+                .replace("observatory-selftest-", WORKSPACE_PREFIX)
+        })
+        .ok_or("the self-test folder has no name")?;
+    let ws = parent.join(name);
+    std::fs::create_dir_all(&ws).map_err(|e| format!("could not create {}: {e}", ws.display()))?;
+    std::fs::write(ws.join(NOTE_FILE), NOTE_TEXT)
+        .map_err(|e| format!("could not write the workspace note: {e}"))?;
+    std::fs::write(root.join(WORKSPACE_NOTE), ws.to_string_lossy().as_bytes())
+        .map_err(|e| format!("could not record the workspace: {e}"))?;
+    Ok(ws)
+}
+
 fn start_fake() -> FakeOllama {
     FakeOllama::start(|req, s| match req.path.as_str() {
         "/api/version" => json_reply(s, 200, &json!({ "version": "0.0.0-selftest" })),
@@ -67,14 +112,16 @@ fn start_fake() -> FakeOllama {
             &show_reply_with(&["completion", "thinking", "tools"]),
         ),
         "/api/ps" => json_reply(s, 200, &json!({ "models": [] })),
-        // First it loads a skill (the tool loop), then it answers.
-        "/api/chat"
-            if req.body.get("tools").is_some()
-                && !req.body["messages"]
-                    .as_array()
-                    .is_some_and(|m| m.iter().any(|m| m["role"] == "tool")) =>
-        {
+        // First it loads a skill (the tool loop); when the file tools are offered (the chat
+        // self-test's Coding profile) it then reads the workspace note; then it answers.
+        "/api/chat" if req.body.get("tools").is_some() && tool_results(&req.body) == 0 => {
             stream_lines(s, &[tool_call_line("load_skill", json!({ "name": SKILL }))]);
+        }
+        "/api/chat" if tool_results(&req.body) == 1 && offers(&req.body, "read_file") => {
+            stream_lines(
+                s,
+                &[tool_call_line("read_file", json!({ "path": NOTE_FILE }))],
+            );
         }
         "/api/chat" => {
             let pause = || std::thread::sleep(Duration::from_millis(30));
@@ -111,6 +158,8 @@ pub fn scratch_root() -> PathBuf {
 pub struct ChatSelfTest {
     pub root: PathBuf,
     pub data_dir: PathBuf,
+    /// The chat self-test's allowed workspace folder (deleted with the root by [`remove_root`]).
+    pub workspace: Option<PathBuf>,
     pub client: OllamaClient,
     /// Counts any network request a preview manages to make (see `diag/selftest_preview.rs`).
     pub canary: Canary,
@@ -118,17 +167,35 @@ pub struct ChatSelfTest {
 }
 
 impl ChatSelfTest {
-    /// Creates the temporary folder and starts the fake Ollama.
-    pub fn start() -> Result<Self, String> {
+    /// Creates the temporary folder and starts the fake Ollama. The chat self-test (`chat`) also
+    /// gets a workspace folder and settings of an existing Developer-mode owner (`mode`
+    /// developer plus that folder), so its lookup goes through the permission engine end to end
+    /// via the old-settings mapping (Coding profile, Read in the workspace).
+    pub fn start(chat: bool) -> Result<Self, String> {
         let root = scratch_root();
         let data_dir = crate::paths::selftest_data(&root);
         std::fs::create_dir_all(&data_dir)
             .map_err(|e| format!("could not create {}: {e}", data_dir.display()))?;
+        let workspace = if chat {
+            let ws = make_workspace(&root)?;
+            let allowed = crate::dev::policy::check_folder_to_allow(&ws.to_string_lossy())
+                .map_err(|e| format!("the self-test workspace is refused: {e}"))?;
+            let settings = json!({ "mode": "developer", "allowedFolders": [allowed] });
+            std::fs::write(
+                crate::paths::AppPaths::under(&data_dir).settings,
+                settings.to_string(),
+            )
+            .map_err(|e| format!("could not write the self-test settings: {e}"))?;
+            Some(PathBuf::from(allowed))
+        } else {
+            None
+        };
         let fake = start_fake();
         let client = OllamaClient::new(fake.addr).map_err(|e| e.message)?;
         Ok(Self {
             root,
             data_dir,
+            workspace,
             client,
             canary: Canary::start()?,
             _fake: fake,
@@ -237,16 +304,59 @@ impl ChatSelfTest {
         }
         let request = &reply["request"];
         let rounds = request["rounds"].as_array().map_or(0, Vec::len);
-        if rounds != 2 || request["rounds"][0]["toolsOffered"] != json!(["load_skill"]) {
+        let offered = &request["rounds"][0]["toolsOffered"];
+        let offers = |t: &str| offered.as_array().is_some_and(|a| a.iter().any(|x| x == t));
+        if rounds != 3 || !offers("load_skill") || !offers("read_file") {
             problems.push(format!(
-                "the stored request record has {rounds} rounds, not 2"
+                "the stored request record has {rounds} rounds, not 3, offering {offered}"
             ));
         }
+        self.verify_lookup(&reply, problems);
         if !request["system"]["text"]
             .as_str()
             .is_some_and(|t| t.contains("## Skill list"))
         {
             problems.push("the stored request record lacks the system prompt".to_owned());
+        }
+    }
+
+    /// The Developer-mode lookup, end to end through the permission engine: the stored lookup
+    /// read the workspace note, and "What was sent" records each decision (the skill allowed by
+    /// the skill rule, the read allowed by the Coding profile within the workspace).
+    fn verify_lookup(&self, reply: &serde_json::Value, problems: &mut Vec<String>) {
+        let lookup = &reply["lookups"][0];
+        if lookup["tool"] != "read_file"
+            || lookup["ok"] != true
+            || !lookup["output"]
+                .as_str()
+                .is_some_and(|o| o.contains(NOTE_TEXT))
+        {
+            problems.push(format!(
+                "the stored reply does not record the workspace lookup: tool {} ok {}",
+                lookup["tool"], lookup["ok"]
+            ));
+        }
+        let decisions: Vec<&serde_json::Value> = reply["request"]["rounds"]
+            .as_array()
+            .map(|r| {
+                r.iter()
+                    .filter_map(|x| x["permissions"].as_array())
+                    .flatten()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let find = |tool: &str| decisions.iter().find(|d| d["tool"] == tool);
+        match find("load_skill") {
+            Some(d) if d["decision"] == "allow" && d["rule"] == "skill" => {}
+            other => problems.push(format!("the skill's permission decision is {other:?}")),
+        }
+        match find("read_file") {
+            Some(d)
+                if d["decision"] == "allow"
+                    && d["rule"] == "profile"
+                    && d["profile"] == "coding"
+                    && d["capability"] == "read" => {}
+            other => problems.push(format!("the lookup's permission decision is {other:?}")),
         }
     }
 
@@ -266,10 +376,28 @@ impl ChatSelfTest {
             problems.push("the log has no completed chat turn".to_owned());
         }
         selftest_preview::verify_log(&text, problems);
-        for secret in [PROMPT, THINKING, "Hello from the self-test", "fn main"] {
+        if !lines.iter().any(|l| {
+            l.contains("permissions decision:")
+                && l.contains("tool=read_file")
+                && l.contains("decision=allow")
+        }) {
+            problems.push("the log has no permission decision for the lookup".to_owned());
+        }
+        for secret in [
+            PROMPT,
+            THINKING,
+            "Hello from the self-test",
+            "fn main",
+            NOTE_TEXT,
+        ] {
             if text.contains(secret) {
                 problems.push(format!("the log contains message text: {secret:?}"));
             }
+        }
+        if let Some(ws) = &self.workspace
+            && text.contains(&*ws.to_string_lossy())
+        {
+            problems.push("the log contains the workspace folder's path".to_owned());
         }
         lines
     }
@@ -331,6 +459,17 @@ fn longest_base64_run(text: &str) -> usize {
 
 /// Deletes the temporary folder, retrying briefly because the WebView may still hold files.
 pub fn remove_root(root: &Path) {
+    // The chat self-test's workspace folder lives beside the executable; delete it only when
+    // the recorded path really is one of ours.
+    if let Ok(ws) = std::fs::read_to_string(root.join(WORKSPACE_NOTE)) {
+        let ws = PathBuf::from(ws.trim());
+        let ours = ws
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with(WORKSPACE_PREFIX));
+        if ours && ws.join(NOTE_FILE).is_file() {
+            let _ = std::fs::remove_dir_all(&ws);
+        }
+    }
     for _ in 0..10 {
         if std::fs::remove_dir_all(root).is_ok() || !root.exists() {
             return;
@@ -348,7 +487,8 @@ mod tests {
     /// are new folders under the system temp folder, and the Ollama it talks to is the fake.
     #[test]
     fn the_self_test_environment_is_a_fresh_temporary_folder_with_the_fake_ollama() {
-        let env = ChatSelfTest::start().unwrap();
+        let env = ChatSelfTest::start(false).unwrap();
+        assert!(env.workspace.is_none());
         let temp = std::env::temp_dir();
         assert!(env.root.starts_with(&temp), "{}", env.root.display());
         assert!(env.data_dir.starts_with(&env.root));
@@ -365,10 +505,40 @@ mod tests {
         let models = env.client.list_models().unwrap();
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].name, MODEL);
-        let other = ChatSelfTest::start().unwrap();
+        let other = ChatSelfTest::start(false).unwrap();
         assert_ne!(other.root, env.root, "every run has its own folder");
         remove_root(&env.root);
         remove_root(&other.root);
         assert!(!env.root.exists());
+    }
+
+    /// The chat self-test is an existing Developer-mode owner: its settings map onto the Coding
+    /// profile with Read in one workspace folder (outside the temp folder), and `remove_root`
+    /// deletes that folder too.
+    #[test]
+    fn the_chat_self_test_seeds_a_developer_workspace_that_maps_to_coding() {
+        let env = ChatSelfTest::start(true).unwrap();
+        let ws = env.workspace.clone().unwrap();
+        assert!(ws.join(NOTE_FILE).is_file());
+        assert!(!ws.starts_with(std::env::temp_dir()));
+        let settings = observatory_chats::SettingsStore::open(&env.data_dir)
+            .unwrap()
+            .get()
+            .unwrap();
+        let state = crate::permissions::engine::PermissionEngine::new(std::sync::Arc::new(
+            crate::permissions::confirm::NoDialog,
+        ))
+        .state_for(None, Some(&settings));
+        assert_eq!(
+            state.profile,
+            Some(crate::permissions::model::ProfileId::Coding)
+        );
+        assert_eq!(state.workspace.len(), 1, "{:?}", state.workspace);
+        remove_root(&env.root);
+        assert!(!env.root.exists());
+        assert!(
+            !ws.exists(),
+            "the workspace folder is deleted with the root"
+        );
     }
 }

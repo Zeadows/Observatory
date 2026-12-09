@@ -38,6 +38,7 @@ impl Case {
             None,
             &self.fallback.0,
             no_picker(),
+            Arc::new(crate::permissions::confirm::NoDialog),
         )
         .expect("a log somewhere")
     }
@@ -113,6 +114,7 @@ fn a_data_folder_that_cannot_be_created_is_fatal() {
         None,
         &case.fallback.0,
         no_picker(),
+        Arc::new(crate::permissions::confirm::NoDialog),
     )
     .unwrap();
     let fatal = started.status.fatal.expect("fatal");
@@ -131,6 +133,7 @@ fn no_data_folder_from_windows_is_fatal() {
         None,
         &case.fallback.0,
         no_picker(),
+        Arc::new(crate::permissions::confirm::NoDialog),
     )
     .unwrap();
     let fatal = started.status.fatal.expect("fatal");

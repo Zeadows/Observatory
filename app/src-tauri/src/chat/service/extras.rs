@@ -169,6 +169,8 @@ impl ChatService {
             return Err("Stop the running reply first".to_owned());
         }
         let deleted = self.trash.move_all(&self.store, &self.uploads)?;
+        // S2b: session permissions die with the chats (a restored chat starts from the default).
+        self.permissions.forget_all_chats();
         Ok(json!({ "deleted": deleted, "trashed": true }))
     }
 

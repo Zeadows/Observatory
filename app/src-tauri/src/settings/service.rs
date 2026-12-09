@@ -97,8 +97,6 @@ pub struct Setup {
     pub folders: Vec<String>,
     /// Lookups per reply (Developer mode).
     pub max_lookups: u64,
-    /// Observatory's "Ask before each lookup": each lookup waits for Allow or Deny.
-    pub ask_lookups: bool,
     /// The settings the reply was set up from (skills read their switches here).
     pub settings: Settings,
 }
@@ -125,7 +123,6 @@ pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
         developer: settings.mode() == "developer" && !folders.is_empty() && details.tools,
         folders,
         max_lookups: settings.max_lookups(),
-        ask_lookups: settings.ask_before_lookup(),
         settings: settings.clone(),
         system_prompt: settings.system_prompt().trim().to_owned(),
         think: prefs.think,
@@ -449,9 +446,16 @@ impl SettingsService {
             self.client.model_details(&name).map_err(|e| e.message)?;
             changes.push(("model", name.into()));
         }
+        // S2b (03 F4): this command may only keep or lower permissions. Checked against the
+        // file inside the update, so nothing can slip in between the check and the write.
+        let mut refused: Result<(), String> = Ok(());
         let settings = self
             .store
             .update(|s| {
+                refused = crate::permissions::service::refuse_raise_in_settings(s, body);
+                if refused.is_err() {
+                    return;
+                }
                 for (key, value) in changes {
                     s.set(key, value);
                 }
@@ -465,6 +469,7 @@ impl SettingsService {
                 }
             })
             .map_err(store_error)?;
+        refused?;
         Ok(public(&settings))
     }
 

@@ -271,8 +271,8 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .chat-head-tools { margin-left: auto; display: flex; align-items: center; gap: var(--s2); flex: none; }
 /* A narrow conversation (pages/chat.js sets these from its own width): fewer labels. The model
    picker then lists names only; size and quantization stay in its tooltip. */
-.chat-main.is-compact .mode-switch .mode-label, .chat-main.is-compact .think-chip span { display: none; }
-.chat-main.is-compact .mode-switch button { padding: 3px 7px; }
+.chat-main.is-compact .perm-chip .perm-label, .chat-main.is-compact .think-chip span { display: none; }
+.chat-main.is-compact .perm-chip { padding: 3px 7px; }
 .chat-main.is-compact .think-chip { padding: 0 7px; }
 .chat-main.is-compact .model-picker select { min-width: 0; max-width: 190px; }
 .chat-main.is-compact .composer-keys { display: none; }

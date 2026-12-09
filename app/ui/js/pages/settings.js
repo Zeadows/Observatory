@@ -24,6 +24,7 @@ import { buildSkillsTab } from '../settings/skillstab.js';
 import { buildDevTab } from '../settings/devtab.js';
 import { buildUiTab } from '../settings/uitab.js';
 import { buildAskCard } from '../settings/askcard.js';
+import { buildPermRulesCard } from '../settings/permrules.js';
 import { buildChatData } from '../settings/chatdata.js';
 import { buildDataHealth } from '../settings/datahealth.js';
 import { buildBackup } from '../settings/backup.js';
@@ -149,6 +150,7 @@ export function startSettings(settings) {
     details: () => details.get(current()?.model) ?? null,
   });
   const askCard = buildAskCard(panels.get('developer'), settings);
+  const rulesCard = buildPermRulesCard(panels.get('developer'), settings);
   // ---- Interface (its own module): theme, text, keys, reasoning, shortcuts ------------------
   const openTab = (id, then) => {
     showTab(id);
@@ -696,6 +698,7 @@ export function startSettings(settings) {
     syncPrompt();
     uiTab.sync();
     askCard.sync();
+    rulesCard.sync();
     syncModelPanel();
     if (active && tab === 'model' && aboutFor !== s?.model) syncAbout();
     syncGeneration();

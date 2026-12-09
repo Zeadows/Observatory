@@ -23,6 +23,7 @@ use crate::data::safety::{Safety, Stores};
 use crate::data::usage::UsageService;
 use crate::lifecycle::lock::{DataLock, LockError};
 use crate::paths::AppPaths;
+use crate::permissions::confirm::Confirmer;
 use crate::settings::bridge::SettingsState;
 use crate::side_chat::bridge::SideChatState;
 use observatory_chats::SettingsStore;
@@ -333,6 +334,7 @@ impl Services {
         logger: &Arc<Logger>,
         home: Option<PathBuf>,
         picker: Arc<dyn FolderPicker>,
+        confirmer: Arc<dyn Confirmer>,
     ) -> Result<Self, Fault> {
         let failed = |e: String| {
             Fault::new(
@@ -352,6 +354,7 @@ impl Services {
             Arc::clone(logger),
             Arc::clone(&picker),
             Arc::clone(&chosen),
+            confirmer,
         )
         .map_err(failed)?;
         // S3: one chat store, upload store and trash, shared by chat, import and backup.
@@ -372,7 +375,8 @@ impl Services {
                 picker,
                 Arc::clone(&chosen),
             )
-            .with_logger(Arc::clone(logger)),
+            .with_logger(Arc::clone(logger))
+            .with_permissions(service.permissions()),
         );
         let settings_state = SettingsState::new(Arc::clone(&settings), client.clone());
         let side = SideChatState::open(
@@ -419,6 +423,7 @@ pub fn start(
     home: Option<PathBuf>,
     fallback: &Path,
     picker: Arc<dyn FolderPicker>,
+    confirmer: Arc<dyn Confirmer>,
 ) -> Result<Started, Fault> {
     let mut status = StartupStatus::default();
     let paths = match data_dir {
@@ -477,7 +482,7 @@ pub fn start(
     }
     status.warnings.extend(check_settings(&paths.settings));
     let services = if status.fatal.is_none() {
-        match Services::open(&paths, client, &logger, home, picker) {
+        match Services::open(&paths, client, &logger, home, picker, confirmer) {
             Ok(s) => Some(s),
             Err(fault) => {
                 status.fatal = Some(fault);

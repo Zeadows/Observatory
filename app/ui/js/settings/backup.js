@@ -15,6 +15,7 @@ import { errorText } from '../chat/chatfmt.js';
 import {
   backupDoneText, storeRows, chatChanges, restoreHeadline, restoreChangesAnything, pendingText, whenText,
   keptAside,
+  permissionChanges,
 } from './backupfmt.js';
 
 /** Adds the card to the Data panel. Returns { refresh() } (called when the tab is shown). */
@@ -116,6 +117,15 @@ export function buildBackup(panel, api) {
       d.append(ul);
       parts.push(d);
     }
+    for (const g of permissionChanges(r)) {
+      const d = el('details', `import-files${g.raise ? ' is-raise' : ''}`);
+      d.open = g.raise;
+      d.append(el('summary', '', g.heading));
+      const ul = el('ul', 'backup-titles');
+      for (const t of g.items) ul.append(el('li', '', t));
+      d.append(ul);
+      parts.push(d);
+    }
     const kept = keptAside(r);
     if (kept) {
       const d = el('details', 'import-files');
@@ -173,6 +183,7 @@ export function buildBackup(panel, api) {
       report.hidden = true;
       renderPending();
       toast('The restore is ready. It is applied the next time Observatory starts.');
+      if (p?.permissionsNote) toast(p.permissionsNote, { timeout: 9000 });
     } catch (err) {
       showNote(restoreProblem, errorText(err), 'error');
     }

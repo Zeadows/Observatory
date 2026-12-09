@@ -4,8 +4,14 @@
 //! resolves the wait. A denied lookup is never run and the model gets a refusal as the tool's
 //! output, as LOCAL words refusals ("Refused: …").
 //!
-//! The wait ends on the first of: an answer, Stop (the turn's cancel token), or
-//! [`ASK_TIMEOUT`] (then it counts as denied). A page reload loses the stream but not the
+//! The wait ends on the first of: an answer, Stop (the turn's cancel token), a revocation
+//! (the permission engine no longer allows the call; checked every second), or
+//! [`ASK_TIMEOUT`] (then it counts as denied).
+//!
+//! Since S2b the card has scopes ([`Answer`]): Allow once, Allow for this chat (a session
+//! approval in the permission engine, bound to the chat, capability, folders and tool) and
+//! Always for this folder (a saved rule, only after a native confirmation; only when the call
+//! touches exactly one folder). The asking event names the profile and the folders. A page reload loses the stream but not the
 //! wait: `chat_get` reports the waiting lookup under `asking`, so the reopened chat can show
 //! the card again and answer it.
 
@@ -23,10 +29,72 @@ use std::time::{Duration, Instant};
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// How often a waiting lookup checks for Stop.
 const POLL: Duration = Duration::from_millis(100);
+/// How often a waiting lookup checks that it is still permitted (re-reads the settings).
+const RECHECK: Duration = Duration::from_secs(1);
+
+/// The card's scope block: the profile, the capability, the folders, whether "Always for this
+/// folder" can be offered (exactly one folder) and the rule that asked.
+fn scope_json(scope: &AskScope) -> Value {
+    json!({
+        "profile": scope.profile,
+        "capability": scope.capability,
+        "folders": scope.folders,
+        "canAlways": scope.folders.len() == 1,
+        "rule": scope.rule,
+    })
+}
 
 pub const DENIED: &str = "Refused: the user did not allow this lookup, so it was not run. Answer with what you have, or ask the user.";
 pub const TIMED_OUT: &str = "Refused: nobody allowed this lookup within 5 minutes, so it was not run. Answer with what you have.";
 pub const STOPPED: &str = "Refused: the reply was stopped while this lookup waited for the user.";
+
+pub const REVOKED: &str = "Refused: permission for this lookup was withdrawn while it waited, so it was not run. Answer with what you have.";
+
+/// The owner's answer to a waiting lookup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Deny,
+    /// Allow this call only.
+    Once,
+    /// Allow this tool in these folders for the rest of the session, in this chat.
+    Chat,
+    /// A saved "always" rule was confirmed natively for this tool and folder.
+    Always,
+}
+
+impl Answer {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Deny => "deny",
+            Self::Once => "once",
+            Self::Chat => "chat",
+            Self::Always => "always",
+        }
+    }
+
+    /// The page's `scope` (`once`, `chat`, `always`), with `allow: false` meaning Deny.
+    pub fn from_page(allow: bool, scope: Option<&str>) -> Result<Self, String> {
+        if !allow {
+            return Ok(Self::Deny);
+        }
+        match scope.unwrap_or("once") {
+            "once" => Ok(Self::Once),
+            "chat" => Ok(Self::Chat),
+            "always" => Ok(Self::Always),
+            other => Err(format!("Unknown answer scope: {other}")),
+        }
+    }
+}
+
+/// Where a waiting lookup reaches: shown on the card, and what "for this chat" and "always"
+/// are bound to.
+#[derive(Clone, Debug, Default)]
+pub struct AskScope {
+    pub profile: String,
+    pub capability: String,
+    pub folders: Vec<String>,
+    pub rule: String,
+}
 
 /// One lookup waiting for an answer.
 pub struct PendingAsk {
@@ -34,7 +102,8 @@ pub struct PendingAsk {
     tool: String,
     args: Value,
     asked_at: String,
-    answer: Sender<bool>,
+    scope: AskScope,
+    answer: Sender<Answer>,
 }
 
 /// Waiting lookups by chat id (one turn per chat, so at most one each).
@@ -46,6 +115,7 @@ fn lock(asks: &Asks) -> MutexGuard<'_, HashMap<String, PendingAsk>> {
 }
 
 /// Why a lookup was not run: the chip's summary and what the model is told.
+#[derive(Debug)]
 pub struct Refusal {
     pub summary: &'static str,
     pub output: &'static str,
@@ -73,16 +143,21 @@ impl ChatService {
         self
     }
 
-    /// Asks the page whether this lookup may run and waits. `None` = allowed.
+    /// Asks the page whether this lookup may run and waits. `Ok(answer)` = allowed with that
+    /// scope. `still_allowed` is asked about once a second: when it says no (the profile or
+    /// folders changed), the wait ends as a refusal.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn ask_lookup(
         &self,
         chat_id: &str,
         lookup_id: &str,
         tool: &str,
         args: &Value,
+        scope: &AskScope,
         cancel: &CancelToken,
         sink: &mut Sink,
-    ) -> Option<Refusal> {
+        still_allowed: &dyn Fn() -> bool,
+    ) -> Result<Answer, Refusal> {
         let (tx, rx) = mpsc::channel();
         let asked_at = now_iso();
         lock(&self.asks).insert(
@@ -92,6 +167,7 @@ impl ChatService {
                 tool: tool.to_owned(),
                 args: args.clone(),
                 asked_at: asked_at.clone(),
+                scope: scope.clone(),
                 answer: tx,
             },
         );
@@ -102,31 +178,42 @@ impl ChatService {
         asking.insert("status", "asking");
         asking.insert("askedAt", asked_at.as_str());
         asking.insert("timeoutSecs", self.ask_timeout.as_secs());
+        asking.insert("scope", JsonValue::from(scope_json(scope)));
         sink(json!({ "type": "lookup", "lookup": record_json(&asking) }));
 
         let deadline = Instant::now() + self.ask_timeout;
+        let mut next_check = Instant::now() + RECHECK;
         let outcome = loop {
             if cancel.is_cancelled() {
-                break Some(Refusal {
+                break Err(Refusal {
                     summary: "Stopped while waiting for your answer",
                     output: STOPPED,
                 });
             }
+            if Instant::now() >= next_check {
+                next_check = Instant::now() + RECHECK;
+                if !still_allowed() {
+                    break Err(Refusal {
+                        summary: "Not run: permission withdrawn while it waited",
+                        output: REVOKED,
+                    });
+                }
+            }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                break Some(Refusal {
+                break Err(Refusal {
                     summary: "Not run: no answer within 5 minutes",
                     output: TIMED_OUT,
                 });
             }
             match rx.recv_timeout(left.min(POLL)) {
-                Ok(true) => break None,
-                Ok(false) | Err(RecvTimeoutError::Disconnected) => {
-                    break Some(Refusal {
+                Ok(Answer::Deny) | Err(RecvTimeoutError::Disconnected) => {
+                    break Err(Refusal {
                         summary: "Not run: you chose Deny",
                         output: DENIED,
                     });
                 }
+                Ok(answer) => break Ok(answer),
                 Err(RecvTimeoutError::Timeout) => {}
             }
         };
@@ -137,13 +224,26 @@ impl ChatService {
         outcome
     }
 
-    /// The page's Allow (`true`) or Deny (`false`) for a waiting lookup. `false` when nothing
-    /// with that id is waiting (already answered, timed out or stopped).
+    /// The page's Allow (`true`) or Deny (`false`) for a waiting lookup, as Allow once.
+    /// `false` when nothing with that id is waiting (already answered, timed out or stopped).
+    #[cfg(test)]
     pub fn answer_lookup(
         &self,
         chat_id: &str,
         lookup_id: &str,
         allow: bool,
+    ) -> Result<bool, String> {
+        self.answer_lookup_scoped(chat_id, lookup_id, Answer::from_page(allow, None)?)
+    }
+
+    /// [`Self::answer_lookup`] with a scope. "Allow for this chat" records a session approval;
+    /// "Always for this folder" first shows the native confirmation and saves the rule (an
+    /// error, with the lookup still waiting, when it was not confirmed).
+    pub fn answer_lookup_scoped(
+        &self,
+        chat_id: &str,
+        lookup_id: &str,
+        answer: Answer,
     ) -> Result<bool, String> {
         if !is_valid_chat_id(chat_id) {
             return Err("Invalid chat id".to_owned());
@@ -151,11 +251,39 @@ impl ChatService {
         if !is_valid_message_id(lookup_id) {
             return Err("Invalid lookup id".to_owned());
         }
+        let (tool, scope) = {
+            let asks = lock(&self.asks);
+            let Some(pending) = asks.get(chat_id).filter(|p| p.lookup_id == lookup_id) else {
+                return Ok(false);
+            };
+            (pending.tool.clone(), pending.scope.clone())
+        };
+        match answer {
+            Answer::Always => {
+                let [folder] = scope.folders.as_slice() else {
+                    return Err("“Always” works for a lookup in one folder. Choose Allow once or Allow for this chat.".to_owned());
+                };
+                // Outside the lock: the dialog waits for the owner.
+                crate::permissions::service::save_always(
+                    &self.permissions,
+                    &self.settings,
+                    &tool,
+                    folder,
+                )?;
+            }
+            Answer::Chat => self.permissions.approve_for_chat(
+                chat_id,
+                crate::permissions::model::Capability::Read,
+                &tool,
+                &scope.folders,
+            ),
+            Answer::Once | Answer::Deny => {}
+        }
         let mut asks = lock(&self.asks);
         let Some(pending) = asks.get(chat_id).filter(|p| p.lookup_id == lookup_id) else {
             return Ok(false);
         };
-        let sent = pending.answer.send(allow).is_ok();
+        let sent = pending.answer.send(answer).is_ok();
         asks.remove(chat_id);
         Ok(sent)
     }
@@ -170,6 +298,7 @@ impl ChatService {
                 "status": "asking",
                 "askedAt": p.asked_at,
                 "timeoutSecs": self.ask_timeout.as_secs(),
+                "scope": scope_json(&p.scope),
             })
         })
     }

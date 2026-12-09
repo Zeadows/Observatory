@@ -15,10 +15,12 @@ use tauri::ipc::Response;
 
 const TASK: &str = "The task failed";
 
+/// A new workspace folder widens what the model may read, so it needs the owner's native
+/// confirmation first (S2b, 03 F4); a folder already listed adds nothing and asks nothing.
 #[tauri::command]
 pub async fn dev_folder_add(state: State<'_, ChatState>, folder: Value) -> Result<Value, String> {
     off_main(state.service(), "dev_folder_add", TASK, move |c| {
-        dev_service::folder_add(&c.settings_store(), &folder)
+        crate::permissions::service::add_folder(&c.permissions(), &c.settings_store(), &folder)
     })
     .await
 }
@@ -34,6 +36,12 @@ pub async fn dev_folder_remove(
     .await
 }
 
+// S2b (review F12): `dev_browse`, `dev_attach` and `dev_pdf_bytes` do not check the chat's
+// profile, on purpose. They are owner-driven UI actions ("Attach from folders"), not model
+// tools: no model output can call them, and what they return goes into the composer as an
+// attachment the owner sees and sends (it reaches the model only as a normal attachment, the
+// same as a file dropped in). They stay inside the workspace folders with the same checked,
+// link-refusing reads as the tools. The permission engine governs what the MODEL may run.
 #[tauri::command]
 pub async fn dev_browse(
     state: State<'_, ChatState>,

@@ -92,6 +92,23 @@ export function keptAside(report) {
   };
 }
 
+/**
+ * S2b: what the restore would change in what the model may do, as groups { heading, items,
+ * raise }. Broader settings need a confirmation when the restore is prepared; without it
+ * your current permission settings are kept.
+ */
+export function permissionChanges(report) {
+  const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+  const raises = list(report?.permissions?.raises);
+  const lowers = list(report?.permissions?.lowers);
+  const out = [];
+  if (raises.length) {
+    out.push({ heading: `${plural(raises.length, 'permission change')} would give the model more access: you’ll be asked to confirm, or your current ones are kept`, items: raises, raise: true });
+  }
+  if (lowers.length) out.push({ heading: `${plural(lowers.length, 'permission change')} would give the model less access`, items: lowers, raise: false });
+  return out;
+}
+
 /** The headline of a restore check. */
 export function restoreHeadline(report) {
   const kind = {
@@ -111,7 +128,8 @@ export function restoreChangesAnything(report) {
 /** The banner text while a restore waits for the next start. */
 export function pendingText(p) {
   if (!p) return '';
-  return `A restore is ready: the backup from ${whenText(p.createdAt)} (${plural(p.files, 'file')}) replaces your data the next time Observatory starts. Your current data is backed up automatically first. Close and reopen Observatory to apply it.`;
+  const keep = p.keepPermissions === true ? ' Your current permission settings are kept.' : '';
+  return `A restore is ready: the backup from ${whenText(p.createdAt)} (${plural(p.files, 'file')}) replaces your data the next time Observatory starts. Your current data is backed up automatically first.${keep} Close and reopen Observatory to apply it.`;
 }
 
 // ---- the trash --------------------------------------------------------------------------

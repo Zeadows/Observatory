@@ -92,6 +92,18 @@ export function settingsApi(tauri) {
     devAttach: (file) => invoke('dev_attach', { file }),
     /** A PDF's bytes (ArrayBuffer), for the page to read its text. */
     devPdfBytes: (path) => invoke('dev_pdf_bytes', { path }),
+    // ---- permissions (S2b; the contract's "Stage S2b" section) ----
+    /** The permission state for a chat (null = the next new chat); `settings` inside to adopt. */
+    permissions: (chatId) => invoke('permissions_get', { chatId: chatId ?? null }),
+    /** `target` 'chat' or 'default'. Raising shows a native confirmation first (Rust). */
+    permissionSetProfile: (chatId, profile, target) =>
+      invoke('permission_set_profile', { chatId: chatId ?? null, profile, target }),
+    /** "Ask before each lookup"; turning it off is a raise (native confirmation). */
+    permissionSetAsk: (ask, chatId) => invoke('permission_set_ask', { ask, chatId: chatId ?? null }),
+    /** Removes one saved "always" rule (as listed in `rules`). */
+    permissionRuleRemove: (rule, chatId) => invoke('permission_rule_remove', { rule, chatId: chatId ?? null }),
+    /** Removes every saved rule. */
+    permissionRulesReset: (chatId) => invoke('permission_rules_reset', { chatId: chatId ?? null }),
     /** Deletes every chat; `confirm` must be "DELETE ALL". { deleted }. */
     chatsDeleteAll: (confirm) => invoke('chats_delete_all', { confirm }),
     /** S1a: chat files the list left out. { folder, damagedFolder, files: [{file, reason, bytes, modified}] }. */
