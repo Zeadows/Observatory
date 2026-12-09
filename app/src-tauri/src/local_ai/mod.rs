@@ -20,6 +20,9 @@ use observatory_ollama::OllamaClient;
 use std::sync::Arc;
 use supervisor::{Launch, LaunchSpec, OnChange, Supervisor, Timing};
 
+/// The file in the logs folder that `ollama serve`'s output goes to when Observatory starts it.
+pub const OUTPUT_FILE: &str = "ollama-serve.log";
+
 /// Where the self-tests look instead of the real machine: empty folders in their temporary
 /// root, and no `PATH` or `OLLAMA_MODELS`.
 pub fn selftest_env(root: &std::path::Path) -> detect::Env {
@@ -46,8 +49,11 @@ pub fn build(
         Launch::Disabled("The self-test never starts Ollama.")
     } else {
         let find_env = env.clone();
+        // Ollama's output goes to a file beside the app log (never to pipes; see supervisor.rs).
+        let output = crate::applog::global().map(|l| l.dir().join(OUTPUT_FILE));
         Launch::Find(Box::new(move || {
-            detect::find_ollama(&find_env).map(|f| LaunchSpec::ollama_serve(f.exe))
+            detect::find_ollama(&find_env)
+                .map(|f| LaunchSpec::ollama_serve(f.exe).with_output(output.clone()))
         }))
     };
     let supervisor = Arc::new(Supervisor::new(

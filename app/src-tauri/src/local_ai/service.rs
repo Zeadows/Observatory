@@ -8,14 +8,16 @@
 //!   running (and its version), the models folder and its drive's free space, and other local
 //!   AI apps.
 //! - [`LocalAiService::pull`]: a download by Ollama itself (`/api/pull` on loopback), only
-//!   after the owner pressed the labelled button. The name passes `names::pull_name`; the
-//!   models folder's drive must have room for it first. One download at a time; Cancel stops it.
+//!   after the owner pressed the labelled button. The name passes `names::pull_name`. The
+//!   drive Ollama downloads to (`OLLAMA_MODELS`, else its default) must have room: checked
+//!   before it starts when the size is known (the curated list), and again as soon as Ollama
+//!   says how big the download is (every pull, so a pasted name is checked too): a download
+//!   that won't fit is stopped with the reason. One download at a time; Cancel stops it.
 
 use super::detect::{self, Env};
 use super::names;
 use super::supervisor::{Status, Supervisor};
 use crate::applog;
-use crate::paths::MODELS_FOLDER_KEY;
 use observatory_chats::SettingsStore;
 use observatory_ollama::{CancelToken, OllamaClient, PullConfig, PullOutcome, PullTally};
 use serde_json::{Value, json};
@@ -115,13 +117,7 @@ impl LocalAiService {
     }
 
     fn models_folder(&self) -> Option<detect::ModelsFolder> {
-        let setting = self
-            .settings
-            .get()
-            .ok()
-            .map(|s| crate::settings::service::folder_setting(&s, MODELS_FOLDER_KEY))
-            .unwrap_or_default();
-        detect::models_folder(&setting, &self.env)
+        detect::models_folder(&self.env)
     }
 
     /// The system check (the Ollama, disk and other-apps rows).
@@ -142,6 +138,7 @@ impl LocalAiService {
             "models": {
                 "folder": folder.as_ref().map(|f| f.path.display().to_string()),
                 "source": folder.as_ref().map(|f| f.source),
+                "drive": folder.as_ref().and_then(detect::ModelsFolder::drive),
                 "freeBytes": free,
             },
             "otherApps": detect::other_apps(&self.env),
@@ -152,7 +149,8 @@ impl LocalAiService {
     }
 
     /// Downloads `name` through Ollama. `expected_bytes` (from the curated list, when known)
-    /// is checked against the free space first. `progress` gets
+    /// is checked against the free space first; the size Ollama reports is checked as soon as
+    /// it is known, and a download that won't fit is stopped with the reason. `progress` gets
     /// `{status, completed, total}` as it goes. Returns `{outcome: "completed"|"cancelled",
     /// name}`; a failure is an error in plain words.
     pub fn pull(
@@ -162,14 +160,17 @@ impl LocalAiService {
         mut progress: impl FnMut(Value),
     ) -> Result<Value, String> {
         let name = names::pull_name(input)?;
-        if let Some(need) = expected_bytes.filter(|n| *n > 0) {
-            let free = self
-                .models_folder()
-                .and_then(|f| detect::free_bytes(&f.path));
-            if let Some(reason) = free.and_then(|free| room_for(need, free)) {
-                return Err(reason);
-            }
+        // Free space when the download starts (`None`: unknown, e.g. a network folder).
+        let free = self
+            .models_folder()
+            .and_then(|f| detect::free_bytes(&f.path));
+        if let Some(need) = expected_bytes.filter(|n| *n > 0)
+            && let Some(reason) = free.and_then(|free| room_for(need, free))
+        {
+            return Err(reason);
         }
+        let mut too_big: Option<String> = None;
+        let mut checked_total = 0u64;
         let cancel = CancelToken::new();
         {
             let mut slot = self.pull.lock().unwrap_or_else(PoisonError::into_inner);
@@ -193,6 +194,15 @@ impl LocalAiService {
             .client
             .pull_model(&name, &cancel, &self.pull_config, |p| {
                 tally.add(p);
+                // Ollama's own size, checked each time it grows (a model can have more parts).
+                let (_, total) = tally.bytes();
+                if too_big.is_none() && total > checked_total {
+                    checked_total = total;
+                    if let Some(reason) = free.and_then(|free| room_for(total, free)) {
+                        too_big = Some(reason);
+                        cancel.cancel();
+                    }
+                }
                 let changed = p.status != last_status;
                 if changed || last_sent.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) {
                     let (completed, total) = tally.bytes();
@@ -211,10 +221,13 @@ impl LocalAiService {
                 Ok(json!({"outcome": "completed", "name": name})),
                 "completed",
             ),
-            PullOutcome::Cancelled => (
-                Ok(json!({"outcome": "cancelled", "name": name})),
-                "cancelled",
-            ),
+            PullOutcome::Cancelled => match too_big {
+                Some(reason) => (Err(reason), "stopped: no room"),
+                None => (
+                    Ok(json!({"outcome": "cancelled", "name": name})),
+                    "cancelled",
+                ),
+            },
             PullOutcome::Failed(e) => (Err(e.to_string()), "failed"),
         };
         applog::event(

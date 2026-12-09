@@ -9,6 +9,11 @@
 //! - `tree`: starts a second stand-in in `silent` mode, writes its process id to
 //!   `OBS_STANDIN_PIDFILE`, then serves;
 //! - `exit`: ends at once with exit code 3;
+//! - `chatty`: serves, and writes a line to stdout and stderr every 50 ms, ending with exit
+//!   code 9 as soon as a write fails (as a program whose output pipe closed would);
+//! - `app`: plays Observatory: starts a `chatty` stand-in through a [`Supervisor`] with its
+//!   output going to `OBS_STANDIN_OUT`, writes its process id to `OBS_STANDIN_PIDFILE`, shuts
+//!   down with "stop on close" off, and exits;
 //! - `silent`: answers nothing and waits.
 
 use super::detect::{self, Env};
@@ -32,6 +37,7 @@ use std::time::{Duration, Instant};
 const MODE: &str = "OBS_STANDIN_MODE";
 const ADDR: &str = "OBS_STANDIN_ADDR";
 const PIDFILE: &str = "OBS_STANDIN_PIDFILE";
+const OUT: &str = "OBS_STANDIN_OUT";
 
 fn stand_in_command(mode: &str) -> Command {
     let mut c = Command::new(std::env::current_exe().unwrap());
@@ -93,6 +99,33 @@ fn stand_in_ollama() {
             serve_forever(&std::env::var(ADDR).unwrap());
         }
         "exit" => std::process::exit(3),
+        "chatty" => {
+            std::thread::spawn(|| {
+                use std::io::Write;
+                loop {
+                    let out = writeln!(std::io::stdout(), "level=INFO chatty line")
+                        .and_then(|()| std::io::stdout().flush());
+                    let err = writeln!(std::io::stderr(), "level=WARN chatty warning");
+                    if out.is_err() || err.is_err() {
+                        std::process::exit(9);
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            });
+            serve_forever(&std::env::var(ADDR).unwrap());
+        }
+        "app" => {
+            let addr: SocketAddr = std::env::var(ADDR).unwrap().parse().unwrap();
+            let out = PathBuf::from(std::env::var(OUT).unwrap());
+            let spec = spec("chatty", addr, None).with_output(Some(out));
+            let (sup, _) = supervisor(addr, launch_of(spec), fast());
+            sup.start();
+            assert_eq!(sup.settle(Duration::from_secs(20)).state, "on");
+            let pid = sup.child_id().unwrap();
+            std::fs::write(std::env::var(PIDFILE).unwrap(), pid.to_string()).unwrap();
+            assert_eq!(sup.shutdown(false), "left running");
+            std::process::exit(0);
+        }
         _ => std::thread::sleep(Duration::from_secs(120)),
     }
 }
@@ -389,6 +422,109 @@ fn a_crash_after_start_shows_failed() {
     sup.shutdown(true);
 }
 
+#[test]
+fn an_ollama_that_answers_after_our_start_ended_is_not_claimed_as_ours() {
+    // The fake answers only once Observatory has looked for the program, as if another Ollama
+    // took the port while ours was starting; ours ends at once (exit code 3).
+    let answering = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gate = Arc::clone(&answering);
+    let fake = FakeOllama::start(move |req, s: &mut TcpStream| {
+        match (
+            req.path.as_str(),
+            gate.load(std::sync::atomic::Ordering::SeqCst),
+        ) {
+            ("/api/version", true) => json_reply(s, 200, &json!({"version": "0.9.2"})),
+            _ => json_reply(s, 503, &json!({"error": "not yet"})),
+        }
+    });
+    let addr = fake.addr;
+    let flag = Arc::clone(&answering);
+    let exit_spec = spec("exit", free_addr(), None);
+    let launch = Launch::Find(Box::new(move || {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        Some(exit_spec.clone())
+    }));
+    let (sup, _) = supervisor(addr, launch, fast());
+    assert_eq!(sup.start().state, "starting");
+    let on = sup.settle(Duration::from_secs(20));
+    assert_eq!(on.state, "on", "{on:?}");
+    assert_eq!(on.owner, Some("outside"), "never claimed as Observatory's");
+    assert!(
+        on.note.as_deref().unwrap().contains("Another Ollama"),
+        "{on:?}"
+    );
+    assert_eq!(sup.child_id(), None);
+    assert_eq!(sup.shutdown(true), "nothing started");
+}
+
+#[test]
+fn an_ollama_left_running_at_exit_outlives_observatory_and_keeps_writing_its_log() {
+    let addr = free_addr();
+    let dir = TempDir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let pidfile = dir.0.join("ollama.pid");
+    let out = dir.0.join("logs").join("ollama-serve.log");
+    let status = stand_in_command("app")
+        .env(ADDR, addr.to_string())
+        .env(OUT, &out)
+        .env(PIDFILE, &pidfile)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .status()
+        .expect("the stand-in app");
+    assert!(status.success(), "the stand-in app: {status:?}");
+    let pid: u32 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // Observatory (the stand-in app) is gone; Ollama keeps running, answering and writing.
+    let size_then = std::fs::metadata(&out).unwrap().len();
+    std::thread::sleep(Duration::from_millis(800));
+    let alive = running(pid);
+    let answering = answers(addr);
+    let size_now = std::fs::metadata(&out).unwrap().len();
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .status();
+    wait_until("the left-running stand-in is cleaned up", || !running(pid));
+    assert!(alive, "it outlived Observatory");
+    assert!(answering, "it still answers");
+    assert!(
+        size_now > size_then,
+        "it still writes its output ({size_then} -> {size_now})"
+    );
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(text.contains("chatty line") && text.contains("chatty warning"));
+}
+
+#[test]
+fn output_goes_to_its_file_and_is_emptied_at_each_start() {
+    let addr = free_addr();
+    let dir = TempDir::new();
+    let out = dir.0.join("logs").join("ollama-serve.log");
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    std::fs::write(&out, "an old run\n").unwrap();
+    let spec = spec("chatty", addr, None).with_output(Some(out.clone()));
+    let (sup, _) = supervisor(addr, launch_of(spec), fast());
+    sup.start();
+    assert_eq!(sup.settle(Duration::from_secs(20)).state, "on");
+    wait_until("output arrives", || {
+        std::fs::read_to_string(&out).is_ok_and(|t| t.contains("chatty line"))
+    });
+    assert!(
+        !std::fs::read_to_string(&out)
+            .unwrap()
+            .contains("an old run")
+    );
+    assert_eq!(sup.stop().state, "off");
+}
+
 // ---- downloads ----
 
 fn service(fake: &FakeOllama, dir: &TempDir) -> LocalAiService {
@@ -412,12 +548,17 @@ fn service(fake: &FakeOllama, dir: &TempDir) -> LocalAiService {
 }
 
 fn pulling_ollama(finish: bool) -> FakeOllama {
+    pulling_ollama_of(finish, 400)
+}
+
+/// A fake whose `/api/pull` reports a download of `total` bytes in four steps.
+fn pulling_ollama_of(finish: bool, total: u64) -> FakeOllama {
     FakeOllama::start(move |req, s: &mut TcpStream| match req.path.as_str() {
         "/api/pull" => {
             stream_head(s);
             let _ = chunk_line(s, json!({"status": "pulling manifest"}));
             for i in 1..=4u64 {
-                let line = json!({"status": "pulling abc", "digest": format!("sha256:{}", "a".repeat(64)), "total": 400, "completed": i * 100});
+                let line = json!({"status": "pulling abc", "digest": format!("sha256:{}", "a".repeat(64)), "total": total, "completed": i * (total / 4)});
                 if chunk_line(s, line).is_err() {
                     return;
                 }
@@ -524,6 +665,25 @@ fn bad_names_and_full_drives_are_refused_before_ollama_is_asked() {
 }
 
 #[test]
+fn a_pasted_name_too_big_for_the_drive_is_stopped_once_ollama_says_its_size() {
+    // No size is known before it starts (as for a pasted name); Ollama then reports more than
+    // any drive holds.
+    let fake = pulling_ollama_of(false, u64::MAX / 4);
+    let dir = TempDir::new();
+    let svc = service(&fake, &dir);
+    let asked = Instant::now();
+    let err = svc
+        .pull("hf.co/someone/Huge-GGUF:Q8_0", None, |_| {})
+        .unwrap_err();
+    assert!(err.contains("isn't enough free space"), "{err}");
+    assert!(
+        asked.elapsed() < Duration::from_secs(3),
+        "stopped at once, not after the whole download"
+    );
+    assert!(!svc.cancel_pull(), "nothing left running");
+}
+
+#[test]
 fn room_for_keeps_a_gigabyte_spare() {
     let gb = 1_000_000_000u64;
     assert_eq!(room_for(4 * gb, 10 * gb), None);
@@ -550,6 +710,12 @@ fn the_check_reports_ollama_the_models_folder_and_no_install_button() {
     assert_eq!(check["ollama"]["version"], "0.9.1");
     assert_eq!(check["ollama"]["owner"], "outside");
     assert_eq!(check["models"]["source"], "default");
+    assert!(
+        check["models"]["drive"]
+            .as_str()
+            .is_some_and(|d| d.len() == 2 && d.ends_with(':')),
+        "{check}"
+    );
     assert!(
         check["models"]["folder"]
             .as_str()
@@ -600,28 +766,28 @@ fn ollama_is_found_in_its_install_folder_first_then_on_path() {
 }
 
 #[test]
-fn the_models_folder_follows_the_setting_then_ollama_models_then_the_default() {
+fn the_models_folder_is_where_ollama_downloads_ollama_models_then_the_default() {
     let home = PathBuf::from(r"C:\Users\someone");
     let mut env = Env {
         home: Some(home.clone()),
         ..Env::default()
     };
-    let f = detect::models_folder("", &env).unwrap();
+    let f = detect::models_folder(&env).unwrap();
     assert_eq!(
-        (f.path, f.source),
+        (f.path.clone(), f.source),
         (home.join(".ollama").join("models"), "default")
     );
+    assert_eq!(f.drive().as_deref(), Some("C:"));
     env.ollama_models = Some(r"relative\models".into());
-    assert_eq!(detect::models_folder("", &env).unwrap().source, "default");
-    env.ollama_models = Some(r"D:\models".into());
-    let f = detect::models_folder("", &env).unwrap();
+    assert_eq!(detect::models_folder(&env).unwrap().source, "default");
+    env.ollama_models = Some(r"d:\models".into());
+    let f = detect::models_folder(&env).unwrap();
     assert_eq!(
-        (f.path, f.source),
-        (PathBuf::from(r"D:\models"), "ollama-models")
+        (f.path.clone(), f.source),
+        (PathBuf::from(r"d:\models"), "ollama-models")
     );
-    let f = detect::models_folder(r" E:\mine ", &env).unwrap();
-    assert_eq!((f.path, f.source), (PathBuf::from(r"E:\mine"), "setting"));
-    assert_eq!(detect::models_folder("", &Env::default()), None);
+    assert_eq!(f.drive().as_deref(), Some("D:"));
+    assert_eq!(detect::models_folder(&Env::default()), None);
 }
 
 #[test]

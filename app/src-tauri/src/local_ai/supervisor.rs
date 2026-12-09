@@ -8,10 +8,18 @@
 //! **On** asks Ollama's `/api/version` first: if it answers, nothing is started. Otherwise the
 //! verified `ollama.exe` (see `detect.rs`) is started as `ollama serve` in a job object of its
 //! own (`observatory_core::child::spawn_tree`: no console window, killed with Observatory if it
-//! crashes), with `OLLAMA_HOST=127.0.0.1:11434` so it only ever listens on this PC, its output
-//! going to the app log under the D19 rules. A waiter then asks `/api/version` every
-//! [`Timing::poll`] until it answers ([`Timing::health_timeout`]); if the process ends first or
-//! the time runs out, the state is `failed` with the reason in plain words.
+//! crashes), with `OLLAMA_HOST=127.0.0.1:11434` so it only ever listens on this PC. Its output
+//! goes to a file of its own (`logs/ollama-serve.log`, emptied at each start), never to pipes:
+//! a pipe would close with Observatory and could end an Ollama left running at exit. A reader
+//! copies that file's warnings and errors (everything with verbose logging) to the app log
+//! under the D19 rules. A waiter then asks `/api/version` every [`Timing::poll`] until it
+//! answers ([`Timing::health_timeout`]); if the process ends first or the time runs out, the
+//! state is `failed` with the reason in plain words.
+//!
+//! **Who owns it.** `owner: "observatory"` is claimed only when the process Observatory started
+//! is still running after the answer (checked again one poll later). If it ended and another
+//! Ollama answers on the port, the state is `on` with `owner: "outside"` and a note: that one
+//! is never stopped by Observatory.
 //!
 //! **Off** first unloads every loaded model (`keep_alive: 0`, as Settings › Unload does) so the
 //! graphics card's memory is freed, then ends the process tree Observatory started. A process
@@ -27,9 +35,11 @@ use observatory_core::child::{OwnedTree, spawn_tree};
 use observatory_ollama::OllamaClient;
 use serde::Serialize;
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read};
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -39,6 +49,8 @@ pub struct LaunchSpec {
     pub exe: PathBuf,
     pub args: Vec<OsString>,
     pub env: Vec<(OsString, OsString)>,
+    /// The file its output goes to (emptied at each start); `None` discards it.
+    pub output: Option<PathBuf>,
 }
 
 impl LaunchSpec {
@@ -48,7 +60,14 @@ impl LaunchSpec {
             exe,
             args: vec!["serve".into()],
             env: vec![("OLLAMA_HOST".into(), "127.0.0.1:11434".into())],
+            output: None,
         }
+    }
+
+    /// The same, with its output going to `output`.
+    pub fn with_output(mut self, output: Option<PathBuf>) -> Self {
+        self.output = output;
+        self
     }
 }
 
@@ -128,6 +147,8 @@ pub struct Status {
 struct Inner {
     phase: Phase,
     tree: Option<OwnedTree>,
+    /// Set to end the reader of the running tree's output file.
+    tail_stop: Option<Arc<AtomicBool>>,
     reason: Option<String>,
     note: Option<String>,
     version: Option<String>,
@@ -149,6 +170,7 @@ pub struct Supervisor {
     on_change: OnChange,
 }
 
+const OUTSIDE_STARTED_NOTE: &str = "Another Ollama was already answering on its port, so Observatory's own start ended. That Ollama was started outside Observatory, so Off only unloads its models.";
 const OUTSIDE_NOTE: &str = "Models were unloaded to free memory. Ollama was started outside Observatory, so it keeps running: to quit it, right-click the Ollama icon in the notification area (beside the clock) and choose Quit Ollama.";
 const STOPPED_NOTE: &str =
     "Local AI is off: models were unloaded and the Ollama that Observatory started was stopped.";
@@ -184,14 +206,58 @@ fn log_output_line(line: &str, verbose: bool) {
     );
 }
 
-fn pipe_to_log(stream: impl Read + Send + 'static) {
+/// How often the output file is read for new lines.
+const TAIL_EVERY: Duration = Duration::from_millis(500);
+
+/// Creates (or empties) the output file and returns it for the child's stdout and stderr.
+fn open_output(path: &Path) -> std::io::Result<(Stdio, Stdio)> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let file = File::create(path)?;
+    Ok((Stdio::from(file.try_clone()?), Stdio::from(file)))
+}
+
+/// Reads new lines from the output file into the app log until `stop` is set (one last read
+/// then). The child writes the file; this only reads it, so it can end at any time.
+fn tail_to_log(path: PathBuf, stop: Arc<AtomicBool>) {
     let verbose = applog::global().is_some_and(|l| l.verbose());
     std::thread::spawn(move || {
-        for line in BufReader::new(stream).lines() {
-            let Ok(line) = line else { return };
-            log_output_line(&line, verbose);
+        let Ok(mut file) = File::open(&path) else {
+            return;
+        };
+        let mut pos = 0u64;
+        let mut pending = Vec::new();
+        loop {
+            let last = stop.load(Ordering::Acquire);
+            let mut chunk = Vec::new();
+            if file.seek(SeekFrom::Start(pos)).is_ok() && file.read_to_end(&mut chunk).is_ok() {
+                pos += chunk.len() as u64;
+                pending.extend_from_slice(&chunk);
+                while let Some(i) = pending.iter().position(|b| *b == b'\n') {
+                    let line: Vec<u8> = pending.drain(..=i).collect();
+                    log_output_line(String::from_utf8_lossy(&line).trim_end(), verbose);
+                }
+                // A very long line without an end is logged in parts.
+                if pending.len() > 64 * 1024 {
+                    log_output_line(&String::from_utf8_lossy(&pending), verbose);
+                    pending.clear();
+                }
+            }
+            if last {
+                return;
+            }
+            std::thread::sleep(TAIL_EVERY);
         }
     });
+}
+
+/// Takes the tree out of `inner` and ends the reader of its output.
+fn take_tree(inner: &mut Inner) -> Option<OwnedTree> {
+    if let Some(stop) = inner.tail_stop.take() {
+        stop.store(true, Ordering::Release);
+    }
+    inner.tree.take()
 }
 
 impl Supervisor {
@@ -203,6 +269,7 @@ impl Supervisor {
             inner: Mutex::new(Inner {
                 phase: Phase::Off,
                 tree: None,
+                tail_stop: None,
                 reason: None,
                 note: None,
                 version: None,
@@ -303,7 +370,7 @@ impl Supervisor {
         let Some(code) = inner.tree.as_mut().and_then(OwnedTree::exited) else {
             return;
         };
-        inner.tree = None;
+        take_tree(inner);
         if matches!(inner.phase, Phase::On | Phase::Starting) {
             inner.phase = Phase::Failed;
             inner.reason = Some(match code {
@@ -364,15 +431,32 @@ impl Supervisor {
             return Self::status_of(&inner);
         }
         let mut command = Command::new(&spec.exe);
-        command
-            .args(&spec.args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        command.args(&spec.args).stdin(Stdio::null());
+        let output = spec
+            .output
+            .as_deref()
+            .and_then(|path| match open_output(path) {
+                Ok((out, err)) => {
+                    command.stdout(out).stderr(err);
+                    Some(path.to_path_buf())
+                }
+                Err(e) => {
+                    applog::event(
+                        applog::Level::Warn,
+                        "local-ai",
+                        "output file not opened",
+                        &[("error", applog::text(&e))],
+                    );
+                    None
+                }
+            });
+        if output.is_none() {
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+        }
         for (k, v) in &spec.env {
             command.env(k, v);
         }
-        let mut tree = match spawn_tree(&mut command) {
+        let tree = match spawn_tree(&mut command) {
             Ok(tree) => tree,
             Err(e) => {
                 applog::event(
@@ -387,11 +471,12 @@ impl Supervisor {
                 return self.set(&mut inner, Phase::Failed);
             }
         };
-        if let Some(out) = tree.child_mut().stdout.take() {
-            pipe_to_log(out);
-        }
-        if let Some(err) = tree.child_mut().stderr.take() {
-            pipe_to_log(err);
+        // The child holds its own handles to the file; ours were closed by `Command`.
+        drop(command);
+        if let Some(path) = output {
+            let stop = Arc::new(AtomicBool::new(false));
+            tail_to_log(path, Arc::clone(&stop));
+            inner.tail_stop = Some(stop);
         }
         applog::event(
             applog::Level::Info,
@@ -421,6 +506,19 @@ impl Supervisor {
                 if inner.epoch != epoch || inner.phase != Phase::Starting {
                     return; // stopped or restarted meanwhile
                 }
+                let ended = inner.tree.as_mut().is_some_and(|t| t.exited().is_some());
+                if ended {
+                    // Ours ended. Another Ollama may have taken the port meanwhile: asked while
+                    // the state still says starting, so nobody sees a failure that isn't one.
+                    drop(inner);
+                    if self.outside_answers(epoch) {
+                        return;
+                    }
+                    inner = lock(&self.inner);
+                    if inner.epoch != epoch || inner.phase != Phase::Starting {
+                        return;
+                    }
+                }
                 self.notice_exit(&mut inner);
                 if inner.phase == Phase::Failed {
                     inner.reason = Some(match inner.reason.take() {
@@ -432,9 +530,24 @@ impl Supervisor {
                 }
             }
             if let Ok(v) = self.probe().version() {
+                // Claimed as ours only if our process is still running a moment after the
+                // answer: one that is failing to take the port ends quickly.
+                std::thread::sleep(self.timing.poll);
                 let mut inner = lock(&self.inner);
                 if inner.epoch != epoch || inner.phase != Phase::Starting {
                     return;
+                }
+                let ours = inner.tree.as_mut().is_some_and(|t| t.exited().is_none());
+                if !ours {
+                    drop(inner);
+                    if !self.outside_answers(epoch) {
+                        // Neither ours nor anyone else's: the next pass reports why.
+                        std::thread::sleep(self.timing.poll);
+                    }
+                    if lock(&self.inner).phase != Phase::Starting {
+                        return;
+                    }
+                    continue;
                 }
                 inner.version = v;
                 applog::event(applog::Level::Info, "local-ai", "ollama answered", &[]);
@@ -446,7 +559,7 @@ impl Supervisor {
                 if inner.epoch != epoch || inner.phase != Phase::Starting {
                     return;
                 }
-                if let Some(mut tree) = inner.tree.take() {
+                if let Some(mut tree) = take_tree(&mut inner) {
                     tree.terminate(self.timing.stop_wait);
                 }
                 let secs = self.timing.health_timeout.as_secs();
@@ -459,6 +572,32 @@ impl Supervisor {
             }
             std::thread::sleep(self.timing.poll);
         }
+    }
+
+    /// After Observatory's own start ended: if another Ollama answers now, the state is `on`,
+    /// owned outside, with a note (and the start's process is gone). Returns whether it did.
+    fn outside_answers(&self, epoch: u64) -> bool {
+        let Ok(v) = self.probe().version() else {
+            return false;
+        };
+        let mut inner = lock(&self.inner);
+        if inner.epoch != epoch {
+            return true; // stopped or restarted meanwhile: nothing more to do here
+        }
+        if let Some(mut tree) = take_tree(&mut inner) {
+            tree.terminate(self.timing.stop_wait);
+        }
+        inner.version = v;
+        inner.reason = None;
+        inner.note = Some(OUTSIDE_STARTED_NOTE.to_owned());
+        applog::event(
+            applog::Level::Info,
+            "local-ai",
+            "another ollama answered; own start ended",
+            &[],
+        );
+        self.set(&mut inner, Phase::On);
+        true
     }
 
     /// Unloads every model Ollama has loaded. Returns how many were unloaded.
@@ -484,7 +623,7 @@ impl Supervisor {
             inner.epoch += 1; // a start under way stops waiting
             if inner.phase == Phase::Starting {
                 // Nothing is loaded yet: end the start at once.
-                if let Some(mut tree) = inner.tree.take() {
+                if let Some(mut tree) = take_tree(&mut inner) {
                     tree.terminate(self.timing.stop_wait);
                 }
                 inner.note = Some(STOPPED_NOTE.to_owned());
@@ -502,7 +641,7 @@ impl Supervisor {
         inner.unloaded = unloaded;
         inner.reason = None;
         if ours {
-            if let Some(mut tree) = inner.tree.take() {
+            if let Some(mut tree) = take_tree(&mut inner) {
                 tree.terminate(self.timing.stop_wait);
             }
             applog::event(
@@ -535,7 +674,7 @@ impl Supervisor {
         let tree = {
             let mut inner = lock(&self.inner);
             inner.epoch += 1;
-            inner.tree.take()
+            take_tree(&mut inner)
         };
         let Some(mut tree) = tree else {
             return "nothing started";

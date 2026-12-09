@@ -86,6 +86,8 @@ fn plain(p: PathBuf) -> PathBuf {
 /// Checks a candidate: it must be absolute, exist as a file, resolve (through any link) to a
 /// file still named `ollama.exe`, and sit on a local drive (not `\\server\share` or a mapped
 /// network drive). Returns the resolved path.
+// TODO(S8b): this trusts `ollama.exe` by its location only. S8b adds a signature check (for the
+// downloaded installer and for the program started here) before it is trusted.
 pub fn verify_exe(candidate: &Path) -> Option<PathBuf> {
     if !candidate.is_absolute() || !candidate.is_file() {
         return None;
@@ -123,20 +125,29 @@ pub fn find_ollama(env: &Env) -> Option<Found> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelsFolder {
     pub path: PathBuf,
-    /// `setting` (Settings › Usage), `ollama-models` (the `OLLAMA_MODELS` variable) or
-    /// `default` (`<home>\.ollama\models`).
+    /// `ollama-models` (the `OLLAMA_MODELS` variable) or `default` (`<home>\.ollama\models`).
     pub source: &'static str,
 }
 
-/// The models folder: the owner's own setting first, then `OLLAMA_MODELS` when it is an
-/// absolute path, then Ollama's default.
-pub fn models_folder(setting: &str, env: &Env) -> Option<ModelsFolder> {
-    if !setting.trim().is_empty() {
-        return Some(ModelsFolder {
-            path: PathBuf::from(setting.trim()),
-            source: "setting",
-        });
+impl ModelsFolder {
+    /// The drive, as Windows writes it (`C:`), when the path starts with one.
+    pub fn drive(&self) -> Option<String> {
+        match self.path.components().next()? {
+            std::path::Component::Prefix(p) => match p.kind() {
+                std::path::Prefix::Disk(d) | std::path::Prefix::VerbatimDisk(d) => {
+                    Some(format!("{}:", char::from(d).to_ascii_uppercase()))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
     }
+}
+
+/// The folder Ollama really downloads into: `OLLAMA_MODELS` when it is an absolute path, else
+/// Ollama's default. (Settings › Usage's own models folder is not used here: Observatory does
+/// not pass it to Ollama, so it says nothing about where a download lands.)
+pub fn models_folder(env: &Env) -> Option<ModelsFolder> {
     if let Some(v) = env
         .ollama_models
         .as_ref()
