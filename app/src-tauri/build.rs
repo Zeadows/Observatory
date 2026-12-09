@@ -69,9 +69,12 @@ const COMMANDS: &[&str] = &[
 
 /// Copies the page (`app/ui`) into `gen/ui`, leaving out `app/ui/tests`, so the tests and their
 /// fixtures are not embedded in the app. `tauri.conf.json`'s `frontendDist` points at `gen/ui`.
-/// A plain copy, not a bundler: the files are embedded exactly as written. Files are only
-/// rewritten when their content changed, with the source's modification time, so the copy
-/// never makes Cargo think something changed again.
+/// A plain copy, not a bundler: the files are embedded exactly as written. A file is rewritten
+/// only when its content differs, and then gets the current time, so whatever lands in gen/ui
+/// is always newer than the last embed and is picked up. Unchanged files are not touched, so
+/// repeat builds settle (one extra run of this script after index.html changes, then none).
+/// Cargo decides whether to run this script at all from pp/ui's modification times, so a
+/// file put back with an older time (not what git does) needs a touch or cargo clean.
 fn stage_ui() {
     let manifest_dir =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
@@ -119,12 +122,11 @@ fn sync_dir(from: &Path, to: &Path, skip: &[&str]) -> io::Result<()> {
             }
             let bytes = fs::read(&source)?;
             if fs::read(&target).ok().as_deref() != Some(bytes.as_slice()) {
+                // A plain write stamps the file with the current time. The source's time must not be
+                // copied: a restored older file would then look unchanged to the embedding step and
+                // the previous page would stay in the app.
                 fs::write(&target, &bytes)?;
-                let modified = fs::metadata(&source)?.modified()?;
-                fs::File::options()
-                    .write(true)
-                    .open(&target)?
-                    .set_modified(modified)?;
+
             }
         }
         kept.insert(name);
