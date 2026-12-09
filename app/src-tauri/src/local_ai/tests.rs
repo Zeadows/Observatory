@@ -784,7 +784,12 @@ fn ollama_is_found_in_its_install_folder_first_then_on_path() {
     };
     let found = detect::find_ollama(&env).unwrap();
     assert_eq!(found.by, detect::FoundBy::Path);
-    assert_eq!(found.exe, on_path.join("ollama.exe"));
+    // Found paths have links resolved (and, on Windows, 8.3 short names made long, as on the
+    // CI runner whose temp folder is `C:\Users\RUNNER~1\…`), so compare the real paths.
+    assert_eq!(
+        std::fs::canonicalize(&found.exe).unwrap(),
+        std::fs::canonicalize(on_path.join("ollama.exe")).unwrap()
+    );
 
     touch(&lad.join("Programs").join("Ollama").join("ollama.exe"));
     let found = detect::find_ollama(&env).unwrap();
