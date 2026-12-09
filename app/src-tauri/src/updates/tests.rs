@@ -37,7 +37,8 @@ struct Answer {
     /// The payload served (the signature is always the real payload's).
     payload: Vec<u8>,
     status: u16,
-    /// S9: whether `latest.json` also lists Linux (Observatory's real one lists Windows only).
+    /// S9: whether `latest.json` also lists Linux, the way the release script writes it: the
+    /// AppImage's own signature and its address on the release.
     linux: bool,
 }
 
@@ -63,9 +64,12 @@ impl Github {
                         "signature": PAYLOAD_SIG.trim(),
                         "url": format!("{}/payload.exe", base_for_server.lock().unwrap()),
                     });
-                    let mut platforms = json!({"windows-x86_64": entry.clone()});
+                    let mut platforms = json!({"windows-x86_64": entry});
                     if answer.linux {
-                        platforms["linux-x86_64"] = entry;
+                        platforms["linux-x86_64"] = json!({
+                            "signature": PAYLOAD_SIG.trim(),
+                            "url": format!("{}/payload.AppImage", base_for_server.lock().unwrap()),
+                        });
                     }
                     let body = json!({
                         "version": answer.version,
@@ -80,7 +84,7 @@ impl Github {
                         body.len()
                     );
                 }
-                "/payload.exe" => {
+                "/payload.exe" | "/payload.AppImage" => {
                     let _ = write!(
                         s,
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -321,8 +325,44 @@ fn download_mode_only_checks_on_linux() {
     assert_eq!(github.requests().len(), 1);
 }
 
-/// S9: update information that doesn't list this system is no update, not a failure (the
-/// real latest.json lists Windows only).
+/// S9: the release script signs the AppImage and lists it as `linux-x86_64`. Observatory on
+/// Linux still only says a version exists: in every mode, and when the owner asks to download
+/// or install, nothing but `latest.json` is ever fetched and nothing is installed.
+#[test]
+#[cfg(not(windows))]
+fn a_signed_linux_entry_is_only_announced_never_downloaded_or_installed() {
+    for mode in ["ask", "download", "off"] {
+        let github = Github::start(answer("0.2.0"));
+        let r = rig(&github, told(mode));
+        r.service.on_startup();
+        let s = r.service.check().unwrap();
+        assert_eq!(s.state, "available", "{mode}: {s:?}");
+        assert_eq!(s.release.unwrap().version, "0.2.0");
+        assert!(!s.can_install, "{mode}");
+        assert_eq!(
+            r.service.download(|_| {}).unwrap_err(),
+            super::service::NO_DOWNLOAD_HERE
+        );
+        assert!(r.service.install().is_err(), "{mode}");
+        assert_eq!(r.service.status().state, "available", "{mode}");
+        let requests = github.requests();
+        assert!(!requests.is_empty(), "{mode}");
+        for head in &requests {
+            assert!(
+                head.starts_with("GET /latest.json"),
+                "{mode}: fetched {head}"
+            );
+        }
+        assert_eq!(
+            r.exits.load(Ordering::Acquire),
+            0,
+            "{mode}: nothing installed"
+        );
+    }
+}
+
+/// S9: update information that doesn't list this system is no update, not a failure (a
+/// release published without the Linux packages lists Windows only).
 #[test]
 #[cfg(not(windows))]
 fn update_information_without_this_system_is_no_update() {
