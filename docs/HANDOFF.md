@@ -33,8 +33,15 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 `.AppImage` for x86_64 Linux, built by CI's new Linux job (Ubuntu 22.04); Windows behaves as
 before. Commits: `5faacb9` (CI job, 8.3-path test fix), `d7915f1` (core: process groups),
 `ffac440` (logs: `~`), `f93b426` (files, xdg-open), `c35798e` (GTK confirmation), `3176440`
-(Local AI, Developer mode), `bdb25ca` (updates, page wording), then docs and CI fixes. Release
-steps: `docs/RELEASING.md` section 14; tester's guide: `docs/LINUX-TESTING.md`.
+(Local AI, Developer mode), `bdb25ca` (updates, page wording), `2b5e01e`, `357cbfa` (docs,
+release script), `2703391` (Developer mode ported to Linux paths), `30a9aeb` (a "/" path
+panic, previews on WebKitGTK, self-test window on xvfb), `95b4fff` (CI test fixes). **CI run
+48343272161 (commit `95b4fff`) is green on both jobs**; its artifact
+`observatory-linux-x86_64` holds `deb/Observatory_0.1.0_amd64.deb` (9,349,156 bytes; package
+`observatory`, `/usr/bin/observatory-app`, depends on `libwebkit2gtk-4.1-0` and `libgtk-3-0`,
+no maintainer scripts), `appimage/Observatory_0.1.0_amd64.AppImage` (89,008,632 bytes) and
+`SHA256SUMS-linux.txt`. Release steps: `docs/RELEASING.md` section 14; tester's guide:
+`docs/LINUX-TESTING.md`.
 
 Per area, what Linux does differently:
 - **Started programs** (`observatory_core::child`): each leads its own process group and gets
@@ -135,7 +142,10 @@ each with Linux equivalents where the behaviour exists;
   installed `/usr/local/bin/ollama`, the service's models folder, a real download;
 - `statvfs` and the mount-table network check on real network mounts (NFS, SMB);
 - the update check against the real GitHub release;
-- Wayland (CI used X11 under xvfb).
+- Wayland (CI used X11 under xvfb);
+- Developer mode on a real Linux desktop (CI ran its tests and the chat self-test's lookup in
+  a folder under the runner's home), and HTML previews seen by a person (the chat self-test
+  checked the frame's isolation on `preview://localhost`).
 
 **S8b one-click Ollama install, signature checks and signed updates (2026-12-09, branch
 `worktree-agent-a1cfd07a222f348bb`, not merged, not pushed).** Commits: `543d554` (core
