@@ -25,3 +25,8 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
+
+# S9, Linux only: already in Cargo.lock (through Tauri, sysinfo and rfd), at the locked version.
+# Used for the process groups and the parent-death signal in `child.rs`.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "=0.2.191"

@@ -506,19 +506,37 @@ mod tests {
         assert_eq!(reader.latest(Instant::now()), None);
     }
 
-    #[cfg(windows)]
+    /// A stand-in for nvidia-smi: one process that prints `lines`, then keeps running for 30 s
+    /// (Windows: PowerShell; Linux, S9: `sh` that becomes `sleep`, so it stays one process).
+    #[cfg(any(windows, target_os = "linux"))]
+    fn fake_tool(lines: &[&str]) -> Command {
+        #[cfg(windows)]
+        {
+            let quoted: Vec<String> = lines.iter().map(|l| format!("'{l}'")).collect();
+            let script = format!("{}; Start-Sleep 30", quoted.join("; "));
+            let mut cmd = Command::new("powershell");
+            cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+            cmd
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let quoted: Vec<String> = lines.iter().map(|l| format!("'{l}'")).collect();
+            let script = format!("printf '%s\\n' {}; exec sleep 30", quoted.join(" "));
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", &script]);
+            cmd
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn reads_lines_from_a_fake_tool_and_stops_cleanly() {
         // One process (like nvidia-smi) that prints two GPUs' lines, then keeps running.
         let monitor = GpuMonitor::start_with(|| {
-            let mut cmd = Command::new("powershell");
-            cmd.args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "'0, Fake GPU, 42, 512, 1024, 50, 100'; '1, Second, 0, 0, 1024, 40, 10'; Start-Sleep 30",
-            ]);
-            cmd
+            fake_tool(&[
+                "0, Fake GPU, 42, 512, 1024, 50, 100",
+                "1, Second, 0, 0, 1024, 40, 10",
+            ])
         });
         let reader = monitor.reader();
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -542,7 +560,7 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn pause_ends_the_tool_and_resume_starts_it_again() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -550,14 +568,7 @@ mod tests {
         let counted = Arc::clone(&starts);
         let monitor = GpuMonitor::start_with(move || {
             counted.fetch_add(1, Ordering::SeqCst);
-            let mut cmd = Command::new("powershell");
-            cmd.args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "'0, Fake GPU, 42, 512, 1024, 50, 100'; Start-Sleep 30",
-            ]);
-            cmd
+            fake_tool(&["0, Fake GPU, 42, 512, 1024, 50, 100"])
         });
         let reader = monitor.reader();
         let wait_for = |state: GpuState| {
@@ -597,7 +608,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3));
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn a_quick_minimise_and_restore_never_reports_the_tool_as_stopped() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -605,14 +616,7 @@ mod tests {
         let counted = Arc::clone(&starts);
         let monitor = GpuMonitor::start_with(move || {
             counted.fetch_add(1, Ordering::SeqCst);
-            let mut cmd = Command::new("powershell");
-            cmd.args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "'0, Fake GPU, 42, 512, 1024, 50, 100'; Start-Sleep 30",
-            ]);
-            cmd
+            fake_tool(&["0, Fake GPU, 42, 512, 1024, 50, 100"])
         });
         let reader = monitor.reader();
         // Watches every state until Running comes back; Unavailable must never appear.

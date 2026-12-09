@@ -2465,6 +2465,8 @@ dependencies = [
 name = "observatory-app"
 version = "0.1.0"
 dependencies = [
+ "gtk",
+ "libc",
  "observatory-chats",
  "observatory-core",
  "observatory-ollama",
@@ -2492,6 +2494,7 @@ dependencies = [
 name = "observatory-core"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "sysinfo",
  "windows-sys 0.61.2",
 ]
