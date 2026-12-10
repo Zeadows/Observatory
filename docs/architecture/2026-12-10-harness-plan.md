@@ -176,6 +176,40 @@ learn from, built in Observatory's own look and words, not copied. Where each on
 - **Threads under projects:** the sidebar groups chats by project and shows sub-tasks nested
   under their parent (useful once H4 agents spawn sub-tasks).
 
+Second set (app menu and settings), checked against what Observatory already has (settings
+search, a shortcuts list and Ctrl+K exist; an app menu and transcript detail levels don't):
+
+- **App menu (a UI stage after S12b):** a menu button in the top bar, with these menus. Each
+  item shows its shortcut, and items that can't be used right now are greyed out. It is the
+  discoverable twin of Ctrl+K.
+
+  | Menu | Items |
+  |---|---|
+  | File | New chat, New window, Open file or folder, Reopen closed chat, Settings, Close |
+  | Edit | Undo, Cut and paste, Find, Find next and previous |
+  | View | Command palette, Sidebar, Side panel, Monitor, Zoom, Full screen, Reload |
+  | Go | Back and forward, Previous and next chat, Search chats |
+  | Help | Keyboard shortcuts, What's new (CHANGELOG), Troubleshooting (logs, safe mode), Check for updates, About |
+
+- **Transcript detail levels (H4):** one setting with four levels:
+
+  | Level | What it shows |
+  |---|---|
+  | Normal | Answers and short step summaries |
+  | Focus | Answers only |
+  | Thinking | Adds the model's reasoning |
+  | Verbose | Every tool call and result in full |
+
+  It is a direct, user-facing form of the transparency principle.
+
+- **"Local only" badges in Settings:** mark the settings that never leave this PC. Observatory
+  is local-first, so nearly all of them qualify; the badge matters most once H8 adds web and
+  MCP settings that do leave the PC.
+- **Cross-links between settings:** for example, a code-theme row under Developer that opens
+  Appearance, so related settings aren't duplicated.
+- **Settings grouped with dividers:** a "Your setup" group (custom instructions, memory, the
+  settings file) above the feature groups.
+
 ## Order
 
 1. S10 (Monitor, Generation facts) and S11 (maths, code colouring): in progress.
