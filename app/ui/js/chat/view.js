@@ -14,6 +14,7 @@ import { liveStatusText } from './stream.js';
 import { chipsRow, LiveChips, lookupChip, changesBar } from './toolchips.js';
 import { commandSteps } from './commandsteps.js';
 import { openSentView } from './sentview.js';
+import { agentStopText } from './sentfmt.js';
 import { isSendKey } from '../settings/interfacefmt.js';
 import { sendKeyNow } from '../settings/interface.js';
 import { setHidden, setText } from '../dom.js';
@@ -479,7 +480,7 @@ export class ChatView {
       const elapsed = agent.totalMs < 1000 ? `${agent.totalMs} ms` : `${(agent.totalMs / 1000).toFixed(1)} s`;
       const count = (n, singular, plural = `${singular}s`) => n ? `${n} ${n === 1 ? singular : plural}` : '';
       const counts = [count(agent.lookups, 'lookup'), count(agent.changes, 'change'), count(agent.commands, 'command attempt')].filter(Boolean);
-      const end = { stepLimit: 'Step limit reached', stopped: 'Stopped', failed: 'Run failed' }[agent.stop]
+      const end = agentStopText(agent.stop)
         ?? (agent.planReady ? 'Plan ready' : 'Run complete');
       el.append(div('agent-summary set-help', [end, ...counts, elapsed].join(' ? ')));
     }

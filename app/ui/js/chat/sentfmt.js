@@ -153,6 +153,14 @@ export function summaryLines(list) {
   });
 }
 
+export function agentStopText(stop) {
+  return {
+    stepLimit: 'Step limit reached', budget: 'Tool budget exhausted',
+    repeats: 'Stopped after repeated tool calls', corrections: 'Tool correction limit reached',
+    maxTokens: 'Reply cut off at the token limit', stopped: 'Stopped', failed: 'Run failed',
+  }[stop];
+}
+
 /** The header facts: [label, value] pairs. */
 export function summaryRows(req) {
   const rows = [['Model', req.model || '?']];
@@ -163,7 +171,8 @@ export function summaryRows(req) {
     rows.push(['Permission mode', modeLabels[agent.mode] ?? 'Coding']);
     rows.push(['Effort', effortLabels[agent.bundle.effort] ?? '—']);
     rows.push(['Agent steps', fmt(agent.stepsUsed) + ' of ' + fmt(agent.bundle.steps)]);
-    if (agent.stop === 'stepLimit') rows.push(['Run ended', 'Step limit reached']);
+    const end = agentStopText(agent.stop);
+    if (end) rows.push(['Run ended', end]);
   } else {
     rows.push(['Mode', req.mode === 'developer' ? 'Developer (read-only lookups in your folders)' : 'Chat (no file tools)']);
   }

@@ -339,7 +339,7 @@ impl ChatService {
                 error = Some(reply_too_long());
                 final_reason = FinishReason::Failed;
             }
-            if stopped || error.is_some() {
+            if stopped || error.is_some() || final_reason == FinishReason::MaxTokens {
                 run.record.rounds.push(round);
                 break;
             }
@@ -1226,14 +1226,17 @@ impl ChatService {
             let successful_changes = lookups.iter().filter_map(JsonValue::as_object)
                 .filter(|step| step.get("change").is_some() && agent::succeeded(step)).count();
             let finished_plan = setup.permission_mode == crate::permissions::mode::Mode::Plan
-                && !stopped && error.is_none() && !content.trim().is_empty();
+                && !stopped && error.is_none() && final_reason == FinishReason::Completed
+                && !content.trim().is_empty();
             json!({
                 "mode": setup.permission_mode.id(), "bundle": setup.agent.json(),
                 "totalMs": run.record.total_ms, "stepsUsed": calls_used,
                 "lookups": lookups.len() - changes_used - command_steps,
                 "changes": successful_changes, "commands": commands_used,
                 "stop": if stopped { "stopped" } else if error.is_some() { "failed" }
-                    else if calls_used >= max_calls { "stepLimit" } else { "completed" },
+                    else if final_reason == FinishReason::MaxTokens { "maxTokens" }
+                    else if calls_used >= max_calls { "stepLimit" }
+                    else { checks.stopped.map_or("completed", StopReason::id) },
                 "planReady": finished_plan, "plan": if finished_plan { Some(js_slice(&content, 6000)) } else { planning },
                 "verification": verification, "provenance": provenance,
             })

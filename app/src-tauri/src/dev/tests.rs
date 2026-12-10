@@ -717,6 +717,31 @@ fn h4_stop_during_automatic_edit_preparation_keeps_file_untouched() {
 }
 
 #[test]
+fn h4_plan_cut_off_at_token_limit_cannot_be_approved() {
+    let p = project();
+    let fake = tool_model(|_, stream| {
+        stream_lines(
+            stream,
+            &[
+                json!({"message": {"role": "assistant", "content": "Partial plan"}}),
+                json!({"done": true, "done_reason": "length"}),
+            ],
+        );
+    });
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 4);
+    svc.settings_store()
+        .update(|s| s.set("permissionMode", "plan"))
+        .unwrap();
+    let events = send(&svc, "Plan the changes");
+    let message = &events.last().unwrap()["message"];
+    assert_eq!(message["content"], "Partial plan");
+    assert_eq!(message["agent"]["stop"], "maxTokens");
+    assert_eq!(message["agent"]["planReady"], false);
+}
+
+#[test]
 fn a_tool_call_after_the_limit_is_told_to_answer_and_never_run() {
     let p = project();
     // The model keeps asking for lookups, even when no tools are offered.
