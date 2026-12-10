@@ -237,6 +237,12 @@ decision: the AppImage's bundled GPL libraries libjbig0 and Dazzle-1.0 are a def
 any AppImage, doesn't need `system-libraries-linux.txt`, and points `latest.json`'s
 `linux-x86_64` at the `.deb` (Linux only announces; RELEASING.md section 14, ".deb only").
 
+**H3 run commands (2026-12-10, branch `h3-commands`).** Results in `docs/bench/2026-12-10-h3.md` and contract under “Stage H3”.
+- Coding offers `run_command { program, args, cwd }`. Rust resolves the executable on PATH and checks the starting directory through the file tools’ path policy. Programs run with the account’s filesystem permissions.
+- Each call asks unless Settings › Developer has a matching project, resolved executable and argument-prefix rule. Native confirmation protects new and edited rules. Existing chat and lookup approvals cannot answer a command ask. Stop ends the command and reply.
+- The Windows job starts the process suspended and kills the tree on close. Linux kills the process group. Windows uses offline Cargo and proxy defaults, and programs can still reach the network. Linux also attempts a fresh network namespace and on x86-64 and ARM64 attempts a seccomp filter for direct sockets. Programs may still use local services or reach the network when restrictions are unavailable.
+- The reply groups command steps, with a capped output pane and the exact command details. “What was sent” includes command calls, the permissions and the actual short results. No window or browser was opened while building H3.
+
 **H2 write, edit and undo (2026-12-10, branch `h2-edits`, not merged; builds on H1).** Results:
 `docs/bench/2026-12-10-h2.md` (project 9B 9/20 to 17/20, Qwen4 10/20 to 20/20; coding 9B 0/20 to 1/20,
 Qwen4 8/20; fixed prompt 1,625 to 2,219 tokens). Contract: "Stage H2" in

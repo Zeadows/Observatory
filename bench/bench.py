@@ -712,7 +712,10 @@ class Observatory:
             spec["tools"] = self.tools
         spec_file = scratch / "observatory-spec.json"
         spec_file.write_text(json.dumps(spec, indent=2), encoding="utf-8")
-        env = dict(os.environ)
+        env = base_env(scratch / 'home')
+        for key in ('APPDATA', 'LOCALAPPDATA', 'XDG_DATA_HOME', 'HOME'):
+            if key in os.environ:
+                env[f'OBSERVATORY_BENCH_REAL_{key}'] = os.environ[key]
         env["OBSERVATORY_BENCH_SPEC"] = str(spec_file)
         try:
             code, lines, wall, leftover, far, samples = run_in_job(

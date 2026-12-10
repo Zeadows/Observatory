@@ -19,12 +19,13 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 /// The settings keys that carry permissions.
-pub const KEYS: [&str; 5] = [
+pub const KEYS: [&str; 6] = [
     "mode",
     "allowedFolders",
     "askBeforeLookup",
     RULES_KEY,
     EDIT_APPROVAL_KEY,
+    crate::dev::commands::RULES,
 ];
 
 /// S8b: "Allow an unsigned Ollama" lives inside `localAi` (with switches that are not
@@ -142,6 +143,31 @@ pub fn diff(now: &Settings, then: &Settings) -> Diff {
             .push("Allow an unsigned Ollama: on → off".to_owned()),
         _ => {}
     }
+    let current_commands = crate::dev::commands::rules(now);
+    let restored_commands = crate::dev::commands::rules(then);
+    for (from, to, descriptions, verb) in [
+        (
+            &current_commands,
+            &restored_commands,
+            &mut d.raises,
+            "added",
+        ),
+        (
+            &restored_commands,
+            &current_commands,
+            &mut d.lowers,
+            "removed",
+        ),
+    ] {
+        descriptions.extend(to.iter().filter(|r| !from.contains(r)).map(|r| {
+            format!(
+                "Command approval {verb}: {} {} in {}",
+                r.executable,
+                json!(r.arg_prefix),
+                r.project
+            )
+        }));
+    }
     // Saved rules: an added "always allow" is a raise; an added ask or deny, or a removed
     // allow, narrows; a removed ask or deny widens.
     let (ra, rb) = (saved_rules(now), saved_rules(then));
@@ -184,6 +210,7 @@ pub fn keep(now: &Settings) -> Value {
         "askBeforeLookup": now.ask_before_lookup(),
         RULES_KEY: rules,
         EDIT_APPROVAL_KEY: EditApproval::from_settings(now).id(),
+        (crate::dev::commands::RULES): crate::dev::commands::rules(now),
         KEEP_ALLOW_UNSIGNED: now.local_ai_flag(ALLOW_UNSIGNED),
     })
 }

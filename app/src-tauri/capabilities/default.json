@@ -87,6 +87,7 @@
     "allow-permission-set-profile",
     "allow-permission-set-ask",
     "allow-permission-set-edit-approval",
+    "allow-permission-command-rules",
     "allow-permission-rule-remove",
     "allow-permission-rules-reset",
     "allow-local-ai-status",

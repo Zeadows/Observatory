@@ -126,13 +126,15 @@ impl Spec {
 fn real_data_dirs() -> Vec<PathBuf> {
     let id = "com.zead.observatory";
     let mut out = Vec::new();
-    for var in ["APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME"] {
-        if let Some(base) = std::env::var_os(var) {
-            out.push(PathBuf::from(base).join(id));
+    for prefix in ["", "OBSERVATORY_BENCH_REAL_"] {
+        for var in ["APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME"] {
+            if let Some(base) = std::env::var_os(format!("{prefix}{var}")) {
+                out.push(PathBuf::from(base).join(id));
+            }
         }
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        out.push(PathBuf::from(home).join(".local").join("share").join(id));
+        if let Some(home) = std::env::var_os(format!("{prefix}HOME")) {
+            out.push(PathBuf::from(home).join(".local").join("share").join(id));
+        }
     }
     out
 }
@@ -247,7 +249,8 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(e) if matches!(e["type"].as_str(), Some("saved" | "save_failed")) => break e,
             Ok(e) if e["type"] == "lookup" && e["lookup"]["status"] == "asking" => {
-                let allow = change_inside(&e["lookup"], &spec.workspace);
+                let allow = change_inside(&e["lookup"], &spec.workspace)
+                    || command_inside(&e["lookup"], &spec.workspace);
                 let id = e["lookup"]["id"].as_str().unwrap_or_default();
                 let answer = if allow {
                     crate::chat::service::Answer::Once
@@ -420,6 +423,49 @@ pub fn report_of(message: &Value) -> Value {
     })
 }
 
+/// H3: answer once for the fixed test commands only, in the checked task root.
+fn command_inside(lookup: &Value, workspace: &Path) -> bool {
+    use crate::dev::policy::is_within;
+    if lookup.pointer("/scope/kind").and_then(Value::as_str) != Some("command") {
+        return false;
+    }
+    let call = &lookup["args"];
+    if !call["cwd"].as_str().is_some_and(|cwd| {
+        let cwd = Path::new(cwd);
+        is_within(cwd, workspace) && is_within(workspace, cwd)
+    }) {
+        return false;
+    }
+    let Some(args) = call["args"]
+        .as_array()
+        .and_then(|a| a.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+    else {
+        return false;
+    };
+    let program = call["program"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let program = program.strip_suffix(".exe").unwrap_or(&program);
+    matches!(
+        (program, args.as_slice()),
+        (
+            "python",
+            ["-m", "pytest"]
+                | ["-m", "pytest", "-q"]
+                | ["-m", "pytest", "-q", "-p", "no:cacheprovider"]
+        ) | ("node", ["--test"] | ["run-tests.mjs"])
+            | (
+                "cargo",
+                ["test"]
+                    | ["test", "--offline"]
+                    | ["test", "--", "--include-ignored"]
+                    | ["test", "--offline", "--", "--include-ignored"]
+                    | ["test", "--offline", "-q", "--", "--include-ignored"]
+            )
+    )
+}
+
 /// H2: whether an asked-about lookup is a change whose every path lies inside the task's copy
 /// (the only asks the bench answers with Allow).
 pub fn change_inside(lookup: &Value, workspace: &Path) -> bool {
@@ -444,6 +490,7 @@ fn schemas() -> Vec<(String, Value)> {
     dev_tools::tool_definitions()
         .into_iter()
         .chain(crate::dev::edits::tool_definitions())
+        .chain(std::iter::once(crate::dev::commands::definition()))
         .filter_map(|t| {
             let name = t.pointer("/function/name")?.as_str()?.to_owned();
             Some((name, t.pointer("/function/parameters")?.clone()))

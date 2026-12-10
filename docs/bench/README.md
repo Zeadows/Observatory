@@ -13,14 +13,14 @@ of `scripts/check.ps1` or CI.
   code, so the shipped program never contains it) opens the chat service as the app does, seeds
   the starter skills, turns Developer mode on through the folder policy, and sends the task with
   `send_with_files`, the call the Send button makes. Request building, the tool loop, its caps,
-  the permission engine, the four read tools and (H2) the five write tools are the app's.
+  the permission engine, the read, write and run tools are the app's.
   Every setting keeps the app's default (10 lookups per reply at most, the model's tool profile
   from H1, the Thinking switch off, no generation options), unless `--obs-tools` overrides the
   tool profile, with one exception since H2: the runner stands in for the owner on changes. In
   its own throw-away settings it sets the edit approval to "Allow in the workspace folders", and
   it answers "Allow once" to the changes that are always asked about (move, delete, replacing a
   whole file) only when every path of the change is inside the task copy; any other ask is
-  denied. That code is test-only (`bench/mod.rs`); nothing in the app answers for the owner. The runner is the
+  denied. In H3, it also answers “Allow once” for the fixed Python, Node and Cargo test commands in the checked task root. Model commands run with a throw-away home and offline Cargo. Programs keep the account’s file permissions and Windows has no OS network block. The auto-approval is test-only (`bench/mod.rs`). The runner is the
   ignored test `bench::bench_task_from_env` in the app's test binary; it does nothing unless
   `OBSERVATORY_BENCH_SPEC` names a spec file, which only `bench/bench.py` writes.
 - Each task gets a **fresh copy** of its folder under `bench/work/` (gitignored), and Observatory
@@ -49,8 +49,7 @@ sampled every 2 s).
 | `project` | 10 small jobs in synthetic repos (`bench/tasks/project/`): explain a module, find a bug from a stack trace or a symptom, find where config comes from, fix a failing test (Python, JavaScript, Rust), rename across files, add a CLI flag | keywords in the answer (read-only tasks); the tests plus file checks (write tasks) |
 
 Before H2 Observatory had no write tools, so it could not pass the coding suite or the five
-write tasks in the project suite (the H0 and H1 baselines). Since H2 it can change files but
-still can't run anything (H3), so it can't run the tests itself as the reference harnesses do.
+write tasks in the project suite (the H0 and H1 baselines). H2 added edits. H3 lets Observatory run the project’s tests and use failures to guide further edits. The bench still restores the original tests and checks the final work independently.
 
 ### Models
 

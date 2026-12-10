@@ -4,6 +4,7 @@
 import { bytesText } from '../format.js';
 
 export const TOOL_LABEL = {
+  run_command: 'Run command',
   list_folder: 'List folder',
   read_file: 'Read file',
   search_text: 'Search text',

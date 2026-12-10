@@ -182,6 +182,7 @@ export function toolUseRows(tools) {
     + ` · ${fmt(tools.budget ?? 0)} lookups per reply`]);
   if (typeof tools.lookupsUsed === 'number') rows.push(['Lookups used', `${fmt(tools.lookupsUsed)} of ${fmt(tools.budget ?? 0)}`]);
   // H2: change calls in this reply (made or refused) against the reply's change limit.
+  if (typeof tools.commandsUsed === 'number') rows.push(['Command calls', `${fmt(tools.commandsUsed)} of ${fmt(tools.commandsMax ?? 0)}`]);
   if (typeof tools.changesUsed === 'number') rows.push(['Change calls', `${fmt(tools.changesUsed)} of ${fmt(tools.changesMax ?? 0)}`]);
   const fixes = Array.isArray(tools.corrections) ? tools.corrections : [];
   if (fixes.length) {

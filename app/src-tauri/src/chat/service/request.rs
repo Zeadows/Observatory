@@ -136,6 +136,7 @@ impl ChatService {
             extra,
             dev_tools,
             run.reads_open,
+            run.commands_open,
             skill_tool,
             round,
         )
@@ -155,6 +156,7 @@ pub(super) fn build_request(
     extra: &[Value],
     dev_tools: bool,
     reads: bool,
+    commands: bool,
     skill_tool: bool,
     round: usize,
 ) -> Result<Value, String> {
@@ -166,6 +168,9 @@ pub(super) fn build_request(
     }
     if dev_tools && setup.edits {
         tools.extend(crate::dev::edits::tool_definitions());
+    }
+    if dev_tools && setup.edits && commands {
+        tools.push(crate::dev::commands::definition());
     }
     if skill_tool {
         tools.push(load_skill_definition(&skills.names()));
@@ -252,9 +257,9 @@ pub fn developer_lines(setup: &Setup) -> String {
                 .to_owned(),
         );
         lines.push(
-            "Change only what the task needs. You cannot run commands or tests, or go online: \
-             re-read what you changed if unsure, then say which files you changed and how to \
-             test them."
+            "Change only what the task needs. After editing, run the project's tests with run_command. \
+             Pass the program and each argument separately. Fix failures and rerun the tests. \
+             If a command is denied, report what you could verify."
                 .to_owned(),
         );
     } else {

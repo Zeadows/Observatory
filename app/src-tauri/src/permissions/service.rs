@@ -371,3 +371,57 @@ pub const RAISE_MODE: &str = "Switching to Developer mode (Coding) gives the mod
 pub const RAISE_UNSIGNED: &str = "Allowing an unsigned Ollama lets Observatory start a program it can't confirm is Ollama's, so it needs your confirmation: use the switch in Settings › General › Local AI.";
 pub const RAISE_EDITS: &str = "Asking less before file changes gives the model more access, so it needs your confirmation: use Edit approval in Settings › Developer.";
 pub const RAISE_ASK: &str = "Turning off “Ask before each lookup” gives the model more access, so it needs your confirmation: use the switch in Settings › Developer.";
+
+/// Replaces the project command allow-list. New or edited rules need native confirmation.
+/// Check the expected list again under the store lock after confirmation to avoid stale edits.
+pub fn set_command_rules(
+    svc: &ChatService,
+    expected: Value,
+    value: Value,
+) -> Result<Value, String> {
+    use crate::dev::commands;
+    let expected = commands::check_rules(expected, false)?;
+    let next = commands::check_rules(value, true)?;
+    let added: Vec<_> = next
+        .iter()
+        .filter(|r| !expected.contains(r))
+        .cloned()
+        .collect();
+    let store = svc.settings_store();
+    let save = || {
+        let mut saved = Ok(());
+        let settings = store
+            .update(|s| {
+                saved = (|| {
+                    if commands::rules(s) != expected {
+                        return Err(
+                            "Command approvals changed. Reopen Settings and try again.".into()
+                        );
+                    }
+                    let workspace = svc.permissions().state_for(None, Some(s)).workspace;
+                    for rule in &added {
+                        commands::resolve_rule(rule, &workspace)?;
+                    }
+                    s.set(
+                        commands::RULES,
+                        observatory_chats::JsonValue::from(json!(next)),
+                    );
+                    Ok::<_, String>(())
+                })();
+            })
+            .map_err(store_error)?;
+        saved?;
+        Ok(crate::settings::service::public_with_refused(&settings))
+    };
+    match added.as_slice() {
+        [] => save(),
+        [rule] => {
+            let settings = store.get().map_err(store_error)?;
+            let workspace = svc.permissions().state_for(None, Some(&settings)).workspace;
+            commands::resolve_rule(rule, &workspace)?;
+            svc.permissions()
+                .raise(&RaiseAction::CommandRule(rule.clone()), save)
+        }
+        _ => Err("Change one command approval at a time.".into()),
+    }
+}

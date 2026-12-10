@@ -1,0 +1,485 @@
+use super::{Plan, checked_folder};
+use crate::chat::service::toolcheck;
+use observatory_ollama::CancelToken;
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::io::{self, Read};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub struct Output {
+    pub details: Value,
+    pub model: String,
+    pub status: &'static str,
+    pub launched: bool,
+}
+
+#[derive(Default)]
+struct Tail {
+    bytes: VecDeque<u8>,
+    total: usize,
+}
+
+impl Tail {
+    fn add(&mut self, data: &[u8], cap: usize) {
+        self.total = self.total.saturating_add(data.len());
+        let data = &data[data.len().saturating_sub(cap)..];
+        self.bytes
+            .drain(..(self.bytes.len() + data.len()).saturating_sub(cap));
+        self.bytes.extend(data);
+    }
+
+    fn text(&mut self, cap: usize) -> String {
+        let skip = self.bytes.len().saturating_sub(cap);
+        String::from_utf8_lossy(&self.bytes.make_contiguous()[skip..])
+            .chars()
+            .map(|c| {
+                if c.is_control() && !matches!(c, '\r' | '\n' | '\t') {
+                    '�'
+                } else {
+                    c
+                }
+            })
+            .scan(0usize, |len, c| {
+                *len += c.len_utf8();
+                (*len <= cap).then_some(c)
+            })
+            .collect()
+    }
+}
+
+fn model_output(
+    code: Option<i32>,
+    status: &str,
+    error: Option<&str>,
+    stdout: &str,
+    stderr: &str,
+    cut: bool,
+) -> String {
+    let mut out = format!(
+        "Exit code: {} ({status})",
+        code.map_or_else(|| "none".to_owned(), |n| n.to_string())
+    );
+    if let Some(error) = error {
+        out.push_str(&format!("\n{}", super::super::tools::js_slice(error, 100)));
+    }
+    for (name, data) in [("stderr", stderr), ("stdout", stdout)] {
+        let data = data.trim_end();
+        if data.is_empty() {
+            continue;
+        }
+        let tail: String = data
+            .chars()
+            .rev()
+            .take(100)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        out.push_str(&format!("\n{name} (last): {tail}"));
+        if tail != data {
+            out.push_str(&format!(
+                "\n{name} (earlier): {}",
+                super::super::tools::js_slice(data, 70)
+            ));
+        }
+    }
+    if cut || stdout.chars().count() > 100 || stderr.chars().count() > 100 {
+        const MARKER: &str = "\nMore output is available on the reply.";
+        let short = super::super::tools::js_slice(&out, toolcheck::CORRECTION_MAX - MARKER.len());
+        return format!("{short}{MARKER}");
+    }
+    toolcheck::bounded(out)
+}
+
+pub fn run(plan: &Plan, limits: &Value, cancel: &CancelToken) -> Output {
+    let start = Instant::now();
+    let cap = limits["outputBytes"].as_u64().unwrap_or(8192) as usize;
+    let deadline = start + Duration::from_secs(limits["seconds"].as_u64().unwrap_or(120));
+    let mut code = None;
+    let mut stdout = Tail::default();
+    let mut stderr = Tail::default();
+    let mut error = None;
+    let mut launched = false;
+    let status = match launch(plan, cancel) {
+        Err(e) => {
+            error = Some(e);
+            if cancel.is_cancelled() {
+                "stopped"
+            } else {
+                "failed"
+            }
+        }
+        Ok((mut child, tree)) => {
+            launched = true;
+            let mut out = child.stdout.take().expect("piped stdout");
+            let mut err = child.stderr.take().expect("piped stderr");
+            let mut status = loop {
+                let pumped = platform::pump(&mut out, &mut stdout, cap)
+                    .and_then(|()| platform::pump(&mut err, &mut stderr, cap));
+                if let Err(e) = pumped {
+                    error = Some(format!("Could not capture output: {e}"));
+                    break "failed";
+                }
+                if cancel.is_cancelled() {
+                    break "stopped";
+                }
+                if Instant::now() >= deadline {
+                    break "timed out";
+                }
+                match platform::exited(&mut child) {
+                    Ok(true) => break "exited",
+                    Ok(false) => std::thread::sleep(Duration::from_millis(20)),
+                    Err(e) => {
+                        error = Some(format!("Could not wait for command: {e}"));
+                        break "failed";
+                    }
+                }
+            };
+            // Also kill any descendants when the immediate child exits normally.
+            drop(tree);
+            match child.wait() {
+                Ok(exit) if status == "exited" => code = exit.code(),
+                Ok(_) => {}
+                Err(e) => {
+                    error = Some(format!("Could not reap command: {e}"));
+                    status = "failed";
+                }
+            }
+            // Once the tree is gone, drain what is already buffered without waiting for EOF.
+            let pumped = platform::pump(&mut out, &mut stdout, cap)
+                .and_then(|()| platform::pump(&mut err, &mut stderr, cap));
+            if let Err(e) = pumped {
+                error = Some(format!("Could not finish capturing output: {e}"));
+                if status == "exited" {
+                    status = "failed";
+                }
+            }
+            status
+        }
+    };
+    let stderr_cap = stderr.total.min(cap - stdout.total.min(cap / 2));
+    let stdout_cap = cap - stderr_cap;
+    let truncated = stdout.total > stdout_cap || stderr.total > stderr_cap;
+    let stdout = stdout.text(stdout_cap);
+    let stderr = stderr.text(stderr_cap);
+    let model = model_output(code, status, error.as_deref(), &stdout, &stderr, truncated);
+    let mut details = plan.details();
+    details["status"] = json!(status);
+    details["launched"] = json!(launched);
+    details["exitCode"] = json!(code);
+    details["durationMs"] = json!(start.elapsed().as_millis() as u64);
+    details["stdout"] = json!(stdout);
+    details["stderr"] = json!(stderr);
+    details["truncated"] = json!(truncated);
+    details["error"] = json!(error);
+    Output {
+        details,
+        model,
+        status,
+        launched,
+    }
+}
+
+fn launch(plan: &Plan, cancel: &CancelToken) -> Result<(Child, platform::Tree), String> {
+    let folder = checked_folder(&plan.place)?;
+    let mut cmd = Command::new(&plan.executable);
+    cmd.args(&plan.args)
+        .env_clear()
+        .envs(plan.env.iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if cancel.is_cancelled() {
+        return Err("Stopped before launch.".into());
+    }
+    platform::spawn(cmd, &folder, plan).map_err(|e| format!("Could not start program: {e}"))
+}
+
+fn read_available(
+    reader: &mut impl Read,
+    tail: &mut Tail,
+    cap: usize,
+    available: usize,
+) -> io::Result<bool> {
+    let mut buf = [0; 8192];
+    let len = buf.len().min(available);
+    match reader.read(&mut buf[..len]) {
+        Ok(0) => Ok(false),
+        Ok(n) => {
+            tail.add(&buf[..n], cap);
+            Ok(true)
+        }
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::*;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, HANDLE};
+    use windows_sys::Win32::System::{JobObjects::*, Pipes::PeekNamedPipe, Threading::*};
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtResumeProcess(process: HANDLE) -> i32;
+    }
+
+    pub struct Tree {
+        _kill_on_close: OwnedHandle,
+    }
+
+    pub fn spawn(
+        mut cmd: Command,
+        folder: &crate::win_fs::Opened,
+        _plan: &Plan,
+    ) -> io::Result<(Child, Tree)> {
+        // No child code executes until the job is assigned. Command owns the child and its
+        // stdio handles; the job is private and its last handle kills the whole tree.
+        unsafe {
+            let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if raw.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let job = Tree {
+                _kill_on_close: OwnedHandle::from_raw_handle(raw),
+            };
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if SetInformationJobObject(
+                raw,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                std::mem::size_of_val(&info) as u32,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let mut child = cmd
+                .current_dir(&folder.final_path)
+                .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
+                .spawn()?;
+            let process = child.as_raw_handle();
+            let result = if AssignProcessToJobObject(raw, process) == 0 {
+                Err(io::Error::last_os_error())
+            } else if NtResumeProcess(process) < 0 {
+                Err(io::Error::other(
+                    "Windows could not resume the job's process.",
+                ))
+            } else {
+                Ok(())
+            };
+            if let Err(e) = result {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+            Ok((child, job))
+        }
+    }
+
+    pub fn exited(child: &mut Child) -> io::Result<bool> {
+        child.try_wait().map(|s| s.is_some())
+    }
+
+    pub fn pump(
+        pipe: &mut (impl Read + AsRawHandle),
+        tail: &mut Tail,
+        cap: usize,
+    ) -> io::Result<()> {
+        for _ in 0..32 {
+            let mut available = 0;
+            // The runner is the sole reader, so a successful peek makes the read nonblocking.
+            if unsafe {
+                PeekNamedPipe(
+                    pipe.as_raw_handle(),
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    &mut available,
+                    std::ptr::null_mut(),
+                )
+            } == 0
+            {
+                let e = io::Error::last_os_error();
+                if e.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) {
+                    break;
+                }
+                return Err(e);
+            }
+            if available == 0 || !read_available(pipe, tail, cap, available as usize)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::*;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+
+    pub struct Tree(libc::pid_t);
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            // The child has not been reaped, so the group id cannot have been reused.
+            unsafe {
+                libc::kill(-self.0, libc::SIGKILL);
+            }
+        }
+    }
+
+    pub fn spawn(
+        mut cmd: Command,
+        folder: &crate::win_fs::Opened,
+        plan: &Plan,
+    ) -> io::Result<(Child, Tree)> {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        // execvp may fall back to a shell on ENOEXEC. Invoke execve directly.
+        let path = CString::new(plan.executable.as_os_str().as_bytes())?;
+        let argv: Vec<CString> = std::iter::once(Ok(path.clone()))
+            .chain(plan.args.iter().map(|a| CString::new(a.as_bytes())))
+            .collect::<Result<_, _>>()?;
+        let env: Vec<CString> = plan
+            .env
+            .iter()
+            .map(|(key, val)| {
+                let mut entry = format!("{key}=").into_bytes();
+                entry.extend_from_slice(val.as_os_str().as_bytes());
+                CString::new(entry)
+            })
+            .collect::<Result<_, _>>()?;
+        // These C strings own stable buffers. Prepare null-terminated pointer vectors before fork.
+        let pointers = |items: &[CString]| -> Vec<usize> {
+            items
+                .iter()
+                .map(|s| s.as_ptr() as usize)
+                .chain([0])
+                .collect()
+        };
+        let args = pointers(&argv);
+        let vars = pointers(&env);
+        let fd = folder.file.as_raw_fd();
+        unsafe {
+            cmd.process_group(0).pre_exec(move || {
+                if libc::fchdir(fd) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // Where permitted, a fresh network namespace has no host interfaces/routes.
+                // Unprivileged desktop systems often refuse this. The ask card states the limit.
+                libc::unshare(libc::CLONE_NEWNET);
+                restrict_network();
+                let _keep_alive = (&argv, &env);
+                libc::execve(path.as_ptr(), args.as_ptr().cast(), vars.as_ptr().cast());
+                Err(io::Error::last_os_error())
+            });
+        }
+        let mut child = cmd.spawn()?;
+        let tree = Tree(child.id() as libc::pid_t);
+        for fd in [
+            child.stdout.as_ref().unwrap().as_raw_fd(),
+            child.stderr.as_ref().unwrap().as_raw_fd(),
+        ] {
+            if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
+                let err = io::Error::last_os_error();
+                drop(tree);
+                let _ = child.wait();
+                return Err(err);
+            }
+        }
+        Ok((child, tree))
+    }
+
+    // Keep local Unix sockets for toolchains, while denying direct network sockets.
+    // Reject alternate syscall ABIs and io_uring, which can create sockets too.
+    #[cfg(all(
+        target_endian = "little",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    fn restrict_network() {
+        #[cfg(target_arch = "x86_64")]
+        const ARCH: u32 = 0xc000_003e;
+        #[cfg(target_arch = "aarch64")]
+        const ARCH: u32 = 0xc000_00b7;
+        const LOAD_WORD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
+        const EQ: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
+        const GE: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
+        const RETURN: u16 = (libc::BPF_RET | libc::BPF_K) as u16;
+        const DENY: u32 = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+        let ins = |code, jt, jf, k| libc::sock_filter { code, jt, jf, k };
+        let mut filter = [
+            ins(LOAD_WORD, 0, 0, 4), // seccomp_data.arch
+            ins(EQ, 1, 0, ARCH),
+            ins(RETURN, 0, 0, DENY),
+            ins(LOAD_WORD, 0, 0, 0),    // seccomp_data.nr
+            ins(GE, 0, 1, 0x4000_0000), // x32 ABI
+            ins(RETURN, 0, 0, DENY),
+            ins(EQ, 0, 1, libc::SYS_io_uring_setup as u32),
+            ins(RETURN, 0, 0, DENY),
+            ins(EQ, 0, 3, libc::SYS_socket as u32),
+            ins(LOAD_WORD, 0, 0, 16), // low word of seccomp_data.args[0]
+            ins(EQ, 1, 0, libc::AF_UNIX as u32),
+            ins(RETURN, 0, 0, DENY),
+            ins(RETURN, 0, 0, libc::SECCOMP_RET_ALLOW),
+        ];
+        let program = libc::sock_fprog {
+            len: filter.len() as u16,
+            filter: filter.as_mut_ptr(),
+        };
+        // Both operations are non-allocating and valid in pre_exec. Older kernels and
+        // externally constrained environments can refuse them; the UI states that limit.
+        unsafe {
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 {
+                libc::prctl(
+                    libc::PR_SET_SECCOMP,
+                    libc::SECCOMP_MODE_FILTER,
+                    &raw const program,
+                );
+            }
+        }
+    }
+
+    #[cfg(not(all(
+        target_endian = "little",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
+    fn restrict_network() {}
+
+    pub fn exited(child: &mut Child) -> io::Result<bool> {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                child.id(),
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if result == 0 {
+            return Ok(unsafe { info.si_pid() } != 0);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Interrupted {
+            Ok(false)
+        } else {
+            Err(error)
+        }
+    }
+
+    pub fn pump(pipe: &mut impl Read, tail: &mut Tail, cap: usize) -> io::Result<()> {
+        for _ in 0..32 {
+            if !read_available(pipe, tail, cap, 8192)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+}

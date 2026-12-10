@@ -13,8 +13,7 @@ pub enum Capability {
     /// Create or change files inside a workspace folder (H2: the write tools, each decided by
     /// the edit approval, see [`EditApproval`]).
     Write,
-    /// Run a program. No tool does this yet; when one does it is never described as limited
-    /// to a folder unless real OS-level isolation exists (D17).
+    /// Run a program with the current user's permissions and a checked starting folder.
     Execute,
     /// Reach a host on the network (web access, D18). Not built yet.
     Network,
@@ -55,8 +54,7 @@ impl Capability {
     /// unavailable capability can't be chosen.
     pub fn available(self) -> Result<(), &'static str> {
         match self {
-            Self::Read | Self::Write => Ok(()),
-            Self::Execute => Err("No tool can run programs yet."),
+            Self::Read | Self::Write | Self::Execute => Ok(()),
             Self::Network => Err("Web access isn't built yet: Observatory has no web backend."),
         }
     }
@@ -172,19 +170,19 @@ impl ProfileId {
                 "Chat Only, plus web search and pages. Anything sent to the web leaves this PC."
             }
             Self::Coding => {
-                "The model may read files in your workspace folders, and change them as your edit approval allows (by default it asks before each change, and every change can be undone). It can't run programs or go online."
+                "The model may read files in your workspace folders, and change them as your edit approval allows (by default it asks before each change, and every change can be undone). Commands ask for your approval unless a project command rule matches. Programs can access files and the network with your account's permissions."
             }
             Self::CodingWeb => "Coding, plus web search and pages.",
         }
     }
 
     /// What the profile grants. H2: Coding grants Write too; each change is then decided by the
-    /// edit approval (asking before each one by default). Execute is granted by no profile yet.
+    /// edit approval. H3: Coding also grants Execute, which has its own command approval.
     pub fn grants(self) -> &'static [Capability] {
         match self {
             Self::ChatOnly => &[],
             Self::ChatWeb => &[Capability::Network],
-            Self::Coding => &[Capability::Read, Capability::Write],
+            Self::Coding => &[Capability::Read, Capability::Write, Capability::Execute],
             Self::CodingWeb => &[Capability::Read, Capability::Write, Capability::Network],
         }
     }
@@ -225,6 +223,9 @@ pub fn classify(tool: &str) -> Option<ToolClass> {
     }
     if crate::dev::edits::is_write_tool(tool) {
         return Some(ToolClass::Needs(Capability::Write));
+    }
+    if tool == crate::dev::commands::NAME {
+        return Some(ToolClass::Needs(Capability::Execute));
     }
     None
 }

@@ -12,6 +12,7 @@ import {
   lookupChipText, lookupChipDetail, lookupTitle, argsText, skillChipText, skillChipTitle, skillHow, costText,
 } from './toolfmt.js';
 import { askCard } from './askcard.js';
+import { commandLine } from './commandsteps.js';
 import {
   changeKindText, changeCountsText, diffCutText, changeState, changeChipText, undoableSteps, replyChanges,
   changeFileRows,
@@ -211,6 +212,9 @@ export function lookupChip(l) {
     return b;
   }
   b.append(toolIcon(LOOKUP_ICON[l.tool] || 'alert'), el('span', 'tool-chip-text', lookupChipText(l)));
+  if (running && l.tool === 'run_command') {
+    b.lastChild.textContent = `Running ${commandLine(l.command)}`;
+  }
   if (running) b.disabled = true;
   else {
     b.title = lookupChipDetail(l);
@@ -306,7 +310,7 @@ export function skillChip(s, cost) {
 /** The chips row for a stored reply, or null when it used no skills or lookups. */
 export function chipsRow(msg) {
   const skills = Array.isArray(msg.skills) ? msg.skills : [];
-  const lookups = Array.isArray(msg.lookups) ? msg.lookups : [];
+  const lookups = Array.isArray(msg.lookups) ? msg.lookups.filter((l) => l.tool !== 'run_command') : [];
   if (!skills.length && !lookups.length) return null;
   const row = el('div', 'tool-chips');
   for (const s of skills) row.append(skillChip(s, msg.skillCost ?? null));

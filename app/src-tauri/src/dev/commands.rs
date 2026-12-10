@@ -1,0 +1,347 @@
+//! H3 command preparation and explicit project rules. Process control is in the runner.
+mod process;
+#[cfg(test)]
+mod tests;
+
+pub use process::run;
+
+use super::policy::{self, Allowed};
+use crate::win_fs::Opened;
+use observatory_chats::{JsonValue, Settings};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+
+pub const NAME: &str = "run_command";
+pub const RULES: &str = "commandRules";
+pub const LIMITS: &str = "commandLimits";
+pub const MAX_RULES: usize = 40;
+pub const LIMIT_FIELDS: [(&str, u64, u64); 3] = [
+    ("seconds", 120, 300),
+    ("outputBytes", 8192, 10240),
+    ("perReply", 5, 8),
+];
+
+pub fn limits(value: Option<&Value>) -> Value {
+    let fields = LIMIT_FIELDS.into_iter().map(|(key, default, max)| {
+        let n = value
+            .and_then(|v| v[key].as_u64())
+            .filter(|n| (1..=max).contains(n));
+        (key.to_owned(), Value::from(n.unwrap_or(default)))
+    });
+    Value::Object(fields.collect())
+}
+
+pub fn validate_limits(value: &Value) -> Result<Value, String> {
+    if value.is_null() {
+        return Ok(limits(None));
+    }
+    let obj = value
+        .as_object()
+        .ok_or("Command limits must be an object.")?;
+    for (key, n) in obj {
+        let (_, _, max) = LIMIT_FIELDS
+            .iter()
+            .find(|(k, _, _)| k == key)
+            .ok_or_else(|| format!("Unknown command limit: {key}"))?;
+        if !n.as_u64().is_some_and(|n| (1..=*max).contains(&n)) {
+            return Err(format!("{key} must be a whole number from 1 to {max}."));
+        }
+    }
+    Ok(limits(Some(value)))
+}
+
+pub fn settings_limits(s: &Settings) -> Value {
+    limits(s.get(LIMITS).map(JsonValue::to_serde_json).as_ref())
+}
+
+pub fn definition() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": NAME,
+            "description": "Run a program from PATH and get its exit code and output. Use the project's working folder.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "program": {"type": "string", "description": "Executable name, e.g. cargo"},
+                    "args": {"type": "array", "items": {"type": "string"}, "description": "Separate arguments, e.g. [\"test\"]"},
+                    "cwd": {"type": "string", "description": "Working folder in the workspace"}
+                },
+                "required": ["program", "args", "cwd"]
+            }
+        }
+    })
+}
+
+const ENV: &[&str] = &[
+    "PATH",
+    "SystemRoot",
+    "WINDIR",
+    "SystemDrive",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "HOME",
+    "USERPROFILE",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "RUSTUP_HOME",
+    "CARGO_HOME",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+];
+
+fn environment() -> Vec<(&'static str, OsString)> {
+    let mut vars: Vec<_> = ENV
+        .iter()
+        .filter_map(|&key| std::env::var_os(key).map(|v| (key, v)))
+        .collect();
+    vars.push(("CARGO_NET_OFFLINE", "true".into()));
+    // Best effort for clients that honor proxies. Programs can ignore these settings.
+    for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+        vars.push((key, "http://127.0.0.1:9".into()));
+    }
+    #[cfg(not(windows))]
+    for key in ["http_proxy", "https_proxy", "all_proxy"] {
+        vars.push((key, "http://127.0.0.1:9".into()));
+    }
+    vars
+}
+
+fn resolve_program(program: &str, path: &OsStr) -> Result<PathBuf, String> {
+    if program.is_empty()
+        || program.len() > 128
+        || matches!(program, "." | "..")
+        || !program
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c))
+    {
+        return Err("Give a program name from PATH without a folder or shell syntax.".into());
+    }
+    #[cfg(windows)]
+    let program = match Path::new(program).extension() {
+        Some(ext) if ext.eq_ignore_ascii_case("exe") => program.to_owned(),
+        Some(_) => return Err("Use a native .exe program. Batch files require a shell.".into()),
+        None => format!("{program}.exe"),
+    };
+    for dir in std::env::split_paths(path).filter(|p| p.is_absolute()) {
+        let candidate = dir.join(&program);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if !candidate
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            {
+                continue;
+            }
+        }
+        if let Ok(real) = candidate.canonicalize()
+            && (!cfg!(windows)
+                || real
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+            && real.is_file()
+            && real
+                .to_str()
+                .is_some_and(|p| p.len() <= 1200 && !p.chars().any(char::is_control))
+        {
+            return Ok(real);
+        }
+    }
+    Err(format!("Program {program} was not found on PATH."))
+}
+
+pub fn working_folder(folders: &[String], args: &Value) -> Result<Allowed, String> {
+    let cwd = args["cwd"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("Give the working folder as text.")?;
+    policy::resolve_allowed(folders, cwd).map_err(|e| e.0)
+}
+
+fn checked_folder(place: &Allowed) -> Result<Opened, String> {
+    let folder =
+        policy::open_allowed(place).map_err(|e| format!("Could not open working folder: {e:?}"))?;
+    if !folder.dir {
+        return Err("The working path must be a folder.".into());
+    }
+    Ok(folder)
+}
+
+pub struct Plan {
+    pub program: String,
+    pub executable: PathBuf,
+    pub args: Vec<String>,
+    pub place: Allowed,
+    env: Vec<(&'static str, OsString)>,
+}
+
+impl Plan {
+    pub fn prepare(folders: &[String], args: &Value) -> Result<Self, String> {
+        let obj = args
+            .as_object()
+            .ok_or("Give the command as a JSON object.")?;
+        if obj.len() != 3 {
+            return Err("Give only program, args and cwd.".into());
+        }
+        let program = args["program"]
+            .as_str()
+            .ok_or("Give a program name as text.")?;
+        let args_list: Vec<String> = serde_json::from_value(args["args"].clone())
+            .map_err(|_| "Give args as a list of separate strings.")?;
+        if !valid_args(&args_list) {
+            return Err(
+                "Arguments must fit in 2,048 bytes and 64 items, with no control characters."
+                    .into(),
+            );
+        }
+        let place = working_folder(folders, args)?;
+        if [&place.abs, &place.root]
+            .iter()
+            .any(|p| !p.to_str().is_some_and(|s| s.len() <= 1200))
+        {
+            return Err("The command's working folder path is too long.".into());
+        }
+        checked_folder(&place)?;
+        let env = environment();
+        let path = env
+            .iter()
+            .find(|(k, _)| *k == "PATH")
+            .ok_or("PATH is unavailable.")?;
+        let executable = resolve_program(program, &path.1)?;
+        Ok(Self {
+            program: program.to_owned(),
+            executable,
+            args: args_list,
+            place,
+            env,
+        })
+    }
+
+    pub fn details(&self) -> Value {
+        json!({
+            "program": self.program, "executable": self.executable, "args": self.args,
+            "cwd": self.place.abs, "project": self.place.root,
+            "environment": self.env.iter().map(|(name, _)| name).collect::<Vec<_>>()
+        })
+    }
+}
+
+fn valid_args(args: &[String]) -> bool {
+    args.len() <= 64
+        && args.iter().map(String::len).sum::<usize>() <= 2048
+        && !args.iter().any(|s| s.chars().any(char::is_control))
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Rule {
+    pub project: String,
+    pub executable: String,
+    pub arg_prefix: Vec<String>,
+}
+
+impl Rule {
+    fn valid(&self) -> bool {
+        let exe = Path::new(&self.executable);
+        Path::new(&self.project).is_absolute()
+            && self.project.len() <= 4000
+            && !self.project.chars().any(char::is_control)
+            && exe.is_absolute()
+            && self.executable.len() <= 4000
+            && !self.executable.chars().any(char::is_control)
+            && !is_shell(exe)
+            && valid_args(&self.arg_prefix)
+    }
+
+    pub fn matches(&self, plan: &Plan) -> bool {
+        let path = Path::new(&self.executable);
+        path == plan.executable
+            && policy::key(Path::new(&self.project)) == policy::key(&plan.place.root)
+            && plan.args.starts_with(&self.arg_prefix)
+            && !is_shell(path)
+            && !is_shell(Path::new(&plan.program))
+    }
+}
+
+fn is_shell(path: &Path) -> bool {
+    let name = path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "cmd"
+            | "powershell"
+            | "pwsh"
+            | "sh"
+            | "bash"
+            | "dash"
+            | "ash"
+            | "busybox"
+            | "zsh"
+            | "fish"
+            | "ksh"
+            | "csh"
+            | "tcsh"
+            | "nu"
+            | "wsl"
+    )
+}
+
+pub fn rules(s: &Settings) -> Vec<Rule> {
+    s.get(RULES)
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+        .take(MAX_RULES)
+        .filter_map(|v| serde_json::from_value::<Rule>(v.to_serde_json()).ok())
+        .filter(Rule::valid)
+        .collect()
+}
+
+pub fn check_rules(value: Value, resolve_names: bool) -> Result<Vec<Rule>, String> {
+    let mut list: Vec<Rule> = serde_json::from_value(value)
+        .map_err(|_| "Give command rules with a project, executable and argument prefix.")?;
+    if list.len() > MAX_RULES {
+        return Err(format!("Use at most {MAX_RULES} command approvals."));
+    }
+    if resolve_names && list.iter().any(|r| !Path::new(&r.executable).is_absolute()) {
+        let path = std::env::var_os("PATH").ok_or("PATH is unavailable.")?;
+        for rule in &mut list {
+            if !Path::new(&rule.executable).is_absolute() {
+                if is_shell(Path::new(&rule.executable)) {
+                    return Err("Shell rules are unavailable.".into());
+                }
+                rule.executable = resolve_program(&rule.executable, &path)?
+                    .to_string_lossy()
+                    .into_owned();
+            }
+        }
+    }
+    if list.iter().any(|r| !r.valid()) {
+        return Err("Use full local project and executable paths and valid argument lists. Shell rules are unavailable.".into());
+    }
+    Ok(list)
+}
+
+pub fn resolve_rule(rule: &Rule, folders: &[String]) -> Result<(), String> {
+    let project = working_folder(folders, &json!({ "cwd": rule.project }))?;
+    checked_folder(&project)?;
+    // Use the workspace root associated with the call, so overlapping roots can't grant
+    // authority over a different project.
+    if policy::key(&project.abs) != policy::key(&project.root) {
+        return Err("Choose a workspace folder as the project.".into());
+    }
+    let exe = Path::new(&rule.executable);
+    if !exe.is_file() || exe.canonicalize().ok().as_deref() != Some(exe) {
+        return Err("Use the resolved executable path shown on the command card.".into());
+    }
+    Ok(())
+}

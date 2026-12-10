@@ -130,6 +130,12 @@ pub fn call_scope(workspace: &[String], tool: &str, args: &Value) -> CallScope {
     if classify(tool) == Some(ToolClass::Needs(Capability::Write)) {
         return change_scope(workspace, args);
     }
+    if tool == crate::dev::commands::NAME {
+        return match crate::dev::commands::working_folder(workspace, args) {
+            Ok(place) => CallScope::Folders(vec![place.root.display().to_string()]),
+            Err(e) => CallScope::Outside(e),
+        };
+    }
     if classify(tool) != Some(ToolClass::Needs(Capability::Read)) {
         return CallScope::None;
     }
@@ -241,10 +247,10 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
         );
     }
     if class != Some(ToolClass::Skill) && call.lookups_used >= call.max_lookups {
-        let what = if capability == Some(Capability::Write) {
-            "changes"
-        } else {
-            "lookups"
+        let what = match capability {
+            Some(Capability::Write) => "changes",
+            Some(Capability::Execute) => "commands",
+            _ => "lookups",
         };
         return verdict(
             Decision::Deny,
@@ -335,6 +341,14 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
     if cap == Capability::Write {
         return change_verdict(state, call, &folders, verdict);
     }
+    if cap == Capability::Execute {
+        return verdict(
+            Decision::Ask,
+            "askCommand",
+            "Commands require approval.".into(),
+            Some(cap),
+        );
+    }
     // 7. Approvals.
     let approved = state.approvals.iter().find(|a| {
         a.capability == cap
@@ -382,6 +396,25 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
         ),
         Some(cap),
     )
+}
+
+/// Only the explicit project allow-list can answer the default command ask.
+pub fn command_verdict(
+    mut verdict: Verdict,
+    plan: &crate::dev::commands::Plan,
+    settings: &Settings,
+) -> Verdict {
+    if verdict.rule == "askCommand"
+        && crate::dev::commands::rules(settings)
+            .iter()
+            .any(|r| r.matches(plan))
+    {
+        verdict.decision = Decision::Allow;
+        verdict.rule = "commandAllowList";
+        verdict.reason =
+            "The project command allow-list covers this program and argument prefix.".into();
+    }
+    verdict
 }
 
 /// H2: the decision for a change, after steps 1 to 6.

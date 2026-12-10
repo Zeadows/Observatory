@@ -515,3 +515,50 @@ fn asking_less_before_changes_needs_confirmation_and_asking_more_does_not() {
     assert!(service::refuse_raise_in_settings(&current, &body(json!("nope"))).is_err());
     assert!(service::refuse_raise_in_settings(&current, &body(json!("askEach"))).is_ok());
 }
+
+#[test]
+fn command_asks_before_running_and_records_denied_calls() {
+    let p = project();
+    let program = if cfg!(windows) { "where" } else { "printf" };
+    let fake = change_model(vec![(
+        "run_command",
+        json!({"program": program, "args": ["cargo"], "cwd": "."}),
+    )]);
+    let data = TempDir::new();
+    let svc = service_with(&fake, &data, Arc::new(Scripted::new(&[])));
+    with_edits(&svc, &p, EditApproval::AllowInFolder);
+    let (rx, chat) = start(&svc, None);
+    let asked = until_asked(&rx);
+    assert_eq!(asked["scope"]["kind"], "command");
+    assert_eq!(asked["scope"]["rule"], "askCommand");
+    assert_eq!(asked["scope"]["canChat"], false);
+    assert_eq!(asked["scope"]["canAlways"], false);
+    assert_eq!(asked["scope"]["canTask"], false);
+    assert_eq!(asked["args"]["program"], program);
+    assert_eq!(asked["args"]["args"], json!(["cargo"]));
+    assert!(
+        asked["args"]["executable"]
+            .as_str()
+            .unwrap()
+            .to_ascii_lowercase()
+            .contains(program)
+    );
+    assert!(
+        asked["args"]["environment"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("PATH"))
+    );
+    let id = asked["id"].as_str().unwrap();
+    for answer in [Answer::Chat, Answer::Always, Answer::Task] {
+        assert!(svc.answer_lookup_scoped(&chat, id, answer).is_err());
+    }
+    assert_eq!(svc.answer_lookup_scoped(&chat, id, Answer::Deny), Ok(true));
+    let events = until_saved(&rx);
+    assert!(!events.iter().any(|e| e["lookup"]["status"] == "running"));
+    let message = saved_message(&events);
+    assert_eq!(message["lookups"][0]["command"]["status"], "refused");
+    assert_eq!(message["request"]["commands"][0]["args"], json!(["cargo"]));
+    assert_eq!(message["request"]["tools"]["commandsUsed"], 1);
+    assert_eq!(message["request"]["tools"]["lookupsUsed"], 0);
+}

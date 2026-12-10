@@ -1643,3 +1643,54 @@ can be undone. Branch `h2-edits`.
   folder, +/− counts, "Large diff" past 200 lines or when cut; opening it shows the diff). Undo dispatches `observatory:undo` on `document`; the chat
   page calls `chat_undo` and shows the result as a toast.
 - What was sent lists change calls and can show each change's diff.
+
+## Stage H3: run commands (added 2026-12-10)
+
+### Tool and approval
+
+- `run_command { program, args, cwd }` takes an executable name from PATH, a JSON list of
+  argument strings, and a working folder. Offered in Developer mode with the Coding profile.
+  The runner uses an absolute resolved executable path, with no implicit shell. On Windows it
+  runs native `.exe` programs. Rust resolves the starting folder with the file tools' rules,
+  opens and checks its handle, and checks the folder again immediately before spawn. The check
+  governs where the program starts. Programs can access other files with the account's permissions.
+- Commands ask by default. The ask card shows the executable, arguments, working folder,
+  project and environment names. It accepts Deny or Allow once. Saved deny and ask rules take
+  precedence. Session approvals and saved lookup or edit approvals cannot authorize a command.
+- `permission_command_rules { expected, rules }` updates the Settings › Developer allow-list.
+  Each rule has `project`, `executable`, and `argPrefix`. Matching uses the selected workspace
+  root, the resolved executable and a prefix of whole arguments. Additional arguments are
+  permitted. The command runs the executable currently at that path. Adding or editing one rule
+  requires native confirmation. Removing rules or clearing the list takes effect immediately.
+  Backup restore treats adding a rule as a permission raise.
+
+### Execution and limits
+
+- Windows starts the process suspended, assigns it to a kill-on-close Job Object, then resumes
+  it. Linux starts a process group and kills that group. Observatory cleans up on exit, timeout
+  or Stop, and reaps the immediate child. Deliberately detached Linux descendants can leave the
+  group. Stop ends the command and the current reply.
+- The child starts with an empty environment populated from a fixed list of toolchain, path,
+  locale, home and temp variables, offline Cargo, and proxies pointing at an unused loopback
+  address. The record stores the actual names supplied. Programs can look up configuration
+  files on their own and can ignore proxy settings.
+- Windows commands can reach the network. Linux attempts a fresh network namespace, and on
+  little-endian x86-64 and ARM64 attempts to deny direct network sockets and io_uring with
+  seccomp. The child may reach the network through local services or where these restrictions
+  are unavailable. No elevation, system firewall changes or new packages are required.
+- `settings_save { commandLimits }` validates whole numbers in Rust, or accepts `null` to reset.
+  `seconds` defaults to 120 (maximum 300), `outputBytes` to 8192 (maximum 10240), and
+  `perReply` to 5 (maximum 8). The command budget is separate from reads and edits. Capture
+  keeps the end of both output streams under the combined byte limit.
+
+### Events, reply and request record
+
+- Commands use the existing `lookup` stream with `scope.kind: "command"` for approval, then
+  `running` and `done` or `refused`. Command steps have a `command` object with the program,
+  executable, arguments, project, working folder, environment names, status, duration, exit
+  code, output streams and truncation. The reply groups these steps in a collapsed row.
+- Each command's permission decision and short result are in the request round, and
+  `request.commands` keeps the full capped output for commands in the reply budget. What was
+  sent opens the command details. The model receives the exit code, recent stderr and stdout
+  and a marker when more output is available. Developer guidance tells the model to run the
+  project's tests after editing, fix failures, and rerun.

@@ -152,6 +152,9 @@ export function askScopeText(scope) {
  * folder" only when the lookup reaches exactly one folder (`canAlways`).
  */
 export function askScopeButtons(tool, scope) {
+  if (scope?.kind === 'command') {
+    return [{ scope: 'once', label: 'Allow once', title: 'Run this command once.' }];
+  }
   // H2: a change is allowed once, or (Ask once per task) for the rest of this reply.
   if (scope?.kind === 'change') {
     const list = [{ scope: 'once', label: 'Allow', title: 'Make this change. A checkpoint is kept, so you can undo it.' }];

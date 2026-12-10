@@ -967,6 +967,7 @@ mod compact;
 mod extras;
 /// S12b: theme and profile files are named the same way as chat exports.
 pub(crate) use extras::export_name;
+mod commands;
 mod request;
 pub(crate) mod toolcheck;
 mod turn;

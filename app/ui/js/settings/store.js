@@ -101,6 +101,7 @@ export function settingsApi(tauri) {
     /** "Ask before each lookup"; turning it off is a raise (native confirmation). */
     permissionSetAsk: (ask, chatId) => invoke('permission_set_ask', { ask, chatId: chatId ?? null }),
     /** H2: the edit approval ('askEach', 'oncePerTask', 'allowInFolder'); asking less is confirmed natively. */
+    permissionCommandRules: (expected, rules) => invoke('permission_command_rules', { expected, rules }),
     permissionSetEditApproval: (approval, chatId) =>
       invoke('permission_set_edit_approval', { approval, chatId: chatId ?? null }),
     /** Removes one saved "always" rule (as listed in `rules`). */

@@ -83,6 +83,7 @@ impl ChatService {
             &[],
             setup.developer,
             true,
+            true,
             skills.can_offer_tool(),
             0,
         )?;

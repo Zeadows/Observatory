@@ -2,7 +2,7 @@
 // profile for new chats (S2b; default Chat Only, stored as LOCAL's `mode`), the folders the
 // model may read (add by typed path, remove one or all), and how many
 // lookups one reply may make (default 10, with a reset). The model can list, read, search and find files
-// in these folders and (since H2) change them after asking; it can't run commands or go online.
+// in these folders, approve edits, and configure command limits and approvals.
 //
 // Live-view rule: built once; `sync()` rewrites only what changed.
 
@@ -13,6 +13,7 @@ import { addFolder, removeFolder } from '../chat/devbar.js';
 import { profileList, isRaise, profileById, confirmNote } from '../chat/permfmt.js';
 import { toast, confirmDialog } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
+import { buildCommandSettings } from './commandcard.js';
 
 /**
  * Builds the tab in `panel`. `details()` gives the default model's details (or null).
@@ -25,7 +26,7 @@ export function buildDevTab(panel, settings, { details }) {
   // What a new chat may do. Each chat can change its own in the chat header. A broader default
   // asks you to confirm in a window Rust shows; a narrower one applies at once.
   const modeCard = card(panel, 'Profile for new chats',
-    'Coding lets the model look things up in the folders below while it answers, and change files there after asking you first. Each lookup and change shows on the reply, and “What was sent” shows why it was allowed.');
+    'Coding lets the model look things up in the folders below while it answers, change files, and run approved commands. Each lookup and change shows on the reply, and “What was sent” shows why it was allowed.');
   const modeRow = row(modeCard, 'New chats start as', 'Default: Chat Only. Each chat can change its own in the chat header.');
   const seg = el('div', 'segmented');
   seg.setAttribute('role', 'radiogroup');
@@ -149,6 +150,7 @@ export function buildDevTab(panel, settings, { details }) {
     sync();
   }
 
+  const commandSettings = buildCommandSettings(panel, settings, save);
   let folderKey = null;
   function sync() {
     const s = settings.current;
@@ -199,6 +201,7 @@ export function buildDevTab(panel, settings, { details }) {
     limitRow.row.classList.toggle('changed', max !== DEFAULT_MAX_LOOKUPS);
     limitReset.show(Boolean(s) && max !== DEFAULT_MAX_LOOKUPS);
     limitReset.el.disabled = saving;
+    commandSettings.sync(saving);
   }
 
   sync();

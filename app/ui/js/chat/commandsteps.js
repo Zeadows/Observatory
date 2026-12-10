@@ -1,0 +1,63 @@
+import { el } from '../dom.js';
+
+export const COMMAND_ACCESS = 'Programs can access files and the network with your account’s permissions. Observatory checks the starting folder.';
+
+export function commandLine(command) {
+  const program = typeof command?.program === 'string' ? command.program : 'Command';
+  const args = Array.isArray(command?.args) ? command.args.map((arg) => /^[a-z0-9_./:-]+$/i.test(arg) ? arg : JSON.stringify(arg)) : [];
+  return [program, ...args].join(' ');
+}
+
+export function commandFacts(command) {
+  const rows = [
+    ['Program', command?.program || '—'],
+    ['Executable', command?.executable || '—'],
+    ['Arguments', JSON.stringify(command?.args ?? [])],
+    ['Working folder', command?.cwd || '—'],
+    ['Project', command?.project || '—'],
+    ['Environment names', (Array.isArray(command?.environment) ? command.environment.join(', ') : '') || '—'],
+  ];
+  if (command?.status) rows.push(['Status', command.status]);
+  if (command?.durationMs != null) {
+    rows.push(['Exit code', command.exitCode == null ? '—' : String(command.exitCode)]);
+    rows.push(['Duration', command.durationMs < 1000 ? `${command.durationMs} ms` : `${(command.durationMs / 1000).toFixed(1)} s`]);
+  }
+  return rows;
+}
+
+export function commandStep(command, summary) {
+  const step = el('details', 'command-step');
+  step.append(el('summary', null, `${commandLine(command)} · ${summary || command?.status || 'Command'}`));
+  const facts = el('dl', 'ask-args');
+  for (const [label, value] of commandFacts(command)) {
+    facts.append(el('dt', null, label), el('dd', 'mono', value));
+  }
+  step.append(facts);
+  if (command?.error) step.append(el('p', 'set-help', command.error));
+  if (command?.truncated) step.append(el('p', 'set-help', 'Output reached the capture limit. The end is shown.'));
+  if (command?.stdout || command?.stderr) {
+    const output = el('div', 'command-output');
+    output.tabIndex = 0;
+    output.setAttribute('role', 'region');
+    output.setAttribute('aria-label', 'Command output');
+    for (const [label, text] of [['Standard error', command.stderr], ['Standard output', command.stdout]]) {
+      if (text) output.append(el('div', 'set-help', label), el('pre', null, text));
+    }
+    step.append(output);
+  } else if (command?.launched) {
+    step.append(el('p', 'set-help', 'No output.'));
+  }
+  return step;
+}
+
+export function commandSteps(lookups) {
+  const steps = (lookups ?? []).filter((step) => step?.command);
+  if (!steps.length) return null;
+  const ran = steps.filter((step) => step.command.launched).length;
+  const rest = steps.length - ran;
+  const count = (n) => `${n} command${n === 1 ? '' : 's'}`;
+  const label = ran ? `Ran ${count(ran)}${rest ? ` · ${rest} not started` : ''}` : `${count(rest)} not started`;
+  const group = el('details', 'command-steps changes');
+  group.append(el('summary', null, label), ...steps.map((step) => commandStep(step.command, step.summary)));
+  return group;
+}

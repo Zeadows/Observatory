@@ -31,6 +31,9 @@ pub fn allowed_tools(mode: &str, skills: bool, edits: bool) -> Result<Vec<&'stat
         "developer" => READ_TOOLS.to_vec(),
         other => return Err(format!("Unknown mode: {other}")),
     };
+    if mode == "developer" && edits {
+        list.push(crate::dev::commands::NAME);
+    }
     if skills {
         list.push(SKILL_TOOL);
     }
