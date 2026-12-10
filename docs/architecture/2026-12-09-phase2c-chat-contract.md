@@ -1574,3 +1574,72 @@ can't take a built-in's name.
 - Data attributes on `<html>`: `data-font`, `data-line-spacing`, `data-motion`,
   `data-sidebar-side`, `data-status-chip`, `data-strip-place`, `data-chips-hidden`.
   `observatory.sidebar.start` in `localStorage` mirrors `sidebarStart` for the first paint.
+
+## Stage H2: write, edit and undo (added 2026-12-10)
+
+Developer mode can now change files in the allowed folders, after approval, and every change
+can be undone. Branch `h2-edits`.
+
+### Tools (offered only in Developer mode with a profile that grants Write)
+
+- `write_file {path, content}`: creates a file, or replaces a whole existing file (always
+  asked, rule `alwaysConfirm`).
+- `edit_file {path, old_text, new_text}`: replaces `old_text` once. Exact match first, then a
+  fallback that ignores spaces at line ends and indentation. Not found, or found more than
+  once, is a plain error for the model with nothing changed.
+- `create_folder {path}`; `move {from, to}` (never replaces anything); `delete {path}` (files
+  and empty folders only). Move and delete are always asked.
+- `allowed_tools(mode, skills, edits)` and `assert_request_allowed(mode, req, skills, edits)`
+  refuse write tool names unless the mode is Developer and the profile grants Write. Chat Only
+  never sees them.
+- Budget: at most 20 change calls per reply (`MAX_CHANGES_PER_REPLY`, refused and failed ones
+  count), separate from the lookup budget. When lookups run out first, the read tools close and
+  the model is told it may still make the changes left. Change arguments may be up to 3 times
+  the read limit.
+
+### Commands
+
+- `chat_undo { chatId, messageId, step: number | null }` puts back the changes of one reply:
+  `step` alone, or all of them (newest first) when null. Returns `{ undone: [step...],
+  refused: [{ step, reason }], steps, message }` and updates the stored message (the lookups'
+  `change.undone` / `change.undoneSteps`). Refused while a reply is running (page side), when
+  everything was already undone, and per step when the file changed since (SHA-256 differs),
+  is gone, a later step touched it, or it is outside the workspace folders now. Not decided by
+  the permission engine (it is the owner's own action).
+- `permission_set_edit_approval { approval, chatId? }` saves `editApproval`; a looser value
+  needs the same confirm as other permission raises (refused through `settings_save`).
+
+### Settings
+
+- `editApproval` (permissions): `"askEach"` (default) | `"oncePerTask"` | `"allowInFolder"`;
+  `settings_save` refuses other values and a stored bad value reads as the default. Rules in the verdict: `askEachEdit`, `askOnce`,
+  `taskApproval` (after "Allow changes for this reply"), `editsAllowed`, `alwaysConfirm`
+  (move, delete, replacing a whole file). Chat approvals, "Always for this folder" and saved
+  allow rules never cover a change; a saved deny does. A profile's grant never allows Write
+  by itself.
+
+### Events and stored fields
+
+- `asking.scope` gains `kind` (`"lookup"` | `"change"`), `canTask` (change under rule `askOnce`) and
+  `canChat` (false for a change); `canAlways` is false for a change. The asking lookup carries
+  `change` (below), so the card shows the diff before anything is written. Answer `task` is
+  only valid for a change under rule `askOnce`.
+- `lookup.change`: `{ kind, path, to, overwrite, newFolders, diff: { text, added, removed,
+  truncated }, note, applied, steps: [{ task, step, tool, kind, path, to, beforeHash,
+  afterHash, snapshot, at, undone }], undone?, undoneSteps? }`. The diff is a unified diff with
+  3 lines of context, at most 400 lines, without `---`/`+++` header lines.
+- Request record: each change call's result has `change` (diff cut at 8000 characters), and
+  the `tools` block gains `changesUsed` and `changesMax`.
+- Checkpoints: `<data>/checkpoints/<message id>/task.json` and `<n>.before`, never inside a
+  project. Capped at 256 MB and 300 replies; oldest pruned first.
+
+### UI rules (added)
+
+- The diff is drawn by `chat/difffmt.js` (pure) and `chat/diffview.js` with text nodes only;
+  no diff library, no innerHTML, CSP unchanged.
+- The ask card for a change says nothing is changed until it is allowed, and shows the diff.
+  A change chip opens the change dialog (facts, checkpoint, diff, output, Undo). The reply's
+  Changes block has Undo / Undo all and one collapsed row per change (A/M/D/R letter, name,
+  folder, +/− counts, "Large diff" past 200 lines or when cut; opening it shows the diff). Undo dispatches `observatory:undo` on `document`; the chat
+  page calls `chat_undo` and shows the result as a toast.
+- What was sent lists change calls and can show each change's diff.

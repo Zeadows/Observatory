@@ -8,6 +8,8 @@
 
 import { askToolLabel, askArgRows, secondsLeft, countdownText } from './askfmt.js';
 import { askScopeText, askScopeButtons, answeredText } from './permfmt.js';
+import { changeAskTitle, changeAskRows, diffCutText } from './difffmt.js';
+import { diffView } from './diffview.js';
 import { el } from '../dom.js';
 import { announce } from '../announce.js';
 import { askAnnouncement } from '../announcefmt.js';
@@ -24,17 +26,28 @@ export function askCard(lookup) {
     announcedAsks.add(lookup.id);
     announce(askAnnouncement(askToolLabel(lookup.tool)), { priority: 'assertive' });
   }
-  const card = el('div', 'ask-card');
+  // H2: a change shows what it would do (its diff) instead of the raw arguments.
+  const change = lookup.change && typeof lookup.change === 'object' ? lookup.change : null;
+  const card = el('div', change ? 'ask-card ask-change' : 'ask-card');
   card.setAttribute('role', 'group');
   card.setAttribute('aria-label', `Allow ${askToolLabel(lookup.tool)}?`);
   card.dataset.lookupId = lookup.id;
   const head = el('div', 'ask-head');
-  head.append(el('strong', null, `Allow this lookup? ${askToolLabel(lookup.tool)}`));
-  const rows = askArgRows(lookup.args);
+  head.append(el('strong', null, change
+    ? changeAskTitle(change, askToolLabel(lookup.tool))
+    : `Allow this lookup? ${askToolLabel(lookup.tool)}`));
+  const rows = change ? changeAskRows(change) : askArgRows(lookup.args);
   const dl = el('dl', 'ask-args');
   for (const [k, v] of rows) dl.append(el('dt', null, k), el('dd', 'mono', v));
   if (!rows.length) dl.append(el('dt', null, 'Arguments'), el('dd', null, 'none'));
   dl.append(el('dt', null, 'Where'), el('dd', 'mono', askScopeText(lookup.scope)));
+  const extra = [];
+  if (change) {
+    extra.push(diffView(change));
+    const cut = diffCutText(change);
+    if (cut) extra.push(el('p', 'ask-note-static', cut));
+    extra.push(el('p', 'ask-note-static', 'Nothing is changed until you allow it. A checkpoint is kept, so you can undo it from the reply.'));
+  }
   const foot = el('div', 'ask-foot');
   const timer = el('span', 'ask-timer num');
   const deny = el('button', 'btn', 'Deny');
@@ -52,7 +65,7 @@ export function askCard(lookup) {
   const note = el('p', 'ask-note');
   note.hidden = true;
   note.setAttribute('role', 'status');
-  card.append(head, dl, note, foot);
+  card.append(head, dl, ...extra, note, foot);
 
   // Stops once the card has been on the page and left it, or when the time is up.
   let iv = 0;

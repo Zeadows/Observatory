@@ -26,6 +26,7 @@ import { buildUiTab } from '../settings/uitab.js';
 import { buildAppearanceTab } from '../settings/appearancetab.js';
 import { buildProfilesTab } from '../settings/profilestab.js';
 import { buildAskCard } from '../settings/askcard.js';
+import { buildEditCard } from '../settings/editcard.js';
 import { buildPermRulesCard } from '../settings/permrules.js';
 import { buildChatData } from '../settings/chatdata.js';
 import { buildDataHealth } from '../settings/datahealth.js';
@@ -170,6 +171,7 @@ export function startSettings(settings, {
     details: () => details.get(current()?.model) ?? null,
   });
   const askCard = buildAskCard(panels.get('developer'), settings);
+  const editCard = buildEditCard(panels.get('developer'), settings);
   const rulesCard = buildPermRulesCard(panels.get('developer'), settings);
   // ---- Interface (its own module): theme, text, keys, reasoning, shortcuts ------------------
   const openTab = (id, then) => {
@@ -792,6 +794,7 @@ export function startSettings(settings, {
     localAiCard?.sync();
     updatesCard?.sync();
     askCard.sync();
+    editCard.sync();
     rulesCard.sync();
     syncModelPanel();
     if (active && tab === 'model' && aboutFor !== s?.model) syncAbout();
@@ -897,6 +900,8 @@ export function startSettings(settings, {
       })),
       { id: 'settings:ask-lookups', label: 'Settings: ask before each lookup', hint: 'Allow or deny every lookup in Developer mode',
         route: 'settings', run: go('developer', () => askCard.focus()) },
+      { id: 'settings:edit-approval', label: 'Settings: edit approval', hint: 'When the model’s changes to files wait for you',
+        route: 'settings', run: go('developer', () => editCard.focus()) },
       { id: 'settings:delete-all', label: 'Settings: delete all chats', hint: 'Remove every chat from this PC (asks you to type DELETE ALL)',
         route: 'settings', run: go('data', () => chatData.focus()) },
     ],

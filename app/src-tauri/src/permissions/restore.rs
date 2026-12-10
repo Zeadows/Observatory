@@ -12,13 +12,20 @@
 //!   ([`keep`] / [`put_back`]). Everything else comes from the backup.
 //! - Lowering needs no dialog: a backup that only narrows permissions is restored as it is.
 
+use super::model::{EDIT_APPROVAL_KEY, EditApproval};
 use super::rules::{RULES_KEY, SavedRule, saved_rules};
 use observatory_chats::{JsonValue, Settings, local_v1};
 use serde_json::{Value, json};
 use std::path::Path;
 
 /// The settings keys that carry permissions.
-pub const KEYS: [&str; 4] = ["mode", "allowedFolders", "askBeforeLookup", RULES_KEY];
+pub const KEYS: [&str; 5] = [
+    "mode",
+    "allowedFolders",
+    "askBeforeLookup",
+    RULES_KEY,
+    EDIT_APPROVAL_KEY,
+];
 
 /// S8b: "Allow an unsigned Ollama" lives inside `localAi` (with switches that are not
 /// permissions), so it is kept on its own: this is its name in [`keep`]'s value.
@@ -108,6 +115,20 @@ pub fn diff(now: &Settings, then: &Settings) -> Diff {
         (false, true) => d.lowers.push("Ask before each lookup: off → on".to_owned()),
         _ => {}
     }
+    // H2: how file changes are approved.
+    let (ea, eb) = (
+        EditApproval::from_settings(now),
+        EditApproval::from_settings(then),
+    );
+    if ea != eb {
+        let text = format!("Edit approval: {} → {}", ea.label(), eb.label());
+        if ea.is_raise_to(eb) {
+            &mut d.raises
+        } else {
+            &mut d.lowers
+        }
+        .push(text);
+    }
     // S8b: "Allow an unsigned Ollama" (starting an ollama.exe with no signature).
     match (
         now.local_ai_flag(ALLOW_UNSIGNED),
@@ -162,6 +183,7 @@ pub fn keep(now: &Settings) -> Value {
         "allowedFolders": folders,
         "askBeforeLookup": now.ask_before_lookup(),
         RULES_KEY: rules,
+        EDIT_APPROVAL_KEY: EditApproval::from_settings(now).id(),
         KEEP_ALLOW_UNSIGNED: now.local_ai_flag(ALLOW_UNSIGNED),
     })
 }

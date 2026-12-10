@@ -135,6 +135,7 @@ impl ChatService {
             &run.summaries,
             extra,
             dev_tools,
+            run.reads_open,
             skill_tool,
             round,
         )
@@ -153,14 +154,19 @@ pub(super) fn build_request(
     summaries: &[SummarySpan],
     extra: &[Value],
     dev_tools: bool,
+    reads: bool,
     skill_tool: bool,
     round: usize,
 ) -> Result<Value, String> {
-    let mut tools = if dev_tools {
-        dev_tools::tool_definitions()
-    } else {
-        Vec::new()
-    };
+    // H2: the read tools while lookups are left, the write tools whenever the chat may change
+    // files (Developer mode and a profile that grants Write).
+    let mut tools = Vec::new();
+    if dev_tools && reads {
+        tools.extend(dev_tools::tool_definitions());
+    }
+    if dev_tools && setup.edits {
+        tools.extend(crate::dev::edits::tool_definitions());
+    }
     if skill_tool {
         tools.push(load_skill_definition(&skills.names()));
     }
@@ -176,7 +182,7 @@ pub(super) fn build_request(
         summaries: summaries.to_vec(),
     });
     let mode = if setup.developer { "developer" } else { "chat" };
-    assert_request_allowed(mode, &request, skills.active())?;
+    assert_request_allowed(mode, &request, skills.active(), setup.edits)?;
     Ok(request)
 }
 
@@ -207,12 +213,17 @@ pub(super) fn chars_of_extra(extra: &[Value]) -> usize {
 
 /// What the lookups can do in Developer mode (LOCAL's `developerLines`, rewritten for H1: look
 /// before answering, search before reading, stop when the answer is found, and say plainly
-/// that nothing can be changed). Then the model's tool-profile lines. Observatory's own words.
+/// that nothing can be changed; H2: how to change files when the write tools are offered).
+/// Then the model's tool-profile lines. Observatory's own words.
 pub fn developer_lines(setup: &Setup) -> String {
-    let mut lines = vec![
+    let mut lines = vec![if setup.edits {
+        "You are in Developer mode. You can read and change files on this PC, only inside these \
+         folders:"
+            .to_owned()
+    } else {
         "You are in Developer mode. You can read files on this PC, only inside these folders:"
-            .to_owned(),
-    ];
+            .to_owned()
+    }];
     lines.extend(setup.folders.iter().map(|f| format!("- {f}")));
     lines.push(
         "Questions about the project, the code, a service or a file are about these folders: \
@@ -220,22 +231,45 @@ pub fn developer_lines(setup: &Setup) -> String {
             .to_owned(),
     );
     lines.push(
-        "Tools (all read-only): search_text finds text inside files, find_files finds files by \
-         name, list_folder lists one folder, read_file reads a file. Start with search_text or \
+        "Reading: search_text finds text inside files, find_files finds files by name, \
+         list_folder lists one folder, read_file reads a file. Start with search_text or \
          find_files, then read_file from a start_line near what you found. Use full paths."
             .to_owned(),
     );
-    lines.push(format!(
-        "You have {} lookups for this reply. Stop as soon as you can answer, and name the files \
-         and lines you used.",
-        setup.max_lookups
-    ));
-    lines.push(
-        "You cannot write, edit, move or delete files, run commands or go online: there are no \
-         tools for that. If a change is needed, say exactly what to change and where. Never \
-         claim you did it."
-            .to_owned(),
-    );
+    if setup.edits {
+        lines.push(format!(
+            "You have {} lookups and {} changes for this reply. Stop as soon as the task is done, \
+             and name the files and lines you used.",
+            setup.max_lookups,
+            crate::dev::edits::MAX_CHANGES_PER_REPLY
+        ));
+        lines.push(
+            "Changing: read a file (and its tests, if any) before you change it. edit_file \
+             replaces old_text, copied \
+             exactly from the file with its spaces, by new_text; include just enough lines to \
+             match once. write_file is for new files. The user may have to approve each change; \
+             if one is refused, don't repeat it."
+                .to_owned(),
+        );
+        lines.push(
+            "Change only what the task needs. You cannot run commands or tests, or go online: \
+             re-read what you changed if unsure, then say which files you changed and how to \
+             test them."
+                .to_owned(),
+        );
+    } else {
+        lines.push(format!(
+            "You have {} lookups for this reply. Stop as soon as you can answer, and name the \
+             files and lines you used.",
+            setup.max_lookups
+        ));
+        lines.push(
+            "You cannot write, edit, move or delete files, run commands or go online: there are \
+             no tools for that. If a change is needed, say exactly what to change and where. \
+             Never claim you did it."
+                .to_owned(),
+        );
+    }
     lines.extend(setup.tools.notes.iter().map(|n| (*n).to_owned()));
     lines.join("\n")
 }

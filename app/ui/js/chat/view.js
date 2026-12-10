@@ -11,7 +11,7 @@ import { svgIcon } from '../icons.js';
 import { renderMarkdown, LiveMarkdown } from './render.js';
 import { statsLine } from './chatfmt.js';
 import { liveStatusText } from './stream.js';
-import { chipsRow, LiveChips, lookupChip } from './toolchips.js';
+import { chipsRow, LiveChips, lookupChip, changesBar } from './toolchips.js';
 import { openSentView } from './sentview.js';
 import { isSendKey } from '../settings/interfacefmt.js';
 import { sendKeyNow } from '../settings/interface.js';
@@ -405,6 +405,8 @@ export class ChatView {
     if (msg.lookups?.length) el.dataset.readFiles = '1'; // links from here on ask first (03 F15)
     const chips = chipsRow(msg); // skills and lookups this reply used (2d-3/4)
     if (chips) el.append(chips);
+    const changes = changesBar(msg); // H2: what it changed, with Undo all
+    if (changes) el.append(changes);
     const body = div('msg-body');
     if (msg.content) body.append(renderMarkdown(msg.content));
     el.append(body);

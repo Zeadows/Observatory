@@ -237,6 +237,56 @@ decision: the AppImage's bundled GPL libraries libjbig0 and Dazzle-1.0 are a def
 any AppImage, doesn't need `system-libraries-linux.txt`, and points `latest.json`'s
 `linux-x86_64` at the `.deb` (Linux only announces; RELEASING.md section 14, ".deb only").
 
+**H2 write, edit and undo (2026-12-10, branch `h2-edits`, not merged; builds on H1).** Results:
+`docs/bench/2026-12-10-h2.md` (project 9B 9/20 to 17/20, Qwen4 10/20 to 20/20; coding 9B 0/20 to 1/20,
+Qwen4 8/20; fixed prompt 1,625 to 2,219 tokens). Contract: "Stage H2" in
+`docs/architecture/2026-12-09-phase2c-chat-contract.md`.
+- Five write tools in Developer mode (`dev/edits.rs`): `write_file` (new file, or replace a
+  whole file, always confirmed), `edit_file` (exact `old_text` first, then a fallback that
+  ignores spaces at line ends and indentation; clear errors when not found or found more than
+  once), `create_folder`, `move` and `delete` (files and empty folders only; both always
+  confirmed). Each call is planned first (paths checked like the read tools, file read through a
+  checked handle, diff worked out, nothing written), then decided by the permission engine, then
+  applied: paths checked again, the file must still match the plan's SHA-256, the checkpoint is
+  written, and only then the change is made through checked handles (`dev/fsops.rs`).
+- Approval setting `editApproval` (Settings > Permissions, "Approving changes";
+  `settings/editcard.js`): `askEach` (default), `oncePerTask` (the ask card offers "Allow changes
+  for this reply"), `allowInFolder` (no card inside the workspace folders). Checked in Rust,
+  reset to the default; making it looser needs the same confirm as other raises. Move, delete
+  and replacing a whole file always ask. Chat approvals, saved allow rules and "Always for this
+  folder" never cover a change; a saved deny does. The Coding profile now grants Write (asked
+  each time by default); Chat Only has no write tools at all (`allowed_tools` and the request
+  check refuse them).
+- Checkpoints (`dev/checkpoints.rs`) in `<data>/checkpoints/<reply id>/`: the content before
+  each change or deletion and every step with the SHA-256 it left. Capped at 256 MB and 300
+  replies (200 steps each); the oldest are pruned. Undo (`chat_undo`, the reply's "Changes" row
+  and each change chip) goes newest first and refuses a step when the file changed since, is
+  gone, a later step touched it, or it is outside the workspace folders now. Undo is the
+  owner's own action, so the engine doesn't decide it.
+- Separate change budget: 20 changes per reply (`MAX_CHANGES_PER_REPLY`) next to the
+  profile's lookups; when lookups run out, reads close but changes stay open with a note.
+  The run-tool correction now tells the model it can't run tests and should re-read instead.
+- UI: diff on the ask card and in the change dialog (`chat/difffmt.js`, `chat/diffview.js`, own
+  code, text nodes only), change chips with Undo, the reply's Changes block (Undo all, one collapsed row per file with A/M/D/R, counts and the diff), and
+  What was sent lists every change call, its diff and its checkpoint.
+- Bench: the runner (test-only) sets `allowInFolder` in its throw-away settings and answers
+  Once only when every path is inside the task copy; anything else is denied.
+- Open: does the backup include `<data>/checkpoints`? (not decided). Settings card not seen in a
+  real window. gemma4/llama not benched with write tools.
+- **H2 review fixes:** Edits check the final byte count before expanding replacements, and
+  overwrites and edits keep the file's line endings. Approval diffs show newline changes and
+  invisible characters and flag cut lines. Settings returns the saved edit approval, and the
+  preview bundles the tool profile card. Every checkpoint reserves space before it is written.
+  Writes keep their checked handles and file identity. An in-progress checkpoint lets the
+  undo command recover a partial write whose bytes match a prefix of the saved intended
+  content. If a crash happens before the reply is saved, the checkpoint has the reply ID, but
+  Chat has no reply to attach an Undo button to. An undo restore interrupted during its own
+  write still needs manual recovery from the saved copy.
+  Delete and move verify the source on the mutation handle on Windows. On Linux, inode
+  identity is checked immediately before the relative unlink or rename syscall. Other
+  processes can still change file contents after hashing or replace the directory entry
+  between that identity check and the syscall.
+
 **H1 reliable tool calls (2026-12-10, branch `h1-tools`, not merged).** Results:
 `docs/bench/2026-12-10-h1.md` (9B tool 37/40 to 39/40, read-only project 8/10 to 9/10,
 answered-without-looking 8 to 0, budget hits 6 to 0; Qwen4 unchanged at its ceiling).

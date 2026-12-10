@@ -55,6 +55,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub use ask::Answer;
+#[cfg(test)]
+pub use ask::CHANGE_DENIED as CHANGE_DENIED_TEXT;
 pub use checks::check_model_name;
 use checks::{check_chat_id, check_message, message_json, store_error, title_source};
 pub(crate) use checks::{check_text, en_gb, js_is_blank, js_len};
@@ -244,6 +246,8 @@ pub struct ChatService {
     ask_timeout: std::time::Duration,
     /// The permission engine (S2b): every tool call is decided here, right before it runs.
     permissions: Arc<PermissionEngine>,
+    /// H2: the model's file changes, kept so each can be undone (`<data>/checkpoints`).
+    checkpoints: Arc<crate::dev::checkpoints::CheckpointStore>,
 }
 
 impl ChatService {
@@ -300,6 +304,9 @@ impl ChatService {
             // No window, no confirmation: every raise is refused until the app gives the
             // service its native confirmer (`with_confirmer`, from main.rs via start-up).
             permissions: Arc::new(PermissionEngine::new(Arc::new(NoDialog))),
+            checkpoints: Arc::new(crate::dev::checkpoints::CheckpointStore::new(
+                paths.checkpoints.clone(),
+            )),
             settings,
             client,
             provider,
@@ -363,6 +370,8 @@ impl ChatService {
         setup.developer = profile.grants_capability(Capability::Read)
             && !setup.folders.is_empty()
             && setup.can_call_tools();
+        // H2: the write tools only with Developer mode on and a profile that grants Write.
+        setup.edits = setup.developer && profile.grants_capability(Capability::Write);
         setup
     }
 
@@ -950,6 +959,7 @@ impl ChatService {
 
 /// "Ask before each lookup" (Developer mode): the wait for Allow or Deny.
 mod ask;
+mod changes;
 mod checks;
 /// S5: the pre-send estimate and manual summaries ("Summarise older messages…").
 mod compact;

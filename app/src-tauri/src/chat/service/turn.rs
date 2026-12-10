@@ -10,6 +10,7 @@ use super::{
 use crate::applog;
 use crate::chat::context::{self, Active};
 use crate::chat::request_record::{self, RequestRecord, Round};
+use crate::dev::edits;
 use crate::dev::tools::{self as dev_tools, js_slice};
 use crate::events::EventKind;
 use crate::permissions::engine::{
@@ -93,6 +94,7 @@ impl ChatService {
             request: Value::Null,
             summaries: spans,
             estimated_tokens: None,
+            reads_open: true,
         };
         // Built up front so a refused request fails before streaming.
         run.request = self.make_request(&run, &[], dev, skill_tool, 0)?;
@@ -192,11 +194,23 @@ impl ChatService {
         let with_tools = run.request.get("tools").is_some();
         let max_lookups = usize::try_from(run.setup.max_lookups).unwrap_or(usize::MAX);
         // Security review 2026-12-09: every tool call counts, unknown and refused ones too.
-        let max_calls = max_tool_calls_per_reply(max_lookups);
+        // H2: changes have their own budget (only when this chat may change files).
+        let max_changes = if run.setup.edits {
+            edits::MAX_CHANGES_PER_REPLY
+        } else {
+            0
+        };
+        let mut changes_used = 0usize;
+        // H2: the folders the owner allowed changes in for this reply ("Ask once per task").
+        let mut task_folders: Vec<String> = Vec::new();
+        let max_calls = max_tool_calls_per_reply(max_lookups.saturating_add(max_changes));
         let mut calls_used = 0usize;
         let mut current = std::mem::take(&mut run.request);
         // H1: corrections sent, calls already made (to spot repeats), and why lookups stopped.
-        let mut checks = CallChecks::default();
+        let mut checks = CallChecks {
+            edits: run.setup.edits,
+            ..CallChecks::default()
+        };
 
         for round_no in 0usize.. {
             let round_started = Instant::now();
@@ -290,13 +304,24 @@ impl ChatService {
                 run.record.rounds.push(round);
                 break;
             }
-            if !with_tools || calls.is_empty() || round_no > max_lookups + MAX_LOADS_PER_REPLY {
+            // H2: rounds spent on changes count as the changes made, so a reply that only
+            // reads ends exactly as before.
+            if !with_tools
+                || calls.is_empty()
+                || round_no > max_lookups + changes_used + MAX_LOADS_PER_REPLY
+            {
                 // Calls that are never answered (no tools were offered, or the round limit) are
                 // still decided and recorded: the audit trail has one decision per call.
                 for (name, args) in &calls {
                     let args = parse_arguments(args.clone());
-                    let limits = limits_json(lookups.len(), max_lookups, calls_used, max_calls);
-                    let verdict = self.decide(&run.chat_id, name, &args, false, 0, max_lookups);
+                    let limits = limits_json(
+                        lookups.len() - changes_used,
+                        max_lookups,
+                        calls_used,
+                        max_calls,
+                    );
+                    let verdict =
+                        self.decide(&run.chat_id, name, &args, false, 0, max_lookups, false, &[]);
                     self.note_decision(
                         &mut round,
                         &run.chat_id,
@@ -351,7 +376,12 @@ impl ChatService {
             let known_count = known.len();
             let skill_offered = offered.iter().any(|n| n == LOAD_SKILL);
             for (index, (name, args)) in calls.iter().enumerate() {
-                let limits = limits_json(lookups.len(), max_lookups, calls_used, max_calls);
+                let limits = limits_json(
+                    lookups.len() - changes_used,
+                    max_lookups,
+                    calls_used,
+                    max_calls,
+                );
                 let pre = prechecks.get(index).cloned().flatten();
                 // A checked call runs with its arguments as checked ("40" read as 40).
                 let args: &Value = match &pre {
@@ -360,7 +390,8 @@ impl ChatService {
                 };
                 if name == LOAD_SKILL {
                     // Decided by the engine too (a skill is text: allowed when offered).
-                    let verdict = self.decide(&run.chat_id, name, args, skill_offered, 0, 1);
+                    let verdict =
+                        self.decide(&run.chat_id, name, args, skill_offered, 0, 1, false, &[]);
                     self.note_decision(
                         &mut round,
                         &run.chat_id,
@@ -404,14 +435,30 @@ impl ChatService {
                 }
                 // S2b: decided now, from the settings as they are now, right before it would run:
                 // a profile or folder change made while the reply runs applies to this call.
-                let mut verdict = self.decide(
-                    &run.chat_id,
-                    name,
-                    args,
-                    offered.contains(name),
-                    lookups.len(),
-                    max_lookups,
-                );
+                let is_change = edits::is_write_tool(name);
+                let mut verdict = if is_change {
+                    self.decide(
+                        &run.chat_id,
+                        name,
+                        args,
+                        offered.contains(name),
+                        changes_used,
+                        max_changes,
+                        false,
+                        &task_folders,
+                    )
+                } else {
+                    self.decide(
+                        &run.chat_id,
+                        name,
+                        args,
+                        offered.contains(name),
+                        lookups.len() - changes_used,
+                        max_lookups,
+                        false,
+                        &[],
+                    )
+                };
                 if !run.setup.developer {
                     // No file tools were offered in this reply: chat mode never runs a file tool,
                     // whatever the model asks for (and the model is not answered).
@@ -482,6 +529,46 @@ impl ChatService {
                     }
                     continue;
                 }
+                if is_change && run.setup.edits && offered.contains(name) {
+                    // H2: a change: decided, planned, asked about, made with its checkpoint.
+                    let outcome = self.change_call(
+                        &run,
+                        name,
+                        args,
+                        true,
+                        verdict,
+                        (changes_used, max_changes),
+                        &mut task_folders,
+                        &cancel,
+                        &mut sink,
+                    );
+                    changes_used += 1;
+                    self.note_decision(
+                        &mut round,
+                        &run.chat_id,
+                        name,
+                        Some(&outcome.id),
+                        &outcome.verdict,
+                        outcome.answer,
+                        &limits,
+                        false,
+                    );
+                    if outcome.changed {
+                        // Reading a changed file again is not a repeat.
+                        checks.forget_calls();
+                    }
+                    round.results.push(outcome.result);
+                    lookups.push(JsonValue::Object(outcome.lookup));
+                    extra.push(
+                        json!({ "role": "tool", "tool_name": name, "content": outcome.output }),
+                    );
+                    last_tool_message = Some(extra.len() - 1);
+                    if cancel.is_cancelled() {
+                        stopped = true;
+                        break;
+                    }
+                    continue;
+                }
                 let id = new_message_id();
                 let is_tool = dev_tools::TOOL_NAMES.contains(&name.as_str());
                 let is_known = is_tool && offered.contains(name);
@@ -497,7 +584,7 @@ impl ChatService {
                     };
                     let chat_id = run.chat_id.clone();
                     let still_allowed = || {
-                        self.decide(&chat_id, name, args, true, 0, usize::MAX)
+                        self.decide(&chat_id, name, args, true, 0, usize::MAX, false, &[])
                             .decision
                             != Decision::Deny
                     };
@@ -507,6 +594,7 @@ impl ChatService {
                         name,
                         args,
                         &scope,
+                        None,
                         &cancel,
                         &mut sink,
                         &still_allowed,
@@ -519,8 +607,10 @@ impl ChatService {
                                 name,
                                 args,
                                 offered.contains(name),
-                                lookups.len(),
+                                lookups.len() - changes_used,
                                 max_lookups,
+                                false,
+                                &[],
                             );
                             verdict = if again.decision == Decision::Deny {
                                 again
@@ -678,10 +768,13 @@ impl ChatService {
             let wants_more = known_count > 0 || !notes.is_empty() || checks.over_cap;
             let mut note: Option<String> = None;
             if run.setup.developer && wants_more && !stopped && checks.stopped.is_none() {
-                let budget_used = lookups.len() >= max_lookups
-                    && offered
-                        .iter()
-                        .any(|o| dev_tools::TOOL_NAMES.contains(&o.as_str()));
+                let reads_left = lookups.len() - changes_used < max_lookups;
+                let changes_left = changes_used < max_changes;
+                let budget_used = !reads_left
+                    && !changes_left
+                    && offered.iter().any(|o| {
+                        dev_tools::TOOL_NAMES.contains(&o.as_str()) || edits::is_write_tool(o)
+                    });
                 checks.stopped = if checks.repeats >= toolcheck::MAX_REPEATS {
                     Some(StopReason::Repeats)
                 } else if checks.over_cap {
@@ -693,9 +786,18 @@ impl ChatService {
                 };
                 note = match checks.stopped {
                     Some(reason) => Some(toolcheck::stop_text(reason, run.setup.max_lookups)),
-                    None => {
-                        toolcheck::nearly_text((max_lookups.saturating_sub(lookups.len())) as u64)
+                    None if run.reads_open && !reads_left => {
+                        // H2: the lookups ran out but changes are left: reading stops here.
+                        run.reads_open = false;
+                        Some(toolcheck::reads_closed_text(
+                            run.setup.max_lookups,
+                            (max_changes - changes_used) as u64,
+                        ))
                     }
+                    None if run.reads_open => toolcheck::nearly_text(
+                        (max_lookups.saturating_sub(lookups.len() - changes_used)) as u64,
+                    ),
+                    None => None,
                 };
             }
             if let Some(note) = note {
@@ -736,7 +838,7 @@ impl ChatService {
             let dev_next = run.setup.developer
                 && wants_more
                 && checks.stopped.is_none()
-                && lookups.len() < max_lookups
+                && (lookups.len() - changes_used < max_lookups || changes_used < max_changes)
                 && self.read_still_granted(&run.chat_id);
             let skill_next = known_count > 0 && run.skills.can_offer_tool();
             match self.make_request(&run, &extra, dev_next, skill_next, round_no + 1) {
@@ -766,7 +868,14 @@ impl ChatService {
         run.record.extra = extra;
         // H1 (S6/D19 transparency): every correction sent, the repeats, and why lookups stopped.
         if let Some(Value::Object(o)) = run.record.tools.as_mut() {
-            o.insert("lookupsUsed".into(), Value::from(lookups.len()));
+            o.insert(
+                "lookupsUsed".into(),
+                Value::from(lookups.len() - changes_used),
+            );
+            if run.setup.edits {
+                o.insert("changesUsed".into(), Value::from(changes_used));
+                o.insert("changesMax".into(), Value::from(max_changes));
+            }
             o.insert("corrections".into(), Value::from(checks.corrections));
             o.insert("repeats".into(), Value::from(checks.repeats));
             o.insert(
@@ -868,7 +977,8 @@ impl ChatService {
 
 impl ChatService {
     /// The permission engine's decision for one call, from the settings read now.
-    fn decide(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn decide(
         &self,
         chat_id: &str,
         tool: &str,
@@ -876,6 +986,8 @@ impl ChatService {
         offered: bool,
         lookups_used: usize,
         max_lookups: usize,
+        overwrite: bool,
+        task_folders: &[String],
     ) -> Verdict {
         let settings = self.settings.get().ok();
         let state = self.permissions.state_for(Some(chat_id), settings.as_ref());
@@ -888,6 +1000,8 @@ impl ChatService {
                 scope: &scope,
                 lookups_used,
                 max_lookups,
+                overwrite,
+                task_folders,
             },
         )
     }
@@ -903,7 +1017,7 @@ impl ChatService {
     }
 
     /// The workspace folders as they are now (re-checked against the folder rules).
-    fn workspace_now(&self, chat_id: &str) -> Vec<String> {
+    pub(super) fn workspace_now(&self, chat_id: &str) -> Vec<String> {
         let settings = self.settings.get().ok();
         self.permissions
             .state_for(Some(chat_id), settings.as_ref())
@@ -1062,6 +1176,9 @@ pub(super) struct TurnRun {
     pub(super) summaries: Vec<SummarySpan>,
     /// S5: the pre-send estimate of the first request, in tokens.
     pub(super) estimated_tokens: Option<u64>,
+    /// H2: the read tools are still offered (they close when the lookups run out while
+    /// changes are left).
+    pub(super) reads_open: bool,
 }
 
 impl ChatService {
@@ -1262,6 +1379,9 @@ const TOOL_CALL_SLACK: usize = 10;
 const TOOL_NAME_MAX: usize = 64;
 /// The largest tool-call arguments kept, as JSON text; bigger ones are replaced by a note.
 const TOOL_ARGS_MAX_BYTES: usize = 8 * 1024;
+/// H2: the largest arguments kept for a change (a whole file's new text, or an edit's two
+/// blocks, JSON-escaped); `dev/edits.rs` caps the content itself.
+const CHANGE_ARGS_MAX_BYTES: usize = 3 * edits::CONTENT_MAX_BYTES;
 
 /// How many tool calls one reply may make in all.
 pub(super) fn max_tool_calls_per_reply(max_lookups: usize) -> usize {
@@ -1291,7 +1411,12 @@ pub(crate) fn limit_tool_calls(
             Value::String(s) => s.len(),
             other => serde_json::to_string(other).map_or(usize::MAX, |t| t.len()),
         };
-        if size > TOOL_ARGS_MAX_BYTES {
+        let cap = if edits::is_write_tool(name) {
+            CHANGE_ARGS_MAX_BYTES
+        } else {
+            TOOL_ARGS_MAX_BYTES
+        };
+        if size > cap {
             *args = json!({ "note": format!("arguments left out: {size} bytes, over the limit") });
         }
     }
@@ -1324,9 +1449,16 @@ pub(super) struct CallChecks {
     /// A call needed a correction after the cap was reached.
     pub(super) over_cap: bool,
     pub(super) stopped: Option<StopReason>,
+    /// H2: this reply may change files (the write tools are offered).
+    pub(super) edits: bool,
 }
 
 impl CallChecks {
+    /// H2: after a change, earlier reads are no longer repeats (the file may differ now).
+    pub(super) fn forget_calls(&mut self) {
+        self.seen.clear();
+    }
+
     /// Checks one call. Only offered file tools are checked for shape and repeats; a name that
     /// is not a tool at all is corrected; everything else (`load_skill`, a known tool that was
     /// not offered in this request, any call once no file tools were offered) goes on as usual.
@@ -1339,19 +1471,19 @@ impl CallChecks {
     ) -> Pre {
         let file_tools_offered = offered
             .iter()
-            .any(|o| dev_tools::TOOL_NAMES.contains(&o.as_str()));
+            .any(|o| dev_tools::TOOL_NAMES.contains(&o.as_str()) || edits::is_write_tool(o));
         if name == LOAD_SKILL || !file_tools_offered {
             return Pre::Normal(parse_arguments(raw.clone()));
         }
         let is_offered = offered.iter().any(|o| o == name);
         let check = if is_offered {
             toolcheck::check_arguments(name, raw, defs)
-        } else if dev_tools::TOOL_NAMES.contains(&name) {
+        } else if dev_tools::TOOL_NAMES.contains(&name) || edits::is_write_tool(name) {
             return Pre::Normal(parse_arguments(raw.clone()));
         } else {
             Check::Correct {
                 kind: "unknown_tool",
-                text: toolcheck::unknown_tool(name, defs, true),
+                text: toolcheck::unknown_tool(name, defs, !self.edits),
             }
         };
         match check {

@@ -15,6 +15,13 @@
 //! 8. the profile's own answer for what it grants: **ask** when "Ask before each lookup" is on,
 //!    else **allow**.
 //!
+//! **H2, changes (the Write capability).** Steps 1 to 6 apply as above (the limit is the
+//! reply's change limit). Then: moving, deleting and replacing a whole existing file always
+//! **ask** (rule `alwaysConfirm`), whatever else says; chat approvals and saved allow rules
+//! never cover a change; and the edit approval decides the rest ([`EditApproval`]): "Ask before
+//! each edit" **asks**, "Ask once per task" **allows** in the folders the owner allowed for this
+//! reply and **asks** otherwise, "Allow in the workspace folders" **allows**.
+//!
 //! So deny > ask > allow among rules, an approval can never override a deny or an explicit
 //! ask rule, and nothing outside the profile and the workspace is ever allowed. "Ask before
 //! each lookup" is the profile's fallback (step 8), not a rule, which is why an approval the
@@ -33,9 +40,9 @@
 //! persisted, as `mode` in `settings.json` (see [`default_profile`]).
 
 use super::confirm::{Confirmation, Confirmer, RaiseAction};
-use super::model::{Capability, Decision, ProfileId, Scope, ToolClass, classify};
+use super::model::{Capability, Decision, EditApproval, ProfileId, Scope, ToolClass, classify};
 use super::rules::{SavedRule, saved_rules};
-use crate::dev::policy::{resolve_allowed, usable_folders};
+use crate::dev::policy::{Place, resolve_allowed, resolve_place, usable_folders};
 use observatory_chats::Settings;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -87,6 +94,8 @@ pub struct PolicyState {
     pub rules: Vec<SavedRule>,
     /// This chat's session approvals.
     pub approvals: Vec<Approval>,
+    /// H2: how changes are approved.
+    pub edit_approval: EditApproval,
 }
 
 impl PolicyState {
@@ -118,6 +127,9 @@ impl CallScope {
 /// The scope of a call to `tool` with `args`, against the workspace. Resolved with the same
 /// rule the tools use ([`resolve_allowed`]); the tools check again when they open anything.
 pub fn call_scope(workspace: &[String], tool: &str, args: &Value) -> CallScope {
+    if classify(tool) == Some(ToolClass::Needs(Capability::Write)) {
+        return change_scope(workspace, args);
+    }
     if classify(tool) != Some(ToolClass::Needs(Capability::Read)) {
         return CallScope::None;
     }
@@ -138,6 +150,32 @@ pub fn call_scope(workspace: &[String], tool: &str, args: &Value) -> CallScope {
     }
 }
 
+/// H2: the scope of a change: the workspace folder of every path it names (`path`, or `from`
+/// and `to`), resolved with the rule the write tools use (a path may not exist yet). A change
+/// with no path, or any path refused by the folder rules, is outside.
+fn change_scope(workspace: &[String], args: &Value) -> CallScope {
+    let paths: Vec<&str> = ["path", "from", "to"]
+        .iter()
+        .filter_map(|k| args.get(*k).and_then(Value::as_str))
+        .collect();
+    if paths.is_empty() {
+        return CallScope::Outside("No path was given.".to_owned());
+    }
+    let mut roots: Vec<String> = Vec::new();
+    for p in paths {
+        let root = match resolve_place(workspace, p) {
+            Ok(Place::Existing(a)) => a.root,
+            Ok(Place::New(n)) => n.root,
+            Err(r) => return CallScope::Outside(r.0.replace("never read", "never changed")),
+        };
+        let root = root.display().to_string();
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    CallScope::Folders(roots)
+}
+
 /// The facts of one call that are not policy.
 #[derive(Clone, Debug)]
 pub struct CallFacts<'a> {
@@ -145,8 +183,15 @@ pub struct CallFacts<'a> {
     /// Offered in the request the model answered.
     pub offered: bool,
     pub scope: &'a CallScope,
+    /// Calls of this kind used so far in the reply, and the most allowed: lookups for reads,
+    /// changes for writes (H2).
     pub lookups_used: usize,
     pub max_lookups: usize,
+    /// H2: a `write_file` that would replace a whole existing file (always asked about).
+    pub overwrite: bool,
+    /// H2: the folders the owner allowed changes in for the rest of this reply ("Ask once per
+    /// task").
+    pub task_folders: &'a [String],
 }
 
 /// Why a call got its decision: a stable id for the record and plain words for the owner.
@@ -196,11 +241,16 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
         );
     }
     if class != Some(ToolClass::Skill) && call.lookups_used >= call.max_lookups {
+        let what = if capability == Some(Capability::Write) {
+            "changes"
+        } else {
+            "lookups"
+        };
         return verdict(
             Decision::Deny,
             "limit",
             format!(
-                "the limit of {} lookups per reply was reached",
+                "the limit of {} {what} per reply was reached",
                 call.max_lookups
             ),
             capability,
@@ -281,6 +331,10 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
             Some(cap),
         );
     }
+    // H2: changes are decided by the edit approval alone (after the deny and ask rules).
+    if cap == Capability::Write {
+        return change_verdict(state, call, &folders, verdict);
+    }
     // 7. Approvals.
     let approved = state.approvals.iter().find(|a| {
         a.capability == cap
@@ -328,6 +382,62 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
         ),
         Some(cap),
     )
+}
+
+/// H2: the decision for a change, after steps 1 to 6.
+fn change_verdict(
+    state: &PolicyState,
+    call: &CallFacts,
+    folders: &[String],
+    verdict: impl Fn(Decision, &'static str, String, Option<Capability>) -> Verdict,
+) -> Verdict {
+    let cap = Some(Capability::Write);
+    if crate::dev::edits::always_confirmed(call.tool) || call.overwrite {
+        return verdict(
+            Decision::Ask,
+            "alwaysConfirm",
+            if call.overwrite {
+                "replacing a whole existing file is always confirmed".to_owned()
+            } else {
+                format!("{} is always confirmed", call.tool)
+            },
+            cap,
+        );
+    }
+    match state.edit_approval {
+        EditApproval::AllowInFolder => verdict(
+            Decision::Allow,
+            "editsAllowed",
+            "Allow in the workspace folders is on".to_owned(),
+            cap,
+        ),
+        EditApproval::OncePerTask
+            if folders.iter().all(|f| {
+                call.task_folders
+                    .iter()
+                    .any(|t| Scope::folder(t.as_str()).covers(&Scope::folder(f.as_str())))
+            }) =>
+        {
+            verdict(
+                Decision::Allow,
+                "taskApproval",
+                "you allowed changes for this reply".to_owned(),
+                cap,
+            )
+        }
+        EditApproval::OncePerTask => verdict(
+            Decision::Ask,
+            "askOnce",
+            "Ask once per task: the first change of this reply in this folder".to_owned(),
+            cap,
+        ),
+        EditApproval::AskEach => verdict(
+            Decision::Ask,
+            "askEachEdit",
+            "Ask before each edit is on".to_owned(),
+            cap,
+        ),
+    }
 }
 
 /// The engine's session state.
@@ -442,6 +552,7 @@ impl PermissionEngine {
             ask_first: settings.ask_before_lookup(),
             rules: saved_rules(settings),
             approvals,
+            edit_approval: EditApproval::from_settings(settings),
         }
     }
 

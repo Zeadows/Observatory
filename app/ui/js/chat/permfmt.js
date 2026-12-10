@@ -12,8 +12,8 @@ import { TOOL_LABEL } from './toolfmt.js';
 export const FALLBACK_PROFILES = [
   { id: 'chatOnly', label: 'Chat Only', summary: 'The model only sees what you type and attach. No tools.', grants: [], available: true, reason: null },
   { id: 'chatWeb', label: 'Chat + Web', summary: '', grants: ['network'], available: false, reason: 'Web access isn’t built yet.' },
-  { id: 'coding', label: 'Coding', summary: '', grants: ['read'], available: false, reason: 'Loading…' },
-  { id: 'codingWeb', label: 'Coding + Web', summary: '', grants: ['read', 'network'], available: false, reason: 'Web access isn’t built yet.' },
+  { id: 'coding', label: 'Coding', summary: '', grants: ['read', 'write'], available: false, reason: 'Loading…' },
+  { id: 'codingWeb', label: 'Coding + Web', summary: '', grants: ['read', 'write', 'network'], available: false, reason: 'Web access isn’t built yet.' },
 ];
 
 const PROFILE_ICON = { chatOnly: 'chat', chatWeb: 'chat', coding: 'code', codingWeb: 'code' };
@@ -38,6 +38,38 @@ export const profileIcon = (id) => PROFILE_ICON[id] ?? 'chat';
 /** Whether a profile grants reading files (the folders bar and the Developer wording). */
 export function grantsRead(profile) {
   return Array.isArray(profile?.grants) && profile.grants.includes('read');
+}
+
+/** H2: whether a profile grants changing files (each change still approved as set). */
+export function grantsWrite(profile) {
+  return Array.isArray(profile?.grants) && profile.grants.includes('write');
+}
+
+/** H2: the edit approval settings, as the core lists them (`editApprovals`), else these. */
+export const FALLBACK_EDIT_APPROVALS = [
+  { id: 'askEach', label: 'Ask before each edit', summary: 'Every change waits for you, with its diff.' },
+  { id: 'oncePerTask', label: 'Ask once per task', summary: 'The first change of a reply waits; allowing it for the reply lets the rest of that reply’s changes in the same folder go ahead.' },
+  { id: 'allowInFolder', label: 'Allow in the workspace folders', summary: 'Changes in your workspace folders go ahead without asking.' },
+];
+
+/** The edit approval list from a `permissions_get` answer (well-formed entries), else the fallback. */
+export function editApprovalList(perm) {
+  const list = Array.isArray(perm?.editApprovals)
+    ? perm.editApprovals.filter((a) => a && typeof a.id === 'string' && typeof a.label === 'string')
+    : [];
+  return list.length ? list : FALLBACK_EDIT_APPROVALS;
+}
+
+/** The current edit approval (Ask before each edit when unknown: the safest). */
+export function editApprovalOf(perm) {
+  const list = editApprovalList(perm);
+  return list.find((a) => a.id === perm?.editApproval) ?? list.find((a) => a.id === 'askEach') ?? FALLBACK_EDIT_APPROVALS[0];
+}
+
+/** Whether moving from one edit approval to another asks less (a raise: confirmed natively). */
+export function isEditRaise(from, to) {
+  const order = ['askEach', 'oncePerTask', 'allowInFolder'];
+  return order.indexOf(to) > order.indexOf(from);
 }
 
 /** This chat's profile from a `permissions_get` answer (Chat Only until it arrives). */
@@ -69,7 +101,13 @@ export function indicatorText(perm) {
   const parts = [`${p.label}: ${p.summary || 'no tools'}`];
   if (grantsRead(p)) {
     const n = Array.isArray(perm?.workspace) ? perm.workspace.length : 0;
-    parts.push(n ? `Can read ${n} folder${n === 1 ? '' : 's'}, never change them.` : 'No folders yet, so it answers like a normal chat.');
+    const write = grantsWrite(p);
+    parts.push(n
+      ? (write ? `Can read and change ${n} folder${n === 1 ? '' : 's'}.` : `Can read ${n} folder${n === 1 ? '' : 's'}, never change them.`)
+      : 'No folders yet, so it answers like a normal chat.');
+    if (write && n) {
+      parts.push(`${editApprovalOf(perm).label}; moving, deleting and replacing a whole file are always asked.`);
+    }
     parts.push(perm?.askFirst ? 'Asks before each lookup.' : 'Looks things up without asking.');
     const a = Array.isArray(perm?.chat?.approvals) ? perm.chat.approvals.length : 0;
     if (a) parts.push(`${a} lookup${a === 1 ? '' : 's'} allowed for this chat.`);
@@ -114,6 +152,14 @@ export function askScopeText(scope) {
  * folder" only when the lookup reaches exactly one folder (`canAlways`).
  */
 export function askScopeButtons(tool, scope) {
+  // H2: a change is allowed once, or (Ask once per task) for the rest of this reply.
+  if (scope?.kind === 'change') {
+    const list = [{ scope: 'once', label: 'Allow', title: 'Make this change. A checkpoint is kept, so you can undo it.' }];
+    if (scope.canTask === true) {
+      list.push({ scope: 'task', label: 'Allow changes for this reply', title: 'Make this change and the rest of this reply’s changes in the same folder without asking again (moving, deleting and replacing a whole file still ask).' });
+    }
+    return list;
+  }
   const name = (TOOL_LABEL[tool] || 'this lookup').toLowerCase();
   const list = [
     { scope: 'once', label: 'Allow once', title: 'Run this lookup only.' },
@@ -131,6 +177,7 @@ export function answeredText(scope) {
   switch (scope) {
     case 'chat': return 'Allowed for this chat. Running it…';
     case 'always': return 'Always allowed for this folder. Running it…';
+    case 'task': return 'Allowed for this reply. Making the change…';
     case 'deny': return 'Denied. Telling the model…';
     default: return 'Allowed. Running it…';
   }
@@ -178,8 +225,14 @@ const RULE = {
   repeat: 'the same call was already made in this reply',
   unavailable: 'that kind of access isn’t built yet',
   outsideWorkspace: 'outside the allowed folders',
+  // H2: changes.
+  alwaysConfirm: 'moving, deleting and replacing a whole file are always asked',
+  askEachEdit: '“Ask before each edit” is on',
+  askOnce: '“Ask once per task”: the first change of this reply here',
+  taskApproval: 'you allowed changes for this reply',
+  editsAllowed: '“Allow in the workspace folders” is on',
 };
-const ANSWER = { once: 'you allowed it once', chat: 'you allowed it for this chat', always: 'you always allowed it', deny: 'you denied it', timeout: 'no answer in time', stopped: 'the reply was stopped', revoked: 'permission was withdrawn' };
+const ANSWER = { once: 'you allowed it once', chat: 'you allowed it for this chat', always: 'you always allowed it', task: 'you allowed changes for this reply', deny: 'you denied it', timeout: 'no answer in time', stopped: 'the reply was stopped', revoked: 'permission was withdrawn' };
 
 /** One recorded decision as a line: "Read file: allowed (the profile allows it; Coding)". */
 export function decisionLine(d) {

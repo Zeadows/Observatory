@@ -57,6 +57,68 @@
 .ask-timer { margin-right: auto; font-size: var(--t-xs); color: var(--muted); }
 .ask-note { margin: 0; font-size: var(--t-sm); color: var(--warn); }
 
+/* ---- H2: changes: the diff, change chips and the reply's Changes row (chat/diffview.js,
+   chat/toolchips.js) ---- */
+.ask-card.ask-change { max-width: 720px; }
+.ask-note-static { margin: 0; font-size: var(--t-xs); color: var(--muted); }
+.diff-view { margin: 0; max-height: 320px; overflow: auto; padding: var(--s2) 0; font-family: var(--font-mono);
+  font-size: var(--t-xs); line-height: 1.55; white-space: pre; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r); }
+.diff-view:focus-visible { outline: none; box-shadow: var(--focus); }
+.diff-line { display: inline-block; min-width: 100%; padding: 0 var(--s3); box-sizing: border-box; }
+.diff-add { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--text); }
+.diff-del { background: color-mix(in srgb, var(--bad) 16%, transparent); color: var(--text); }
+.diff-hunk { color: var(--accent); }
+.diff-note { color: var(--muted); font-style: italic; }
+.preview-dialog .diff-view { max-height: 50vh; }
+.tool-chip.change-chip svg.icon { color: var(--accent); }
+.tool-chip.change-chip.is-undone { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--muted); }
+.tool-chip.change-chip.is-undone svg.icon { color: var(--muted); }
+.changes-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2); margin: var(--s1) 0 var(--s2);
+  font-size: var(--t-sm); color: var(--text-2); }
+.changes-bar svg.icon { color: var(--accent); }
+.changes-bar .btn svg.icon { color: currentColor; margin-right: 4px; }
+.changes-status { font-size: var(--t-xs); color: var(--muted); }
+.changes { margin: var(--s1) 0 var(--s2); }
+.changes .changes-bar { margin: 0 0 var(--s1); }
+.changes-files { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--r);
+  background: var(--surface); }
+.changes-files > li + li { border-top: 1px solid var(--border); }
+.change-file-row { display: flex; align-items: baseline; gap: var(--s2); padding: 4px var(--s3); cursor: pointer;
+  font-size: var(--t-sm); min-width: 0; list-style: none; }
+.change-file-row::-webkit-details-marker { display: none; }
+.change-file-row::before { content: ""; flex: none; align-self: center; width: 6px; height: 6px; margin: 0 2px;
+  border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg);
+  transition: transform .12s; }
+.change-file[open] > .change-file-row::before { transform: rotate(45deg); }
+@media (prefers-reduced-motion: reduce) { .change-file-row::before { transition: none; } }
+.change-file-row:hover { background: var(--surface-2); }
+.change-file-row:focus-visible { outline: none; box-shadow: var(--focus); }
+.change-letter { flex: none; width: 1.2em; text-align: center; font-weight: 600; font-family: var(--font-mono); }
+.change-letter[data-letter="A"] { color: var(--ok); }
+.change-letter[data-letter="M"] { color: var(--warn); }
+.change-letter[data-letter="D"] { color: var(--bad); }
+.change-letter[data-letter="R"] { color: var(--accent); }
+.change-name, .change-folder, .change-counts { font-family: var(--font-mono); }
+.change-name { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.change-folder { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--t-xs); color: var(--muted); }
+.change-spacer { flex: 1 1 0; }
+.change-counts { flex: none; font-size: var(--t-xs); color: var(--text-2); }
+.change-tag { flex: none; font-size: var(--t-xs); color: var(--muted); padding: 0 6px; border: 1px solid var(--border);
+  border-radius: 999px; }
+.change-tag.change-large { color: var(--text-2); }
+.change-file.is-undone .change-name { color: var(--muted); text-decoration: line-through; }
+.change-file-body { display: grid; gap: var(--s2); justify-items: start; padding: 0 var(--s3) var(--s2); }
+.change-file-body .diff-view { justify-self: stretch; }
+.change-undo { display: grid; gap: var(--s2); justify-items: start; margin-top: var(--s3); }
+.change-undo .btn svg.icon { margin-right: 6px; }
+@media (forced-colors: active) {
+  .diff-add, .diff-del { background: none; }
+  .diff-add { text-decoration: underline; }
+  .diff-del { text-decoration: line-through; }
+}
+
 /* ---- Pinned chats ---- */
 .chat-item.is-pinned [aria-pressed="true"] { color: var(--accent); }
 

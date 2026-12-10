@@ -13,9 +13,14 @@ of `scripts/check.ps1` or CI.
   code, so the shipped program never contains it) opens the chat service as the app does, seeds
   the starter skills, turns Developer mode on through the folder policy, and sends the task with
   `send_with_files`, the call the Send button makes. Request building, the tool loop, its caps,
-  the permission engine and the four read-only tools are the app's. Every setting keeps the
-  app's default (10 lookups per reply at most, the model's tool profile from H1, the Thinking
-  switch off, no generation options), unless `--obs-tools` overrides the tool profile. The runner is the
+  the permission engine, the four read tools and (H2) the five write tools are the app's.
+  Every setting keeps the app's default (10 lookups per reply at most, the model's tool profile
+  from H1, the Thinking switch off, no generation options), unless `--obs-tools` overrides the
+  tool profile, with one exception since H2: the runner stands in for the owner on changes. In
+  its own throw-away settings it sets the edit approval to "Allow in the workspace folders", and
+  it answers "Allow once" to the changes that are always asked about (move, delete, replacing a
+  whole file) only when every path of the change is inside the task copy; any other ask is
+  denied. That code is test-only (`bench/mod.rs`); nothing in the app answers for the owner. The runner is the
   ignored test `bench::bench_task_from_env` in the app's test binary; it does nothing unless
   `OBSERVATORY_BENCH_SPEC` names a spec file, which only `bench/bench.py` writes.
 - Each task gets a **fresh copy** of its folder under `bench/work/` (gitignored), and Observatory
@@ -43,8 +48,9 @@ sampled every 2 s).
 | `coding` | the Aider polyglot benchmark, pilot set `bench/tasks/coding/pilot.json` (4 Python, 3 JavaScript, 3 Rust) | the exercise's own tests, all of them (skipped ones included), with the original test files restored |
 | `project` | 10 small jobs in synthetic repos (`bench/tasks/project/`): explain a module, find a bug from a stack trace or a symptom, find where config comes from, fix a failing test (Python, JavaScript, Rust), rename across files, add a CLI flag | keywords in the answer (read-only tasks); the tests plus file checks (write tasks) |
 
-Observatory has no write or run tools yet (H2, H3), so it cannot pass the coding suite or the
-five write tasks in the project suite. That is the baseline, recorded as it is.
+Before H2 Observatory had no write tools, so it could not pass the coding suite or the five
+write tasks in the project suite (the H0 and H1 baselines). Since H2 it can change files but
+still can't run anything (H3), so it can't run the tests itself as the reference harnesses do.
 
 ### Models
 
@@ -156,7 +162,7 @@ and fills in what older runs did not record.
 
 Every failed task gets one reason, classified automatically (`classify_failure` in
 `bench.py`): `crash` (the harness or runner broke), `context-overflow`, `timeout/budget` (time,
-step or lookup limit), `cannot` (no tool for the job: Observatory on write tasks until H2/H3),
+step, lookup or change limit), `cannot` (no tool for the job; Observatory before H2),
 `format` (a malformed or unknown tool call), `wrong-edit` (tests or protected files changed,
 or every edit failed), `tests-failed` (it edited, the tests still fail), `gave-up` (stopped
 without trying), `wrong-tool` (looked things up, answer wrong), else `unknown`. The report

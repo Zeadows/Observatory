@@ -28,8 +28,8 @@ function button(label, className = 'btn btn-small', icon = null) {
 /** Asks for a folder path and adds it. Resolves the added path, or null. */
 export async function addFolder(settings) {
   const typed = await promptDialog({
-    title: 'Let the model read a folder',
-    label: 'Folder path, like C:\\Users\\you\\projects\\my-app (read-only; never a whole drive or system folder)',
+    title: 'Add a workspace folder',
+    label: 'Folder path, like C:\\Users\\you\\projects\\my-app. Coding profiles can change files and ask first by default. Whole drives and system folders are excluded.',
     confirmLabel: 'Add folder',
     maxLength: 1000,
   });
@@ -37,7 +37,7 @@ export async function addFolder(settings) {
   try {
     const r = await settings.api.devFolderAdd({ path: typed });
     settings.adopt(r?.settings);
-    toast(`The model can now read ${r?.added ?? typed}.`);
+    toast(`Added ${r?.added ?? typed} to the workspace.`);
     return r?.added ?? typed;
   } catch (err) {
     toast(errorText(err), { kind: 'error', timeout: 7000 });

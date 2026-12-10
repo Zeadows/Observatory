@@ -96,6 +96,9 @@ const COMMANDS: &[&str] = &[
     "permissions_get",
     "permission_set_profile",
     "permission_set_ask",
+    // H2: how file changes are approved, and undoing a reply's changes
+    "permission_set_edit_approval",
+    "chat_undo",
     "permission_rule_remove",
     "permission_rules_reset",
     // S8a: the Local AI control, the setup's system check and model downloads

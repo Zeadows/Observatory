@@ -82,6 +82,12 @@ export function chatApi(tauri) {
      */
     lookupAnswer: (chatId, lookupId, allow, scope = 'once') =>
       invoke('chat_lookup_answer', { chatId, lookupId, allow, scope }),
+    /**
+     * H2: undoes one change (`step`) of a reply, or all of its changes (`step` null), newest
+     * first. { undone: [step], refused: [{ step, reason }], steps, message } — `message` is the
+     * reply with its changes marked. Rust refuses a step whose file changed since.
+     */
+    undo: (chatId, messageId, step = null) => invoke('chat_undo', { chatId, messageId, step }),
     // ---- context and compaction (S5, D15) ----
     /**
      * The pre-send estimate for the context meter: { model, estimate: { tokens, reserve,

@@ -2,7 +2,10 @@
 //! unless listed here.
 //! - chat: no tools at all (no files, shell, web or anything else).
 //! - developer: four read-only lookups inside the folders the owner allowed
-//!   (`list_folder`, `read_file`, `search_text`, `find_files`; see `dev/tools.rs`).
+//!   (`list_folder`, `read_file`, `search_text`, `find_files`; see `dev/tools.rs`), and (H2)
+//!   the write tools (`write_file`, `edit_file`, `create_folder`, `move`, `delete`; see
+//!   `dev/edits.rs`), offered only when the chat's profile grants Write. Listed here does not
+//!   mean allowed: the permission engine decides every call when it would run.
 //! - `load_skill` is not a file tool: it returns the text of one turned-on skill by name, and is
 //!   allowed in either mode only when the reply was built with skills on. A skill can never add
 //!   a tool to this list.
@@ -12,13 +15,20 @@
 use serde_json::Value;
 
 pub const SKILL_TOOL: &str = "load_skill";
-const DEVELOPER_TOOLS: [&str; 4] = ["list_folder", "read_file", "search_text", "find_files"];
+const READ_TOOLS: [&str; 4] = ["list_folder", "read_file", "search_text", "find_files"];
+const WRITE_TOOLS: [&str; 5] = ["write_file", "edit_file", "create_folder", "move", "delete"];
 
-/// The tools a request may use. `skills` adds `load_skill` and nothing else.
-pub fn allowed_tools(mode: &str, skills: bool) -> Result<Vec<&'static str>, String> {
+/// The tools a request may use. `skills` adds `load_skill` and nothing else; `edits` (H2: the
+/// chat's profile grants Write) adds the write tools in Developer mode only.
+pub fn allowed_tools(mode: &str, skills: bool, edits: bool) -> Result<Vec<&'static str>, String> {
     let mut list: Vec<&'static str> = match mode {
         "chat" => Vec::new(),
-        "developer" => DEVELOPER_TOOLS.to_vec(),
+        "developer" if edits => READ_TOOLS
+            .iter()
+            .chain(WRITE_TOOLS.iter())
+            .copied()
+            .collect(),
+        "developer" => READ_TOOLS.to_vec(),
         other => return Err(format!("Unknown mode: {other}")),
     };
     if skills {
@@ -35,8 +45,13 @@ fn name_of(v: &Value) -> &str {
 }
 
 /// Throws (returns the reason) if anything not allowed slipped into the request.
-pub fn assert_request_allowed(mode: &str, request: &Value, skills: bool) -> Result<(), String> {
-    let allowed = allowed_tools(mode, skills)?;
+pub fn assert_request_allowed(
+    mode: &str,
+    request: &Value,
+    skills: bool,
+    edits: bool,
+) -> Result<(), String> {
+    let allowed = allowed_tools(mode, skills, edits)?;
     if let Some(tools) = request.get("tools") {
         let Some(list) = tools.as_array().filter(|l| l.len() <= allowed.len()) else {
             return Err(format!("Tools are not permitted in {mode} mode"));

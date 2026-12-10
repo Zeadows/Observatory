@@ -193,6 +193,7 @@ fn main() {
             chat::bridge::chats_delete_all,
             chat::bridge::chat_request_body,
             chat::bridge::chat_lookup_answer,
+            chat::bridge::chat_undo,
             chat::bridge::chat_estimate,
             chat::bridge::chat_summarise,
             chat::bridge::chat_summary_save,
@@ -253,6 +254,7 @@ fn main() {
             permissions::bridge::permissions_get,
             permissions::bridge::permission_set_profile,
             permissions::bridge::permission_set_ask,
+            permissions::bridge::permission_set_edit_approval,
             permissions::bridge::permission_rule_remove,
             permissions::bridge::permission_rules_reset,
             // S8a: the Local AI control, the setup's system check and model downloads.

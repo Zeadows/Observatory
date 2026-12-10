@@ -75,6 +75,8 @@ pub struct AppPaths {
     pub restore: PathBuf,
     /// S8b: the one-click Ollama install's download (deleted after it ran or failed).
     pub downloads: PathBuf,
+    /// H2: checkpoints of the files the model changed, so each change can be undone.
+    pub checkpoints: PathBuf,
 }
 
 impl AppPaths {
@@ -96,6 +98,7 @@ impl AppPaths {
             backups: data.join("backups"),
             restore: data.join("restore"),
             downloads: data.join("downloads"),
+            checkpoints: data.join("checkpoints"),
             data,
         }
     }

@@ -58,7 +58,9 @@ impl Grant {
             .into_iter()
             .map(|c| {
                 let d = if profile.grants_capability(c) && c.available().is_ok() {
-                    if ask_first {
+                    // H2: a change is never allowed by a grant alone (the edit approval and the
+                    // change's own checks decide it), so Write is at most ask.
+                    if ask_first || c == Capability::Write {
                         Decision::Ask
                     } else {
                         Decision::Allow

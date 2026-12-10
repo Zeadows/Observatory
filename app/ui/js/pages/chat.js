@@ -28,6 +28,7 @@ import { errorText } from '../chat/chatfmt.js';
 import { ChatView, chatIcon } from '../chat/view.js';
 import { AttachmentTray, sentChip, previewAttachment } from '../chat/attachments.js';
 import { toast } from '../chat/dialog.js';
+import { undoResultText } from '../chat/difffmt.js';
 import { navigate, sidebarControl } from '../shell.js';
 import { startSideChat } from '../chat/side.js';
 import { startDevBar } from '../chat/devbar.js';
@@ -349,6 +350,29 @@ export function startChat(tauri, settings) {
       if (waited && allow && scope !== 'once') ctx.devBar.refresh(); // approvals, saved rules
     } catch (err) {
       failed?.(errorText(err));
+    }
+  });
+
+  // H2: Undo from a change's dialog or a reply's Changes row (chat/toolchips.js). Rust puts
+  // back only what the model changed, and refuses (saying why) wherever a file changed since.
+  document.addEventListener('observatory:undo', async (e) => {
+    const { messageId, step, done, failed } = e.detail ?? {};
+    const view = state.current;
+    const chatId = view?.chat.id;
+    if (!chatId || !messageId) return;
+    if (ctx.replyRunning()) {
+      failed?.('Wait for the reply to finish, then undo.');
+      return;
+    }
+    try {
+      const report = await api.undo(chatId, messageId, Number.isInteger(step) ? step : null);
+      if (report?.message && view === state.current) view.replace(messageId, report.message);
+      const { text, kind } = undoResultText(report);
+      done?.(text, kind === 'ok');
+      toast(text, kind === 'ok' ? {} : { kind: 'error', timeout: 10000 });
+    } catch (err) {
+      failed?.(errorText(err));
+      toast(errorText(err), { kind: 'error' });
     }
   });
 

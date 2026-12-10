@@ -111,11 +111,12 @@ const MAX_DESCRIPTION: usize = 200;
 /// ones that touch permissions).
 pub const PROFILE_KEYS: [&str; 4] = ["theme", "showReasoning", "interface", "appearance"];
 /// Keys a profile may never hold: permissions, Developer mode and what reaches the network.
-pub const PROFILE_REFUSED: [&str; 8] = [
+pub const PROFILE_REFUSED: [&str; 9] = [
     "mode",
     "allowedFolders",
     "maxLookups",
     "askBeforeLookup",
+    "editApproval",
     "localAi",
     "updates",
     "model",

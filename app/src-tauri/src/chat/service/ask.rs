@@ -11,7 +11,12 @@
 //! Since S2b the card has scopes ([`Answer`]): Allow once, Allow for this chat (a session
 //! approval in the permission engine, bound to the chat, capability, folders and tool) and
 //! Always for this folder (a saved rule, only after a native confirmation; only when the call
-//! touches exactly one folder). The asking event names the profile and the folders. A page reload loses the stream but not the
+//! touches exactly one folder). The asking event names the profile and the folders.
+//!
+//! H2: a change (a write tool) waits the same way, with the change itself (`change`: what kind,
+//! which path, the diff) on the card. Its answers are Deny, Allow (this change) and, under "Ask
+//! once per task", Allow changes for this reply ([`Answer::Task`]); a change is never allowed
+//! "for this chat" or "always" from the card (the edit approval in Settings says that). A page reload loses the stream but not the
 //! wait: `chat_get` reports the waiting lookup under `asking`, so the reopened chat can show
 //! the card again and answer it.
 
@@ -35,11 +40,16 @@ const RECHECK: Duration = Duration::from_secs(1);
 /// The card's scope block: the profile, the capability, the folders, whether "Always for this
 /// folder" can be offered (exactly one folder) and the rule that asked.
 fn scope_json(scope: &AskScope) -> Value {
+    let change = scope.capability == "write";
     json!({
         "profile": scope.profile,
         "capability": scope.capability,
         "folders": scope.folders,
-        "canAlways": scope.folders.len() == 1,
+        "canAlways": !change && scope.folders.len() == 1,
+        "canChat": !change,
+        // H2: "Allow changes for this reply" only under "Ask once per task".
+        "canTask": change && scope.rule == "askOnce",
+        "kind": if change { "change" } else { "lookup" },
         "rule": scope.rule,
     })
 }
@@ -49,6 +59,24 @@ pub const TIMED_OUT: &str = "Refused: nobody allowed this lookup within 5 minute
 pub const STOPPED: &str = "Refused: the reply was stopped while this lookup waited for the user.";
 
 pub const REVOKED: &str = "Refused: permission for this lookup was withdrawn while it waited, so it was not run. Answer with what you have.";
+
+/// H2: what the model is told when a change was not made, by why.
+pub const CHANGE_DENIED: &str = "Refused: the user did not allow this change, so nothing was changed. Don't try it again; carry on without it or say what you would change.";
+pub const CHANGE_TIMED_OUT: &str =
+    "Refused: nobody allowed this change within 5 minutes, so nothing was changed.";
+pub const CHANGE_STOPPED: &str =
+    "Refused: the reply was stopped while this change waited for the user; nothing was changed.";
+pub const CHANGE_REVOKED: &str = "Refused: permission to change files was withdrawn while this change waited, so nothing was changed.";
+
+/// The words for the model when a change was not made (the lookup words, reworded).
+pub fn change_refusal(output: &str) -> &'static str {
+    match output {
+        TIMED_OUT => CHANGE_TIMED_OUT,
+        STOPPED => CHANGE_STOPPED,
+        REVOKED => CHANGE_REVOKED,
+        _ => CHANGE_DENIED,
+    }
+}
 
 /// The owner's answer to a waiting lookup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +88,9 @@ pub enum Answer {
     Chat,
     /// A saved "always" rule was confirmed natively for this tool and folder.
     Always,
+    /// H2: allow this change and the rest of this reply's changes in these folders ("Ask once
+    /// per task"). Held by the running reply only; nothing is saved.
+    Task,
 }
 
 impl Answer {
@@ -69,6 +100,7 @@ impl Answer {
             Self::Once => "once",
             Self::Chat => "chat",
             Self::Always => "always",
+            Self::Task => "task",
         }
     }
 
@@ -81,6 +113,7 @@ impl Answer {
             "once" => Ok(Self::Once),
             "chat" => Ok(Self::Chat),
             "always" => Ok(Self::Always),
+            "task" => Ok(Self::Task),
             other => Err(format!("Unknown answer scope: {other}")),
         }
     }
@@ -103,6 +136,8 @@ pub struct PendingAsk {
     args: Value,
     asked_at: String,
     scope: AskScope,
+    /// H2: the change waiting for an answer (kind, path, diff), shown on the card.
+    change: Option<Value>,
     answer: Sender<Answer>,
 }
 
@@ -154,6 +189,7 @@ impl ChatService {
         tool: &str,
         args: &Value,
         scope: &AskScope,
+        change: Option<&Value>,
         cancel: &CancelToken,
         sink: &mut Sink,
         still_allowed: &dyn Fn() -> bool,
@@ -168,6 +204,7 @@ impl ChatService {
                 args: args.clone(),
                 asked_at: asked_at.clone(),
                 scope: scope.clone(),
+                change: change.cloned(),
                 answer: tx,
             },
         );
@@ -179,6 +216,9 @@ impl ChatService {
         asking.insert("askedAt", asked_at.as_str());
         asking.insert("timeoutSecs", self.ask_timeout.as_secs());
         asking.insert("scope", JsonValue::from(scope_json(scope)));
+        if let Some(c) = change {
+            asking.insert("change", JsonValue::from(c.clone()));
+        }
         sink(json!({ "type": "lookup", "lookup": record_json(&asking) }));
 
         let deadline = Instant::now() + self.ask_timeout;
@@ -258,6 +298,17 @@ impl ChatService {
             };
             (pending.tool.clone(), pending.scope.clone())
         };
+        // H2: a change is allowed once (or for this reply), never for the chat or always.
+        let change = scope.capability == "write";
+        match answer {
+            Answer::Chat | Answer::Always if change => {
+                return Err("For a change, choose Allow or Deny.".to_owned());
+            }
+            Answer::Task if !change || scope.rule != "askOnce" => {
+                return Err("That answer isn't offered here. Choose Allow or Deny.".to_owned());
+            }
+            _ => {}
+        }
         match answer {
             Answer::Always => {
                 let [folder] = scope.folders.as_slice() else {
@@ -277,7 +328,7 @@ impl ChatService {
                 &tool,
                 &scope.folders,
             ),
-            Answer::Once | Answer::Deny => {}
+            Answer::Once | Answer::Deny | Answer::Task => {}
         }
         let mut asks = lock(&self.asks);
         let Some(pending) = asks.get(chat_id).filter(|p| p.lookup_id == lookup_id) else {
@@ -299,6 +350,7 @@ impl ChatService {
                 "askedAt": p.asked_at,
                 "timeoutSecs": self.ask_timeout.as_secs(),
                 "scope": scope_json(&p.scope),
+                "change": p.change,
             })
         })
     }

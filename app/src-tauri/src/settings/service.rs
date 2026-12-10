@@ -104,6 +104,9 @@ pub struct Setup {
     pub developer: bool,
     /// The allowed folders (Developer mode).
     pub folders: Vec<String>,
+    /// H2: the write tools are offered (Developer mode, and the chat's profile grants Write).
+    /// Set from the chat's profile by the chat service; false here.
+    pub edits: bool,
     /// Lookups per reply (Developer mode): H1, the model's tool profile's budget, never above
     /// Settings › Developer's "Lookups per reply".
     pub max_lookups: u64,
@@ -164,6 +167,7 @@ pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
             && details.tools
             && tools.calling == Calling::Native,
         folders,
+        edits: false,
         max_lookups: tools.budget,
         tools,
         settings: settings.clone(),
@@ -433,8 +437,14 @@ pub(crate) fn stored_folders(settings: &Settings) -> Vec<String> {
 /// rules refuse (`[{path, reason}]`), which are ignored. Settings › Developer shows them (security review
 /// 2026-12-09).
 pub(crate) fn public_with_refused(settings: &Settings) -> Value {
+    use crate::permissions::model::{EDIT_APPROVAL_KEY, EditApproval};
+
     let mut v = settings.app_value().to_serde_json();
     if let Some(o) = v.as_object_mut() {
+        o.insert(
+            EDIT_APPROVAL_KEY.to_owned(),
+            Value::from(EditApproval::from_settings(settings).id()),
+        );
         // S12b: the appearance, checked again (a hand-edited file).
         o.insert(
             APPEARANCE.to_owned(),
@@ -574,6 +584,8 @@ impl SettingsService {
                 "mode",
                 "maxLookups",
                 ASK_BEFORE_LOOKUP,
+                // H2: how file changes are approved (a raise is refused here, see below).
+                crate::permissions::model::EDIT_APPROVAL_KEY,
                 INTERFACE,
                 MODELS_FOLDER_KEY,
                 LOCAL_FOLDER_KEY,
@@ -596,6 +608,17 @@ impl SettingsService {
         if let Some(v) = body.get(ASK_BEFORE_LOOKUP) {
             boolean(v, "Ask before each lookup")?;
             changes.push((ASK_BEFORE_LOOKUP, v.clone().into()));
+        }
+        if let Some(v) = body.get(crate::permissions::model::EDIT_APPROVAL_KEY) {
+            let ids: Vec<&str> = crate::permissions::model::ALL_EDIT_APPROVALS
+                .iter()
+                .map(|a| a.id())
+                .collect();
+            one_of(v, &ids, "Edit approval")?;
+            changes.push((
+                crate::permissions::model::EDIT_APPROVAL_KEY,
+                v.clone().into(),
+            ));
         }
         let interface = body.get(INTERFACE).map(interface_changes).transpose()?;
         let local_ai = body.get(LOCAL_AI).map(local_ai_changes).transpose()?;

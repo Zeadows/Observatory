@@ -95,7 +95,7 @@ fn a_task_runs_through_the_real_turn_loop_and_is_reported() {
     );
     assert_eq!(report["transcript"]["rounds"].as_array().unwrap().len(), 2);
     assert!(report["first_output_ms"].as_u64().is_some());
-    // The app's request: its four tools and load_skill (the starter skills were seeded).
+    // The app's request: its tools (H2: the write tools too) and load_skill (the starter skills were seeded).
     let bodies = fake.chat_bodies();
     let names: Vec<&str> = bodies[0]["tools"]
         .as_array()
@@ -110,6 +110,11 @@ fn a_task_runs_through_the_real_turn_loop_and_is_reported() {
             "read_file",
             "search_text",
             "find_files",
+            "write_file",
+            "edit_file",
+            "create_folder",
+            "move",
+            "delete",
             "load_skill"
         ]
     );
@@ -129,7 +134,7 @@ fn malformed_calls_are_counted_by_kind() {
             &[
                 json!({"message": {"role": "assistant", "content": "", "tool_calls": [
                     {"function": {"name": "read_file", "arguments": "{not json"}},
-                    {"function": {"name": "write_file", "arguments": {"path": "x"}}},
+                    {"function": {"name": "run_shell", "arguments": {"command": "x"}}},
                     {"function": {"name": "search_text", "arguments": {}}},
                     {"function": {"name": "read_file", "arguments": {"path": "notes.txt", "start_line": "two"}}},
                     {"function": {"name": "find_files", "arguments": {"pattern": "*.py"}}},

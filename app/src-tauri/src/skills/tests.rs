@@ -1070,7 +1070,7 @@ fn skills_never_add_tool_permissions_chat_mode_never_runs_a_file_tool() {
 }
 
 #[test]
-fn developer_mode_keeps_its_four_read_only_tools_and_adds_only_load_skill() {
+fn developer_mode_keeps_its_file_tools_and_adds_only_load_skill() {
     let folder = TempDir::in_workspace();
     fs::write(folder.0.join("notes.txt"), "hello").unwrap();
     let path = folder.0.join("notes.txt").display().to_string();
@@ -1101,6 +1101,11 @@ fn developer_mode_keeps_its_four_read_only_tools_and_adds_only_load_skill() {
             "read_file",
             "search_text",
             "find_files",
+            "write_file",
+            "edit_file",
+            "create_folder",
+            "move",
+            "delete",
             "load_skill"
         ]
     );
@@ -1121,10 +1126,10 @@ fn developer_mode_keeps_its_four_read_only_tools_and_adds_only_load_skill() {
 #[test]
 fn the_permission_check_itself_load_skill_only_when_skills_are_on() {
     let tool = |name: &str| json!({"type": "function", "function": {"name": name}});
-    assert!(allowed_tools("chat", false).unwrap().is_empty());
-    assert_eq!(allowed_tools("chat", true).unwrap(), ["load_skill"]);
+    assert!(allowed_tools("chat", false, false).unwrap().is_empty());
+    assert_eq!(allowed_tools("chat", true, false).unwrap(), ["load_skill"]);
     let refused = |mode: &str, req: Value, skills: bool| {
-        let e = assert_request_allowed(mode, &req, skills).unwrap_err();
+        let e = assert_request_allowed(mode, &req, skills, false).unwrap_err();
         assert!(e.contains("not permitted"), "{e}");
     };
     refused(
@@ -1136,7 +1141,8 @@ fn the_permission_check_itself_load_skill_only_when_skills_are_on() {
         assert_request_allowed(
             "chat",
             &json!({"tools": [tool("load_skill")], "messages": []}),
-            true
+            true,
+            false
         )
         .is_ok()
     );
@@ -1159,6 +1165,19 @@ fn the_permission_check_itself_load_skill_only_when_skills_are_on() {
         "developer",
         json!({"tools": [tool("write_file")], "messages": []}),
         true,
+    );
+    // H2: the write tools only when the chat may change files, and never in chat mode.
+    let writes = json!({"tools": [tool("read_file"), tool("write_file")], "messages": []});
+    assert!(assert_request_allowed("developer", &writes, false, true).is_ok());
+    assert!(assert_request_allowed("chat", &writes, false, true).is_err());
+    assert!(
+        assert_request_allowed(
+            "developer",
+            &json!({"tools": [tool("run_shell")]}),
+            true,
+            true
+        )
+        .is_err()
     );
 }
 

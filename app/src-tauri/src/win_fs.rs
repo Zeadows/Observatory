@@ -1,7 +1,8 @@
 //! Small file-system facts the path rules need that stable `std` does not give on Windows:
 //! a file's hard-link count, and its attribute bits (hidden, system, link, cloud placeholder).
 //!
-//! Nothing here opens a file for writing or follows a link.
+//! Nothing here opens a file for writing or follows a link. (H2's write tools open their own
+//! handles in `dev/fsops.rs` and check them through [`describe`].)
 //!
 //! Review 2026-12-09 (03 F6, R8): [`open_no_follow`] opens a path ONCE without following a link
 //! in its last part and reports what the open handle really is (attributes, link count, size
@@ -185,6 +186,21 @@ pub fn open_no_follow(path: &Path) -> io::Result<Opened> {
     }
 }
 
+/// What an already open handle really is, as [`open_no_follow`] reports it (H2: the write
+/// tools in `dev/fsops.rs` open their own handles, for writing or creating, and check them the
+/// same way).
+#[cfg(any(windows, target_os = "linux"))]
+pub fn describe(file: File) -> io::Result<Opened> {
+    #[cfg(windows)]
+    {
+        windows::describe(file)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::describe(file)
+    }
+}
+
 /// The entries of the folder open as `dir` (from [`open_no_follow`]), read from its handle.
 /// `.` and `..` are left out.
 pub fn list_dir(dir: &Opened) -> io::Result<Vec<DirEntryInfo>> {
@@ -328,6 +344,11 @@ mod windows {
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
             .open(path)?;
+        describe(file)
+    }
+
+    /// What an open handle really is (H2: the write tools describe their own handles too).
+    pub fn describe(file: File) -> io::Result<Opened> {
         let i = info(&file)?;
         let a = i.attributes;
         Ok(Opened {
@@ -526,6 +547,11 @@ mod linux {
                 .open(path)?,
             Err(e) => return Err(e),
         };
+        describe(file)
+    }
+
+    /// What an open file really is (H2: the write tools describe their own handles too).
+    pub fn describe(file: File) -> io::Result<Opened> {
         let meta = file.metadata()?; // fstat on the open file
         let final_path = std::fs::read_link(fd_path(&file))?;
         if !final_path.is_absolute() {

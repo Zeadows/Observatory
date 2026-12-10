@@ -18,6 +18,12 @@
 //! folder is a fresh throw-away one named by the spec, never the owner's (refused below); and
 //! no native confirmation, so nothing can be raised (the bench never needs to).
 //!
+//! **H2, changes:** the bench stands in for the owner. It sets the edit approval to "Allow in
+//! the workspace folders" in its own throw-away settings, and answers "Allow once" to the
+//! changes that are always asked about (moving, deleting, replacing a whole file) **only** when
+//! every path of the change lies inside the task's copy; anything else it is asked is denied.
+//! This is test-only code: nothing in the shipped app answers for the owner.
+//!
 //! **Measured per task:** the final answer, steps (requests to Ollama), tool calls, tool-format
 //! errors, tokens in and out, wall time, time to first token and peak VRAM (through
 //! `observatory_core::gpu`, the Monitor's own `nvidia-smi` reader).
@@ -183,6 +189,11 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
     settings
         .update(|s| {
             s.set("mode", "developer");
+            // H2: the throw-away settings only (see the module docs).
+            s.set(
+                crate::permissions::model::EDIT_APPROVAL_KEY,
+                crate::permissions::model::EditApproval::AllowInFolder.id(),
+            );
             if let Some(n) = spec.max_lookups {
                 s.set("maxLookups", n);
             }
@@ -222,6 +233,7 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
 
     let mut timed_out = false;
     let mut deadline = started + spec.timeout;
+    let mut asks_answered: Vec<Value> = Vec::new();
     let saved = loop {
         let now = Instant::now();
         if now >= deadline {
@@ -234,6 +246,17 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
         }
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(e) if matches!(e["type"].as_str(), Some("saved" | "save_failed")) => break e,
+            Ok(e) if e["type"] == "lookup" && e["lookup"]["status"] == "asking" => {
+                let allow = change_inside(&e["lookup"], &spec.workspace);
+                let id = e["lookup"]["id"].as_str().unwrap_or_default();
+                let answer = if allow {
+                    crate::chat::service::Answer::Once
+                } else {
+                    crate::chat::service::Answer::Deny
+                };
+                asks_answered.push(json!({ "tool": e["lookup"]["tool"], "allowed": allow }));
+                let _ = service.answer_lookup_scoped(&chat_id, id, answer);
+            }
             Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Err("the reply ended without saving".to_owned());
@@ -247,6 +270,7 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
     o.insert("model".into(), Value::from(spec.model.clone()));
     o.insert("wall_ms".into(), Value::from(wall_ms));
     o.insert("timed_out".into(), Value::Bool(timed_out));
+    o.insert("asks_answered".into(), Value::from(asks_answered));
     let first = first_output.load(Ordering::SeqCst);
     o.insert(
         "first_output_ms".into(),
@@ -346,6 +370,7 @@ pub fn report_of(message: &Value) -> Value {
         .cloned()
         .unwrap_or(Value::Null);
     let stopped = tools.get("stopped").and_then(Value::as_str);
+    let changes_used = tools.get("changesUsed").cloned().unwrap_or(Value::Null);
     let budget_hit = stopped == Some("budget")
         || calls.iter().any(|c| {
             c["result_head"]
@@ -363,6 +388,7 @@ pub fn report_of(message: &Value) -> Value {
         "tool_budget": tools.get("budget"),
         "corrections": corrections,
         "lookups_stopped": stopped,
+        "changes_used": changes_used,
         "budget_hit": budget_hit,
         "thinking_rounds": thinking_rounds,
         "answer": message["content"].as_str().unwrap_or_default(),
@@ -394,10 +420,30 @@ pub fn report_of(message: &Value) -> Value {
     })
 }
 
-/// The four tools' parameter schemas, from the definitions the app offers.
+/// H2: whether an asked-about lookup is a change whose every path lies inside the task's copy
+/// (the only asks the bench answers with Allow).
+pub fn change_inside(lookup: &Value, workspace: &Path) -> bool {
+    let change = &lookup["change"];
+    if lookup.pointer("/scope/kind").and_then(Value::as_str) != Some("change")
+        || !change.is_object()
+    {
+        return false;
+    }
+    let root = crate::dev::policy::norm(workspace);
+    let inside = |v: &Value| {
+        v.as_str().is_some_and(|p| {
+            let p = Path::new(p);
+            p.is_absolute() && crate::dev::policy::is_within(&crate::dev::policy::norm(p), &root)
+        })
+    };
+    inside(&change["path"]) && (change["to"].is_null() || inside(&change["to"]))
+}
+
+/// The tools' parameter schemas, from the definitions the app offers (H2: the write tools too).
 fn schemas() -> Vec<(String, Value)> {
     dev_tools::tool_definitions()
         .into_iter()
+        .chain(crate::dev::edits::tool_definitions())
         .filter_map(|t| {
             let name = t.pointer("/function/name")?.as_str()?.to_owned();
             Some((name, t.pointer("/function/parameters")?.clone()))

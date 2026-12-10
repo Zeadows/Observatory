@@ -80,8 +80,8 @@ export function startEmptyState(ctx) {
       emptyParts.p.textContent = !dev
         ? 'Everything stays on this PC. No internet needed.'
         : n
-          ? `Developer mode: the model can read the ${n === 1 ? 'folder' : `${n} folders`} above the message box, read-only.`
-          : 'Developer mode: add a folder above the message box and the model can read it, read-only.';
+          ? `Developer mode: the model can read the ${n === 1 ? 'folder' : `${n} folders`} above the message box. Coding profiles can also change files and ask first by default.`
+          : 'Developer mode: add a folder above the message box so the model can read it. Coding profiles can also change files and ask first by default.';
       emptyParts.chips.replaceChildren(...(dev ? devSuggestions(folders) : SUGGESTIONS).map(suggestionChip));
     }
     const blocker = chipBlocker();

@@ -212,6 +212,21 @@ pub async fn chat_rename(
     .await
 }
 
+/// H2: undoes one change (`step`) of a reply, or all of its changes (no `step`), newest first.
+/// Refuses, with the reason, wherever a file changed since; never overwrites the owner's work.
+#[tauri::command]
+pub async fn chat_undo(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    message_id: String,
+    step: Option<u32>,
+) -> Result<Value, String> {
+    off_main(state.service(), "chat_undo", TASK, move |s| {
+        s.undo_changes(&chat_id, &message_id, step)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn chat_delete(state: State<'_, ChatState>, id: String) -> Result<bool, String> {
     off_main(state.service(), "chat_delete", TASK, move |s| s.delete(&id)).await

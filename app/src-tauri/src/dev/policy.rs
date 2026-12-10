@@ -783,6 +783,183 @@ pub fn open_allowed(place: &Allowed) -> Result<win_fs::Opened, OpenFail> {
     Ok(opened)
 }
 
+// ---------- H2: paths for changes ----------
+
+/// H2: the checks [`open_allowed`] makes, on a handle someone else opened (the write tools open
+/// their own handles, for writing or creating): not a link or cloud placeholder, exactly
+/// `logical`, inside `root`, and no secret, hidden or linked part on the way.
+pub fn check_handle(opened: &win_fs::Opened, logical: &Path, root: &Path) -> Result<(), Refused> {
+    if opened.link {
+        return Err(Refused::new(format!(
+            "Refused: {} is a link (shortcut); links are never followed.",
+            logical.display()
+        )));
+    }
+    if opened.offline {
+        return Err(Refused::new(format!(
+            "Refused: {} is stored online (a cloud placeholder), so it is never changed.",
+            logical.display()
+        )));
+    }
+    if key(&opened.final_path) != key(logical) {
+        return Err(Refused::new(format!(
+            "Refused: {} is reached through a link, so it is never changed.",
+            logical.display()
+        )));
+    }
+    let real = &opened.final_path;
+    if !is_within(real, root) {
+        return Err(Refused::new(format!(
+            "Refused: {} is outside the allowed folders.",
+            logical.display()
+        )));
+    }
+    if opened.hidden_or_system && key(real) != key(root) {
+        return Err(Refused::new(format!(
+            "Refused: {} is a hidden or system item, so it is never changed.",
+            logical.display()
+        )));
+    }
+    check_real_parts(real, root)
+}
+
+/// A path that does not exist yet, inside an allowed folder: the deepest folder on the way that
+/// does exist (`base`, checked like any path the model asks for) and the names still missing
+/// below it, the last being the new item itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewPlace {
+    pub abs: PathBuf,
+    pub root: PathBuf,
+    pub base: PathBuf,
+    pub missing: Vec<String>,
+}
+
+/// Where a path the model wants to create or change lands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// It exists (checked as [`resolve_allowed`] checks it).
+    Existing(Allowed),
+    /// It doesn't exist yet.
+    New(NewPlace),
+}
+
+/// H2: [`resolve_allowed`] for a path that may not exist yet. The same text rules apply (no
+/// network, device or stream names, no 8.3 short names, inside one allowed folder); every
+/// folder that exists on the way is checked as a read would check it, and every missing name
+/// must not be a secret, a hidden name or a name Windows treats specially. The allowed folder
+/// itself is never a target.
+pub fn resolve_place(folders: &[String], requested: &str) -> Result<Place, Refused> {
+    match resolve_allowed(folders, requested) {
+        Ok(place) => {
+            if key(&place.abs) == key(&place.root) {
+                return Err(Refused::new(
+                    "Refused: that is the allowed folder itself; name a file or folder inside it.",
+                ));
+            }
+            return Ok(Place::Existing(place));
+        }
+        Err(r) if !r.0.starts_with("Not found") => return Err(r),
+        Err(_) => {}
+    }
+    let trimmed = unquote(requested.trim());
+    if trimmed.is_empty() || trimmed == "." {
+        return Err(Refused::new("Give the path of a file or folder."));
+    }
+    let absolute = is_drive_absolute(trimmed) || trimmed.starts_with(is_sep);
+    let candidates: Vec<PathBuf> = if absolute {
+        vec![norm(Path::new(trimmed))]
+    } else {
+        folders
+            .iter()
+            .map(|f| norm(&Path::new(f).join(trimmed)))
+            .collect()
+    };
+    // The first candidate inside an allowed folder whose parent exists, else the first inside.
+    let inside: Vec<(PathBuf, PathBuf)> = candidates
+        .into_iter()
+        .filter_map(|c| {
+            folders
+                .iter()
+                .find(|f| is_within(&c, Path::new(f)))
+                .map(|r| (c, PathBuf::from(r)))
+        })
+        .collect();
+    let Some((abs, root)) = inside
+        .iter()
+        .find(|(c, _)| c.parent().is_some_and(|p| fs::symlink_metadata(p).is_ok()))
+        .or(inside.first())
+        .cloned()
+    else {
+        return Err(Refused::new(format!(
+            "Refused: {requested} is outside the allowed folders."
+        )));
+    };
+    if key(&abs) == key(&root) {
+        return Err(Refused::new(
+            "Refused: that is the allowed folder itself; name a file or folder inside it.",
+        ));
+    }
+    let root_norm = norm(&root);
+    let parts: Vec<String> = abs
+        .components()
+        .skip(root_norm.components().count())
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    // The deepest existing folder on the way (at least the allowed folder itself).
+    let mut base = root_norm.clone();
+    let mut existing = 0;
+    for p in &parts {
+        let next = base.join(p);
+        if fs::symlink_metadata(&next).is_err() {
+            break;
+        }
+        base = next;
+        existing += 1;
+    }
+    let missing: Vec<String> = parts[existing..].to_vec();
+    if missing.is_empty() {
+        // It appeared between the two checks: let the caller try again.
+        return Err(Refused::new(format!(
+            "Refused: {requested} changed while it was being checked. Try again."
+        )));
+    }
+    for name in &missing {
+        if let Some(why) = odd_name(name) {
+            return Err(Refused::new(format!("Refused: {requested} {why}.")));
+        }
+        if has_short_name(name) {
+            return Err(Refused::new(format!(
+                "Refused: {requested} uses a short (8.3) name; use the full name."
+            )));
+        }
+        // Whether it will be a file or a folder, neither kind of secret name is created.
+        if is_secret_name(name, true) || is_secret_name(name, false) {
+            return Err(Refused::new(format!(
+                "Refused: {name} is a name that may hold secrets, so it is never created."
+            )));
+        }
+        if is_hidden_name(name) {
+            return Err(Refused::new(format!(
+                "Refused: {name} is a hidden name, so it is never created."
+            )));
+        }
+    }
+    // The existing part is checked like any path the model asks for.
+    let base_text = base.to_string_lossy().into_owned();
+    let checked = resolve_allowed(folders, &base_text)?;
+    if key(&checked.root) != key(&root) {
+        return Err(Refused::new(format!(
+            "Refused: {requested} is outside the allowed folders."
+        )));
+    }
+    Ok(Place::New(NewPlace {
+        abs,
+        root,
+        base,
+        missing,
+    }))
+}
+
 #[cfg(test)]
 thread_local! {
     /// Test hook: runs once between `resolve_allowed` and the open in [`open_allowed`], so a

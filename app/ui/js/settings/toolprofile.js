@@ -17,7 +17,7 @@ import {
  */
 export function buildToolProfileCard(parent, settings, { model, details }) {
   const c = card(parent, 'Tool use (Developer mode)',
-    'How this model works with the read-only file tools. Chosen from what Ollama reports about the model; '
+    'How this model works with the file tools. Chosen from what Ollama reports about the model; '
     + 'change any of it for this model. Changes apply from your next message.');
   const summary = el('p', 'set-help');
   c.append(summary);
