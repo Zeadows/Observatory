@@ -2,19 +2,23 @@
 // the CSS Custom Highlight API (`::highlight(find-match)` in features.css), so the messages'
 // DOM is never changed. Enter / Shift+Enter (or the arrows) go to the next / previous match,
 // Esc closes. Matching is in findfmt.js. Words split by formatting (a **bold** part in the
-// middle of the search term) are not found as one match.
+// middle of the search term) are not found as one match, but a code block coloured into token
+// spans (S11) is searched as one piece, so it counts the same before and after colouring.
 //
 // S6a: in a long chat most messages are placeholders (msgwindow.js). Their matches are counted
 // from the message text (findfmt.messagePieces); going to one draws that message in full first,
 // and only drawn messages are highlighted. The counter covers the whole chat.
 
-import { findMatches, stepIndex, counterText, MAX_MATCHES, messagePieces } from './findfmt.js';
+import { findMatches, stepIndex, counterText, MAX_MATCHES, messagePieces, joinPieces, pointIn } from './findfmt.js';
 import { chatIcon } from './view.js';
 import { announce } from '../announce.js';
+import { RICHTEXT_CHANGED } from './richtext.js';
 
 // S11: maths is not searched (drawn, it is KaTeX's two renderings, not the text), and
 // findfmt.messagePieces leaves it out too, so drawn and placeholder messages count alike.
 const SKIP = '.msg-actions, .tool-chips, .ask-card, .edit-box, button, svg, .msg-status, .md-code-head, .md-math';
+// A text node's code element: a coloured block's token texts are one piece.
+const codeOf = (node) => node.parentElement?.closest('code') ?? null;
 
 function btn(icon, label, onClick) {
   const b = document.createElement('button');
@@ -64,7 +68,8 @@ export function startFind({ host, root, scroller }) {
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
       acceptNode(n) {
         const p = n.parentElement;
-        if (!p || !n.data.trim()) return NodeFilter.FILTER_REJECT;
+        // Blank text counts inside code: a coloured block's spaces are text nodes of their own.
+        if (!p || !n.data || (!n.data.trim() && !p.closest('code'))) return NodeFilter.FILTER_REJECT;
         if (p.closest(SKIP)) return NodeFilter.FILTER_REJECT;
         if (hideReasoning && p.closest('.reasoning')) return NodeFilter.FILTER_REJECT;
         if (p.closest('[hidden]')) return NodeFilter.FILTER_REJECT;
@@ -127,11 +132,13 @@ export function startFind({ host, root, scroller }) {
             }
           }
         } else {
-          for (const node of textNodes(child, hideReasoning)) {
-            for (const m of findMatches(node.data, q, MAX_MATCHES - matches.length)) {
+          for (const piece of joinPieces(textNodes(child, hideReasoning), codeOf)) {
+            for (const m of findMatches(piece.text, q, MAX_MATCHES - matches.length)) {
+              const from = pointIn(piece, m.start);
+              const to = pointIn(piece, m.end, true);
               const r = new Range();
-              r.setStart(node, m.start);
-              r.setEnd(node, m.end);
+              r.setStart(from.node, from.offset);
+              r.setEnd(to.node, to.offset);
               matches.push({ range: r });
             }
             if (matches.length >= MAX_MATCHES) break;
@@ -219,6 +226,16 @@ export function startFind({ host, root, scroller }) {
 
   // Drawing or dropping messages while scrolling (S6a) re-finds at most once per frame.
   let frame = 0;
+  const refind = () => {
+    if (bar.hidden || frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      if (!bar.hidden) search({ keepIndex: true, quiet: true });
+    });
+  };
+  // S11: colouring a code block or drawing maths replaces its children, which drops the
+  // highlights on them; find again (in place, quietly) when that lands while the bar is open.
+  host.addEventListener(RICHTEXT_CHANGED, refind);
 
   return {
     bar,
@@ -242,11 +259,7 @@ export function startFind({ host, root, scroller }) {
         search();
         return;
       }
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        if (!bar.hidden) search({ keepIndex: true, quiet: true });
-      });
+      refind();
     },
   };
 }

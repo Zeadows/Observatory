@@ -62,29 +62,37 @@ advisories checked, and the SHA-256 of every shipped file (a node test re-checks
   find use the source; copying a selection swaps drawn maths for its source.
 - **Colouring code:** the language comes only from the fence label (aliases normalised in
   `js/chat/codefmt.js`; unknown labels stay plain, no guessing). Prism runs in a classic Web
-  Worker (`prismworker.js`, `Prism.manual`), one block at a time with a 1.5 s limit (the worker
-  is replaced on timeout), because Prism is super-linear on some inputs (100 KB of Markdown took
+  Worker (`prismworker.js`, `Prism.manual`), one block at a time with a 1.5 s limit counted
+  from when the ready worker gets the block (a cold start has its own 10 s allowance; the worker
+  says `{ ready: true }` once Prism is loaded; it is replaced on timeout), because Prism is super-linear on some inputs (100 KB of Markdown took
   41 s). Only `Prism.tokenize` is used; the page builds spans with `textContent` and classes
   from a fixed allowlist. Blocks over 100 KB or 5,000 lines, and blocks still streaming, stay
   plain. Colours are design tokens (`--code-*`) for the dark, light and contrast themes, checked
   at 4.5:1 in `contrast.test.js`.
+- **Find (Ctrl+F):** a coloured block's token texts are searched as one piece
+  (`findfmt.joinPieces` / `pointIn`, ranges that span the spans), so a block counts the same
+  coloured or not; colouring or drawing that lands while find is open sends `richtext-changed`
+  and find searches again in place.
 - **Settings:** Interface › Chat › "Render maths" and "Colour code", both on by default with a
   reset (`INTERFACE_SWITCHES` in `observatory-chats`). Off shows the source / plain code.
-- **Tests:** `app/ui/tests/richtext.test.js` (22: KaTeX and Prism in a sandbox; `\href`, `\url`,
+- **Tests:** `app/ui/tests/richtext.test.js` (25: KaTeX and Prism in a sandbox; `\href`, `\url`,
   `\includegraphics`, `\htmlClass`, `\htmlStyle` inactive; a hostile `<img onerror>` stays text;
-  aliases, caps, the worker timeout, growth ratios, the vendor manifests), new cases in
+  aliases, caps, the worker's start-up and block limits, find across token spans, growth ratios, the vendor manifests), new cases in
   `markdown.test.js` and `contrast.test.js`. The chat self-test gained step 9
   (`js/selftest-richtext.js`, checked by `verify_richtext` in `diag/selftest.rs`): in the real
   WebView, maths draws with its font loaded, untrusted commands make no links, the worker colours
   a Rust block, an HTML block stays text, and no CSP violation happens.
-- **Known limits:** maths is not found by Ctrl+F; find cannot match across coloured-token
-  boundaries; jsx/tsx/vue and other unlisted labels stay plain; the browser preview fails to
-  load one KaTeX font (data-URI only, not the app).
+- **Known limits:** maths is not found by Ctrl+F; jsx/tsx/vue and other unlisted labels stay plain; the browser preview fails to
+  load one KaTeX font (data-URI only, not the app). One heavy KaTeX expression (near the
+  4,000-character cap, worst case about 45 ms) is drawn on the page thread in one go: within the
+  caps it is a short delay, not a hang (left as is after the S11 review).
 - **NOT TESTED:** a person looking at it in the real app (only the self-test and the browser
   preview saw it); WebKitGTK by eye (only CI's Linux self-test); copying a selection with drawn
   maths in a real window; forced colours / Windows high contrast; a screen reader on the MathML;
-  the toggles' effect on a detached chat view (refreshed through `renderStage`, untested); the
-  installer size delta (estimated, not measured).
+  the toggles' effect on a detached chat view (refreshed through `renderStage`, untested); find
+  highlights across coloured spans and their refresh after colouring in a real window (pure
+  helpers and the event are tested, the CSS Highlight drawing is not); the delay from one heavy
+  KaTeX expression on a slow machine; the installer size delta (estimated, not measured).
 
 **0.2.0 published (2026-12-10)** on https://github.com/Zeadows/Observatory-releases/releases/tag/v0.2.0 after the owner's go-ahead: Windows installer (sha256 `488af4da...`), `.deb` (sha256 `3b734196...`), both `.sig`, `latest.json` (windows-x86_64 and linux-x86_64) and `SHA256SUMS.txt`; the AppImage is not published (GPL question deferred). Source tag `v0.2.0` on `5c8b53c`. Notes `docs/releases/v0.2.0.md`. The key reached the CLI only through the two environment variables, from `request_secret` files; no agent opened the key file. Next: the owner's friend tests the `.deb` on Ubuntu (`docs/LINUX-TESTING.md`); the owner's own checks (Sandbox checklist, live Ollama, a real update to a later version) are still open. **0.2.0 ships the `.deb` only** (owner's
 decision: the AppImage's bundled GPL libraries libjbig0 and Dazzle-1.0 are a deferred question).

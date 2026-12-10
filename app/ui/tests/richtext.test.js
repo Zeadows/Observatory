@@ -13,7 +13,7 @@ import { parseMarkdown, parseInline, MAX_TEX_LENGTH, MAX_MATH_PER_MESSAGE } from
 import {
   codeLanguage, codeWithinLimits, tokenTree, treeText, TOKEN_CLASSES, PRISM_FILES, MAX_CODE_CHARS, MAX_CODE_LINES,
 } from '../js/chat/codefmt.js';
-import { messagePieces } from '../js/chat/findfmt.js';
+import { messagePieces, joinPieces, pointIn, countMatches, findMatches } from '../js/chat/findfmt.js';
 import { chatMarkdown } from '../js/chat/exportfmt.js';
 
 const ui = fileURLToPath(new URL('..', import.meta.url));
@@ -73,7 +73,9 @@ Object.assign(globalThis.document, {
   querySelector: () => ({}), // "KaTeX's stylesheet is there"
 });
 
-const { mathElement, drawMath, colourTokens, colourCode, tokenize, KATEX_OPTIONS, CODE_TIMEOUT_MS } = await import('../js/chat/richtext.js');
+const {
+  mathElement, drawMath, colourTokens, colourCode, tokenize, drawAllNow, KATEX_OPTIONS, CODE_TIMEOUT_MS, WORKER_START_MS, RICHTEXT_CHANGED,
+} = await import('../js/chat/richtext.js');
 
 // ---- the real libraries, in sandboxes -------------------------------------------------------
 
@@ -374,9 +376,8 @@ test('Prism time grows linearly on large ordinary blocks', () => {
   assert.deepEqual(slow, []);
 });
 
-test('a block that makes Prism run long is stopped at the time limit and stays plain', async () => {
-  // Some inputs are super-linear in Prism (100 KB of `[` as Markdown took 41 s here), so the
-  // work runs in a worker that is stopped after CODE_TIMEOUT_MS. A fake worker that never answers:
+// Fake workers and timers for richtext.js's worker; `made` lists the workers in order.
+function fakeWorkers() {
   const made = [];
   const timers = [];
   const realSetTimeout = globalThis.setTimeout;
@@ -387,27 +388,146 @@ test('a block that makes Prism run long is stopped at the time limit and stays p
     terminate() { this.terminated = true; }
   };
   globalThis.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return timers.length; };
+  return {
+    made,
+    timers,
+    /** Leaves no worker behind (the module keeps one), then puts the real globals back. */
+    async restore() {
+      const left = tokenize('', 'rust');
+      await ticks();
+      timers.at(-1).fn(); // the start-up or block limit: either stops the worker
+      await left;
+      globalThis.setTimeout = realSetTimeout;
+      globalThis.Worker = realWorker;
+    },
+  };
+}
+const ticks = async () => { for (let k = 0; k < 20; k++) await Promise.resolve(); };
+
+test('a slow cold start has its own allowance and never uses up the first block\'s time', async () => {
+  const fw = fakeWorkers();
+  try {
+    const first = tokenize('fn a() {}', 'rust');
+    await ticks();
+    assert.equal(fw.made.length, 1);
+    assert.equal(fw.made[0].src, '/js/chat/prismworker.js');
+    assert.equal(fw.made[0].sent, undefined, 'nothing is sent before the worker says it is ready');
+    assert.equal(fw.timers.length, 1);
+    assert.equal(fw.timers[0].ms, WORKER_START_MS);
+    assert.ok(WORKER_START_MS > CODE_TIMEOUT_MS);
+    fw.timers[0].fn(); // Prism never finished loading
+    assert.equal(await first, null);
+    assert.equal(fw.made[0].terminated, true);
+    assert.equal(fw.made[0].sent, undefined);
+  } finally {
+    await fw.restore();
+  }
+});
+
+test('a block that makes Prism run long is stopped at the time limit and stays plain', async () => {
+  // Some inputs are super-linear in Prism (100 KB of `[` as Markdown took 41 s here), so the
+  // work runs in a worker that is stopped CODE_TIMEOUT_MS after it got the block.
+  const fw = fakeWorkers();
+  const { made, timers } = fw;
   try {
     const first = tokenize('['.repeat(1000), 'markdown');
-    await Promise.resolve();
-    await Promise.resolve();
+    await ticks();
     assert.equal(made.length, 1);
-    assert.equal(made[0].src, '/js/chat/prismworker.js');
+    made[0].onmessage({ data: { ready: true } });
+    await ticks();
     assert.deepEqual(made[0].sent, { text: '['.repeat(1000), lang: 'markdown' });
-    assert.equal(timers.at(-1).ms, CODE_TIMEOUT_MS);
+    assert.equal(timers.at(-1).ms, CODE_TIMEOUT_MS, 'the block\'s limit starts once the worker is ready');
     timers.at(-1).fn();
     assert.equal(await first, null, 'too slow: no tokens');
     assert.equal(made[0].terminated, true, 'the busy worker is stopped');
     // The next block gets a fresh worker, and its answer is used.
     const second = tokenize('fn a() {}', 'rust');
-    for (let k = 0; k < 5 && made.length < 2; k++) await Promise.resolve();
+    await ticks();
     assert.equal(made.length, 2);
+    made[1].onmessage({ data: { ready: true } });
+    await ticks();
     made[1].onmessage({ data: { tokens: ['fn a() {}'] } });
     assert.deepEqual(await second, ['fn a() {}']);
+    // A ready worker is kept: the next block goes straight to it.
+    const third = tokenize('x', 'rust');
+    await ticks();
+    assert.equal(made.length, 2);
+    assert.deepEqual(made[1].sent, { text: 'x', lang: 'rust' });
+    made[1].onmessage({ data: { tokens: ['x'] } });
+    assert.deepEqual(await third, ['x']);
   } finally {
-    globalThis.setTimeout = realSetTimeout;
-    globalThis.Worker = realWorker;
+    await fw.restore();
   }
+});
+
+/** A fake element's text nodes, as find.js's walker gives them ({ data }). */
+const textLeaves = (el) => el.childNodes.flatMap((c) => (c.tagName ? textLeaves(c) : [{ data: c.text }]));
+
+test('colouring a block tells find to search again, and the block counts the same coloured or not', async () => {
+  const fw = fakeWorkers();
+  try {
+    const text = 'fn main() {\n    let x = 1;\n    println!("{x}");\n}';
+    const code = new FakeNode('code');
+    code.textContent = text;
+    code.isConnected = true;
+    const events = [];
+    code.dispatchEvent = (e) => events.push([e.type, e.bubbles]);
+    colourCode(code, 'rust', text);
+    const done = drawAllNow({ querySelector: () => null, querySelectorAll: () => [code] });
+    await ticks();
+    fw.made.at(-1).onmessage({ data: { ready: true } });
+    await ticks();
+    fw.made.at(-1).onmessage({ data: { tokens: tokens(text, 'rust') } });
+    await done;
+    assert.equal(code.dataset.coloured, 'yes');
+    assert.deepEqual(events, [[RICHTEXT_CHANGED, true]], 'find hears that the block\'s children changed');
+    assert.equal(code.textContent, text);
+
+    // The coloured block is many text nodes; find joins them into the one piece it had before.
+    const leaves = textLeaves(code);
+    assert.ok(leaves.length > 5);
+    const pieces = joinPieces(leaves, () => code);
+    assert.equal(pieces.length, 1);
+    assert.equal(pieces[0].text, text);
+    const message = { role: 'assistant', content: `Here:\n\n\`\`\`rust\n${text}\n\`\`\`` };
+    for (const q of ['fn main', 'x = 1', 'println!("{x}")', '{\n    let', 'main']) {
+      const placeholder = countMatches(messagePieces(message), q);
+      assert.equal(countMatches(pieces.map((p) => p.text), q), placeholder, q);
+      assert.ok(placeholder >= 1, q);
+    }
+    // A match across token spans maps back to the nodes it starts and ends in.
+    const [m] = findMatches(pieces[0].text, 'fn main');
+    const from = pointIn(pieces[0], m.start);
+    const to = pointIn(pieces[0], m.end, true);
+    assert.equal(from.node.data.slice(from.offset).length > 0, true);
+    assert.equal(from.node, leaves.find((l) => l.data === 'fn'));
+    assert.equal(from.offset, 0);
+    assert.equal(to.node.data.slice(0, to.offset), 'main');
+  } finally {
+    await fw.restore();
+  }
+});
+
+test('find pieces: nodes outside code stay apart, and offsets map to the right node', () => {
+  const a = { data: 'ab' };
+  const b = { data: 'cd' };
+  const c = { data: 'ef' };
+  const code = {};
+  const pieces = joinPieces([a, b, c], (n) => (n === a ? null : code));
+  assert.deepEqual(pieces.map((p) => p.text), ['ab', 'cdef']);
+  const [, joined] = pieces;
+  assert.deepEqual(pointIn(joined, 0), { node: b, offset: 0 });
+  assert.deepEqual(pointIn(joined, 2), { node: c, offset: 0 }, 'a start at a boundary is in the next node');
+  assert.deepEqual(pointIn(joined, 2, true), { node: b, offset: 2 }, 'an end at a boundary stays in its node');
+  assert.deepEqual(pointIn(joined, 4, true), { node: c, offset: 2 });
+  // Two code blocks next to each other stay two pieces.
+  const other = {};
+  assert.equal(joinPieces([b, c], (n) => (n === b ? code : other)).length, 2);
+  // find.js joins by code element and keeps blank token text inside code.
+  const find = read('js/chat/find.js');
+  assert.match(find, /joinPieces\(textNodes\(child, hideReasoning\), codeOf\)/);
+  assert.match(find, /!n\.data\.trim\(\) && !p\.closest\('code'\)/);
+  assert.match(find, /host\.addEventListener\(RICHTEXT_CHANGED, refind\)/);
 });
 
 test('the worker loads exactly the shipped grammars, makes no HTML and uses no plugins', () => {

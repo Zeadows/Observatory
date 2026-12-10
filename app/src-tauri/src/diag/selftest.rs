@@ -554,8 +554,6 @@ impl ChatSelfTest {
     }
 }
 
-/// "What was sent" › Copy request (JSON): the rebuilt body must be the JSON that went to the
-/// fake Ollama (model and question) and must hold no long base64 run (images are placeholders).
 /// S11: the maths step (`js/selftest-richtext.js`): KaTeX drew the expressions from the app's
 /// own files, with its fonts, kept the source, showed an unknown command as an error, and made
 /// nothing that links, loads or moves out of the untrusted commands; Prism's worker coloured the
@@ -616,6 +614,8 @@ fn verify_richtext(report: Option<&Value>, problems: &mut Vec<String>) {
     }
 }
 
+/// "What was sent" › Copy request (JSON): the rebuilt body must be the JSON that went to the
+/// fake Ollama (model and question) and must hold no long base64 run (images are placeholders).
 fn verify_request_body(answer: Option<&serde_json::Value>, problems: &mut Vec<String>) {
     let Some(answer) = answer else {
         return problems.push("the page did not ask for the request body".to_owned());

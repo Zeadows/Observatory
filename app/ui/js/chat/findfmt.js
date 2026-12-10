@@ -93,6 +93,45 @@ function piecesOf(nodes, out) {
   }
 }
 
+/**
+ * S11: the drawn text nodes (anything with a string `data`) as the pieces find searches. Runs
+ * of nodes that `groupOf(node)` puts in the same element (a coloured code block, split into
+ * token spans) join into one piece, so a match can cross the spans and a block counts the same
+ * coloured or not; `groupOf` returning null keeps a node as a piece of its own.
+ * Returns [{ text, parts: [{ node, start }] }], `start` being where each node begins.
+ */
+export function joinPieces(nodes, groupOf) {
+  const out = [];
+  let last = null;
+  for (const node of nodes) {
+    const group = groupOf(node) ?? null;
+    if (group && last && last.group === group) {
+      last.parts.push({ node, start: last.text.length });
+      last.text += node.data;
+    } else {
+      last = { group, text: node.data, parts: [{ node, start: 0 }] };
+      out.push(last);
+    }
+  }
+  return out.map(({ text, parts }) => ({ text, parts }));
+}
+
+/**
+ * Where offset `pos` of a joined piece is: { node, offset }. A match's end (`end`: true) stays
+ * in the node it ends in rather than the start of the next.
+ */
+export function pointIn(piece, pos, end = false) {
+  const { parts } = piece;
+  let lo = 0;
+  let hi = parts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (end ? parts[mid].start < pos : parts[mid].start <= pos) lo = mid;
+    else hi = mid - 1;
+  }
+  return { node: parts[lo].node, offset: pos - parts[lo].start };
+}
+
 /** How many times `query` appears in `pieces` (a match never spans two pieces). */
 export function countMatches(pieces, query, limit = MAX_MATCHES) {
   let n = 0;

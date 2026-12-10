@@ -64,7 +64,8 @@ def vendored():
     for name in re.findall(r"'([a-z-]+)'", files):
         out += f'<script>{safe(open(f"{ui}/vendor/prism/prism-{name}.min.js", encoding="utf-8").read())}</script>'
     out += ('<script>window.__PREVIEW_PRISM_WORKER__=()=>{const w={terminate(){},postMessage(d){setTimeout(()=>'
-            'w.onmessage?.({data:{tokens:Prism.tokenize(d.text,Prism.languages[d.lang])}}))}};return w};</script>')
+            'w.onmessage?.({data:{tokens:Prism.tokenize(d.text,Prism.languages[d.lang])}}))}};'
+            'setTimeout(()=>w.onmessage?.({data:{ready:true}}));return w};</script>')
     return out
 pre = f'<script>window.__MOCK_MODE__={mode!r};' + (f'window.__MOCK_HASH__={route!r};' if route else '') + '</script>'
 # A "</script" inside a string (sample pages, the self-test's corpus) would end the inline script.

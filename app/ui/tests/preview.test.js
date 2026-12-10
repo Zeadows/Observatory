@@ -152,14 +152,17 @@ test('no app code relaxes a sandbox, listens for frame messages or posts any (th
   assert.match(wk, /^self\.onmessage = /m);
   assert.equal(wk.match(/postMessage\(/g)?.length, 1);
   assert.match(wk, /^ {2}self\.postMessage\(r\);$/m);
-  // S11: the page only posts to its own Prism worker and hears only it; the worker answers once.
+  // S11: the page only posts to its own Prism worker (`w`, made by `new Worker(PRISM_WORKER)`)
+  // and hears only it; the worker says it is ready once and answers each block once.
   const rt = read('js/chat/richtext.js');
-  assert.deepEqual(rt.match(/\w+(?:\?)?\.postMessage\(/g), ['worker.postMessage(']);
-  assert.deepEqual(rt.match(/\w+\.onmessage\s*=/g), ['worker.onmessage =', 'worker.onmessage =']);
+  assert.deepEqual(rt.match(/\w+(?:\?)?\.postMessage\(/g), ['w.postMessage(']);
+  assert.deepEqual(rt.match(/\w+\.onmessage\s*=/g), Array(4).fill('w.onmessage ='));
+  assert.deepEqual(rt.match(/new Worker\([^)]*\)/g), ['new Worker(PRISM_WORKER)']);
   const pw = read('js/chat/prismworker.js');
   assert.equal(pw.match(/onmessage\s*=/g)?.length, 1);
   assert.match(pw, /^self\.onmessage = /m);
-  assert.equal(pw.match(/postMessage\(/g)?.length, 1);
+  assert.equal(pw.match(/postMessage\(/g)?.length, 2);
+  assert.match(pw, /^self\.postMessage\(\{ ready: true \}\);$/m);
   assert.match(pw, /^ {2}self\.postMessage\(\{ tokens \}\);$/m);
 });
 

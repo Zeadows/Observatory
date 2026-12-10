@@ -39,6 +39,16 @@ const PRISM_WORKER = '/js/chat/prismworker.js';
 const SLICE_MS = 8;
 /** One code block may take the worker this long; past it the block stays plain. */
 export const CODE_TIMEOUT_MS = 1500;
+/**
+ * A new worker may take this long to load Prism's files and say it is ready. Kept apart from
+ * CODE_TIMEOUT_MS so a cold start never uses up the first block's time.
+ */
+export const WORKER_START_MS = 10000;
+/**
+ * Sent (bubbling) from a code block or maths element whose children were replaced: find.js
+ * finds again, since its highlights on the old children are gone.
+ */
+export const RICHTEXT_CHANGED = 'richtext-changed';
 /** Drawn this far outside the view, so scrolling rarely shows the source first. */
 const MARGIN = '600px 0px';
 const CACHE_MAX = 300;
@@ -150,9 +160,17 @@ function watch(el) {
 
 const mathKey = (i) => `${i.display ? 1 : 0}|${i.tex}`;
 
+/** Tells find.js (and anything else listening) that `el`'s children were replaced. */
+function changed(el) {
+  if (el.isConnected && typeof Event === 'function') el.dispatchEvent(new Event(RICHTEXT_CHANGED, { bubbles: true }));
+}
+
 /** The source, as typed, in place of the maths; `state`: why. */
 function showSource(el, i, state, title = '') {
-  if (el.dataset.math !== state || el.textContent !== i.raw) el.textContent = i.raw;
+  if (el.dataset.math !== state || el.textContent !== i.raw) {
+    el.textContent = i.raw;
+    changed(el);
+  }
   el.dataset.math = state;
   if (title) el.title = title;
   else el.removeAttribute?.('title');
@@ -240,39 +258,77 @@ export function colourTokens(stream, text) {
 
 // One worker, one block at a time, so each block's time limit is its own.
 let worker = null;
+let ready = null; // the current worker's start: a promise of true (ready) or false (failed)
 let chain = Promise.resolve();
 const makeWorker = () => new Worker(PRISM_WORKER);
 
+function stopWorker(w) {
+  try { w.terminate(); } catch { /* already gone */ }
+  if (worker === w) {
+    worker = null;
+    ready = null;
+  }
+}
+
+/**
+ * The worker, started if need be: resolves true once it has loaded Prism and answered
+ * { ready: true }, false if it failed or took longer than WORKER_START_MS (the next block tries
+ * a fresh one).
+ */
+function startWorker() {
+  if (worker && ready) return ready;
+  let w;
+  try {
+    w = makeWorker();
+  } catch {
+    return Promise.resolve(false);
+  }
+  worker = w;
+  ready = new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      stopWorker(w);
+      resolve(false);
+    }, WORKER_START_MS);
+    w.onmessage = (e) => {
+      if (e.data?.ready !== true) return;
+      clearTimeout(timer);
+      w.onmessage = w.onerror = null;
+      resolve(true);
+    };
+    w.onerror = () => {
+      clearTimeout(timer);
+      stopWorker(w);
+      resolve(false);
+    };
+  });
+  return ready;
+}
+
 /** Prism's tokens for `text` in `lang`, from the worker; null on a timeout or any failure. */
 export function tokenize(text, lang) {
-  const job = chain.then(() => new Promise((resolve) => {
-    let timer = null;
-    const done = (tokens) => {
-      clearTimeout(timer);
-      if (worker) worker.onmessage = worker.onerror = null;
-      resolve(tokens ?? null);
-    };
-    try {
-      worker ??= makeWorker();
-    } catch {
-      worker = null;
-      done(null);
-      return;
-    }
-    timer = setTimeout(() => {
-      // Too slow (some inputs make Prism's patterns take seconds): stop it and start afresh.
-      try { worker?.terminate(); } catch { /* already gone */ }
-      worker = null;
-      done(null);
-    }, CODE_TIMEOUT_MS);
-    worker.onmessage = (e) => done(e.data?.tokens);
-    worker.onerror = () => {
-      try { worker?.terminate(); } catch { /* already gone */ }
-      worker = null;
-      done(null);
-    };
-    worker.postMessage({ text, lang });
-  }));
+  const job = chain.then(async () => {
+    if (!(await startWorker())) return null;
+    const w = worker;
+    return new Promise((resolve) => {
+      // Counted from the moment the ready worker gets the block.
+      const timer = setTimeout(() => {
+        // Too slow (some inputs make Prism's patterns take seconds): stop it and start afresh.
+        stopWorker(w);
+        resolve(null);
+      }, CODE_TIMEOUT_MS);
+      w.onmessage = (e) => {
+        clearTimeout(timer);
+        w.onmessage = w.onerror = null;
+        resolve(e.data?.tokens ?? null);
+      };
+      w.onerror = () => {
+        clearTimeout(timer);
+        stopWorker(w);
+        resolve(null);
+      };
+      w.postMessage({ text, lang });
+    });
+  });
   chain = job;
   return job;
 }
@@ -301,6 +357,7 @@ async function colourNow(el, i) {
   }
   el.replaceChildren(frag);
   el.dataset.coloured = 'yes';
+  changed(el);
 }
 
 // ---- keeping elements in step with the settings -------------------------------------------
@@ -323,12 +380,16 @@ function sync(el, i) {
     el.replaceChildren(drawn.node);
     el.dataset.math = 'drawn';
     el.removeAttribute?.('title');
+    changed(el);
     return undefined;
   }
   if (!flags.code) {
     if (el.dataset.coloured) {
-      if (el.dataset.coloured === 'yes') el.textContent = i.text;
       delete el.dataset.coloured;
+      if (el.textContent !== i.text || el.childNodes.length !== 1) {
+        el.textContent = i.text;
+        changed(el);
+      }
     }
     return undefined;
   }
