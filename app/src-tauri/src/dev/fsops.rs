@@ -47,6 +47,18 @@ pub fn rewrite(opened: &mut Opened, bytes: &[u8]) -> io::Result<()> {
     opened.file.sync_all()
 }
 
+/// Opens the source to verify before removing or renaming it.
+pub fn open_for_remove(path: &Path) -> io::Result<Opened> {
+    #[cfg(windows)]
+    {
+        windows::open_for_remove(path)
+    }
+    #[cfg(not(windows))]
+    {
+        win_fs::open_no_follow(path)
+    }
+}
+
 /// Creates the file `name` inside the folder held open as `parent` (whose path is
 /// `parent_path`). Fails when anything already has that name, a link included.
 pub fn create_file_at(parent: &Opened, parent_path: &Path, name: &str) -> io::Result<Opened> {
@@ -112,12 +124,32 @@ pub fn remove_at(parent: &Opened, parent_path: &Path, name: &str, dir: bool) -> 
     }
 }
 
+/// Removes a source that was checked through the same handle.
+pub fn remove_checked(parent: &Opened, name: &str, source: Opened) -> io::Result<()> {
+    check_name(name)?;
+    #[cfg(windows)]
+    {
+        let _ = parent;
+        windows::remove_opened(source)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::verify_entry(parent, name, &source)?;
+        linux::unlink_at(parent, name, source.dir)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (parent, source);
+        Err(unsupported())
+    }
+}
+
 /// Moves `name` from the folder held as `from_parent` to `to_name` in the folder held as
 /// `to_parent`. Never replaces anything that already has the new name.
 pub fn rename_at(
     from_parent: &Opened,
-    from_parent_path: &Path,
     name: &str,
+    source: &Opened,
     to_parent: &Opened,
     to_parent_path: &Path,
     to_name: &str,
@@ -127,22 +159,17 @@ pub fn rename_at(
     #[cfg(windows)]
     {
         let _ = (from_parent, to_parent);
-        windows::rename(&from_parent_path.join(name), &to_parent_path.join(to_name))
+        windows::rename(source, &to_parent_path.join(to_name))
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = (from_parent_path, to_parent_path);
+        let _ = to_parent_path;
+        linux::verify_entry(from_parent, name, source)?;
         linux::rename_at(from_parent, name, to_parent, to_name)
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
-        let _ = (
-            from_parent,
-            from_parent_path,
-            to_parent,
-            to_parent_path,
-            to_name,
-        );
+        let _ = (from_parent, source, to_parent, to_parent_path, to_name);
         Err(unsupported())
     }
 }
@@ -180,10 +207,10 @@ mod windows {
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FILE_SHARE_READ: u32 = 0x1;
-    const FILE_SHARE_WRITE: u32 = 0x2;
     const DELETE: u32 = 0x0001_0000;
     const SYNCHRONIZE: u32 = 0x0010_0000;
     const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const GENERIC_READ: u32 = 0x8000_0000;
     /// `FILE_INFO_BY_HANDLE_CLASS`: `FileRenameInfo`, `FileDispositionInfo`.
     const FILE_RENAME_INFO: i32 = 3;
     const FILE_DISPOSITION_INFO: i32 = 4;
@@ -199,11 +226,11 @@ mod windows {
     }
 
     pub fn open_for_write(path: &Path) -> io::Result<Opened> {
-        // Others may read and write, but not delete or rename it while it is open.
+        // Other processes can read, but cannot write, delete or rename this file.
         let file = OpenOptions::new()
             .read(true)
             .write(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
         win_fs::describe(file)
@@ -214,21 +241,23 @@ mod windows {
             .read(true)
             .write(true)
             .create_new(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
         win_fs::describe(file)
     }
 
-    /// Opens `path` itself (a link is opened as itself) with delete access, and refuses it
-    /// unless it is exactly `path`, not a link and of the expected kind.
-    fn open_for_delete(path: &Path, dir: bool) -> io::Result<Opened> {
+    pub fn open_for_remove(path: &Path) -> io::Result<Opened> {
         let file = OpenOptions::new()
-            .access_mode(DELETE | SYNCHRONIZE | FILE_READ_ATTRIBUTES)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .access_mode(DELETE | SYNCHRONIZE | FILE_READ_ATTRIBUTES | GENERIC_READ)
+            .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
             .open(path)?;
-        let opened = win_fs::describe(file)?;
+        win_fs::describe(file)
+    }
+
+    pub fn remove(path: &Path, dir: bool) -> io::Result<()> {
+        let opened = open_for_remove(path)?;
         let same = opened
             .final_path
             .as_os_str()
@@ -243,11 +272,10 @@ mod windows {
                 "not a file"
             }));
         }
-        Ok(opened)
+        remove_opened(opened)
     }
 
-    pub fn remove(path: &Path, dir: bool) -> io::Result<()> {
-        let opened = open_for_delete(path, dir)?;
+    pub fn remove_opened(opened: Opened) -> io::Result<()> {
         let delete: u8 = 1; // FILE_DISPOSITION_INFO { DeleteFile: TRUE }
         // SAFETY: the handle is open with DELETE access for the duration of the call; `delete`
         // is a one-byte FILE_DISPOSITION_INFO that outlives the call.
@@ -267,9 +295,7 @@ mod windows {
         Ok(())
     }
 
-    pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
-        let dir = win_fs::open_no_follow(from)?.dir;
-        let opened = open_for_delete(from, dir)?;
+    pub fn rename(opened: &Opened, to: &Path) -> io::Result<()> {
         let name: Vec<u16> = to.as_os_str().encode_wide().collect();
         // FILE_RENAME_INFO on 64-bit Windows: ReplaceIfExists (a BOOLEAN in a 4-byte union) at
         // 0, RootDirectory (a handle) at 8, FileNameLength (bytes) at 16, FileName at 20.
@@ -314,7 +340,7 @@ mod linux {
     use std::ffi::CString;
     use std::fs::{File, OpenOptions};
     use std::io;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     use std::os::unix::io::{AsRawFd, FromRawFd};
     use std::path::Path;
 
@@ -363,6 +389,27 @@ mod linux {
         let n = c_name(name)?;
         // SAFETY: an open folder descriptor and a NUL-terminated name.
         check(unsafe { libc::mkdirat(parent.file.as_raw_fd(), n.as_ptr(), 0o755) })
+    }
+
+    pub fn verify_entry(parent: &Opened, name: &str, opened: &Opened) -> io::Result<()> {
+        let name = c_name(name)?;
+        let handle = opened.file.metadata()?;
+        let mut entry = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: the parent and name remain valid, and fstatat initialises entry on success.
+        check(unsafe {
+            libc::fstatat(
+                parent.file.as_raw_fd(),
+                name.as_ptr(),
+                entry.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        })?;
+        // SAFETY: fstatat succeeded above.
+        let entry = unsafe { entry.assume_init() };
+        if entry.st_dev != handle.dev() || entry.st_ino != handle.ino() {
+            return Err(io::Error::other("the file or folder at this name changed"));
+        }
+        Ok(())
     }
 
     pub fn unlink_at(parent: &Opened, name: &str, dir: bool) -> io::Result<()> {

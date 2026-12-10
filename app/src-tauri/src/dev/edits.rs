@@ -28,7 +28,8 @@ use crate::dev::tools::{fmt_size, js_slice, read_capped};
 use crate::win_fs::{self, Opened};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::io::Seek;
+use std::path::Path;
 
 /// The write tools, in the order they are offered.
 pub const WRITE_TOOLS: [&str; 5] = ["write_file", "edit_file", "create_folder", "move", "delete"];
@@ -243,16 +244,24 @@ fn line_count(text: &str) -> usize {
 /// UTF-8 text.
 fn read_for_change(place: &Allowed) -> Result<Vec<u8>, String> {
     let mut opened = open_allowed(place).map_err(open_fail)?;
+    read_change_handle(&mut opened, &place.abs, CHANGE_MAX_BYTES)
+}
+
+fn read_change_handle(opened: &mut Opened, abs: &Path, limit: u64) -> Result<Vec<u8>, String> {
     if opened.dir {
-        return Err(format!("{} is a folder, not a file.", place.abs.display()));
+        return Err(format!("{} is a folder, not a file.", abs.display()));
     }
-    check_one_name(&opened, &place.abs)?;
-    if opened.size > CHANGE_MAX_BYTES {
-        return Err(too_big(&place.abs, opened.size, CHANGE_MAX_BYTES));
+    check_one_name(opened, abs)?;
+    if opened.size > limit {
+        return Err(too_big(abs, opened.size, limit));
     }
-    read_capped(&mut opened, CHANGE_MAX_BYTES)
-        .map_err(|e| format!("Could not read {}: {e}", place.abs.display()))?
-        .ok_or_else(|| too_big(&place.abs, CHANGE_MAX_BYTES + 1, CHANGE_MAX_BYTES))
+    opened
+        .file
+        .rewind()
+        .map_err(|e| format!("Could not read {}: {e}", abs.display()))?;
+    read_capped(opened, limit)
+        .map_err(|e| format!("Could not read {}: {e}", abs.display()))?
+        .ok_or_else(|| too_big(abs, limit + 1, limit))
 }
 
 fn check_one_name(opened: &Opened, abs: &Path) -> Result<(), String> {
@@ -334,20 +343,21 @@ fn plan_write(folders: &[String], args: &Map<String, Value>) -> Result<Plan, Str
                     place.abs.display()
                 ));
             };
+            let content = with_line_ends(content, old.contains("\r\n"));
             if old == content {
                 return Err(format!(
                     "No change: {} already has exactly this content.",
                     place.abs.display()
                 ));
             }
-            let d = diff::diff(old, content);
+            let d = diff::diff(old, &content);
             let path = place.abs.display().to_string();
             Ok(Plan {
                 tool: "write_file".into(),
                 kind: "modify",
                 done_text: format!(
                     "Replaced the whole of {path}: {} lines now (it had {}).",
-                    line_count(content),
+                    line_count(&content),
                     line_count(old)
                 ),
                 path,
@@ -358,7 +368,7 @@ fn plan_write(folders: &[String], args: &Map<String, Value>) -> Result<Plan, Str
                 note: None,
                 action: Action::Modify {
                     before_hash: hash(&before),
-                    new: with_bom(bom, content),
+                    new: with_bom(bom, &content),
                     place,
                 },
             })
@@ -398,11 +408,20 @@ fn list_lines(lines: &[usize]) -> String {
 
 /// Text with this file's line ends (`\r\n` when the file uses them).
 fn with_line_ends(text: &str, crlf: bool) -> String {
-    if crlf && !text.contains("\r\n") {
-        text.replace('\n', "\r\n")
-    } else {
-        text.to_owned()
+    let lf = text.replace("\r\n", "\n");
+    if crlf { lf.replace('\n', "\r\n") } else { lf }
+}
+
+fn check_edit_size(
+    remaining: usize,
+    count: usize,
+    replacement: usize,
+    limit: usize,
+) -> Result<(), String> {
+    if count.saturating_mul(replacement).saturating_add(remaining) > limit {
+        return Err("The edited file would be too big. Make a smaller edit.".to_owned());
     }
+    Ok(())
 }
 
 /// The result of matching `old_text`: the new file text, the first changed line, how many
@@ -416,22 +435,38 @@ struct Edited {
 
 /// Replaces `old` with `new` in `text`: exactly, or else line by line ignoring the spaces at the
 /// start and end of each line (re-indenting `new` to the file's indentation).
-fn find_edit(text: &str, old: &str, new: &str, all: bool, shown: &str) -> Result<Edited, String> {
-    let exact: Vec<usize> = text.match_indices(old).map(|(i, _)| i).collect();
-    if exact.len() == 1 || (all && !exact.is_empty()) {
+fn find_edit(
+    text: &str,
+    old: &str,
+    new: &str,
+    all: bool,
+    shown: &str,
+    limit: usize,
+) -> Result<Edited, String> {
+    let mut matches = text.match_indices(old);
+    let first = matches.next();
+    let count = usize::from(first.is_some()) + matches.count();
+    if let Some((at, _)) = first
+        && (count == 1 || all)
+    {
+        check_edit_size(text.len() - count * old.len(), count, new.len(), limit)?;
         return Ok(Edited {
-            first_line: line_at(text, exact[0]),
-            count: exact.len(),
+            first_line: line_at(text, at),
+            count,
             text: text.replace(old, new),
             fuzzy: false,
         });
     }
-    if exact.len() > 1 {
-        let lines: Vec<usize> = exact.iter().map(|i| line_at(text, *i)).collect();
+    if count > 1 {
+        let lines: Vec<usize> = text
+            .match_indices(old)
+            .take(7)
+            .map(|(i, _)| line_at(text, i))
+            .collect();
         return Err(format!(
             "old_text matches {} places in {shown} (lines {}). Add a few lines around it so it \
              matches once, or set replace_all to true to change every one.",
-            exact.len(),
+            count,
             list_lines(&lines)
         ));
     }
@@ -487,30 +522,27 @@ fn find_edit(text: &str, old: &str, new: &str, all: bool, shown: &str) -> Result
                 .strip_suffix("\r\n")
                 .or_else(|| new.strip_suffix('\n'))
                 .unwrap_or(new);
-            let body: String = if indents.iter().all(|(o, f)| o == f) {
-                body.to_owned()
-            } else {
-                body.split('\n')
-                    .map(|l| {
-                        let ind = &l[..indent_of(l)];
-                        // The longest known indentation this line starts with.
-                        let best = indents
-                            .iter()
-                            .filter(|(o, _)| ind.starts_with(o))
-                            .max_by_key(|(o, _)| o.len());
-                        match best {
-                            Some((o, f)) if !l.trim().is_empty() => {
-                                format!("{f}{}", &l[o.len()..])
-                            }
-                            _ => l.to_owned(),
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
-            let mut out = String::with_capacity(text.len() + body.len());
+            let remaining = text.len() - (to - from);
+            let mut out = String::new();
             out.push_str(&text[..from]);
-            out.push_str(&body);
+            let mut body_len = 0;
+            for line in body.split_inclusive('\n') {
+                let ind = &line[..indent_of(line)];
+                // The longest known indentation this line starts with.
+                let best = indents
+                    .iter()
+                    .filter(|(o, _)| ind.starts_with(o))
+                    .max_by_key(|(o, _)| o.len());
+                let (indent, rest) = match best {
+                    Some((o, f)) if !line.trim().is_empty() => (*f, &line[o.len()..]),
+                    _ => ("", line),
+                };
+                body_len += indent.len() + rest.len();
+                check_edit_size(remaining, 1, body_len, limit)?;
+                out.push_str(indent);
+                out.push_str(rest);
+            }
+            check_edit_size(remaining, 1, body_len, limit)?;
             out.push_str(&text[to..]);
             Ok(Edited {
                 text: out,
@@ -536,9 +568,14 @@ fn find_edit(text: &str, old: &str, new: &str, all: bool, shown: &str) -> Result
         }
         n => {
             let lines: Vec<usize> = hits.iter().map(|s| s + 1).collect();
+            let why = if all {
+                " replace_all needs exact matches."
+            } else {
+                ""
+            };
             Err(format!(
-                "old_text matches {n} places in {shown} (lines {}). Add a few lines around it so \
-                 it matches once.",
+                "old_text matches {n} places in {shown} when spaces are ignored (lines {}).{why} \
+                 Add a few lines around it so it matches once.",
                 list_lines(&lines)
             ))
         }
@@ -584,7 +621,10 @@ fn plan_edit(folders: &[String], args: &Map<String, Value>) -> Result<Plan, Stri
     let crlf = text.contains("\r\n");
     let (old_f, new_f) = (with_line_ends(old, crlf), with_line_ends(new, crlf));
     let shown = place.abs.display().to_string();
-    let edited = find_edit(text, &old_f, &new_f, all, &shown)?;
+    // Keep exact matches in files with mixed line endings before trying the dominant style.
+    let old_match = if text.contains(old) { old } else { &old_f };
+    let limit = CHANGE_MAX_BYTES as usize - if bom { 3 } else { 0 };
+    let edited = find_edit(text, old_match, &new_f, all, &shown, limit)?;
     if edited.text == text {
         return Err("That edit would not change the file.".to_owned());
     }
@@ -657,14 +697,7 @@ fn plan_mkdir(folders: &[String], args: &Map<String, Value>) -> Result<Plan, Str
 /// A file's hash through a checked handle (files up to `limit`).
 fn hash_of(place: &Allowed, limit: u64) -> Result<String, String> {
     let mut opened = open_allowed(place).map_err(open_fail)?;
-    check_one_name(&opened, &place.abs)?;
-    if opened.size > limit {
-        return Err(too_big(&place.abs, opened.size, limit));
-    }
-    let bytes = read_capped(&mut opened, limit)
-        .map_err(|e| format!("Could not read {}: {e}", place.abs.display()))?
-        .ok_or_else(|| too_big(&place.abs, limit + 1, limit))?;
-    Ok(hash(&bytes))
+    read_change_handle(&mut opened, &place.abs, limit).map(|bytes| hash(&bytes))
 }
 
 fn plan_delete(folders: &[String], args: &Map<String, Value>) -> Result<Plan, String> {
@@ -810,6 +843,7 @@ fn new_step(tool: &str, kind: StepKind, path: &Path, root: &Path) -> Step {
         before_hash: None,
         after_hash: None,
         before: None,
+        writing: false,
         at: String::new(),
         undone: false,
     }
@@ -914,21 +948,16 @@ fn apply_modify(
     step.after_hash = Some(hash(new));
     let n = ctx
         .store
-        .begin_step(ctx.chat, ctx.task, step, Some(&current))?;
+        .begin_write(ctx.chat, ctx.task, step, Some(&current), new)?;
     if let Err(e) = fsops::rewrite(&mut opened, new) {
-        // Put the old content back through the same handle; the step is forgotten.
-        let back = fsops::rewrite(&mut opened, &current);
-        ctx.store.cancel_step(ctx.task, n);
-        return Err(match back {
-            Ok(()) => format!("Could not write {}: {e}", place.abs.display()),
-            Err(b) => format!(
-                "Could not write {} ({e}), and putting the old content back failed too ({b}). \
-                 Observatory kept a copy of the old content in its checkpoint store.",
-                place.abs.display()
-            ),
-        });
+        done.steps.push(n);
+        return Err(format!(
+            "Could not finish writing {}: {e}. Use Undo to put the old content back.",
+            place.abs.display()
+        ));
     }
     done.steps.push(n);
+    ctx.store.finish_write(ctx.task, n)?;
     Ok(())
 }
 
@@ -984,7 +1013,9 @@ fn apply_new(
     let path = cur_path.join(name);
     let mut step = new_step(&plan.tool, StepKind::Create, &path, &place.root);
     step.after_hash = Some(hash(bytes));
-    let n = ctx.store.begin_step(ctx.chat, ctx.task, step, None)?;
+    let n = ctx
+        .store
+        .begin_write(ctx.chat, ctx.task, step, None, bytes)?;
     let parent = held.last().expect("the base folder is held");
     let mut opened = match fsops::create_file_at(parent, &cur_path, name) {
         Ok(o) => o,
@@ -1000,27 +1031,35 @@ fn apply_new(
         return Err(refusal(r));
     }
     if let Err(e) = fsops::rewrite(&mut opened, bytes) {
-        drop(opened);
-        let _ = fsops::remove_at(parent, &cur_path, name, false);
-        ctx.store.cancel_step(ctx.task, n);
-        return Err(format!("Could not write {}: {e}", path.display()));
+        done.steps.push(n);
+        return Err(format!(
+            "Could not finish writing {}: {e}. Use Undo to remove the incomplete file.",
+            path.display()
+        ));
     }
     done.steps.push(n);
+    ctx.store.finish_write(ctx.task, n)?;
     Ok(())
 }
 
 /// The folder holding `place` (inside its allowed folder), opened through the folder rules.
-fn parent_of(abs: &Path, root: &Path) -> Result<(Opened, PathBuf, String), String> {
+fn parent_of(abs: &Path, root: &Path) -> Result<(Opened, String), String> {
     let parent = abs
         .parent()
-        .ok_or_else(|| format!("{} has no folder above it.", abs.display()))?
-        .to_path_buf();
+        .ok_or_else(|| format!("{} has no folder above it.", abs.display()))?;
     let name = abs
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| format!("{} has no name.", abs.display()))?;
-    let opened = open_folder(&parent, root)?;
-    Ok((opened, parent, name))
+    let opened = open_folder(parent, root)?;
+    Ok((opened, name))
+}
+
+fn checked_remove_source(place: &Allowed) -> Result<Opened, String> {
+    let source = fsops::open_for_remove(&place.abs)
+        .map_err(|e| format!("Could not open {}: {e}", place.abs.display()))?;
+    check_handle(&source, &place.abs, &place.root).map_err(refusal)?;
+    Ok(source)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1034,24 +1073,26 @@ fn apply_delete(
     done: &mut Applied,
 ) -> Result<(), String> {
     let place = existing_again(folders, place)?;
+    let (parent, name) = parent_of(&place.abs, &place.root)?;
+    let mut source = checked_remove_source(&place)?;
+    if source.dir != dir {
+        return Err(changed_meanwhile(&place.abs));
+    }
     let before = if dir {
-        let opened = open_allowed(&place).map_err(open_fail)?;
-        if !opened.dir
-            || !win_fs::list_dir(&opened)
-                .map_err(|e| e.to_string())?
-                .is_empty()
+        if !win_fs::list_dir(&source)
+            .map_err(|e| e.to_string())?
+            .is_empty()
         {
             return Err(changed_meanwhile(&place.abs));
         }
         None
     } else {
-        let bytes = read_for_change(&place)?;
+        let bytes = read_change_handle(&mut source, &place.abs, CHANGE_MAX_BYTES)?;
         if Some(&hash(&bytes)) != before_hash {
             return Err(changed_meanwhile(&place.abs));
         }
         Some(bytes)
     };
-    let (parent, parent_path, name) = parent_of(&place.abs, &place.root)?;
     let mut step = new_step(
         &plan.tool,
         if dir {
@@ -1067,9 +1108,20 @@ fn apply_delete(
     let n = ctx
         .store
         .begin_step(ctx.chat, ctx.task, step, before.as_deref())?;
-    if let Err(e) = fsops::remove_at(&parent, &parent_path, &name, dir) {
+    let remove = (|| {
+        // Linux does not deny concurrent writers while this handle is open.
+        if cfg!(target_os = "linux") && !dir {
+            let bytes = read_change_handle(&mut source, &place.abs, CHANGE_MAX_BYTES)?;
+            if Some(&hash(&bytes)) != before_hash {
+                return Err(changed_meanwhile(&place.abs));
+            }
+        }
+        fsops::remove_checked(&parent, &name, source)
+            .map_err(|e| format!("Could not delete {}: {e}", place.abs.display()))
+    })();
+    if let Err(e) = remove {
         ctx.store.cancel_step(ctx.task, n);
-        return Err(format!("Could not delete {}: {e}", place.abs.display()));
+        return Err(e);
     }
     done.steps.push(n);
     Ok(())
@@ -1088,13 +1140,7 @@ fn apply_move(
 ) -> Result<(), String> {
     let from = existing_again(folders, from)?;
     let to = new_again(folders, to)?;
-    if open_allowed(&from).map_err(open_fail)?.dir != dir {
-        return Err(changed_meanwhile(&from.abs));
-    }
-    if !dir && hash_of(&from, MOVE_MAX_BYTES)?.as_str() != file_hash.map_or("", String::as_str) {
-        return Err(changed_meanwhile(&from.abs));
-    }
-    let (from_parent, from_parent_path, name) = parent_of(&from.abs, &from.root)?;
+    let (from_parent, name) = parent_of(&from.abs, &from.root)?;
     let to_parent = open_folder(&to.base, &to.root)?;
     let to_name = to.missing.last().expect("a new place has a name");
     let mut step = new_step(&plan.tool, StepKind::Move, &from.abs, &from.root);
@@ -1103,20 +1149,28 @@ fn apply_move(
     step.before_hash = file_hash.cloned();
     step.after_hash = file_hash.cloned();
     let n = ctx.store.begin_step(ctx.chat, ctx.task, step, None)?;
-    if let Err(e) = fsops::rename_at(
-        &from_parent,
-        &from_parent_path,
-        &name,
-        &to_parent,
-        &to.base,
-        to_name,
-    ) {
+    let rename = (|| {
+        let mut source = checked_remove_source(&from)?;
+        if source.dir != dir {
+            return Err(changed_meanwhile(&from.abs));
+        }
+        if !dir {
+            let bytes = read_change_handle(&mut source, &from.abs, MOVE_MAX_BYTES)?;
+            if Some(&hash(&bytes)) != file_hash {
+                return Err(changed_meanwhile(&from.abs));
+            }
+        }
+        fsops::rename_at(&from_parent, &name, &source, &to_parent, &to.base, to_name).map_err(|e| {
+            format!(
+                "Could not move {} to {}: {e}",
+                from.abs.display(),
+                to.abs.display()
+            )
+        })
+    })();
+    if let Err(e) = rename {
         ctx.store.cancel_step(ctx.task, n);
-        return Err(format!(
-            "Could not move {} to {}: {e}",
-            from.abs.display(),
-            to.abs.display()
-        ));
+        return Err(e);
     }
     done.steps.push(n);
     Ok(())
@@ -1162,10 +1216,27 @@ fn changed_since(path: &str) -> String {
     )
 }
 
+fn matches_write(
+    store: &CheckpointStore,
+    task: &str,
+    step: &Step,
+    bytes: &[u8],
+    digest: &str,
+) -> Result<bool, String> {
+    if step.after_hash.as_deref() == Some(digest)
+        || (step.writing && step.before_hash.as_deref() == Some(digest))
+    {
+        return Ok(true);
+    }
+    store.interrupted_write_matches(task, step, bytes)
+}
+
 /// Checks one step can be undone against `state` (what each path holds, as far as undo has
 /// got), and updates `state` to after the undo.
 fn check_step(
     folders: &[String],
+    store: &CheckpointStore,
+    task: &str,
     s: &Step,
     state: &mut HashMap<String, Seen>,
 ) -> Result<(), String> {
@@ -1183,14 +1254,28 @@ fn check_step(
     };
     let after = s.after_hash.clone().unwrap_or_default();
     let before = s.before_hash.clone().unwrap_or_default();
+    let matches_current = |digest: &str| -> Result<bool, String> {
+        if digest == after {
+            return Ok(true);
+        }
+        if s.writing
+            && let Place::Existing(place) = resolve_place(folders, &s.path).map_err(refusal)?
+        {
+            let bytes = read_for_change(&place)?;
+            if hash(&bytes) == digest {
+                return matches_write(store, task, s, &bytes, digest);
+            }
+        }
+        Ok(false)
+    };
     match s.kind {
         StepKind::Modify => match get(&s.path, state)? {
-            Seen::File(h) if h == after => set(&s.path, Seen::File(before), state),
+            Seen::File(h) if matches_current(&h)? => set(&s.path, Seen::File(before), state),
             Seen::Missing => return Err(format!("{} is gone, so it can't be put back.", s.path)),
             _ => return Err(changed_since(&s.path)),
         },
         StepKind::Create => match get(&s.path, state)? {
-            Seen::File(h) if h == after => set(&s.path, Seen::Missing, state),
+            Seen::File(h) if matches_current(&h)? => set(&s.path, Seen::Missing, state),
             Seen::Missing => {}
             _ => return Err(changed_since(&s.path)),
         },
@@ -1279,8 +1364,12 @@ fn undo_step(
             let now = read_capped(&mut opened, MOVE_MAX_BYTES)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| changed_since(&s.path))?;
-            if hash(&now) != after {
+            let digest = hash(&now);
+            if !matches_write(store, task, s, &now, &digest)? {
                 return Err(changed_since(&s.path));
+            }
+            if s.before_hash.as_deref() == Some(digest.as_str()) {
+                return Ok(());
             }
             fsops::rewrite(&mut opened, &old)
                 .map_err(|e| format!("Could not write {}: {e}", s.path))
@@ -1289,7 +1378,8 @@ fn undo_step(
             let Some(place) = existing(&s.path)? else {
                 return Ok(()); // already gone
             };
-            let opened = open_allowed(&place).map_err(open_fail)?;
+            let (parent, name) = parent_of(&place.abs, &place.root)?;
+            let mut opened = checked_remove_source(&place)?;
             let dir = s.kind == StepKind::Mkdir;
             if opened.dir != dir {
                 return Err(changed_since(&s.path));
@@ -1303,12 +1393,13 @@ fn undo_step(
                     ));
                 }
             }
-            drop(opened);
-            if !dir && hash_of(&place, MOVE_MAX_BYTES)? != after {
-                return Err(changed_since(&s.path));
+            if !dir {
+                let bytes = read_change_handle(&mut opened, &place.abs, MOVE_MAX_BYTES)?;
+                if !matches_write(store, task, s, &bytes, &hash(&bytes))? {
+                    return Err(changed_since(&s.path));
+                }
             }
-            let (parent, parent_path, name) = parent_of(&place.abs, &place.root)?;
-            fsops::remove_at(&parent, &parent_path, &name, dir)
+            fsops::remove_checked(&parent, &name, opened)
                 .map_err(|e| format!("Could not remove {}: {e}", s.path))
         }
         StepKind::Delete | StepKind::Rmdir => {
@@ -1332,16 +1423,19 @@ fn undo_step(
                 return Err(format!("{to} is gone, so it can't be moved back."));
             };
             let back = missing_here(&s.path)?;
-            let dir = open_allowed(&at).map_err(open_fail)?.dir;
-            if dir != s.dir || (!dir && hash_of(&at, MOVE_MAX_BYTES)? != after) {
+            let (from_parent, name) = parent_of(&at.abs, &at.root)?;
+            let to_parent = open_folder(&back.base, &back.root)?;
+            let mut source = checked_remove_source(&at)?;
+            if source.dir != s.dir {
                 return Err(changed_since(&to));
             }
-            let (from_parent, from_parent_path, name) = parent_of(&at.abs, &at.root)?;
-            let to_parent = open_folder(&back.base, &back.root)?;
+            if !s.dir && hash(&read_change_handle(&mut source, &at.abs, MOVE_MAX_BYTES)?) != after {
+                return Err(changed_since(&to));
+            }
             fsops::rename_at(
                 &from_parent,
-                &from_parent_path,
                 &name,
+                &source,
                 &to_parent,
                 &back.base,
                 &back.missing[0],
@@ -1413,7 +1507,7 @@ pub fn undo(
     let mut report = UndoReport::default();
     let mut state = HashMap::new();
     for s in &targets {
-        if let Err(e) = check_step(folders, s, &mut state) {
+        if let Err(e) = check_step(folders, store, task, s, &mut state) {
             report.refused.push((s.step, e));
         }
     }

@@ -12,11 +12,12 @@
 //! ```text
 //! checkpoints/<task>/task.json     the task: chat, reply, when, and its steps
 //! checkpoints/<task>/<n>.before    the content before step n (changes and deletions only)
+//! checkpoints/<task>/<n>.after     the intended content, while a write is in progress
 //! ```
 //!
 //! A task is one reply (its id is the reply's message id). The store is capped
-//! ([`MAX_STORE_BYTES`], [`MAX_TASKS`]); when a new task starts, the oldest tasks are removed
-//! until it fits. The task being written is never removed.
+//! ([`MAX_STORE_BYTES`], [`MAX_TASKS`]); the oldest tasks are removed to make room for each
+//! step. The task being written is never removed.
 
 use observatory_chats::{is_valid_chat_id, is_valid_message_id, now_iso};
 use serde::{Deserialize, Serialize};
@@ -87,6 +88,9 @@ pub struct Step {
     /// The snapshot file in the task folder (`<n>.before`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
+    /// A write started, but completion has not been recorded.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub writing: bool,
     pub at: String,
     #[serde(default)]
     pub undone: bool,
@@ -195,9 +199,13 @@ impl CheckpointStore {
     }
 
     fn write_task(&self, t: &Task) -> Result<(), String> {
-        let dir = self.task_dir(&t.task)?;
-        std::fs::create_dir_all(&dir).map_err(|e| io_text("make a folder", &e))?;
         let body = serde_json::to_vec_pretty(t).map_err(|e| e.to_string())?;
+        self.write_record(&t.task, &body)
+    }
+
+    fn write_record(&self, task: &str, body: &[u8]) -> Result<(), String> {
+        let dir = self.task_dir(task)?;
+        std::fs::create_dir_all(&dir).map_err(|e| io_text("make a folder", &e))?;
         // Written whole to a temporary name, then renamed over the old record.
         let tmp = dir.join("task.json.tmp");
         std::fs::write(&tmp, body).map_err(|e| io_text("write a checkpoint", &e))?;
@@ -205,30 +213,47 @@ impl CheckpointStore {
     }
 
     /// Records a step before it is made, with the content it will replace (`before`), and
-    /// returns its number. A new task first makes room by removing the oldest ones.
+    /// returns its number.
     pub fn begin_step(
+        &self,
+        chat: &str,
+        task: &str,
+        step: Step,
+        before: Option<&[u8]>,
+    ) -> Result<u32, String> {
+        self.record_step(chat, task, step, before, None)
+    }
+
+    /// Records both sides of a write so undo can recognise an interrupted write.
+    pub fn begin_write(
+        &self,
+        chat: &str,
+        task: &str,
+        step: Step,
+        before: Option<&[u8]>,
+        after: &[u8],
+    ) -> Result<u32, String> {
+        self.record_step(chat, task, step, before, Some(after))
+    }
+
+    fn record_step(
         &self,
         chat: &str,
         task: &str,
         mut step: Step,
         before: Option<&[u8]>,
+        after: Option<&[u8]>,
     ) -> Result<u32, String> {
         if !is_valid_chat_id(chat) {
             return Err("Invalid chat id".to_owned());
         }
         let _g = self.guard();
-        let mut t = match self.read_task(task)? {
-            Some(t) => t,
-            None => {
-                self.prune(task, before.map_or(0, |b| b.len() as u64));
-                Task {
-                    chat: chat.to_owned(),
-                    task: task.to_owned(),
-                    created_at: now_iso(),
-                    steps: Vec::new(),
-                }
-            }
-        };
+        let mut t = self.read_task(task)?.unwrap_or_else(|| Task {
+            chat: chat.to_owned(),
+            task: task.to_owned(),
+            created_at: now_iso(),
+            steps: Vec::new(),
+        });
         if t.chat != chat {
             return Err("That reply belongs to another chat.".to_owned());
         }
@@ -243,35 +268,92 @@ impl CheckpointStore {
             step.at = now_iso();
         }
         let dir = self.task_dir(task)?;
-        if let Some(bytes) = before {
-            std::fs::create_dir_all(&dir).map_err(|e| io_text("make a folder", &e))?;
-            let name = format!("{n}.before");
-            std::fs::write(dir.join(&name), bytes)
-                .map_err(|e| io_text("save the file's old content", &e))?;
-            step.before = Some(name);
+        let before_name = format!("{n}.before");
+        if before.is_some() {
+            step.before = Some(before_name.clone());
         }
+        step.writing = after.is_some();
         t.steps.push(step);
-        self.write_task(&t)?;
+        let body = serde_json::to_vec_pretty(&t).map_err(|e| e.to_string())?;
+        let incoming =
+            (body.len() + before.map_or(0, <[u8]>::len) + after.map_or(0, <[u8]>::len)) as u64;
+        self.prune(task, incoming)?;
+        let snapshots = [
+            (dir.join(before_name), before),
+            (dir.join(format!("{n}.after")), after),
+        ];
+        std::fs::create_dir_all(&dir).map_err(|e| io_text("make a folder", &e))?;
+        let result = (|| {
+            for (path, bytes) in &snapshots {
+                if let Some(bytes) = bytes {
+                    std::fs::write(path, bytes).map_err(|e| io_text("save file content", &e))?;
+                }
+            }
+            self.write_record(task, &body)
+        })();
+        if result.is_err() {
+            for (path, bytes) in snapshots {
+                if bytes.is_some() {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            let _ = std::fs::remove_file(dir.join("task.json.tmp"));
+        }
+        result?;
         Ok(n)
+    }
+
+    pub fn finish_write(&self, task: &str, n: u32) -> Result<(), String> {
+        let _g = self.guard();
+        let mut t = self
+            .read_task(task)?
+            .ok_or("The reply's checkpoint is gone.")?;
+        let step = t
+            .steps
+            .iter_mut()
+            .find(|s| s.step == n)
+            .ok_or("The write checkpoint is gone.")?;
+        step.writing = false;
+        self.write_task(&t)?;
+        let _ = std::fs::remove_file(self.task_dir(task)?.join(format!("{n}.after")));
+        Ok(())
+    }
+
+    /// Only a prefix of the intended bytes can come from a write interrupted after truncation.
+    pub fn interrupted_write_matches(
+        &self,
+        task: &str,
+        step: &Step,
+        bytes: &[u8],
+    ) -> Result<bool, String> {
+        if !step.writing {
+            return Ok(false);
+        }
+        let path = self.task_dir(task)?.join(format!("{}.after", step.step));
+        let intended = std::fs::read(path).map_err(|e| io_text("read an interrupted write", &e))?;
+        Ok(step.after_hash.as_deref() == Some(hash(&intended).as_str())
+            && intended.starts_with(bytes))
     }
 
     /// Forgets a step that was recorded but could not be made.
     pub fn cancel_step(&self, task: &str, n: u32) {
         let _g = self.guard();
         if let Ok(Some(mut t)) = self.read_task(task) {
-            if let Some(s) = t.steps.iter().find(|s| s.step == n)
-                && let Some(b) = &s.before
-                && let Ok(dir) = self.task_dir(task)
-            {
-                let _ = std::fs::remove_file(dir.join(b));
-            }
+            let Some(s) = t.steps.iter().find(|s| s.step == n).cloned() else {
+                return;
+            };
             t.steps.retain(|s| s.step != n);
             if t.steps.is_empty() {
                 if let Ok(dir) = self.task_dir(task) {
                     let _ = std::fs::remove_dir_all(dir);
                 }
-            } else {
-                let _ = self.write_task(&t);
+            } else if self.write_task(&t).is_ok()
+                && let Ok(dir) = self.task_dir(task)
+            {
+                if let Some(b) = s.before {
+                    let _ = std::fs::remove_file(dir.join(b));
+                }
+                let _ = std::fs::remove_file(dir.join(format!("{n}.after")));
             }
         }
     }
@@ -303,9 +385,15 @@ impl CheckpointStore {
         for s in &mut t.steps {
             if steps.contains(&s.step) {
                 s.undone = true;
+                s.writing = false;
             }
         }
-        self.write_task(&t)
+        self.write_task(&t)?;
+        let dir = self.task_dir(task)?;
+        for n in steps {
+            let _ = std::fs::remove_file(dir.join(format!("{n}.after")));
+        }
+        Ok(())
     }
 
     /// Bytes and tasks in the store, oldest task first.
@@ -337,14 +425,19 @@ impl CheckpointStore {
         out
     }
 
-    /// Removes the oldest tasks (never `keep`) until the store holds at most `max_tasks - 1`
-    /// tasks and `incoming` more bytes fit.
-    fn prune(&self, keep: &str, incoming: u64) {
+    /// Removes the oldest tasks (never `keep`) until the new record and snapshots fit.
+    fn prune(&self, keep: &str, incoming: u64) -> Result<(), String> {
         let tasks = self.tasks_by_age();
+        let kept = tasks.iter().find(|t| t.1 == keep);
+        let full = || "There isn't room to save this change's checkpoint.".to_owned();
+        if kept.map_or(0, |t| t.2).saturating_add(incoming) > self.max_bytes || self.max_tasks == 0
+        {
+            return Err(full());
+        }
         let mut total: u64 = tasks.iter().map(|t| t.2).sum();
-        let mut count = tasks.len();
+        let mut count = tasks.len() + usize::from(kept.is_none());
         for (_, name, bytes) in tasks {
-            if count < self.max_tasks && total + incoming <= self.max_bytes {
+            if count <= self.max_tasks && total.saturating_add(incoming) <= self.max_bytes {
                 break;
             }
             if name == keep {
@@ -355,6 +448,10 @@ impl CheckpointStore {
                 count -= 1;
             }
         }
+        if count > self.max_tasks || total.saturating_add(incoming) > self.max_bytes {
+            return Err(full());
+        }
+        Ok(())
     }
 
     /// The store's size and task count.
@@ -389,6 +486,7 @@ mod tests {
             before_hash: None,
             after_hash: Some(hash(b"new")),
             before: None,
+            writing: false,
             at: String::new(),
             undone: false,
         }
@@ -470,9 +568,36 @@ mod tests {
             .begin_step(CHAT, &task_id(9), s, Some(&[9; 9_000]))
             .unwrap();
         let (bytes, count) = store.usage();
-        assert!(bytes <= 10_000 + 2_000, "{bytes}");
+        assert!(bytes <= 10_000, "{bytes}");
         assert!(count <= 2, "{count}");
         assert!(store.task(&task_id(9)).unwrap().is_some());
+    }
+
+    #[test]
+    fn every_snapshot_must_fit_even_within_the_current_task() {
+        let dir = TempDir::new();
+        let store = CheckpointStore::new(dir.0.join("checkpoints")).with_limits(4_000, 3);
+        let snapshot = [7; 1_300];
+        let mut s = step(StepKind::Modify);
+        s.before_hash = Some(hash(&snapshot));
+
+        for n in [1, 2] {
+            store
+                .begin_step(CHAT, &task_id(n), s.clone(), Some(&snapshot))
+                .unwrap();
+        }
+        assert!(store.task(&task_id(1)).unwrap().is_some());
+        store
+            .begin_step(CHAT, &task_id(2), s.clone(), Some(&[7; 800]))
+            .unwrap();
+        assert!(store.task(&task_id(1)).unwrap().is_none());
+
+        let err = store
+            .begin_step(CHAT, &task_id(2), s, Some(&snapshot))
+            .unwrap_err();
+        assert!(err.contains("room to save"), "{err}");
+        assert_eq!(store.task(&task_id(2)).unwrap().unwrap().steps.len(), 2);
+        assert!(store.usage().0 <= 4_000);
     }
 
     #[test]

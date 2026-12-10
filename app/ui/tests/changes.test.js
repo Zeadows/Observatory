@@ -62,6 +62,12 @@ test('the ask card names the change, where it goes and what it adds', () => {
   assert.deepEqual(changeAskRows(null), []);
 });
 
+test('the ask card can show newline-only notes and warn about a cut diff', () => {
+  const text = '\\ Removes the final newline.';
+  assert.deepEqual(diffRows(text), [{ kind: 'note', text }]);
+  assert.match(diffCutText({ diff: { truncated: true } }), /only part/);
+});
+
 test('a change is allowed once or for the reply, never for the chat or always', () => {
   const plain = askScopeButtons('edit_file', { kind: 'change', canTask: false, canChat: false, canAlways: false, folders: ['D:\\p'] });
   assert.deepEqual(plain.map((b) => b.scope), ['once']);
@@ -206,4 +212,7 @@ test('the preview knows the H2 commands and modules, in order', () => {
   assert.ok(order('chat/diffview.js') < order('chat/toolchips.js'));
   assert.ok(order('chat/permfmt.js') < order('settings/editcard.js'));
   assert.ok(order('settings/editcard.js') < order('pages/settings.js'));
+  assert.ok(order('settings/toolprofilefmt.js') > 0);
+  assert.ok(order('settings/toolprofilefmt.js') < order('settings/toolprofile.js'));
+  assert.ok(order('settings/toolprofile.js') < order('pages/settings.js'));
 });

@@ -3,6 +3,7 @@
 use super::*;
 use crate::test_support::{TempDir, junction_or_skip};
 use std::fs;
+use std::path::PathBuf;
 
 const CHAT: &str = "aaaaaaaaaaaaaaaaaaaaaaaa";
 const TASK: &str = "00000000000000a1";
@@ -182,10 +183,137 @@ fn edit_file_keeps_windows_line_ends() {
     fs::write(w.proj.join("crlf.txt"), "a\r\nb\r\nc\r\n").unwrap();
     w.run(
         "edit_file",
-        json!({ "path": "crlf.txt", "old_text": "b\nc", "new_text": "B\nC" }),
+        json!({ "path": "crlf.txt", "old_text": "b\nc", "new_text": "B\nC\r\nD" }),
     )
     .unwrap();
-    assert_eq!(w.read("crlf.txt"), "a\r\nB\r\nC\r\n");
+    assert_eq!(w.read("crlf.txt"), "a\r\nB\r\nC\r\nD\r\n");
+}
+
+#[test]
+fn edit_and_overwrite_use_the_existing_line_ending_style() {
+    let w = ws();
+    fs::write(w.proj.join("lf.txt"), "a\nb\n").unwrap();
+    fs::write(w.proj.join("crlf.txt"), "\u{feff}a\r\nb\r\n").unwrap();
+    w.run(
+        "edit_file",
+        json!({
+            "path": "lf.txt", "old_text": "a\r\nb", "new_text": "A\r\nB",
+        }),
+    )
+    .unwrap();
+    assert_eq!(w.read("lf.txt"), "A\nB\n");
+    w.run(
+        "write_file",
+        json!({ "path": "crlf.txt", "content": "x\r\ny\nz\n" }),
+    )
+    .unwrap();
+    assert_eq!(w.read("crlf.txt"), "\u{feff}x\r\ny\r\nz\r\n");
+    assert!(
+        w.run(
+            "write_file",
+            json!({ "path": "crlf.txt", "content": "x\ny\nz\n" })
+        )
+        .unwrap_err()
+        .starts_with("No change")
+    );
+}
+
+#[test]
+fn replace_all_checks_the_result_size_before_expanding_it() {
+    let w = ws();
+    let before = "a".repeat(CHANGE_MAX_BYTES as usize);
+    fs::write(w.proj.join("large.txt"), &before).unwrap();
+    let err = w
+        .run(
+            "edit_file",
+            json!({
+                "path": "large.txt", "old_text": "a", "new_text": "x".repeat(CONTENT_MAX_BYTES),
+                "replace_all": true,
+            }),
+        )
+        .unwrap_err();
+    assert!(err.contains("would be too big"), "{err}");
+    assert!(w.read("large.txt") == before);
+    assert!(w.store.task(TASK).unwrap().is_none());
+}
+
+#[test]
+fn replace_all_explains_why_ambiguous_whitespace_matches_are_refused() {
+    let w = ws();
+    fs::write(
+        w.proj.join("spaces.txt"),
+        "  one\n  two\n\n    one\n    two\n",
+    )
+    .unwrap();
+    let err = w.run("edit_file", json!({
+        "path": "spaces.txt", "old_text": "one\ntwo", "new_text": "three", "replace_all": true,
+    })).unwrap_err();
+    assert!(
+        err.contains("spaces are ignored") && err.contains("replace_all needs exact matches"),
+        "{err}"
+    );
+}
+
+#[test]
+fn undo_recovers_an_interrupted_write_but_refuses_unrelated_bytes() {
+    let w = ws();
+    let path = w.proj.join("src/app.py");
+    let before = fs::read(&path).unwrap();
+    let after = b"new file content\n";
+    let mut step = new_step("write_file", StepKind::Modify, &path, &w.proj);
+    step.before_hash = Some(hash(&before));
+    step.after_hash = Some(hash(after));
+    w.store
+        .begin_write(CHAT, TASK, step, Some(&before), after)
+        .unwrap();
+
+    fs::write(&path, b"an unrelated edit").unwrap();
+    assert!(!w.undo_all().refused.is_empty());
+    assert_eq!(fs::read(&path).unwrap(), b"an unrelated edit");
+
+    fs::write(&path, &after[..8]).unwrap();
+    assert_eq!(w.undo_all().undone, vec![1]);
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn undo_removes_an_interrupted_create() {
+    let w = ws();
+    let path = w.proj.join("new.txt");
+    let after = b"new file content\n";
+    let mut step = new_step("write_file", StepKind::Create, &path, &w.proj);
+    step.after_hash = Some(hash(after));
+    w.store.begin_write(CHAT, TASK, step, None, after).unwrap();
+    fs::write(&path, &after[..8]).unwrap();
+    assert_eq!(w.undo_all().undone, vec![1]);
+    assert!(!path.exists());
+}
+
+#[test]
+fn checked_remove_source_handles_a_concurrent_change_safely() {
+    let w = ws();
+    let path = w.proj.join("src/app.py");
+    let place = Allowed {
+        abs: path.clone(),
+        root: w.proj.clone(),
+    };
+    let (parent, name) = parent_of(&path, &w.proj).unwrap();
+    let source = checked_remove_source(&place).unwrap();
+    let moved = path.with_file_name("moved.py");
+    #[cfg(windows)]
+    {
+        assert!(fs::write(&path, "different content").is_err());
+        assert!(fs::rename(&path, &moved).is_err());
+        fsops::remove_checked(&parent, &name, source).unwrap();
+        assert!(!path.exists());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        fs::rename(&path, &moved).unwrap();
+        fs::write(&path, "different content").unwrap();
+        assert!(fsops::remove_checked(&parent, &name, source).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "different content");
+    }
 }
 
 #[test]

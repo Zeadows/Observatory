@@ -484,13 +484,15 @@ fn asking_less_before_changes_needs_confirmation_and_asking_more_does_not() {
     let approval = || EditApproval::from_settings(&svc.settings_store().get().unwrap());
     let got = service::state(&svc, None).unwrap();
     assert_eq!(got["editApproval"], "askEach");
+    assert_eq!(got["settings"]["editApproval"], "askEach");
     // A raise: declined, then confirmed.
     assert_eq!(
         service::set_edit_approval(&svc, "allowInFolder", None).unwrap_err(),
         NOT_CONFIRMED
     );
     assert_eq!(approval(), EditApproval::AskEach);
-    service::set_edit_approval(&svc, "allowInFolder", None).unwrap();
+    let saved = service::set_edit_approval(&svc, "allowInFolder", None).unwrap();
+    assert_eq!(saved["settings"]["editApproval"], "allowInFolder");
     assert_eq!(approval(), EditApproval::AllowInFolder);
     let seen = scripted.seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 2);

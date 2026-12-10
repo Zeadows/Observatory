@@ -30,12 +30,12 @@ enum Op {
 /// The lines of a text, without their line ends (`\r\n` or `\n`). An empty text has none, and a
 /// final line end does not start another line.
 pub fn lines(text: &str) -> Vec<&str> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-    let body = text.strip_suffix('\n').unwrap_or(text);
-    body.split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+    text.split_inclusive('\n')
+        .map(|line| {
+            line.strip_suffix("\r\n")
+                .or_else(|| line.strip_suffix('\n'))
+                .unwrap_or(line)
+        })
         .collect()
 }
 
@@ -90,13 +90,47 @@ fn script(a: &[&str], b: &[&str]) -> Vec<(Op, usize, usize)> {
     out
 }
 
-fn cut(line: &str) -> String {
-    if line.chars().count() > MAX_LINE_CHARS {
-        let mut s: String = line.chars().take(MAX_LINE_CHARS - 1).collect();
-        s.push('…');
-        s
-    } else {
-        line.to_owned()
+fn display_line(line: &str, truncated: &mut bool) -> String {
+    let mut chars = line.chars().peekable();
+    let mut shown = String::new();
+    let mut width = 0;
+    while let Some(c) = chars.next() {
+        let escape = c.is_control()
+            || matches!(c,
+                '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}'
+            );
+        let escaped = escape.then(|| format!("⟨U+{:04X}⟩", u32::from(c)));
+        let len = escaped.as_ref().map_or(1, |s| s.chars().count());
+        if width + len + usize::from(chars.peek().is_some()) > MAX_LINE_CHARS {
+            shown.push('…');
+            *truncated = true;
+            break;
+        }
+        width += len;
+        match escaped {
+            Some(s) => shown.push_str(&s),
+            None => shown.push(c),
+        }
+    }
+    shown
+}
+
+fn line_endings(text: &str) -> &'static str {
+    let mut lf = false;
+    let mut crlf = false;
+    for line in text.split_inclusive('\n') {
+        crlf |= line.ends_with("\r\n");
+        lf |= line.ends_with('\n') && !line.ends_with("\r\n");
+    }
+    match (lf, crlf) {
+        (true, true) => "mixed LF and CRLF",
+        (true, false) => "LF",
+        (false, true) => "CRLF",
+        (false, false) => "no line endings",
     }
 }
 
@@ -107,7 +141,7 @@ pub struct Diff {
     pub text: String,
     pub added: usize,
     pub removed: usize,
-    /// Lines were left out of `text` (the counts are still exact).
+    /// Some diff content was left out of `text` (the counts are still exact).
     pub truncated: bool,
     /// The first changed line in the new text (1-based), if any line changed.
     pub first_line: Option<usize>,
@@ -153,7 +187,35 @@ pub fn diff(old: &str, new: &str) -> Diff {
     }
     let mut out: Vec<String> = Vec::new();
     let mut truncated = false;
+    let (old_ends, new_ends) = (line_endings(old), line_endings(new));
+    if old_ends != new_ends
+        && (!old.is_empty() && !new.is_empty()
+            || new_ends.contains("CRLF")
+            || old_ends.contains("CRLF"))
+    {
+        out.push(format!(
+            "\\ Line endings change from {old_ends} to {new_ends}."
+        ));
+    } else if old_ends == "mixed LF and CRLF"
+        && old
+            .split_inclusive('\n')
+            .map(|l| l.ends_with("\r\n"))
+            .ne(new.split_inclusive('\n').map(|l| l.ends_with("\r\n")))
+    {
+        out.push("\\ The pattern of LF and CRLF line endings changes.".to_owned());
+    }
+    if !old.is_empty() && !new.is_empty() && old.ends_with('\n') != new.ends_with('\n') {
+        out.push(if new.ends_with('\n') {
+            "\\ Adds the final newline.".to_owned()
+        } else {
+            "\\ Removes the final newline.".to_owned()
+        });
+    }
     'hunks: for (from, to) in hunks {
+        if out.len() + 1 >= MAX_LINES {
+            truncated = true;
+            break;
+        }
         let part = &ops[from..to];
         let a_start = part.first().map_or(0, |o| o.1);
         let b_start = part.first().map_or(0, |o| o.2);
@@ -170,11 +232,12 @@ pub fn diff(old: &str, new: &str) -> Diff {
                 truncated = true;
                 break 'hunks;
             }
-            out.push(match op {
-                Op::Same => format!(" {}", cut(a[*i])),
-                Op::Del => format!("-{}", cut(a[*i])),
-                Op::Add => format!("+{}", cut(b[*j])),
-            });
+            let (prefix, line) = match op {
+                Op::Same => (' ', a[*i]),
+                Op::Del => ('-', a[*i]),
+                Op::Add => ('+', b[*j]),
+            };
+            out.push(format!("{prefix}{}", display_line(line, &mut truncated)));
         }
     }
     Diff {
@@ -258,5 +321,40 @@ mod tests {
     fn crlf_and_lf_compare_by_their_text() {
         let d = diff("a\r\nb\r\n", "a\nb\n");
         assert_eq!((d.added, d.removed), (0, 0));
+        assert_eq!(d.text, "\\ Line endings change from CRLF to LF.");
+        let mixed = diff("a\r\nb\n", "a\nb\r\n");
+        assert!(mixed.text.contains("pattern of LF and CRLF"));
+    }
+
+    #[test]
+    fn final_newline_only_diffs_have_notes() {
+        assert!(diff("a", "a\n").text.contains("Adds the final newline."));
+        assert!(
+            diff("a\nb\n", "a\nb")
+                .text
+                .contains("Removes the final newline.")
+        );
+    }
+
+    #[test]
+    fn control_and_formatting_characters_are_visible() {
+        let d = diff("a\r", "a\t\u{202e}\u{2066}\u{200b}\u{feff}\0");
+        assert_eq!(
+            d.text,
+            "@@ -1,1 +1,1 @@\n-a⟨U+000D⟩\n+a⟨U+0009⟩⟨U+202E⟩⟨U+2066⟩⟨U+200B⟩⟨U+FEFF⟩⟨U+0000⟩"
+        );
+        assert!(!d.truncated);
+    }
+
+    #[test]
+    fn a_cut_line_flags_the_diff_as_truncated() {
+        let d = diff("", &"a".repeat(MAX_LINE_CHARS + 1));
+        assert!(d.truncated);
+        assert!(d.text.ends_with('…'));
+        assert_eq!(
+            d.text.lines().last().unwrap().chars().count(),
+            MAX_LINE_CHARS + 1
+        );
+        assert!(!diff("", &"a".repeat(MAX_LINE_CHARS)).truncated);
     }
 }

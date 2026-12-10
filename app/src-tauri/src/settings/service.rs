@@ -437,8 +437,14 @@ pub(crate) fn stored_folders(settings: &Settings) -> Vec<String> {
 /// rules refuse (`[{path, reason}]`), which are ignored. Settings › Developer shows them (security review
 /// 2026-12-09).
 pub(crate) fn public_with_refused(settings: &Settings) -> Value {
+    use crate::permissions::model::{EDIT_APPROVAL_KEY, EditApproval};
+
     let mut v = settings.app_value().to_serde_json();
     if let Some(o) = v.as_object_mut() {
+        o.insert(
+            EDIT_APPROVAL_KEY.to_owned(),
+            Value::from(EditApproval::from_settings(settings).id()),
+        );
         // S12b: the appearance, checked again (a hand-edited file).
         o.insert(
             APPEARANCE.to_owned(),

@@ -272,8 +272,20 @@ Qwen4 8/20; fixed prompt 1,625 to 2,219 tokens). Contract: "Stage H2" in
 - Bench: the runner (test-only) sets `allowInFolder` in its throw-away settings and answers
   Once only when every path is inside the task copy; anything else is denied.
 - Open: does the backup include `<data>/checkpoints`? (not decided). Settings card not seen in a
-  real window (the preview's Settings page fails to start, also before H2). gemma4/llama not
-  benched with write tools.
+  real window. gemma4/llama not benched with write tools.
+- **H2 review fixes:** Edits check the final byte count before expanding replacements, and
+  overwrites and edits keep the file's line endings. Approval diffs show newline changes and
+  invisible characters and flag cut lines. Settings returns the saved edit approval, and the
+  preview bundles the tool profile card. Every checkpoint reserves space before it is written.
+  Writes keep their checked handles and file identity. An in-progress checkpoint lets the
+  undo command recover a partial write whose bytes match a prefix of the saved intended
+  content. If a crash happens before the reply is saved, the checkpoint has the reply ID, but
+  Chat has no reply to attach an Undo button to. An undo restore interrupted during its own
+  write still needs manual recovery from the saved copy.
+  Delete and move verify the source on the mutation handle on Windows. On Linux, inode
+  identity is checked immediately before the relative unlink or rename syscall. Other
+  processes can still change file contents after hashing or replace the directory entry
+  between that identity check and the syscall.
 
 **H1 reliable tool calls (2026-12-10, branch `h1-tools`, not merged).** Results:
 `docs/bench/2026-12-10-h1.md` (9B tool 37/40 to 39/40, read-only project 8/10 to 9/10,
