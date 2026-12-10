@@ -8,8 +8,10 @@ use crate::*;
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::process::Command;
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const FIRST_SAVE_MARKER: &str = "crash-child-first-save";
 
 fn temp_files(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
@@ -184,8 +186,33 @@ fn crash_child_saves_until_killed() {
                     c.set_title(&format!("save {n}"));
                     true
                 })
-                .unwrap();
+                .unwrap()
+                .expect("the parent seeded every chat");
+            if n == 1 {
+                fs::write(Path::new(&dir).join(FIRST_SAVE_MARKER), b"").unwrap();
+            }
         }
+    }
+}
+
+fn wait_for_first_save(child: &mut Child, marker: &Path) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Err(io::Error::other(format!(
+                "the child exited before the first save was observed: {status}"
+            )));
+        }
+        if marker.try_exists()? {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the child did not complete its first save within 30 seconds",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -204,22 +231,31 @@ fn killing_the_process_mid_save_never_damages_a_chat() {
         put(store.dir(), &id, &text);
     }
     let exe = std::env::current_exe().unwrap();
+    let marker = tmp.path().join(FIRST_SAVE_MARKER);
     for wait_ms in [150u64, 260, 410, 530] {
         let mut child = Command::new(&exe)
             .args([
                 "--exact",
                 "durability_tests::crash_child_saves_until_killed",
                 "--ignored",
+                "--nocapture",
                 "--test-threads=1",
             ])
             .env("OBSERVATORY_CRASH_CHILD_DIR", tmp.path())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        std::thread::sleep(Duration::from_millis(wait_ms));
-        let _ = child.kill();
-        let _ = child.wait();
+        let first_save = wait_for_first_save(&mut child, &marker);
+        if first_save.is_ok() {
+            std::thread::sleep(Duration::from_millis(wait_ms));
+        }
+        // Reap the child even if waiting for its first save failed.
+        let killed = child.kill();
+        let exited = child.wait();
+        first_save.unwrap();
+        killed.unwrap();
+        assert!(!exited.unwrap().success(), "the child exited successfully");
+        fs::remove_file(&marker).unwrap();
         // Every chat reads, whole, after each kill.
         let again = ChatStore::open(tmp.path()).unwrap();
         assert!(again.damaged().unwrap().is_empty(), "after {wait_ms} ms");
@@ -232,7 +268,7 @@ fn killing_the_process_mid_save_never_damages_a_chat() {
             );
         }
     }
-    // The child really was saving when it was killed (some titles moved on from "start").
+    // Confirm that at least one completed save is still visible on disk.
     let saved = ids(4)
         .iter()
         .filter(|id| store.get(id).unwrap().unwrap().title() != "start")
