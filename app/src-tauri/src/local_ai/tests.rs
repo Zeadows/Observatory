@@ -509,7 +509,11 @@ fn a_crash_after_start_shows_failed() {
     assert_eq!(sup.settle(Duration::from_secs(20)).state, "on");
     let pid = sup.child_id().unwrap();
     kill_one(pid);
-    wait_until("the stand-in is gone", || !running(pid));
+    // On Linux /proc can show a zombie before waitid can report its exit.
+    wait_until("the supervisor observes the exit", || {
+        sup.status();
+        sup.child_id().is_none()
+    });
     let s = sup.status();
     assert_eq!(s.state, "failed", "{s:?}");
     assert!(s.reason.unwrap().contains("stopped by itself"));

@@ -203,6 +203,7 @@ export function liveStatusText(turn, { stopping = false, showReasoning = true } 
   if (stopping) return 'Stopping…';
   if (turn.notice) return turn.notice;
   // "Ask before each lookup": the reply is paused on the Allow / Deny card above.
+  if (turn.lookups?.some((l) => l.tool === 'run_command' && l.status === 'asking')) return 'Paused for command approval';
   if (turn.lookups?.some((l) => l.status === 'asking')) return 'Paused: allow or deny the lookup above';
   if (turn.phase === 'reasoning') {
     // With reasoning shown, the reasoning block above says it already.

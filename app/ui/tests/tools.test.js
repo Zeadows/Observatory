@@ -6,12 +6,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
-  lookupChipText, lookupTitle, skillChipText, skillHow, costText, auditLine, groupSkills, skillsNotes,
+  lookupChipText, lookupRefused, lookupTitle, skillChipText, skillHow, costText, auditLine, groupSkills, skillsNotes,
   switchesChanged, checkSkillForm, skillCountText, coreCountText, devState, lookupsValue, baseName, sizeText,
   estimateTokens, DEFAULT_MAX_LOOKUPS,
 } from '../js/chat/toolfmt.js';
 import { sentView, messageView, roundView, summaryRows, optionsLines, msText, charsText } from '../js/chat/sentfmt.js';
 import { newTurn, applyEvent, liveMessage } from '../js/chat/stream.js';
+import { commandFacts, commandPath } from '../js/chat/commandsteps.js';
 
 test('lookup chips: running, done and refused', () => {
   assert.equal(lookupChipText({ tool: 'read_file', status: 'running', args: { path: 'src/app.js' } }), 'Read file: app.js…');
@@ -19,6 +20,31 @@ test('lookup chips: running, done and refused', () => {
   assert.ok(lookupChipText(done).length > 0);
   assert.equal(lookupTitle(done), 'Read file');
   assert.equal(lookupTitle({ ...done, ok: false }), 'Read file (refused)');
+});
+
+test('a command that exits nonzero shows its exit code', () => {
+  const l = {
+    tool: 'run_command', status: 'done', ok: false,
+    command: { program: 'cargo', args: ['test'], status: 'exited', launched: true, exitCode: 101 },
+  };
+  assert.equal(lookupChipText(l), 'cargo test: exit 101');
+  assert.equal(lookupTitle(l), 'cargo test');
+  assert.equal(lookupRefused(l), false);
+  const refused = { ...l, status: 'refused', command: { status: 'refused' } };
+  assert.match(lookupChipText(refused), /^Refused /);
+  assert.equal(lookupRefused(refused), true);
+});
+
+test('command facts show ordinary Windows paths', () => {
+  const executable = '\\\\?\\C:\\bin\\cargo.exe';
+  const facts = Object.fromEntries(commandFacts({
+    executable, target: 'C:\\bin\\cargo.exe', cwd: '\\\\?\\C:\\project',
+  }));
+  assert.equal(facts.Executable, 'C:\\bin\\cargo.exe');
+  assert.equal(facts['Working folder'], 'C:\\project');
+  assert.equal(facts['Executable target'], undefined);
+  assert.equal(commandPath('\\\\?\\UNC\\server\\share'), '\\\\server\\share');
+  assert.equal(commandPath('/usr/bin/cargo'), '/usr/bin/cargo');
 });
 
 test('skill chips say how a skill came and whether it loaded', () => {

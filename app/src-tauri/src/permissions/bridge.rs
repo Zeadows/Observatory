@@ -88,3 +88,18 @@ pub async fn permission_set_edit_approval(
     )
     .await
 }
+
+#[tauri::command]
+pub async fn permission_command_rules(
+    state: State<'_, ChatState>,
+    expected: Value,
+    rules: Value,
+) -> Result<Value, String> {
+    off_main(
+        state.service(),
+        "permission_command_rules",
+        TASK,
+        move |s| service::set_command_rules(&s, expected, rules),
+    )
+    .await
+}

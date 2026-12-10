@@ -4,6 +4,7 @@
 
 pub mod bridge;
 pub mod checkpoints;
+pub mod commands;
 pub mod diff;
 pub mod edits;
 pub mod fsops;

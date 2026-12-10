@@ -445,6 +445,9 @@ pub(crate) fn public_with_refused(settings: &Settings) -> Value {
             EDIT_APPROVAL_KEY.to_owned(),
             Value::from(EditApproval::from_settings(settings).id()),
         );
+        use crate::dev::commands;
+        o.insert(commands::LIMITS.into(), commands::settings_limits(settings));
+        o.insert(commands::RULES.into(), json!(commands::rules(settings)));
         // S12b: the appearance, checked again (a hand-edited file).
         o.insert(
             APPEARANCE.to_owned(),
@@ -583,6 +586,7 @@ impl SettingsService {
                 "model",
                 "mode",
                 "maxLookups",
+                crate::dev::commands::LIMITS,
                 ASK_BEFORE_LOOKUP,
                 // H2: how file changes are approved (a raise is refused here, see below).
                 crate::permissions::model::EDIT_APPROVAL_KEY,
@@ -637,6 +641,12 @@ impl SettingsService {
         if let Some(v) = body.get("mode") {
             one_of(v, &["chat", "developer"], "Mode")?;
             changes.push(("mode", v.clone().into()));
+        }
+        if let Some(v) = body.get(crate::dev::commands::LIMITS) {
+            changes.push((
+                crate::dev::commands::LIMITS,
+                crate::dev::commands::validate_limits(v)?.into(),
+            ));
         }
         if let Some(v) = body.get("maxLookups") {
             number(v, "Lookups per reply", 1.0, 50.0, true)?;

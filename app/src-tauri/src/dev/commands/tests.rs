@@ -1,0 +1,474 @@
+use super::*;
+use crate::permissions::engine::{
+    Approval, CallFacts, CallScope, PolicyState, command_verdict, evaluate,
+};
+use crate::permissions::model::{Capability, Decision, ProfileId, Scope};
+use crate::permissions::rules::SavedRule;
+use observatory_ollama::CancelToken;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use crate::test_support::TempDir as Temp;
+
+fn temp() -> Temp {
+    let mut dir = Temp::in_workspace();
+    dir.0 = PathBuf::from(crate::data::folders::explorer_path(
+        &dir.0.canonicalize().unwrap(),
+    ));
+    dir
+}
+
+fn plan(dir: &Temp, fixture: &str) -> Plan {
+    let root = policy::norm(&dir.0);
+    let executable = std::env::current_exe().unwrap();
+    Plan {
+        program: "fixture".into(),
+        target: executable.canonicalize().unwrap(),
+        executable,
+        args: ["--ignored", "--exact", "--nocapture", fixture]
+            .map(str::to_owned)
+            .to_vec(),
+        place: Allowed {
+            abs: root.clone(),
+            root,
+        },
+        env: environment(),
+    }
+}
+
+fn fixture(name: &str) -> String {
+    format!("dev::commands::tests::{name}")
+}
+
+#[test]
+fn command_caps_and_environment_are_validated() {
+    assert_eq!(validate_limits(&Value::Null).unwrap(), limits(None));
+    for bad in [
+        json!({"seconds": 301}),
+        json!({"perReply": 0}),
+        json!({"outputBytes": 10241}),
+        json!({"seconds": 2.5}),
+        json!({"unknown": 1}),
+        json!([]),
+    ] {
+        assert!(validate_limits(&bad).is_err(), "{bad}");
+    }
+    assert_eq!(
+        limits(Some(&json!({"seconds": 2, "perReply": 500}))),
+        json!({
+            "seconds": 2, "perReply": 5, "outputBytes": 8192
+        })
+    );
+    let names = environment()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"PATH"));
+    assert!(names.contains(&"CARGO_NET_OFFLINE"));
+    let env = environment();
+    assert!(env.contains(&("NO_PROXY", "localhost,127.0.0.1,::1".into())));
+    #[cfg(windows)]
+    assert!(env.contains(&("NoDefaultCurrentDirectoryInExePath", "1".into())));
+    #[cfg(not(windows))]
+    assert!(env.contains(&("no_proxy", "localhost,127.0.0.1,::1".into())));
+    assert!(!names.iter().any(|name| {
+        ["TOKEN", "SECRET", "KEY"]
+            .iter()
+            .any(|word| name.contains(word))
+    }));
+}
+
+#[test]
+fn command_rules_are_distinct_from_lookup_approvals_and_match_whole_arguments() {
+    let dir = temp();
+    let mut plan = plan(&dir, &fixture("output_fixture"));
+    let project = plan.place.root.to_str().unwrap().to_owned();
+    plan.args = vec!["test".into(), "--offline".into()];
+    let rule = Rule {
+        project: project.clone(),
+        executable: plan.executable.to_str().unwrap().into(),
+        arg_prefix: vec!["test".into()],
+    };
+    let folder = Scope::folder(project.clone());
+    let mut state = PolicyState {
+        profile: Some(ProfileId::Coding),
+        workspace: vec![project.clone()],
+        approvals: vec![Approval {
+            chat: "test".into(),
+            capability: Capability::Execute,
+            scope: folder.clone(),
+            tool: NAME.into(),
+        }],
+        rules: vec![SavedRule {
+            effect: Decision::Allow,
+            capability: Capability::Execute,
+            scope: folder,
+            tool: NAME.into(),
+            added_at: "test".into(),
+        }],
+        ..PolicyState::default()
+    };
+    let scope = CallScope::Folders(vec![project]);
+    let call = CallFacts {
+        tool: NAME,
+        offered: true,
+        scope: &scope,
+        lookups_used: 0,
+        max_lookups: 5,
+        overwrite: false,
+        task_folders: &[],
+    };
+    let mut settings = Settings::default();
+    assert_eq!(evaluate(&state, &call).rule, "askCommand");
+    settings.set(RULES, JsonValue::from(json!([rule])));
+    assert_eq!(
+        command_verdict(evaluate(&state, &call), &plan, &settings).rule,
+        "commandAllowList"
+    );
+    plan.args[0] = "test-other".into();
+    assert_eq!(
+        command_verdict(evaluate(&state, &call), &plan, &settings).decision,
+        Decision::Ask
+    );
+    plan.args[0] = "test".into();
+    let other = temp();
+    let old_root = std::mem::replace(&mut plan.place.root, other.0.clone());
+    assert_eq!(
+        command_verdict(evaluate(&state, &call), &plan, &settings).decision,
+        Decision::Ask
+    );
+    plan.place.root = old_root;
+    state.rules[0].effect = Decision::Ask;
+    assert_eq!(
+        command_verdict(evaluate(&state, &call), &plan, &settings).rule,
+        "savedAsk"
+    );
+    state.rules[0].effect = Decision::Deny;
+    assert_eq!(
+        command_verdict(evaluate(&state, &call), &plan, &settings).rule,
+        "savedDeny"
+    );
+    let limited = CallFacts {
+        lookups_used: 5,
+        ..call
+    };
+    assert_eq!(evaluate(&state, &limited).rule, "limit");
+    state.profile = Some(ProfileId::ChatOnly);
+    assert_eq!(evaluate(&state, &call).rule, "profile");
+}
+
+#[test]
+fn command_start_directory_must_be_checked() {
+    let dir = temp();
+    let outside = temp();
+    let workspace = vec![dir.0.to_str().unwrap().to_owned()];
+    assert!(working_folder(&workspace, &json!({"cwd": outside.0})).is_err());
+    assert!(working_folder(&workspace, &json!({"cwd": "../outside"})).is_err());
+    assert!(working_folder(&workspace, &json!({"cwd": "."})).is_ok());
+    std::fs::write(dir.0.join("file.txt"), b"fixture").unwrap();
+    let call = json!({"cwd": "file.txt", "program": "unused", "args":[]});
+    assert!(
+        Plan::prepare(&workspace, &call)
+            .err()
+            .unwrap()
+            .contains("must be a folder")
+    );
+}
+
+#[test]
+fn a_broad_rule_cannot_approve_inline_code() {
+    let dir = temp();
+    let mut plan = plan(&dir, &fixture("output_fixture"));
+    let cases: &[(&str, &[&str])] = &[
+        ("python3.12.exe", &["-ic", "pass"]),
+        ("python3.13t", &["-c", "pass"]),
+        ("pythonw3.13t.exe", &["-c", "pass"]),
+        ("python3.13w", &["-c", "pass"]),
+        ("node.exe", &["--eval=1"]),
+        ("node", &["--eval", "1"]),
+        ("node", &["-p", "1"]),
+        ("node", &["--print", "1"]),
+        ("node", &["--import", "data:text/javascript,0"]),
+        ("nodejs", &["--import=data:text/javascript,0"]),
+        ("ruby", &["-e", "0"]),
+        ("perl", &["-e", "0"]),
+        ("perl", &["-E", "0"]),
+        ("php", &["-r", "0;"]),
+        ("deno", &["eval", "0"]),
+        ("uv", &["--quiet", "run", "pytest"]),
+        ("poetry", &["run", "pytest"]),
+        ("pipx", &["run", "pytest"]),
+        ("npx", &["eslint"]),
+        ("pnpm", &["dlx", "eslint"]),
+        ("yarn", &["dlx", "eslint"]),
+        ("bunx", &["eslint"]),
+    ];
+    for &(program, inline) in cases {
+        plan.program = program.into();
+        plan.executable = dir.0.join(program);
+        let mut rule = Rule {
+            project: plan.place.root.to_str().unwrap().into(),
+            executable: plan.executable.to_str().unwrap().into(),
+            arg_prefix: Vec::new(),
+        };
+        plan.args = vec!["--version".into()];
+        assert_eq!(
+            !matches!(program, "npx" | "bunx"),
+            rule.matches(&plan),
+            "{program}"
+        );
+        plan.args = inline.iter().map(|s| (*s).to_owned()).collect();
+        assert!(!rule.matches(&plan), "{program} {inline:?}");
+        rule.arg_prefix = plan.args.clone();
+        assert!(!rule.valid(), "{program} {inline:?}");
+    }
+}
+
+#[test]
+fn saved_prefixes_cannot_expand_command_scope() {
+    let dir = temp();
+    let outside = temp();
+    let outside = outside.0.to_str().unwrap();
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "cargo",
+            &["--config", "target.x86_64-unknown-linux-gnu.runner=other"],
+        ),
+        ("cargo", &["--config=build.rustc-wrapper=other"]),
+        ("cargo", &["--manifest-path", outside]),
+        ("cargo", &["--target-dir", "../outside"]),
+        ("cargo", &["-Zunstable-options"]),
+        ("cargo", &["+nightly"]),
+        ("npm", &["--prefix", outside]),
+        ("npm", &["--workspace=../outside"]),
+        ("npm", &["--", "other"]),
+        ("pnpm", &["-C.."]),
+        ("pnpm", &["--dir", outside]),
+        ("pnpm", &["--filter", "../outside"]),
+        ("pnpm", &["-F../outside"]),
+        ("yarn", &["--cwd", outside]),
+        ("yarn", &["workspace", "../outside", "test"]),
+        ("fixture", &[outside]),
+        ("fixture", &["../outside"]),
+    ];
+    let mut plan = plan(&dir, &fixture("output_fixture"));
+    for &(program, suffix) in cases {
+        plan.program = program.into();
+        plan.executable = dir.0.join(program);
+        let rule = Rule {
+            project: plan.place.root.to_str().unwrap().into(),
+            executable: plan.executable.to_str().unwrap().into(),
+            arg_prefix: vec!["test".into()],
+        };
+        plan.args = vec!["test".into(), "--verbose".into()];
+        assert!(rule.matches(&plan), "{program}");
+        plan.args.extend(suffix.iter().map(|arg| (*arg).to_owned()));
+        assert!(!rule.matches(&plan), "{program} {:?}", plan.args);
+    }
+    plan.args = vec!["./output/new.txt".into()];
+    assert!(args_stay_in_project(&plan));
+}
+
+#[test]
+fn an_argument_cannot_reach_outside_via_a_project_link() {
+    let dir = temp();
+    let outside = temp();
+    let link = dir.0.join("linked");
+    if !crate::test_support::junction_or_skip(&outside.0, &link, "command path fixture") {
+        return;
+    }
+    let mut plan = plan(&dir, &fixture("output_fixture"));
+    plan.args = vec!["linked/new.txt".into()];
+    assert!(!args_stay_in_project(&plan));
+}
+
+#[test]
+fn invisible_formatting_is_refused_before_approval() {
+    let dir = temp();
+    let workspace = vec![dir.0.to_str().unwrap().to_owned()];
+    for c in [
+        '\u{00ad}', '\u{200b}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}',
+        '\u{feff}',
+    ] {
+        let call = json!({"cwd": ".", "program": "cargo", "args": [format!("te{c}st")]});
+        assert!(
+            Plan::prepare(&workspace, &call)
+                .err()
+                .unwrap()
+                .contains("invisible format characters")
+        );
+    }
+    assert!(valid_args(&["日本語".into()]));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_rules_match_executable_case_and_display_spelling() {
+    let dir = temp();
+    let mut plan = plan(&dir, &fixture("output_fixture"));
+    plan.executable = plan.executable.canonicalize().unwrap();
+    let rule = Rule {
+        project: plan.place.root.to_str().unwrap().into(),
+        executable: crate::data::folders::explorer_path(&plan.executable).to_uppercase(),
+        arg_prefix: plan.args.clone(),
+    };
+    assert!(rule.matches(&plan));
+}
+
+#[test]
+fn cargo_runs_under_its_path_entry_name() {
+    let dir = temp();
+    let workspace = vec![dir.0.to_str().unwrap().to_owned()];
+    let call = json!({"cwd": ".", "program": "cargo", "args": ["--version"]});
+    let plan = Plan::prepare(&workspace, &call).unwrap();
+    let output = run(&plan, &limits(None), &CancelToken::default());
+    assert_eq!(output.details["exitCode"], 0, "{}", output.model);
+    assert!(
+        output.details["stdout"]
+            .as_str()
+            .unwrap()
+            .starts_with("cargo "),
+        "{}",
+        output.model
+    );
+}
+
+#[test]
+#[ignore = "spawned by the bounded command-output test"]
+fn output_fixture() {
+    println!("{}last stdout line", "a".repeat(15000));
+    eprintln!("{}last stderr line", "b".repeat(15000));
+    std::process::exit(7);
+}
+
+#[test]
+fn command_captures_capped_output_and_its_exit_code() {
+    let dir = temp();
+    let output = run(
+        &plan(&dir, &fixture("output_fixture")),
+        &limits(Some(&json!({"seconds": 5, "outputBytes": 512}))),
+        &CancelToken::new(),
+    );
+    assert!(output.launched, "{:?}", output.details);
+    assert_eq!(output.details["exitCode"], 7);
+    assert_eq!(output.details["truncated"], true);
+    assert!(
+        output.details["stdout"]
+            .as_str()
+            .unwrap()
+            .ends_with("last stdout line\n")
+            || output.details["stdout"]
+                .as_str()
+                .unwrap()
+                .ends_with("last stdout line\r\n")
+    );
+    assert!(output.model.starts_with("Exit code: 7"));
+    assert!(output.model.contains("last stderr line"));
+    assert!(output.model.contains("Output was shortened"));
+}
+
+#[test]
+#[ignore = "spawned by the command cleanup tests"]
+fn descendant_fixture() {
+    std::thread::sleep(Duration::from_secs(2));
+    std::fs::write("descendant-alive", b"fixture").unwrap();
+}
+
+fn start_descendant() {
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", &fixture("descendant_fixture")])
+        .spawn()
+        .unwrap();
+    // The test runner under test must reap/kill this process tree.
+    drop(child);
+    std::fs::write("descendant-ready", b"fixture").unwrap();
+}
+
+#[test]
+#[ignore = "spawned by the command cleanup tests"]
+fn parent_exits_fixture() {
+    start_descendant();
+}
+
+#[test]
+#[ignore = "spawned by the command cleanup tests"]
+fn parent_waits_fixture() {
+    start_descendant();
+    std::thread::sleep(Duration::from_secs(10));
+}
+
+#[test]
+fn command_cleans_up_descendants_after_stop_timeout_and_normal_exit() {
+    // Run the three independent trees together so observing the grandchildren takes 2.3 s once.
+    std::thread::scope(|scope| {
+        for (fixture_name, expected) in [
+            ("parent_exits_fixture", "exited"),
+            ("parent_waits_fixture", "timed out"),
+            ("parent_waits_fixture", "stopped"),
+        ] {
+            scope.spawn(move || {
+                let dir = temp();
+                let token = CancelToken::new();
+                let config = limits(Some(
+                    &json!({"seconds": if expected == "timed out" { 1 } else { 5 }}),
+                ));
+                std::thread::scope(|scope| {
+                    if expected == "stopped" {
+                        scope.spawn(|| {
+                            let deadline = Instant::now() + Duration::from_secs(3);
+                            while !dir.0.join("descendant-ready").exists()
+                                && Instant::now() < deadline
+                            {
+                                std::thread::sleep(Duration::from_millis(10));
+                            }
+                            token.cancel();
+                        });
+                    }
+                    let result = run(&plan(&dir, &fixture(fixture_name)), &config, &token);
+                    assert_eq!(result.status, expected, "{:?}", result.details);
+                    if expected == "timed out" {
+                        assert!(
+                            result.model.contains("1-second time limit"),
+                            "{}",
+                            result.model
+                        );
+                    }
+                    assert!(
+                        dir.0.join("descendant-ready").is_file(),
+                        "fixture never spawned a child"
+                    );
+                });
+                std::thread::sleep(Duration::from_millis(2300));
+                assert!(
+                    !dir.0.join("descendant-alive").exists(),
+                    "{expected} left a running child"
+                );
+            });
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "spawned by the signal reporting test"]
+fn signal_fixture() {
+    unsafe { libc::raise(libc::SIGTERM) };
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn command_reports_when_a_signal_killed_it() {
+    let dir = temp();
+    let output = run(
+        &plan(&dir, &fixture("signal_fixture")),
+        &limits(None),
+        &CancelToken::new(),
+    );
+    assert_eq!(output.status, "killed");
+    assert!(output.details["exitCode"].is_null());
+    assert!(
+        output.model.contains("killed by signal 15"),
+        "{}",
+        output.model
+    );
+}

@@ -255,6 +255,7 @@ fn main() {
             permissions::bridge::permission_set_profile,
             permissions::bridge::permission_set_ask,
             permissions::bridge::permission_set_edit_approval,
+            permissions::bridge::permission_command_rules,
             permissions::bridge::permission_rule_remove,
             permissions::bridge::permission_rules_reset,
             // S8a: the Local AI control, the setup's system check and model downloads.

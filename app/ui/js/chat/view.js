@@ -12,10 +12,11 @@ import { renderMarkdown, LiveMarkdown } from './render.js';
 import { statsLine } from './chatfmt.js';
 import { liveStatusText } from './stream.js';
 import { chipsRow, LiveChips, lookupChip, changesBar } from './toolchips.js';
+import { commandSteps } from './commandsteps.js';
 import { openSentView } from './sentview.js';
 import { isSendKey } from '../settings/interfacefmt.js';
 import { sendKeyNow } from '../settings/interface.js';
-import { setHidden } from '../dom.js';
+import { setHidden, setText } from '../dom.js';
 import { OVERFLOW_ACTIONS, overflowLine } from './estimatefmt.js';
 import { activeSummaries, activeKey, dividerText } from './compactfmt.js';
 import { WINDOW_MIN, MARGIN_PX, estimateHeight, tailStart, makeStub } from './msgwindow.js';
@@ -157,11 +158,14 @@ export class LiveReply {
     this.md.update(turn.content);
     const note = liveStatusText(turn, { stopping, showReasoning });
     if (this.note.textContent !== note) this.note.textContent = note;
+    const runningCommand = turn.lookups?.some((step) => step.tool === 'run_command' && step.status === 'running');
+    setText(this.cancel, runningCommand ? (stopping ? 'Stopping…' : 'Stop reply') : 'Cancel');
+    if (this.cancel.disabled !== stopping) this.cancel.disabled = stopping;
     // The dots stay while anything can still arrive, so a pause never looks like the end.
     setHidden(this.dots, stopping);
     this.el.classList.toggle('has-notice', Boolean(turn.notice));
     // S5: "Ollama is busy, retrying (2 of 3)…" comes with Cancel (Stop works as well).
-    setHidden(this.cancel, !(turn.notice && turn.retries?.length && !stopping));
+    setHidden(this.cancel, !runningCommand && !(turn.notice && turn.retries?.length && !stopping));
   }
 }
 
@@ -405,6 +409,8 @@ export class ChatView {
     if (msg.lookups?.length) el.dataset.readFiles = '1'; // links from here on ask first (03 F15)
     const chips = chipsRow(msg); // skills and lookups this reply used (2d-3/4)
     if (chips) el.append(chips);
+    const commands = commandSteps(msg.lookups);
+    if (commands) el.append(commands);
     const changes = changesBar(msg); // H2: what it changed, with Undo all
     if (changes) el.append(changes);
     const body = div('msg-body');

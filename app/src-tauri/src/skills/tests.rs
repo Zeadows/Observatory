@@ -1106,6 +1106,7 @@ fn developer_mode_keeps_its_file_tools_and_adds_only_load_skill() {
             "create_folder",
             "move",
             "delete",
+            "run_command",
             "load_skill"
         ]
     );

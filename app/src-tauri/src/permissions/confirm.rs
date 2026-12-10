@@ -39,6 +39,8 @@ pub enum RaiseAction {
         tool: String,
         scope: Scope,
     },
+    /// Save one explicit executable and argument-prefix rule for a project.
+    CommandRule(crate::dev::commands::Rule),
     /// Turn "Ask before each lookup" off.
     StopAsking,
     /// H2: ask less before the model changes files.
@@ -358,6 +360,20 @@ fn labelled(label: &str, items: &[String]) -> String {
 
 const ONLY_IF_YOU: &str = "Only confirm if you asked for this yourself. A model, a file or a web page can never ask for it.";
 
+// Keep spaces and escape non-ASCII characters in the native command approval. This makes
+// control and direction characters visible without shortening the approved arguments.
+fn command_rule_text(value: serde_json::Value) -> String {
+    let mut out = String::new();
+    for c in value.to_string().chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            out.extend(c.escape_unicode());
+        }
+    }
+    out
+}
+
 impl RaiseAction {
     /// The dialog, worded from the action alone: exactly what will be granted. Every value a
     /// person or a file could have chosen (a chat title, a path, a tool name) is on its own
@@ -423,6 +439,16 @@ impl RaiseAction {
                     )
                 ),
                 "Always allow".to_owned(),
+            ),
+            Self::CommandRule(rule) => (
+                "Save command approval?".into(),
+                format!(
+                    "Matching commands can start without asking. Extra arguments after the prefix are allowed. Programs can access files and the network with your account's permissions.\n\nExecutable: {}\nArguments must start with: {}\nProject: {}\n\n{ONLY_IF_YOU}",
+                    command_rule_text(serde_json::json!(rule.executable)),
+                    command_rule_text(serde_json::json!(rule.arg_prefix)),
+                    command_rule_text(serde_json::json!(rule.project))
+                ),
+                "Save command approval".into(),
             ),
             Self::StopAsking => (
                 "Stop asking before each lookup?".to_owned(),

@@ -41,15 +41,16 @@ const RECHECK: Duration = Duration::from_secs(1);
 /// folder" can be offered (exactly one folder) and the rule that asked.
 fn scope_json(scope: &AskScope) -> Value {
     let change = scope.capability == "write";
+    let command = scope.capability == "execute";
     json!({
         "profile": scope.profile,
         "capability": scope.capability,
         "folders": scope.folders,
-        "canAlways": !change && scope.folders.len() == 1,
-        "canChat": !change,
+        "canAlways": !change && !command && scope.folders.len() == 1,
+        "canChat": !change && !command,
         // H2: "Allow changes for this reply" only under "Ask once per task".
         "canTask": change && scope.rule == "askOnce",
-        "kind": if change { "change" } else { "lookup" },
+        "kind": if change { "change" } else if command { "command" } else { "lookup" },
         "rule": scope.rule,
     })
 }
@@ -301,8 +302,8 @@ impl ChatService {
         // H2: a change is allowed once (or for this reply), never for the chat or always.
         let change = scope.capability == "write";
         match answer {
-            Answer::Chat | Answer::Always if change => {
-                return Err("For a change, choose Allow or Deny.".to_owned());
+            Answer::Chat | Answer::Always if change || scope.capability == "execute" => {
+                return Err("Choose Allow once or Deny for this request.".to_owned());
             }
             Answer::Task if !change || scope.rule != "askOnce" => {
                 return Err("That answer isn't offered here. Choose Allow or Deny.".to_owned());

@@ -579,7 +579,7 @@ fn developer_mode_offers_tools_runs_a_lookup_and_the_reply_keeps_what_was_read()
         .iter()
         .map(|t| t["function"]["name"].as_str().unwrap())
         .collect();
-    // H2: Coding grants Write, so the write tools come after the four read tools.
+    // Coding offers the read tools, then the write tools and the command tool.
     assert_eq!(
         names,
         [
@@ -591,7 +591,8 @@ fn developer_mode_offers_tools_runs_a_lookup_and_the_reply_keeps_what_was_read()
             "edit_file",
             "create_folder",
             "move",
-            "delete"
+            "delete",
+            "run_command"
         ]
     );
     let system = bodies[0]["messages"][0]["content"].as_str().unwrap();

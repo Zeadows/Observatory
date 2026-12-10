@@ -237,6 +237,37 @@ decision: the AppImage's bundled GPL libraries libjbig0 and Dazzle-1.0 are a def
 any AppImage, doesn't need `system-libraries-linux.txt`, and points `latest.json`'s
 `linux-x86_64` at the `.deb` (Linux only announces; RELEASING.md section 14, ".deb only").
 
+**H3 run commands (2026-12-10, branch `h3-commands`).** Results are in
+`docs/bench/2026-12-10-h3.md` and the contract is under “Stage H3” in
+`docs/architecture/2026-12-09-phase2c-chat-contract.md`.
+- Coding offers `run_command { program, args, cwd }`. It starts an executable directly from an
+  absolute PATH entry and checks the starting directory through the file tools’ path policy.
+  The executable retains its invocation name, which Rustup needs to dispatch `cargo`.
+  Programs run with the account’s filesystem permissions.
+- Commands ask for Allow once or Deny. Settings › Developer allows a rule for the project,
+  executable entry and an argument prefix. Creating or editing a rule needs native confirmation.
+  Saved asks and denies take precedence. Chat approvals and file permissions are separate.
+- Windows starts the process suspended and assigns it to a kill-on-close Job Object. Linux uses
+  a process group. Observatory cleans up on exit, timeout and Stop. The child gets a short list
+  of environment variables, offline Cargo and loopback proxy defaults. Windows programs can
+  use the network. Linux tries a separate network namespace and, on x86-64 and ARM64, a
+  direct-socket filter. Connections through local services or unavailable restrictions can still work.
+- The reply groups command steps and shows the captured output under the configured byte cap.
+  The model gets the exit code and a shorter excerpt with diagnostics. What was sent shows the
+  command, permission decision and result preview.
+- The test-only bench answers Once for supported test commands in the task copy's root. The
+  interrupted coding pass exposed the Rustup launch issue and the short output excerpt.
+
+**H3 review fixes.** Saved prefixes require fresh approval for outside-project path arguments,
+Cargo configuration, nightly and toolchain overrides, and package-manager directory overrides or
+forwarded commands. Shells, recognized inline interpreter switches, and the package launchers
+`uv run`, `poetry run`, `pipx run`, `npx`, `pnpm dlx`, `yarn dlx` and `bunx` always ask because they
+can choose what runs after launch. Arguments containing invisible Unicode formatting are refused.
+Windows compares executable paths case-insensitively and sets `NoDefaultCurrentDirectoryInExePath`.
+The proxy settings exempt loopback with `NO_PROXY`. The model gets several failure excerpts and
+an explicit notice when a tool budget closes. The reply shows command exit codes, timeout limits
+and signal deaths, and labels cancellation “Stop reply”.
+
 **H2 write, edit and undo (2026-12-10, branch `h2-edits`, not merged; builds on H1).** Results:
 `docs/bench/2026-12-10-h2.md` (project 9B 9/20 to 17/20, Qwen4 10/20 to 20/20; coding 9B 0/20 to 1/20,
 Qwen4 8/20; fixed prompt 1,625 to 2,219 tokens). Contract: "Stage H2" in

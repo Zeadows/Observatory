@@ -399,6 +399,8 @@ pub struct RequestRecord {
     /// H1 (Developer mode): the model's tool profile, every correction sent, the repeats
     /// refused and why lookups stopped. `None` in chat mode, so those records are unchanged.
     pub tools: Option<Value>,
+    /// H3: capped command output and the command details shown on the reply.
+    pub commands: Vec<Value>,
 }
 
 impl RequestRecord {
@@ -406,6 +408,9 @@ impl RequestRecord {
         let mut v = self.base_value();
         if let (Some(tools), Some(o)) = (&self.tools, v.as_object_mut()) {
             o.insert("tools".into(), tools.clone());
+        }
+        if !self.commands.is_empty() {
+            v["commands"] = json!(self.commands);
         }
         v
     }
@@ -624,6 +629,7 @@ pub fn bounded(mut v: Value) -> Value {
             "slash",
             "estimate",
             "possibleTruncation",
+            "commands",
         ];
         let mut small = Map::new();
         for k in keep {
@@ -631,10 +637,12 @@ pub fn bounded(mut v: Value) -> Value {
                 small.insert(k.into(), x.clone());
             }
         }
-        small.insert(
-            "trimmed".into(),
-            Value::from("This request was too big to keep in full; only its summary is kept."),
-        );
+        let note = if small.contains_key("commands") {
+            "This request was too big to keep in full; its summary and command records are kept."
+        } else {
+            "This request was too big to keep in full; only its summary is kept."
+        };
+        small.insert("trimmed".into(), Value::from(note));
         return Value::Object(small);
     }
     v["trimmed"] = Value::from(format!("Trimmed to fit: {}.", notes.join("; ")));

@@ -2,8 +2,10 @@
 // and settings/{skills,developer}.js. Pure: no DOM, so it runs under `node --test`.
 
 import { bytesText } from '../format.js';
+import { commandLine } from './commandsteps.js';
 
 export const TOOL_LABEL = {
+  run_command: 'Run command',
   list_folder: 'List folder',
   read_file: 'Read file',
   search_text: 'Search text',
@@ -50,8 +52,19 @@ export function lookupChipText(l) {
     const what = l.args?.path || l.args?.from || l.args?.query || l.args?.pattern || '';
     return `${label}${what ? `: ${baseName(what)}` : ''}…`;
   }
-  if (l?.ok === false) return refusedChipText(l);
+  if (l?.command && !lookupRefused(l)) {
+    const { exitCode } = l.command;
+    const result = Number.isInteger(exitCode) ? `exit ${exitCode}` : l.summary || l.command.status;
+    return result ? `${commandLine(l.command)}: ${result}` : commandLine(l.command);
+  }
+  if (lookupRefused(l)) return refusedChipText(l);
   return l?.summary || label;
+}
+
+export function lookupRefused(l) {
+  return l?.tool === 'run_command'
+    ? l.status === 'refused' || l.command?.status === 'refused'
+    : l?.ok === false;
 }
 
 // Short causes for a refused lookup's chip, matched against the core's full sentence (which
@@ -92,11 +105,13 @@ export function refusedChipText(l) {
 
 /** The chip's tooltip: the core's full summary for a refusal, otherwise what a click shows. */
 export function lookupChipDetail(l) {
-  if (l?.ok === false) return `${l.summary || 'Refused'} Click for details.`;
+  if (lookupRefused(l)) return `${l.command?.error || l.summary || 'Refused'} Click for details.`;
+  if (l?.command) return 'See command details and output';
   return 'See exactly what the model read';
 }
 
 export function lookupTitle(l) {
+  if (l?.command) return `${commandLine(l.command)}${lookupRefused(l) ? ' (refused)' : ''}`;
   return `${TOOL_LABEL[l?.tool] || l?.tool || 'Lookup'}${l?.ok ? '' : ' (refused)'}`;
 }
 

@@ -98,6 +98,7 @@ const COMMANDS: &[&str] = &[
     "permission_set_ask",
     // H2: how file changes are approved, and undoing a reply's changes
     "permission_set_edit_approval",
+    "permission_command_rules",
     "chat_undo",
     "permission_rule_remove",
     "permission_rules_reset",

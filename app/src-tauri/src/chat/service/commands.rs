@@ -1,0 +1,200 @@
+use super::{ChatService, Sink, ask, turn::record_json};
+use crate::chat::request_record;
+use crate::dev::commands::{self, NAME, Plan};
+use crate::permissions::engine::{CallFacts, Verdict, call_scope, command_verdict, evaluate};
+use crate::permissions::model::Decision;
+use observatory_chats::{JsonObject, JsonValue, new_message_id, now_iso};
+use observatory_ollama::CancelToken;
+use serde_json::{Value, json};
+
+pub(super) struct CommandOutcome {
+    pub id: String,
+    pub verdict: Verdict,
+    pub answer: Option<&'static str>,
+    pub lookup: JsonValue,
+    pub result: Value,
+    pub model: String,
+    pub launched: bool,
+}
+
+impl ChatService {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn command_call(
+        &self,
+        chat: &str,
+        args: &Value,
+        budget: (usize, usize),
+        limits: &Value,
+        cancel: &CancelToken,
+        sink: &mut Sink,
+    ) -> CommandOutcome {
+        let id = new_message_id();
+        let (used, max) = budget;
+        let decide = |plan: Option<&Plan>| {
+            let settings = self.settings.get().ok();
+            let state = self.permissions.state_for(Some(chat), settings.as_ref());
+            let scope = call_scope(&state.workspace, NAME, args);
+            let mut verdict = evaluate(
+                &state,
+                &CallFacts {
+                    tool: NAME,
+                    offered: true,
+                    scope: &scope,
+                    lookups_used: used,
+                    max_lookups: max,
+                    overwrite: false,
+                    task_folders: &[],
+                },
+            );
+            if let Some(plan) = plan
+                && verdict.decision != Decision::Deny
+            {
+                let same_place = commands::working_folder(&state.workspace, args)
+                    .is_ok_and(|p| p.abs == plan.place.abs && p.root == plan.place.root);
+                if !same_place {
+                    verdict.decision = Decision::Deny;
+                    verdict.rule = "workspaceChanged";
+                    verdict.reason = "The working folder changed while this command waited.".into();
+                } else if let Some(settings) = settings {
+                    verdict = command_verdict(verdict, plan, &settings);
+                }
+            }
+            (verdict, state.workspace)
+        };
+
+        let (mut verdict, workspace) = decide(None);
+        let mut lookup = JsonObject::new();
+        lookup.insert("id", id.as_str());
+        lookup.insert("tool", NAME);
+        lookup.insert("args", JsonValue::from(args.clone()));
+        lookup.insert("at", now_iso());
+        let mut answer = None;
+        let mut launched = false;
+        let mut command = args.clone();
+        let (status, model) = 'result: {
+            if verdict.decision == Decision::Deny {
+                break 'result ("refused", format!("Refused: {}", verdict.reason));
+            }
+            let plan = match Plan::prepare(&workspace, args) {
+                Ok(plan) => plan,
+                Err(e) => {
+                    verdict.decision = Decision::Deny;
+                    verdict.rule = "invalidCommand";
+                    verdict.reason = e;
+                    break 'result ("refused", format!("Refused: {}", verdict.reason));
+                }
+            };
+            command = plan.details();
+            verdict = decide(Some(&plan)).0;
+            if verdict.decision == Decision::Ask {
+                let scope = ask::AskScope {
+                    profile: verdict.profile.id().into(),
+                    capability: "execute".into(),
+                    folders: verdict.scope.clone(),
+                    rule: verdict.rule.into(),
+                };
+                let still_allowed = || decide(Some(&plan)).0.decision != Decision::Deny;
+                match self.ask_lookup(
+                    chat,
+                    &id,
+                    NAME,
+                    &command,
+                    &scope,
+                    None,
+                    cancel,
+                    sink,
+                    &still_allowed,
+                ) {
+                    Ok(ask::Answer::Once) => answer = Some("once"),
+                    Ok(_) => {
+                        verdict.decision = Decision::Deny;
+                        verdict.reason = "The command needs an Allow once answer.".into();
+                        break 'result ("refused", format!("Refused: {}", verdict.reason));
+                    }
+                    Err(refusal) => {
+                        answer = Some(match refusal.output {
+                            ask::STOPPED => "stopped",
+                            ask::TIMED_OUT => "timeout",
+                            ask::REVOKED => "revoked",
+                            _ => "deny",
+                        });
+                        verdict.decision = Decision::Deny;
+                        verdict.reason = refusal.summary.into();
+                        break 'result ("refused", format!("Refused: {}", verdict.reason));
+                    }
+                }
+            }
+            verdict = decide(Some(&plan)).0;
+            if verdict.decision == Decision::Ask && answer == Some("once") {
+                verdict.decision = Decision::Allow;
+                verdict.reason = "You chose Allow once.".into();
+            }
+            if verdict.decision != Decision::Allow || cancel.is_cancelled() {
+                if cancel.is_cancelled() {
+                    verdict.reason = "The reply stopped before the command started.".into();
+                }
+                verdict.decision = Decision::Deny;
+                break 'result ("refused", format!("Refused: {}", verdict.reason));
+            }
+
+            lookup.insert("status", "running");
+            lookup.insert("command", JsonValue::from(command.clone()));
+            lookup.insert("summary", format!("Running {}", plan.program));
+            sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
+            let output = commands::run(&plan, limits, cancel);
+            launched = output.launched;
+            command = output.details;
+            (output.status, output.model)
+        };
+
+        if !command.is_object() {
+            command = json!({});
+        }
+        command["status"] = json!(status);
+        if status == "refused" {
+            command["error"] = json!(verdict.reason);
+        }
+        let summary = match command["exitCode"].as_i64() {
+            Some(0) => "Exited successfully".to_owned(),
+            Some(code) => format!("Exited with code {code}"),
+            None if status == "refused" => "Not run".into(),
+            None if status == "exited" => "Terminated".into(),
+            None if status == "killed" || status == "timed out" => {
+                command["error"].as_str().unwrap_or(status).to_owned()
+            }
+            None if status == "failed" => "Command failed".into(),
+            None => "Stopped".into(),
+        };
+        lookup.insert("command", JsonValue::from(command));
+        lookup.insert(
+            "status",
+            if status == "refused" {
+                "refused"
+            } else {
+                "done"
+            },
+        );
+        lookup.insert("summary", summary);
+        lookup.insert(
+            "ok",
+            lookup
+                .get("command")
+                .and_then(JsonValue::as_object)
+                .and_then(|c| c.get("exitCode"))
+                .and_then(JsonValue::as_u64)
+                == Some(0),
+        );
+        lookup.insert("output", model.as_str());
+        sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
+        let result = request_record::result_value(NAME, ("lookupId", &id), status, &model);
+        CommandOutcome {
+            id,
+            verdict,
+            answer,
+            lookup: JsonValue::Object(lookup),
+            result,
+            model,
+            launched,
+        }
+    }
+}

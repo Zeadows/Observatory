@@ -10,6 +10,7 @@ import { askToolLabel, askArgRows, secondsLeft, countdownText } from './askfmt.j
 import { askScopeText, askScopeButtons, answeredText } from './permfmt.js';
 import { changeAskTitle, changeAskRows, diffCutText } from './difffmt.js';
 import { diffView } from './diffview.js';
+import { commandFacts, COMMAND_ACCESS } from './commandsteps.js';
 import { el } from '../dom.js';
 import { announce } from '../announce.js';
 import { askAnnouncement } from '../announcefmt.js';
@@ -28,6 +29,7 @@ export function askCard(lookup) {
   }
   // H2: a change shows what it would do (its diff) instead of the raw arguments.
   const change = lookup.change && typeof lookup.change === 'object' ? lookup.change : null;
+  const command = lookup.scope?.kind === 'command';
   const card = el('div', change ? 'ask-card ask-change' : 'ask-card');
   card.setAttribute('role', 'group');
   card.setAttribute('aria-label', `Allow ${askToolLabel(lookup.tool)}?`);
@@ -35,13 +37,14 @@ export function askCard(lookup) {
   const head = el('div', 'ask-head');
   head.append(el('strong', null, change
     ? changeAskTitle(change, askToolLabel(lookup.tool))
-    : `Allow this lookup? ${askToolLabel(lookup.tool)}`));
-  const rows = change ? changeAskRows(change) : askArgRows(lookup.args);
+    : command ? 'Allow this command?' : `Allow this lookup? ${askToolLabel(lookup.tool)}`));
+  const rows = change ? changeAskRows(change) : command ? commandFacts(lookup.args) : askArgRows(lookup.args);
   const dl = el('dl', 'ask-args');
   for (const [k, v] of rows) dl.append(el('dt', null, k), el('dd', 'mono', v));
   if (!rows.length) dl.append(el('dt', null, 'Arguments'), el('dd', null, 'none'));
-  dl.append(el('dt', null, 'Where'), el('dd', 'mono', askScopeText(lookup.scope)));
+  if (!command) dl.append(el('dt', null, 'Where'), el('dd', 'mono', askScopeText(lookup.scope)));
   const extra = [];
+  if (command) extra.push(el('p', 'ask-note-static', COMMAND_ACCESS));
   if (change) {
     extra.push(diffView(change));
     const cut = diffCutText(change);

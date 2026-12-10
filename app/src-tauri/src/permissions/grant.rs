@@ -57,7 +57,12 @@ impl Grant {
         let decisions = ALL_CAPABILITIES
             .into_iter()
             .map(|c| {
-                let d = if profile.grants_capability(c) && c.available().is_ok() {
+                // Execute needs a command-specific decision. These future grants do not carry
+                // a resolved program or an argument prefix, so they confer no Execute authority.
+                let d = if c != Capability::Execute
+                    && profile.grants_capability(c)
+                    && c.available().is_ok()
+                {
                     // H2: a change is never allowed by a grant alone (the edit approval and the
                     // change's own checks decide it), so Write is at most ask.
                     if ask_first || c == Capability::Write {

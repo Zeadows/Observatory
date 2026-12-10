@@ -9,9 +9,10 @@
 
 import { svgIcon } from '../icons.js';
 import {
-  lookupChipText, lookupChipDetail, lookupTitle, argsText, skillChipText, skillChipTitle, skillHow, costText,
+  lookupChipText, lookupChipDetail, lookupRefused, lookupTitle, argsText, skillChipText, skillChipTitle, skillHow, costText,
 } from './toolfmt.js';
 import { askCard } from './askcard.js';
+import { commandLine, commandStep } from './commandsteps.js';
 import {
   changeKindText, changeCountsText, diffCutText, changeState, changeChipText, undoableSteps, replyChanges,
   changeFileRows,
@@ -167,6 +168,14 @@ export function lookupDialog(l) {
     return;
   }
   const { dlg, body, close } = previewShell(lookupTitle(l), `Asked for: ${argsText(l.args)}`);
+  if (l.command) {
+    const command = commandStep(l.command, l.summary);
+    command.open = true;
+    body.append(command, el('p', 'preview-note', 'The model was told:'), textBlock(l.output || ''));
+    dlg.showModal();
+    close.focus();
+    return;
+  }
   body.append(
     el('p', 'preview-note', l.ok ? 'This is exactly what the model was given (read-only):' : 'Nothing was read. The model was told:'),
     textBlock(l.output || ''),
@@ -200,7 +209,7 @@ export function lookupChip(l) {
   b.type = 'button';
   const running = l.status === 'running';
   b.classList.toggle('is-running', running);
-  b.classList.toggle('is-refused', !running && !l.ok);
+  b.classList.toggle('is-refused', !running && (l.command || l.tool === 'run_command' ? lookupRefused(l) : !l.ok));
   if (l.change) {
     const state = changeState(l);
     b.classList.add('change-chip');
@@ -211,6 +220,9 @@ export function lookupChip(l) {
     return b;
   }
   b.append(toolIcon(LOOKUP_ICON[l.tool] || 'alert'), el('span', 'tool-chip-text', lookupChipText(l)));
+  if (running && l.tool === 'run_command') {
+    b.lastChild.textContent = `Running ${commandLine(l.command)}`;
+  }
   if (running) b.disabled = true;
   else {
     b.title = lookupChipDetail(l);
@@ -306,7 +318,7 @@ export function skillChip(s, cost) {
 /** The chips row for a stored reply, or null when it used no skills or lookups. */
 export function chipsRow(msg) {
   const skills = Array.isArray(msg.skills) ? msg.skills : [];
-  const lookups = Array.isArray(msg.lookups) ? msg.lookups : [];
+  const lookups = Array.isArray(msg.lookups) ? msg.lookups.filter((l) => l.tool !== 'run_command') : [];
   if (!skills.length && !lookups.length) return null;
   const row = el('div', 'tool-chips');
   for (const s of skills) row.append(skillChip(s, msg.skillCost ?? null));

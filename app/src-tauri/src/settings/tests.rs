@@ -60,11 +60,14 @@ fn defaults_are_locals() {
     assert_eq!(s["theme"], "system");
     assert_eq!(s["showReasoning"], false);
     assert_eq!(s["perModel"], json!({}));
-    // LOCAL's ten keys, then Observatory's eleven (S1b added the two folder settings, S8a
-    // `localAi`, `setup`, `backupReminder` and `lastBackupAt`, S8b `updates`, S12b
-    // `appearance`, H2 `editApproval`), plus the core's `developer` answer (S2a; sent with
-    // every reply, never stored): 10 + 11 + 1.
-    assert_eq!(s.as_object().unwrap().len(), 22);
+    // LOCAL's ten keys, Observatory's thirteen (including H3's limits and approvals),
+    // and the computed `developer` answer.
+    assert_eq!(s.as_object().unwrap().len(), 24);
+    assert_eq!(
+        s["commandLimits"],
+        json!({"seconds": 120, "outputBytes": 8192, "perReply": 5})
+    );
+    assert_eq!(s["commandRules"], json!([]));
     assert_eq!(s["editApproval"], "askEach");
     assert_eq!(s["developer"]["requested"], false);
     assert_eq!(s["askBeforeLookup"], false);

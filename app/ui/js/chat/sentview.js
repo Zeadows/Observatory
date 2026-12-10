@@ -2,6 +2,7 @@
 // core stores with the reply (`message.request`). Opened from the reply's actions. Text nodes
 // only; the system prompt and file starts are shown as plain text.
 
+import { commandStep } from './commandsteps.js';
 import { sentView, charsText, rebuiltMessages } from './sentfmt.js';
 import { previewShell, lookupDialog, skillDialog } from './toolchips.js';
 import { diffView } from './diffview.js';
@@ -197,6 +198,7 @@ export function openSentView(msg, { requestBody = null } = {}) {
     // The list above was rebuilt from the same answer: show what was stored and any notes now.
     if (view.messagesPending) loadBody().then(showBody).catch(() => {});
   }
+  const commandRecords = Array.isArray(msg.request?.commands) ? msg.request.commands : [];
   view.rounds.forEach((r, i) => {
     const box = el('div', 'sent-round');
     const head = el('div', 'sent-round-head');
@@ -237,7 +239,10 @@ export function openSentView(msg, { requestBody = null } = {}) {
         // The whole result is kept on the reply: open it from here.
         const lookup = x.lookupId && (msg.lookups ?? []).find((l) => l.id === x.lookupId);
         const skill = x.skill && (msg.skills ?? []).find((s) => s.name === x.skill);
-        if (lookup || skill) {
+        const command = lookup?.command || (x.lookupId && commandRecords.find((c) => c.id === x.lookupId));
+        if (command) {
+          li.append(commandStep(command, lookup?.summary));
+        } else if (lookup || skill) {
           const b = el('button', 'btn btn-small btn-link', 'Open');
           b.type = 'button';
           b.addEventListener('click', () => (lookup ? lookupDialog(lookup) : skillDialog(skill, msg.skillCost ?? null)));

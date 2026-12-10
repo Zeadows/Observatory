@@ -106,7 +106,7 @@ pub const FAMILIES: [Family; 5] = [
                       tools exist, and have 8 lookups per reply.",
         thinking: Thinking::Plan,
         budget: 8,
-        notes: &["Call only the tools listed here; there are no others."],
+        notes: &["Call only the listed tools. Wait for the result before deciding what to fix."],
         families: &["qwen3", "qwen35"],
         names: &["qwen3", "qwen3.5", "qwen35"],
     },

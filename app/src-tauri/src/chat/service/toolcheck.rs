@@ -56,7 +56,7 @@ const CHANGE_WORDS: [&str; 22] = [
     "powershell",
 ];
 
-/// H2: words in tool names that mean running something (no tool here runs anything).
+/// Words in tool names that mean running something.
 const RUN_WORDS: [&str; 9] = [
     "run",
     "exec",
@@ -133,6 +133,7 @@ pub fn shape(def: &Value) -> String {
                 Some("integer") => "<whole number",
                 Some("number") => "<number",
                 Some("boolean") => "<true or false",
+                Some("array") => "<list of strings",
                 _ => "\"<text",
             };
             let close = if kind.starts_with('"') { ">\"" } else { ">" };
@@ -180,7 +181,15 @@ pub fn unknown_tool(name: &str, defs: &[Value], read_only: bool) -> String {
              is needed, say exactly what to change and where."
         );
     }
-    // H2: files can be changed, but nothing can be run (no tests, no commands).
+    // A command alias has a correction only when the run tool is available.
+    if RUN_WORDS.iter().any(|w| lower.contains(w))
+        && let Some(def) = def_named(defs, crate::dev::commands::NAME)
+    {
+        return format!(
+            "No tool named {shown}. To run a program, call {}.",
+            shape(def)
+        );
+    }
     if !read_only && RUN_WORDS.iter().any(|w| lower.contains(w)) {
         return format!(
             "No tool named {shown}: commands and tests can't be run here (available: {available}). \
@@ -303,6 +312,16 @@ pub fn check_arguments(name: &str, raw: &Value, defs: &[Value]) -> Check {
                     );
                 }
             }
+            Some("array")
+                if !value
+                    .as_array()
+                    .is_some_and(|items| items.iter().all(Value::is_string)) =>
+            {
+                return fix(
+                    "wrong_type",
+                    format!("\"{key}\" for {name} must be a list of strings."),
+                );
+            }
             Some("integer") => match whole_number(value) {
                 Some(n) => {
                     out.insert(key.clone(), Value::from(n));
@@ -342,6 +361,10 @@ fn whole_number(v: &Value) -> Option<i64> {
 /// A call's identity for spotting repeats: the name and the arguments with keys sorted and text
 /// trimmed (so `{"path":"a"}` and `{ "path": "a " }` are the same lookup).
 pub fn call_key(name: &str, args: &Value) -> String {
+    if name == crate::dev::commands::NAME {
+        // Spaces in command arguments are significant. JSON object keys are already sorted.
+        return format!("{name}:{args}");
+    }
     fn canon(v: &Value, out: &mut String) {
         match v {
             Value::Object(o) => {
@@ -381,11 +404,19 @@ pub fn repeat_text(name: &str) -> String {
     )
 }
 
-/// The note when lookups stop for the reply, by reason.
-pub fn stop_text(reason: StopReason, budget: u64) -> String {
+/// The note when tool use stops for the reply.
+pub fn stop_text(reason: StopReason, budgets: &[(&str, usize)]) -> String {
     match reason {
         StopReason::Budget => {
-            format!("Lookup limit reached ({budget} per reply). Answer now with what you have.")
+            let caps = budgets
+                .iter()
+                .filter(|(_, max)| *max > 0)
+                .map(|(name, max)| format!("{max} {name}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "You have used all available tools for this reply (limits of {caps}). Answer now with what you have."
+            )
         }
         StopReason::Repeats => {
             "Lookups stopped: the same lookup was asked for again. Answer now with what you have."
@@ -428,14 +459,12 @@ pub fn nearly_text(left: u64) -> Option<String> {
     }
 }
 
-/// H2: the note when the lookups run out while changes are left: reading stops, changing may
-/// go on.
-pub fn reads_closed_text(max_lookups: u64, changes_left: u64) -> String {
-    format!(
-        "[All {max_lookups} lookups of this reply are used: reading is closed. If the task needs \
-         changes, you can still make up to {changes_left} with what you already know; otherwise \
-         answer now.]"
-    )
+pub fn budget_closed_text(kind: &str, limit: usize) -> String {
+    format!("You have used all your {kind} for this reply (limit of {limit}).")
+}
+
+pub fn reads_closed_text(max_lookups: usize) -> String {
+    budget_closed_text("lookups", max_lookups)
 }
 
 /// How long a correction may be (UTF-16 units); every correction here is far shorter.

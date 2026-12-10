@@ -431,7 +431,9 @@ impl Supervisor {
             return;
         };
         take_tree(inner);
-        if matches!(inner.phase, Phase::On | Phase::Starting) {
+        // A failed health probe can precede the OS reporting that the process has exited.
+        // When that happens the failure still holds the tree and gets the exit reason now.
+        if matches!(inner.phase, Phase::On | Phase::Starting | Phase::Failed) {
             inner.phase = Phase::Failed;
             inner.reason = Some(match code {
                 Some(c) => format!(

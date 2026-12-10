@@ -322,6 +322,8 @@
     localDataFolder: '',
     allowedFolders: has('dev') || has('sdev') || has('ask') ? ['C:\\Users\\sam\\projects\\observatory', 'D:\\notes\\recipes'] : [],
     maxLookups: has('sdev') ? 6 : 10,
+    commandLimits: { seconds: 120, outputBytes: 8192, perReply: 5 },
+    commandRules: [],
     skills: { enabled: true, off: has('skilloff') ? ['sql'] : [], offGroups: has('skilloff') ? ['writing'] : [] },
     perModel: {
       ...(has('thinkon') || has('changed') ? { 'qwen3:8b': {
@@ -495,7 +497,7 @@
   }
   function saveSettings(changes) {
     for (const [k, v] of Object.entries(changes ?? {})) {
-      if (!['theme', 'systemPrompt', 'showReasoning', 'model', 'mode', 'maxLookups', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates', 'appearance'].includes(k)) return reject(`Unknown field: ${k}`);
+      if (!['theme', 'systemPrompt', 'showReasoning', 'model', 'mode', 'maxLookups', 'commandLimits', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates', 'appearance'].includes(k)) return reject(`Unknown field: ${k}`);
       if (k === 'localAi' && v?.allowUnsigned === true) return reject('Allowing an unsigned Ollama lets Observatory start a program it can’t confirm is Ollama’s, so it needs your confirmation: use the switch in Settings › General › Local AI.');
       if ((k === 'modelsFolder' || k === 'localDataFolder') && typeof v === 'string' && v.trim() && !/^[A-Za-z]:\\/.test(v.trim())) {
         return reject(k === 'modelsFolder' ? 'Use a full folder path, such as D:\\Ollama\\models' : 'Use a full folder path, such as S:\\AI\\LOCAL\\app\\data');
@@ -1034,6 +1036,10 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         return true;
       }
       case 'permissions_get': return permState(a.chatId ?? null);
+      case 'permission_command_rules': {
+        settings.commandRules = structuredClone(a.rules);
+        return structuredClone(settings);
+      }
       case 'permission_set_edit_approval': {
         const order = EDIT_APPROVALS.map((x) => x.id);
         if (!order.includes(a.approval)) return reject(`Unknown edit approval: ${a.approval}`);

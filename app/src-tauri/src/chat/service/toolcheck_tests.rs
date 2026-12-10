@@ -169,9 +169,12 @@ fn the_reminders_and_stop_notes_read_plainly() {
     assert_eq!(nearly_text(3), None);
     assert!(nearly_text(1).unwrap().contains("1 lookup left"));
     assert_eq!(
-        stop_text(StopReason::Budget, 8),
-        "Lookup limit reached (8 per reply). Answer now with what you have."
+        stop_text(
+            StopReason::Budget,
+            &[("lookups", 8), ("changes", 20), ("commands", 5)]
+        ),
+        "You have used all available tools for this reply (limits of 8 lookups, 20 changes, 5 commands). Answer now with what you have."
     );
-    assert!(stop_text(StopReason::Repeats, 8).contains("same lookup"));
-    assert!(stop_text(StopReason::Corrections, 8).contains("3 tool calls"));
+    assert!(stop_text(StopReason::Repeats, &[]).contains("same lookup"));
+    assert!(stop_text(StopReason::Corrections, &[]).contains("3 tool calls"));
 }

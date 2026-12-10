@@ -334,3 +334,41 @@
 
 /* ---- Chat self-test isolation probe (never shown: the window is hidden in self-test mode) ---- */
 .selftest-holder { position: fixed; left: -10000px; top: 0; width: 40px; height: 40px; overflow: hidden; }
+
+/* H3 command records */
+.command-steps > summary, .command-step > summary {
+  cursor: pointer;
+  padding: var(--space-2, 8px);
+  overflow-wrap: anywhere;
+}
+.command-step {
+  margin-inline: var(--space-2, 8px);
+  padding-block: 4px;
+}
+.command-step > :not(summary) {
+  margin-inline: var(--space-2, 8px);
+}
+.command-output {
+  max-height: 18rem;
+  overflow: auto;
+  padding: 8px;
+}
+.command-output pre {
+  margin: 4px 0 12px;
+  font-family: var(--font-mono, monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.command-rule-form:not([hidden]) {
+  display: grid;
+  gap: 8px;
+  margin-block: 12px;
+}
+.command-rule-form label > :is(input, select) {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+}
+.command-rule-form button {
+  justify-self: start;
+}

@@ -127,7 +127,7 @@ fn unknown_tools_are_denied_whatever_their_name() {
     let st = state(ProfileId::Coding);
     let mut names: Vec<String> = [
         "write_file",
-        "run_command",
+        "run_commands",
         "shell",
         "fetch",
         "web_search",
@@ -321,23 +321,26 @@ fn limits_and_offers_are_checked_first() {
 }
 
 #[test]
-fn execute_and_web_exist_as_types_but_nothing_grants_them_yet_and_only_coding_writes() {
+fn coding_profiles_grant_write_coding_grants_execute_and_web_is_unavailable() {
     for c in ALL_CAPABILITIES {
         assert_eq!(Capability::parse(c.id()), Some(c));
     }
     assert!(Capability::Read.available().is_ok());
     // H2: Write exists, and only the Coding profiles grant it.
     assert!(Capability::Write.available().is_ok());
-    for c in [Capability::Execute, Capability::Network] {
-        assert!(c.available().is_err(), "{c:?}");
-    }
+    assert!(Capability::Execute.available().is_ok());
+    assert!(Capability::Network.available().is_err());
     for p in ALL_PROFILES {
         assert_eq!(
             p.grants_capability(Capability::Write),
             matches!(p, ProfileId::Coding | ProfileId::CodingWeb),
             "{p:?}"
         );
-        assert!(!p.grants_capability(Capability::Execute), "{p:?}");
+        assert_eq!(
+            p.grants_capability(Capability::Execute),
+            p == ProfileId::Coding,
+            "{p:?}"
+        );
         assert_eq!(ProfileId::parse(p.id()), Some(p));
     }
     // The web profiles can't be chosen, and say why.
