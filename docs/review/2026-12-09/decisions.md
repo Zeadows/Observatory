@@ -206,3 +206,8 @@ apart.
     used only through `Prism.tokenize` (no HTML output, no plugins). **Mermaid** not now: 12.4.1
     is about 131 MB unpacked (the shipped bundle is several MB) and renders SVG markup, so it is
     deferred until diagram replies are common.
+  - Appearance editing is visual (owner, 2026-12-10): an "Edit appearance" mode on the live app.
+    Hovering outlines an area (sidebar, messages, composer, header, Monitor strip); clicking it
+    opens a small panel with only that area's colours, sizes and spacing; changes show
+    instantly, with undo/redo, Cancel/Save as a theme. Built on the same design tokens (each
+    area lists the tokens it uses), so it stays bounded: no free drag-and-drop.
