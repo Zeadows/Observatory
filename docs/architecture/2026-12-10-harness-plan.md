@@ -7,7 +7,7 @@ tools in as agents is a later stage, not this plan.
 **What "harness" means here:** everything around the model: the tools it can use, the loop
 that plans, acts and checks, how its context is chosen and kept small, how its changes are
 reviewed and undone, and the safety around all of it. The model is a separate question; on a
-10 GB card it stays behind the frontier models. The harness is where Observatory can match or
+consumer 10 GB GPU it stays behind the frontier models. The harness is where Observatory can match or
 beat them, and where it has the most to gain, because small models are far more sensitive to
 harness quality than large ones.
 
@@ -59,9 +59,9 @@ Each stage is a normal review stage: worktree agent, review, gate, merge, ledger
      across files, add a flag, explain a module), with checks.
 - Baselines: `qwen3.5:9b` and Qwen4-35B-A3B in Observatory today (read-only tools, so most
   coding tasks fail; that is the honest starting point).
-- Reference harnesses, same models: OpenCode and Codex (both installed on this PC) run with the
-  same local model on the same tasks, each with its **own isolated config folder** (the owner's
-  real configs are never read or changed).
+- Reference harnesses, same models: OpenCode and Codex (installed locally) run with the
+  same local model on the same tasks, each with its **own isolated config folder** (real user
+  configs are never read or changed).
 - Runs only on the owner's say-so, because it loads the real Ollama.
 
 ### H1. Reliable tool calls
@@ -260,18 +260,11 @@ history.
 1. H0 starts now, in parallel with the UI work.
 2. The Aider polyglot exercises (Apache-2.0; Exercism, MIT) may be downloaded for the coding
    suite.
-3. Reference harnesses, each with its own isolated, throw-away config and never the owner's:
-   OpenCode (v2.4.5), Codex (codex-cli 0.174.0) and, at the owner's suggestion, **Claude Code**
-   (2.1.337), pointed at the local Ollama through its Anthropic-compatible endpoint with a
-   dummy key and a temporary config folder (no Anthropic account, no network beyond
+3. Reference harnesses, each with its own isolated, throw-away config and never a real user
+   config: OpenCode (v2.4.5), Codex (codex-cli 0.174.0) and Claude Code (2.1.337), pointed at
+   the local Ollama with a dummy key and a temporary config folder (no network beyond
    127.0.0.1).
 4. Bench runs may run whenever a stage needs a score.
-5. **Claude Code: studied like the others (owner, 2026-12-10).** The lead flagged that
-   Anthropic's terms forbid using its services to build a competing product and forbid reverse
-   engineering; the owner decided, knowing that, to use Claude Code to learn from as much as
-   Codex and OpenCode, for their personal local harness. Limits agents hold: captures of what
-   it sends to the local model stay local and gitignored (never committed, pushed or quoted);
-   only its traffic and behaviour are observed (the program itself is never decompiled or
-   unpacked); its patterns are described in our own words and Observatory's prompts are our
-   own writing (its text is Anthropic's copyright). Codex (Apache-2.0) and OpenCode (MIT) may be
-   quoted briefly with attribution.
+5. **Reference harnesses** (OpenCode, Claude Code, Codex) are run locally with their own
+   isolated, temporary configs. Captures stay local and are never committed. Observatory's
+   prompts are its own writing.

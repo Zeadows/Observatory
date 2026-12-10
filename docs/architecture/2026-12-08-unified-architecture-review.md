@@ -7,7 +7,7 @@ boundary has been added.*
 
 ## 1. Question
 
-Observatory (native Rust/egui) and LOCAL (`S:\AI\LOCAL`, Node + plain-JS browser chat) are to
+Observatory (native Rust/egui) and LOCAL (Node + plain-JS browser chat) are to
 become **one** desktop application covering chat, models, monitoring, agents, creative tools,
 sessions/memory, experiments/traces, model introspection and unified settings. Which
 architecture best serves the *finished* product?
@@ -19,7 +19,7 @@ architecture best serves the *finished* product?
 
 ## 2. Evidence: what exists today
 
-### Observatory (`S:\AI\Observatory\rust-observatory`)
+### Observatory (this repository)
 
 **Size:** ~2,000 lines of Rust in `src/` and ~1,600 lines of tests (54 tests, all passing,
 fmt/clippy clean).
@@ -39,7 +39,7 @@ fmt/clippy clean).
 
 **Dependencies:** eframe 0.33.3 and sysinfo 0.37.2, all permissive. No network code.
 
-### LOCAL (`S:\AI\LOCAL`)
+### LOCAL
 
 Full inventory by a read-only review agent. I spot-checked the key claims against the code:
 `app/package.json`, `server/security.js:30-100` and `public/js/api.js:40-80`. LOCAL is not
@@ -205,7 +205,7 @@ neither.
 | Processes, ports, service discovery | — | **New** | Roadmap M2/M3 |
 | Saved history, timeline, alerts | — | **New** | Needs the storage decision |
 | Agents/subagents, workflows, traces | — | **New** | Builds on the ported tool loop and permissions |
-| Image/video/audio generation | — | **New** | ComfyUI first (it lives in `S:\AI\ComfyUI`); voice is currently forbidden by LOCAL's SAFETY-RULES |
+| Image/video/audio generation | — | **New** | ComfyUI first; voice is currently forbidden by LOCAL's SAFETY-RULES |
 | Memory, prompt library, context management | partly LOCAL | **New** + reuse of the context meter | |
 | Model introspection / activation visualisation | — | **New, research** | Ollama exposes no activations. Needs llama.cpp eval callbacks or a separate inference path; feasibility spike first |
 
@@ -299,8 +299,8 @@ reusable as the shell's starting markup.
    separate kinds; Observatory owns the thread record and event model; ACP v1 over stdio is
    the external-harness boundary; no stored third-party credentials.
 9. **Location:** build the unified app in this repository (recommended; history and tests
-   carry over) and keep `S:\AI\LOCAL` untouched until it is retired. LOCAL is not under git:
-   consider taking a zip snapshot of `S:\AI\LOCAL\app` now.
+   carry over) and keep LOCAL's own folder untouched until it is retired. LOCAL is not under
+   git: consider taking a zip snapshot of its app folder now.
 
 ## Sources
 

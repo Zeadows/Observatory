@@ -12,7 +12,7 @@ hardware, the model runtimes, the agents and harnesses doing work, creative tool
 supporting services, and the history of all of it.
 
 Since 2026-12-08 this explicitly includes absorbing the owner's separate web chat dashboard
-(`S:\AI\LOCAL`, "My Local AI"). Its accepted chat experience, safety rules and design work
+(LOCAL, "My Local AI"). Its accepted chat experience, safety rules and design work
 become part of Observatory rather than a second product. The finished app provides: a
 complete conversational interface; local model discovery, configuration and management;
 hardware and inference monitoring; agents, subagents, tools and workflows; image, video,

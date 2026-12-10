@@ -5,8 +5,8 @@ This was measurement and code reading only. No repo files changed apart from thi
 
 ## Method
 
-**Machine.** AMD Ryzen 7 5800X3D (8 cores, 16 threads), 31.9 GiB RAM, RTX 3080 10 GiB, NVMe SSDs
-(Samsung 970 EVO Plus, Crucial T500), Windows 11 Pro 10.0.26300. The scratch data was on C:.
+**Machine.** A desktop with a 10 GB consumer GPU, NVMe SSDs and Windows 11 Pro. The scratch
+data was on the system drive.
 Windows Defender was on, as in normal use. No other heavy load was running.
 
 **Storage benchmarks.** I wrote a separate cargo project in the scratch dir
@@ -450,8 +450,7 @@ cap and a retention setting with a visible default and a reset (principle 10).
 
 ## Scratch artefacts (not in the repo)
 
-These are under
-`C:\Users\samue\AppData\Local\Temp\claude\84d1db84f94f8e98\d4024add-0ff4-46b1-8ddc-c1b1d3661272\scratchpad\perf-review\`:
+These are in the reviewing agent's scratch folder, under `perf-review\`:
 - `bench\` (the Rust bench)
 - `js\mock-perf.js`, `js\probe.js` and `js\cdp.mjs` (the headless render probe)
 - `js\md.mjs` (the streaming parse cost)

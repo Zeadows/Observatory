@@ -192,7 +192,7 @@ test('error text: the \\\\?\\ long-path prefix is stripped before folders are al
 });
 
 test('error text: profile folders are aliased as in the log (D19)', () => {
-  assert.equal(aliasPaths('C:\\Users\\samue\\AppData\\Roaming\\com.zead.observatory\\chats'), '%APPDATA%\\com.zead.observatory\\chats');
+  assert.equal(aliasPaths('C:\\Users\\alex\\AppData\\Roaming\\com.zead.observatory\\chats'), '%APPDATA%\\com.zead.observatory\\chats');
   assert.equal(aliasPaths('c:/users/Some One/AppData/Local/Temp/x'), '%TEMP%/x');
   assert.equal(aliasPaths('Missing: C:\\Users\\zed is gone'), 'Missing: %USERPROFILE% is gone');
   assert.equal(aliasPaths('D:\\Users\\zed\\Documents\\notes.txt'), '%USERPROFILE%\\Documents\\notes.txt');

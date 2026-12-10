@@ -9,7 +9,7 @@ Detailed clean-room specs for phases 2–5: `research/2026-12-09-harness-pattern
 Approved: the unified architecture and migration roadmap; **Tauri 2, vanilla JavaScript (no
 build step), Rust backend, localhost-only Ollama, read-only GPU telemetry**, subject to the
 existing safety rules and prototype verification. Both original apps stay preserved
-(`master` for the egui app; `S:\AI\LOCAL` is never modified), every milestone gets a
+(`master` for the egui app; LOCAL's folder is never modified), every milestone gets a
 rollback tag, and every milestone is verified.
 
 ## 2. Phase 0 spike: verified

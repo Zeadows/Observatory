@@ -22,7 +22,7 @@ F1 is confirmed. The installed Ollama **silently truncates** an over-long prompt
 
 ## Method
 
-- One Python script (`C:\Users\samue\AppData\Local\Temp\claude\84d1db84f94f8e98\d4024add-0ff4-46b1-8ddc-c1b1d3661272\scratchpad\d14\run.py`) using `urllib`, `stream:false`, `temperature:0`, `num_predict:40`.
+- One Python script (`d14\run.py` in the agent's scratch folder, not in the repo) using `urllib`, `stream:false`, `temperature:0`, `num_predict:40`.
 - Prompt: `FIRST-MARKER: ZEBRA-7391. Remember it.`, then numbered lines `Fact 0001: the marker word is ALPHA-0001.`, then a question asking for the FIRST-MARKER. The marker is at the very start, so a drop of the beginning shows as "not recalled".
 - Size was tuned from one calibration request: about 14 tokens per fact line, plus about 30 fixed. Percentages below use Ollama's own `prompt_eval_count` where the prompt was not truncated. For truncated rows the real prompt size is not reported by the success reply, so it is **estimated** from the linear fit (about 14 tokens per fact line; the `truncate:false` refusal gave 2434 for the 170-line prompt, which fits).
 - 10 chat requests in total. No `/api/pull`, `push`, `create`, `copy` or `delete`. No personal data. The repo source was not touched.
