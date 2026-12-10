@@ -6,14 +6,19 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 ## Unreleased
 
 **In progress**
-- H2: write, edit and undo (file-writing tools, checkpoints with one-click undo, a diff view
-  and approval), measured on the bench.
+- H3: running commands (next).
 
 **Planned**
 - Harness stages H3–H8: running commands, the agent
   loop, context engine, model routing, project memory, web search and MCP.
 
 **Done since 0.2.0**
+- H2 (2026-12-10): the model can write, edit, move and delete files in your allowed folders.
+  Every change is snapshotted first and can be undone per step or per reply (undo refuses if
+  you've changed the file since); the ask card shows the exact diff; default is ask before each
+  edit, and move, delete and full overwrites always ask. Each reply lists its changes. Bench:
+  project tasks 9 to 17 of 20 (9B) and 10 to 20 of 20 (Qwen4); coding still behind until H3.
+  Results: `docs/bench/2026-12-10-h2.md`.
 - H1 (2026-12-10): reliable tool calls. Calls are checked, and the model gets a one-line
   correction instead of a failure; repeated calls are stopped; each model has its own tool profile
   (lookup budget, thinking); new Tool use card in Settings › Generation. Bench (9B): tool tasks
