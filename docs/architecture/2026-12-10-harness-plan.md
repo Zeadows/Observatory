@@ -210,8 +210,10 @@ search, a shortcuts list and Ctrl+K exist; an app menu and transcript detail lev
 - **Settings grouped with dividers:** a "Your setup" group (custom instructions, memory, the
   settings file) above the feature groups.
 
-Third set: effort and permission modes. These are proposed by the lead and still need the owner's
-yes.
+Third set: effort and permission modes. **Superseded by the owner's decision.** Effort is Low,
+Medium and High, and permissions get all five Claude Code modes. The design is in
+`2026-12-10-effort-and-permissions.md`. The text below is the earlier proposal, kept for
+history.
 
 - **Effort (with H4, tuned in H6).** One control with four levels: Low, Medium (recommended),
   High and Max. Each level is a bundle of harness settings shown in plain words, because local
