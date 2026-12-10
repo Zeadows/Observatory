@@ -867,6 +867,25 @@ pub struct TaskCtx<'a> {
     pub store: &'a CheckpointStore,
     pub chat: &'a str,
     pub task: &'a str,
+    pub cancel: Option<&'a observatory_ollama::CancelToken>,
+}
+
+impl TaskCtx<'_> {
+    fn check_stop(&self) -> Result<(), String> {
+        if self
+            .cancel
+            .is_some_and(observatory_ollama::CancelToken::is_cancelled)
+        {
+            Err("The reply stopped before applying the change.".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn check_checkpointed_stop(&self, step: u32) -> Result<(), String> {
+        self.check_stop()
+            .inspect_err(|_| self.store.cancel_step(self.task, step))
+    }
 }
 
 /// What [`apply`] did: the checkpoint steps recorded (made), and the error if it stopped early
@@ -899,6 +918,10 @@ fn new_step(tool: &str, kind: StepKind, path: &Path, root: &Path) -> Step {
 /// folders the permission engine just allowed the call in.
 pub fn apply(plan: &Plan, folders: &[String], ctx: &TaskCtx) -> Applied {
     let mut done = Applied::default();
+    if let Err(error) = ctx.check_stop() {
+        done.error = Some(error);
+        return done;
+    }
     let result = match &plan.action {
         Action::Modify {
             place,
@@ -996,6 +1019,7 @@ fn apply_modify(
     let n = ctx
         .store
         .begin_write(ctx.chat, ctx.task, step, Some(&current), new)?;
+    ctx.check_checkpointed_stop(n)?;
     if let Err(e) = fsops::rewrite(&mut opened, new) {
         done.steps.push(n);
         return Err(format!(
@@ -1043,6 +1067,7 @@ fn apply_new(
         let step = new_step(&plan.tool, StepKind::Mkdir, &path, &place.root);
         let n = ctx.store.begin_step(ctx.chat, ctx.task, step, None)?;
         let parent = held.last().expect("the base folder is held");
+        ctx.check_checkpointed_stop(n)?;
         if let Err(e) = fsops::create_dir_at(parent, &cur_path, name) {
             ctx.store.cancel_step(ctx.task, n);
             return Err(format!("Could not create {}: {e}", path.display()));
@@ -1064,6 +1089,7 @@ fn apply_new(
         .store
         .begin_write(ctx.chat, ctx.task, step, None, bytes)?;
     let parent = held.last().expect("the base folder is held");
+    ctx.check_checkpointed_stop(n)?;
     let mut opened = match fsops::create_file_at(parent, &cur_path, name) {
         Ok(o) => o,
         Err(e) => {
@@ -1163,6 +1189,7 @@ fn apply_delete(
                 return Err(changed_meanwhile(&place.abs));
             }
         }
+        ctx.check_stop()?;
         fsops::remove_checked(&parent, &name, source)
             .map_err(|e| format!("Could not delete {}: {e}", place.abs.display()))
     })();
@@ -1212,6 +1239,7 @@ fn apply_move(
                 return Err(changed_meanwhile(&from.abs));
             }
         }
+        ctx.check_stop()?;
         fsops::rename_at(&from_parent, &name, &source, &to_parent, &to.base, to_name).map_err(|e| {
             format!(
                 "Could not move {} to {}: {e}",

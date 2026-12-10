@@ -46,6 +46,7 @@ impl Ws {
             store: &self.store,
             chat: CHAT,
             task: TASK,
+            cancel: None,
         }
     }
 

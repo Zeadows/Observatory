@@ -664,6 +664,59 @@ fn lookups_per_reply_are_limited_then_it_must_answer_without_tools() {
 }
 
 #[test]
+fn h4_stop_during_automatic_edit_preparation_keeps_file_untouched() {
+    let p = project();
+    let file = p.proj.join("README.md");
+    fs::write(&file, "before").unwrap();
+    let fake = tool_model(|_, stream| {
+        stream_lines(
+            stream,
+            &[tool_call_line(
+                "edit_file",
+                json!({
+                    "path": "README.md", "old_text": "before", "new_text": "after"
+                }),
+            )],
+        );
+    });
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 4);
+    svc.settings_store()
+        .update(|s| s.set("permissionMode", "accept-edits"))
+        .unwrap();
+    let stop_service = Arc::clone(&svc);
+    let (tx, rx) = mpsc::channel();
+    let mut chat = String::new();
+    svc.send(
+        None,
+        "Edit the readme",
+        "qwen3:8b",
+        Box::new(move |event| {
+            if event["type"] == "start" {
+                chat = event["chat"]["id"].as_str().unwrap().to_owned();
+            }
+            if event["type"] == "agent_phase" && event["phase"] == "act" {
+                let service = Arc::clone(&stop_service);
+                let chat = chat.clone();
+                crate::dev::policy::AFTER_RESOLVE.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || assert!(service.stop(&chat))));
+                });
+            }
+            let _ = tx.send(event);
+        }),
+    )
+    .unwrap();
+
+    let events = until_saved(&rx);
+    let message = &events.last().unwrap()["message"];
+    assert_eq!(message["stopped"], true);
+    assert_eq!(message["agent"]["stop"], "stopped");
+    assert_eq!(message["lookups"][0]["change"]["applied"], false);
+    assert_eq!(fs::read_to_string(file).unwrap(), "before");
+}
+
+#[test]
 fn a_tool_call_after_the_limit_is_told_to_answer_and_never_run() {
     let p = project();
     // The model keeps asking for lookups, even when no tools are offered.

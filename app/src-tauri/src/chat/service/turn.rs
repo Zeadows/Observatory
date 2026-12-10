@@ -543,6 +543,10 @@ impl ChatService {
             let skill_offered = offered.iter().any(|n| n == LOAD_SKILL);
             let changes_were_open = changes_used < max_changes;
             for (index, (name, args)) in calls.iter().enumerate() {
+                if cancel.is_cancelled() {
+                    stopped = true;
+                    break;
+                }
                 let limits = limits_json(
                     lookups.len() - changes_used - command_steps,
                     max_lookups,

@@ -312,6 +312,7 @@ impl ChatService {
                 store: &self.checkpoints,
                 chat: &run.chat_id,
                 task: &run.assistant_id,
+                cancel: Some(cancel),
             },
         );
         change["task"] = Value::from(run.assistant_id.as_str());
