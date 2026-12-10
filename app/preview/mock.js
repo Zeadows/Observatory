@@ -85,6 +85,11 @@
 //   'cancelled'   with 'imported': the import report of a cancelled run
 //   'shortcuts'  open the palette, pick "Keyboard shortcuts"
 //   'unload'   on the Monitor: press Unload on the first loaded model (the confirmation)
+// S10 (Monitor while chatting, model facts on Generation):
+//   'strip'    the Monitor strip is on (route chat; with 'send' it shows the reply's speed)
+//   'popout'   render the pop-out Monitor window's page instead of the app ('ontop': kept on top)
+//   Settings › Generation always shows the model's facts under the context control; with
+//   'changed' the 16,384-token context is past what fits on the mock's 10 GiB card.
 // S1a (storage integrity):
 //   'readonly' with 'open': the newest chat was saved by a newer version (banner, composer off)
 //   'setfile'  Settings: settings.json was damaged and a copy was set aside (with 'sdata': the
@@ -255,6 +260,7 @@
       sendKey: has('ctrlenter') ? 'ctrl-enter' : 'enter',
       composerHint: !has('nohint'),
       sideChat: 'remember',
+      monitorStrip: has('strip'), // S10
     },
     // S8a
     localAi: { startOnOpen: false, stopOnClose: true, allowUnsigned: false },
@@ -296,6 +302,8 @@
     { name: 'qwen3:8b', size: 6.1e9, sizeVram: 6.1e9, contextLength: 8192, expiresAt: iso(now + 4 * 60e3) },
     { name: 'llama3.2:3b', size: 2.9e9, sizeVram: 2.2e9, contextLength: 4096, expiresAt: iso(now + 2 * 60e3 + 25e3) },
   ];
+  // S10: the pop-out Monitor's status (monitor_window_*); 'ontop' keeps it on top.
+  const popout = { open: has('popout'), alwaysOnTop: has('ontop'), remembered: has('ontop') };
   // ---- skills and Developer mode (skills_* / dev_*) ----
   const CORE_TEXT = '# CORE\n\nWork carefully and say what you did not check.\nAnswer in plain words. Ask when a request is unclear.\nNever invent file contents: read them first.';
   const skillFiles = [
@@ -939,6 +947,11 @@
         loadedModels = loadedModels.filter((m) => m.name !== a.name);
         return true;
       case 'open_external': return null;
+      // ---- S10: the pop-out Monitor window ----
+      case 'monitor_window_status': return { ...popout };
+      case 'monitor_window_open': popout.open = true; return { ...popout };
+      case 'monitor_window_set_on_top': popout.alwaysOnTop = Boolean(a.on); return { ...popout };
+      case 'monitor_window_reset': popout.alwaysOnTop = false; popout.remembered = false; return { ...popout };
       case 'open_folder': return null; // the core opens Explorer; nothing to show in the preview
       case 'selftest_mode': return { enabled: false, chat: false, prompt: null, model: null };
       case 'startup_status': return startupStatus();
@@ -1602,8 +1615,19 @@
         : window.__CHAT_MOCK__.invoke(cmd, args),
       Channel: window.__CHAT_MOCK__.Channel,
     },
-    event: { listen: async () => () => {} },
+    event: {
+      // S10: the pop-out gets the last reply's speed from the main window ('monitor-speed').
+      listen: async (name, fn) => {
+        if (name === 'monitor-speed' && FLAGS.includes('popout')) {
+          setTimeout(() => fn({ payload: { model: 'qwen3:8b', tokensPerSec: 41.7, live: false, exact: true, at: Date.now() - 90e3 } }), 10);
+        }
+        return () => {};
+      },
+      emitTo: async () => {},
+    },
   };
+  // S10: 'popout' renders the pop-out Monitor window's page (index.html?view=monitor).
+  if (FLAGS.includes('popout')) window.__MOCK_SEARCH__ = '?view=monitor';
   window.__CHAT_MOCK__.autoplay();
   if (FLAGS.includes('hover')) {
     // After the first history render, point at ~38 % across the CPU chart.

@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "monitor-window",
+  "description": "S10: the pop-out Monitor window only. It may listen to events (the telemetry samples the Monitor page already gets) and call six commands: the latest sample and its history, the models Ollama has loaded (read-only, /api/ps), the page-error log line, and its own status and always-on-top switch. Nothing else: no emitting, no settings, chats, files, folders, uploads, Ollama changes or window commands, and no dialog, fs, shell, http or updater permission.",
+  "windows": ["monitor"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-telemetry-snapshot",
+    "allow-telemetry-history",
+    "allow-models-loaded",
+    "allow-log-ui-error",
+    "allow-monitor-window-status",
+    "allow-monitor-window-set-on-top"
+  ]
+}

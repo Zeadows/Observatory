@@ -109,6 +109,12 @@ const COMMANDS: &[&str] = &[
     "updates_download",
     "updates_cancel",
     "updates_install",
+    // S10: the pop-out Monitor window (the window itself gets only status and on-top, through
+    // capabilities/monitor-window.json)
+    "monitor_window_open",
+    "monitor_window_status",
+    "monitor_window_set_on_top",
+    "monitor_window_reset",
 ];
 
 /// Copies the page (`app/ui`) into `gen/ui`, leaving out `app/ui/tests`, so the tests and their

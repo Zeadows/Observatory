@@ -70,7 +70,7 @@ fn defaults_are_locals() {
     assert_eq!(s["localDataFolder"], "");
     assert_eq!(
         s["interface"],
-        json!({"textSize": "default", "density": "comfortable", "sendKey": "enter", "sideChat": "remember", "composerHint": true})
+        json!({"textSize": "default", "density": "comfortable", "sendKey": "enter", "sideChat": "remember", "composerHint": true, "monitorStrip": false})
     );
     assert_eq!(
         switches(&s["localAi"]),
@@ -225,7 +225,7 @@ fn interface_choices_and_ask_before_lookup_are_checked_and_merged() {
         .unwrap();
     assert_eq!(
         s["interface"],
-        json!({"textSize": "large", "density": "compact", "sendKey": "ctrl-enter", "sideChat": "remember", "composerHint": false})
+        json!({"textSize": "large", "density": "compact", "sendKey": "ctrl-enter", "sideChat": "remember", "composerHint": false, "monitorStrip": false})
     );
     for (body, message) in [
         (
@@ -259,6 +259,38 @@ fn interface_choices_and_ask_before_lookup_are_checked_and_merged() {
     // On disk the file stays LOCAL's ten keys first, then these.
     let text = std::fs::read_to_string(dir.0.join("settings.json")).unwrap();
     assert!(text.find("\"skills\"").unwrap() < text.find("\"askBeforeLookup\"").unwrap());
+}
+
+/// S10: the Monitor strip switch is saved and merged like the other interface choices, and
+/// the pop-out window's state is the core's own (the page can't write it).
+#[test]
+fn s10_the_monitor_strip_is_a_checked_interface_switch() {
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let s = svc
+        .save(&json!({"interface": {"monitorStrip": true}}))
+        .unwrap();
+    assert_eq!(s["interface"]["monitorStrip"], true);
+    assert_eq!(s["interface"]["sendKey"], "enter", "other keys kept");
+    assert_eq!(
+        err(svc.save(&json!({"interface": {"monitorStrip": "on"}}))),
+        "Monitor strip on Chat must be true or false"
+    );
+    assert_eq!(svc.get().unwrap()["interface"]["monitorStrip"], true);
+    let s = svc
+        .save(&json!({"interface": {"monitorStrip": false}}))
+        .unwrap();
+    assert_eq!(
+        s["interface"]["monitorStrip"], false,
+        "reset to the default"
+    );
+    assert_eq!(
+        err(svc.save(&json!({"monitorWindow": {"alwaysOnTop": true}}))),
+        err(svc.save(&json!({"someOtherKey": 1}))).replace("someOtherKey", "monitorWindow"),
+        "refused like any key the page may not write"
+    );
+    assert!(svc.get().unwrap().get("monitorWindow").is_none());
 }
 
 #[test]

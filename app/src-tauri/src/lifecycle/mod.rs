@@ -33,8 +33,13 @@ pub fn install_early_panic_hook() {
 /// hidden or minimised, and resumes it when the window can be seen again (report 04 F6).
 /// Called on the window's resize, focus and move events: Windows reports minimise and restore
 /// as a resize. The self-tests keep their hidden window sampling.
-pub fn window_visibility_changed<R: Runtime>(window: &Window<R>) {
-    if window.label() != "main" {
+///
+/// S10: while the pop-out Monitor is open and can be seen, telemetry keeps running even with
+/// the main window minimised (`monitor_window::telemetry_should_run`); its events (and its
+/// closing, `closing: true`) are handled here too. Without a pop-out nothing changed.
+pub fn window_visibility_changed<R: Runtime>(window: &Window<R>, closing: bool) {
+    let label = window.label();
+    if label != "main" && label != crate::monitor_window::LABEL {
         return;
     }
     if window
@@ -46,7 +51,16 @@ pub fn window_visibility_changed<R: Runtime>(window: &Window<R>) {
     let Some(bridge) = window.try_state::<TelemetryBridge>() else {
         return;
     };
-    let seen = window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
+    let seen_now = |w: &tauri::WebviewWindow<R>| {
+        w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false)
+    };
+    let app = window.app_handle();
+    let main_seen = app.get_webview_window("main").is_some_and(|w| seen_now(&w));
+    let monitor_seen = !(closing && label == crate::monitor_window::LABEL)
+        && app
+            .get_webview_window(crate::monitor_window::LABEL)
+            .is_some_and(|w| seen_now(&w));
+    let seen = crate::monitor_window::telemetry_should_run(main_seen, monitor_seen);
     if bridge.set_paused(!seen) {
         applog::info(if seen {
             "telemetry: resumed (window shown)"

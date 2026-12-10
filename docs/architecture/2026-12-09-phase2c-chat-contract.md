@@ -1358,3 +1358,89 @@ request at all (test `off_makes_no_request_at_all`).
 - Every setting has its default and Reset: the update mode (Check and ask) and Allow an unsigned
   Ollama (Off; its Reset uses `local_ai_allow_unsigned`).
 
+## Stage S10: the Monitor while chatting, model facts on Generation (added 2026-12-10)
+
+Rust: `app/src-tauri/src/monitor_window/` (`mod.rs` rules and saved state, `bridge.rs` the
+window and commands), `lifecycle/mod.rs` (telemetry pause), `settings/service.rs`,
+`crates/observatory-chats/src/settings.rs`. Capability: `capabilities/monitor-window.json`.
+Page: `js/popout.js`, `js/monitorstrip.js`, `js/monitorstripfmt.js`, `js/monitorwindow.js`,
+`js/genspeed.js`, `js/pages/loadedsource.js`, `js/settings/genfacts.js`,
+`js/settings/genfactsfmt.js`. No new crates.
+
+### Commands (added; main window, two also for the pop-out)
+
+| Command | Args | Returns |
+|---|---|---|
+| `monitor_window_open` | — | `Status` (below). Opens the pop-out Monitor, or brings it forward when open |
+| `monitor_window_status` | — | `Status` (also granted to the pop-out) |
+| `monitor_window_set_on_top` | `on: bool` | `Status`; saved, and applied to an open pop-out (also granted to the pop-out) |
+| `monitor_window_reset` | — | `Status`; "always on top" off, size and position forgotten, an open pop-out goes back to 480 × 640 in the middle of its screen |
+
+`Status`: `{ open: bool, alwaysOnTop: bool, remembered: bool }` (`remembered`: a size or
+position is saved). Every change is also emitted as the `monitor-window` event with the same
+shape. Errors are plain words ("Couldn't open the pop-out Monitor. Try again; the log file has
+the details."); the cause goes to the log under the D19 rules.
+
+### The pop-out window
+
+- Label `monitor`, page `index.html?view=monitor` (the same page and code as the main window;
+  `?view=monitor` switches it to the compact Monitor), title "Observatory Monitor", 480 × 640 by
+  default, at least 360 × 300. Built with the worker CSP hook (`worker_csp::apply`), drag and
+  drop off, and the main window's data folder (so the theme and text size it caches match).
+- Its own capability, `monitor-window.json`, for the window `monitor` only:
+  `core:event:allow-listen`, `core:event:allow-unlisten`, `telemetry_snapshot`,
+  `telemetry_history`, `models_loaded`, `log_ui_error`, `monitor_window_status`,
+  `monitor_window_set_on_top`. Nothing else: it cannot emit events, unload a model, open windows
+  or reach chats and settings. `default.json` still applies to `main` only. Test
+  `the_pop_out_monitor_gets_only_its_own_small_capability`.
+- Size and position are saved when it closes (from its last move and resize), and restored
+  only when the saved place is still on a screen; otherwise it opens centred.
+- Closing the main window closes the pop-out. The telemetry sampler runs while either window
+  can be seen (unchanged when there is no pop-out).
+- It can hear the app-wide events the main window hears (`telemetry`, `local-ai`, updates…);
+  it shows only telemetry, loaded models and the speed.
+
+### Events (added)
+
+- `monitor-window`: `Status`, from the core on every change (open, close, on-top, reset).
+- `monitor-speed`: from the main window to the pop-out only (`emitTo('monitor', …)`, covered by
+  the main window's existing `core:event:default`): `{ model, tokensPerSec, live, exact, at }` or
+  `null`. Sent when the speed changes (at most twice a second) and every 3 s while the pop-out
+  is open. The pop-out ignores anything that isn't this shape.
+
+### Settings keys (added)
+
+- `interface.monitorStrip` (bool, default false): the Monitor strip on Chat. Saved by
+  `settings_save` like the other interface switches.
+- `monitorWindow: { alwaysOnTop: bool, x, y, width, height }` (numbers or null; core only):
+  written by the commands above, never by `settings_save` (refused as an unknown key), cleaned on
+  read (whole numbers, at most 100000).
+
+### UI rules (added)
+
+- The strip sits under the chat header, above the messages; it covers neither the messages nor
+  the message box. It shows GPU use, VRAM used / total, the loaded model(s) (first name and +N;
+  each one in the tooltip) and the reply speed: "≈ 38 tok/s" while a reply is written (counted
+  from the streamed pieces), "42 tok/s last" after (Ollama's own figure when it gives one),
+  "— tok/s" before any reply. Missing data is "—", never 0. It is a labelled group, not a live
+  region, and nothing in it moves. It has Pop out and Hide buttons; Hide turns the setting off
+  and says where to turn it back on. Also Ctrl+K: "Monitor: pop out into its own window" and
+  "Monitor strip on Chat: show or hide".
+- The strip uses the same telemetry event as the Monitor page (no second sampler) and the same
+  `/api/ps` poll as the Loaded models card (`pages/loadedsource.js`: one poll every 5 s while
+  anything that shows it is on screen and the window is visible).
+- The pop-out shows the strip's model and speed, "Keep on top", Now, Loaded models (no Unload
+  button) and the charts. It follows the main window's theme and text size through shared
+  storage.
+- Settings › Interface: "Monitor while chatting" card, with the strip switch (default Off, Reset)
+  and the Pop-out Monitor row (Open / Bring to front, Keep on top, Reset to "Not on top, default
+  size").
+- Settings › Generation: under "Context window limit", a note on whether the value fits on the
+  graphics card by Observatory's estimate (a plain warning past it), and "About <model>": the
+  Model tab's facts, LOCAL's plan ceiling when there is one, "Fits on the graphics card
+  (estimate)", and "How is this estimated?". The estimate is `chat/fit.js`'s: the model file,
+  the context's memory (from the model's layers and heads, or a rough 128 KiB per token) and
+  0.5 GiB of working room; "fits" within 90 % of the free memory (memory this model already
+  holds counts as free). Without Ollama, a model, a GPU reading or the size, it says why instead
+  of a number.
+
