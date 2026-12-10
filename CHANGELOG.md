@@ -6,16 +6,22 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 ## Unreleased
 
 **In progress**
-- Release 0.3.0.
+- H4: the agent loop, five permission modes, Low/Medium/High effort (next).
 
 **Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
-- H4: the agent loop, five permission modes, Low/Medium/High effort.
 - Models page with an in-app model library (search, "fits my PC", downloads), in parallel with H4.
 - New Library and Labs pages; chat branching, knowledge collections, agent replay, Arena,
   quick-ask hotkey, power and heat in the Monitor; later characters, voice, Workflows.
 - Harness stages H5–H8: context engine, model routing, project memory, web search and MCP.
 
-**Done since 0.2.0**
+## 0.3.0 (2026-12-11)
+
+The model can edit files (with undo) and run commands (with approval), more reliable tool use,
+Appearance settings with a visual editor and app profiles, a new window frame with Snap Layouts,
+the Monitor while you chat, maths and coloured code. Notes: `docs/releases/v0.3.0.md`.
+Published at https://github.com/Zeadows/Observatory-releases/releases/tag/v0.3.0.
+
+**Stages in 0.3.0**
 - H3 (2026-12-11): the model can run programs, such as a project's tests, in your folders.
   - It runs no shell by default, and everything a command starts is stopped with it.
   - Commands get no tokens or keys from your environment.
