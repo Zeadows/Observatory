@@ -134,18 +134,17 @@ pub fn trusted_projects(settings: &Settings) -> Vec<String> {
         .collect()
 }
 
+#[cfg(windows)]
 fn local_project_path(path: &Path) -> bool {
-    if !path.is_absolute() {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-        matches!(path.components().next(), Some(Component::Prefix(prefix))
+    use std::path::{Component, Prefix};
+    path.is_absolute()
+        && matches!(path.components().next(), Some(Component::Prefix(prefix))
             if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
-    }
-    #[cfg(not(windows))]
-    true
+}
+
+#[cfg(not(windows))]
+fn local_project_path(path: &Path) -> bool {
+    path.is_absolute()
 }
 
 fn trust_parts(entry: &str) -> (Option<&str>, &str) {
