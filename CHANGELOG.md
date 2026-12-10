@@ -6,12 +6,15 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 ## Unreleased
 
 **In progress**
+- S12a: UI shell: one top bar with the window buttons (Snap Layouts kept), one sidebar,
+  controls in the message box, one status chip, chat width, side chat closed by default, a
+  centred new-chat screen, a quieter look.
 - H0: Observatory Bench, which scores the agent harness against OpenCode, Codex and Claude
   Code running the same local models (`docs/architecture/2026-12-10-harness-plan.md`).
 
 **Planned**
-- UI stage: one top bar with the window buttons, one sidebar, controls in the message box, one
-  status chip, reading width, visual appearance editing, app profiles.
+- S12b: Settings › Appearance (presets, colours, themes as files, text and layout choices,
+  custom CSS), the visual "Edit appearance" mode, and app profiles.
 - Harness stages H1–H8: reliable tool calls, write/edit/undo, running commands, the agent
   loop, context engine, model routing, project memory, web search and MCP.
 
