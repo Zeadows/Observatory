@@ -5,8 +5,15 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+**Merged**
+- H4 (2026-12-11): the agent works in steps until a job is done. Five permission modes (Manual,
+  the default; Accept edits; Plan; Auto; Bypass) and Low, Medium and High effort. Medium and
+  High check their work by running the project's tests. Replies show steps, counts, time and why
+  a run stopped. The bigger test model passed 8 of 8 new agent tasks; the smaller one improved
+  with higher effort.
+
 **In progress**
-- H4: the agent loop, five permission modes, Low/Medium/High effort (next).
+- Going public: last personal values out of the code, then a fresh public repository.
 
 **Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
 - Models page with an in-app model library (search, "fits my PC", downloads), in parallel with H4.

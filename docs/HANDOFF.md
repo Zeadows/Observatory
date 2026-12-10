@@ -1,6 +1,6 @@
 # Handoff — Observatory Rust app
 
-Last updated 2026-12-11 (0.3.0 published; H4 implemented). Active branch `phase0-tauri-spike` (see Branches below; `master` is
+Last updated 2026-12-11 (0.3.0 published; H4 merged, tag `milestone/rev-h4`). Active branch `phase0-tauri-spike` (see Branches below; `master` is
 untouched). Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
 
@@ -31,7 +31,13 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 **Where things stand (2026-12-11).**
 - **0.3.0 is published** (`docs/releases/v0.3.0.md`, tag `v0.3.0` on `08dd64b`). It includes S10, S11, S12a, S12b and H1–H3.
-- **H4 is implemented on `h4-agent`.** Coding replies have an agent loop, five permission
+- **Next:** go public. First remove the last personal values from the code (the LOCAL data
+  folder default in `paths.rs`, the default model in `observatory-chats/src/settings.rs` and
+  `KNOWN_MODELS`, the bench model tags in `bench.py`, sample user paths in tests), keeping
+  existing users' stored values. Then scan for secrets, rename the private repo to
+  `Observatory-archive`, create a fresh public `Observatory` from one clean commit, repoint
+  `origin`. After that: S13 Models page, then S14 (see the roadmap).
+- **H4 is merged** (review fixes included; open items in the ledger and `docs/BACKLOG.md`). Coding replies have an agent loop, five permission
   modes with Manual as the default, and Low, Medium and High effort. The reply shows the
   work and checks attempted. See the [H4 benchmark](bench/2026-12-11-h4.md) and the
   [chat contract](architecture/2026-12-09-phase2c-chat-contract.md#stage-h4--agent-loop-permissions-and-effort).
