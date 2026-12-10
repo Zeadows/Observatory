@@ -9,7 +9,7 @@ IDs (F1…F22) used below.
 `docs/architecture/2026-12-09-phase2c-chat-contract.md`; designs not yet built: web search
 `docs/architecture/2026-12-09-d18-search-design.md`, MCP
 `docs/architecture/2026-12-09-d20-mcp-design.md`; the review programme
-`docs/review/2026-12-09/` (plan, decisions, ledger).
+`docs/review/2026-12-09/` (plan, decisions, ledger); the harness plan `docs/architecture/2026-12-10-harness-plan.md`.
 
 ## Done (audit stages 0–3)
 
