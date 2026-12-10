@@ -578,6 +578,10 @@ fn h4_auto_test_trust_is_project_scoped_and_revocable() {
     use crate::permissions::mode::{Mode, TRUST_KEY};
     let dir = temp();
     let other = temp();
+    std::fs::write(dir.0.join("Cargo.toml"), "").unwrap();
+    let sibling = dir.0.join("sibling");
+    std::fs::create_dir(&sibling).unwrap();
+    std::fs::write(sibling.join("Cargo.toml"), "").unwrap();
     let folders = [dir.0.to_str().unwrap().to_owned()];
     let args = json!({"program": "cargo", "args": ["test", "--offline"], "cwd": "."});
     let plan = Plan::prepare(&folders, &args).unwrap_or_else(|error| panic!("{error}"));
@@ -597,6 +601,23 @@ fn h4_auto_test_trust_is_project_scoped_and_revocable() {
     settings.set(TRUST_KEY, JsonValue::from(json!([dir.0])));
     assert_eq!(auto(&settings).rule, "trustedProject");
     assert_eq!(auto(&settings).decision, Decision::Allow);
+    let nested = Plan::prepare(
+        &folders,
+        &json!({"program": "cargo", "args": ["test", "--offline"], "cwd": sibling}),
+    )
+    .unwrap();
+    assert_eq!(
+        command_verdict(verdict.clone(), &nested, &settings, Mode::Auto).rule,
+        "trustProject"
+    );
+    use crate::permissions::mode::{project_grant, project_is_trusted};
+    settings.set(
+        TRUST_KEY,
+        JsonValue::from(json!([project_grant("cargo", &sibling)])),
+    );
+    assert!(project_is_trusted(&settings, "cargo", &sibling));
+    assert!(!project_is_trusted(&settings, "npm", &sibling));
+    assert!(!project_is_trusted(&settings, "cargo", &dir.0));
     assert_eq!(
         command_verdict(verdict, &plan, &settings, Mode::Plan).decision,
         Decision::Deny
@@ -604,6 +625,7 @@ fn h4_auto_test_trust_is_project_scoped_and_revocable() {
     settings.set(TRUST_KEY, JsonValue::from(json!([])));
     assert!(!crate::permissions::mode::project_is_trusted(
         &settings,
+        "cargo",
         &plan.place.root
     ));
 }

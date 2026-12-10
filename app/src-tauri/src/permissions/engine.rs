@@ -468,8 +468,10 @@ pub fn command_verdict(
             "safeGit",
             "Auto allows this restricted read-only Git command.",
         )
-    } else if mode == Mode::Auto && plan.project_check() {
-        if super::mode::project_is_trusted(settings, &plan.place.root) {
+    } else if mode == Mode::Auto
+        && let Some((runner, project)) = plan.project_check()
+    {
+        if super::mode::project_is_trusted(settings, runner, &project) {
             (
                 Decision::Allow,
                 "trustedProject",

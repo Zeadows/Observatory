@@ -245,7 +245,8 @@ export function buildDevTab(panel, settings, { details }) {
           try { settings.adopt((await settings.api.permissionRevokeTestTrust(project)).settings); }
           catch (err) { toast(errorText(err), { kind: 'error' }); }
         });
-        item.append(el('span', 'set-path', project), revoke);
+        const grant = /^([a-z]+)\|(.+)$/.exec(project);
+        item.append(el('span', 'set-path', grant ? `${grant[2]} (${grant[1]})` : project), revoke);
         return item;
       }));
       if (!projects.length) trustList.append(el('li', 'set-help', 'No trusted projects.'));

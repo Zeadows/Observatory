@@ -116,16 +116,36 @@ pub fn trusted_projects(settings: &Settings) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter_map(JsonValue::as_str)
-        .filter(|p| Path::new(p).is_absolute())
+        .filter(|p| Path::new(trust_parts(p).1).is_absolute())
         .map(str::to_owned)
         .collect()
 }
 
-pub fn project_is_trusted(settings: &Settings, project: &Path) -> bool {
-    let key = crate::dev::policy::key(project);
-    trusted_projects(settings)
-        .iter()
-        .any(|p| crate::dev::policy::key(Path::new(p)) == key)
+fn trust_parts(entry: &str) -> (Option<&str>, &str) {
+    if Path::new(entry).is_absolute() {
+        return (None, entry);
+    }
+    entry
+        .split_once('|')
+        .map_or((None, entry), |(runner, path)| (Some(runner), path))
+}
+
+pub fn project_grant(runner: &str, project: &Path) -> String {
+    format!("{runner}|{}", project.display())
+}
+
+pub fn project_is_trusted(settings: &Settings, runner: &str, project: &Path) -> bool {
+    let Ok(project) = project.canonicalize() else {
+        return false;
+    };
+    let key = crate::dev::policy::key(&project);
+    trusted_projects(settings).iter().any(|entry| {
+        let (saved_runner, path) = trust_parts(entry);
+        saved_runner.is_none_or(|saved| saved == runner)
+            && Path::new(path)
+                .canonicalize()
+                .is_ok_and(|saved| crate::dev::policy::key(&saved) == key)
+    })
 }
 
 #[cfg(test)]

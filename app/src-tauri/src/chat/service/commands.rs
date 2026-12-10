@@ -113,11 +113,15 @@ impl ChatService {
                     folders: verdict.scope.clone(),
                     rule: verdict.rule.into(),
                 };
+                let trust = (scope.rule == "trustProject")
+                    .then(|| plan.project_check())
+                    .flatten();
                 let still_allowed = || {
                     let fresh = decide(Some(&plan)).0;
                     fresh.decision != Decision::Deny
                         && (scope.rule != "trustProject"
-                            || matches!(fresh.rule, "trustProject" | "trustedProject"))
+                            || matches!(fresh.rule, "trustProject" | "trustedProject")
+                                && trust == plan.project_check())
                 };
                 match self.ask_lookup(
                     chat,
@@ -135,7 +139,12 @@ impl ChatService {
                             && still_allowed()
                             && !cancel.is_cancelled() =>
                     {
-                        let project = plan.place.root.to_string_lossy().into_owned();
+                        let Some((runner, project)) = trust else {
+                            verdict.decision = Decision::Deny;
+                            verdict.reason =
+                                "The project changed while approval was pending.".into();
+                            break 'result ("refused", format!("Refused: {}", verdict.reason));
+                        };
                         if let Err(error) = self.settings.update(|s| {
                             use crate::permissions::mode::{self, Mode};
                             if self.permissions.mode_for(Some(chat), s) != Mode::Auto
@@ -143,13 +152,13 @@ impl ChatService {
                                     .permissions
                                     .state_for(Some(chat), Some(s))
                                     .workspace
-                                    .contains(&project)
+                                    .contains(&plan.place.root.to_string_lossy().into_owned())
                             {
                                 return;
                             }
                             let mut projects = mode::trusted_projects(s);
-                            if !mode::project_is_trusted(s, &plan.place.root) {
-                                projects.push(project);
+                            if !mode::project_is_trusted(s, runner, &project) {
+                                projects.push(mode::project_grant(runner, &project));
                                 s.set(mode::TRUST_KEY, JsonValue::from(json!(projects)));
                             }
                         }) {

@@ -255,33 +255,76 @@ impl Plan {
     }
 
     /// Exact offline project tasks. A workspace executable never inherits this trust.
-    pub fn project_check(&self) -> bool {
+    pub fn project_check(&self) -> Option<(&'static str, PathBuf)> {
         if !self.trusted_launcher() {
-            return false;
+            return None;
         }
         let args: Vec<_> = self.args.iter().map(String::as_str).collect();
-        match (safety::name(&self.executable).as_str(), args.as_slice()) {
+        let program = safety::name(&self.executable);
+        let (runner, manifests): (&str, &[&str]) = match (program.as_str(), args.as_slice()) {
             ("cargo", ["test" | "build", "--offline"])
-            | ("cargo", ["test" | "build", "--locked", "--offline"])
-            | ("npm" | "pnpm" | "yarn", ["test"] | ["run", "test" | "build"])
-            | ("pytest", [])
-            | ("node", ["--test"])
-            | ("go", ["test" | "build"] | ["test" | "build", "./..."])
-            | ("dotnet", ["test" | "build", "--no-restore"])
-            | ("gradle", ["--offline", "test" | "build"])
-            | ("mvn", ["-o", "test" | "package"])
-            | ("make", ["test" | "build"]) => true,
-            (program, ["-m", "pytest" | "unittest", ..]) if program.starts_with("python") => {
-                matches!(
-                    args.as_slice(),
-                    ["-m", "pytest"]
-                        | ["-m", "pytest", "-q"]
-                        | ["-m", "pytest", "-q", "-p", "no:cacheprovider"]
-                        | ["-m", "unittest", "discover", "-s", "tests"]
-                )
+            | ("cargo", ["test" | "build", "--locked", "--offline"]) => ("cargo", &["Cargo.toml"]),
+            ("npm", ["test"] | ["run", "test" | "build"]) => ("npm", &["package.json"]),
+            ("pnpm", ["test"] | ["run", "test" | "build"]) => ("pnpm", &["package.json"]),
+            ("yarn", ["test"] | ["run", "test" | "build"]) => ("yarn", &["package.json"]),
+            ("pytest", []) => (
+                "pytest",
+                &["pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini"],
+            ),
+            ("node", ["--test"]) => ("node", &["package.json"]),
+            ("go", ["test" | "build"] | ["test" | "build", "./..."]) => ("go", &["go.mod"]),
+            ("dotnet", ["test" | "build", "--no-restore"]) => ("dotnet", &[]),
+            ("gradle", ["--offline", "test" | "build"]) => {
+                ("gradle", &["settings.gradle", "settings.gradle.kts"])
             }
-            _ => false,
-        }
+            ("mvn", ["-o", "test" | "package"]) => ("mvn", &["pom.xml"]),
+            ("make", ["test" | "build"]) => ("make", &["GNUmakefile", "makefile", "Makefile"]),
+            (
+                program,
+                ["-m", "pytest"]
+                | ["-m", "pytest", "-q"]
+                | ["-m", "pytest", "-q", "-p", "no:cacheprovider"],
+            ) if program.starts_with("python") => (
+                "pytest",
+                &["pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini"],
+            ),
+            (program, ["-m", "unittest", "discover", "-s", "tests"])
+                if program.starts_with("python") =>
+            {
+                ("unittest", &["pyproject.toml", "setup.cfg"])
+            }
+            _ => return None,
+        };
+        // Only grant persistent trust when a project boundary is explicit at the cwd.
+        // Runners that can search above the cwd must never inherit a workspace-root grant.
+        let folders = [self.place.root.to_str()?.to_owned()];
+        let at = &self.place.abs;
+        let is_manifest = |path: &Path| {
+            policy::resolve_allowed(&folders, path.to_str().unwrap_or_default())
+                .ok()
+                .and_then(|place| policy::open_allowed(&place).ok())
+                .is_some_and(|opened| !opened.dir && opened.links == 1)
+        };
+        let found = if runner == "dotnet" {
+            std::fs::read_dir(at)
+                .ok()?
+                .filter_map(Result::ok)
+                .any(|entry| {
+                    entry
+                        .path()
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| {
+                            matches!(ext, "sln" | "slnx" | "csproj" | "fsproj" | "vbproj")
+                        })
+                        && is_manifest(&entry.path())
+                })
+        } else {
+            manifests.iter().any(|name| is_manifest(&at.join(name)))
+        };
+        found
+            .then(|| at.canonicalize().ok().map(|path| (runner, path)))
+            .flatten()
     }
 
     fn trusted_launcher(&self) -> bool {
