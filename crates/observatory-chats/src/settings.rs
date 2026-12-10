@@ -339,6 +339,41 @@ impl Settings {
             "composerHint",
             saved.get("composerHint") != Some(&JsonValue::Bool(false)),
         );
+        // S10: the Monitor strip on the Chat page (a switch, default off).
+        o.insert(
+            "monitorStrip",
+            saved.get("monitorStrip") == Some(&JsonValue::Bool(true)),
+        );
+        o
+    }
+
+    /// S10: the pop-out Monitor window's remembered state, cleaned: `alwaysOnTop` (default
+    /// off) and its last position and size (`x`, `y` in physical pixels, `width`, `height` in
+    /// logical pixels), each a whole number or null when it was never saved or is odd. Written
+    /// only by the core (never through `settings_save`), so it is not in
+    /// [`Settings::app_value`]; the page asks `monitor_window_status`.
+    pub fn monitor_window(&self) -> JsonObject {
+        let empty = JsonObject::new();
+        let saved = self
+            .fields
+            .get(MONITOR_WINDOW)
+            .and_then(JsonValue::as_object)
+            .unwrap_or(&empty);
+        let mut o = JsonObject::new();
+        o.insert(
+            "alwaysOnTop",
+            saved.get("alwaysOnTop") == Some(&JsonValue::Bool(true)),
+        );
+        for key in ["x", "y", "width", "height"] {
+            let value = saved
+                .get(key)
+                .and_then(JsonValue::as_f64)
+                .filter(|v| v.is_finite() && v.fract() == 0.0 && v.abs() <= 100_000.0);
+            o.insert(
+                key,
+                value.map_or(JsonValue::Null, |v| JsonValue::from(v as i64)),
+            );
+        }
         o
     }
 
@@ -516,12 +551,16 @@ pub const BACKUP_REMINDERS: [&str; 3] = ["off", "weekly", "monthly"];
 /// S8a: Observatory's own top-level key, written only by the core after "Back up now…".
 pub const LAST_BACKUP_AT: &str = "lastBackupAt";
 
+/// S10: Observatory's own top-level key, written only by the core: the pop-out Monitor
+/// window's "always on top" switch and its last position and size.
+pub const MONITOR_WINDOW: &str = "monitorWindow";
+
 /// Observatory's own top-level key: ask before each lookup (Developer mode).
 pub const ASK_BEFORE_LOOKUP: &str = "askBeforeLookup";
 /// Observatory's own top-level key: the Interface tab's choices.
 pub const INTERFACE: &str = "interface";
 /// The Interface tab's text choices: `(key, allowed values, default)`. `composerHint` (a
-/// switch, default on) is the one other key.
+/// switch, default on) and, since S10, `monitorStrip` (a switch, default off) are the others.
 pub const INTERFACE_CHOICES: [(&str, &[&str], &str); 4] = [
     (
         "textSize",

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-monitor-window-reset"
+description = "Enables the monitor_window_reset command without any pre-configured scope."
+commands.allow = ["monitor_window_reset"]
+
+[[permission]]
+identifier = "deny-monitor-window-reset"
+description = "Denies the monitor_window_reset command without any pre-configured scope."
+commands.deny = ["monitor_window_reset"]

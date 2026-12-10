@@ -224,6 +224,7 @@ fn interface_label(key: &str) -> &'static str {
         "density" => "Density",
         "sendKey" => "Send key",
         "sideChat" => "Side chat when Chat opens",
+        "monitorStrip" => "Monitor strip on Chat",
         _ => "Show the key hint",
     }
 }
@@ -236,7 +237,7 @@ fn interface_changes(value: &Value) -> Result<Vec<(String, JsonValue)>, String> 
     };
     let mut out = Vec::new();
     for (key, v) in o {
-        if key == "composerHint" {
+        if key == "composerHint" || key == "monitorStrip" {
             boolean(v, interface_label(key))?;
         } else if let Some((_, allowed, _)) = INTERFACE_CHOICES.iter().find(|(k, ..)| k == key) {
             one_of(v, allowed, interface_label(key))?;

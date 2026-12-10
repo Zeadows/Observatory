@@ -1287,6 +1287,68 @@ fn commands_match_everywhere_and_the_page_gets_no_dialog_or_fs_permission() {
     }
 }
 
+/// S10: the pop-out Monitor window has its own capability with the least it needs: it listens
+/// to events (never emits), reads telemetry and what Ollama has loaded, logs page errors, and
+/// reads or switches its own "always on top". Every command it is granted is a declared one,
+/// it applies to that window alone, and the main window's capability doesn't name it. There are
+/// exactly these two capability files.
+#[test]
+fn the_pop_out_monitor_gets_only_its_own_small_capability() {
+    let build = include_str!("../build.rs");
+    let caps: Value =
+        serde_json::from_str(include_str!("../capabilities/monitor-window.json")).unwrap();
+    let main_caps: Value =
+        serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+    assert_eq!(caps["windows"], serde_json::json!(["monitor"]));
+    assert_eq!(caps["windows"][0], crate::monitor_window::LABEL);
+    assert_eq!(main_caps["windows"], serde_json::json!(["main"]));
+    assert!(caps.get("webviews").is_none() && caps.get("remote").is_none());
+    assert!(
+        caps.get("platforms").is_none(),
+        "the same on Windows and Linux"
+    );
+    let mut granted: Vec<&str> = caps["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().expect("plain permission names, no scopes"))
+        .collect();
+    granted.sort_unstable();
+    assert_eq!(
+        granted,
+        [
+            "allow-log-ui-error",
+            "allow-models-loaded",
+            "allow-monitor-window-set-on-top",
+            "allow-monitor-window-status",
+            "allow-telemetry-history",
+            "allow-telemetry-snapshot",
+            "core:event:allow-listen",
+            "core:event:allow-unlisten",
+        ]
+    );
+    for p in granted.iter().filter_map(|p| p.strip_prefix("allow-")) {
+        let command = p.replace('-', "_");
+        assert!(
+            build.contains(&format!("\"{command}\",")),
+            "{command} is declared in build.rs"
+        );
+    }
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["default.json", "monitor-window.json"]);
+    // The window is built in Rust with the worker policy and the app's own page.
+    let bridge = include_str!("monitor_window/bridge.rs");
+    assert!(bridge.contains(".on_web_resource_request(crate::worker_csp::apply)"));
+    assert!(bridge.contains("WebviewUrl::App(PAGE.into())"));
+    assert_eq!(crate::monitor_window::PAGE, "index.html?view=monitor");
+}
+
 /// Review 07 G2: the shared header fixture (also run by `app/ui/tests/attach.test.js`). A
 /// picture whose size can't be read is refused, not accepted with no limit: a JPEG with an
 /// extraneous byte before a 65,535 × 65,535 frame header, a PNG whose IHDR was moved, a cut
