@@ -49,6 +49,7 @@ fn task(prompt: &str, timeout: Duration) -> Task {
         out: data.0.join("report.json"),
         timeout,
         max_lookups: None,
+        tools: None,
         ollama_port: None,
     };
     Task {

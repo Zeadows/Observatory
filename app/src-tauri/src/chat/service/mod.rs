@@ -362,7 +362,7 @@ impl ChatService {
         let (profile, _) = self.permissions.profile_for(chat, &setup.settings);
         setup.developer = profile.grants_capability(Capability::Read)
             && !setup.folders.is_empty()
-            && setup.details.tools;
+            && setup.can_call_tools();
         setup
     }
 
@@ -958,6 +958,7 @@ mod extras;
 /// S12b: theme and profile files are named the same way as chat exports.
 pub(crate) use extras::export_name;
 mod request;
+pub(crate) mod toolcheck;
 mod turn;
 
 #[cfg(test)]

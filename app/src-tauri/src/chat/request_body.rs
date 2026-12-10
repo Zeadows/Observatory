@@ -235,11 +235,13 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
                 Vec::new()
             }
         };
+        // H1: a Developer-mode request keeps its own thinking switch in its round.
+        let round_think = round.get("think").and_then(Value::as_bool);
         let mut body = build_chat_request(&ChatRequestInput {
             model: model.clone(),
             history: history.clone(),
             system_prompt: Some(system_text.clone()),
-            think: think.unwrap_or(false),
+            think: round_think.or(think).unwrap_or(false),
             supports_thinking: think.is_some(),
             options: options.clone(),
             tools,

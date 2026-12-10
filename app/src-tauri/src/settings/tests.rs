@@ -470,6 +470,57 @@ fn switching_the_default_model_checks_it_exists() {
 }
 
 #[test]
+fn h1_tool_use_overrides_are_checked_kept_by_the_options_reset_and_reset_on_their_own() {
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let m = DEFAULT_MODEL;
+    let s = svc
+        .save_model(&json!({"model": m, "tools": {"thinking": "on", "budget": 4}}))
+        .unwrap();
+    assert_eq!(
+        s["perModel"][m]["tools"],
+        json!({"thinking": "on", "budget": 4})
+    );
+    // One key back to the profile's default.
+    let s = svc
+        .save_model(&json!({"model": m, "tools": {"budget": null}}))
+        .unwrap();
+    assert_eq!(s["perModel"][m]["tools"], json!({"thinking": "on"}));
+    // The generation options' reset keeps thinking and tool use.
+    svc.save_model(&json!({"model": m, "think": true, "options": {"temperature": 0.5}}))
+        .unwrap();
+    let s = svc.save_model(&json!({"model": m, "reset": true})).unwrap();
+    assert_eq!(s["perModel"][m]["tools"], json!({"thinking": "on"}));
+    assert_eq!(s["perModel"][m]["think"], true);
+    assert_eq!(s["perModel"][m]["options"], json!({}));
+    // Reset tool use: the key goes.
+    let s = svc.save_model(&json!({"model": m, "tools": null})).unwrap();
+    assert!(s["perModel"][m].get("tools").is_none());
+    for (tools, message) in [
+        (
+            json!({"budget": 0}),
+            "Lookup budget must be a whole number from 1 to 50",
+        ),
+        (
+            json!({"thinking": "max"}),
+            "Thinking during lookups must be off, plan or on",
+        ),
+        (
+            json!({"calling": "text"}),
+            "Tool calling must be native or off",
+        ),
+        (json!({"colour": 1}), "Unknown tool setting: colour"),
+        (json!([1]), "tools must be an object"),
+    ] {
+        assert_eq!(
+            err(svc.save_model(&json!({"model": m, "tools": tools}))),
+            message
+        );
+    }
+}
+
+#[test]
 fn generation_options_are_range_checked() {
     // LOCAL: validation.test.js "generation options are range-checked".
     let fake = fake();

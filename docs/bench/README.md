@@ -14,7 +14,8 @@ of `scripts/check.ps1` or CI.
   the starter skills, turns Developer mode on through the folder policy, and sends the task with
   `send_with_files`, the call the Send button makes. Request building, the tool loop, its caps,
   the permission engine and the four read-only tools are the app's. Every setting keeps the
-  app's default (10 lookups per reply, thinking off, no generation options). The runner is the
+  app's default (10 lookups per reply at most, the model's tool profile from H1, the Thinking
+  switch off, no generation options), unless `--obs-tools` overrides the tool profile. The runner is the
   ignored test `bench::bench_task_from_env` in the app's test binary; it does nothing unless
   `OBSERVATORY_BENCH_SPEC` names a spec file, which only `bench/bench.py` writes.
 - Each task gets a **fresh copy** of its folder under `bench/work/` (gitignored), and Observatory
@@ -93,8 +94,8 @@ endpoints and the Anthropic messages endpoint (SSE). The report's **sampling set
 sends the model** table (system prompt and tool definitions in estimated tokens, number of
 tools, the longest tool result fed back) come from these captures.
 
-**Captures and transcripts stay on this PC.** They live under the gitignored `bench/results/`
-and are never committed, pushed or pasted into a doc.
+**Captures and transcripts stay on this PC.** They live in the results folder, **outside the
+repository** (see "How to run"), and are never committed, pushed or pasted into a doc.
 
 ### Studying other harnesses: the rules
 
@@ -122,11 +123,28 @@ python -I bench/bench.py run --harness observatory --model bench-qwen4:32k,bench
 python -I bench/bench.py run --harness opencode,claude --model bench-qwen4:32k --suite tool,project
 python -I bench/bench.py run ... --tasks "t0*,p06*"      # a subset by id pattern
 python -I bench/bench.py run ... --repeat 3              # every task 3 times
-python -I bench/bench.py run ... --out bench/results/<folder>   # continue a run (done tasks are skipped)
+python -I bench/bench.py run ... --out <results>/<folder>   # continue a run (done tasks are skipped)
+python -I bench/bench.py run ... --results D:/somewhere     # new timestamped folders go there
+python -I bench/bench.py run --harness observatory ... --obs-tools '{"thinking": "on"}'  # H1: tool-profile overrides
 ```
 
+**Results live outside the repository.** A worktree removal once deleted the pilot's raw
+results (they were gitignored inside it). New runs go to `S:/AI/Observatory/bench-results/<timestamp>/`
+on Windows (`~/observatory-bench-results` elsewhere); `--results` or the environment variable
+`OBSERVATORY_BENCH_RESULTS` choose another folder, and the bench warns when a results folder
+is inside the repository. Task copies still go to the gitignored `bench/work/` (throw-away).
+To compare against an older commit, export it outside the repository (`git archive <commit> |
+tar -x -C <folder>`) and run that copy's `bench/bench.py` with `--out` in the results folder:
+it builds its own runner, so the working tree can change meanwhile (H1 did this).
+
+`--obs-tools` sets the bench model's tool-profile overrides for Observatory, exactly as
+Settings › Generation › Tool use stores them (`profile`, `calling`, `thinking`: `off`, `plan`
+or `on`, `budget`), checked as Settings checks them. Each result records the profile used
+(`tool_profile`, `tool_thinking`, `tool_budget`), the corrections sent, why lookups stopped
+(`lookups_stopped`, `budget_hit`) and how many requests thought (`thinking_rounds`).
+
 The first Observatory run builds the runner with `cargo test -p observatory-app --release
---no-run`. Results go to `bench/results/<timestamp>/` (gitignored): `results.json` (every
+--no-run`. Results go to `<results>/<timestamp>/`: `results.json` (every
 task, with the answer, calls, measurements and failure reason), `summary.json`, `report.md`,
 and per-task files in `logs/<harness>/<model>/`: the harness's own JSON events, the capture
 (see above), Observatory's runner report, and `<task>.transcript.json`, the **whole
@@ -150,11 +168,13 @@ mark gaps of 2 tasks or fewer as **within noise**. Use `--repeat N` when a diffe
 ### Compare two runs
 
 ```
-python -I bench/compare.py bench/results/<run A> bench/results/<run B>
+python -I bench/compare.py <results>/<run A> <results>/<run B>
 ```
 
 prints the pass rate, format errors, time and tokens of each harness, model and suite in A and
-B (small changes marked "within noise"), then every task whose result flipped. Every harness stage (H1 onwards) reports its before
+B (small changes marked "within noise"), a tool-use table (H1: unknown-tool calls, read-only
+tasks answered with no tool call, runs whose lookups reached the budget, corrections sent,
+average prompt tokens), then every task whose result flipped. Every harness stage (H1 onwards) reports its before
 and after this way.
 
 ## Adding a task

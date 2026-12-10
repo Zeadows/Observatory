@@ -1404,7 +1404,8 @@ fn an_existing_developer_mode_owner_keeps_read_in_their_folders_and_every_call_i
     assert_eq!(d["tool"], "read_file");
     assert_eq!(d["scope"], json!([p.dir]));
     assert_eq!(d["lookupId"], message["lookups"][0]["id"]);
-    assert_eq!(d["limits"]["maxLookups"], 10);
+    // H1: the fake is a Qwen 3 model, whose tool profile's budget is 8 (under the 10 allowed).
+    assert_eq!(d["limits"]["maxLookups"], 8);
     assert_eq!(d["limits"]["toolTimeoutSecs"], 20);
     // The log names the decision, never the file's contents or its folder.
     let log = fs::read_to_string(data.0.join("logs").join("observatory.log")).unwrap();
@@ -1596,10 +1597,15 @@ fn removing_a_folder_mid_reply_stops_reads_in_it() {
 
 fn asking_model(calls: usize) -> FakeOllama {
     tool_model(move |body, s| {
-        if tool_messages(body) < calls && body.get("tools").is_some() {
+        let done = tool_messages(body);
+        if done < calls && body.get("tools").is_some() {
+            // A different part each time: H1 never runs the very same call twice in a reply.
             stream_lines(
                 s,
-                &[tool_call_line("read_file", json!({"path": "README.md"}))],
+                &[tool_call_line(
+                    "read_file",
+                    json!({"path": "README.md", "start_line": done + 1}),
+                )],
             );
         } else {
             stream_lines(

@@ -11,6 +11,7 @@
 //! The webview contract is `docs/architecture/2026-12-09-phase2c-chat-contract.md` (2d-1).
 
 use crate::chat::service::check_model_name;
+use crate::dev::model_profiles::{self, Calling, ToolProfile};
 use crate::paths::{
     LOCAL_DEFAULT_DATA_DIR, LOCAL_FOLDER_KEY, MODELS_FOLDER_EXAMPLE, MODELS_FOLDER_KEY,
 };
@@ -21,6 +22,9 @@ use observatory_chats::{
     SETUP_SKIP, Settings, SettingsStore, UPDATE_MODES, UPDATES,
 };
 use observatory_ollama::{ModelDetails, OPTION_LIMITS, OllamaClient, filter_options};
+
+/// H1: one model's tool-profile overrides, under `perModel[<model>]`.
+pub const TOOLS_KEY: &str = "tools";
 use serde_json::{Map, Number, Value, json};
 use std::sync::Arc;
 
@@ -100,10 +104,31 @@ pub struct Setup {
     pub developer: bool,
     /// The allowed folders (Developer mode).
     pub folders: Vec<String>,
-    /// Lookups per reply (Developer mode).
+    /// Lookups per reply (Developer mode): H1, the model's tool profile's budget, never above
+    /// Settings › Developer's "Lookups per reply".
     pub max_lookups: u64,
+    /// H1: how Developer mode works with this model (calling, thinking, prompt lines, budget).
+    pub tools: ToolProfile,
     /// The settings the reply was set up from (skills read their switches here).
     pub settings: Settings,
+}
+
+impl Setup {
+    /// Whether this model can use the file tools: Ollama says it can call tools and its tool
+    /// profile doesn't turn them off.
+    pub fn can_call_tools(&self) -> bool {
+        self.details.tools && self.tools.calling == Calling::Native
+    }
+
+    /// H1: the thinking switch for request number `round` of a reply. Chat mode, and any model
+    /// whose own Thinking switch is on, keep that switch; in Developer mode the tool profile
+    /// decides the rest (off, on, or the first request only).
+    pub fn think_at(&self, round: usize) -> bool {
+        if self.think || !self.developer {
+            return self.think;
+        }
+        self.tools.thinking.thinks_at(round)
+    }
 }
 
 /// LOCAL's `resolveModel` for a model whose details are already known.
@@ -124,10 +149,23 @@ pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
     // Security review 2026-12-09: the stored list is checked again at every turn, so a
     // hand-edited or imported `settings.json` can't allow a drive, a share or a system folder.
     let folders = crate::dev::policy::usable_folders(&stored_folders(settings));
+    let tools = model_profiles::resolve(
+        &details,
+        settings
+            .per_model()
+            .get(&details.name)
+            .and_then(JsonValue::as_object)
+            .and_then(|p| p.get(TOOLS_KEY)),
+        settings.max_lookups(),
+    );
     Setup {
-        developer: settings.mode() == "developer" && !folders.is_empty() && details.tools,
+        developer: settings.mode() == "developer"
+            && !folders.is_empty()
+            && details.tools
+            && tools.calling == Calling::Native,
         folders,
-        max_lookups: settings.max_lookups(),
+        max_lookups: tools.budget,
+        tools,
         settings: settings.clone(),
         system_prompt: settings.system_prompt().trim().to_owned(),
         think: prefs.think,
@@ -462,6 +500,8 @@ pub fn details_json(d: &ModelDetails) -> Value {
         "knownSha256": known.map(|k| k.sha256),
         "contextBudget": known.map(|k| k.context_budget),
         "cardDefaults": card_defaults(d),
+        // H1: the tool profiles, and the one Ollama's metadata picks for this model.
+        "toolProfiles": model_profiles::families_json(d),
         "note": known.map(|k| k.note),
         // Observatory's own: for the model picker's memory estimate.
         "shape": {
@@ -657,7 +697,13 @@ impl SettingsService {
     /// but keeps the thinking choice.
     pub fn save_model(&self, body: &Value) -> Result<Value, String> {
         let body = body_object(body)?;
-        only_keys(body, &["model", "think", "options", "reset"])?;
+        only_keys(body, &["model", "think", "options", "reset", TOOLS_KEY])?;
+        // H1: the tool profile's overrides (`null` for the whole object resets them all).
+        let tools = match body.get(TOOLS_KEY) {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(v) => Some(Some(model_profiles::check_changes(v)?)),
+        };
         let model = model_name(body.get("model"))?;
         let think = body
             .get("think")
@@ -692,9 +738,12 @@ impl SettingsService {
                 let per = s.per_model_mut();
                 let existing = per.get(&model).and_then(JsonValue::as_object).cloned();
                 let mut prefs = if reset {
+                    // Reset is the generation options' reset: thinking and tool use stay.
                     let mut p = JsonObject::new();
-                    if let Some(t) = existing.as_ref().and_then(|e| e.get("think")) {
-                        p.insert("think", t.clone());
+                    for key in ["think", TOOLS_KEY] {
+                        if let Some(t) = existing.as_ref().and_then(|e| e.get(key)) {
+                            p.insert(key, t.clone());
+                        }
                     }
                     p
                 } else {
@@ -725,6 +774,19 @@ impl SettingsService {
                     }
                 }
                 prefs.insert("options", opts);
+                if let Some(change) = tools {
+                    let now = change.and_then(|changes| {
+                        model_profiles::apply_changes(prefs.get(TOOLS_KEY), changes)
+                    });
+                    match now {
+                        Some(o) => {
+                            prefs.insert(TOOLS_KEY, o);
+                        }
+                        None => {
+                            prefs.remove(TOOLS_KEY);
+                        }
+                    }
+                }
                 per.insert(model, prefs);
             })
             .map_err(store_error)?;

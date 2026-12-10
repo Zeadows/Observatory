@@ -36,6 +36,7 @@ import { buildSettingsSearch } from '../settings/search.js';
 import { buildLocalAiCard } from '../settings/localaicard.js';
 import { buildUpdatesCard } from '../settings/updatescard.js';
 import { buildGenFacts } from '../settings/genfacts.js';
+import { buildToolProfileCard } from '../settings/toolprofile.js';
 import { fitEstimate, noEstimateReason, contextFitNote } from '../settings/genfactsfmt.js';
 
 const TAB_KEY = 'settings.tab';
@@ -437,6 +438,8 @@ export function startSettings(settings, {
     }
   });
   thinkRow.control.append(thinkToggle.el);
+  // H1: this model's tool profile (settings/toolprofile.js).
+  const toolCard = buildToolProfileCard(gen, settings, { model: () => genModel, details: () => genDetails() });
 
   const gs = card(gen, 'Generation settings');
   const fieldRows = new Map(); // key → { row, rec, input, warn? }
@@ -606,6 +609,7 @@ export function startSettings(settings, {
     thinkToggle.input.disabled = !ready || !d.thinking;
     setText(thinkRow.help, thinkingHelp(name, d));
     thinkRow.row.classList.toggle('is-off', Boolean(d && !d.thinking));
+    toolCard.sync();
     // Sampling
     const rec = d ? recommended(d) : null;
     const opts = name ? optionsFor(s, name) : {};

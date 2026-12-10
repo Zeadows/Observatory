@@ -173,6 +173,9 @@ const RULE = {
   notOffered: 'no tools were offered',
   limit: 'the lookup limit was reached',
   unknownTool: 'not a tool Observatory has',
+  // H1: not run by the call checks (the model was sent a correction).
+  invalidCall: 'the call didn’t fit the tool, so the model was told how to fix it',
+  repeat: 'the same call was already made in this reply',
   unavailable: 'that kind of access isn’t built yet',
   outsideWorkspace: 'outside the allowed folders',
 };
