@@ -55,15 +55,10 @@ fn git_changes_protected_config(mut args: &[&str]) -> bool {
             option,
             "-C" | "-c" | "--config-env" | "--git-dir" | "--work-tree" | "--namespace"
         );
-        let value = attached.or_else(|| separate.then(|| rest.first().copied()).flatten());
-        if matches!(option, "-c" | "--config-env")
-            && value.is_some_and(|value| {
-                value
-                    .split('=')
-                    .next()
-                    .is_some_and(|key| key.eq_ignore_ascii_case("core.hooksPath"))
-            })
-        {
+        // Per-invocation configuration can define aliases that run programs (`alias.x=!cmd`),
+        // pagers, SSH commands, filters and hook paths, so any `-c` or `--config-env` is
+        // refused, and so is moving Git's helper directory.
+        if matches!(option, "-c" | "--config-env" | "--exec-path") {
             return true;
         }
         args = if separate && attached.is_none() {
@@ -130,33 +125,26 @@ fn git_changes_protected_config(mut args: &[&str]) -> bool {
                 | ["-v" | "--verbose", "show" | "get-url", ..]
         ),
         "branch" => args.iter().any(|arg| {
-            matches!(
-                arg.split('=').next(),
-                Some(
-                    "--set-upstream-to"
-                        | "--unset-upstream"
-                        | "--track"
-                        | "-t"
-                        | "-u"
-                        | "--edit-description"
-                        | "--move"
-                        | "-m"
-                        | "-M"
-                        | "--copy"
-                        | "-c"
-                        | "-C"
-                        | "--delete"
-                        | "-d"
-                        | "-D"
-                )
-            ) || arg.starts_with("-u") && !arg.starts_with("--")
+            git_option(
+                arg,
+                "tumMcCdD",
+                &[
+                    "--set-upstream-to",
+                    "--unset-upstream",
+                    "--track",
+                    "--edit-description",
+                    "--move",
+                    "--copy",
+                    "--delete",
+                ],
+            )
         }),
-        "checkout" | "switch" => args
-            .iter()
-            .any(|arg| matches!(arg.split('=').next(), Some("--track" | "-t"))),
+        "checkout" | "switch" => args.iter().any(|arg| git_option(arg, "t", &["--track"])),
         "push" => args
             .iter()
-            .any(|arg| matches!(*arg, "--set-upstream" | "-u")),
+            .any(|arg| git_option(arg, "u", &["--set-upstream"])),
+        // These write repository configuration (or hooks, for `init` in an existing repo).
+        "init" | "sparse-checkout" | "maintenance" => true,
         "submodule" => {
             matches!(
                 args,
@@ -169,6 +157,17 @@ fn git_changes_protected_config(mut args: &[&str]) -> bool {
         "hook" => matches!(args, ["run", ..]),
         _ => false,
     }
+}
+
+/// Whether `arg` is one of the given Git options. Short options may be bundled (`-fu`), and Git
+/// accepts any unambiguous prefix of a long option (`--set-up`), so both forms count.
+fn git_option(arg: &str, short: &str, long: &[&str]) -> bool {
+    if let Some(name) = arg.strip_prefix("--") {
+        let name = name.split('=').next().unwrap_or_default();
+        return name.len() >= 2 && long.iter().any(|option| option[2..].starts_with(name));
+    }
+    arg.strip_prefix('-')
+        .is_some_and(|flags| flags.chars().any(|flag| short.contains(flag)))
 }
 
 #[cfg(windows)]

@@ -539,6 +539,21 @@ fn h4_git_config_and_hook_writes_are_blocked_by_the_floor() {
         &["-c", "core.hooksPath=hooks", "status"],
         &["branch", "--set-upstream-to=origin/main"],
         &["hook", "run", "pre-commit"],
+        // Aliases and other per-invocation configuration can run programs.
+        &["-c", "alias.x=!calc", "x"],
+        &["-c", "core.pager=calc", "log"],
+        &["--config-env=core.sshCommand=X", "fetch"],
+        &["--exec-path=.", "status"],
+        // Bundled short options and abbreviated long options.
+        &["push", "-fu", "origin", "main"],
+        &["push", "--set-up", "origin", "main"],
+        &["branch", "-vd", "old"],
+        &["branch", "--set-u=origin/main"],
+        &["checkout", "-bt", "x", "origin/main"],
+        &["switch", "--tr", "origin/main"],
+        &["init"],
+        &["sparse-checkout", "set", "src"],
+        &["maintenance", "register"],
     ] {
         candidate.args = args.iter().map(|arg| (*arg).to_owned()).collect();
         assert!(
@@ -552,6 +567,13 @@ fn h4_git_config_and_hook_writes_are_blocked_by_the_floor() {
         &["status"][..],
         &["config", "--local", "--get", "core.bare"],
         &["remote", "-v"],
+        &["branch", "-a", "-v"],
+        &["branch", "--contains", "HEAD"],
+        &["checkout", "-b", "feature"],
+        &["checkout", "-", "--", "file.txt"],
+        &["switch", "--no-track", "-c", "feature"],
+        &["push", "-f", "origin", "main"],
+        &["--no-pager", "log", "-1"],
     ] {
         candidate.args = args.iter().map(|arg| (*arg).to_owned()).collect();
         assert!(safety::validate(&candidate).is_ok(), "{args:?}");

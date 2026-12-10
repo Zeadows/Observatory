@@ -142,9 +142,12 @@ Settings such as Cargo offline mode cannot stop network use by arbitrary code.
 
 The hard floor blocks Git configuration writes, remote mutations, branch operations that
 change saved configuration, explicit tracking setup, submodule configuration changes, and
-explicit hook execution or hook-path overrides. These commands can target protected Git
-configuration and hooks without naming the files. Explicit config and remote queries still
-follow the ordinary permission rules.
+explicit hook execution, `init`, `sparse-checkout` and `maintenance`. These commands can
+target protected Git configuration and hooks without naming the files. Any per-invocation
+setting (`-c`, `--config-env`) and `--exec-path` is also blocked, because such settings can
+define aliases, pagers or SSH commands that run programs. Bundled short options (`-fu`) and
+abbreviated long options (`--set-up`) count as the full option. Explicit config and remote
+queries still follow the ordinary permission rules.
 
 ## Plan mode
 
