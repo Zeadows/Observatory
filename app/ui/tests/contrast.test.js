@@ -86,6 +86,9 @@ const PAIRS = [
   ['var(--series-2)', ['var(--surface)'], 3, 'chart line 2'],
   ['var(--series-3)', ['var(--surface)'], 3, 'chart line 3'],
   ['var(--series-4)', ['var(--surface)'], 3, 'chart line 4'],
+  // S11: coloured code, on the code block (surface) and wherever a block can sit.
+  ...['keyword', 'string', 'comment', 'number', 'function', 'type', 'tag', 'attr', 'punct'].map((t) => (
+    [`var(--code-${t})`, MAIN_SURFACES, 4.5, `code colouring: ${t}`])),
 ];
 
 for (const name of Object.keys(THEMES)) {

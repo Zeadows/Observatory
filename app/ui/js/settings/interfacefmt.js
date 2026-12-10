@@ -24,7 +24,11 @@ export const SIDE_CHAT = [
   ['closed', 'Closed'],
 ];
 
-export const INTERFACE_DEFAULTS = { textSize: 'default', density: 'comfortable', sendKey: 'enter', composerHint: true, sideChat: 'remember' };
+// S11: `renderMaths` (KaTeX) and `colourCode` (Prism) in replies; both on by default.
+export const INTERFACE_DEFAULTS = {
+  textSize: 'default', density: 'comfortable', sendKey: 'enter', composerHint: true, sideChat: 'remember',
+  renderMaths: true, colourCode: true,
+};
 
 const pick = (v, choices, fallback) => (choices.some(([k]) => k === v) ? v : fallback);
 
@@ -37,6 +41,8 @@ export function interfaceOf(settings) {
     sendKey: pick(i.sendKey, SEND_KEYS, INTERFACE_DEFAULTS.sendKey),
     composerHint: typeof i.composerHint === 'boolean' ? i.composerHint : INTERFACE_DEFAULTS.composerHint,
     sideChat: pick(i.sideChat, SIDE_CHAT, INTERFACE_DEFAULTS.sideChat),
+    renderMaths: typeof i.renderMaths === 'boolean' ? i.renderMaths : INTERFACE_DEFAULTS.renderMaths,
+    colourCode: typeof i.colourCode === 'boolean' ? i.colourCode : INTERFACE_DEFAULTS.colourCode,
   };
 }
 

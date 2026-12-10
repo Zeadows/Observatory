@@ -8,11 +8,32 @@
 //               hr  table{head:[cells],align:[],rows:[[cells]]}
 // Inline nodes: text{text} code{text} strong{children} em{children} del{children}
 //               link{href,children} image{alt,href} br
+// Maths (S11), inline or as a block: math{tex,display,raw,over?}. `raw` is the source with its
+//               delimiters, shown whenever maths is not drawn; `over` ('length' | 'count')
+//               marks one past the limits below, which always stays source.
 //
 // Differences from LOCAL: only http(s) links (no mailto), since a link can only ever be handed
 // to the system browser.
 
 const SAFE_PROTOCOLS = new Set(['http:', 'https:']);
+
+/** S11: one expression longer than this, or past this many in one message, stays source. */
+export const MAX_TEX_LENGTH = 4000;
+export const MAX_MATH_PER_MESSAGE = 400;
+
+// The maths count of the message being parsed: set by parseMarkdown for its whole call, so
+// nested blocks (quotes, lists, tables) share one count. parseInline on its own counts alone.
+let mathCount = null;
+
+/** A math node for `tex`, counted, and marked when it is over a limit. */
+function mathNode(tex, display, raw) {
+  const counter = mathCount ?? { n: 0 };
+  counter.n++;
+  const node = { type: 'math', tex, display, raw };
+  if (tex.length > MAX_TEX_LENGTH) node.over = 'length';
+  else if (counter.n > MAX_MATH_PER_MESSAGE) node.over = 'count';
+  return node;
+}
 
 /** Returns a normalised URL string if it is safe to link to, otherwise null. */
 export function safeHref(raw) {
@@ -196,7 +217,35 @@ function scan(src) {
   }
   const ctx = { src, escaped, bracket, paren, runOf, runStart, runLen, nextLonger, runs };
 
-  // Closing delimiters: not escaped, outside code spans, not after whitespace.
+  // S11: maths delimiters outside code spans and not escaped: every `$`, every `$$`, and each
+  // closing `\)` and `\]` whose backslash is not itself escaped.
+  const dollar = [];
+  const dollar2 = [];
+  const closeParen = [];
+  const closeBracket = [];
+  for (let i = 0; i < n; ) {
+    if (escaped[i]) {
+      i++;
+      continue;
+    }
+    const c = src[i];
+    if (c === '`') {
+      const span = codeSpan(ctx, i);
+      i = span ? span.end : i + span0(ctx, i);
+      continue;
+    }
+    if (c === '$') {
+      dollar.push(i);
+      if (src[i + 1] === '$') dollar2.push(i);
+    } else if (c === '\\') {
+      if (src[i + 1] === ')') closeParen.push(i);
+      else if (src[i + 1] === ']') closeBracket.push(i);
+    }
+    i++;
+  }
+  Object.assign(ctx, { dollar, dollar2, closeParen, closeBracket });
+
+  // Closing delimiters: not escaped, outside code spans and maths, not after whitespace.
   const tilde2 = [];
   const star2 = [];
   const under2 = [];
@@ -212,6 +261,13 @@ function scan(src) {
       const span = codeSpan(ctx, i);
       i = span ? span.end : i + span0(ctx, i);
       continue;
+    }
+    if (c === '$' || c === '\\') {
+      const span = mathSpan(ctx, i);
+      if (span) {
+        i = span.end;
+        continue;
+      }
     }
     if (i > 0 && !isSpace(src[i - 1])) {
       if (c === '~' && src[i + 1] === '~') tilde2.push(i);
@@ -259,6 +315,47 @@ function codeSpan(ctx, i) {
   return { codeStart: i + len, codeEnd: close, end: close + len };
 }
 
+const DIGIT = /[0-9]/;
+
+/**
+ * S11: a maths span opening at `i` (an unescaped `$`, `$$`, `\(` or `\[`): { tex, display, raw,
+ * end } or null. Pandoc's rules for `$`, made stricter so prices stay text: the opening `$` has
+ * a non-space character right after it, the very next `$` must close it, the closing `$` has a
+ * non-space character right before it and no digit (or `$`) right after it, and the maths stays
+ * on one line. So "$5 and $10" is text (the next `$` follows a space), and so is "$5-$10" (a
+ * digit follows it). `$$…$$` and `\[…\]` are display maths, `\(…\)` inline; each closes at the
+ * next closer and must not be blank. One table lookup each, so the inline parser stays linear.
+ */
+function mathSpan(ctx, i) {
+  const { src } = ctx;
+  let display;
+  let close;
+  let width;
+  if (src[i] === '$' && src[i + 1] === '$') {
+    close = after(ctx.dollar2, i + 1);
+    display = true;
+    width = 2;
+  } else if (src[i] === '$') {
+    if (src[i + 1] === undefined || isSpace(src[i + 1])) return null;
+    close = after(ctx.dollar, i);
+    if (close === -1 || isSpace(src[close - 1]) || src[close + 1] === '$') return null;
+    if (DIGIT.test(src[close + 1] ?? '')) return null;
+    display = false;
+    width = 1;
+  } else if (src[i] === '\\' && (src[i + 1] === '(' || src[i + 1] === '[')) {
+    display = src[i + 1] === '[';
+    close = after(display ? ctx.closeBracket : ctx.closeParen, i + 1);
+    width = 2;
+  } else {
+    return null;
+  }
+  if (close === -1) return null;
+  const tex = src.slice(i + width, close);
+  if (!tex.trim()) return null;
+  if (width === 1 && tex.includes('\n')) return null;
+  return { tex, display, raw: src.slice(i, close + width), end: close + width };
+}
+
 /** The target of a link whose `(` is at `i`: { href, end } or null. */
 function linkTarget(ctx, i) {
   const j = ctx.paren[i];
@@ -302,6 +399,16 @@ export function parseInline(src, depth = 0, inLink = false) {
   let i = 0;
   while (i < src.length) {
     const c = src[i];
+
+    // S11: maths first, so `\(` and `\[` open maths instead of escaping the bracket.
+    if (c === '$' || (c === '\\' && (src[i + 1] === '(' || src[i + 1] === '['))) {
+      const span = mathSpan(ctx, i);
+      if (span) {
+        push(mathNode(span.tex, span.display, span.raw));
+        i = span.end;
+        continue;
+      }
+    }
 
     if (c === '\\' && i + 1 < src.length) {
       if (src[i + 1] === '\n') {
@@ -563,10 +670,81 @@ function isBlockStart(line, next) {
   );
 }
 
+/**
+ * S11: display maths as a block of its own: a line starting (after up to three spaces) with
+ * `$$` or `\[`, closed by `$$` or `\]` at the end of the same or a later line, with no blank
+ * line or code fence in between. `lines` is the block's lines; `index` (built on first use)
+ * holds, for each line, the next line that has each closer and the next blank or fence line,
+ * so finding a closer is one lookup and a text of many unclosed openers stays linear.
+ * Returns { tex, raw, end } (end: the line after the block) or null.
+ */
+function mathBlockAt(lines, i, index) {
+  const line = lines[i];
+  let s = 0;
+  while (s < 3 && line[s] === ' ') s++;
+  const open = line.startsWith('$$', s) ? '$$' : line.startsWith('\\[', s) ? '\\[' : null;
+  if (!open) return null;
+  const close = open === '$$' ? '$$' : '\\]';
+  // Where the closer starts when it ends the line (trailing spaces aside), else -1.
+  const endsWithClose = (l, from) => {
+    const t = l.trimEnd();
+    const at = t.length - close.length;
+    return at >= from && t.endsWith(close) ? at : -1;
+  };
+  const first = line.indexOf(close, s + 2);
+  if (first !== -1) {
+    // Closed on the same line: a block only when nothing follows the closer.
+    const at = endsWithClose(line, s + 2);
+    if (at !== first) return null;
+    const tex = line.slice(s + 2, at);
+    return tex.trim() ? { tex, raw: line.slice(s, at + close.length), end: i + 1 } : null;
+  }
+  const idx = index();
+  const next = open === '$$' ? idx.nextDollar : idx.nextBracket;
+  const m = next[i + 1];
+  if (m >= lines.length || m >= idx.nextStop[i + 1]) return null;
+  const at = endsWithClose(lines[m], 0);
+  if (at === -1 || lines[m].indexOf(close) !== at) return null;
+  const body = [line.slice(s + 2), ...lines.slice(i + 1, m), lines[m].slice(0, at)].join('\n');
+  if (!body.trim()) return null;
+  return { tex: body, raw: [line.slice(s), ...lines.slice(i + 1, m), lines[m].slice(0, at + close.length)].join('\n'), end: m + 1 };
+}
+
+/** For mathBlockAt: the next line (at or after each) with `$$`, with `\]`, and blank or a fence. */
+function mathLineIndex(lines) {
+  const n = lines.length;
+  const nextDollar = new Int32Array(n + 1).fill(n);
+  const nextBracket = new Int32Array(n + 1).fill(n);
+  const nextStop = new Int32Array(n + 1).fill(n);
+  for (let k = n - 1; k >= 0; k--) {
+    const l = lines[k];
+    nextDollar[k] = l.includes('$$') ? k : nextDollar[k + 1];
+    nextBracket[k] = l.includes('\\]') ? k : nextBracket[k + 1];
+    nextStop[k] = !l.trim() || matchFence(l) ? k : nextStop[k + 1];
+  }
+  return { nextDollar, nextBracket, nextStop };
+}
+
+/**
+ * The block tree of model text. Maths is counted across the whole text (MAX_MATH_PER_MESSAGE),
+ * so call this once per message.
+ */
 export function parseMarkdown(text, depth = 0) {
+  if (mathCount) return parseBlocks(text, depth);
+  mathCount = { n: 0 };
+  try {
+    return parseBlocks(text, depth);
+  } finally {
+    mathCount = null;
+  }
+}
+
+function parseBlocks(text, depth) {
   const src = String(text ?? '').replace(/\r\n?/g, '\n');
   const lines = src.split('\n');
   const blocks = [];
+  let built = null;
+  const index = () => (built ??= mathLineIndex(lines));
   let i = 0;
 
   while (i < lines.length) {
@@ -574,6 +752,13 @@ export function parseMarkdown(text, depth = 0) {
 
     if (!line.trim()) {
       i++;
+      continue;
+    }
+
+    const math = mathBlockAt(lines, i, index);
+    if (math) {
+      blocks.push(mathNode(math.tex, true, math.raw));
+      i = math.end;
       continue;
     }
 
@@ -618,7 +803,7 @@ export function parseMarkdown(text, depth = 0) {
         inner.push(lines[i].match(QUOTE)[1]);
         i++;
       }
-      blocks.push({ type: 'quote', children: parseMarkdown(inner.join('\n'), depth + 1) });
+      blocks.push({ type: 'quote', children: parseBlocks(inner.join('\n'), depth + 1) });
       continue;
     }
 
@@ -697,7 +882,7 @@ export function parseMarkdown(text, depth = 0) {
     // paragraph
     const para = [line];
     i++;
-    while (i < lines.length && lines[i].trim() && !isBlockStart(lines[i], lines[i + 1])) {
+    while (i < lines.length && lines[i].trim() && !isBlockStart(lines[i], lines[i + 1]) && !mathBlockAt(lines, i, index)) {
       para.push(lines[i]);
       i++;
     }

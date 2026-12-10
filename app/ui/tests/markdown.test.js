@@ -66,6 +66,18 @@ const CORPUS = {
   'task list': (n) => repeat('- [ ] ', n),
   'deep quote': (n) => repeat('>', n),
   'many short lines with pipes': (n) => repeat('a|b\n', n),
+  // S11: maths. Unclosed openers of every kind, closed maths, prices, and display blocks whose
+  // closer never comes (an opener line must not scan the rest of the text each time).
+  'dollar openers': (n) => repeat('$a ', n),
+  'inline maths': (n) => repeat('$a$ ', n),
+  'prices': (n) => repeat('$5 and $10 ', n),
+  'double dollars': (n) => repeat('$$a ', n),
+  'paren openers': (n) => repeat('\\(a ', n),
+  'bracket openers': (n) => repeat('\\[a ', n),
+  'maths in emphasis': (n) => repeat('*a $b*c$ ', n),
+  'display openers on lines': (n) => repeat('\\[\nx\n', n),
+  'dollar lines': (n) => repeat('$$ x\ny\n', n),
+  'unclosed display then many lines': (n) => '$$\n' + repeat('x\n', n),
 };
 
 /** The best of three runs, in milliseconds (the first run also pays for compiling). */

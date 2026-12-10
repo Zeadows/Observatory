@@ -1,9 +1,11 @@
 // Applies Settings › Interface to the page: text size and density become `data-*` attributes
 // on <html> (tokens.css scales the type and spacing tokens from them), the send key is read by
-// the composer, and the key hint under the composer follows the send key. The last choice is
-// cached so the next start looks right before the settings arrive from Rust.
+// the composer, and the key hint under the composer follows the send key. S11: "Render maths"
+// and "Colour code" go to chat/richtext.js. The last choice is cached so the next start looks
+// right before the settings arrive from Rust.
 
 import { interfaceOf, composerHint, INTERFACE_DEFAULTS } from './interfacefmt.js';
+import { setRichText } from '../chat/richtext.js';
 
 const CACHE_KEY = 'observatory.interface';
 
@@ -38,6 +40,7 @@ function apply(ui) {
   setData(root, 'sendKey', ui.sendKey, INTERFACE_DEFAULTS.sendKey);
   setData(root, 'composerHint', ui.composerHint ? 'on' : 'off', 'on');
   renderHint(ui.sendKey);
+  setRichText({ math: ui.renderMaths, code: ui.colourCode });
 }
 
 /** Applies the interface settings from a settings object (or the defaults). */

@@ -12,7 +12,9 @@ import { findMatches, stepIndex, counterText, MAX_MATCHES, messagePieces } from 
 import { chatIcon } from './view.js';
 import { announce } from '../announce.js';
 
-const SKIP = '.msg-actions, .tool-chips, .ask-card, .edit-box, button, svg, .msg-status, .md-code-head';
+// S11: maths is not searched (drawn, it is KaTeX's two renderings, not the text), and
+// findfmt.messagePieces leaves it out too, so drawn and placeholder messages count alike.
+const SKIP = '.msg-actions, .tool-chips, .ask-card, .edit-box, button, svg, .msg-status, .md-code-head, .md-math';
 
 function btn(icon, label, onClick) {
   const b = document.createElement('button');

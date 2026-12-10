@@ -185,10 +185,11 @@ test('an empty chat still exports', () => {
 // ---- interface settings --------------------------------------------------------------------
 
 test('interface settings fill defaults and ignore odd values', () => {
-  assert.deepEqual(interfaceOf({}), { textSize: 'default', density: 'comfortable', sendKey: 'enter', composerHint: true, sideChat: 'remember' });
+  const on = { renderMaths: true, colourCode: true }; // S11
+  assert.deepEqual(interfaceOf({}), { textSize: 'default', density: 'comfortable', sendKey: 'enter', composerHint: true, sideChat: 'remember', ...on });
   assert.deepEqual(
-    interfaceOf({ interface: { textSize: 'large', density: 'huge', sendKey: 'ctrl-enter', composerHint: false, sideChat: 'open' } }),
-    { textSize: 'large', density: 'comfortable', sendKey: 'ctrl-enter', composerHint: false, sideChat: 'open' },
+    interfaceOf({ interface: { textSize: 'large', density: 'huge', sendKey: 'ctrl-enter', composerHint: false, sideChat: 'open', renderMaths: false, colourCode: 'no' } }),
+    { textSize: 'large', density: 'comfortable', sendKey: 'ctrl-enter', composerHint: false, sideChat: 'open', renderMaths: false, colourCode: true },
   );
   // S8a: an unknown side-chat value falls back to "As I left it".
   assert.equal(interfaceOf({ interface: { sideChat: 'sometimes' } }).sideChat, 'remember');

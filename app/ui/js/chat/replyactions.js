@@ -7,6 +7,7 @@ import { errorText, linkForBrowser, outboundLinkDialog } from './chatfmt.js';
 import { chatIcon } from './view.js';
 import { confirmDialog, toast } from './dialog.js';
 import { openPreview } from './preview.js';
+import { startMathCopy } from './richtext.js';
 
 export function startReplyActions(ctx) {
   const { scrollEl } = ctx.dom;
@@ -159,6 +160,9 @@ export function startReplyActions(ctx) {
       linkAction(link);
     }
   });
+
+  // S11: a selection with drawn maths in it copies the maths' LaTeX source.
+  startMathCopy(document);
 
   return {
     copyText, linkAction, preview,

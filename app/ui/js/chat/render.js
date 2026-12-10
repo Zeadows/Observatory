@@ -6,8 +6,12 @@
 // `data-href` and the title; the page decides what a click does (since 2d-1: the core's
 // `open_external` checks it and opens it in the default browser; right-click offers to copy
 // it). Images are never loaded.
+//
+// S11: maths and finished code blocks get their source text here, and chat/richtext.js draws
+// them (KaTeX, Prism) once they come near the view.
 
 import { parseMarkdown, safeHref } from './markdown.js';
+import { mathElement, colourCode } from './richtext.js';
 
 // Every tag this renderer can produce.
 export const MD_TAGS = new Set([
@@ -74,6 +78,9 @@ function inline(parent, nodes) {
       case 'br':
         parent.append(el('br'));
         break;
+      case 'math':
+        parent.append(mathElement(n));
+        break;
       default:
         break;
     }
@@ -111,7 +118,10 @@ function codeBlock(block) {
   tools.append(btn);
   head.append(tools);
   const pre = el('pre');
-  pre.append(el('code', null, block.text));
+  const code = el('code', null, block.text);
+  // Coloured only once the block is finished, so a streaming block never flickers.
+  if (!block.open) colourCode(code, block.lang, block.text);
+  pre.append(code);
   wrap.append(head, pre);
   return wrap;
 }
@@ -197,6 +207,8 @@ export function blockEl(b) {
       return el('hr');
     case 'table':
       return tableBlock(b);
+    case 'math':
+      return mathElement(b, true);
     default:
       return el('div');
   }

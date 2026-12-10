@@ -43,6 +43,17 @@
   --series-2: #8ea2ff;
   --series-3: #d59cf0;
   --series-4: #f2a46b;
+  /* S11: code colouring (Prism tokens, css/app.css `.tok-*`); each at least 4.5:1 on the code
+     block's surfaces (tests/contrast.test.js). */
+  --code-keyword: #d59cf0;
+  --code-string: #9fd88a;
+  --code-comment: #8f97a3;
+  --code-number: #f2a46b;
+  --code-function: #8ea2ff;
+  --code-type: #5fd1bf;
+  --code-tag: #ff8f8f;
+  --code-attr: #f2c97b;
+  --code-punct: #b4bac3;
   --grid: rgb(255 255 255 / 0.06);
   /* S6b: --focus-ring is solid and at least 3:1 against every surface; --border-field marks
      text boxes and lists at 3:1 or more (WCAG 1.4.11). tests/contrast.test.js checks both, and
@@ -78,6 +89,15 @@
     --series-2: #4a5ae8;
     --series-3: #9a46c4;
     --series-4: #c0621f;
+    --code-keyword: #8a3ab9;
+    --code-string: #2e7420;
+    --code-comment: #5a6270;
+    --code-number: #a5501a;
+    --code-function: #3a4bd1;
+    --code-type: #0a6a5d;
+    --code-tag: #b5302e;
+    --code-attr: #7d5200;
+    --code-punct: #4b5360;
     --grid: rgb(0 0 0 / 0.07);
     --focus-ring: #0a7466;
     --border-field: #7a8390;
@@ -110,6 +130,15 @@
   --series-2: #4a5ae8;
   --series-3: #9a46c4;
   --series-4: #c0621f;
+  --code-keyword: #8a3ab9;
+  --code-string: #2e7420;
+  --code-comment: #5a6270;
+  --code-number: #a5501a;
+  --code-function: #3a4bd1;
+  --code-type: #0a6a5d;
+  --code-tag: #b5302e;
+  --code-attr: #7d5200;
+  --code-punct: #4b5360;
   --grid: rgb(0 0 0 / 0.07);
   --focus-ring: #0a7466;
   --border-field: #7a8390;

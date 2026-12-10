@@ -335,10 +335,13 @@ impl Settings {
                 .unwrap_or(default);
             o.insert(key, value);
         }
-        o.insert(
-            "composerHint",
-            saved.get("composerHint") != Some(&JsonValue::Bool(false)),
-        );
+        for (key, default) in INTERFACE_SWITCHES {
+            let value = saved
+                .get(key)
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(default);
+            o.insert(key, value);
+        }
         o
     }
 
@@ -520,8 +523,8 @@ pub const LAST_BACKUP_AT: &str = "lastBackupAt";
 pub const ASK_BEFORE_LOOKUP: &str = "askBeforeLookup";
 /// Observatory's own top-level key: the Interface tab's choices.
 pub const INTERFACE: &str = "interface";
-/// The Interface tab's text choices: `(key, allowed values, default)`. `composerHint` (a
-/// switch, default on) is the one other key.
+/// The Interface tab's text choices: `(key, allowed values, default)`. Its other keys are the
+/// switches in [`INTERFACE_SWITCHES`].
 pub const INTERFACE_CHOICES: [(&str, &[&str], &str); 4] = [
     (
         "textSize",
@@ -532,6 +535,13 @@ pub const INTERFACE_CHOICES: [(&str, &[&str], &str); 4] = [
     ("sendKey", &["enter", "ctrl-enter"], "enter"),
     // S8a: the side chat when the Chat page opens: as it was left, open or closed.
     ("sideChat", &["remember", "open", "closed"], "remember"),
+];
+/// The Interface tab's on/off switches: `(key, default)`. The key hint under the message box,
+/// and (S11) drawing LaTeX maths and colouring code blocks in replies.
+pub const INTERFACE_SWITCHES: [(&str, bool); 3] = [
+    ("composerHint", true),
+    ("renderMaths", true),
+    ("colourCode", true),
 ];
 
 /// `<data>/settings.json`. Safe to share between threads; updates never overlap.
