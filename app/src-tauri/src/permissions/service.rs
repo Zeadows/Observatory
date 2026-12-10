@@ -8,12 +8,15 @@
 
 use super::confirm::RaiseAction;
 use super::engine::{PermissionEngine, default_profile, mode_for, profiles_json};
+use super::mode::{self, Mode};
 use super::model::{Capability, EDIT_APPROVAL_KEY, EditApproval, ProfileId, Scope};
 use super::rules::{self, SavedRule, rules_json};
 use crate::chat::service::ChatService;
 use crate::dev::policy::check_folder_to_allow;
 use crate::settings::service::{body_object, only_keys, public_with_refused};
-use observatory_chats::{ASK_BEFORE_LOOKUP, Settings, SettingsStore, is_valid_chat_id, now_iso};
+use observatory_chats::{
+    ASK_BEFORE_LOOKUP, JsonValue, Settings, SettingsStore, is_valid_chat_id, now_iso,
+};
 use serde_json::{Value, json};
 
 fn store_error(e: observatory_chats::ChatError) -> String {
@@ -56,10 +59,15 @@ pub fn state_json(engine: &PermissionEngine, chat: Option<&str>, settings: &Sett
         .collect();
     json!({
         "profiles": profiles_json(),
+        "permissionModes": Mode::list(),
+        "defaultPermissionMode": Mode::default_for(settings).id(),
+        "trustedTestProjects": mode::trusted_projects(settings),
         "defaultProfile": default_profile(settings).id(),
         "chat": {
             "id": chat,
             "profile": profile.id(),
+            "permissionMode": engine.mode_for(chat, settings).id(),
+            "permissionModeOverridden": engine.mode_is_overridden(chat, settings),
             "source": source,
             "approvals": approvals,
         },
@@ -424,4 +432,91 @@ pub fn set_command_rules(
         }
         _ => Err("Change one command approval at a time.".into()),
     }
+}
+
+pub fn set_mode(
+    svc: &ChatService,
+    chat: Option<&str>,
+    id: &str,
+    default: bool,
+) -> Result<Value, String> {
+    check_chat(chat)?;
+    let store = svc.settings_store();
+    let settings = store.get().map_err(store_error)?;
+    let reset = id == "default";
+    let mode = if reset {
+        if default {
+            Mode::Manual
+        } else {
+            Mode::default_for(&settings)
+        }
+    } else {
+        Mode::parse(id).ok_or("Choose a known permission mode.")?
+    };
+    if default && mode == Mode::Bypass {
+        return Err("Bypass permissions is only available for one chat.".into());
+    }
+    let engine = svc.permissions();
+    let current = if default {
+        Mode::default_for(&settings)
+    } else {
+        engine.mode_for(chat, &settings)
+    };
+    let save = || {
+        if default {
+            store
+                .update(|s| s.set(mode::MODE_KEY, mode.id()))
+                .map_err(store_error)?;
+        } else {
+            let choice = (!reset).then_some(mode);
+            let mut default_changed = false;
+            if let Some(chat) = chat {
+                store
+                    .update(|s| {
+                        default_changed = reset && Mode::default_for(s) != mode;
+                        if !default_changed {
+                            Mode::set_chat_override(s, chat, choice);
+                        }
+                    })
+                    .map_err(store_error)?;
+            } else if reset {
+                default_changed = Mode::default_for(&store.get().map_err(store_error)?) != mode;
+            }
+            if default_changed {
+                return Err(
+                    "The default permission mode changed. Choose Use default again.".into(),
+                );
+            }
+            engine.apply_mode(chat, choice);
+        }
+        state(svc, chat)
+    };
+    if !default
+        && let Some(chat) = chat
+        && svc.chat_title(chat)?.is_none()
+    {
+        return Err("The chat no longer exists.".into());
+    }
+    if mode == Mode::Bypass || mode != current && matches!(mode, Mode::AcceptEdits | Mode::Auto) {
+        engine.raise(
+            &RaiseAction::PermissionMode {
+                chat: chat.map(str::to_owned),
+                to: mode,
+            },
+            save,
+        )
+    } else {
+        save()
+    }
+}
+
+pub fn revoke_test_trust(svc: &ChatService, project: &str) -> Result<Value, String> {
+    svc.settings_store()
+        .update(|s| {
+            let mut projects = mode::trusted_projects(s);
+            projects.retain(|p| p != project);
+            s.set(mode::TRUST_KEY, JsonValue::from(json!(projects)));
+        })
+        .map_err(store_error)?;
+    state(svc, None)
 }

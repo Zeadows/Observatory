@@ -22,6 +22,7 @@ export function newTurn(now = 0) {
     reason: null,
     error: null,
     notice: null,
+    agentPhase: null,
     startedAt: now,
     firstTokenAt: null,
     saved: null,
@@ -59,6 +60,10 @@ export function applyEvent(turn, ev, now = 0) {
       changed.add('start');
       break;
     case 'turn_started':
+      break;
+    case 'agent_phase':
+      turn.agentPhase = ev.phase;
+      changed.add('status');
       break;
     case 'reasoning_delta':
       if (!ev.text) break;
@@ -205,9 +210,11 @@ export function liveStatusText(turn, { stopping = false, showReasoning = true } 
   // "Ask before each lookup": the reply is paused on the Allow / Deny card above.
   if (turn.lookups?.some((l) => l.tool === 'run_command' && l.status === 'asking')) return 'Paused for command approval';
   if (turn.lookups?.some((l) => l.status === 'asking')) return 'Paused: allow or deny the lookup above';
+  if (turn.agentPhase === 'verify') return 'Verifying changes';
+  if (turn.agentPhase === 'plan' && turn.phase === 'waiting') return 'Planning';
   if (turn.phase === 'reasoning') {
     // With reasoning shown, the reasoning block above says it already.
-    return showReasoning ? '' : 'Thinking (hidden; turn on "Show reasoning" in Settings to see it)';
+    return showReasoning ? '' : 'Thinking (hidden; choose Thinking or Verbose in Settings to see it)';
   }
   if (turn.phase === 'waiting') return 'Waiting for the model';
   return '';

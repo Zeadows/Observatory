@@ -25,6 +25,7 @@ impl ChatService {
         args: &Value,
         budget: (usize, usize),
         limits: &Value,
+        read_only: bool,
         cancel: &CancelToken,
         sink: &mut Sink,
     ) -> CommandOutcome {
@@ -56,7 +57,12 @@ impl ChatService {
                     verdict.rule = "workspaceChanged";
                     verdict.reason = "The working folder changed while this command waited.".into();
                 } else if let Some(settings) = settings {
-                    verdict = command_verdict(verdict, plan, &settings);
+                    let mode = if read_only {
+                        crate::permissions::mode::Mode::Plan
+                    } else {
+                        state.mode
+                    };
+                    verdict = command_verdict(verdict, plan, &settings, mode);
                 }
             }
             (verdict, state.workspace)
@@ -86,6 +92,20 @@ impl ChatService {
             };
             command = plan.details();
             verdict = decide(Some(&plan)).0;
+            #[cfg(test)]
+            if let Some(root) = &self.bench_workspace
+                && verdict.decision != Decision::Deny
+                && verdict.rule != "safeGit"
+                && !crate::bench::command_inside(
+                    &json!({"scope": {"kind": "command"}, "args": &command}),
+                    root,
+                )
+            {
+                verdict.decision = Decision::Deny;
+                verdict.rule = "benchScope";
+                verdict.reason =
+                    "The bench only launches supported tests inside the task copy.".into();
+            }
             if verdict.decision == Decision::Ask {
                 let scope = ask::AskScope {
                     profile: verdict.profile.id().into(),
@@ -93,7 +113,16 @@ impl ChatService {
                     folders: verdict.scope.clone(),
                     rule: verdict.rule.into(),
                 };
-                let still_allowed = || decide(Some(&plan)).0.decision != Decision::Deny;
+                let trust = (scope.rule == "trustProject")
+                    .then(|| plan.project_check())
+                    .flatten();
+                let still_allowed = || {
+                    let fresh = decide(Some(&plan)).0;
+                    fresh.decision != Decision::Deny
+                        && (scope.rule != "trustProject"
+                            || matches!(fresh.rule, "trustProject" | "trustedProject")
+                                && trust == plan.project_check())
+                };
                 match self.ask_lookup(
                     chat,
                     &id,
@@ -105,6 +134,40 @@ impl ChatService {
                     sink,
                     &still_allowed,
                 ) {
+                    Ok(ask::Answer::TrustProject)
+                        if scope.rule == "trustProject"
+                            && still_allowed()
+                            && !cancel.is_cancelled() =>
+                    {
+                        let Some((runner, project)) = trust else {
+                            verdict.decision = Decision::Deny;
+                            verdict.reason =
+                                "The project changed while approval was pending.".into();
+                            break 'result ("refused", format!("Refused: {}", verdict.reason));
+                        };
+                        if let Err(error) = self.settings.update(|s| {
+                            use crate::permissions::mode::{self, Mode};
+                            if self.permissions.mode_for(Some(chat), s) != Mode::Auto
+                                || !self
+                                    .permissions
+                                    .state_for(Some(chat), Some(s))
+                                    .workspace
+                                    .contains(&plan.place.root.to_string_lossy().into_owned())
+                            {
+                                return;
+                            }
+                            let mut projects = mode::trusted_projects(s);
+                            if !mode::project_is_trusted(s, runner, &project) {
+                                projects.push(mode::project_grant(runner, &project));
+                                s.set(mode::TRUST_KEY, JsonValue::from(json!(projects)));
+                            }
+                        }) {
+                            verdict.decision = Decision::Deny;
+                            verdict.reason = format!("Could not save project trust: {error}");
+                            break 'result ("refused", format!("Refused: {}", verdict.reason));
+                        }
+                        answer = Some("trustProject");
+                    }
                     Ok(ask::Answer::Once) => answer = Some("once"),
                     Ok(_) => {
                         verdict.decision = Decision::Deny;
@@ -141,7 +204,11 @@ impl ChatService {
             lookup.insert("command", JsonValue::from(command.clone()));
             lookup.insert("summary", format!("Running {}", plan.program));
             sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
-            let output = commands::run(&plan, limits, cancel);
+            let output = if verdict.rule == "safeGit" {
+                commands::run_readonly_git(&plan, limits, cancel)
+            } else {
+                commands::run(&plan, limits, cancel)
+            };
             launched = output.launched;
             command = output.details;
             (output.status, output.model)
@@ -183,6 +250,10 @@ impl ChatService {
                 .and_then(|c| c.get("exitCode"))
                 .and_then(JsonValue::as_u64)
                 == Some(0),
+        );
+        lookup.insert(
+            "permission",
+            JsonValue::from(crate::permissions::engine::verdict_json(&verdict, &[])),
         );
         lookup.insert("output", model.as_str());
         sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));

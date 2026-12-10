@@ -244,6 +244,8 @@ pub struct ChatService {
     asks: ask::Asks,
     /// How long a lookup waits for an answer before it counts as denied.
     ask_timeout: std::time::Duration,
+    #[cfg(test)]
+    bench_workspace: Option<std::path::PathBuf>,
     /// The permission engine (S2b): every tool call is decided here, right before it runs.
     permissions: Arc<PermissionEngine>,
     /// H2: the model's file changes, kept so each can be undone (`<data>/checkpoints`).
@@ -301,6 +303,8 @@ impl ChatService {
             exports: paths.exports.clone(),
             asks: Arc::default(),
             ask_timeout: ask::ASK_TIMEOUT,
+            #[cfg(test)]
+            bench_workspace: None,
             // No window, no confirmation: every raise is refused until the app gives the
             // service its native confirmer (`with_confirmer`, from main.rs via start-up).
             permissions: Arc::new(PermissionEngine::new(Arc::new(NoDialog))),
@@ -352,6 +356,12 @@ impl ChatService {
         self
     }
 
+    #[cfg(test)]
+    pub fn with_bench_workspace(mut self, path: std::path::PathBuf) -> Self {
+        self.bench_workspace = Some(path);
+        self
+    }
+
     /// A chat's title, `None` when there is no such chat.
     pub(crate) fn chat_title(&self, id: &str) -> Result<Option<String>, String> {
         check_chat_id(id)?;
@@ -370,8 +380,16 @@ impl ChatService {
         setup.developer = profile.grants_capability(Capability::Read)
             && !setup.folders.is_empty()
             && setup.can_call_tools();
+        setup.permission_mode = self.permissions.mode_for(chat, &setup.settings);
+        use crate::dev::effort::Effort;
+        let settings = &setup.settings;
+        setup.agent =
+            Effort::for_chat(settings, chat).bundle(settings, &setup.details.name, &setup.tools);
+        setup.max_lookups = setup.agent.lookups;
         // H2: the write tools only with Developer mode on and a profile that grants Write.
-        setup.edits = setup.developer && profile.grants_capability(Capability::Write);
+        setup.edits = setup.developer
+            && profile.grants_capability(Capability::Write)
+            && setup.permission_mode != crate::permissions::mode::Mode::Plan;
         setup
     }
 
@@ -756,6 +774,17 @@ impl ChatService {
         if chat_id.is_none() {
             // The profile chosen before the chat existed becomes this chat's own.
             self.permissions.adopt_next_chat(chat.id());
+            self.permissions.adopt_mode(&self.settings, chat.id())?;
+            if setup
+                .settings
+                .get(crate::dev::effort::CHATS_KEY)
+                .and_then(JsonValue::as_object)
+                .is_some_and(|m| m.get("next").is_some())
+            {
+                self.settings
+                    .update(|s| crate::dev::effort::adopt_next(s, chat.id()))
+                    .map_err(store_error)?;
+            }
         }
         let mut metas = Vec::with_capacity(files.len());
         let mut marked = Vec::with_capacity(files.len());
@@ -958,6 +987,7 @@ impl ChatService {
 }
 
 /// "Ask before each lookup" (Developer mode): the wait for Allow or Deny.
+mod agent;
 mod ask;
 mod changes;
 mod checks;

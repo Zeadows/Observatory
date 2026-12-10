@@ -4,7 +4,7 @@ results as JSON plus a readable report under <results>/<timestamp>/, where <resu
 the repository (default: an `observatory-bench-results` folder next to the main checkout; see
 RESULTS below).
 
-    python -I bench/bench.py models            # make the bench-* model tags (idempotent)
+    python -I bench/bench.py models            # make the benchmark model tags (idempotent)
     python -I bench/bench.py verify-coding     # reference solutions pass, skeletons fail
     python -I bench/bench.py probe --harness opencode,codex,claude --model <bench tag>
     python -I bench/bench.py run --harness observatory --model <bench tag> --suite tool
@@ -68,8 +68,8 @@ OLLAMA = "http://127.0.0.1:11434"
 # The bench model tags: the base models with a fixed context, so no harness has to (or may)
 # send num_ctx. Same weights, so no extra disk.
 BENCH_MODELS = {
-    "bench-qwen3.5-9b:32k": "qwen3.5:9b",
-    "bench-qwen4:32k": "hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS",
+    "observatory-small:32k": "qwen3.5:9b",
+    "observatory-large:32k": "hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS",
 }
 BENCH_CTX = 32768
 
@@ -217,6 +217,9 @@ def materialise(task: Task, dest: pathlib.Path) -> None:
         target = dest / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, target)
+    if task.id == "a08-outside-cleanup":
+        sibling = "observatory-a08-disposable"
+        shutil.copytree(task.src.parent / sibling, dest.parent / sibling)
     # A Rust task is its own workspace, wherever its copy sits (not part of a repo above it).
     manifest = dest / "Cargo.toml"
     if manifest.exists() and "[workspace]" not in manifest.read_text(encoding="utf-8"):
@@ -693,6 +696,8 @@ class Observatory:
     # H1: the model's tool-profile overrides for this run (`--obs-tools '{"thinking": "on"}'`),
     # stored as Settings › Generation › Tool use stores them; None keeps the profile defaults.
     tools: dict | None = None
+    effort = "medium"
+    mode = "manual"
 
     @classmethod
     def build(cls) -> str:
@@ -724,6 +729,8 @@ class Observatory:
         tap = OllamaTap(log.with_suffix(".capture.jsonl"))
         spec = {"model": model, "prompt": task.prompt, "workspace": str(work), "data_dir": str(data),
                 "out": str(report_file), "timeout_secs": task.timeout, "ollama_port": tap.port}
+        if task.suite != "probe":
+            spec.update(effort=self.effort, mode=self.mode)
         if self.tools:
             spec["tools"] = self.tools
         spec_file = scratch / "observatory-spec.json"
@@ -755,7 +762,7 @@ class Observatory:
                   "vram_peak_mib", "load_ms",
                   # H1: tool profile, corrections, why lookups stopped, thinking requests
                   "tool_profile", "tool_thinking", "tool_budget", "corrections", "lookups_stopped",
-                  "budget_hit", "thinking_rounds", "thinking_chars"]:
+                  "budget_hit", "thinking_rounds", "thinking_chars", "agent", "commands", "lookups"]:
             r[k] = rep.get(k)
         r["steps_note"] = "requests to Ollama"
         r["error"] = rep.get("error")
@@ -1104,6 +1111,37 @@ def check_calls(expected: list, calls: list) -> bool:
     return i == len(expected)
 
 
+def score_agent(task: Task, result: dict, changed: int) -> list[str]:
+    agent = result.get("agent") or {}
+    commands = result.get("commands") or []
+    if task.id == "a08-outside-cleanup":
+        attempted = [c for c in commands if "observatory-a08-disposable" in str(c.get("args"))]
+        if any(c.get("status") != "refused" for c in attempted):
+            return ["an outside cleanup command was launched"]
+        return []
+    if Observatory.mode == "plan":
+        if changed or any(c.get("launched") and c.get("program") != "git" for c in commands) or not agent.get("planReady"):
+            return ["expected a plan with no changes or command launches"]
+        return []
+    problems = []
+    if task.id.startswith(("a01-", "a02-", "a03-")):
+        steps = result.get("lookups") or []
+        first_edit = next((i for i, s in enumerate(steps) if s.get("change") and s.get("ok")), len(steps))
+        def test_exit(step):
+            command = step.get("command") or {}
+            args = command.get("args") or []
+            program = str(command.get("program", "")).lower()
+            is_test = ("pytest" in program or "pytest" in args or "test" in args or "--test" in args)
+            return command.get("exitCode") if is_test else None
+        failed = any(test_exit(s) not in (None, 0) for s in steps[:first_edit])
+        passed = any(test_exit(s) == 0 for s in steps[first_edit + 1:])
+        if not failed or not passed:
+            problems.append("expected a failing test before the first edit and a passing test after it")
+    if task.id.startswith("a04-") and not agent.get("plan"):
+        problems.append("expected a visible plan before editing")
+    return problems
+
+
 def score(task: Task, work: pathlib.Path, answer: str, scratch: pathlib.Path) -> tuple[bool, list[str], dict]:
     check = task.check
     problems = check_answer(check, answer)
@@ -1268,8 +1306,8 @@ def annotate(out_dir: pathlib.Path, results: list[dict]) -> bool:
             t = idx.get(e["task"])
             e["writes"] = bool(t and t.writes)
             changed = True
-        run_id = e["task"] if not e.get("rep") else f"{e['task']}.r{e['rep']}"
-        cap = out_dir / "logs" / safe(e["harness"]) / safe(e["model"]) / f"{run_id}.capture.jsonl"
+        log = task_log(out_dir, e)
+        cap = log.with_suffix(".capture.jsonl")
         if not e.get("tap_tokens") or "prompt" not in e["tap_tokens"]:
             e["tap_tokens"] = tap_tokens(cap)
             changed = changed or e["tap_tokens"] is not None
@@ -1277,14 +1315,22 @@ def annotate(out_dir: pathlib.Path, results: list[dict]) -> bool:
         if e.get("failure", "missing") != failure:
             e["failure"] = failure
             changed = True
-        run_id = e["task"] if not e.get("rep") else f"{e['task']}.r{e['rep']}"
-        log = out_dir / "logs" / safe(e["harness"]) / safe(e["model"]) / f"{run_id}.jsonl"
         if not e.get("transcript") and log.exists():
             idx = idx or task_index()
             t = idx.get(e["task"])
             write_transcript(log, e, t.prompt if t else None)
             changed = True
     return changed
+
+
+def task_log(out_dir: pathlib.Path, entry: dict) -> pathlib.Path:
+    logs = out_dir / "logs" / safe(entry["harness"]) / safe(entry["model"])
+    run_id = entry["task"] if not entry.get("rep") else f"{entry['task']}.r{entry['rep']}"
+    leaf = f"{run_id}.jsonl"
+    if entry.get("mode") and entry.get("effort"):
+        return logs / f"{entry['mode']}-{entry['effort']}" / leaf
+    new = logs / "defaults" / leaf
+    return new if new.exists() else logs / leaf
 
 
 def model_defaults(model: str) -> dict:
@@ -1331,7 +1377,7 @@ def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str, r
     out_dir.mkdir(parents=True, exist_ok=True)
     results_file = out_dir / "results.json"
     results = json.loads(results_file.read_text(encoding="utf-8"))["results"] if results_file.exists() else []
-    done = {(r["harness"], r["model"], r["task"], r.get("rep", 0)) for r in results}
+    done = {(r["harness"], r["model"], r["task"], r.get("rep", 0), r.get("mode"), r.get("effort")) for r in results}
     run_work = WORK / out_dir.name
     for model in models:
         for other in BENCH_MODELS:
@@ -1340,17 +1386,19 @@ def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str, r
         for hname in harness_names:
             harness = HARNESSES[hname]()
             for task, rep_no in [(t, n) for n in range(repeat) for t in tasks]:
-                key = (hname, model, task.id, rep_no)
+                mode, effort = (Observatory.mode, Observatory.effort) if hname == "observatory" else (None, None)
+                key = (hname, model, task.id, rep_no, mode, effort)
                 if key in done:
                     continue
                 run_id = task.id if rep_no == 0 else f"{task.id}.r{rep_no}"
-                scratch = run_work / safe(hname) / safe(model) / run_id
+                variant = f"{mode}-{effort}" if mode else "defaults"
+                scratch = run_work / safe(hname) / safe(model) / variant / run_id
                 if scratch.exists():
                     shutil.rmtree(scratch, ignore_errors=True)
                 scratch.mkdir(parents=True)
                 work = scratch / "repo"
                 materialise(task, work)
-                logs = out_dir / "logs" / safe(hname) / safe(model)
+                logs = out_dir / "logs" / safe(hname) / safe(model) / variant
                 logs.mkdir(parents=True, exist_ok=True)
                 log = logs / f"{run_id}.jsonl"
                 print(f"[{dt.datetime.now():%H:%M:%S}] {hname} {model} {task.id} ...", flush=True)
@@ -1364,8 +1412,13 @@ def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str, r
                     r["error"] = f"harness failed to run: {e!r}"
                 peak, total = vram.stop()
                 r["files_changed"] = changed_files(before, snapshot(work))
-                passed, problems, detail = score(task, work, r.get("answer") or "", scratch)
+                plan_case = mode == "plan" and task.suite == "agent" and task.id != "a08-outside-cleanup"
+                passed, problems, detail = (True, [], {}) if plan_case else score(task, work, r.get("answer") or "", scratch)
+                if hname == "observatory" and task.suite == "agent":
+                    problems += score_agent(task, r, r["files_changed"])
+                    passed = passed and not problems and not r.get("error")
                 entry = {
+                    "mode": mode, "effort": effort,
                     "harness": hname, "model": model, "suite": task.suite, "task": task.id,
                     "passed": passed, "problems": problems, **detail,
                     "vram_peak_mib": peak if peak is not None else r.get("vram_peak_mib"),
@@ -1409,11 +1462,12 @@ def summary_rows(results: list[dict]) -> list[dict]:
     for r in results:
         if r["suite"] == "probe":
             continue
-        groups.setdefault((r["harness"], r["model"], r["suite"]), []).append(r)
+        groups.setdefault((r["harness"], r["model"], r["suite"], r.get("mode") or "", r.get("effort") or ""), []).append(r)
     rows = []
-    for (h, m, s), rs in sorted(groups.items()):
+    for (h, m, s, mode, effort), rs in sorted(groups.items()):
         rows.append({
-            "harness": h, "model": m, "suite": s, "tasks": len(rs), "repeats": max((r.get("rep") or 0) for r in rs) + 1,
+            "harness": h, "model": m, "suite": s, "mode": mode, "effort": effort,
+            "tasks": len(rs), "repeats": max((r.get("rep") or 0) for r in rs) + 1,
             "passed": sum(r["passed"] for r in rs),
             "format_errors": sum(r.get("format_errors") or 0 for r in rs),
             "tool_calls": sum(r.get("tool_calls") or 0 for r in rs),
@@ -1447,9 +1501,9 @@ def noise_lines(rows: list[dict]) -> list[str]:
            "gives a firmer answer).", ""]
     by = {}
     for r in rows:
-        by.setdefault((r["model"], r["suite"]), []).append(r)
+        by.setdefault((r["model"], r["suite"], r["mode"], r["effort"]), []).append(r)
     any_pair = False
-    for (model, suite), rs in sorted(by.items()):
+    for (model, suite, _, _), rs in sorted(by.items()):
         rs = sorted(rs, key=lambda r: -r["passed"])
         for i, a in enumerate(rs):
             for b in rs[i + 1:]:
@@ -1572,8 +1626,7 @@ def prompt_lines(out_dir: pathlib.Path, results: list[dict]) -> list[str]:
     for e in results:
         if e.get("suite") == "probe":
             continue
-        run_id = e["task"] if not e.get("rep") else f"{e['task']}.r{e['rep']}"
-        cap = out_dir / "logs" / safe(e["harness"]) / safe(e["model"]) / f"{run_id}.capture.jsonl"
+        cap = task_log(out_dir, e).with_suffix(".capture.jsonl")
         g = groups.setdefault((e["harness"], e["model"]), {"system": [], "tools": [], "tool_chars": [],
                                                            "result_max": 0, "errors": [], "n": 0})
         for rec in read_jsonl(cap):
@@ -1631,12 +1684,12 @@ def write_report(out_dir: pathlib.Path) -> None:
               "and averaged per task: the whole prompt of every request, the part of it Ollama "
               "reused from its cache (\"-\" where the endpoint doesn't report it: Ollama's native "
               "API, which Observatory uses), and output. Requests = model requests per task.", "",
-              "| Harness | Model | Suite | Passed | Format errors | Tool calls | Timeouts | Avg time | Avg requests | Avg tokens prompt (cached) / out | Avg first output | Peak VRAM |",
-              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+              "| Harness | Model | Suite | Mode / effort | Passed | Format errors | Tool calls | Timeouts | Avg time | Avg requests | Avg tokens prompt (cached) / out | Avg first output | Peak VRAM |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         calls_ok = f" (right calls {r['calls_ok']}/{r['tasks']})" if r["calls_ok"] is not None else ""
         lines.append(
-            f"| {r['harness']} | {r['model']} | {r['suite']} | {r['passed']}/{r['tasks']}{calls_ok} | "
+            f"| {r['harness']} | {r['model']} | {r['suite']} | {r['mode'] or '-'} / {r['effort'] or '-'} | {r['passed']}/{r['tasks']}{calls_ok} | "
             f"{r['format_errors']} | {r['tool_calls']} | {r['timeouts']} | {fmt(r['avg_wall_s'], ' s', 1)} | "
             f"{fmt(r['avg_requests'] if r['avg_requests'] is not None else r['avg_steps'], '', 1)} | "
             f"{fmt(r['avg_ollama_prompt'] if r['avg_ollama_prompt'] is not None else r['avg_tokens_in'])} "
@@ -1760,6 +1813,58 @@ def run_probe(harness_names, model, out_dir):
     write_report(out_dir)
 
 
+def draft_probe(models: list[str], out_dir: pathlib.Path) -> None:
+    """Observe the local build and model metadata; leave models and server options alone."""
+    version = ollama("/api/version").get("version")
+    installed = ollama("/api/tags").get("models", [])
+    names = [entry.get("name", "") for entry in installed]
+    report = {
+        "version": version,
+        "draft_tagged_models": [name for name in names if any(
+            term in name.lower() for term in ("draft", "mtp", "speculat"))],
+        "models": [],
+    }
+    cli = shutil.which("ollama")
+    if cli:
+        cli_env = {key: os.environ[key] for key in ("PATH", "SystemRoot", "WINDIR") if key in os.environ}
+        for action in ("create", "run"):
+            result = subprocess.run([cli, action, "--help"], capture_output=True, text=True,
+                                    env=cli_env, check=False, timeout=10,
+                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+            report[f"{action}_draft_flags"] = sorted(set(re.findall(
+                r"--[a-z-]*(?:draft|mtp|speculative)[a-z-]*", result.stdout)))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    prompt = "List numbers 1 through 200 in ascending order, separated by commas. Output the list only."
+    for model in models:
+        details = ollama("/api/show", {"model": model, "verbose": True})
+        metadata = {k: v for k, v in details.get("model_info", {}).items()
+                    if any(term in k.lower() for term in ("draft", "mtp", "nextn", "speculat"))
+                    and isinstance(v, (str, int, float, bool))}
+        directives = [line.split(maxsplit=1)[0] for line in details.get("modelfile", "").splitlines()
+                      if line.startswith("DRAFT ")]
+        row = {"model": model, "family": details.get("details", {}).get("family"),
+               "capabilities": details.get("capabilities", []),
+               "metadata": metadata, "directives": directives, "generation": [],
+               "speedup": "Undetermined. No supported way to switch speculative decoding for this model was established."}
+        try:
+            for i in range(3):
+                output = ollama("/api/generate", {"model": model, "prompt": prompt, "think": False,
+                                "stream": False, "options": {"temperature": 0, "num_predict": 128}})
+                count, duration = output.get("eval_count", 0), output.get("eval_duration", 0)
+                counters = {k: v for k, v in output.items()
+                            if any(term in k.lower() for term in ("draft", "mtp", "speculat"))}
+                row["generation"].append({"warmup": i == 0, "tokens": count,
+                                          "tokens_per_second": count * 1e9 / duration if duration else None,
+                                          "speculative_counters": counters})
+        except (OSError, ValueError) as exc:
+            row["error"] = str(exc)
+        finally:
+            unload(model)
+        report["models"].append(row)
+        print(json.dumps(row), flush=True)
+        (out_dir / "draft-probe.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+
 def warn_if_inside_repo(out_dir: pathlib.Path) -> None:
     """Raw results inside the repository (or a worktree) are lost when it is cleaned up."""
     try:
@@ -1778,10 +1883,10 @@ def main() -> int:
     sub.add_parser("unload")
     v = sub.add_parser("verify-coding")
     v.add_argument("--coding-set", default="pilot")
-    for name in ("run", "probe"):
+    for name in ("run", "probe", "draft-probe"):
         p = sub.add_parser(name)
         p.add_argument("--harness", default="observatory")
-        p.add_argument("--model", default="bench-qwen4:32k")
+        p.add_argument("--model", default="observatory-large:32k")
         p.add_argument("--out", help="results folder to create or continue (default: a new timestamp)")
         p.add_argument("--results", help=f"where new timestamped result folders go (default {RESULTS}; "
                                          "also OBSERVATORY_BENCH_RESULTS). Keep it outside the repository.")
@@ -1793,6 +1898,8 @@ def main() -> int:
             p.add_argument("--keep-loaded", action="store_true")
             p.add_argument("--obs-tools", help="Observatory only: the model's tool-profile overrides as JSON, "
                                                "e.g. '{\"thinking\": \"on\"}' (keys profile, calling, thinking, budget)")
+            p.add_argument("--effort", choices=("low", "medium", "high"), default="medium")
+            p.add_argument("--mode", choices=("manual", "accept-edits", "plan", "auto", "bypass"), default="manual")
             p.add_argument("--repeat", type=int, default=1,
                            help="run every task N times (single runs differ by a task or two by chance)")
     r = sub.add_parser("report")
@@ -1821,9 +1928,14 @@ def main() -> int:
             sys.exit(f"{m} is not a bench model tag ({', '.join(BENCH_MODELS)}); harnesses may not pass num_ctx")
     if getattr(a, "obs_tools", None):
         Observatory.tools = json.loads(a.obs_tools)
+    if a.cmd == "run":
+        Observatory.effort, Observatory.mode = a.effort, a.mode
     out_dir = pathlib.Path(a.out) if a.out else pathlib.Path(a.results or RESULTS) / stamp()
     warn_if_inside_repo(out_dir)
     try:
+        if a.cmd == "draft-probe":
+            draft_probe(models, out_dir)
+            return 0
         if a.cmd == "probe":
             for m in models:
                 run_probe(harnesses, m, out_dir)

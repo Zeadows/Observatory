@@ -19,7 +19,7 @@ export const TOOL_LABEL = {
 };
 
 /** LOCAL's defaults (settings.js), shown next to each setting with a reset. */
-export const DEFAULT_MAX_LOOKUPS = 10;
+export const DEFAULT_MAX_LOOKUPS = 20;
 export const MAX_FOLDERS = 20;
 export const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** Windows' reserved device names, refused as skill and group names. */

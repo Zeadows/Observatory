@@ -1,6 +1,6 @@
 # Handoff — Observatory Rust app
 
-Last updated 2026-12-11 (0.3.0 published; H4 next). Active branch `phase0-tauri-spike` (see Branches below; `master` is
+Last updated 2026-12-11 (0.3.0 published; H4 implemented). Active branch `phase0-tauri-spike` (see Branches below; `master` is
 untouched). Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
 
@@ -31,7 +31,10 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 **Where things stand (2026-12-11).**
 - **0.3.0 is published** (`docs/releases/v0.3.0.md`, tag `v0.3.0` on `08dd64b`). It includes S10, S11, S12a, S12b and H1–H3.
-- **Next is H4:** the agent loop, the five permission modes and Low/Medium/High effort, all owner-approved in `2026-12-10-effort-and-permissions.md`. It is built alongside S13, the Models page.
+- **H4 is implemented on `h4-agent`.** Coding replies have an agent loop, five permission
+  modes with Manual as the default, and Low, Medium and High effort. The reply shows the
+  work and checks attempted. See the [H4 benchmark](bench/2026-12-11-h4.md) and the
+  [chat contract](architecture/2026-12-09-phase2c-chat-contract.md#stage-h4--agent-loop-permissions-and-effort).
 - **Sub-agents run on Codex** `gpt-6.2-sol`, medium reasoning (the owner's choice).
 - **Bench output goes to** `observatory-bench-results` next to the main checkout (the bench's
   default; see `docs/bench/README.md`), never inside a worktree.
@@ -245,6 +248,36 @@ decision: the AppImage's bundled GPL libraries libjbig0 and Dazzle-1.0 are a def
 `publish-release.ps1 -LinuxDir <folder> -NoAppImage` attaches and signs only the `.deb`, ignores
 any AppImage, doesn't need `system-libraries-linux.txt`, and points `latest.json`'s
 `linux-x86_64` at the `.deb` (Linux only announces; RELEASING.md section 14, ".deb only").
+
+**H4 agent loop, permission modes and effort (2026-12-11, branch `h4-agent`).**
+The Coding composer has one permission picker and a Low, Medium or High effort control.
+Manual is the default when no edit approval was previously saved. A saved “Allow in the
+workspace folders” preference becomes Accept edits, and “Ask once per task” stays available
+under Manual. Chat Only continues to gate workspace tools.
+
+- **Plan** offers structured reads and restricted Git. Standalone repositories that pass the
+  Git checks qualify. Status, diff and show use checked, single-link files.
+  Approve plan claims the continuation before changing mode. Read-only chats and replies
+  cut off by the token limit cannot be approved.
+- **Auto** uses the Rust permission rules. Recognised tests and builds ask once per project
+  directory and runner. Settings › Developer lists trusted projects and lets the owner revoke
+  them. Auto asks before broad folder moves. All modes check move descendants for protected
+  paths and links.
+  **Bypass** uses a native confirmation for the chat, shows a red indicator and banner, and
+  resumes as Manual after a restart. Saved denies and the command floor still apply.
+- **Effort** sets the thinking schedule, lookup, change and command budgets, step cap, and
+  completion checks. Medium attempts a supported project test after edits unless the full
+  scheduled suite already passed. High can test again and review the checkpointed diff.
+  Settings › Generation shows the bundle and any explicit model Thinking choice that overrides
+  it. Chats can use the Settings defaults again. The built-in defaults are Manual and Medium.
+- Replies group steps and show counts, elapsed time and a stop reason. What was sent keeps
+  the model rounds, tool calls, decisions and verification. Settings › Interface offers
+  Focus, Normal, Thinking and Verbose. Tool results and attachments are marked as data in
+  the prompt. Literal matches to instructions from earlier results are labelled on steps.
+- Command safety checks visible arguments and resolved paths. Arbitrary project code still
+  runs with the account's access. The floor blocks implicit Git configuration and hook
+  operations. Observatory checkpoints structured file changes and checks Stop before applying them.
+  See [the H4 bench write-up](bench/2026-12-11-h4.md) for measurements and remaining checks.
 
 **H3 run commands (2026-12-10, branch `h3-commands`).** Results are in
 `docs/bench/2026-12-10-h3.md` and the contract is under “Stage H3” in

@@ -25,14 +25,14 @@ here is a starting point that the bench must confirm or change, following plan p
   in later versions, but their versions and dates disagree. The bench must check what the
   installed Ollama really does before we rely on it. Speculative decoding changes **speed only,
   never quality**, and it can backfire when a model is already partly in system RAM (as Qwen4
-  is on a 10 GB GPU).
+  is on a mid-range graphics card).
 - **Context costs memory and speed:**
   - The KV cache (the model's working memory) grows with context size, and generation slows
     as it grows: a large model that only partly fits on the GPU is clearly slower at 32k of
     context than at 8k.
   - `OLLAMA_KV_CACHE_TYPE=q8_0` about halves the cache with a small loss. It needs flash
     attention and is server-wide.
-- **The target is a desktop with a 10 GB consumer GPU.** Two big models can't share it, so a
+- **The target is a desktop with a mid-range graphics card.** Two big models can't share it, so a
   helper model must be small (a model the size of Gemma 4 E4B, or the embedding model) or must
   be the main model itself.
 
@@ -99,7 +99,7 @@ is recommended. Observatory never changes an Ollama server it didn't start.
 
 - **Helpers are small and optional.** The default is no helper; the main model does everything.
   A helper is enabled per level only if the bench shows a win.
-- **Candidates for a 10 GB GPU:**
+- **Candidates for a mid-range graphics card:**
   - A small model such as Gemma 4 E4B (about 3 to 4 GB) as a summariser and step-title writer
     next to the 9B.
   - `nomic-embed-text` for retrieval.

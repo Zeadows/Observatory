@@ -90,6 +90,8 @@ pub fn card_defaults(details: &ModelDetails) -> Map<String, Value> {
 /// What one reply runs with: LOCAL's `resolveModel` result.
 #[derive(Clone, Debug)]
 pub struct Setup {
+    pub agent: crate::dev::effort::Bundle,
+    pub permission_mode: crate::permissions::mode::Mode,
     pub details: ModelDetails,
     /// The owner's own instructions, trimmed (LOCAL's `composeSystemPrompt` in chat mode).
     pub system_prompt: String,
@@ -127,10 +129,10 @@ impl Setup {
     /// whose own Thinking switch is on, keep that switch; in Developer mode the tool profile
     /// decides the rest (off, on, or the first request only).
     pub fn think_at(&self, round: usize) -> bool {
-        if self.think || !self.developer {
+        if !self.developer {
             return self.think;
         }
-        self.tools.thinking.thinks_at(round)
+        self.agent.thinks(round, false, false)
     }
 }
 
@@ -161,7 +163,14 @@ pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
             .and_then(|p| p.get(TOOLS_KEY)),
         settings.max_lookups(),
     );
+    let agent = crate::dev::effort::Effort::for_chat(settings, None).bundle(
+        settings,
+        &details.name,
+        &tools,
+    );
     Setup {
+        agent,
+        permission_mode: crate::permissions::mode::Mode::default_for(settings),
         developer: settings.mode() == "developer"
             && !folders.is_empty()
             && details.tools
@@ -448,6 +457,45 @@ pub(crate) fn public_with_refused(settings: &Settings) -> Value {
         use crate::dev::commands;
         o.insert(commands::LIMITS.into(), commands::settings_limits(settings));
         o.insert(commands::RULES.into(), json!(commands::rules(settings)));
+        use crate::dev::effort::{self, Effort};
+        o.insert(
+            effort::DEFAULT_KEY.into(),
+            json!(
+                settings
+                    .get(effort::DEFAULT_KEY)
+                    .and_then(JsonValue::as_str)
+                    .and_then(Effort::parse)
+                    .unwrap_or_default()
+                    .id()
+            ),
+        );
+        o.insert(
+            effort::CHATS_KEY.into(),
+            settings
+                .get(effort::CHATS_KEY)
+                .map(JsonValue::to_serde_json)
+                .unwrap_or_else(|| json!({})),
+        );
+        let detail = settings
+            .get(effort::DETAIL_KEY)
+            .and_then(JsonValue::as_str)
+            .filter(|v| effort::DETAILS.contains(v))
+            .unwrap_or(
+                if settings.get("showReasoning").and_then(JsonValue::as_bool) == Some(true) {
+                    "thinking"
+                } else {
+                    "normal"
+                },
+            );
+        o.insert(effort::DETAIL_KEY.into(), json!(detail));
+        o.insert(
+            "defaultPermissionMode".into(),
+            json!(crate::permissions::mode::Mode::default_for(settings).id()),
+        );
+        o.insert(
+            "trustedTestProjects".into(),
+            json!(crate::permissions::mode::trusted_projects(settings)),
+        );
         // S12b: the appearance, checked again (a hand-edited file).
         o.insert(
             APPEARANCE.to_owned(),
@@ -583,6 +631,8 @@ impl SettingsService {
                 "theme",
                 "systemPrompt",
                 "showReasoning",
+                crate::dev::effort::DEFAULT_KEY,
+                crate::dev::effort::DETAIL_KEY,
                 "model",
                 "mode",
                 "maxLookups",
@@ -604,6 +654,21 @@ impl SettingsService {
             ],
         )?;
         let mut changes: Vec<(&str, JsonValue)> = Vec::new();
+        for (key, allowed) in [
+            (
+                crate::dev::effort::DEFAULT_KEY,
+                &["low", "medium", "high"][..],
+            ),
+            (
+                crate::dev::effort::DETAIL_KEY,
+                &crate::dev::effort::DETAILS[..],
+            ),
+        ] {
+            if let Some(v) = body.get(key) {
+                one_of(v, allowed, key)?;
+                changes.push((key, v.clone().into()));
+            }
+        }
         for (key, label, example) in FOLDER_SETTINGS {
             if let Some(v) = body.get(key) {
                 changes.push((key, folder_change(v, label, example)?));
@@ -730,7 +795,35 @@ impl SettingsService {
     /// but keeps the thinking choice.
     pub fn save_model(&self, body: &Value) -> Result<Value, String> {
         let body = body_object(body)?;
-        only_keys(body, &["model", "think", "options", "reset", TOOLS_KEY])?;
+        only_keys(
+            body,
+            &[
+                "model",
+                "think",
+                "options",
+                "reset",
+                TOOLS_KEY,
+                "effort",
+                "effortPatch",
+            ],
+        )?;
+        let effort = body
+            .get("effort")
+            .map(|v| {
+                if v.is_null() {
+                    Ok(None)
+                } else {
+                    crate::dev::effort::validate_overrides(v, false).map(Some)
+                }
+            })
+            .transpose()?;
+        let effort_patch = body
+            .get("effortPatch")
+            .map(|v| crate::dev::effort::validate_overrides(v, true))
+            .transpose()?;
+        if effort.is_some() && effort_patch.is_some() {
+            return Err("Choose either an effort replacement or an effort patch.".into());
+        }
         // H1: the tool profile's overrides (`null` for the whole object resets them all).
         let tools = match body.get(TOOLS_KEY) {
             None => None,
@@ -740,7 +833,13 @@ impl SettingsService {
         let model = model_name(body.get("model"))?;
         let think = body
             .get("think")
-            .map(|v| boolean(v, "Thinking"))
+            .map(|v| {
+                if v.is_null() {
+                    Ok(None)
+                } else {
+                    boolean(v, "Thinking").map(Some)
+                }
+            })
             .transpose()?;
         let mut options: Vec<(String, Option<f64>)> = Vec::new();
         if let Some(v) = body.get("options") {
@@ -773,7 +872,7 @@ impl SettingsService {
                 let mut prefs = if reset {
                     // Reset is the generation options' reset: thinking and tool use stay.
                     let mut p = JsonObject::new();
-                    for key in ["think", TOOLS_KEY] {
+                    for key in ["think", TOOLS_KEY, "effort"] {
                         if let Some(t) = existing.as_ref().and_then(|e| e.get(key)) {
                             p.insert(key, t.clone());
                         }
@@ -793,8 +892,14 @@ impl SettingsService {
                 };
                 // LOCAL sets `options` before `think`, which decides their order in the file.
                 prefs.insert("options", JsonObject::new());
-                if let Some(t) = think {
-                    prefs.insert("think", t);
+                match think {
+                    Some(Some(t)) => {
+                        prefs.insert("think", t);
+                    }
+                    Some(None) => {
+                        prefs.remove("think");
+                    }
+                    None => {}
                 }
                 for (key, value) in options {
                     match value {
@@ -818,6 +923,23 @@ impl SettingsService {
                         None => {
                             prefs.remove(TOOLS_KEY);
                         }
+                    }
+                }
+                match effort {
+                    Some(Some(v)) => {
+                        prefs.insert("effort", v);
+                    }
+                    Some(None) => {
+                        prefs.remove("effort");
+                    }
+                    None => {}
+                }
+                if let Some(patch) = effort_patch {
+                    let merged = crate::dev::effort::patch_overrides(prefs.get("effort"), &patch);
+                    if merged.is_empty() {
+                        prefs.remove("effort");
+                    } else {
+                        prefs.insert("effort", merged);
                     }
                 }
                 per.insert(model, prefs);
@@ -882,7 +1004,23 @@ impl SettingsService {
     pub fn model_details(&self, name: &str) -> Result<Value, String> {
         check_model_name(name)?;
         let details = self.client.model_details(name).map_err(|e| e.message)?;
-        Ok(details_json(&details))
+        let settings = self.store.get().map_err(store_error)?;
+        let mut value = details_json(&details);
+        let setup = resolve_setup(&settings, details);
+        value["effortLevels"] = json!(
+            crate::dev::effort::Effort::ALL
+                .map(|level| level.bundle(&settings, name, &setup.tools).json())
+        );
+        let mut defaults = settings.clone();
+        if let Some(JsonValue::Object(prefs)) = defaults.per_model_mut().get_mut(name) {
+            prefs.remove("effort");
+            prefs.remove("think");
+        }
+        value["effortDefaults"] = json!(
+            crate::dev::effort::Effort::ALL
+                .map(|level| level.bundle(&defaults, name, &setup.tools).json())
+        );
+        Ok(value)
     }
 
     /// LOCAL's `/api/models/loaded`: models Ollama has in memory now.

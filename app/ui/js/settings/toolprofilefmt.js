@@ -4,11 +4,11 @@
 // shows them. `details.toolProfiles` is { auto, nativeTools, canThink, families: [...] }.
 
 import { prefsFor } from './prefs.js';
+import { DEFAULT_MAX_LOOKUPS } from '../chat/toolfmt.js';
 
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 
 export const MAX_BUDGET = 50;
-export const DEFAULT_MAX_LOOKUPS = 10;
 
 export const THINKING_CHOICES = [
   ['off', 'Off'],

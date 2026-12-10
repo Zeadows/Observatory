@@ -41,9 +41,8 @@ pub const CHANGE_MAX_BYTES: u64 = 2 * 1024 * 1024;
 pub const MOVE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// The most folders one call creates on the way to a new file or folder.
 pub const MAX_NEW_FOLDERS: usize = 8;
-/// The most write-tool calls one reply may make (refused and failed ones included).
-pub const MAX_CHANGES_PER_REPLY: usize = 20;
-
+const AUTO_MOVE_FILE_LIMIT: usize = 20;
+const MOVE_COUNT_ENTRIES: usize = 256;
 pub fn is_write_tool(name: &str) -> bool {
     WRITE_TOOLS.contains(&name)
 }
@@ -136,6 +135,7 @@ enum Action {
         to: NewPlace,
         dir: bool,
         file_hash: Option<String>,
+        files: Option<usize>,
     },
 }
 
@@ -159,6 +159,10 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub fn broad_move(&self) -> bool {
+        matches!(self.action, Action::Move { files, .. } if move_needs_broad_approval(files))
+    }
+
     /// The change as the ask card, the chip and the request record show it.
     pub fn to_json(&self) -> Value {
         json!({
@@ -762,6 +766,56 @@ fn plan_delete(folders: &[String], args: &Map<String, Value>) -> Result<Plan, St
     })
 }
 
+// A bounded walk of the actual subtree, including hidden names. Never move a
+// subtree whose descendants cannot all be checked against the hard floor.
+fn move_file_count(place: &Allowed) -> Result<Option<usize>, String> {
+    const MAX_ENTRIES: usize = 12_000;
+    const MAX_DEPTH: usize = 64;
+    fn walk(
+        place: &Allowed,
+        depth: usize,
+        entries: &mut usize,
+        files: &mut Option<usize>,
+    ) -> Result<(), String> {
+        let read_error = |e: std::io::Error| {
+            format!("Could not check {} before moving: {e}", place.abs.display())
+        };
+        for entry in std::fs::read_dir(&place.abs).map_err(read_error)? {
+            *entries += 1;
+            if *entries > MAX_ENTRIES || depth >= MAX_DEPTH {
+                return Err("The folder is too large to check safely before moving. Move smaller groups of files.".into());
+            }
+            // The safety walk continues even when the approval count reaches its bound.
+            if *entries > MOVE_COUNT_ENTRIES {
+                *files = None;
+            }
+            let child = Allowed {
+                abs: entry.map_err(read_error)?.path(),
+                root: place.root.clone(),
+            };
+            let opened = open_allowed(&child).map_err(open_fail)?;
+            if opened.dir {
+                walk(&child, depth + 1, entries, files)?;
+            } else if opened.links != 1 {
+                return Err(format!(
+                    "Refused: {} is a hard link, so it cannot be moved.",
+                    child.abs.display()
+                ));
+            } else if let Some(files) = files {
+                *files += 1;
+            }
+        }
+        Ok(())
+    }
+    let mut files = Some(0);
+    walk(place, 0, &mut 0, &mut files)?;
+    Ok(files)
+}
+
+fn move_needs_broad_approval(files: Option<usize>) -> bool {
+    files.is_none_or(|count| count > AUTO_MOVE_FILE_LIMIT)
+}
+
 fn plan_move(folders: &[String], args: &Map<String, Value>) -> Result<Plan, String> {
     let from_text = text_arg(args, "from")?;
     let to_text = text_arg(args, "to")?;
@@ -794,6 +848,11 @@ fn plan_move(folders: &[String], args: &Map<String, Value>) -> Result<Plan, Stri
     } else {
         Some(hash_of(&from, MOVE_MAX_BYTES)?)
     };
+    let files = if dir {
+        move_file_count(&from)?
+    } else {
+        Some(1)
+    };
     let (path, dest) = (from.abs.display().to_string(), to.abs.display().to_string());
     Ok(Plan {
         tool: "move".into(),
@@ -810,6 +869,7 @@ fn plan_move(folders: &[String], args: &Map<String, Value>) -> Result<Plan, Stri
             to,
             dir,
             file_hash,
+            files,
         },
     })
 }
@@ -821,6 +881,25 @@ pub struct TaskCtx<'a> {
     pub store: &'a CheckpointStore,
     pub chat: &'a str,
     pub task: &'a str,
+    pub cancel: Option<&'a observatory_ollama::CancelToken>,
+}
+
+impl TaskCtx<'_> {
+    fn check_stop(&self) -> Result<(), String> {
+        if self
+            .cancel
+            .is_some_and(observatory_ollama::CancelToken::is_cancelled)
+        {
+            Err("The reply stopped before applying the change.".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn check_checkpointed_stop(&self, step: u32) -> Result<(), String> {
+        self.check_stop()
+            .inspect_err(|_| self.store.cancel_step(self.task, step))
+    }
 }
 
 /// What [`apply`] did: the checkpoint steps recorded (made), and the error if it stopped early
@@ -853,6 +932,10 @@ fn new_step(tool: &str, kind: StepKind, path: &Path, root: &Path) -> Step {
 /// folders the permission engine just allowed the call in.
 pub fn apply(plan: &Plan, folders: &[String], ctx: &TaskCtx) -> Applied {
     let mut done = Applied::default();
+    if let Err(error) = ctx.check_stop() {
+        done.error = Some(error);
+        return done;
+    }
     let result = match &plan.action {
         Action::Modify {
             place,
@@ -879,6 +962,7 @@ pub fn apply(plan: &Plan, folders: &[String], ctx: &TaskCtx) -> Applied {
             to,
             dir,
             file_hash,
+            ..
         } => apply_move(
             plan,
             folders,
@@ -949,6 +1033,7 @@ fn apply_modify(
     let n = ctx
         .store
         .begin_write(ctx.chat, ctx.task, step, Some(&current), new)?;
+    ctx.check_checkpointed_stop(n)?;
     if let Err(e) = fsops::rewrite(&mut opened, new) {
         done.steps.push(n);
         return Err(format!(
@@ -996,6 +1081,7 @@ fn apply_new(
         let step = new_step(&plan.tool, StepKind::Mkdir, &path, &place.root);
         let n = ctx.store.begin_step(ctx.chat, ctx.task, step, None)?;
         let parent = held.last().expect("the base folder is held");
+        ctx.check_checkpointed_stop(n)?;
         if let Err(e) = fsops::create_dir_at(parent, &cur_path, name) {
             ctx.store.cancel_step(ctx.task, n);
             return Err(format!("Could not create {}: {e}", path.display()));
@@ -1017,6 +1103,7 @@ fn apply_new(
         .store
         .begin_write(ctx.chat, ctx.task, step, None, bytes)?;
     let parent = held.last().expect("the base folder is held");
+    ctx.check_checkpointed_stop(n)?;
     let mut opened = match fsops::create_file_at(parent, &cur_path, name) {
         Ok(o) => o,
         Err(e) => {
@@ -1116,6 +1203,7 @@ fn apply_delete(
                 return Err(changed_meanwhile(&place.abs));
             }
         }
+        ctx.check_stop()?;
         fsops::remove_checked(&parent, &name, source)
             .map_err(|e| format!("Could not delete {}: {e}", place.abs.display()))
     })();
@@ -1154,12 +1242,18 @@ fn apply_move(
         if source.dir != dir {
             return Err(changed_meanwhile(&from.abs));
         }
-        if !dir {
+        if dir {
+            let files = move_file_count(&from)?;
+            if move_needs_broad_approval(files) && !plan.broad_move() {
+                return Err(changed_meanwhile(&from.abs));
+            }
+        } else {
             let bytes = read_change_handle(&mut source, &from.abs, MOVE_MAX_BYTES)?;
             if Some(&hash(&bytes)) != file_hash {
                 return Err(changed_meanwhile(&from.abs));
             }
         }
+        ctx.check_stop()?;
         fsops::rename_at(&from_parent, &name, &source, &to_parent, &to.base, to_name).map_err(|e| {
             format!(
                 "Could not move {} to {}: {e}",

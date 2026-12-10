@@ -249,6 +249,7 @@ export function startDevBar({ settings, formEl, headTools, tray, details, busy, 
   return {
     render,
     setChat: perms.setChat,
+    setMode: perms.setMode,
     refresh: perms.refresh,
     chatSettings: perms.chatSettings,
   };

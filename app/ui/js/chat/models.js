@@ -3,7 +3,8 @@
 // thinking switch. The model picked here is also the default for new chats, as in LOCAL.
 
 import { modelLabel, modelTitle, chooseModel, errorText, ollamaStatus } from './chatfmt.js';
-import { thinkFor } from '../settings/prefs.js';
+import { previewShell } from './toolchips.js';
+import { el } from '../dom.js';
 import { chatIcon } from './view.js';
 import { toast } from './dialog.js';
 import { setStatus } from '../shell.js';
@@ -83,35 +84,61 @@ export function startModelPicker(ctx) {
     }
   }
 
-  let thinkSaving = false;
-  /** LOCAL's "thinking on/off" chip, shown for models that can think; a click switches it. */
+  let effortSaving = false;
+  const levels = [
+    ['low', 'Low', 'Fewer steps and quicker replies.'],
+    ['medium', 'Medium', 'More steps with a test run after edits.'],
+    ['high', 'High', 'The largest step budget, test reruns and a diff review.'],
+  ];
+  const currentEffort = () => settings.current?.chatEffort?.[state.current?.chat.id ?? 'next']
+    ?? settings.current?.effort ?? 'medium';
+
   function renderThink() {
-    const d = state.selectedModel ? details.get(state.selectedModel) : null;
-    const show = Boolean(d?.thinking && settings.current);
-    setHidden(thinkEl, !show);
-    if (!show) return;
-    const on = thinkFor(settings.current, state.selectedModel);
-    thinkEl.setAttribute('aria-pressed', String(on));
-    const text = on ? 'Thinking on' : 'Thinking off';
-    if (thinkText.textContent !== text) thinkText.textContent = text;
-    thinkEl.title = on
-      ? `${state.selectedModel} thinks before answering (slower). Click to switch it off from the next message.`
-      : `${state.selectedModel} answers straight away. Click to let it think first, from the next message.`;
-    thinkEl.disabled = thinkSaving;
+    setHidden(thinkEl, !state.selectedModel);
+    const level = levels.find(([id]) => id === currentEffort()) ?? levels[1];
+    thinkText.textContent = level[1];
+    thinkEl.title = `Effort: ${level[1]}. ${level[2]}`;
+    thinkEl.setAttribute('aria-label', thinkEl.title);
+    thinkEl.disabled = effortSaving;
   }
 
-  thinkEl.addEventListener('click', async () => {
-    const name = state.selectedModel;
-    if (!name || thinkSaving) return;
-    thinkSaving = true;
-    renderThink();
-    try {
-      await settings.saveModel({ model: name, think: !thinkFor(settings.current, name) });
-    } catch (err) {
-      toast(errorText(err), { kind: 'error' });
-    }
-    thinkSaving = false;
-    renderThink();
+  thinkEl.setAttribute('aria-haspopup', 'dialog');
+  thinkEl.removeAttribute('aria-pressed');
+  thinkEl.addEventListener('click', () => {
+    if (effortSaving) return;
+    const chatId = state.current?.chat.id ?? null;
+    const { dlg, body, close } = previewShell('Effort', 'Applies to the next reply in this chat.');
+    const own = settings.current?.chatEffort?.[chatId ?? 'next'];
+    const choices = [...levels, ['default', 'Use default', 'Follow the default effort in Settings.']];
+    const options = choices.map(([id, label, description]) => {
+      const button = el('button', 'perm-option');
+      button.type = 'button';
+      button.setAttribute('aria-pressed', String(id === (own ?? 'default')));
+      const text = el('span', 'perm-option-text');
+      text.append(el('strong', null, label), el('span', 'perm-option-summary', description));
+      button.append(text);
+      button.addEventListener('click', async () => {
+        if (effortSaving) return;
+        effortSaving = true;
+        options.forEach((option) => { option.disabled = true; });
+        try {
+          settings.adopt(await settings.api.setChatEffort(chatId, id));
+          dlg.close();
+        } catch (err) {
+          toast(errorText(err), { kind: 'error' });
+        } finally {
+          effortSaving = false;
+          options.forEach((option) => { option.disabled = false; });
+          renderThink();
+        }
+      });
+      return button;
+    });
+    const list = el('div', 'perm-options');
+    list.append(...options);
+    body.append(list);
+    dlg.showModal();
+    (options.find((o) => o.getAttribute('aria-pressed') === 'true') ?? close).focus();
   });
 
   // ---- "can't reach Ollama" and "no models" ------------------------------------------

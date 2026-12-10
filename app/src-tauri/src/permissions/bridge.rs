@@ -103,3 +103,57 @@ pub async fn permission_command_rules(
     )
     .await
 }
+
+#[tauri::command]
+pub async fn permission_set_mode(
+    state: State<'_, ChatState>,
+    chat_id: Option<String>,
+    mode: String,
+    default: bool,
+) -> Result<Value, String> {
+    off_main(state.service(), "permission_set_mode", TASK, move |s| {
+        service::set_mode(&s, chat_id.as_deref(), &mode, default)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn permission_revoke_test_trust(
+    state: State<'_, ChatState>,
+    project: String,
+) -> Result<Value, String> {
+    off_main(
+        state.service(),
+        "permission_revoke_test_trust",
+        TASK,
+        move |s| service::revoke_test_trust(&s, &project),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn chat_set_effort(
+    state: State<'_, ChatState>,
+    chat_id: Option<String>,
+    effort: String,
+) -> Result<Value, String> {
+    off_main(state.service(), "chat_set_effort", TASK, move |s| {
+        use crate::dev::effort::{self, Effort};
+        let level = if effort == "default" {
+            None
+        } else {
+            Some(Effort::parse(&effort).ok_or("Choose Low, Medium, High or Use default.")?)
+        };
+        if let Some(chat) = &chat_id
+            && s.chat_title(chat)?.is_none()
+        {
+            return Err("The chat no longer exists.".into());
+        }
+        let saved = s
+            .settings_store()
+            .update(|settings| effort::set_chat(settings, chat_id.as_deref(), level))
+            .map_err(|e| e.to_string())?;
+        Ok(crate::settings::service::public_with_refused(&saved))
+    })
+    .await
+}

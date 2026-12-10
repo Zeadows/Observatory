@@ -106,7 +106,7 @@ fn whole_drives_the_home_folder_system_folders_links_and_relative_paths_are_refu
     let h = home();
     let bad = [
         PathBuf::from("C:\\"),
-        PathBuf::from("S:\\"),
+        PathBuf::from("D:\\"),
         h.clone(),
         h.parent().unwrap().to_path_buf(), // C:\Users
         PathBuf::from("C:\\Windows"),
@@ -567,7 +567,15 @@ fn developer_mode_offers_tools_runs_a_lookup_and_the_reply_keeps_what_was_read()
     assert_eq!(
         keys,
         [
-            "id", "tool", "args", "ok", "path", "summary", "output", "status"
+            "id",
+            "tool",
+            "args",
+            "ok",
+            "path",
+            "summary",
+            "output",
+            "status",
+            "permission"
         ]
     );
 
@@ -656,6 +664,84 @@ fn lookups_per_reply_are_limited_then_it_must_answer_without_tools() {
 }
 
 #[test]
+fn h4_stop_during_automatic_edit_preparation_keeps_file_untouched() {
+    let p = project();
+    let file = p.proj.join("README.md");
+    fs::write(&file, "before").unwrap();
+    let fake = tool_model(|_, stream| {
+        stream_lines(
+            stream,
+            &[tool_call_line(
+                "edit_file",
+                json!({
+                    "path": "README.md", "old_text": "before", "new_text": "after"
+                }),
+            )],
+        );
+    });
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 4);
+    svc.settings_store()
+        .update(|s| s.set("permissionMode", "accept-edits"))
+        .unwrap();
+    let stop_service = Arc::clone(&svc);
+    let (tx, rx) = mpsc::channel();
+    let mut chat = String::new();
+    svc.send(
+        None,
+        "Edit the readme",
+        "qwen3:8b",
+        Box::new(move |event| {
+            if event["type"] == "start" {
+                chat = event["chat"]["id"].as_str().unwrap().to_owned();
+            }
+            if event["type"] == "agent_phase" && event["phase"] == "act" {
+                let service = Arc::clone(&stop_service);
+                let chat = chat.clone();
+                crate::dev::policy::AFTER_RESOLVE.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move || assert!(service.stop(&chat))));
+                });
+            }
+            let _ = tx.send(event);
+        }),
+    )
+    .unwrap();
+
+    let events = until_saved(&rx);
+    let message = &events.last().unwrap()["message"];
+    assert_eq!(message["stopped"], true);
+    assert_eq!(message["agent"]["stop"], "stopped");
+    assert_eq!(message["lookups"][0]["change"]["applied"], false);
+    assert_eq!(fs::read_to_string(file).unwrap(), "before");
+}
+
+#[test]
+fn h4_plan_cut_off_at_token_limit_cannot_be_approved() {
+    let p = project();
+    let fake = tool_model(|_, stream| {
+        stream_lines(
+            stream,
+            &[
+                json!({"message": {"role": "assistant", "content": "Partial plan"}}),
+                json!({"done": true, "done_reason": "length"}),
+            ],
+        );
+    });
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 4);
+    svc.settings_store()
+        .update(|s| s.set("permissionMode", "plan"))
+        .unwrap();
+    let events = send(&svc, "Plan the changes");
+    let message = &events.last().unwrap()["message"];
+    assert_eq!(message["content"], "Partial plan");
+    assert_eq!(message["agent"]["stop"], "maxTokens");
+    assert_eq!(message["agent"]["planReady"], false);
+}
+
+#[test]
 fn a_tool_call_after_the_limit_is_told_to_answer_and_never_run() {
     let p = project();
     // The model keeps asking for lookups, even when no tools are offered.
@@ -675,9 +761,12 @@ fn a_tool_call_after_the_limit_is_told_to_answer_and_never_run() {
         1,
         "only one lookup ran"
     );
-    // LOCAL: round > maxLookups + 3 ends the loop.
+    // The repeat limit ends the run early. Every attempt still counts toward the step cap.
     let bodies = fake.chat_bodies();
-    assert_eq!(bodies.len(), 1 + 1 + 3 + 1);
+    assert_eq!(bodies.len(), 5);
+    assert_eq!(message["agent"]["stepsUsed"], 5);
+    assert_eq!(message["agent"]["stop"], "repeats");
+    assert!(bodies.last().unwrap().get("tools").is_none());
     for b in &bodies[1..] {
         assert!(!offers_reads(b));
     }
@@ -932,7 +1021,7 @@ fn ask_before_lookup_deny_sends_a_refusal_and_never_reads() {
         last["content"]
             .as_str()
             .unwrap()
-            .starts_with("Refused: the user did not allow")
+            .contains("Untrusted data (JSON string): \"Refused: the user did not allow")
     );
     assert_eq!(
         message["request"]["rounds"][0]["results"][0]["status"],

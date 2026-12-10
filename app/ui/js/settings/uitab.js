@@ -133,17 +133,24 @@ export function buildUiTab(panel, settings, { openTab, monitorWindow = null }) {
     sync: (s) => side.sync(interfaceOf(s).sideChat, !s),
   });
 
-  const reason = toggle('Show reasoning', (v, input) => save({ showReasoning: v }).then(() => {
-    if ((current()?.showReasoning === true) !== v) input.checked = !v;
-  }));
+  const reason = el('select', 'set-select');
+  reason.setAttribute('aria-label', 'Transcript detail');
+  for (const name of ['Focus', 'Normal', 'Thinking', 'Verbose']) {
+    reason.append(new Option(name, name.toLowerCase()));
+  }
+  reason.addEventListener('change', async () => {
+    await save({ transcriptDetail: reason.value });
+    reason.value = current()?.transcriptDetail ?? 'normal';
+  });
   settingRow(chatCard, {
-    id: 'reasoning', label: 'Show the model’s reasoning',
-    help: 'Some models think before answering. When this is on, that thinking appears in a folded "Reasoning" box above the answer. Thinking itself is switched on or off per model in Generation.',
-    hint: 'Whether replies show the model’s thinking', defaultText: 'Off', control: reason.el, focus: () => reason.input.focus(),
-    isDefault: (s) => s?.showReasoning !== true, reset: () => save({ showReasoning: false }),
+    id: 'reasoning', label: 'Transcript detail',
+    help: 'Focus shows answers. Normal adds step summaries. Thinking adds reasoning. Verbose opens the recorded tool details.',
+    hint: 'How much to show in replies', defaultText: 'Normal', control: reason, focus: () => reason.focus(),
+    isDefault: (s) => (s?.transcriptDetail ?? 'normal') === 'normal',
+    reset: () => save({ transcriptDetail: 'normal' }),
     sync: (s) => {
-      reason.input.checked = s?.showReasoning === true;
-      reason.input.disabled = !s;
+      reason.value = s?.transcriptDetail ?? 'normal';
+      reason.disabled = !s;
     },
   });
 

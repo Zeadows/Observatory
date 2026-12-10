@@ -37,7 +37,8 @@ export function askCard(lookup) {
   const head = el('div', 'ask-head');
   head.append(el('strong', null, change
     ? changeAskTitle(change, askToolLabel(lookup.tool))
-    : command ? 'Allow this command?' : `Allow this lookup? ${askToolLabel(lookup.tool)}`));
+    : lookup.scope?.canTrustProject ? 'Trust this project to run its tests and builds?'
+      : command ? 'Allow this command?' : `Allow this lookup? ${askToolLabel(lookup.tool)}`));
   const rows = change ? changeAskRows(change) : command ? commandFacts(lookup.args) : askArgRows(lookup.args);
   const dl = el('dl', 'ask-args');
   for (const [k, v] of rows) dl.append(el('dt', null, k), el('dd', 'mono', v));

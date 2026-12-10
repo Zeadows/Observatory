@@ -170,6 +170,6 @@ test('hidden reasoning still says the model is thinking', () => {
   const turn = newTurn();
   turn.phase = 'reasoning';
   assert.equal(liveStatusText(turn, { showReasoning: true }), '');
-  assert.match(liveStatusText(turn, { showReasoning: false }), /Thinking \(hidden; turn on "Show reasoning" in Settings/);
+  assert.match(liveStatusText(turn, { showReasoning: false }), /Thinking \(hidden; choose Thinking or Verbose in Settings/);
   assert.equal(liveStatusText(turn, { stopping: true, showReasoning: false }), 'Stopping…');
 });

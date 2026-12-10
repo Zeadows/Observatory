@@ -66,6 +66,8 @@ fn task(prompt: &str, timeout: Duration) -> Task {
         timeout,
         max_lookups: None,
         tools: None,
+        effort: Default::default(),
+        mode: Default::default(),
         ollama_port: None,
     };
     Task {
@@ -233,8 +235,8 @@ fn a_folder_the_policy_refuses_is_never_used() {
 #[test]
 fn a_spec_is_read_from_json() {
     let s = Spec::from_json(&json!({
-        "model": "m:1", "prompt": "p", "workspace": "S:\\w", "data_dir": "S:\\d",
-        "out": "S:\\o.json", "timeout_secs": 7
+        "model": "m:1", "prompt": "p", "workspace": "D:\\w", "data_dir": "D:\\d",
+        "out": "D:\\o.json", "timeout_secs": 7
     }))
     .unwrap();
     assert_eq!(s.timeout, Duration::from_secs(7));

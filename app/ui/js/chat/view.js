@@ -14,6 +14,7 @@ import { liveStatusText } from './stream.js';
 import { chipsRow, LiveChips, lookupChip, changesBar } from './toolchips.js';
 import { commandSteps } from './commandsteps.js';
 import { openSentView } from './sentview.js';
+import { agentStopText } from './sentfmt.js';
 import { isSendKey } from '../settings/interfacefmt.js';
 import { sendKeyNow } from '../settings/interface.js';
 import { setHidden, setText } from '../dom.js';
@@ -407,15 +408,79 @@ export class ChatView {
       el.append(r.details);
     }
     if (msg.lookups?.length) el.dataset.readFiles = '1'; // links from here on ask first (03 F15)
-    const chips = chipsRow(msg); // skills and lookups this reply used (2d-3/4)
-    if (chips) el.append(chips);
+    const chips = chipsRow(msg);
     const commands = commandSteps(msg.lookups);
-    if (commands) el.append(commands);
-    const changes = changesBar(msg); // H2: what it changed, with Undo all
-    if (changes) el.append(changes);
+    const changes = changesBar(msg);
+    const agent = msg.agent;
+    if (chips || commands || changes || agent?.plan || agent?.verification?.length) {
+      const group = document.createElement('details');
+      group.className = 'agent-steps';
+      group.open = this.handlers.transcriptDetail?.() === 'verbose';
+      const count = (msg.lookups?.length ?? 0) + (msg.skills?.length ?? 0);
+      const heading = document.createElement('summary');
+      heading.textContent = count ? `${count} tool step${count === 1 ? '' : 's'}` : 'Run steps';
+      group.append(heading);
+      if (agent?.plan && !agent.planReady) {
+        const plan = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = 'Plan';
+        plan.append(summary, renderMarkdown(agent.plan));
+        group.append(plan);
+      }
+      if (chips) group.append(chips);
+      for (const step of msg.lookups ?? []) {
+        if (step.command) continue;
+        const raw = document.createElement('details');
+        raw.className = 'agent-raw-step';
+        raw.open = group.open;
+        const label = document.createElement('summary');
+        label.textContent = step.summary ?? step.tool;
+        const output = document.createElement('pre');
+        output.textContent = [
+          step.tool + ' ' + JSON.stringify(step.args), step.output, step.permission?.reason,
+          step.suggestedBy && 'Suggested by text in ' + step.suggestedBy,
+        ].filter(Boolean).join('\n\n');
+        raw.append(label, output);
+        group.append(raw);
+      }
+      if (changes) group.append(changes);
+      if (commands) {
+        if (group.open) {
+          commands.open = true;
+          for (const command of commands.querySelectorAll('.command-step')) command.open = true;
+        }
+        group.append(commands);
+      }
+      for (const check of agent?.verification ?? []) {
+        group.append(div('set-help', check.summary ?? check.result?.head ?? 'Project test'));
+      }
+      el.append(group);
+    }
     const body = div('msg-body');
     if (msg.content) body.append(renderMarkdown(msg.content));
     el.append(body);
+    if (agent?.planReady && this.handlers.approvePlan) {
+      const actions = div('agent-plan-actions');
+      const approve = document.createElement('button');
+      approve.type = 'button';
+      approve.className = 'btn btn-small btn-primary';
+      approve.textContent = 'Approve plan';
+      const select = document.createElement('select');
+      select.setAttribute('aria-label', 'Permissions for the approved plan');
+      select.append(new Option('Manual', 'manual'), new Option('Accept edits', 'accept-edits'));
+      approve.addEventListener('click', () => this.handlers.approvePlan(this, msg, select.value));
+      row.planControls = [approve, select];
+      actions.append(select, approve);
+      el.append(actions);
+    }
+    if (agent) {
+      const elapsed = agent.totalMs < 1000 ? `${agent.totalMs} ms` : `${(agent.totalMs / 1000).toFixed(1)} s`;
+      const count = (n, singular, plural = `${singular}s`) => n ? `${n} ${n === 1 ? singular : plural}` : '';
+      const counts = [count(agent.lookups, 'lookup'), count(agent.changes, 'change'), count(agent.commands, 'command attempt')].filter(Boolean);
+      const end = agentStopText(agent.stop)
+        ?? (agent.planReady ? 'Plan ready' : 'Run complete');
+      el.append(div('agent-summary set-help', [end, ...counts, elapsed].join(' ? ')));
+    }
 
     const status = div('msg-status');
     if (msg.notSaved) {
@@ -564,6 +629,7 @@ export class ChatView {
     row.el.classList.toggle('is-last', last);
     this.#syncVersion(row, idle);
     if (!row.full) return;
+    for (const control of row.planControls ?? []) control.disabled = !idle || !last;
     // Edit needs a stored id (not the optimistic copy).
     setHidden(row.edit, !(idle && !row.msg.pending && this.chat.id));
     setHidden(row.regen, !(idle && last && this.chat.id));

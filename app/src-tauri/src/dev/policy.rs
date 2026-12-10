@@ -89,7 +89,7 @@ fn root_len(s: &str) -> usize {
 }
 
 /// The comparison key: Windows paths compare without case. Linux names keep their case.
-pub(super) fn key(p: &Path) -> String {
+pub(crate) fn key(p: &Path) -> String {
     let s = norm(p).to_string_lossy().into_owned();
     if cfg!(windows) {
         s.replace('/', "\\").to_lowercase()
@@ -442,7 +442,7 @@ pub const ADD_TYPE_PATH: &str = "Type or paste a folder path.";
 
 /// The refusal for a path that is not a full one, with an example for this system.
 const USE_FULL_PATH: &str = if cfg!(windows) {
-    "Use the full path, for example S:\\PROJECTS\\MyProject."
+    "Use the full path, for example C:\\Projects\\MyProject."
 } else {
     "Use the full path, for example /home/you/Projects/MyProject."
 };

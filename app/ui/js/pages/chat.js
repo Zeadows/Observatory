@@ -165,7 +165,8 @@ export function startChat(tauri, settings) {
   const shown = (view) => visible() && view === state.current;
   const nearBottom = () => scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 120;
   const scrollToBottom = () => { scrollEl.scrollTop = scrollEl.scrollHeight; };
-  const showReasoning = () => settings.current?.showReasoning === true;
+  const detail = () => settings.current?.transcriptDetail ?? 'normal';
+  const showReasoning = () => ['thinking', 'verbose'].includes(detail());
 
   // ---- the open conversation -----------------------------------------------------------
 
@@ -198,6 +199,8 @@ export function startChat(tauri, settings) {
     copy: (text, button) => ctx.copyText(text, button),
     edit: (view, msg, text) => ctx.editMessage(view, msg, text),
     regenerate: (view) => ctx.regenerate(view),
+    transcriptDetail: detail,
+    approvePlan: (view, msg, mode) => ctx.approvePlan(view, msg, mode),
     retry: (view) => ctx.regenerate(view),
     fileChip: (meta) => sentChip(api, meta, openAttachment),
     requestBody: (chatId, messageId) => api.requestBody(chatId, messageId),
@@ -266,7 +269,7 @@ export function startChat(tauri, settings) {
     if (views.size <= MAX_CACHED_VIEWS) return;
     for (const [id, view] of views) {
       if (views.size <= MAX_CACHED_VIEWS) break;
-      if (view !== state.current && !turns.has(view) && !waiting.has(view)) views.delete(id);
+      if (view !== state.current && !turns.has(view) && !waiting.has(view) && !ctx.approvingPlan(view)) views.delete(id);
     }
   }
 
@@ -460,6 +463,10 @@ export function startChat(tauri, settings) {
   // Settings changed (here or on the Settings page): reasoning, thinking, default model.
   function applySettings() {
     page.classList.toggle('hide-reasoning', !showReasoning());
+    page.dataset.transcript = detail();
+    for (const group of page.querySelectorAll('.agent-steps, .agent-raw-step, .command-steps, .command-step')) {
+      group.open = detail() === 'verbose';
+    }
     ctx.renderModels();
     ctx.syncEmpty();
     ctx.devBar.render();
@@ -504,6 +511,7 @@ export function startChat(tauri, settings) {
 
   show(newDraft(), { focus: false });
   page.classList.toggle('hide-reasoning', !showReasoning());
+  page.dataset.transcript = detail();
   ctx.renderList();
   ctx.refreshList();
   ctx.loadModels();

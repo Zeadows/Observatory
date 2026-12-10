@@ -28,10 +28,10 @@ pub fn allowed_tools(mode: &str, skills: bool, edits: bool) -> Result<Vec<&'stat
             .chain(WRITE_TOOLS.iter())
             .copied()
             .collect(),
-        "developer" => READ_TOOLS.to_vec(),
+        "developer" | "plan" => READ_TOOLS.to_vec(),
         other => return Err(format!("Unknown mode: {other}")),
     };
-    if mode == "developer" && edits {
+    if mode == "plan" || mode == "developer" && edits {
         list.push(crate::dev::commands::NAME);
     }
     if skills {

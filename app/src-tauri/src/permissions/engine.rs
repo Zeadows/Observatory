@@ -40,6 +40,7 @@
 //! persisted, as `mode` in `settings.json` (see [`default_profile`]).
 
 use super::confirm::{Confirmation, Confirmer, RaiseAction};
+use super::mode::Mode;
 use super::model::{Capability, Decision, EditApproval, ProfileId, Scope, ToolClass, classify};
 use super::rules::{SavedRule, saved_rules};
 use crate::dev::policy::{Place, resolve_allowed, resolve_place, usable_folders};
@@ -96,6 +97,7 @@ pub struct PolicyState {
     pub approvals: Vec<Approval>,
     /// H2: how changes are approved.
     pub edit_approval: EditApproval,
+    pub mode: Mode,
 }
 
 impl PolicyState {
@@ -111,6 +113,7 @@ pub enum CallScope {
     None,
     /// These workspace folders (one when a path was given, all for a search without one).
     Folders(Vec<String>),
+    FolderDeletion(Vec<String>),
     /// Outside every workspace folder, or refused by the folder rules: the reason.
     Outside(String),
 }
@@ -118,7 +121,7 @@ pub enum CallScope {
 impl CallScope {
     pub fn folders(&self) -> &[String] {
         match self {
-            Self::Folders(f) => f,
+            Self::Folders(f) | Self::FolderDeletion(f) => f,
             _ => &[],
         }
     }
@@ -128,7 +131,7 @@ impl CallScope {
 /// rule the tools use ([`resolve_allowed`]); the tools check again when they open anything.
 pub fn call_scope(workspace: &[String], tool: &str, args: &Value) -> CallScope {
     if classify(tool) == Some(ToolClass::Needs(Capability::Write)) {
-        return change_scope(workspace, args);
+        return change_scope(workspace, tool, args);
     }
     if tool == crate::dev::commands::NAME {
         return match crate::dev::commands::working_folder(workspace, args) {
@@ -159,7 +162,7 @@ pub fn call_scope(workspace: &[String], tool: &str, args: &Value) -> CallScope {
 /// H2: the scope of a change: the workspace folder of every path it names (`path`, or `from`
 /// and `to`), resolved with the rule the write tools use (a path may not exist yet). A change
 /// with no path, or any path refused by the folder rules, is outside.
-fn change_scope(workspace: &[String], args: &Value) -> CallScope {
+fn change_scope(workspace: &[String], tool: &str, args: &Value) -> CallScope {
     let paths: Vec<&str> = ["path", "from", "to"]
         .iter()
         .filter_map(|k| args.get(*k).and_then(Value::as_str))
@@ -168,9 +171,14 @@ fn change_scope(workspace: &[String], args: &Value) -> CallScope {
         return CallScope::Outside("No path was given.".to_owned());
     }
     let mut roots: Vec<String> = Vec::new();
+    let mut folder_delete = false;
     for p in paths {
         let root = match resolve_place(workspace, p) {
-            Ok(Place::Existing(a)) => a.root,
+            Ok(Place::Existing(a)) => {
+                folder_delete |= tool == "delete"
+                    && crate::dev::policy::open_allowed(&a).is_ok_and(|item| item.dir);
+                a.root
+            }
             Ok(Place::New(n)) => n.root,
             Err(r) => return CallScope::Outside(r.0.replace("never read", "never changed")),
         };
@@ -179,7 +187,11 @@ fn change_scope(workspace: &[String], args: &Value) -> CallScope {
             roots.push(root);
         }
     }
-    CallScope::Folders(roots)
+    if folder_delete {
+        CallScope::FolderDeletion(roots)
+    } else {
+        CallScope::Folders(roots)
+    }
 }
 
 /// The facts of one call that are not policy.
@@ -325,6 +337,14 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
             Some(cap),
         );
     }
+    if state.mode == Mode::Plan && cap == Capability::Write {
+        return verdict(
+            Decision::Deny,
+            "planReadOnly",
+            "Plan mode does not change files.".into(),
+            Some(cap),
+        );
+    }
     if let Some(r) = state
         .rules
         .iter()
@@ -398,21 +418,104 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
     )
 }
 
-/// Only the explicit project allow-list can answer the default command ask.
+/// Apply command-specific rules after resolving the launcher and checking the floor.
 pub fn command_verdict(
     mut verdict: Verdict,
     plan: &crate::dev::commands::Plan,
     settings: &Settings,
+    mode: Mode,
 ) -> Verdict {
-    if verdict.rule == "askCommand"
-        && crate::dev::commands::rules(settings)
-            .iter()
-            .any(|r| r.matches(plan))
+    if verdict.decision == Decision::Deny {
+        return verdict;
+    }
+    let (decision, rule, reason) = if mode == Mode::Plan {
+        if verdict.rule != "savedAsk" && plan.readonly_git() {
+            (
+                Decision::Allow,
+                "safeGit",
+                "Plan allows this restricted read-only Git command.",
+            )
+        } else {
+            (
+                Decision::Deny,
+                "planReadOnly",
+                "Plan allows structured reads and restricted Git commands in checked repositories with plain, single-link files.",
+            )
+        }
+    } else if verdict.rule == "savedAsk" {
+        return verdict;
+    } else if mode == Mode::Bypass {
+        (
+            Decision::Allow,
+            "bypass",
+            "Bypass allows this command after safety checks.",
+        )
+    } else if plan.requires_approval() {
+        (
+            Decision::Ask,
+            "inlineApproval",
+            "Inline code or a shell needs approval for this call.",
+        )
+    } else if mode == Mode::Auto && plan.auto_ask() {
+        (
+            Decision::Ask,
+            "autoAsk",
+            "Auto asks before installs, transfers, and potentially broad changes.",
+        )
+    } else if mode == Mode::Auto && plan.readonly_git() {
+        (
+            Decision::Allow,
+            "safeGit",
+            "Auto allows this restricted read-only Git command.",
+        )
+    } else if mode == Mode::Auto
+        && let Some((runner, project)) = plan.project_check()
     {
-        verdict.decision = Decision::Allow;
-        verdict.rule = "commandAllowList";
+        if super::mode::project_is_trusted(settings, runner, &project) {
+            (
+                Decision::Allow,
+                "trustedProject",
+                "Auto allows this test or build in a project you trust.",
+            )
+        } else {
+            (
+                Decision::Ask,
+                "trustProject",
+                "Trust this project to run its tests and builds?",
+            )
+        }
+    } else if crate::dev::commands::rules(settings)
+        .iter()
+        .any(|r| r.matches(plan))
+    {
+        (
+            Decision::Allow,
+            "commandAllowList",
+            "The project command allow-list covers this program and argument prefix.",
+        )
+    } else if mode == Mode::Auto {
+        (
+            Decision::Ask,
+            "autoAsk",
+            "Auto asks because no automatic rule covers this command.",
+        )
+    } else {
+        return verdict;
+    };
+    verdict.decision = decision;
+    verdict.rule = rule;
+    verdict.reason = reason.into();
+    verdict
+}
+
+/// Apply the Auto file-count threshold once the move planner has checked the subtree.
+pub fn planned_change_verdict(mut verdict: Verdict, mode: Mode, broad_move: bool) -> Verdict {
+    if verdict.decision == Decision::Allow && mode == Mode::Auto && broad_move {
+        verdict.decision = Decision::Ask;
+        verdict.rule = "autoBroadMove";
         verdict.reason =
-            "The project command allow-list covers this program and argument prefix.".into();
+            "Auto asks before moving more than 20 files or a folder with an uncertain file count."
+                .into();
     }
     verdict
 }
@@ -425,6 +528,25 @@ fn change_verdict(
     verdict: impl Fn(Decision, &'static str, String, Option<Capability>) -> Verdict,
 ) -> Verdict {
     let cap = Some(Capability::Write);
+    if state.mode == Mode::Auto && matches!(call.scope, CallScope::FolderDeletion(_)) {
+        return verdict(
+            Decision::Ask,
+            "autoFolderDelete",
+            "Auto asks before deleting a folder.".into(),
+            cap,
+        );
+    }
+    if matches!(state.mode, Mode::AcceptEdits | Mode::Auto | Mode::Bypass) {
+        return verdict(
+            Decision::Allow,
+            "modeEdit",
+            format!(
+                "{} allows a checkpointed change within the workspace.",
+                state.mode.label()
+            ),
+            cap,
+        );
+    }
     if crate::dev::edits::always_confirmed(call.tool) || call.overwrite {
         return verdict(
             Decision::Ask,
@@ -480,6 +602,8 @@ struct Session {
     chats: HashMap<String, ProfileId>,
     /// The profile chosen for the next new chat (before it has an id).
     next_chat: Option<ProfileId>,
+    next_mode: Option<Mode>,
+    bypass: std::collections::HashSet<String>,
     approvals: Vec<Approval>,
     /// Issued raise tokens: id → the action binding they were issued for.
     tokens: HashMap<u64, String>,
@@ -557,6 +681,56 @@ impl PermissionEngine {
         }
     }
 
+    pub fn mode_for(&self, chat: Option<&str>, settings: &Settings) -> Mode {
+        let session = self.lock();
+        match chat {
+            Some(id) if session.bypass.contains(id) => Mode::Bypass,
+            Some(id) => Mode::for_chat(settings, id),
+            None => session
+                .next_mode
+                .unwrap_or_else(|| Mode::default_for(settings)),
+        }
+    }
+
+    pub(super) fn mode_is_overridden(&self, chat: Option<&str>, settings: &Settings) -> bool {
+        let session = self.lock();
+        match chat {
+            Some(id) => session.bypass.contains(id) || Mode::chat_override(settings, id).is_some(),
+            None => session.next_mode.is_some(),
+        }
+    }
+
+    pub(super) fn apply_mode(&self, chat: Option<&str>, mode: Option<Mode>) {
+        let mut session = self.lock();
+        match chat {
+            Some(id) if mode == Some(Mode::Bypass) => {
+                session.bypass.insert(id.to_owned());
+            }
+            Some(id) => {
+                session.bypass.remove(id);
+            }
+            None => session.next_mode = mode,
+        }
+    }
+
+    pub fn take_next_mode(&self) -> Option<Mode> {
+        self.lock().next_mode.take()
+    }
+
+    pub fn adopt_mode(
+        &self,
+        store: &observatory_chats::SettingsStore,
+        id: &str,
+    ) -> Result<(), String> {
+        if let Some(mode) = self.take_next_mode() {
+            store
+                .update(|s| mode.save_chat(s, id))
+                .map_err(|e| e.to_string())?;
+            self.apply_mode(Some(id), Some(mode));
+        }
+        Ok(())
+    }
+
     /// The state a decision for `chat` uses, from `settings` as read now. Without settings
     /// (the file could not be read) everything is denied.
     pub fn state_for(&self, chat: Option<&str>, settings: Option<&Settings>) -> PolicyState {
@@ -585,7 +759,11 @@ impl PermissionEngine {
             ask_first: settings.ask_before_lookup(),
             rules: saved_rules(settings),
             approvals,
-            edit_approval: EditApproval::from_settings(settings),
+            mode: self.mode_for(chat, settings),
+            edit_approval: match EditApproval::from_settings(settings) {
+                EditApproval::OncePerTask => EditApproval::OncePerTask,
+                _ => EditApproval::AskEach,
+            },
         }
     }
 
@@ -637,6 +815,7 @@ impl PermissionEngine {
     pub fn forget_chat(&self, id: &str) {
         let mut s = self.lock();
         s.chats.remove(id);
+        s.bypass.remove(id);
         s.approvals.retain(|a| a.chat != id);
     }
 
@@ -644,6 +823,7 @@ impl PermissionEngine {
     pub fn forget_all_chats(&self) {
         let mut s = self.lock();
         s.chats.clear();
+        s.bypass.clear();
         s.approvals.clear();
     }
 

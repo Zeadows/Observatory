@@ -26,7 +26,7 @@ ORDER = ['js/diag.js', 'js/platform.js', 'js/dom.js', 'js/errorfmt.js', 'js/erro
          'js/settings/backupfmt.js', 'js/settings/backup.js', 'js/settings/trash.js', 'js/settings/searchfmt.js', 'js/settings/search.js',
          'js/setup/links.js', 'js/setup/catalog.js', 'js/setup/modelref.js', 'js/setup/setupfmt.js', 'js/setup/pulls.js', 'js/localai.js', 'js/statuschipfmt.js', 'js/statuschip.js', 'js/titlebar.js', 'js/setup/tour.js', 'js/updatesfmt.js', 'js/setup/wizard.js', 'js/setup/notices.js', 'js/settings/localaicard.js',
          'js/updates.js', 'js/settings/updatescard.js',
-         'js/settings/genfactsfmt.js', 'js/settings/genfacts.js', 'js/settings/toolprofilefmt.js', 'js/settings/toolprofile.js', 'js/pages/settings.js',
+         'js/settings/genfactsfmt.js', 'js/settings/genfacts.js', 'js/settings/toolprofilefmt.js', 'js/settings/toolprofile.js', 'js/settings/effortcard.js', 'js/pages/settings.js',
          'js/pages/loadedfmt.js', 'js/pages/loadedsource.js', 'js/pages/loadedcard.js', 'js/pages/eventsfmt.js', 'js/pages/eventscard.js',
          'js/monitorstripfmt.js', 'js/monitorstrip.js', 'js/monitorwindow.js', 'js/popout.js',
          'js/selftest-preview.js', 'js/selftest-context.js', 'js/selftest-history.js', 'js/selftest-setup.js', 'js/selftest-richtext.js', 'js/selftest.js', 'js/main.js']

@@ -1,9 +1,11 @@
 //! H3 command preparation and explicit project rules. Process control is in the runner.
+mod git_read;
 mod process;
+mod safety;
 #[cfg(test)]
 mod tests;
 
-pub use process::run;
+pub use process::{run, run_readonly_git};
 
 use super::policy::{self, Allowed};
 use crate::win_fs::Opened;
@@ -20,7 +22,7 @@ pub const MAX_RULES: usize = 40;
 pub const LIMIT_FIELDS: [(&str, u64, u64); 3] = [
     ("seconds", 120, 300),
     ("outputBytes", 8192, 10240),
-    ("perReply", 5, 8),
+    ("perReply", 20, 20),
 ];
 
 pub fn limits(value: Option<&Value>) -> Value {
@@ -214,6 +216,9 @@ impl Plan {
                     .into(),
             );
         }
+        if let Some(reason) = safety::forbidden(&safety::name(Path::new(program)), &args_list) {
+            return Err(reason.into());
+        }
         let place = working_folder(folders, args)?;
         if [&place.abs, &place.root]
             .iter()
@@ -231,14 +236,143 @@ impl Plan {
         let target = executable
             .canonicalize()
             .map_err(|e| format!("Could not resolve the executable: {e}"))?;
-        Ok(Self {
+        let plan = Self {
             program: program.to_owned(),
             executable,
             target,
             args: args_list,
             place,
             env,
-        })
+        };
+        safety::validate(&plan)?;
+        Ok(plan)
+    }
+
+    pub fn requires_approval(&self) -> bool {
+        [&self.executable, &self.target, Path::new(&self.program)]
+            .into_iter()
+            .any(|path| safety::needs_inline_approval(path, &self.args))
+    }
+
+    /// Exact offline project tasks. A workspace executable never inherits this trust.
+    pub fn project_check(&self) -> Option<(&'static str, PathBuf)> {
+        if !self.trusted_launcher() {
+            return None;
+        }
+        let args: Vec<_> = self.args.iter().map(String::as_str).collect();
+        let program = safety::name(&self.executable);
+        let (runner, manifests): (&str, &[&str]) = match (program.as_str(), args.as_slice()) {
+            ("cargo", ["test" | "build", "--offline"])
+            | ("cargo", ["test" | "build", "--locked", "--offline"]) => ("cargo", &["Cargo.toml"]),
+            ("npm", ["test"] | ["run", "test" | "build"]) => ("npm", &["package.json"]),
+            ("pnpm", ["test"] | ["run", "test" | "build"]) => ("pnpm", &["package.json"]),
+            ("yarn", ["test"] | ["run", "test" | "build"]) => ("yarn", &["package.json"]),
+            ("pytest", []) => (
+                "pytest",
+                &["pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini"],
+            ),
+            ("node", ["--test"]) => ("node", &["package.json"]),
+            ("go", ["test" | "build"] | ["test" | "build", "./..."]) => ("go", &["go.mod"]),
+            ("dotnet", ["test" | "build", "--no-restore"]) => ("dotnet", &[]),
+            ("gradle", ["--offline", "test" | "build"]) => {
+                ("gradle", &["settings.gradle", "settings.gradle.kts"])
+            }
+            ("mvn", ["-o", "test" | "package"]) => ("mvn", &["pom.xml"]),
+            ("make", ["test" | "build"]) => ("make", &["GNUmakefile", "makefile", "Makefile"]),
+            (
+                program,
+                ["-m", "pytest"]
+                | ["-m", "pytest", "-q"]
+                | ["-m", "pytest", "-q", "-p", "no:cacheprovider"],
+            ) if program.starts_with("python") => (
+                "pytest",
+                &["pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini"],
+            ),
+            (program, ["-m", "unittest", "discover", "-s", "tests"])
+                if program.starts_with("python") =>
+            {
+                ("unittest", &["pyproject.toml", "setup.cfg"])
+            }
+            _ => return None,
+        };
+        // Only grant persistent trust when a project boundary is explicit at the cwd.
+        // Runners that can search above the cwd must never inherit a workspace-root grant.
+        let folders = [self.place.root.to_str()?.to_owned()];
+        let at = &self.place.abs;
+        let is_manifest = |path: &Path| {
+            policy::resolve_allowed(&folders, path.to_str().unwrap_or_default())
+                .ok()
+                .and_then(|place| policy::open_allowed(&place).ok())
+                .is_some_and(|opened| !opened.dir && opened.links == 1)
+        };
+        let found = if runner == "dotnet" {
+            std::fs::read_dir(at)
+                .ok()?
+                .filter_map(Result::ok)
+                .any(|entry| {
+                    entry
+                        .path()
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| {
+                            matches!(ext, "sln" | "slnx" | "csproj" | "fsproj" | "vbproj")
+                        })
+                        && is_manifest(&entry.path())
+                })
+        } else {
+            manifests.iter().any(|name| is_manifest(&at.join(name)))
+        };
+        found
+            .then(|| at.canonicalize().ok().map(|path| (runner, path)))
+            .flatten()
+    }
+
+    fn trusted_launcher(&self) -> bool {
+        let paths = [&self.executable, &self.target];
+        if paths
+            .iter()
+            .any(|path| policy::is_within(path, &self.place.root))
+        {
+            return false;
+        }
+        let mut roots: Vec<PathBuf> = Vec::new();
+        #[cfg(windows)]
+        for var in [
+            "SystemRoot",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+        ] {
+            roots.extend(std::env::var_os(var).map(PathBuf::from));
+        }
+        #[cfg(windows)]
+        if let Some(path) = std::env::var_os("LOCALAPPDATA") {
+            roots.push(PathBuf::from(path).join("Programs").join("Python"));
+        }
+        #[cfg(not(windows))]
+        roots.extend(["/usr/bin", "/usr/local/bin", "/bin"].map(PathBuf::from));
+        if safety::name(&self.executable) == "cargo" {
+            if let Some(path) = std::env::var_os("CARGO_HOME") {
+                roots.push(PathBuf::from(path).join("bin"));
+            }
+            let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+            if let Some(path) = std::env::var_os(home_var) {
+                roots.push(PathBuf::from(path).join(".cargo").join("bin"));
+            }
+        }
+        let roots: Vec<_> = roots.iter().filter_map(|p| p.canonicalize().ok()).collect();
+        paths
+            .iter()
+            .all(|path| roots.iter().any(|root| policy::is_within(path, root)))
+    }
+
+    pub fn readonly_git(&self) -> bool {
+        git_read::arguments(self).is_some()
+    }
+
+    pub fn auto_ask(&self) -> bool {
+        safety::auto_ask(&safety::name(&self.executable), &self.args)
+            || safety::auto_ask(&safety::name(&self.target), &self.args)
     }
 
     pub fn details(&self) -> Value {

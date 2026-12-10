@@ -167,10 +167,11 @@ test('permissions change only through the permission commands, never settings_sa
   }
   assert.doesNotMatch(read('../js/settings/askcard.js'), /askBeforeLookup:\s*(v|false|true)/, 'ask goes through permission_set_ask');
   assert.match(read('../js/settings/askcard.js'), /permissionSetAsk\(/);
-  assert.match(read('../js/chat/permpicker.js'), /permissionSetProfile\(chatId, p\.id, 'chat'\)/);
+  assert.match(read('../js/chat/permpicker.js'), /permissionSetProfile\(target, 'coding', 'chat'\)/);
   assert.match(read('../js/settings/devtab.js'), /permissionSetProfile\(null, id, 'default'\)/);
-  // Unavailable profiles can't be clicked.
-  assert.match(read('../js/chat/permpicker.js'), /b\.disabled = p\.available !== true/);
+  // The permission mode still uses its dedicated command, with no profile or settings shortcut.
+  assert.match(read('../js/chat/permpicker.js'), /permissionSetMode\(target, id\)/);
+  assert.match(read('../js/settings/devtab.js'), /permissionSetMode\(null, mode\.value, true\)/);
   const store = read('../js/settings/store.js');
   for (const cmd of ['permissions_get', 'permission_set_profile', 'permission_set_ask', 'permission_rule_remove', 'permission_rules_reset']) {
     assert.match(store, new RegExp(`invoke\\('${cmd}'`), cmd);

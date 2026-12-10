@@ -46,6 +46,7 @@ impl Ws {
             store: &self.store,
             chat: CHAT,
             task: TASK,
+            cancel: None,
         }
     }
 
@@ -373,6 +374,72 @@ fn move_never_replaces_and_undo_moves_back() {
     assert!(e.contains("into itself"), "{e}");
     assert_eq!(w.undo_all().undone, vec![2, 1]);
     assert!(w.proj.join("src/app.py").exists() && !w.proj.join("lib").exists());
+}
+
+#[test]
+fn h4_folder_move_checks_descendants_and_auto_file_count() {
+    use crate::permissions::engine::{Verdict, planned_change_verdict};
+    use crate::permissions::mode::Mode;
+    use crate::permissions::model::{Capability, Decision, ProfileId};
+
+    let w = ws();
+    let args = json!({"from": "src", "to": "lib"});
+    let original = plan(&w.folders(), "move", &args).unwrap();
+    fs::create_dir(w.proj.join("src/.git")).unwrap();
+    assert!(
+        plan(&w.folders(), "move", &args)
+            .unwrap_err()
+            .contains(".git")
+    );
+    assert!(apply(&original, &w.folders(), &w.ctx()).steps.is_empty());
+    assert!(!w.proj.join("lib").exists());
+    fs::remove_dir(w.proj.join("src/.git")).unwrap();
+
+    let link = w.proj.join("src/other.py");
+    fs::hard_link(w.outside.join("keep.txt"), &link).unwrap();
+    assert!(
+        plan(&w.folders(), "move", &args)
+            .unwrap_err()
+            .contains("hard link")
+    );
+    fs::remove_file(link).unwrap();
+
+    for i in 0..20 {
+        fs::write(w.proj.join(format!("src/file{i}")), "").unwrap();
+    }
+    let broad = plan(&w.folders(), "move", &args).unwrap();
+    assert!(broad.broad_move());
+    assert!(apply(&original, &w.folders(), &w.ctx()).steps.is_empty());
+    let verdict = Verdict {
+        decision: Decision::Allow,
+        rule: "modeEdit",
+        reason: String::new(),
+        capability: Some(Capability::Write),
+        profile: ProfileId::Coding,
+        scope: w.folders(),
+    };
+    assert_eq!(
+        planned_change_verdict(verdict.clone(), Mode::Auto, broad.broad_move()).decision,
+        Decision::Ask
+    );
+    assert_eq!(
+        planned_change_verdict(verdict, Mode::AcceptEdits, broad.broad_move()).decision,
+        Decision::Allow
+    );
+}
+
+#[test]
+fn h4_folder_move_with_uncertain_file_count_asks_and_still_checks_descendants() {
+    let w = ws();
+    let args = json!({"from": "src", "to": "lib"});
+    for i in 0..MOVE_COUNT_ENTRIES {
+        fs::create_dir(w.proj.join(format!("src/dir{i}"))).unwrap();
+    }
+    let broad = plan(&w.folders(), "move", &args).unwrap();
+    assert!(broad.broad_move());
+    fs::create_dir(w.proj.join("src/dir0/.git")).unwrap();
+    assert!(apply(&broad, &w.folders(), &w.ctx()).steps.is_empty());
+    assert!(!w.proj.join("lib").exists());
 }
 
 #[test]

@@ -190,25 +190,27 @@
               <textarea id="chat-input" rows="1" placeholder="Message your local AI" aria-label="Message" spellcheck="true"></textarea>
               <!-- S12a: the chat's controls live in the message box: attach and the permission
                    profile on the left (chat/permpicker.js adds its chip to .composer-tools), then
-                   thinking, the context meter, the model, the side chat and Send on the right. -->
+                   the context meter, model and effort, side chat and Send on the right. -->
               <div class="composer-chips" role="group" aria-label="Message options">
                 <div class="composer-tools chat-head-tools">
                   <button class="icon-btn attach-btn" id="chat-attach" type="button" title="Attach files (or paste, or drag them here)" aria-label="Attach files"></button>
                 </div>
                 <div class="composer-tools-end">
-                  <button class="think-chip" id="chat-think" type="button" aria-pressed="false" hidden>
-                    <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v4"/><path d="M12 17v4"/><path d="M3 12h4"/><path d="M17 12h4"/><path d="M6 6l2.5 2.5"/><path d="M15.5 15.5 18 18"/><path d="M18 6l-2.5 2.5"/><path d="M8.5 15.5 6 18"/></svg>
-                    <span id="chat-think-text">Thinking off</span>
-                  </button>
                   <button class="context-meter" id="chat-meter" type="button" hidden>
                     <span class="meter-bar" aria-hidden="true"><span class="meter-fill" id="chat-meter-fill"></span></span>
                     <span class="meter-text num" id="chat-meter-text"></span>
                   </button>
-                  <label class="model-picker">
+                  <div class="model-effort-chip" role="group" aria-label="Model and effort">
+                    <label class="model-picker">
                     <span class="visually-hidden">Model</span>
                     <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h8v8H8Z"/><path d="M10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3"/></svg>
                     <select id="chat-model"></select>
-                  </label>
+                    </label>
+                    <button class="think-chip" id="chat-think" type="button" hidden>
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v4"/><path d="M12 17v4"/><path d="M3 12h4"/><path d="M17 12h4"/><path d="M6 6l2.5 2.5"/><path d="M15.5 15.5 18 18"/><path d="M18 6l-2.5 2.5"/><path d="M8.5 15.5 6 18"/></svg>
+                    <span id="chat-think-text">Medium</span>
+                    </button>
+                  </div>
                   <button class="icon-btn small side-toggle" id="side-toggle" type="button" title="Side chat (Ctrl+Shift+S)" aria-label="Side chat" aria-expanded="false" aria-controls="side-panel" aria-keyshortcuts="Control+Shift+S"></button>
                   <button class="send-btn" id="chat-send" type="submit" aria-label="Send" disabled></button>
                 </div>

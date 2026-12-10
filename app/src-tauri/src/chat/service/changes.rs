@@ -114,6 +114,10 @@ impl ChatService {
             lookup.insert("summary", js_slice(&summary, 120));
             lookup.insert("output", output.as_str());
             lookup.insert("status", "done");
+            lookup.insert(
+                "permission",
+                JsonValue::from(crate::permissions::engine::verdict_json(&verdict, &[])),
+            );
             let mut result = request_record::result_value(
                 name,
                 ("lookupId", &id),
@@ -185,6 +189,15 @@ impl ChatService {
                 counts.1,
                 true,
                 task_folders,
+            );
+        }
+        if plan.broad_move()
+            && let Ok(settings) = self.settings.get()
+        {
+            verdict = crate::permissions::engine::planned_change_verdict(
+                verdict,
+                self.permissions.mode_for(Some(&run.chat_id), &settings),
+                true,
             );
         }
         let mut answer: Option<&'static str> = None;
@@ -299,6 +312,7 @@ impl ChatService {
                 store: &self.checkpoints,
                 chat: &run.chat_id,
                 task: &run.assistant_id,
+                cancel: Some(cancel),
             },
         );
         change["task"] = Value::from(run.assistant_id.as_str());

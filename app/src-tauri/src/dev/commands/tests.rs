@@ -56,7 +56,7 @@ fn command_caps_and_environment_are_validated() {
     assert_eq!(
         limits(Some(&json!({"seconds": 2, "perReply": 500}))),
         json!({
-            "seconds": 2, "perReply": 5, "outputBytes": 8192
+            "seconds": 2, "perReply": 20, "outputBytes": 8192
         })
     );
     let names = environment()
@@ -122,30 +122,30 @@ fn command_rules_are_distinct_from_lookup_approvals_and_match_whole_arguments() 
     assert_eq!(evaluate(&state, &call).rule, "askCommand");
     settings.set(RULES, JsonValue::from(json!([rule])));
     assert_eq!(
-        command_verdict(evaluate(&state, &call), &plan, &settings).rule,
+        command_verdict(evaluate(&state, &call), &plan, &settings, state.mode).rule,
         "commandAllowList"
     );
     plan.args[0] = "test-other".into();
     assert_eq!(
-        command_verdict(evaluate(&state, &call), &plan, &settings).decision,
+        command_verdict(evaluate(&state, &call), &plan, &settings, state.mode).decision,
         Decision::Ask
     );
     plan.args[0] = "test".into();
     let other = temp();
     let old_root = std::mem::replace(&mut plan.place.root, other.0.clone());
     assert_eq!(
-        command_verdict(evaluate(&state, &call), &plan, &settings).decision,
+        command_verdict(evaluate(&state, &call), &plan, &settings, state.mode).decision,
         Decision::Ask
     );
     plan.place.root = old_root;
     state.rules[0].effect = Decision::Ask;
     assert_eq!(
-        command_verdict(evaluate(&state, &call), &plan, &settings).rule,
+        command_verdict(evaluate(&state, &call), &plan, &settings, state.mode).rule,
         "savedAsk"
     );
     state.rules[0].effect = Decision::Deny;
     assert_eq!(
-        command_verdict(evaluate(&state, &call), &plan, &settings).rule,
+        command_verdict(evaluate(&state, &call), &plan, &settings, state.mode).rule,
         "savedDeny"
     );
     let limited = CallFacts {
@@ -471,4 +471,275 @@ fn command_reports_when_a_signal_killed_it() {
         "{}",
         output.model
     );
+}
+
+#[test]
+fn h4_floor_blocks_protected_programs_and_paths_before_launch() {
+    let dir = temp();
+    let outside = temp();
+    let mut candidate = plan(&dir, &fixture("output_fixture"));
+    let sibling = outside.0.to_str().unwrap();
+    let blocked: &[(&str, &[&str])] = &[
+        ("node", &[sibling]),
+        (
+            "cargo",
+            &["test", "--manifest-path", "../sibling/Cargo.toml"],
+        ),
+        ("python", &[".env"]),
+        ("git", &["clean", "-xdf"]),
+    ];
+    for (program, args) in blocked {
+        candidate.program = (*program).into();
+        candidate.args = args.iter().map(|arg| (*arg).to_owned()).collect();
+        assert!(safety::validate(&candidate).is_err(), "{program} {args:?}");
+    }
+    #[cfg(windows)]
+    for (program, args) in [
+        ("DiSkPaRt.ExE", vec![]),
+        ("BCDEDIT.cmd", vec![]),
+        ("reg.EXE", vec!["ADD", r"HKLM\Example"]),
+        ("powershell.exe", vec!["-Command", "Stop-Computer"]),
+        ("cmd.exe", vec!["/c", r"rd /s ..\sibling"]),
+        ("cmd.exe", vec!["/c", r"rd /s C:\"]),
+    ] {
+        candidate.program = program.into();
+        candidate.args = args.into_iter().map(str::to_owned).collect();
+        assert!(safety::validate(&candidate).is_err(), "{program}");
+    }
+    #[cfg(not(windows))]
+    for (program, args) in [
+        ("systemctl", vec!["--user", "stop", "sample.service"]),
+        ("rm", vec!["-rf", "--", "../sibling"]),
+        ("mkfs.ext4", vec![]),
+    ] {
+        candidate.program = program.into();
+        candidate.args = args.into_iter().map(str::to_owned).collect();
+        assert!(safety::validate(&candidate).is_err(), "{program}");
+    }
+}
+
+#[test]
+fn h4_git_config_and_hook_writes_are_blocked_by_the_floor() {
+    let dir = temp();
+    let mut candidate = plan(&dir, &fixture("output_fixture"));
+    candidate.program = "git".into();
+    for args in [
+        &["config", "core.hooksPath", "hooks"][..],
+        &[
+            "-C",
+            ".",
+            "config",
+            "--local",
+            "--unset",
+            "remote.origin.url",
+        ],
+        &["config", "set", "branch.main.remote", "origin"],
+        &["--no-pager", "remote", "set-url", "origin", "example"],
+        &["remote", "add", "origin", "example"],
+        &["-c", "core.hooksPath=hooks", "status"],
+        &["branch", "--set-upstream-to=origin/main"],
+        &["hook", "run", "pre-commit"],
+        // Aliases and other per-invocation configuration can run programs.
+        &["-c", "alias.x=!calc", "x"],
+        &["-c", "core.pager=calc", "log"],
+        &["--config-env=core.sshCommand=X", "fetch"],
+        &["--exec-path=.", "status"],
+        // Bundled short options and abbreviated long options.
+        &["push", "-fu", "origin", "main"],
+        &["push", "--set-up", "origin", "main"],
+        &["branch", "-vd", "old"],
+        &["branch", "--set-u=origin/main"],
+        &["checkout", "-bt", "x", "origin/main"],
+        &["switch", "--tr", "origin/main"],
+        &["init"],
+        &["sparse-checkout", "set", "src"],
+        &["maintenance", "register"],
+    ] {
+        candidate.args = args.iter().map(|arg| (*arg).to_owned()).collect();
+        assert!(
+            safety::validate(&candidate)
+                .unwrap_err()
+                .contains("configuration or hooks"),
+            "{args:?}"
+        );
+    }
+    for args in [
+        &["status"][..],
+        &["config", "--local", "--get", "core.bare"],
+        &["remote", "-v"],
+        &["branch", "-a", "-v"],
+        &["branch", "--contains", "HEAD"],
+        &["checkout", "-b", "feature"],
+        &["checkout", "-", "--", "file.txt"],
+        &["switch", "--no-track", "-c", "feature"],
+        &["push", "-f", "origin", "main"],
+        &["--no-pager", "log", "-1"],
+    ] {
+        candidate.args = args.iter().map(|arg| (*arg).to_owned()).collect();
+        assert!(safety::validate(&candidate).is_ok(), "{args:?}");
+    }
+}
+
+#[test]
+fn h4_inline_code_always_asks_except_in_bypass_and_is_blocked_in_plan() {
+    use crate::permissions::mode::Mode;
+    let dir = temp();
+    let mut candidate = plan(&dir, &fixture("output_fixture"));
+    candidate.program = "node".into();
+    candidate.args = vec!["-e".into(), "1+1".into()];
+    assert!(safety::validate(&candidate).is_ok());
+    let verdict = crate::permissions::engine::Verdict {
+        decision: Decision::Ask,
+        rule: "askCommand",
+        reason: String::new(),
+        capability: Some(Capability::Execute),
+        profile: ProfileId::Coding,
+        scope: Vec::new(),
+    };
+    for (mode, want) in [
+        (Mode::Manual, Decision::Ask),
+        (Mode::AcceptEdits, Decision::Ask),
+        (Mode::Plan, Decision::Deny),
+        (Mode::Auto, Decision::Ask),
+        (Mode::Bypass, Decision::Allow),
+    ] {
+        assert_eq!(
+            command_verdict(verdict.clone(), &candidate, &Settings::default(), mode).decision,
+            want
+        );
+    }
+}
+
+#[test]
+fn h4_restricted_git_checks_repository_metadata_before_launch() {
+    let dir = temp();
+    let meta = dir.0.join(".git");
+    std::fs::create_dir_all(meta.join("refs").join("heads")).unwrap();
+    std::fs::create_dir_all(meta.join("objects")).unwrap();
+    std::fs::write(meta.join("HEAD"), b"ref: refs/heads/main\n").unwrap();
+    std::fs::write(
+        meta.join("config"),
+        b"[core]\nrepositoryformatversion = 0\nbare = false\n",
+    )
+    .unwrap();
+    std::fs::write(dir.0.join("README.txt"), b"fixture\n").unwrap();
+    let folders = [dir.0.to_str().unwrap().to_owned()];
+    let call = json!({"program": "git", "args": ["status", "--short"], "cwd": "."});
+    let plan = Plan::prepare(&folders, &call).unwrap_or_else(|error| panic!("{error}"));
+    assert!(plan.readonly_git(), "the fixture must qualify");
+    let result = run_readonly_git(&plan, &limits(None), &CancelToken::new());
+    assert_eq!(result.details["exitCode"], 0, "{}", result.details);
+    std::fs::write(meta.join("config"), b"[include]\npath = ../outside\n").unwrap();
+    assert!(!plan.readonly_git(), "includes must fail preflight");
+    let result = run_readonly_git(&plan, &limits(None), &CancelToken::new());
+    assert!(!result.launched, "a failed preflight must prevent launch");
+}
+
+#[test]
+fn h4_restricted_git_refuses_hard_links_in_worktree_and_metadata() {
+    let dir = temp();
+    let outside = temp();
+    let external = outside.0.join("external.txt");
+    std::fs::write(&external, b"fixture").unwrap();
+    std::fs::create_dir(dir.0.join(".git")).unwrap();
+    std::fs::write(dir.0.join(".git/HEAD"), b"ref: refs/heads/main\n").unwrap();
+    std::fs::write(dir.0.join("README.txt"), b"fixture").unwrap();
+    let folders = [dir.0.to_str().unwrap().to_owned()];
+    let call = json!({"program": "git", "args": ["diff"], "cwd": "."});
+    let candidate = Plan::prepare(&folders, &call).unwrap();
+    assert!(candidate.readonly_git());
+    for path in ["linked.txt", ".git/index"] {
+        let path = dir.0.join(path);
+        std::fs::hard_link(&external, &path).unwrap();
+        assert!(!candidate.readonly_git());
+        let result = run_readonly_git(&candidate, &limits(None), &CancelToken::new());
+        assert!(!result.launched);
+        assert!(result.model.contains("single-link"));
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn h4_auto_test_trust_is_project_scoped_and_revocable() {
+    use crate::permissions::mode::{Mode, TRUST_KEY};
+    let dir = temp();
+    let other = temp();
+    std::fs::write(dir.0.join("Cargo.toml"), "").unwrap();
+    let sibling = dir.0.join("sibling");
+    std::fs::create_dir(&sibling).unwrap();
+    std::fs::write(sibling.join("Cargo.toml"), "").unwrap();
+    let folders = [dir.0.to_str().unwrap().to_owned()];
+    let args = json!({"program": "cargo", "args": ["test", "--offline"], "cwd": "."});
+    let plan = Plan::prepare(&folders, &args).unwrap_or_else(|error| panic!("{error}"));
+    let mut settings = Settings::default();
+    let verdict = crate::permissions::engine::Verdict {
+        decision: Decision::Ask,
+        rule: "askCommand",
+        reason: String::new(),
+        capability: Some(Capability::Execute),
+        profile: ProfileId::Coding,
+        scope: folders.to_vec(),
+    };
+    let auto = |settings: &Settings| command_verdict(verdict.clone(), &plan, settings, Mode::Auto);
+    assert_eq!(auto(&settings).rule, "trustProject");
+    settings.set(TRUST_KEY, JsonValue::from(json!([other.0])));
+    assert_eq!(auto(&settings).rule, "trustProject");
+    settings.set(TRUST_KEY, JsonValue::from(json!([dir.0])));
+    assert_eq!(auto(&settings).rule, "trustedProject");
+    assert_eq!(auto(&settings).decision, Decision::Allow);
+    let nested = Plan::prepare(
+        &folders,
+        &json!({"program": "cargo", "args": ["test", "--offline"], "cwd": sibling}),
+    )
+    .unwrap();
+    assert_eq!(
+        command_verdict(verdict.clone(), &nested, &settings, Mode::Auto).rule,
+        "trustProject"
+    );
+    use crate::permissions::mode::{project_grant, project_is_trusted};
+    settings.set(
+        TRUST_KEY,
+        JsonValue::from(json!([project_grant("cargo", &sibling)])),
+    );
+    assert!(project_is_trusted(&settings, "cargo", &sibling));
+    std::fs::write(sibling.join("tests.rs"), "changed").unwrap();
+    assert!(project_is_trusted(&settings, "cargo", &sibling));
+    let with_prefix = dir.0.join("sibling2");
+    std::fs::create_dir(&with_prefix).unwrap();
+    assert!(!project_is_trusted(&settings, "cargo", &with_prefix));
+    #[cfg(windows)]
+    {
+        assert!(project_is_trusted(
+            &settings,
+            "cargo",
+            &sibling.canonicalize().unwrap()
+        ));
+        assert!(project_is_trusted(
+            &settings,
+            "cargo",
+            Path::new(&sibling.to_string_lossy().to_ascii_uppercase())
+        ));
+        assert!(!project_is_trusted(
+            &settings,
+            "cargo",
+            Path::new(r"\\server\share\sibling")
+        ));
+        assert!(!project_is_trusted(
+            &settings,
+            "cargo",
+            Path::new(r"\\?\UNC\server\share\sibling")
+        ));
+    }
+    assert!(!project_is_trusted(&settings, "npm", &sibling));
+    assert!(!project_is_trusted(&settings, "cargo", &dir.0));
+    assert_eq!(
+        command_verdict(verdict, &plan, &settings, Mode::Plan).decision,
+        Decision::Deny
+    );
+    settings.set(TRUST_KEY, JsonValue::from(json!([])));
+    assert!(!crate::permissions::mode::project_is_trusted(
+        &settings,
+        "cargo",
+        &plan.place.root
+    ));
 }

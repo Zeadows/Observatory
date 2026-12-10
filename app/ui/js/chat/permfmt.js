@@ -153,7 +153,11 @@ export function askScopeText(scope) {
  */
 export function askScopeButtons(tool, scope) {
   if (scope?.kind === 'command') {
-    return [{ scope: 'once', label: 'Allow once', title: 'Run this command once.' }];
+    const buttons = [{ scope: 'once', label: 'Allow once', title: 'Run this command once.' }];
+    if (scope.canTrustProject) {
+      buttons.push({ scope: 'trustProject', label: 'Trust project', title: 'Allow this project to run its tests and builds in Auto. Revoke in Settings.' });
+    }
+    return buttons;
   }
   // H2: a change is allowed once, or (Ask once per task) for the rest of this reply.
   if (scope?.kind === 'change') {

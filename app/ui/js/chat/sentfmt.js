@@ -153,11 +153,31 @@ export function summaryLines(list) {
   });
 }
 
+export function agentStopText(stop) {
+  return {
+    stepLimit: 'Step limit reached', budget: 'Tool budget exhausted',
+    repeats: 'Stopped after repeated tool calls', corrections: 'Tool correction limit reached',
+    maxTokens: 'Reply cut off at the token limit', stopped: 'Stopped', failed: 'Run failed',
+  }[stop];
+}
+
 /** The header facts: [label, value] pairs. */
 export function summaryRows(req) {
   const rows = [['Model', req.model || '?']];
-  rows.push(['Mode', req.mode === 'developer' ? 'Developer (read-only lookups in your folders)' : 'Chat (no file tools)']);
-  rows.push(['Thinking', req.think === null || req.think === undefined ? 'Not supported by this model' : req.think ? 'On' : 'Off']);
+  const modeLabels = { manual: 'Manual', 'accept-edits': 'Accept edits', plan: 'Plan', auto: 'Auto', bypass: 'Bypass permissions' };
+  const effortLabels = { low: 'Low', medium: 'Medium', high: 'High' };
+  const agent = req.agent;
+  if (agent?.bundle) {
+    rows.push(['Permission mode', modeLabels[agent.mode] ?? 'Coding']);
+    rows.push(['Effort', effortLabels[agent.bundle.effort] ?? '—']);
+    rows.push(['Agent steps', fmt(agent.stepsUsed) + ' of ' + fmt(agent.bundle.steps)]);
+    const end = agentStopText(agent.stop);
+    if (end) rows.push(['Run ended', end]);
+  } else {
+    rows.push(['Mode', req.mode === 'developer' ? 'Developer (read-only lookups in your folders)' : 'Chat (no file tools)']);
+  }
+  const graded = effortLabels[req.rounds?.[0]?.think];
+  rows.push(['Thinking', graded ?? (req.think === null || req.think === undefined ? 'Not supported by this model' : req.think ? 'On' : 'Off')]);
   if (req.contextLimit) rows.push(['Memory (context)', `${fmt(req.contextLimit)} tokens`]);
   const rounds = Array.isArray(req.rounds) ? req.rounds.length : 0;
   rows.push(['Requests', rounds === 1 ? '1 (no tools used)' : `${fmt(rounds)} (tools were used in between)`]);
@@ -171,7 +191,7 @@ const STOPPED = {
   repeats: 'the same lookup was asked for again',
   corrections: 'too many tool calls could not run',
 };
-const THINKING = { off: 'off', on: 'every step', plan: 'first step only' };
+const THINKING = { off: 'off', on: 'every step', plan: 'first step only', recover: 'start and recovery', review: 'start and review' };
 
 /** H1: the tool profile, the corrections sent and why lookups stopped ([label, value] rows). */
 export function toolUseRows(tools) {
@@ -231,6 +251,7 @@ export function roundView(r, i, total) {
   lines.push(offered.length ? `Tools offered: ${offered.join(', ')}` : 'No tools offered: the model had to answer.');
   if (r.extraMessages) lines.push(`Also sent: ${fmt(r.extraMessages)} message${r.extraMessages === 1 ? '' : 's'} from earlier lookups in this reply.`);
   if (typeof r.think === 'boolean') lines.push(`Thinking for this request: ${r.think ? 'on' : 'off'}.`);
+  if (['low', 'medium', 'high'].includes(r.think)) lines.push(`Thinking for this request: ${r.think}.`);
   const timing = [];
   if (typeof r.ms === 'number') timing.push(`took ${msText(r.ms)}`);
   if (typeof r.firstTokenMs === 'number') timing.push(`first token after ${msText(r.firstTokenMs)}`);
@@ -293,6 +314,20 @@ export function rebuiltMessages(body) {
   };
 }
 
+function verificationRows(records, commands) {
+  const byId = new Map((Array.isArray(commands) ? commands : []).map((command) => [command.id, command]));
+  return (Array.isArray(records) ? records : []).filter((step) => step && typeof step === 'object').map((step) => {
+    const kind = step.kind === 'review' ? 'Diff review' : 'Project test';
+    const lookupId = step.lookupId ?? step.result?.lookupId ?? null;
+    return {
+      title: step.project ? kind + ' · ' + step.project : kind,
+      summary: step.summary ?? step.result?.head ?? '',
+      lookupId,
+      command: lookupId ? byId.get(lookupId) ?? null : null,
+    };
+  });
+}
+
 /** Everything the view shows, in order. `null` when the reply has no record (older replies). */
 export function sentView(req) {
   if (!req || typeof req !== 'object') return null;
@@ -315,6 +350,7 @@ export function sentView(req) {
     messagesPending: !Array.isArray(req.messages) && Boolean(req.history) && typeof req.history === 'object',
     messageCount: typeof req.history?.count === 'number' ? req.history.count : null,
     rounds: rounds.map((r, i) => roundView(r, i, rounds.length)),
+    verification: verificationRows(req.agent?.verification, req.commands),
     trimmed: req.trimmed ?? null,
     // S5
     estimate: estimateRows(req.estimate, rounds[0]?.promptTokens ?? null),

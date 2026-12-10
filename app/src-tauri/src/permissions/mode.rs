@@ -1,0 +1,226 @@
+use observatory_chats::{JsonObject, JsonValue, Settings};
+use serde_json::{Value, json};
+use std::path::Path;
+
+pub const MODE_KEY: &str = "permissionMode";
+pub const CHAT_MODES_KEY: &str = "chatPermissionModes";
+pub const TRUST_KEY: &str = "trustedTestProjects";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Manual,
+    AcceptEdits,
+    Plan,
+    Auto,
+    Bypass,
+}
+
+impl Mode {
+    const ALL: [Self; 5] = [
+        Self::Manual,
+        Self::AcceptEdits,
+        Self::Plan,
+        Self::Auto,
+        Self::Bypass,
+    ];
+
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.id() == id)
+    }
+
+    fn stored(value: Option<&JsonValue>) -> Option<Self> {
+        value
+            .and_then(JsonValue::as_str)
+            .and_then(Self::parse)
+            .filter(|m| *m != Self::Bypass)
+    }
+
+    pub fn default_for(settings: &Settings) -> Self {
+        Self::stored(settings.get(MODE_KEY)).unwrap_or_else(|| {
+            use super::model::EditApproval;
+            if settings.get(MODE_KEY).is_none()
+                && EditApproval::from_settings(settings) == EditApproval::AllowInFolder
+            {
+                Self::AcceptEdits
+            } else {
+                Self::Manual
+            }
+        })
+    }
+
+    pub fn for_chat(settings: &Settings, chat: &str) -> Self {
+        Self::chat_override(settings, chat).unwrap_or_else(|| Self::default_for(settings))
+    }
+
+    pub(super) fn chat_override(settings: &Settings, chat: &str) -> Option<Self> {
+        let value = settings
+            .get(CHAT_MODES_KEY)
+            .and_then(JsonValue::as_object)
+            .and_then(|m| m.get(chat));
+        Self::stored(value)
+    }
+
+    pub fn save_chat(self, settings: &mut Settings, chat: &str) {
+        Self::set_chat_override(settings, chat, Some(self));
+    }
+
+    pub(super) fn set_chat_override(settings: &mut Settings, chat: &str, mode: Option<Self>) {
+        let mut modes = settings
+            .get(CHAT_MODES_KEY)
+            .and_then(JsonValue::as_object)
+            .cloned()
+            .unwrap_or_else(JsonObject::new);
+        match mode {
+            Some(Self::Bypass) => {
+                modes.insert(chat, Self::Manual.id());
+            }
+            Some(mode) => {
+                modes.insert(chat, mode.id());
+            }
+            None => {
+                modes.remove(chat);
+            }
+        }
+        settings.set(CHAT_MODES_KEY, modes);
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::AcceptEdits => "accept-edits",
+            Self::Plan => "plan",
+            Self::Auto => "auto",
+            Self::Bypass => "bypass",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Manual => "Manual",
+            Self::AcceptEdits => "Accept edits",
+            Self::Plan => "Plan",
+            Self::Auto => "Auto",
+            Self::Bypass => "Bypass permissions",
+        }
+    }
+
+    fn summary(self) -> &'static str {
+        match self {
+            Self::Manual => "Ask before changes and commands unless an approval applies.",
+            Self::AcceptEdits => "Apply undoable changes and ask before commands unless approved.",
+            Self::Plan => "Inspect the project and propose a plan for approval.",
+            Self::Auto => "Apply undoable changes and use permission rules for commands.",
+            Self::Bypass => "Skip approval prompts for eligible changes and commands in this chat.",
+        }
+    }
+
+    pub fn list() -> Vec<Value> {
+        Self::ALL.into_iter().enumerate().map(|(i, mode)| {
+            json!({"id": mode.id(), "label": mode.label(), "summary": mode.summary(), "key": i + 1})
+        }).collect()
+    }
+}
+
+pub fn trusted_projects(settings: &Settings) -> Vec<String> {
+    settings
+        .get(TRUST_KEY)
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(JsonValue::as_str)
+        .filter(|p| local_project_path(Path::new(trust_parts(p).1)))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn local_project_path(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        matches!(path.components().next(), Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+    }
+    #[cfg(not(windows))]
+    true
+}
+
+fn trust_parts(entry: &str) -> (Option<&str>, &str) {
+    if Path::new(entry).is_absolute() {
+        return (None, entry);
+    }
+    entry
+        .split_once('|')
+        .map_or((None, entry), |(runner, path)| (Some(runner), path))
+}
+
+pub fn project_grant(runner: &str, project: &Path) -> String {
+    format!("{runner}|{}", project.display())
+}
+
+pub fn project_is_trusted(settings: &Settings, runner: &str, project: &Path) -> bool {
+    if !local_project_path(project) {
+        return false;
+    }
+    let Ok(project) = project.canonicalize() else {
+        return false;
+    };
+    let key = crate::dev::policy::key(&project);
+    trusted_projects(settings).iter().any(|entry| {
+        let (saved_runner, path) = trust_parts(entry);
+        saved_runner.is_none_or(|saved| saved == runner)
+            && Path::new(path)
+                .canonicalize()
+                .is_ok_and(|saved| crate::dev::policy::key(&saved) == key)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::permissions::confirm::NoDialog;
+    use crate::permissions::engine::PermissionEngine;
+    use std::sync::Arc;
+
+    #[test]
+    fn h4_permission_override_removal_restores_inheritance_and_clears_bypass() {
+        let mut settings = Settings::default();
+        let engine = PermissionEngine::new(Arc::new(NoDialog));
+        settings.set(MODE_KEY, "auto");
+        Mode::Bypass.save_chat(&mut settings, "one");
+        engine.apply_mode(Some("one"), Some(Mode::Bypass));
+        assert_eq!(engine.mode_for(Some("one"), &settings), Mode::Bypass);
+        Mode::set_chat_override(&mut settings, "one", None);
+        engine.apply_mode(Some("one"), None);
+        assert!(!engine.mode_is_overridden(Some("one"), &settings));
+        assert_eq!(engine.mode_for(Some("one"), &settings), Mode::Auto);
+
+        engine.apply_mode(None, Some(Mode::Plan));
+        assert!(engine.mode_is_overridden(None, &settings));
+        engine.apply_mode(None, None);
+        assert!(!engine.mode_is_overridden(None, &settings));
+        assert_eq!(engine.mode_for(None, &settings), Mode::Auto);
+        settings.set(MODE_KEY, Mode::Manual.id());
+        assert_eq!(engine.mode_for(Some("one"), &settings), Mode::Manual);
+        assert_eq!(engine.mode_for(None, &settings), Mode::Manual);
+    }
+
+    #[test]
+    fn migration_and_restart_cannot_create_bypass_authority() {
+        let mut settings = Settings::default();
+        assert_eq!(Mode::default_for(&settings), Mode::Manual);
+        settings.set(super::super::model::EDIT_APPROVAL_KEY, "allowInFolder");
+        assert_eq!(Mode::default_for(&settings), Mode::AcceptEdits);
+        settings.set(MODE_KEY, "auto");
+        Mode::Bypass.save_chat(&mut settings, "one");
+        assert_eq!(Mode::for_chat(&settings, "one"), Mode::Manual);
+        assert_eq!(Mode::for_chat(&settings, "two"), Mode::Auto);
+        let engine = PermissionEngine::new(Arc::new(NoDialog));
+        assert_eq!(engine.mode_for(Some("one"), &settings), Mode::Manual);
+        settings.set(MODE_KEY, "bypass");
+        assert_eq!(Mode::default_for(&settings), Mode::Manual);
+    }
+}

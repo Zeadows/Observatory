@@ -49,6 +49,7 @@ fn scope_json(scope: &AskScope) -> Value {
         "canAlways": !change && !command && scope.folders.len() == 1,
         "canChat": !change && !command,
         // H2: "Allow changes for this reply" only under "Ask once per task".
+        "canTrustProject": command && scope.rule == "trustProject",
         "canTask": change && scope.rule == "askOnce",
         "kind": if change { "change" } else if command { "command" } else { "lookup" },
         "rule": scope.rule,
@@ -92,6 +93,7 @@ pub enum Answer {
     /// H2: allow this change and the rest of this reply's changes in these folders ("Ask once
     /// per task"). Held by the running reply only; nothing is saved.
     Task,
+    TrustProject,
 }
 
 impl Answer {
@@ -102,6 +104,7 @@ impl Answer {
             Self::Chat => "chat",
             Self::Always => "always",
             Self::Task => "task",
+            Self::TrustProject => "trustProject",
         }
     }
 
@@ -115,6 +118,7 @@ impl Answer {
             "chat" => Ok(Self::Chat),
             "always" => Ok(Self::Always),
             "task" => Ok(Self::Task),
+            "trustProject" => Ok(Self::TrustProject),
             other => Err(format!("Unknown answer scope: {other}")),
         }
     }
@@ -305,6 +309,11 @@ impl ChatService {
             Answer::Chat | Answer::Always if change || scope.capability == "execute" => {
                 return Err("Choose Allow once or Deny for this request.".to_owned());
             }
+            Answer::TrustProject
+                if scope.capability != "execute" || scope.rule != "trustProject" =>
+            {
+                return Err("Project trust was not requested for this call.".into());
+            }
             Answer::Task if !change || scope.rule != "askOnce" => {
                 return Err("That answer isn't offered here. Choose Allow or Deny.".to_owned());
             }
@@ -329,7 +338,7 @@ impl ChatService {
                 &tool,
                 &scope.folders,
             ),
-            Answer::Once | Answer::Deny | Answer::Task => {}
+            Answer::Once | Answer::Deny | Answer::Task | Answer::TrustProject => {}
         }
         let mut asks = lock(&self.asks);
         let Some(pending) = asks.get(chat_id).filter(|p| p.lookup_id == lookup_id) else {

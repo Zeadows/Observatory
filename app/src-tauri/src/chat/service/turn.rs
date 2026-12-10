@@ -4,7 +4,7 @@
 use super::request::{Prepared, chars_of_extra};
 use super::toolcheck::{self, Check, StopReason};
 use super::{
-    ChatService, Sink, TurnGuard, TurnPlan, ask, en_gb, js_len, message_json, summary_of,
+    ChatService, Sink, TurnGuard, TurnPlan, agent, ask, en_gb, js_len, message_json, summary_of,
     versions_json,
 };
 use crate::applog;
@@ -64,7 +64,12 @@ impl ChatService {
             // The first request's switch; H1 records each request's own in its round.
             think: setup.details.thinking.then_some(setup.think_at(0)),
             // H1: the model's tool profile, and later the corrections and why lookups stopped.
-            tools: setup.developer.then(|| setup.tools.to_json()),
+            tools: setup.developer.then(|| {
+                let mut tools = setup.tools.to_json();
+                tools["budget"] = json!(setup.agent.lookups);
+                tools["thinking"] = json!(setup.agent.thinking);
+                tools
+            }),
             options: setup.options.clone(),
             mode: if setup.developer { "developer" } else { "chat" }.to_owned(),
             system_text: system_prompt.clone(),
@@ -197,14 +202,16 @@ impl ChatService {
         // Security review 2026-12-09: every tool call counts, unknown and refused ones too.
         // H2: changes have their own budget (only when this chat may change files).
         let max_changes = if run.setup.edits {
-            edits::MAX_CHANGES_PER_REPLY
+            run.setup.agent.changes
         } else {
             0
         };
         let mut changes_used = 0usize;
         let command_limits = commands::settings_limits(&run.setup.settings);
-        let max_commands = if run.setup.edits {
-            command_limits["perReply"].as_u64().unwrap_or(5) as usize
+        let max_commands = if run.setup.edits
+            || run.setup.permission_mode == crate::permissions::mode::Mode::Plan
+        {
+            run.setup.agent.commands
         } else {
             0
         };
@@ -212,12 +219,24 @@ impl ChatService {
         let mut command_steps = 0usize;
         // H2: the folders the owner allowed changes in for this reply ("Ask once per task").
         let mut task_folders: Vec<String> = Vec::new();
-        let max_calls = max_tool_calls_per_reply(
+        let mut max_calls = max_tool_calls_per_reply(
             max_lookups
                 .saturating_add(max_changes)
                 .saturating_add(max_commands),
         );
+        if run.setup.developer {
+            max_calls = max_calls.min(run.setup.agent.steps);
+        }
         let mut calls_used = 0usize;
+        let mut last_change = 0;
+        let mut changed_projects = std::collections::BTreeMap::<String, usize>::new();
+        let mut verification = Vec::new();
+        let mut checked_revision = 0;
+        let mut recovery_used = false;
+        let mut review_done = false;
+        let mut recovered_with_thinking = false;
+        let mut planning = None;
+        let mut provenance = Vec::new();
         let mut current = std::mem::take(&mut run.request);
         // H1: corrections sent, calls already made (to spot repeats), and why lookups stopped.
         let mut checks = CallChecks {
@@ -225,6 +244,9 @@ impl ChatService {
             ..CallChecks::default()
         };
 
+        if run.setup.developer {
+            sink(json!({"type": "agent_phase", "phase": "plan"}));
+        }
         for round_no in 0usize.. {
             let round_started = Instant::now();
             let round_text_from = content.len();
@@ -241,6 +263,10 @@ impl ChatService {
                 } else {
                     None
                 },
+                think_level: current
+                    .get("think")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
                 ..Round::default()
             };
             let mut calls: Vec<(String, Value)> = Vec::new();
@@ -313,15 +339,143 @@ impl ChatService {
                 error = Some(reply_too_long());
                 final_reason = FinishReason::Failed;
             }
-            if stopped || error.is_some() {
+            if stopped || error.is_some() || final_reason == FinishReason::MaxTokens {
                 run.record.rounds.push(round);
                 break;
+            }
+            if planning.is_none() && last_change == 0 && run.setup.developer && !calls.is_empty() {
+                let text = content.get(round_text_from..).unwrap_or_default().trim();
+                if !text.is_empty() {
+                    planning = Some(js_slice(text, 1800));
+                }
+            }
+            if calls.is_empty()
+                && !changed_projects.is_empty()
+                && (run.setup.agent.checks > 0 && checked_revision < last_change
+                    || run.setup.agent.review && !review_done)
+            {
+                sink(json!({"type": "agent_phase", "phase": "verify"}));
+                let mut evidence = Vec::new();
+                let mut test_failed = false;
+                if checked_revision < last_change && run.setup.agent.checks > 0 {
+                    for (project, after) in &changed_projects {
+                        let Some(args) = agent::test_command(project) else {
+                            verification.push(json!({"kind": "test", "project": project, "summary": "No supported project test entry point was found."}));
+                            continue;
+                        };
+                        let passed = agent::test_passes(&lookups[*after..], &args);
+                        let before = verification.len();
+                        for _ in passed..run.setup.agent.checks {
+                            if calls_used >= max_calls
+                                || commands_used >= max_commands
+                                || cancel.is_cancelled()
+                            {
+                                break;
+                            }
+                            let outcome = self.command_call(
+                                &run.chat_id,
+                                &args,
+                                (commands_used, max_commands),
+                                &command_limits,
+                                false,
+                                &cancel,
+                                &mut sink,
+                            );
+                            commands_used += 1;
+                            command_steps += 1;
+                            calls_used += 1;
+                            verification.push(json!({"kind": "test", "project": project, "lookupId": outcome.id, "result": outcome.result, "permission": verdict_json(&outcome.verdict, &[])}));
+                            evidence.push(outcome.model);
+                            let succeeded =
+                                outcome.lookup.as_object().is_some_and(agent::succeeded);
+                            test_failed |= !succeeded && outcome.launched;
+                            lookups.push(outcome.lookup);
+                            if !succeeded {
+                                break;
+                            }
+                        }
+                        if before == verification.len() {
+                            let summary = if passed >= run.setup.agent.checks {
+                                "Project tests already passed after editing."
+                            } else {
+                                "The run reached its limit before completing the tests."
+                            };
+                            verification.push(
+                                json!({"kind": "test", "project": project, "summary": summary}),
+                            );
+                        }
+                    }
+                    checked_revision = last_change;
+                }
+                if cancel.is_cancelled() {
+                    run.record.rounds.push(round);
+                    stopped = true;
+                    final_reason = FinishReason::Cancelled;
+                    break;
+                }
+                let can_fix = test_failed
+                    && !recovery_used
+                    && calls_used < max_calls
+                    && changes_used < max_changes
+                    && checks.stopped.is_none()
+                    && self.read_still_granted(&run.chat_id);
+                if can_fix {
+                    recovery_used = true;
+                } else if run.setup.agent.review && !review_done {
+                    review_done = true;
+                    if calls_used < max_calls {
+                        calls_used += 1;
+                        verification.push(
+                            json!({"kind": "review", "summary": "Review the checkpointed diff."}),
+                        );
+                        evidence.push(agent::review_data(&lookups));
+                    } else {
+                        verification.push(json!({"kind": "review", "summary": "The run reached its limit before reviewing the diff."}));
+                    }
+                }
+                if !evidence.is_empty() {
+                    run.record.rounds.push(round);
+                    extra.push(json!({"role": "assistant", "content": content.get(round_text_from..).unwrap_or_default()}));
+                    let instruction = if can_fix {
+                        "A project check failed. Use the remaining tools to diagnose and fix the failure if it is related to your changes. Report any remaining failures."
+                    } else {
+                        "Review this verification evidence and give a short update. Report failures and refusals. Consider regressions in the diff if supplied."
+                    };
+                    extra.push(json!({"role": "user", "content": format!("[Observatory] {instruction} {}", agent::data(&evidence.join("\n")))}));
+                    match self.make_request(&run, &extra, can_fix, false, round_no + 1) {
+                        Ok(mut next) => {
+                            if run.setup.details.thinking {
+                                let recovery_thinking = can_fix && !recovered_with_thinking;
+                                recovered_with_thinking |= recovery_thinking;
+                                next["think"] = thinking_value(
+                                    &run.setup,
+                                    round_no + 1,
+                                    recovery_thinking,
+                                    !can_fix,
+                                );
+                            }
+                            run.record.note_tools(&next);
+                            current = next;
+                            if !content.is_empty() && !content.ends_with('\n') {
+                                content.push_str("\n\n");
+                                sink(json!({"type": "text_delta", "text": "\n\n"}));
+                            }
+                            continue;
+                        }
+                        Err(e) => {
+                            error = Some(e);
+                            final_reason = FinishReason::Failed;
+                            break;
+                        }
+                    }
+                }
             }
             // H2: rounds spent on changes count as the changes made, so a reply that only
             // reads ends exactly as before.
             if !with_tools
                 || calls.is_empty()
-                || round_no > max_lookups + changes_used + commands_used + MAX_LOADS_PER_REPLY
+                || (checks.stopped.is_some() && round.tools_offered.is_empty())
+                || round_no > max_calls + 3
             {
                 // Calls that are never answered (no tools were offered, or the round limit) are
                 // still decided and recorded: the audit trail has one decision per call.
@@ -350,6 +504,9 @@ impl ChatService {
                 break;
             }
 
+            if round_no == 0 && run.setup.developer {
+                sink(json!({"type": "agent_phase", "phase": "act"}));
+            }
             let offered = round.tools_offered.clone();
             // H1: in Developer mode each call is checked against the offered tool's schema
             // before anything is decided or run (a correction instead of a silent refusal).
@@ -390,6 +547,10 @@ impl ChatService {
             let skill_offered = offered.iter().any(|n| n == LOAD_SKILL);
             let changes_were_open = changes_used < max_changes;
             for (index, (name, args)) in calls.iter().enumerate() {
+                if cancel.is_cancelled() {
+                    stopped = true;
+                    break;
+                }
                 let limits = limits_json(
                     lookups.len() - changes_used - command_steps,
                     max_lookups,
@@ -588,12 +749,14 @@ impl ChatService {
                     }
                     continue;
                 }
-                if name == commands::NAME && run.setup.edits && offered.contains(name) {
-                    let outcome = self.command_call(
+                if name == commands::NAME && offered.contains(name) {
+                    let source = agent::source(name, args, &lookups);
+                    let mut outcome = self.command_call(
                         &run.chat_id,
                         args,
                         (commands_used, max_commands),
                         &command_limits,
+                        run.setup.permission_mode == crate::permissions::mode::Mode::Plan,
                         &cancel,
                         &mut sink,
                     );
@@ -612,10 +775,16 @@ impl ChatService {
                     if outcome.launched {
                         checks.forget_file_calls();
                     }
+                    if let Some(source) = source {
+                        if let JsonValue::Object(step) = &mut outcome.lookup {
+                            step.insert("suggestedBy", source.as_str());
+                        }
+                        provenance.push(json!({"lookupId": outcome.id, "suggestedBy": source}));
+                    }
                     round.results.push(outcome.result);
                     lookups.push(outcome.lookup);
                     extra.push(
-                        json!({ "role": "tool", "tool_name": name, "content": outcome.model }),
+                        json!({ "role": "tool", "tool_name": name, "content": agent::data(&outcome.model) }),
                     );
                     last_tool_message = Some(extra.len() - 1);
                     if cancel.is_cancelled() {
@@ -626,7 +795,8 @@ impl ChatService {
                 }
                 if is_change && run.setup.edits && offered.contains(name) {
                     // H2: a change: decided, planned, asked about, made with its checkpoint.
-                    let outcome = self.change_call(
+                    let source = agent::source(name, args, &lookups);
+                    let mut outcome = self.change_call(
                         &run,
                         name,
                         args,
@@ -649,13 +819,21 @@ impl ChatService {
                         false,
                     );
                     if outcome.changed {
+                        last_change = lookups.len() + 1;
+                        for root in &outcome.verdict.scope {
+                            changed_projects.insert(root.clone(), last_change);
+                        }
                         // Reading a changed file again is not a repeat.
                         checks.forget_calls();
+                    }
+                    if let Some(source) = source {
+                        outcome.lookup.insert("suggestedBy", source.as_str());
+                        provenance.push(json!({"lookupId": outcome.id, "suggestedBy": source}));
                     }
                     round.results.push(outcome.result);
                     lookups.push(JsonValue::Object(outcome.lookup));
                     extra.push(
-                        json!({ "role": "tool", "tool_name": name, "content": outcome.output }),
+                        json!({ "role": "tool", "tool_name": name, "content": agent::data(&outcome.output) }),
                     );
                     last_tool_message = Some(extra.len() - 1);
                     if cancel.is_cancelled() {
@@ -739,7 +917,8 @@ impl ChatService {
                 let mut timed_out = false;
                 let output = if let Some(refusal) = asked_refusal {
                     // "Ask before each lookup": not allowed, no answer in time, or stopped.
-                    let lookup = ask::refused_lookup(&id, name, args, &refusal);
+                    let mut lookup = ask::refused_lookup(&id, name, args, &refusal);
+                    lookup.insert("permission", JsonValue::from(verdict_json(&verdict, &[])));
                     sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
                     round.results.push(request_record::result_value(
                         name,
@@ -828,6 +1007,7 @@ impl ChatService {
                         }
                     }
                     lookup.insert("status", "done");
+                    lookup.insert("permission", JsonValue::from(verdict_json(&verdict, &[])));
                     sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
                     let ok = result.get("ok").and_then(JsonValue::as_bool) == Some(true);
                     round.results.push(request_record::result_value(
@@ -854,15 +1034,20 @@ impl ChatService {
                     break;
                 }
                 if is_known {
-                    extra.push(json!({ "role": "tool", "tool_name": name, "content": output }));
+                    extra.push(json!({ "role": "tool", "tool_name": name, "content": agent::data(&output) }));
                     last_tool_message = Some(extra.len() - 1);
                 }
             }
             // H1: whether the model still wants to look (it called a tool it was offered, or it
             // was corrected), and if lookups stop now, why; else a reminder when few are left.
             let wants_more = known_count > 0 || !notes.is_empty() || checks.over_cap;
+            let repeat_limit = checks.repeats >= toolcheck::MAX_REPEATS;
             let mut budget_notes = Vec::new();
-            if run.setup.developer && wants_more && !stopped && checks.stopped.is_none() {
+            if run.setup.developer
+                && (wants_more || repeat_limit)
+                && !stopped
+                && checks.stopped.is_none()
+            {
                 let reads_left = lookups.len() - changes_used - command_steps < max_lookups;
                 let changes_left = changes_used < max_changes;
                 let commands_left = commands_used < max_commands;
@@ -874,7 +1059,7 @@ impl ChatService {
                             || edits::is_write_tool(o)
                             || o == commands::NAME
                     });
-                checks.stopped = if checks.repeats >= toolcheck::MAX_REPEATS {
+                checks.stopped = if repeat_limit {
                     Some(StopReason::Repeats)
                 } else if checks.over_cap {
                     Some(StopReason::Corrections)
@@ -949,16 +1134,30 @@ impl ChatService {
             // S2b: file tools are offered again only while the chat's profile still grants
             // Read in a workspace folder (a revocation mid-reply also stops the offer).
             // H1: also after a correction, unless lookups were stopped for this reply.
-            let dev_next = run.setup.developer
+            if calls_used >= max_calls && run.setup.developer {
+                extra.push(json!({"role": "user", "content": "[Observatory] The step limit was reached. Summarize completed work and anything left."}));
+            }
+            let dev_next = calls_used < max_calls
+                && run.setup.developer
                 && wants_more
                 && checks.stopped.is_none()
                 && (lookups.len() - changes_used - command_steps < max_lookups
                     || changes_used < max_changes
                     || commands_used < max_commands)
                 && self.read_still_granted(&run.chat_id);
-            let skill_next = known_count > 0 && run.skills.can_offer_tool();
+            let skill_next =
+                checks.stopped.is_none() && known_count > 0 && run.skills.can_offer_tool();
             match self.make_request(&run, &extra, dev_next, skill_next, round_no + 1) {
-                Ok(next) => {
+                Ok(mut next) => {
+                    if run.setup.developer && run.setup.details.thinking {
+                        let failed =
+                            !recovered_with_thinking
+                                && lookups.last().and_then(JsonValue::as_object).is_some_and(
+                                    |step| step.get("command").is_some() && !agent::succeeded(step),
+                                );
+                        recovered_with_thinking |= failed;
+                        next["think"] = thinking_value(&run.setup, round_no + 1, failed, false);
+                    }
                     run.record.note_tools(&next);
                     current = next;
                 }
@@ -1026,7 +1225,6 @@ impl ChatService {
         run.record.commands = lookups
             .iter()
             .filter(|l| l.as_object().is_some_and(|o| o.get("command").is_some()))
-            .take(max_commands)
             .map(|l| {
                 let mut step = l.to_serde_json();
                 let mut command = step["command"].take();
@@ -1034,6 +1232,26 @@ impl ChatService {
                 command
             })
             .collect();
+        let summary = setup.developer.then(|| {
+            let successful_changes = lookups.iter().filter_map(JsonValue::as_object)
+                .filter(|step| step.get("change").is_some() && agent::succeeded(step)).count();
+            let finished_plan = setup.permission_mode == crate::permissions::mode::Mode::Plan
+                && !stopped && error.is_none() && final_reason == FinishReason::Completed
+                && !content.trim().is_empty();
+            json!({
+                "mode": setup.permission_mode.id(), "bundle": setup.agent.json(),
+                "totalMs": run.record.total_ms, "stepsUsed": calls_used,
+                "lookups": lookups.len() - changes_used - command_steps,
+                "changes": successful_changes, "commands": commands_used,
+                "stop": if stopped { "stopped" } else if error.is_some() { "failed" }
+                    else if final_reason == FinishReason::MaxTokens { "maxTokens" }
+                    else if calls_used >= max_calls { "stepLimit" }
+                    else { checks.stopped.map_or("completed", StopReason::id) },
+                "planReady": finished_plan, "plan": if finished_plan { Some(js_slice(&content, 6000)) } else { planning },
+                "verification": verification, "provenance": provenance,
+            })
+        });
+        run.record.agent = summary.clone();
         let mut message = Message::assistant(AssistantReply {
             id: run.assistant_id,
             content,
@@ -1059,6 +1277,9 @@ impl ChatService {
         if let Some((kind, detail)) = failure {
             message.set("errorKind", kind);
             message.set("errorDetail", JsonValue::from(detail));
+        }
+        if let Some(summary) = summary {
+            message.set("agent", JsonValue::from(summary));
         }
         // The compact record (S1a): "What was sent" rebuilds the message list on demand.
         message.set("request", JsonValue::from(run.record.to_stored_value()));
@@ -1213,6 +1434,15 @@ impl ChatService {
 }
 
 /// "Allowed", "Asked about", "Denied" for the event log.
+fn thinking_value(setup: &Setup, round: usize, failed: bool, review: bool) -> Value {
+    let on = setup.agent.thinks(round, failed, review);
+    if on && super::request::graded_thinking(&setup.details) {
+        json!(setup.agent.level.id())
+    } else {
+        json!(on)
+    }
+}
+
 fn decision_word(d: Decision) -> &'static str {
     match d {
         Decision::Allow => "Allowed",
@@ -1575,6 +1805,7 @@ pub(super) struct CallChecks {
     /// Corrections decided so far (capped at [`toolcheck::MAX_CORRECTIONS`]).
     sent: usize,
     seen: std::collections::HashSet<String>,
+    unavailable: std::collections::HashSet<String>,
     pub(super) repeats: usize,
     /// A call needed a correction after the cap was reached.
     pub(super) over_cap: bool,
@@ -1596,9 +1827,8 @@ impl CallChecks {
         });
     }
 
-    /// Checks one call. Only offered file tools are checked for shape and repeats; a name that
-    /// is not a tool at all is corrected; everything else (`load_skill`, a known tool that was
-    /// not offered in this request, any call once no file tools were offered) goes on as usual.
+    /// Checks offered tools for shape and repeats. Track unavailable developer tools
+    /// even when no tools remain on the request.
     pub(super) fn pre(
         &mut self,
         name: &str,
@@ -1606,22 +1836,24 @@ impl CallChecks {
         offered: &[String],
         defs: &[Value],
     ) -> Pre {
-        let file_tools_offered = offered.iter().any(|o| {
-            dev_tools::TOOL_NAMES.contains(&o.as_str())
-                || edits::is_write_tool(o)
-                || o == commands::NAME
-        });
-        if name == LOAD_SKILL || !file_tools_offered {
+        let is_developer_tool = |name: &str| {
+            dev_tools::TOOL_NAMES.contains(&name)
+                || edits::is_write_tool(name)
+                || name == commands::NAME
+        };
+        let is_offered = offered.iter().any(|o| o == name);
+        if is_developer_tool(name) && !is_offered {
+            let args = parse_arguments(raw.clone());
+            if !self.unavailable.insert(toolcheck::call_key(name, &args)) {
+                self.repeats += 1;
+            }
+            return Pre::Normal(args);
+        }
+        if name == LOAD_SKILL || !offered.iter().any(|o| is_developer_tool(o)) {
             return Pre::Normal(parse_arguments(raw.clone()));
         }
-        let is_offered = offered.iter().any(|o| o == name);
         let check = if is_offered {
             toolcheck::check_arguments(name, raw, defs)
-        } else if dev_tools::TOOL_NAMES.contains(&name)
-            || edits::is_write_tool(name)
-            || name == commands::NAME
-        {
-            return Pre::Normal(parse_arguments(raw.clone()));
         } else {
             Check::Correct {
                 kind: "unknown_tool",

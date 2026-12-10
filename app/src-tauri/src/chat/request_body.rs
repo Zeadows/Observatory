@@ -248,6 +248,9 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
             extra_messages,
             summaries: spans.clone(),
         });
+        if let Some(level) = round.get("think").and_then(Value::as_str) {
+            body["think"] = json!(level);
+        }
         images_hidden += hide_images(&mut body, &shifted);
         let json = serde_json::to_string_pretty(&body).unwrap_or_default();
         out.push(json!({ "round": i + 1, "chars": js_len(&json), "json": json }));

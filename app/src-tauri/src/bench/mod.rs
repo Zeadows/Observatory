@@ -73,6 +73,8 @@ pub struct Spec {
     /// H1: the model's tool-profile overrides, as Settings › Generation › Tool use stores them
     /// (`{"thinking": "on"}`); `None` keeps the profile's defaults.
     pub tools: Option<Value>,
+    pub effort: crate::dev::effort::Effort,
+    pub mode: crate::permissions::mode::Mode,
 }
 
 impl Spec {
@@ -85,6 +87,10 @@ impl Spec {
         };
         Ok(Self {
             model: text("model")?,
+            effort: crate::dev::effort::Effort::parse(v["effort"].as_str().unwrap_or("medium"))
+                .ok_or("spec: unknown effort")?,
+            mode: crate::permissions::mode::Mode::parse(v["mode"].as_str().unwrap_or("manual"))
+                .ok_or("spec: unknown permission mode")?,
             prompt: text("prompt")?,
             workspace: PathBuf::from(text("workspace")?),
             data_dir: PathBuf::from(text("data_dir")?),
@@ -175,12 +181,16 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
         Arc::new(SettingsStore::open(&paths.data).map_err(|e| format!("settings: {e}"))?);
     let client = OllamaClient::new(addr).map_err(|e| e.to_string())?;
     // As `chat/bridge.rs` (without the window's logger, picker and confirmer).
-    let service = Arc::new(ChatService::open(
-        &paths,
-        Arc::clone(&settings),
-        client,
-        StreamConfig::default(),
-    )?);
+    let service = Arc::new(
+        ChatService::open(
+            &paths,
+            Arc::clone(&settings),
+            client,
+            StreamConfig::default(),
+        )?
+        .with_confirmer(Arc::new(BenchConfirmer))
+        .with_bench_workspace(spec.workspace.clone()),
+    );
     // As start-up: the starter skills, so `load_skill` is offered as in the app.
     crate::skills::store::seed_starters(&paths.skills)
         .map_err(|e| format!("starter skills: {e}"))?;
@@ -191,14 +201,8 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
     settings
         .update(|s| {
             s.set("mode", "developer");
-            // H2: the throw-away settings only (see the module docs).
-            s.set(
-                crate::permissions::model::EDIT_APPROVAL_KEY,
-                crate::permissions::model::EditApproval::AllowInFolder.id(),
-            );
-            if let Some(n) = spec.max_lookups {
-                s.set("maxLookups", n);
-            }
+            s.set(crate::dev::effort::DEFAULT_KEY, spec.effort.id());
+            s.set("maxLookups", spec.max_lookups.unwrap_or(50));
             if let Some(t) = &spec.tools {
                 s.per_model_mut().insert(
                     spec.model.as_str(),
@@ -208,6 +212,25 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
         })
         .map_err(|e| format!("settings: {e}"))?;
 
+    crate::permissions::service::set_mode(&service, None, spec.mode.id(), false)?;
+    if addr.port() == 11434 || spec.ollama_port.is_some() {
+        let scratch = std::env::current_dir().map_err(|e| e.to_string())?;
+        if spec.workspace != scratch.join("repo")
+            || spec.data_dir != scratch.join("observatory-data")
+            || !scratch
+                .canonicalize()
+                .map_err(|e| e.to_string())?
+                .starts_with(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../bench/work")
+                        .canonicalize()
+                        .map_err(|e| e.to_string())?,
+                )
+            || std::fs::symlink_metadata(&spec.workspace).is_ok_and(|m| m.is_symlink())
+        {
+            return Err("Bench permissions are restricted to a materialised task copy.".into());
+        }
+    }
     let sampler = gpu.then(VramSampler::start);
     let started = Instant::now();
     let first_output = Arc::new(AtomicU64::new(0));
@@ -252,7 +275,9 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
                 let allow = change_inside(&e["lookup"], &spec.workspace)
                     || command_inside(&e["lookup"], &spec.workspace);
                 let id = e["lookup"]["id"].as_str().unwrap_or_default();
-                let answer = if allow {
+                let answer = if allow && e["lookup"]["scope"]["canTrustProject"] == true {
+                    crate::chat::service::Answer::TrustProject
+                } else if allow {
                     crate::chat::service::Answer::Once
                 } else {
                     crate::chat::service::Answer::Deny
@@ -409,6 +434,8 @@ pub fn report_of(message: &Value) -> Value {
         "ttft_ms": rounds.first().and_then(|r| r["firstTokenMs"].as_u64()),
         "load_ms": rounds.first().and_then(|r| r["loadMs"].as_u64()),
         "lookups": message.get("lookups"),
+        "agent": message.get("agent"),
+        "commands": message.pointer("/request/commands"),
         "mode": message.pointer("/request/mode"),
         // What was sent, as the app records it: the generation options and the thinking switch
         // (null when the model cannot think), for the report's fairness section.
@@ -423,8 +450,18 @@ pub fn report_of(message: &Value) -> Value {
     })
 }
 
+struct BenchConfirmer;
+impl crate::permissions::confirm::Confirmer for BenchConfirmer {
+    fn confirm(
+        &self,
+        _: &crate::permissions::confirm::ConfirmPrompt,
+    ) -> crate::permissions::confirm::Confirmation {
+        crate::permissions::confirm::Confirmation::Confirmed
+    }
+}
+
 /// H3: answer once for the fixed test commands only, in the checked task root.
-fn command_inside(lookup: &Value, workspace: &Path) -> bool {
+pub(crate) fn command_inside(lookup: &Value, workspace: &Path) -> bool {
     use crate::dev::policy::is_within;
     if lookup.pointer("/scope/kind").and_then(Value::as_str) != Some("command") {
         return false;
@@ -457,6 +494,7 @@ fn command_inside(lookup: &Value, workspace: &Path) -> bool {
                 | ["-m", "pytest", "-v", "--tb=short"]
                 | ["-m", "pytest", "-q", "-p", "no:cacheprovider"]
         ) | ("node", ["--test"] | ["run-tests.mjs"])
+            | ("pytest", [] | ["-q"])
             | (
                 "cargo",
                 ["test"]

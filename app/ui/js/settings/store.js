@@ -94,6 +94,10 @@ export function settingsApi(tauri) {
     devPdfBytes: (path) => invoke('dev_pdf_bytes', { path }),
     // ---- permissions (S2b; the contract's "Stage S2b" section) ----
     /** The permission state for a chat (null = the next new chat); `settings` inside to adopt. */
+    permissionSetMode: (chatId, mode, useDefault = false) =>
+      invoke('permission_set_mode', { chatId: chatId ?? null, mode, default: useDefault }),
+    permissionRevokeTestTrust: (project) => invoke('permission_revoke_test_trust', { project }),
+    setChatEffort: (chatId, effort) => invoke('chat_set_effort', { chatId: chatId ?? null, effort }),
     permissions: (chatId) => invoke('permissions_get', { chatId: chatId ?? null }),
     /** `target` 'chat' or 'default'. Raising shows a native confirmation first (Rust). */
     permissionSetProfile: (chatId, profile, target) =>

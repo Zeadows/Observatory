@@ -122,7 +122,7 @@ test('Developer mode state, folders and the lookup limit', () => {
   assert.equal(lookupsValue('10'), 10);
   assert.equal(lookupsValue(' 50 '), 50);
   for (const bad of ['0', '51', '2.5', '', 'ten']) assert.equal(lookupsValue(bad), null, bad);
-  assert.equal(DEFAULT_MAX_LOOKUPS, 10);
+  assert.equal(DEFAULT_MAX_LOOKUPS, 20);
   assert.equal(baseName('C:\\Users\\me\\proj\\'), 'proj');
   assert.equal(sizeText(2048), '2 KiB');
   assert.equal(sizeText(undefined), '');
@@ -247,4 +247,20 @@ test('the new page modules never build HTML from text', () => {
       assert.equal(src.includes(bad), false, `${f} uses ${bad}`);
     }
   }
+});
+
+test('the request inspector links harness verification to its command record', () => {
+  const command = { id: 'check-1', program: 'cargo', args: ['test', '--offline'], exitCode: 1 };
+  const records = [
+    { kind: 'test', project: 'project', lookupId: 'check-1', result: { head: 'One test failed.' } },
+    { kind: 'test', project: 'other', summary: 'No supported project test entry point was found.' },
+    { kind: 'review', summary: 'Review the checkpointed diff.' },
+  ];
+  const view = sentView({ rounds: [{}], commands: [command], agent: { verification: records } });
+  assert.deepEqual(view.verification, [
+    { title: 'Project test · project', lookupId: 'check-1', summary: 'One test failed.', command },
+    { title: 'Project test · other', lookupId: null, summary: records[1].summary, command: null },
+    { title: 'Diff review', lookupId: null, summary: records[2].summary, command: null },
+  ]);
+  assert.deepEqual(sentView({ rounds: [{}] }).verification, []);
 });

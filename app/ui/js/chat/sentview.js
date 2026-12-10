@@ -268,6 +268,21 @@ export function openSentView(msg, { requestBody = null } = {}) {
     rs.append(box);
   });
 
+  if (view.verification.length) {
+    const checks = section(body, 'Harness verification');
+    const list = el('ul', 'sent-calls');
+    for (const step of view.verification) {
+      const li = el('li');
+      li.append(el('span', 'sent-call-name', step.title));
+      const lookup = step.lookupId && (msg.lookups ?? []).find((entry) => entry.id === step.lookupId);
+      const command = lookup?.command ?? step.command;
+      if (command) li.append(commandStep(command, lookup?.summary));
+      else if (step.summary) li.append(el('p', 'sent-detail', step.summary));
+      list.append(li);
+    }
+    checks.append(list);
+  }
+
   dlg.showModal();
   close.focus();
 }

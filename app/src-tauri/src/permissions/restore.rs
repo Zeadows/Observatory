@@ -19,13 +19,16 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 /// The settings keys that carry permissions.
-pub const KEYS: [&str; 6] = [
+pub const KEYS: [&str; 9] = [
     "mode",
     "allowedFolders",
     "askBeforeLookup",
     RULES_KEY,
     EDIT_APPROVAL_KEY,
     crate::dev::commands::RULES,
+    super::mode::MODE_KEY,
+    super::mode::CHAT_MODES_KEY,
+    super::mode::TRUST_KEY,
 ];
 
 /// S8b: "Allow an unsigned Ollama" lives inside `localAi` (with switches that are not
@@ -115,6 +118,36 @@ pub fn diff(now: &Settings, then: &Settings) -> Diff {
         (true, false) => d.raises.push("Ask before each lookup: on → off".to_owned()),
         (false, true) => d.lowers.push("Ask before each lookup: off → on".to_owned()),
         _ => {}
+    }
+    use super::mode::{self, Mode};
+    let (from, to) = (Mode::default_for(now), Mode::default_for(then));
+    if from != to {
+        let text = format!("Default permission mode: {} ? {}", from.label(), to.label());
+        if to == Mode::Plan || from != Mode::Plan && to == Mode::Manual {
+            d.lowers.push(text);
+        } else {
+            d.raises.push(text);
+        }
+    }
+    let modes = |settings: &Settings| {
+        settings
+            .get(mode::CHAT_MODES_KEY)
+            .and_then(JsonValue::as_object)
+            .filter(|m| !m.is_empty())
+            .cloned()
+    };
+    if modes(now) != modes(then) {
+        d.raises.push("Restore per-chat permission choices.".into());
+    }
+    let trusted = mode::trusted_projects(now);
+    let restored = mode::trusted_projects(then);
+    for project in restored.iter().filter(|p| !trusted.contains(p)) {
+        d.raises
+            .push(format!("Trust tests and builds in {project}"));
+    }
+    for project in trusted.iter().filter(|p| !restored.contains(p)) {
+        d.lowers
+            .push(format!("Revoke test and build trust in {project}"));
     }
     // H2: how file changes are approved.
     let (ea, eb) = (
@@ -211,6 +244,9 @@ pub fn keep(now: &Settings) -> Value {
         RULES_KEY: rules,
         EDIT_APPROVAL_KEY: EditApproval::from_settings(now).id(),
         (crate::dev::commands::RULES): crate::dev::commands::rules(now),
+        (super::mode::MODE_KEY): super::mode::Mode::default_for(now).id(),
+        (super::mode::CHAT_MODES_KEY): now.get(super::mode::CHAT_MODES_KEY).and_then(JsonValue::as_object),
+        (super::mode::TRUST_KEY): super::mode::trusted_projects(now),
         KEEP_ALLOW_UNSIGNED: now.local_ai_flag(ALLOW_UNSIGNED),
     })
 }
@@ -220,6 +256,11 @@ pub fn put_back(settings: &mut Settings, kept: &Value) {
     for key in KEYS {
         if let Some(v) = kept.get(key) {
             settings.set(key, JsonValue::from(v.clone()));
+        } else if matches!(
+            key,
+            super::mode::MODE_KEY | super::mode::CHAT_MODES_KEY | super::mode::TRUST_KEY
+        ) {
+            settings.set(key, JsonValue::Null);
         }
     }
     // Only this switch: the backup's other Local AI switches stay restored.
