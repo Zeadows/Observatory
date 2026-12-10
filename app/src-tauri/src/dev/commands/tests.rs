@@ -6,28 +6,16 @@ use crate::permissions::model::{Capability, Decision, ProfileId, Scope};
 use crate::permissions::rules::SavedRule;
 use observatory_ollama::CancelToken;
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-struct Temp(PathBuf);
+use crate::test_support::TempDir as Temp;
 
-impl Temp {
-    fn new() -> Self {
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "observatory-command-test-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn temp() -> Temp {
+    let mut dir = Temp::in_workspace();
+    dir.0 = PathBuf::from(crate::data::folders::explorer_path(
+        &dir.0.canonicalize().unwrap(),
+    ));
+    dir
 }
 
 fn plan(dir: &Temp, fixture: &str) -> Plan {
@@ -86,7 +74,7 @@ fn command_caps_and_environment_are_validated() {
 
 #[test]
 fn command_rules_are_distinct_from_lookup_approvals_and_match_whole_arguments() {
-    let dir = Temp::new();
+    let dir = temp();
     let mut plan = plan(&dir, &fixture("output_fixture"));
     let project = plan.place.root.to_str().unwrap().to_owned();
     plan.args = vec!["test".into(), "--offline".into()];
@@ -137,7 +125,7 @@ fn command_rules_are_distinct_from_lookup_approvals_and_match_whole_arguments() 
         Decision::Ask
     );
     plan.args[0] = "test".into();
-    let other = Temp::new();
+    let other = temp();
     let old_root = std::mem::replace(&mut plan.place.root, other.0.clone());
     assert_eq!(
         command_verdict(evaluate(&state, &call), &plan, &settings).decision,
@@ -165,8 +153,8 @@ fn command_rules_are_distinct_from_lookup_approvals_and_match_whole_arguments() 
 
 #[test]
 fn command_start_directory_must_be_checked() {
-    let dir = Temp::new();
-    let outside = Temp::new();
+    let dir = temp();
+    let outside = temp();
     let workspace = vec![dir.0.to_str().unwrap().to_owned()];
     assert!(working_folder(&workspace, &json!({"cwd": outside.0})).is_err());
     assert!(working_folder(&workspace, &json!({"cwd": "../outside"})).is_err());
@@ -183,7 +171,7 @@ fn command_start_directory_must_be_checked() {
 
 #[test]
 fn a_broad_rule_cannot_approve_inline_code() {
-    let dir = Temp::new();
+    let dir = temp();
     let mut plan = plan(&dir, &fixture("output_fixture"));
     for (program, test, inline) in [
         (
@@ -211,7 +199,7 @@ fn a_broad_rule_cannot_approve_inline_code() {
 
 #[test]
 fn cargo_runs_under_its_path_entry_name() {
-    let dir = Temp::new();
+    let dir = temp();
     let workspace = vec![dir.0.to_str().unwrap().to_owned()];
     let call = json!({"cwd": ".", "program": "cargo", "args": ["--version"]});
     let plan = Plan::prepare(&workspace, &call).unwrap();
@@ -237,7 +225,7 @@ fn output_fixture() {
 
 #[test]
 fn command_captures_capped_output_and_its_exit_code() {
-    let dir = Temp::new();
+    let dir = temp();
     let output = run(
         &plan(&dir, &fixture("output_fixture")),
         &limits(Some(&json!({"seconds": 5, "outputBytes": 512}))),
@@ -301,7 +289,7 @@ fn command_cleans_up_descendants_after_stop_timeout_and_normal_exit() {
             ("parent_waits_fixture", "stopped"),
         ] {
             scope.spawn(move || {
-                let dir = Temp::new();
+                let dir = temp();
                 let token = CancelToken::new();
                 let config = limits(Some(
                     &json!({"seconds": if expected == "timed out" { 1 } else { 5 }}),

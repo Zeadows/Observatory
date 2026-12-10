@@ -123,13 +123,15 @@ fn resolve_program(program: &str, path: &OsStr) -> Result<PathBuf, String> {
         return Err("Give a program name from PATH without a folder or shell syntax.".into());
     }
     #[cfg(windows)]
-    let program = match Path::new(program).extension() {
+    let executable_name = match Path::new(program).extension() {
         Some(ext) if ext.eq_ignore_ascii_case("exe") => program.to_owned(),
         Some(_) => return Err("Use a native .exe program. Batch files require a shell.".into()),
         None => format!("{program}.exe"),
     };
+    #[cfg(windows)]
+    let program = executable_name.as_str();
     for dir in std::env::split_paths(path).filter(|p| p.is_absolute()) {
-        let candidate = dir.join(&program);
+        let candidate = dir.join(program);
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -155,7 +157,7 @@ fn resolve_program(program: &str, path: &OsStr) -> Result<PathBuf, String> {
             let entry = dir
                 .canonicalize()
                 .map_err(|e| format!("Could not resolve PATH directory: {e}"))?
-                .join(&program);
+                .join(program);
             return Ok(entry);
         }
     }
