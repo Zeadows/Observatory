@@ -37,6 +37,10 @@ where it came from. Move an item out when a stage takes it on; delete it when it
   jobs as connected boxes, like ComfyUI (the Ultracode idea).
 - **Agents from other tools (Claude Code, Codex, OpenCode as agents, ACP hosting):** after the
   harness plan (H0–H8).
+- **Community results and model picks (later, after Arena and the Models page, well after the
+  harness):** pool bench and Labs results so the Models page can suggest models that did well on
+  similar hardware. Opt-in only, anonymous, the minimum needed, shown in full before anything is
+  sent, and deletable afterwards.
 - **H1 follow-up:** when a reply is empty, use the answer the model left in its thinking. It
   would fix the 9B's collapse with thinking on for every request.
 
