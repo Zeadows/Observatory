@@ -6,7 +6,6 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 ## Unreleased
 
 **In progress**
-- S12b: Settings › Appearance, the visual "Edit appearance" mode, app profiles.
 - H1: reliable tool calls (checked calls, one-line corrections, per-model profiles, smarter
   lookup budget), measured on the bench.
 
@@ -15,6 +14,11 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   loop, context engine, model routing, project memory, web search and MCP.
 
 **Done since 0.2.0**
+- S12b (2026-12-10): personalisation. Settings › Appearance (five theme presets, your own colours
+  with a contrast warning, saved themes you can export and import, font, spacing, density, motion,
+  layout, custom CSS that can't load anything), a visual "Edit appearance" mode, app profiles
+  (Standard, Beginner, Coder, Writer, Low power) that never touch permissions, and safe mode
+  (hold Shift at start-up).
 - H0 (2026-12-10): Observatory Bench (`docs/bench/`): scores Observatory's agent harness against
   OpenCode and Claude Code on the same local models. Pilot: equal on tool use, behind on project
   tasks and coding because Observatory can't yet edit files or run commands (H2, H3 next).
