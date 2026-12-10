@@ -14,6 +14,7 @@ import {
 import { askCard } from './askcard.js';
 import {
   changeKindText, changeCountsText, diffCutText, changeState, changeChipText, undoableSteps, replyChanges,
+  changeFileRows,
 } from './difffmt.js';
 import { diffView } from './diffview.js';
 import { el } from '../dom.js';
@@ -219,12 +220,13 @@ export function lookupChip(l) {
 }
 
 /**
- * H2: the reply's Changes row, next to the reply that made them: how many changes, and Undo
- * all (newest first). Null when the reply changed nothing.
+ * H2: the reply's Changes block, next to the reply that made them: how many changes with Undo
+ * all (newest first), then one collapsed row per file. Null when the reply changed nothing.
  */
 export function changesBar(msg) {
   const info = replyChanges(msg);
   if (!info || !msg?.id) return null;
+  const box = el('div', 'changes');
   const bar = el('div', 'changes-bar');
   bar.setAttribute('role', 'group');
   bar.setAttribute('aria-label', 'Changes this reply made');
@@ -241,7 +243,54 @@ export function changesBar(msg) {
     bar.append(b);
   }
   bar.append(status);
-  return bar;
+  box.append(bar, changesList(msg));
+  return box;
+}
+
+/**
+ * One collapsed row per change: a letter (A added, M changed, D deleted, R moved), the name,
+ * its folder, the line counts and "Large diff" when it is long. Opening a row shows the diff;
+ * "Details and undo" opens the change's dialog (checkpoint, what the model was told, Undo).
+ */
+function changesList(msg) {
+  const list = el('ul', 'changes-files');
+  list.setAttribute('aria-label', 'Files this reply changed');
+  for (const row of changeFileRows(msg)) {
+    const d = el('details', 'change-file');
+    d.classList.toggle('is-undone', row.state === 'undone');
+    const sum = el('summary', 'change-file-row');
+    const letter = el('span', 'change-letter', row.letter);
+    letter.dataset.letter = row.letter;
+    letter.title = row.letterTitle;
+    sum.append(letter, el('span', 'change-name mono', row.name || '(no name)'));
+    if (row.folder) sum.append(el('span', 'change-folder mono', row.folder));
+    sum.append(el('span', 'change-spacer'));
+    if (row.state === 'undone') sum.append(el('span', 'change-tag', 'undone'));
+    else if (row.state === 'partly') sum.append(el('span', 'change-tag', 'partly undone'));
+    if (row.large) sum.append(el('span', 'change-tag change-large', 'Large diff'));
+    if (row.counts) sum.append(el('span', 'change-counts mono', row.counts));
+    sum.title = `${row.letterTitle}: ${row.lookup.change?.path ?? row.name}`;
+    d.append(sum);
+    // The diff is drawn when the row is first opened, so a long one costs nothing until then.
+    d.addEventListener('toggle', () => {
+      if (!d.open || d.dataset.drawn) return;
+      d.dataset.drawn = '1';
+      const body = el('div', 'change-file-body');
+      body.append(diffView(row.lookup.change));
+      const cut = diffCutText(row.lookup.change);
+      if (cut) body.append(el('p', 'preview-note', cut));
+      const more = el('button', 'btn btn-small');
+      more.type = 'button';
+      more.textContent = 'Details and undo';
+      more.addEventListener('click', () => changeDialog(row.lookup));
+      body.append(more);
+      d.append(body);
+    });
+    const item = el('li');
+    item.append(d);
+    list.append(item);
+  }
+  return list;
 }
 
 export function skillChip(s, cost) {

@@ -266,7 +266,7 @@ any AppImage, doesn't need `system-libraries-linux.txt`, and points `latest.json
   profile's lookups; when lookups run out, reads close but changes stay open with a note.
   The run-tool correction now tells the model it can't run tests and should re-read instead.
 - UI: diff on the ask card and in the change dialog (`chat/difffmt.js`, `chat/diffview.js`, own
-  code, text nodes only), change chips with Undo, the reply's Changes row with Undo all, and
+  code, text nodes only), change chips with Undo, the reply's Changes block (Undo all, one collapsed row per file with A/M/D/R, counts and the diff), and
   What was sent lists every change call, its diff and its checkpoint.
 - Bench: the runner (test-only) sets `allowInFolder` in its throw-away settings and answers
   Once only when every path is inside the task copy; anything else is denied.

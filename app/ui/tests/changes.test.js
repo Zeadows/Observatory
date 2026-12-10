@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   diffRows, changeKindText, changeCountsText, changeAskTitle, changeAskRows, diffCutText, changeState, changeChipText,
-  undoableSteps, replyChanges, undoResultText,
+  undoableSteps, replyChanges, undoResultText, changeFileRows, LARGE_DIFF_LINES,
 } from '../js/chat/difffmt.js';
 import {
   askScopeButtons, answeredText, decisionLine, indicatorText, editApprovalList, editApprovalOf, isEditRaise,
@@ -104,6 +104,33 @@ test('the reply’s Changes row counts what can still be undone', () => {
   assert.deepEqual(replyChanges({ lookups: [edit(), edit({ steps: [4], undone: true })] }),
     { count: 2, undoable: 1, text: '2 changes to your files, 1 undone' });
   assert.deepEqual(replyChanges({ lookups: [edit({ undone: true })] }), { count: 1, undoable: 0, text: '1 change to your files, all undone' });
+});
+
+test('the Changes list has one row per change made: letter, name, folder, counts, large', () => {
+  assert.deepEqual(changeFileRows({ lookups: [] }), []);
+  assert.deepEqual(changeFileRows({ lookups: [edit({ applied: false })] }), [], 'a refused change is not listed');
+  const rows = changeFileRows({ lookups: [
+    { tool: 'read_file', ok: true },
+    edit(),
+    edit({ kind: 'create', path: 'D:/proj/src/new.js', diff: { text: '', added: 250, removed: 0, truncated: false } }),
+    edit({ kind: 'delete', path: 'old.txt', diff: { text: '', added: 0, removed: 3, truncated: true } }),
+    edit({ kind: 'move', path: 'D:\\proj\\a.txt', to: 'D:\\proj\\b.txt', diff: null, undone: true }),
+    edit({ overwrite: true, kind: 'modify' }),
+  ] });
+  assert.deepEqual(rows.map((r) => [r.letter, r.name, r.folder, r.counts, r.large, r.state]), [
+    ['M', 'app.py', 'D:\\proj', '+1 −1', false, 'applied'],
+    ['A', 'new.js', 'D:/proj/src', '+250 −0', true, 'applied'],
+    ['D', 'old.txt', '', '+0 −3', true, 'applied'],
+    ['R', 'a.txt', 'D:\\proj', '', false, 'undone'],
+    ['M', 'app.py', 'D:\\proj', '+1 −1', false, 'applied'],
+  ]);
+  assert.equal(rows[3].letterTitle, 'Moved to D:\\proj\\b.txt');
+  assert.equal(rows[4].letterTitle, 'Replaced');
+  assert.equal(LARGE_DIFF_LINES, 200);
+  // Drawn as collapsed rows with text nodes; the diff only when a row is opened.
+  const chips = read('../js/chat/toolchips.js');
+  assert.match(chips, /el\('details', 'change-file'\)/);
+  assert.match(chips, /addEventListener\('toggle'/);
 });
 
 test('undo results keep Rust’s reasons for what was left alone', () => {

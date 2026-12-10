@@ -1639,6 +1639,7 @@ can be undone. Branch `h2-edits`.
   no diff library, no innerHTML, CSP unchanged.
 - The ask card for a change says nothing is changed until it is allowed, and shows the diff.
   A change chip opens the change dialog (facts, checkpoint, diff, output, Undo). The reply's
-  Changes row has Undo / Undo all. Undo dispatches `observatory:undo` on `document`; the chat
+  Changes block has Undo / Undo all and one collapsed row per change (A/M/D/R letter, name,
+  folder, +/− counts, "Large diff" past 200 lines or when cut; opening it shows the diff). Undo dispatches `observatory:undo` on `document`; the chat
   page calls `chat_undo` and shows the result as a toast.
 - What was sent lists change calls and can show each change's diff.

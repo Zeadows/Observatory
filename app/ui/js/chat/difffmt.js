@@ -113,6 +113,47 @@ export function replyChanges(msg) {
   return { count: n, undoable, text };
 }
 
+/** A diff counts as large past this many changed lines (or when Rust cut it). */
+export const LARGE_DIFF_LINES = 200;
+
+const LETTER = {
+  create: ['A', 'Added'],
+  mkdir: ['A', 'Added'],
+  modify: ['M', 'Changed'],
+  delete: ['D', 'Deleted'],
+  rmdir: ['D', 'Deleted'],
+  move: ['R', 'Moved'],
+};
+
+/**
+ * The Changes list: one row per change the reply made, in the order made:
+ * { lookup, letter, letterTitle, name, folder, counts, large, state }. `folder` is the path
+ * without the name ('' when there is none); a move names where it went.
+ */
+export function changeFileRows(msg) {
+  const made = (Array.isArray(msg?.lookups) ? msg.lookups : []).filter((l) => l?.change?.applied === true);
+  return made.map((l) => {
+    const c = l.change;
+    const [letter, letterTitle] = c.overwrite ? ['M', 'Replaced'] : LETTER[c.kind] ?? ['M', 'Changed'];
+    const path = String(c.path ?? '');
+    const name = baseName(path);
+    const cut = path.length - name.length;
+    const folder = cut > 0 ? path.slice(0, cut).replace(/[\\/]+$/, '') : '';
+    const d = c.diff ?? {};
+    const lines = (Number(d.added) || 0) + (Number(d.removed) || 0);
+    return {
+      lookup: l,
+      letter,
+      letterTitle: c.kind === 'move' && c.to ? `${letterTitle} to ${c.to}` : letterTitle,
+      name,
+      folder,
+      counts: changeCountsText(c),
+      large: d.truncated === true || lines > LARGE_DIFF_LINES,
+      state: changeState(l),
+    };
+  });
+}
+
 /**
  * What an undo did, in words: { text, kind } where kind is 'ok', 'partial' or 'none'. The
  * refusals keep Rust's reasons (they say why the file was left alone).

@@ -218,6 +218,11 @@
         change: { kind: 'modify', path: `${ROOT}\\crates\\core\\src\\own.rs`, to: null, overwrite: false, newFolders: [], note: null,
           diff: { text: '@@ -1,3 +1,3 @@\n pub fn take(s: String) -> usize {\n-    s.len()\n+    s.chars().count()\n }', added: 1, removed: 1, truncated: false, firstLine: 2 },
           task: 'TASK', steps: [1], applied: true, undone: false } },
+      { id: 'lk5', tool: 'write_file', args: { path: 'crates/core/tests/own_test.rs', content: '…' }, ok: true,
+        path: `${ROOT}\\crates\\core\\tests\\own_test.rs`, summary: 'Created own_test.rs (+4 −0)', output: 'Created crates/core/tests/own_test.rs (4 lines).', status: 'done',
+        change: { kind: 'create', path: `${ROOT}\\crates\\core\\tests\\own_test.rs`, to: null, overwrite: false, newFolders: [`${ROOT}\\crates\\core\\tests`], note: null,
+          diff: { text: '@@ -0,0 +1,4 @@\n+#[test]\n+fn counts_chars() {\n+    assert_eq!(take("é".into()), 1);\n+}', added: 4, removed: 0, truncated: false, firstLine: 1 },
+          task: 'TASK', steps: [2, 3], applied: true, undone: false } },
     ];
     const skill = { name: 'code-review', group: 'coding', via: 'tool', status: 'loaded', tokens: 34,
       text: '# Code review\n\n1. Read the whole change first.\n2. Look for bugs before style.\n3. Say what you did not check.' };
