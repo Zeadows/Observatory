@@ -208,6 +208,7 @@ export function lookupChip(l) {
   const b = el('button', 'tool-chip');
   b.type = 'button';
   const running = l.status === 'running';
+  const reason = [l.permission?.reason, l.suggestedBy ? 'Suggested by text in ' + l.suggestedBy : null].filter(Boolean).join(' · ');
   b.classList.toggle('is-running', running);
   b.classList.toggle('is-refused', !running && (l.command || l.tool === 'run_command' ? lookupRefused(l) : !l.ok));
   if (l.change) {
@@ -215,7 +216,7 @@ export function lookupChip(l) {
     b.classList.add('change-chip');
     b.classList.toggle('is-undone', state === 'undone');
     b.append(toolIcon(LOOKUP_ICON[l.tool] || 'pencil'), el('span', 'tool-chip-text', changeChipText(l, lookupChipText(l))));
-    b.title = state === 'refused' ? lookupChipDetail(l) : 'See the change and undo it';
+    b.title = [state === 'refused' ? lookupChipDetail(l) : 'See the change and undo it', reason].filter(Boolean).join(' · ');
     b.addEventListener('click', () => changeDialog(l));
     return b;
   }
@@ -225,7 +226,7 @@ export function lookupChip(l) {
   }
   if (running) b.disabled = true;
   else {
-    b.title = lookupChipDetail(l);
+    b.title = [lookupChipDetail(l), reason].filter(Boolean).join(' · ');
     b.addEventListener('click', () => lookupDialog(l));
   }
   return b;

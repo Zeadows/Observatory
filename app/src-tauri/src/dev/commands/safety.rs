@@ -6,11 +6,11 @@ pub(super) fn name(path: &Path) -> String {
     #[cfg(windows)]
     {
         let base = base.to_ascii_lowercase();
-        return [".exe", ".cmd", ".bat", ".ps1"]
+        [".exe", ".cmd", ".bat", ".ps1"]
             .iter()
             .find_map(|ext| base.strip_suffix(ext))
             .unwrap_or(&base)
-            .to_owned();
+            .to_owned()
     }
     #[cfg(not(windows))]
     base.into_owned()
@@ -259,16 +259,20 @@ pub(super) fn validate(plan: &Plan) -> Result<(), &'static str> {
     }
     let program = name(Path::new(&plan.program));
     let words: Vec<_> = plan.args.iter().map(String::as_str).collect();
-    let lower: Vec<_> = plan
-        .args
-        .iter()
-        .map(|arg| arg.to_ascii_lowercase())
-        .collect();
+    let git_clean = program == "git" && words.contains(&"clean");
+    let find_delete = program == "find" && words.contains(&"-delete");
     let tree_delete = matches!(
         program.as_str(),
         "rm" | "rmdir" | "rd" | "del" | "erase" | "robocopy" | "rsync"
-    ) || program == "find" && words.contains(&"-delete")
-        || program == "git" && words.first() == Some(&"clean");
+    ) || git_clean
+        || find_delete;
+    if git_clean || find_delete {
+        return Err("The command's implicit delete targets cannot be checked.");
+    }
+    if is_shell(Path::new(&program)) && shell_has_blocked_literal(&plan.args) {
+        return Err("The shell arguments contain a blocked system operation or an outside path.");
+    }
+    let mut delete_operands = 0;
     let root = plan.place.root.to_string_lossy().into_owned();
     let folders = [root];
     for (index, arg) in plan.args.iter().enumerate() {
@@ -297,34 +301,52 @@ pub(super) fn validate(plan: &Plan) -> Result<(), &'static str> {
         if arg.starts_with('@') {
             return Err("Response files cannot be checked by the command launcher.");
         }
-        let candidate = arg.split_once('=').map_or(arg.as_str(), |(_, value)| value);
-        let candidate = ["-I", "-L", "-o", "-C"]
-            .iter()
-            .find_map(|flag| candidate.strip_prefix(flag).filter(|path| !path.is_empty()))
-            .unwrap_or(candidate);
-        let path = Path::new(candidate);
-        let explicit = index.checked_sub(1).is_some_and(|i| {
+        let path_flag = |flag: &str| {
             matches!(
-                words[i],
+                flag.to_ascii_lowercase().as_str(),
                 "--manifest-path"
                     | "--target-dir"
                     | "--prefix"
                     | "--cwd"
                     | "--directory"
-                    | "-C"
-                    | "-o"
                     | "--output"
-                    | "-File"
+                    | "--git-dir"
+                    | "--work-tree"
+                    | "--config-file"
+                    | "-c"
+                    | "-o"
+                    | "-file"
                     | "-f"
-            )
-        }) || tree_delete && !arg.starts_with('-')
+                    | "-i"
+                    | "-l"
+                    | "if"
+                    | "of"
+            ) && (flag != "-c" || program == "git")
+        };
+        let (flag, operand) = arg.split_once('=').unwrap_or(("", arg));
+        let attached = ["-I", "-L", "-o", "-C"]
+            .iter()
+            .find_map(|flag| operand.strip_prefix(flag).filter(|path| !path.is_empty()));
+        let candidate = attached.unwrap_or(operand);
+        let path = Path::new(candidate);
+        let delete_operand = tree_delete && !arg.starts_with('-');
+        let explicit = path_flag(flag)
+            || attached.is_some()
+            || index.checked_sub(1).is_some_and(|i| path_flag(words[i]))
+            || delete_operand
             || matches!(
                 program.as_str(),
                 "cp" | "mv" | "copy" | "move" | "cat" | "type" | "ls" | "mkdir" | "touch" | "dd"
             ) && !arg.starts_with('-');
+        if delete_operand {
+            delete_operands += 1;
+        }
         if (!explicit
             && !candidate.contains(['/', '\\'])
-            && !(cfg!(windows) && candidate.contains(':') && !candidate.contains("::"))
+            && !(cfg!(windows)
+                && candidate.contains(':')
+                && !candidate.contains("::")
+                && candidate != "no:cacheprovider")
             && !candidate.starts_with('.'))
             || candidate.starts_with("https://")
             || candidate.starts_with("http://")
@@ -367,13 +389,45 @@ pub(super) fn validate(plan: &Plan) -> Result<(), &'static str> {
             );
         }
     }
-    if tree_delete
-        && (words.is_empty()
-            || program == "git" && lower.iter().any(|arg| arg.contains("pathspec-from-file")))
-    {
+    if tree_delete && delete_operands == 0 {
         return Err("The delete targets cannot be checked.");
     }
     Ok(())
+}
+
+fn shell_has_blocked_literal(args: &[String]) -> bool {
+    for arg in args {
+        let normalized = arg.trim_start_matches(['"', '\'']);
+        let normalized = if cfg!(windows)
+            && normalized
+                .get(..2)
+                .is_some_and(|f| f.eq_ignore_ascii_case("/c"))
+        {
+            &normalized[2..]
+        } else {
+            normalized
+        };
+        for statement in normalized.split([';', '|', '&']) {
+            let mut parts = statement
+                .split_whitespace()
+                .map(|p| p.trim_matches(['\"', '\'']));
+            let Some(first) = parts.next() else { continue };
+            let program = name(Path::new(first.rsplit('\\').next().unwrap_or(first)));
+            let rest: Vec<_> = parts.map(str::to_owned).collect();
+            if forbidden(&program, &rest).is_some()
+                || rest.iter().any(|part| {
+                    part.starts_with("../")
+                        || part.starts_with("..\\")
+                        || part.starts_with("HKLM:")
+                        || part.starts_with("HKCU:")
+                        || part.starts_with("Registry::")
+                })
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub(super) fn auto_ask(program: &str, args: &[String]) -> bool {

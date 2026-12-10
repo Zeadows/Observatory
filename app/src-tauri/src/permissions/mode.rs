@@ -127,3 +127,27 @@ pub fn project_is_trusted(settings: &Settings, project: &Path) -> bool {
         .iter()
         .any(|p| crate::dev::policy::key(Path::new(p)) == key)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::permissions::confirm::NoDialog;
+    use crate::permissions::engine::PermissionEngine;
+    use std::sync::Arc;
+
+    #[test]
+    fn migration_and_restart_cannot_create_bypass_authority() {
+        let mut settings = Settings::default();
+        assert_eq!(Mode::default_for(&settings), Mode::Manual);
+        settings.set(super::super::model::EDIT_APPROVAL_KEY, "allowInFolder");
+        assert_eq!(Mode::default_for(&settings), Mode::AcceptEdits);
+        settings.set(MODE_KEY, "auto");
+        Mode::Bypass.save_chat(&mut settings, "one");
+        assert_eq!(Mode::for_chat(&settings, "one"), Mode::Manual);
+        assert_eq!(Mode::for_chat(&settings, "two"), Mode::Auto);
+        let engine = PermissionEngine::new(Arc::new(NoDialog));
+        assert_eq!(engine.mode_for(Some("one"), &settings), Mode::Manual);
+        settings.set(MODE_KEY, "bypass");
+        assert_eq!(Mode::default_for(&settings), Mode::Manual);
+    }
+}

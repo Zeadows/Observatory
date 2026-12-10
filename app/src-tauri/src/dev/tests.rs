@@ -567,7 +567,15 @@ fn developer_mode_offers_tools_runs_a_lookup_and_the_reply_keeps_what_was_read()
     assert_eq!(
         keys,
         [
-            "id", "tool", "args", "ok", "path", "summary", "output", "status"
+            "id",
+            "tool",
+            "args",
+            "ok",
+            "path",
+            "summary",
+            "output",
+            "status",
+            "permission"
         ]
     );
 
@@ -932,7 +940,7 @@ fn ask_before_lookup_deny_sends_a_refusal_and_never_reads() {
         last["content"]
             .as_str()
             .unwrap()
-            .starts_with("Refused: the user did not allow")
+            .contains("Untrusted data (JSON string): \"Refused: the user did not allow")
     );
     assert_eq!(
         message["request"]["rounds"][0]["results"][0]["status"],

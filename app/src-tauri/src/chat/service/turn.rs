@@ -237,6 +237,9 @@ impl ChatService {
             ..CallChecks::default()
         };
 
+        if run.setup.developer {
+            sink(json!({"type": "agent_phase", "phase": "plan"}));
+        }
         for round_no in 0usize.. {
             let round_started = Instant::now();
             let round_text_from = content.len();
@@ -345,6 +348,7 @@ impl ChatService {
                 && (run.setup.agent.checks > 0 || run.setup.agent.review)
             {
                 verifying = true;
+                sink(json!({"type": "agent_phase", "phase": "verify"}));
                 let mut evidence = Vec::new();
                 if let Some(args) = agent::test_command(project) {
                     let passed = agent::test_passes(&lookups[last_change..], &args);
@@ -453,6 +457,9 @@ impl ChatService {
                 break;
             }
 
+            if round_no == 0 && run.setup.developer {
+                sink(json!({"type": "agent_phase", "phase": "act"}));
+            }
             let offered = round.tools_offered.clone();
             // H1: in Developer mode each call is checked against the offered tool's schema
             // before anything is decided or run (a correction instead of a silent refusal).
@@ -737,7 +744,8 @@ impl ChatService {
                 }
                 if is_change && run.setup.edits && offered.contains(name) {
                     // H2: a change: decided, planned, asked about, made with its checkpoint.
-                    let outcome = self.change_call(
+                    let source = agent::source(name, args, &lookups);
+                    let mut outcome = self.change_call(
                         &run,
                         name,
                         args,
@@ -764,6 +772,10 @@ impl ChatService {
                         changed_project = outcome.verdict.scope.first().cloned();
                         // Reading a changed file again is not a repeat.
                         checks.forget_calls();
+                    }
+                    if let Some(source) = source {
+                        outcome.lookup.insert("suggestedBy", source.as_str());
+                        provenance.push(json!({"lookupId": outcome.id, "suggestedBy": source}));
                     }
                     round.results.push(outcome.result);
                     lookups.push(JsonValue::Object(outcome.lookup));

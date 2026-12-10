@@ -90,7 +90,14 @@ fn a_reply_with_files_records_them_by_id_and_name_never_their_bytes() {
     };
     // The model did get the image (base64) ...
     let body = &fake.chat_bodies()[0];
-    let sent_image = body["messages"][0]["images"][0]
+    assert_eq!(body["messages"][0]["role"], "system");
+    assert!(
+        body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("untrusted data")
+    );
+    let sent_image = body["messages"][1]["images"][0]
         .as_str()
         .unwrap()
         .to_owned();

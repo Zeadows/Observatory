@@ -60,9 +60,12 @@ fn defaults_are_locals() {
     assert_eq!(s["theme"], "system");
     assert_eq!(s["showReasoning"], false);
     assert_eq!(s["perModel"], json!({}));
-    // LOCAL's ten keys, Observatory's thirteen (including H3's limits and approvals),
-    // and the computed `developer` answer.
-    assert_eq!(s.as_object().unwrap().len(), 24);
+    assert_eq!(s.as_object().unwrap().len(), 29);
+    assert_eq!(s["effort"], "medium");
+    assert_eq!(s["chatEffort"], json!({}));
+    assert_eq!(s["transcriptDetail"], "normal");
+    assert_eq!(s["defaultPermissionMode"], "manual");
+    assert_eq!(s["trustedTestProjects"], json!([]));
     assert_eq!(
         s["commandLimits"],
         json!({"seconds": 120, "outputBytes": 8192, "perReply": 20})
@@ -428,16 +431,16 @@ fn settings_values_are_checked() {
     // S2b (03 F4): settings_save may only keep or lower permissions. Switching to Developer
     // mode (the Coding profile) is a raise and is refused, with nothing else in the body saved.
     assert_eq!(
-        err(svc.save(&json!({"mode": "developer", "maxLookups": 20}))),
+        err(svc.save(&json!({"mode": "developer", "maxLookups": 15}))),
         crate::permissions::service::RAISE_MODE
     );
     let s = svc.get().unwrap();
     assert_eq!(
         (s["mode"].as_str(), s["maxLookups"].as_u64()),
-        (Some("chat"), Some(10))
+        (Some("chat"), Some(20))
     );
-    let s = svc.save(&json!({"maxLookups": 20})).unwrap();
-    assert_eq!(s["maxLookups"].as_u64(), Some(20));
+    let s = svc.save(&json!({"maxLookups": 15})).unwrap();
+    assert_eq!(s["maxLookups"].as_u64(), Some(15));
     // Already Developer (a confirmed raise or an older file): saving it again changes nothing
     // and is accepted; switching back to Chat is a lowering and always works.
     svc.store.update(|s| s.set("mode", "developer")).unwrap();

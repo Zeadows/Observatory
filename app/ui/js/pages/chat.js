@@ -478,7 +478,7 @@ export function startChat(tauri, settings) {
   function applySettings() {
     page.classList.toggle('hide-reasoning', !showReasoning());
     page.dataset.transcript = detail();
-    for (const group of page.querySelectorAll('.agent-steps, .command-steps, .command-step')) {
+    for (const group of page.querySelectorAll('.agent-steps, .agent-raw-step, .command-steps, .command-step')) {
       group.open = detail() === 'verbose';
     }
     ctx.renderModels();

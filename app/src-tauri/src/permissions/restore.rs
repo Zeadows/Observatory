@@ -129,7 +129,14 @@ pub fn diff(now: &Settings, then: &Settings) -> Diff {
             d.raises.push(text);
         }
     }
-    if now.get(mode::CHAT_MODES_KEY) != then.get(mode::CHAT_MODES_KEY) {
+    let modes = |settings: &Settings| {
+        settings
+            .get(mode::CHAT_MODES_KEY)
+            .and_then(JsonValue::as_object)
+            .filter(|m| !m.is_empty())
+            .cloned()
+    };
+    if modes(now) != modes(then) {
         d.raises.push("Restore per-chat permission choices.".into());
     }
     let trusted = mode::trusted_projects(now);

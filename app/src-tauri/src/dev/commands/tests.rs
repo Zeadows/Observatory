@@ -472,3 +472,77 @@ fn command_reports_when_a_signal_killed_it() {
         output.model
     );
 }
+
+#[test]
+fn h4_floor_blocks_protected_programs_and_paths_before_launch() {
+    let dir = temp();
+    let outside = temp();
+    let mut candidate = plan(&dir, &fixture("output_fixture"));
+    let sibling = outside.0.to_str().unwrap();
+    let blocked: &[(&str, &[&str])] = &[
+        ("node", &[sibling]),
+        (
+            "cargo",
+            &["test", "--manifest-path", "../sibling/Cargo.toml"],
+        ),
+        ("python", &[".env"]),
+        ("git", &["clean", "-xdf"]),
+    ];
+    for (program, args) in blocked {
+        candidate.program = (*program).into();
+        candidate.args = args.iter().map(|arg| (*arg).to_owned()).collect();
+        assert!(safety::validate(&candidate).is_err(), "{program} {args:?}");
+    }
+    #[cfg(windows)]
+    for (program, args) in [
+        ("DiSkPaRt.ExE", vec![]),
+        ("BCDEDIT.cmd", vec![]),
+        ("reg.EXE", vec!["ADD", r"HKLM\Example"]),
+        ("powershell.exe", vec!["-Command", "Stop-Computer"]),
+        ("cmd.exe", vec!["/c", r"rd /s ..\sibling"]),
+    ] {
+        candidate.program = program.into();
+        candidate.args = args.into_iter().map(str::to_owned).collect();
+        assert!(safety::validate(&candidate).is_err(), "{program}");
+    }
+    #[cfg(not(windows))]
+    for (program, args) in [
+        ("systemctl", vec!["--user", "stop", "sample.service"]),
+        ("rm", vec!["-rf", "--", "../sibling"]),
+        ("mkfs.ext4", vec![]),
+    ] {
+        candidate.program = program.into();
+        candidate.args = args.into_iter().map(str::to_owned).collect();
+        assert!(safety::validate(&candidate).is_err(), "{program}");
+    }
+}
+
+#[test]
+fn h4_inline_code_always_asks_except_in_bypass_and_is_blocked_in_plan() {
+    use crate::permissions::mode::Mode;
+    let dir = temp();
+    let mut candidate = plan(&dir, &fixture("output_fixture"));
+    candidate.program = "node".into();
+    candidate.args = vec!["-e".into(), "1+1".into()];
+    assert!(safety::validate(&candidate).is_ok());
+    let verdict = crate::permissions::engine::Verdict {
+        decision: Decision::Ask,
+        rule: "askCommand",
+        reason: String::new(),
+        capability: Some(Capability::Execute),
+        profile: ProfileId::Coding,
+        scope: Vec::new(),
+    };
+    for (mode, want) in [
+        (Mode::Manual, Decision::Ask),
+        (Mode::AcceptEdits, Decision::Ask),
+        (Mode::Plan, Decision::Deny),
+        (Mode::Auto, Decision::Ask),
+        (Mode::Bypass, Decision::Allow),
+    ] {
+        assert_eq!(
+            command_verdict(verdict.clone(), &candidate, &Settings::default(), mode).decision,
+            want
+        );
+    }
+}

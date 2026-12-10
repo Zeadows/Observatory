@@ -427,6 +427,21 @@ export class ChatView {
         group.append(plan);
       }
       if (chips) group.append(chips);
+      for (const step of msg.lookups ?? []) {
+        if (step.command) continue;
+        const raw = document.createElement('details');
+        raw.className = 'agent-raw-step';
+        raw.open = group.open;
+        const label = document.createElement('summary');
+        label.textContent = step.summary ?? step.tool;
+        const output = document.createElement('pre');
+        output.textContent = [
+          step.tool + ' ' + JSON.stringify(step.args), step.output, step.permission?.reason,
+          step.suggestedBy && 'Suggested by text in ' + step.suggestedBy,
+        ].filter(Boolean).join('\n\n');
+        raw.append(label, output);
+        group.append(raw);
+      }
       if (changes) group.append(changes);
       if (commands) {
         if (group.open) {

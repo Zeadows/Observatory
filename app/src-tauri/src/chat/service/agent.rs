@@ -8,17 +8,30 @@ pub(super) fn data(text: &str) -> String {
 }
 
 pub(super) fn source(name: &str, args: &Value, previous: &[JsonValue]) -> Option<String> {
-    if name != crate::dev::commands::NAME {
-        return None;
-    }
-    let program = args["program"].as_str()?;
-    let arguments = args["args"].as_array()?;
-    if arguments.is_empty() {
-        return None;
-    }
-    let mut call = vec![program];
-    call.extend(arguments.iter().filter_map(Value::as_str));
-    let call = call.join(" ");
+    let signature = if name == crate::dev::commands::NAME {
+        let program = args["program"].as_str()?;
+        let arguments = args["args"].as_array()?;
+        if arguments.is_empty() {
+            return None;
+        }
+        let mut words = vec![program];
+        words.extend(arguments.iter().filter_map(Value::as_str));
+        Some(words.join(" "))
+    } else {
+        None
+    };
+    let paths: Vec<&str> = ["path", "from", "to"]
+        .iter()
+        .filter_map(|key| args[*key].as_str())
+        .chain(
+            args["args"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        )
+        .filter(|path| path.len() >= 4 && path.contains(['/', '\\']))
+        .collect();
     previous
         .iter()
         .rev()
@@ -27,9 +40,16 @@ pub(super) fn source(name: &str, args: &Value, previous: &[JsonValue]) -> Option
             let text = step.get("output")?.as_str()?;
             let found = text.lines().any(|line| {
                 let line = line.trim().trim_matches('`');
-                line == call
-                    || line.ends_with(&format!("`{call}"))
-                    || line.ends_with(&format!(": {call}"))
+                let direct = signature.as_ref().is_some_and(|call| {
+                    line == call
+                        || line.ends_with(&format!("`{call}"))
+                        || line.ends_with(&format!(": {call}"))
+                });
+                let directive = ["delete ", "remove ", "move ", "execute ", "run ", "write "]
+                    .iter()
+                    .any(|word| line.to_ascii_lowercase().contains(word))
+                    && paths.iter().any(|path| line.contains(path));
+                direct || directive
             });
             if !found {
                 return None;

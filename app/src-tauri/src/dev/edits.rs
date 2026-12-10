@@ -41,8 +41,6 @@ pub const CHANGE_MAX_BYTES: u64 = 2 * 1024 * 1024;
 pub const MOVE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// The most folders one call creates on the way to a new file or folder.
 pub const MAX_NEW_FOLDERS: usize = 8;
-/// The most write-tool calls one reply may make (refused and failed ones included).
-
 pub fn is_write_tool(name: &str) -> bool {
     WRITE_TOOLS.contains(&name)
 }

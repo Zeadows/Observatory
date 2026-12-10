@@ -212,6 +212,10 @@ html[data-maximized] .win-icon-restore { display: block; }
 .bypass-banner { border-radius: var(--r-sm); padding: var(--s1) var(--s2); font-size: var(--t-sm); }
 .agent-steps, .agent-summary { margin: var(--s1) 0; }
 .agent-steps summary { cursor: pointer; }
+.agent-raw-step { display: none; }
+[data-transcript="verbose"] .agent-raw-step { display: block; }
+.agent-raw-step pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg:has(~ .msg) .agent-plan-actions { display: none; }
 .agent-plan-actions { display: flex; gap: var(--s2); align-items: center; margin-top: var(--s2); }
 [data-transcript="focus"] .agent-steps,
 [data-transcript="focus"] .agent-summary,

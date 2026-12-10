@@ -110,11 +110,11 @@ pub(super) fn arguments(plan: &Plan) -> Option<Vec<String>> {
         return None;
     }
     let mut entries = 0;
-    check_metadata(&metadata, &mut entries)?;
+    check_metadata(&metadata, &mut entries, 0)?;
     if needs_paths {
         let mut paths = Vec::new();
         let folder = [root.to_str()?.to_owned()];
-        add_paths(root, root, &folder, &mut paths, &mut entries)?;
+        add_paths(root, root, &folder, &mut paths, &mut entries, 0)?;
         if paths.is_empty() {
             return None;
         }
@@ -153,7 +153,10 @@ fn visit(
     Some(())
 }
 
-fn check_metadata(directory: &Path, entries: &mut usize) -> Option<()> {
+fn check_metadata(directory: &Path, entries: &mut usize, depth: usize) -> Option<()> {
+    if depth > 24 {
+        return None;
+    }
     visit(directory, entries, |path, entries| {
         let name = path.file_name()?.to_str()?.to_ascii_lowercase();
         if matches!(
@@ -173,7 +176,7 @@ fn check_metadata(directory: &Path, entries: &mut usize) -> Option<()> {
             return None;
         }
         if meta.is_dir() {
-            return check_metadata(&path, entries);
+            return check_metadata(&path, entries, depth + 1);
         }
         if !meta.is_file() {
             return None;
@@ -236,7 +239,11 @@ fn add_paths(
     folders: &[String],
     paths: &mut Vec<String>,
     entries: &mut usize,
+    depth: usize,
 ) -> Option<()> {
+    if depth > 24 {
+        return None;
+    }
     visit(directory, entries, |path, entries| {
         let name = path.file_name()?.to_str()?;
         if name.eq_ignore_ascii_case(".gitattributes") {
@@ -258,7 +265,7 @@ fn add_paths(
             if fs::symlink_metadata(checked.abs.join(".git")).is_ok() {
                 return None;
             }
-            add_paths(&checked.abs, root, folders, paths, entries)?;
+            add_paths(&checked.abs, root, folders, paths, entries, depth + 1)?;
         } else if meta.is_file() {
             if paths.len() >= MAX_PATHS {
                 return None;

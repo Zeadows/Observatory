@@ -65,7 +65,7 @@ impl Effort {
             profile
                 .overridden
                 .contains(&"thinking")
-                .then(|| match profile.thinking {
+                .then_some(match profile.thinking {
                     Thinking::Off => "off",
                     Thinking::Plan => "plan",
                     Thinking::On => "on",
