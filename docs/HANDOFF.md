@@ -1325,6 +1325,17 @@ the review and addendum on `unified-architecture` were approved on 2026-12-09.
 
 ## Not done yet
 
+- **Owner requests after 0.2.0 (2026-12-10), not started:**
+  1. **Monitor while chatting:** the Monitor is only visible on its own tab. Ideas the owner
+     gave: a pop-out Monitor window, a small semi-transparent overlay on the chat, or a
+     monitor that keeps running on its own when Observatory's main window is closed.
+  2. **Model facts on the Generation tab:** Settings › Model shows the estimated/recommended
+     max context and other gathered model facts; Settings › Generation (where context and
+     other settings are tuned) shows none of it. Show them there too.
+  3. **Personal model line-up:** the owner wants a curated set of models (by task, with
+     abliterated/heretic/distilled and quant options) to replace the many context-size
+     variants in their Ollama. A research-backed proposal was given in chat on 2026-12-10;
+     nothing was pulled or removed.
 - **Stage 6 done 2026-12-09:** MIT OR Apache-2.0, copyright "zead" (the owner wants all
   and only credits to "zead"; the repo stays private for now). `THIRD-PARTY-NOTICES.md` lists
   the shipped crates (generated from `cargo metadata --filter-platform x86_64-pc-windows-msvc`,
