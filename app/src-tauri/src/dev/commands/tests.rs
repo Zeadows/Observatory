@@ -65,6 +65,12 @@ fn command_caps_and_environment_are_validated() {
         .collect::<Vec<_>>();
     assert!(names.contains(&"PATH"));
     assert!(names.contains(&"CARGO_NET_OFFLINE"));
+    let env = environment();
+    assert!(env.contains(&("NO_PROXY", "localhost,127.0.0.1,::1".into())));
+    #[cfg(windows)]
+    assert!(env.contains(&("NoDefaultCurrentDirectoryInExePath", "1".into())));
+    #[cfg(not(windows))]
+    assert!(env.contains(&("no_proxy", "localhost,127.0.0.1,::1".into())));
     assert!(!names.iter().any(|name| {
         ["TOKEN", "SECRET", "KEY"]
             .iter()
@@ -173,14 +179,31 @@ fn command_start_directory_must_be_checked() {
 fn a_broad_rule_cannot_approve_inline_code() {
     let dir = temp();
     let mut plan = plan(&dir, &fixture("output_fixture"));
-    for (program, test, inline) in [
-        (
-            "python3.12.exe",
-            &["-m", "pytest"][..],
-            &["-ic", "pass"][..],
-        ),
-        ("node.exe", &["--test"][..], &["--eval=1"][..]),
-    ] {
+    let cases: &[(&str, &[&str])] = &[
+        ("python3.12.exe", &["-ic", "pass"]),
+        ("python3.13t", &["-c", "pass"]),
+        ("pythonw3.13t.exe", &["-c", "pass"]),
+        ("python3.13w", &["-c", "pass"]),
+        ("node.exe", &["--eval=1"]),
+        ("node", &["--eval", "1"]),
+        ("node", &["-p", "1"]),
+        ("node", &["--print", "1"]),
+        ("node", &["--import", "data:text/javascript,0"]),
+        ("nodejs", &["--import=data:text/javascript,0"]),
+        ("ruby", &["-e", "0"]),
+        ("perl", &["-e", "0"]),
+        ("perl", &["-E", "0"]),
+        ("php", &["-r", "0;"]),
+        ("deno", &["eval", "0"]),
+        ("uv", &["--quiet", "run", "pytest"]),
+        ("poetry", &["run", "pytest"]),
+        ("pipx", &["run", "pytest"]),
+        ("npx", &["eslint"]),
+        ("pnpm", &["dlx", "eslint"]),
+        ("yarn", &["dlx", "eslint"]),
+        ("bunx", &["eslint"]),
+    ];
+    for &(program, inline) in cases {
         plan.program = program.into();
         plan.executable = dir.0.join(program);
         let mut rule = Rule {
@@ -188,13 +211,108 @@ fn a_broad_rule_cannot_approve_inline_code() {
             executable: plan.executable.to_str().unwrap().into(),
             arg_prefix: Vec::new(),
         };
-        plan.args = test.iter().map(|s| (*s).to_owned()).collect();
-        assert!(rule.matches(&plan));
+        plan.args = vec!["--version".into()];
+        assert_eq!(
+            !matches!(program, "npx" | "bunx"),
+            rule.matches(&plan),
+            "{program}"
+        );
         plan.args = inline.iter().map(|s| (*s).to_owned()).collect();
-        assert!(!rule.matches(&plan));
+        assert!(!rule.matches(&plan), "{program} {inline:?}");
         rule.arg_prefix = plan.args.clone();
-        assert!(!rule.valid());
+        assert!(!rule.valid(), "{program} {inline:?}");
     }
+}
+
+#[test]
+fn saved_prefixes_cannot_expand_command_scope() {
+    let dir = temp();
+    let outside = temp();
+    let outside = outside.0.to_str().unwrap();
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "cargo",
+            &["--config", "target.x86_64-unknown-linux-gnu.runner=other"],
+        ),
+        ("cargo", &["--config=build.rustc-wrapper=other"]),
+        ("cargo", &["--manifest-path", outside]),
+        ("cargo", &["--target-dir", "../outside"]),
+        ("cargo", &["-Zunstable-options"]),
+        ("cargo", &["+nightly"]),
+        ("npm", &["--prefix", outside]),
+        ("npm", &["--workspace=../outside"]),
+        ("npm", &["--", "other"]),
+        ("pnpm", &["-C.."]),
+        ("pnpm", &["--dir", outside]),
+        ("pnpm", &["--filter", "../outside"]),
+        ("pnpm", &["-F../outside"]),
+        ("yarn", &["--cwd", outside]),
+        ("yarn", &["workspace", "../outside", "test"]),
+        ("fixture", &[outside]),
+        ("fixture", &["../outside"]),
+    ];
+    let mut plan = plan(&dir, &fixture("output_fixture"));
+    for &(program, suffix) in cases {
+        plan.program = program.into();
+        plan.executable = dir.0.join(program);
+        let rule = Rule {
+            project: plan.place.root.to_str().unwrap().into(),
+            executable: plan.executable.to_str().unwrap().into(),
+            arg_prefix: vec!["test".into()],
+        };
+        plan.args = vec!["test".into(), "--verbose".into()];
+        assert!(rule.matches(&plan), "{program}");
+        plan.args.extend(suffix.iter().map(|arg| (*arg).to_owned()));
+        assert!(!rule.matches(&plan), "{program} {:?}", plan.args);
+    }
+    plan.args = vec!["./output/new.txt".into()];
+    assert!(args_stay_in_project(&plan));
+}
+
+#[test]
+fn an_argument_cannot_reach_outside_via_a_project_link() {
+    let dir = temp();
+    let outside = temp();
+    let link = dir.0.join("linked");
+    if !crate::test_support::junction_or_skip(&outside.0, &link, "command path fixture") {
+        return;
+    }
+    let mut plan = plan(&dir, &fixture("output_fixture"));
+    plan.args = vec!["linked/new.txt".into()];
+    assert!(!args_stay_in_project(&plan));
+}
+
+#[test]
+fn invisible_formatting_is_refused_before_approval() {
+    let dir = temp();
+    let workspace = vec![dir.0.to_str().unwrap().to_owned()];
+    for c in [
+        '\u{00ad}', '\u{200b}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}',
+        '\u{feff}',
+    ] {
+        let call = json!({"cwd": ".", "program": "cargo", "args": [format!("te{c}st")]});
+        assert!(
+            Plan::prepare(&workspace, &call)
+                .err()
+                .unwrap()
+                .contains("invisible format characters")
+        );
+    }
+    assert!(valid_args(&["日本語".into()]));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_rules_match_executable_case_and_display_spelling() {
+    let dir = temp();
+    let mut plan = plan(&dir, &fixture("output_fixture"));
+    plan.executable = plan.executable.canonicalize().unwrap();
+    let rule = Rule {
+        project: plan.place.root.to_str().unwrap().into(),
+        executable: crate::data::folders::explorer_path(&plan.executable).to_uppercase(),
+        arg_prefix: plan.args.clone(),
+    };
+    assert!(rule.matches(&plan));
 }
 
 #[test]
@@ -308,6 +426,13 @@ fn command_cleans_up_descendants_after_stop_timeout_and_normal_exit() {
                     }
                     let result = run(&plan(&dir, &fixture(fixture_name)), &config, &token);
                     assert_eq!(result.status, expected, "{:?}", result.details);
+                    if expected == "timed out" {
+                        assert!(
+                            result.model.contains("1-second time limit"),
+                            "{}",
+                            result.model
+                        );
+                    }
                     assert!(
                         dir.0.join("descendant-ready").is_file(),
                         "fixture never spawned a child"
@@ -321,4 +446,29 @@ fn command_cleans_up_descendants_after_stop_timeout_and_normal_exit() {
             });
         }
     });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "spawned by the signal reporting test"]
+fn signal_fixture() {
+    unsafe { libc::raise(libc::SIGTERM) };
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn command_reports_when_a_signal_killed_it() {
+    let dir = temp();
+    let output = run(
+        &plan(&dir, &fixture("signal_fixture")),
+        &limits(None),
+        &CancelToken::new(),
+    );
+    assert_eq!(output.status, "killed");
+    assert!(output.details["exitCode"].is_null());
+    assert!(
+        output.model.contains("killed by signal 15"),
+        "{}",
+        output.model
+    );
 }

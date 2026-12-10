@@ -101,6 +101,9 @@ fn environment() -> Vec<(&'static str, OsString)> {
         .filter_map(|&key| std::env::var_os(key).map(|v| (key, v)))
         .collect();
     vars.push(("CARGO_NET_OFFLINE", "true".into()));
+    vars.push(("NO_PROXY", "localhost,127.0.0.1,::1".into()));
+    #[cfg(windows)]
+    vars.push(("NoDefaultCurrentDirectoryInExePath", "1".into()));
     // Best effort for clients that honor proxies. Programs can ignore these settings.
     for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
         vars.push((key, "http://127.0.0.1:9".into()));
@@ -109,6 +112,8 @@ fn environment() -> Vec<(&'static str, OsString)> {
     for key in ["http_proxy", "https_proxy", "all_proxy"] {
         vars.push((key, "http://127.0.0.1:9".into()));
     }
+    #[cfg(not(windows))]
+    vars.push(("no_proxy", "localhost,127.0.0.1,::1".into()));
     vars
 }
 
@@ -205,7 +210,7 @@ impl Plan {
             .map_err(|_| "Give args as a list of separate strings.")?;
         if !valid_args(&args_list) {
             return Err(
-                "Arguments must fit in 2,048 bytes and 64 items, with no control characters."
+                "Arguments must fit in 2,048 bytes and 64 items, with no control or invisible format characters."
                     .into(),
             );
         }
@@ -248,7 +253,34 @@ impl Plan {
 fn valid_args(args: &[String]) -> bool {
     args.len() <= 64
         && args.iter().map(String::len).sum::<usize>() <= 2048
-        && !args.iter().any(|s| s.chars().any(char::is_control))
+        && !args
+            .iter()
+            .any(|s| s.chars().any(|c| c.is_control() || is_format(c)))
+}
+
+// Unicode General Category Cf, including bidi controls and zero-width format characters.
+fn is_format(c: char) -> bool {
+    matches!(c,
+        '\u{00ad}' | '\u{0600}'..='\u{0605}' | '\u{061c}' | '\u{06dd}' | '\u{070f}'
+        | '\u{0890}'..='\u{0891}' | '\u{08e2}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}'
+        | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}'
+        | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}'
+    )
+}
+
+fn same_executable(left: &Path, right: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use crate::data::folders::explorer_path;
+        policy::key(Path::new(&explorer_path(left)))
+            == policy::key(Path::new(&explorer_path(right)))
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -275,39 +307,160 @@ impl Rule {
 
     pub fn matches(&self, plan: &Plan) -> bool {
         let path = Path::new(&self.executable);
-        path == plan.executable
+        same_executable(path, &plan.executable)
             && policy::key(Path::new(&self.project)) == policy::key(&plan.place.root)
             && plan.args.starts_with(&self.arg_prefix)
             && [path, &plan.target, Path::new(&plan.program)]
                 .into_iter()
-                .all(|exe| !is_shell(exe) && !inline_code(exe, &plan.args))
+                .all(|exe| {
+                    !is_shell(exe)
+                        && !inline_code(exe, &plan.args)
+                        && !changes_command_scope(exe, &plan.args)
+                })
+            && args_stay_in_project(plan)
     }
 }
 
-/// Inline interpreter switches keep the command ask, even under a broader saved prefix.
+fn program_name(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name).to_owned()
+}
+
+/// Inline interpreter switches and launcher subcommands always need a fresh approval.
 fn inline_code(path: &Path, args: &[String]) -> bool {
-    let name = path.file_stem().unwrap_or_default().to_string_lossy();
-    let name = name.to_ascii_lowercase();
-    if matches!(name.as_str(), "node" | "nodejs") {
-        return args.iter().any(|arg| {
-            let flag = arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag);
+    let name = program_name(path);
+    let has = |word: &str| args.iter().any(|arg| arg == word);
+    let short = |switches: &[char]| {
+        args.iter().any(|arg| {
+            arg.strip_prefix('-')
+                .is_some_and(|flags| !flags.starts_with('-') && flags.contains(switches))
+        })
+    };
+    match name.as_str() {
+        "node" | "nodejs" => args.iter().enumerate().any(|(i, arg)| {
+            let (flag, value) = arg
+                .split_once('=')
+                .map_or((arg.as_str(), None), |(flag, value)| (flag, Some(value)));
             matches!(flag, "--eval" | "--print")
                 || flag
                     .strip_prefix('-')
-                    .is_some_and(|short| short.starts_with(['e', 'p']))
-        });
+                    .is_some_and(|flags| flags.starts_with(['e', 'p']))
+                || flag == "--import"
+                    && value
+                        .or_else(|| args.get(i + 1).map(String::as_str))
+                        .is_some_and(|module| {
+                            module
+                                .get(..5)
+                                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+                        })
+        }),
+        "ruby" => short(&['e']),
+        "perl" => short(&['e', 'E']),
+        "php" => short(&['r']),
+        "deno" => has("eval"),
+        "uv" | "poetry" | "pipx" => has("run"),
+        "pnpm" | "yarn" => has("dlx"),
+        "npx" | "bunx" => true,
+        _ => {
+            let family =
+                name.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | 't' | 'w'));
+            matches!(family, "python" | "pypy" | "py")
+                && args.iter().any(|arg| {
+                    arg.strip_prefix('-').is_some_and(|flags| {
+                        !flags.starts_with('-')
+                            && flags
+                                .chars()
+                                .take_while(|c| !matches!(c, 'm' | 'W' | 'X'))
+                                .any(|c| c == 'c')
+                    })
+                })
+        }
     }
-    let family = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-    matches!(family, "python" | "pythonw" | "pypy" | "py" | "pyw")
-        && args.iter().any(|arg| {
-            arg.strip_prefix('-').is_some_and(|flags| {
-                !flags.starts_with('-')
-                    && flags
-                        .chars()
-                        .take_while(|c| !matches!(c, 'm' | 'W' | 'X'))
-                        .any(|c| c == 'c')
+}
+
+fn changes_command_scope(path: &Path, args: &[String]) -> bool {
+    match program_name(path).as_str() {
+        "cargo" => args.iter().any(|arg| {
+            arg.starts_with('+')
+                || arg.starts_with("-Z")
+                || arg == "--config"
+                || arg.starts_with("--config=")
+        }),
+        "npm" | "pnpm" | "yarn" => args.iter().any(|arg| {
+            let flag = arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag);
+            matches!(
+                flag,
+                "--" | "--prefix" | "--dir" | "--cwd" | "--workspace-root"
+            ) || flag.starts_with("-C")
+                || flag.len() > 2 && (flag.starts_with("-w") || flag.starts_with("-F"))
+        }),
+        _ => false,
+    }
+}
+
+fn args_stay_in_project(plan: &Plan) -> bool {
+    plan.args.iter().enumerate().all(|(i, arg)| {
+        let (flag, candidate) = if arg.starts_with('-') {
+            arg.split_once('=').unwrap_or(("", arg))
+        } else {
+            ("", arg.as_str())
+        };
+        let path = Path::new(candidate);
+        let explicit_path = i.checked_sub(1).is_some_and(|prev| {
+            matches!(
+                plan.args[prev].as_str(),
+                "--manifest-path" | "--target-dir" | "--workspace" | "-w" | "--filter" | "-F"
+            )
+        }) || matches!(
+            flag,
+            "--manifest-path" | "--target-dir" | "--workspace" | "-w" | "--filter" | "-F"
+        );
+        if !explicit_path
+            && !path.has_root()
+            && !matches!(
+                path.components().next(),
+                Some(std::path::Component::Prefix(_))
+            )
+            && !path
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+            && !candidate.contains('/')
+            && !(cfg!(windows) && candidate.contains('\\'))
+        {
+            return true;
+        }
+        // A drive-relative Windows path depends on the child's per-drive working directory.
+        if matches!(
+            path.components().next(),
+            Some(std::path::Component::Prefix(_))
+        ) && !path.is_absolute()
+        {
+            return false;
+        }
+        let joined = plan.place.abs.join(path);
+        if !policy::is_within(&joined, &plan.place.root) {
+            return false;
+        }
+        // New output files may not exist. Check the nearest existing ancestor, so a link
+        // inside the project cannot make an outside path look eligible for saved approval.
+        joined
+            .ancestors()
+            .find_map(|ancestor| match ancestor.canonicalize() {
+                Ok(real) => Some(policy::is_within(
+                    Path::new(&crate::data::folders::explorer_path(&real)),
+                    &plan.place.root,
+                )),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !ancestor.is_symlink() => {
+                    None
+                }
+                Err(_) => Some(false),
             })
-        })
+            .unwrap_or(false)
+    })
 }
 
 fn is_shell(path: &Path) -> bool {
@@ -383,7 +536,10 @@ pub fn resolve_rule(rule: &Rule, folders: &[String]) -> Result<(), String> {
     let exe = Path::new(&rule.executable);
     let canonical_parent = exe.parent().and_then(|p| p.canonicalize().ok());
     if !exe.is_file()
-        || canonical_parent.as_deref() != exe.parent()
+        || !canonical_parent
+            .as_deref()
+            .zip(exe.parent())
+            .is_some_and(|(real, parent)| same_executable(real, parent))
         || exe.canonicalize().map_or(true, |path| {
             is_shell(&path) || inline_code(&path, &rule.arg_prefix)
         })
