@@ -150,12 +150,14 @@ Each stage is a normal review stage: worktree agent, review, gate, merge, ledger
 3. The UI stage (title bar, sidebar, composer, personalisation, app profiles).
 4. H1 → H2 → H3 → H4, each measured on the bench; then H5–H8.
 
-## Owner decisions needed
+## Owner decisions (2026-12-10)
 
-1. Start H0 now, in parallel with the UI work? (recommended)
-2. Download the Aider polyglot benchmark tasks (Apache-2.0, Exercism exercises MIT) for the
-   coding suite?
-3. Use the installed OpenCode and Codex as reference harnesses, each run with its own
-   isolated, throw-away config (never the owner's)?
-4. Bench runs load the real Ollama and keep the GPU busy for a while; run them only when the
-   owner starts them (recommended), or on a schedule?
+1. H0 starts now, in parallel with the UI work.
+2. The Aider polyglot exercises (Apache-2.0; Exercism, MIT) may be downloaded for the coding
+   suite.
+3. Reference harnesses, each with its own isolated, throw-away config and never the owner's:
+   OpenCode (v2.4.5), Codex (codex-cli 0.174.0) and, at the owner's suggestion, **Claude Code**
+   (2.1.337), pointed at the local Ollama through its Anthropic-compatible endpoint with a
+   dummy key and a temporary config folder (no Anthropic account, no network beyond
+   127.0.0.1).
+4. Bench runs may run whenever a stage needs a score.
