@@ -8,7 +8,11 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 **In progress**
 - H3: running commands (next).
 
-**Planned**
+**Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
+- Release 0.3.0 right after H3.
+- Models page with an in-app model library (search, "fits my PC", downloads), in parallel with H4.
+- New Library and Labs pages; chat branching, knowledge collections, agent replay, Arena,
+  quick-ask hotkey, power and heat in the Monitor; later characters, voice, Workflows.
 - Harness stages H3–H8: running commands, the agent
   loop, context engine, model routing, project memory, web search and MCP.
 
