@@ -637,10 +637,12 @@ pub fn bounded(mut v: Value) -> Value {
                 small.insert(k.into(), x.clone());
             }
         }
-        small.insert(
-            "trimmed".into(),
-            Value::from("This request was too big to keep in full; its summary and command records are kept."),
-        );
+        let note = if small.contains_key("commands") {
+            "This request was too big to keep in full; its summary and command records are kept."
+        } else {
+            "This request was too big to keep in full; only its summary is kept."
+        };
+        small.insert("trimmed".into(), Value::from(note));
         return Value::Object(small);
     }
     v["trimmed"] = Value::from(format!("Trimmed to fit: {}.", notes.join("; ")));

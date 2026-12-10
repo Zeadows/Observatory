@@ -115,6 +115,7 @@ fn a_task_runs_through_the_real_turn_loop_and_is_reported() {
             "create_folder",
             "move",
             "delete",
+            "run_command",
             "load_skill"
         ]
     );

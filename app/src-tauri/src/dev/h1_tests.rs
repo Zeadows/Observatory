@@ -69,9 +69,11 @@ fn a_tool_we_lack_gets_one_plain_correction_and_the_model_may_look_again() {
     // tools are offered again.
     let note = last_message(&bodies[1]);
     assert_eq!(note["role"], "user");
-    assert!(content(&bodies[1]).starts_with(
-        "[Observatory] No tool named run_shell: commands and tests can't be run here"
-    ));
+    assert!(
+        content(&bodies[1]).starts_with(
+            "[Observatory] No tool named run_shell. To run a program, call run_command"
+        )
+    );
     assert!(bodies[1].get("tools").is_some());
     // Nothing ran but the read.
     assert!(
