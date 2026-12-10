@@ -797,7 +797,15 @@ impl SettingsService {
         let body = body_object(body)?;
         only_keys(
             body,
-            &["model", "think", "options", "reset", TOOLS_KEY, "effort"],
+            &[
+                "model",
+                "think",
+                "options",
+                "reset",
+                TOOLS_KEY,
+                "effort",
+                "effortPatch",
+            ],
         )?;
         let effort = body
             .get("effort")
@@ -805,10 +813,17 @@ impl SettingsService {
                 if v.is_null() {
                     Ok(None)
                 } else {
-                    crate::dev::effort::validate_overrides(v).map(Some)
+                    crate::dev::effort::validate_overrides(v, false).map(Some)
                 }
             })
             .transpose()?;
+        let effort_patch = body
+            .get("effortPatch")
+            .map(|v| crate::dev::effort::validate_overrides(v, true))
+            .transpose()?;
+        if effort.is_some() && effort_patch.is_some() {
+            return Err("Choose either an effort replacement or an effort patch.".into());
+        }
         // H1: the tool profile's overrides (`null` for the whole object resets them all).
         let tools = match body.get(TOOLS_KEY) {
             None => None,
@@ -918,6 +933,14 @@ impl SettingsService {
                         prefs.remove("effort");
                     }
                     None => {}
+                }
+                if let Some(patch) = effort_patch {
+                    let merged = crate::dev::effort::patch_overrides(prefs.get("effort"), &patch);
+                    if merged.is_empty() {
+                        prefs.remove("effort");
+                    } else {
+                        prefs.insert("effort", merged);
+                    }
                 }
                 per.insert(model, prefs);
             })

@@ -603,6 +603,33 @@ fn generation_options_are_range_checked() {
 }
 
 #[test]
+fn h4_effort_patches_preserve_independent_changes_and_level_resets() {
+    let fake = fake();
+    let data = TempDir::new();
+    let svc = service(fake.addr, &data);
+    let model = DEFAULT_MODEL;
+    let patch = |value| {
+        svc.save_model(&json!({"model": model, "effortPatch": value}))
+            .unwrap()
+    };
+    patch(json!({"medium": {"lookups": 6}, "high": {"checks": 1}}));
+    let saved = patch(json!({"medium": {"steps": 12}}));
+    assert_eq!(
+        saved["perModel"][model]["effort"],
+        json!({
+            "medium": {"lookups": 6, "steps": 12}, "high": {"checks": 1}
+        })
+    );
+    let saved = patch(json!({"medium": null}));
+    assert_eq!(
+        saved["perModel"][model]["effort"],
+        json!({"high": {"checks": 1}})
+    );
+    let saved = patch(json!({"high": null}));
+    assert!(saved["perModel"][model].get("effort").is_none());
+}
+
+#[test]
 fn h4_model_thinking_overrides_effort_until_reset() {
     let fake = fake();
     let data = TempDir::new();

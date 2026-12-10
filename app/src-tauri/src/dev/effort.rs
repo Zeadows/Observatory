@@ -1,5 +1,5 @@
 use crate::dev::model_profiles::{Thinking, ToolProfile};
-use observatory_chats::{JsonValue, Settings};
+use observatory_chats::{JsonObject, JsonValue, Settings};
 use serde_json::{Value, json};
 
 pub const DEFAULT_KEY: &str = "effort";
@@ -163,12 +163,15 @@ pub fn adopt_next(settings: &mut Settings, chat: &str) {
     }
 }
 
-pub fn validate_overrides(value: &Value) -> Result<JsonValue, String> {
+pub fn validate_overrides(value: &Value, patch: bool) -> Result<JsonObject, String> {
     let levels = value
         .as_object()
         .ok_or("Effort overrides must be an object.")?;
     for (level, fields) in levels {
         Effort::parse(level).ok_or("Unknown effort level.")?;
+        if patch && fields.is_null() {
+            continue;
+        }
         for (key, value) in fields
             .as_object()
             .ok_or("Effort fields must be an object.")?
@@ -187,5 +190,32 @@ pub fn validate_overrides(value: &Value) -> Result<JsonValue, String> {
             }
         }
     }
-    Ok(JsonValue::from(value.clone()))
+    let mut checked = JsonObject::new();
+    for (level, fields) in levels {
+        checked.insert(level.as_str(), JsonValue::from(fields.clone()));
+    }
+    Ok(checked)
+}
+
+pub fn patch_overrides(existing: Option<&JsonValue>, patch: &JsonObject) -> JsonObject {
+    let mut levels = existing
+        .and_then(JsonValue::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (level, change) in patch.iter() {
+        if let Some(fields) = change.as_object() {
+            let mut current = levels
+                .get(level)
+                .and_then(JsonValue::as_object)
+                .cloned()
+                .unwrap_or_default();
+            for (key, value) in fields.iter() {
+                current.insert(key, value.clone());
+            }
+            levels.insert(level, current);
+        } else {
+            levels.remove(level);
+        }
+    }
+    levels
 }

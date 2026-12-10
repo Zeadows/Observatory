@@ -515,7 +515,7 @@
     }
     return clone();
   }
-  function saveModel({ model, think, options, reset }) {
+  function saveModel({ model, think, options, reset, effortPatch }) {
     const prefs = { ...(settings.perModel[model] ?? {}) };
     if (reset) delete prefs.options;
     if (options) {
@@ -525,6 +525,16 @@
       if (!Object.keys(o).length) delete prefs.options;
     }
     if (typeof think === 'boolean') prefs.think = think;
+    else if (think === null) delete prefs.think;
+    if (effortPatch) {
+      const levels = { ...prefs.effort };
+      for (const [level, fields] of Object.entries(effortPatch)) {
+        if (fields === null) delete levels[level];
+        else levels[level] = { ...levels[level], ...fields };
+      }
+      if (Object.keys(levels).length) prefs.effort = levels;
+      else delete prefs.effort;
+    }
     settings.perModel[model] = prefs;
     return clone();
   }

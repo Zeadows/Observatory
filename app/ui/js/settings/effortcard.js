@@ -66,21 +66,18 @@ export function buildEffortCard(parent, settings, { model, details }) {
   async function save(prefs) {
     if (!model()) return;
     try {
-      await settings.saveModel({ model: model(), effort: Object.keys(prefs).length ? prefs : null });
+      await settings.saveModel({ model: model(), effortPatch: prefs });
     } catch (err) { toast(errorText(err), { kind: 'error' }); }
     sync();
   }
   for (const { key, input, read } of fields) {
     input.addEventListener('change', () => {
       if (!input.reportValidity() || !input.value) return sync();
-      const prefs = stored();
-      void save({ ...prefs, [level.value]: { ...(prefs[level.value] ?? {}), [key]: read() } });
+      void save({ [level.value]: { [key]: read() } });
     });
   }
   reset.addEventListener('click', () => {
-    const prefs = { ...stored() };
-    delete prefs[level.value];
-    void save(prefs);
+    void save({ [level.value]: null });
   });
 
   function sync() {
