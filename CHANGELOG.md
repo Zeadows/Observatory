@@ -6,17 +6,28 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 ## Unreleased
 
 **In progress**
-- H3: running commands (next).
+- Release 0.3.0.
 
 **Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
-- Release 0.3.0 right after H3.
+- H4: the agent loop, five permission modes, Low/Medium/High effort.
 - Models page with an in-app model library (search, "fits my PC", downloads), in parallel with H4.
 - New Library and Labs pages; chat branching, knowledge collections, agent replay, Arena,
   quick-ask hotkey, power and heat in the Monitor; later characters, voice, Workflows.
-- Harness stages H3–H8: running commands, the agent
-  loop, context engine, model routing, project memory, web search and MCP.
+- Harness stages H5–H8: context engine, model routing, project memory, web search and MCP.
 
 **Done since 0.2.0**
+- H3 (2026-12-11): the model can run programs, such as a project's tests, in your folders.
+  - It runs no shell by default, and everything a command starts is stopped with it.
+  - Commands get no tokens or keys from your environment.
+  - Every command asks first, unless you allow-list it for that project. Allow-listed
+    commands still ask when extra arguments would change what runs or reach outside the
+    project. Inline code (`python -c` and the like) always asks.
+  - The reply groups the steps as "Ran N commands".
+  - Bench: Qwen4 coding went from 8/20 to 14/19 (pilot exercises 7/8, level with OpenCode and
+    Claude Code), and 9B coding from 1/20 to 4/20.
+  - Results: `docs/bench/2026-12-10-h3.md`.
+  - Limit: commands can still reach the network and your files outside the folders; the app
+    says so.
 - H2 (2026-12-10): the model can write, edit, move and delete files in your allowed folders.
   Every change is snapshotted first and can be undone per step or per reply (undo refuses if
   you've changed the file since); the ask card shows the exact diff; default is ask before each
