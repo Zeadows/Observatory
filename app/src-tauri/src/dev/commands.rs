@@ -267,6 +267,7 @@ impl Rule {
             && self.executable.len() <= 4000
             && !self.executable.chars().any(char::is_control)
             && !is_shell(exe)
+            && !inline_code(exe, &self.arg_prefix)
             && valid_args(&self.arg_prefix)
     }
 
@@ -275,10 +276,36 @@ impl Rule {
         path == plan.executable
             && policy::key(Path::new(&self.project)) == policy::key(&plan.place.root)
             && plan.args.starts_with(&self.arg_prefix)
-            && !is_shell(path)
-            && !is_shell(&plan.target)
-            && !is_shell(Path::new(&plan.program))
+            && [path, &plan.target, Path::new(&plan.program)]
+                .into_iter()
+                .all(|exe| !is_shell(exe) && !inline_code(exe, &plan.args))
     }
+}
+
+/// Inline interpreter switches keep the command ask, even under a broader saved prefix.
+fn inline_code(path: &Path, args: &[String]) -> bool {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    let name = name.to_ascii_lowercase();
+    if matches!(name.as_str(), "node" | "nodejs") {
+        return args.iter().any(|arg| {
+            let flag = arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag);
+            matches!(flag, "--eval" | "--print")
+                || flag
+                    .strip_prefix('-')
+                    .is_some_and(|short| short.starts_with(['e', 'p']))
+        });
+    }
+    let family = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    matches!(family, "python" | "pythonw" | "pypy" | "py" | "pyw")
+        && args.iter().any(|arg| {
+            arg.strip_prefix('-').is_some_and(|flags| {
+                !flags.starts_with('-')
+                    && flags
+                        .chars()
+                        .take_while(|c| !matches!(c, 'm' | 'W' | 'X'))
+                        .any(|c| c == 'c')
+            })
+        })
 }
 
 fn is_shell(path: &Path) -> bool {
@@ -338,7 +365,7 @@ pub fn check_rules(value: Value, resolve_names: bool) -> Result<Vec<Rule>, Strin
         }
     }
     if list.iter().any(|r| !r.valid()) {
-        return Err("Use full local project and executable paths and valid argument lists. Shell rules are unavailable.".into());
+        return Err("Use full local project and executable paths and valid argument lists. Shell and inline code rules are unavailable.".into());
     }
     Ok(list)
 }
@@ -355,7 +382,9 @@ pub fn resolve_rule(rule: &Rule, folders: &[String]) -> Result<(), String> {
     let canonical_parent = exe.parent().and_then(|p| p.canonicalize().ok());
     if !exe.is_file()
         || canonical_parent.as_deref() != exe.parent()
-        || exe.canonicalize().map_or(true, |path| is_shell(&path))
+        || exe.canonicalize().map_or(true, |path| {
+            is_shell(&path) || inline_code(&path, &rule.arg_prefix)
+        })
     {
         return Err("Use the resolved executable path shown on the command card.".into());
     }

@@ -246,7 +246,8 @@ any AppImage, doesn't need `system-libraries-linux.txt`, and points `latest.json
   Programs run with the account’s filesystem permissions.
 - Commands ask for Allow once or Deny. Settings › Developer allows a rule for the project,
   executable entry and an argument prefix. Creating or editing a rule needs native confirmation.
-  Saved asks and denies take precedence. Chat approvals and file permissions are separate.
+  Saved asks and denies take precedence. Shells and recognized inline Python or Node code still
+  ask. Chat approvals and file permissions are separate.
 - Windows starts the process suspended and assigns it to a kill-on-close Job Object. Linux uses
   a process group. Observatory cleans up on exit, timeout and Stop. The child gets a short list
   of environment variables, offline Cargo and loopback proxy defaults. Windows programs can

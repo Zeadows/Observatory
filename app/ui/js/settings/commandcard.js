@@ -34,7 +34,7 @@ export function buildCommandSettings(panel, settings, saveLimits) {
   limits.append(limitsReset.el);
 
   const approvals = card(panel, 'Command allow-list', COMMAND_ACCESS
-    + ' A rule applies to its project and also permits extra arguments after the saved prefix. An empty list permits any arguments.');
+    + ' A rule applies to its project and permits extra arguments after the saved prefix. An empty prefix matches any arguments. Shell commands and recognized inline Python or Node code still ask.');
   const list = el('ul', 'folder-list');
   const empty = el('p', 'set-help', 'No command approvals. Commands ask each time.');
   const actions = el('div', 'set-bar');

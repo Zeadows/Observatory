@@ -182,6 +182,34 @@ fn command_start_directory_must_be_checked() {
 }
 
 #[test]
+fn a_broad_rule_cannot_approve_inline_code() {
+    let dir = Temp::new();
+    let mut plan = plan(&dir, &fixture("output_fixture"));
+    for (program, test, inline) in [
+        (
+            "python3.12.exe",
+            &["-m", "pytest"][..],
+            &["-ic", "pass"][..],
+        ),
+        ("node.exe", &["--test"][..], &["--eval=1"][..]),
+    ] {
+        plan.program = program.into();
+        plan.executable = dir.0.join(program);
+        let mut rule = Rule {
+            project: plan.place.root.to_str().unwrap().into(),
+            executable: plan.executable.to_str().unwrap().into(),
+            arg_prefix: Vec::new(),
+        };
+        plan.args = test.iter().map(|s| (*s).to_owned()).collect();
+        assert!(rule.matches(&plan));
+        plan.args = inline.iter().map(|s| (*s).to_owned()).collect();
+        assert!(!rule.matches(&plan));
+        rule.arg_prefix = plan.args.clone();
+        assert!(!rule.valid());
+    }
+}
+
+#[test]
 fn cargo_runs_under_its_path_entry_name() {
     let dir = Temp::new();
     let workspace = vec![dir.0.to_str().unwrap().to_owned()];

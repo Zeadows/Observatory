@@ -1662,7 +1662,8 @@ can be undone. Branch `h2-edits`.
 - `permission_command_rules { expected, rules }` updates the Settings › Developer allow-list.
   Each rule has `project`, `executable`, and `argPrefix`. Matching uses the selected workspace
   root, the absolute PATH entry and a prefix of whole arguments. Additional arguments are
-  permitted. The command runs the executable currently at that path. Adding or editing one rule
+  permitted. Shell commands and recognized Python and Node inline code switches still ask.
+  The command runs the executable currently at that path. Adding or editing one rule
   requires native confirmation. Removing rules or clearing the list takes effect immediately.
   Backup restore treats adding a rule as a permission raise.
 
