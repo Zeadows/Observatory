@@ -1,6 +1,6 @@
 """Compare two Observatory Bench runs.
 
-    python -I bench/compare.py bench/results/<run A> bench/results/<run B>
+    python -I bench/compare.py <results>/<run A> <results>/<run B>
 
 Prints, per harness, model and suite, the pass rate, format errors, average time and tokens of
 A and B with the change, then every task whose result flipped. Between single runs a change of
