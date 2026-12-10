@@ -1,0 +1,59 @@
+# Backlog
+
+Things deliberately left for later, so nothing lives only in an agent's memory. Each item says
+where it came from. Move an item out when a stage takes it on; delete it when it is done.
+
+## Waiting on the owner
+
+- **Real-window checks of the test builds:** Snap Layouts and the title bar (S12a), the
+  Appearance editor, Shift-at-start-up safe mode and the theme import/export dialogs (S12b),
+  the Tool use card (H1).
+- **Esc in "Edit appearance":** it keeps the edits today; Cancel discards. The S12b review
+  thought most people expect Esc to cancel. Owner to choose.
+- **Thinking switch vs the 9B's "plan" profile (H1):** with Thinking off, the 9B still thinks on
+  the first request in Developer mode, because its profile can only turn thinking on. Owner to
+  confirm that is wanted.
+- **AppImage:** withheld from 0.2.0 because it bundles GPL libraries (libjbig0, Dazzle-1.0).
+  Decide whether to ship it with source offers, rebuild without them, or stay `.deb` only.
+
+## Planned features
+
+- **Monitor in the tray:** a "keeps running" mode after the window closes (owner request after
+  0.2.0; the strip and pop-out shipped in S10).
+- **Mermaid diagrams:** deferred (12.4.1 is about 131 MB unpacked). Revisit for a lighter
+  option or a lazy, sandboxed load.
+- **Web search (D18) and MCP (D20):** open questions in `docs/review/2026-12-09/decisions.md`;
+  they become harness stage H8.
+- **Agents from other tools (Claude Code, Codex, OpenCode as agents, ACP hosting):** after the
+  harness plan (H0–H8).
+- **H1 follow-up:** when a reply is empty, use the answer the model left in its thinking. It
+  would fix the 9B's collapse with thinking on for every request.
+
+## Known gaps
+
+- **Network drives:** the Linux network-folder check (`statvfs`, mount-table file system type)
+  was never tried on real NFS or SMB mounts (HANDOFF, S9 not-tested list). A Windows
+  network-drive gap was also noted during the S9 work; its details still need writing down here.
+- **Bench:** the gemma4 and llama tool profiles are unit-tested only; there is no Qwen4 coding run
+  with H1; the results path in `bench/bench.py` is specific to this PC.
+
+## Review lows (not fixed, low risk)
+
+- **S10 pop-out Monitor:**
+  - it can listen to all events
+  - it makes its own second `/api/ps` poll
+  - Reset re-saves the window geometry
+  - a double-click can open it twice
+- **S11:** a very heavy formula can block for about 45 ms; maths isn't found by Find.
+- **S12a Snap Layouts overlay:**
+  - it may cover the top resize edge
+  - it is placed by constants
+  - hover can stick
+  - it has no accessible name
+- **S12b:**
+  - edit mode shows nothing while safe mode is on, though edits still save
+  - the owner's own custom CSS can hide the permission chip (files can't carry CSS)
+  - the pop-out Monitor follows the theme preset only
+- **H1:**
+  - correction slots are counted before the permission engine's verdict
+  - the repeat message says "its result is above" even when the first call failed

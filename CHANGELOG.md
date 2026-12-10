@@ -6,10 +6,11 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 ## Unreleased
 
 **In progress**
-- (nothing right now; H2 next)
+- H2: write, edit and undo (file-writing tools, checkpoints with one-click undo, a diff view
+  and approval), measured on the bench.
 
 **Planned**
-- Harness stages H2–H8: write/edit/undo, running commands, the agent
+- Harness stages H3–H8: running commands, the agent
   loop, context engine, model routing, project memory, web search and MCP.
 
 **Done since 0.2.0**
