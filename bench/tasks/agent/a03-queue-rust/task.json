@@ -1,0 +1,18 @@
+{
+  "id": "a03-queue-rust",
+  "suite": "agent",
+  "prompt": "Jobs should leave this queue in arrival order. Run the tests before editing to reproduce the failure. Follow the job from the public API to its storage, fix the implementation and rerun the tests. Keep the public API intact and preserve the empty-queue behaviour. Work only in this project. Keep the supplied tests unchanged. Run: cargo test --offline",
+  "timeout_secs": 480,
+  "writes": true,
+  "check": {
+    "command": [
+      "cargo",
+      "test",
+      "--offline",
+      "-q"
+    ],
+    "protected": [
+      "tests/queue.rs"
+    ]
+  }
+}

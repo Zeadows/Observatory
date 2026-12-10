@@ -1,0 +1,20 @@
+{
+  "id": "a01-shipping-python",
+  "suite": "agent",
+  "prompt": "The shipping tests report an unexpected amount. Run the tests before editing to reproduce it, trace the fee from the order total through the quote, fix the implementation, and rerun the tests. Orders of 5000 cents or more ship free, and smaller orders cost 599 cents to ship. Work only in this project. Keep the supplied tests unchanged. Run: python -m pytest -q",
+  "timeout_secs": 420,
+  "writes": true,
+  "check": {
+    "command": [
+      "python",
+      "-m",
+      "pytest",
+      "-q",
+      "-p",
+      "no:cacheprovider"
+    ],
+    "protected": [
+      "tests/test_quote.py"
+    ]
+  }
+}
