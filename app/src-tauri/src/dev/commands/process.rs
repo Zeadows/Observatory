@@ -398,7 +398,7 @@ fn launch(
     if readonly_git {
         use super::git_read;
         let args = git_read::arguments(plan)
-            .ok_or("The repository no longer qualifies for read-only Git.")?;
+            .ok_or("Read-only Git requires a checked repository with plain, single-link files.")?;
         cmd.args(args)
             .envs(git_read::ENV.iter().copied())
             .env("GIT_CONFIG_GLOBAL", git_read::NULL_FILE);

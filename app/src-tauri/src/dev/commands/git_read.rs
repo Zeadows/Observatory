@@ -181,13 +181,13 @@ fn check_metadata(directory: &Path, entries: &mut usize, depth: usize) -> Option
         if !meta.is_file() {
             return None;
         }
+        let opened = win_fs::open_no_follow(&path).ok()?;
+        if opened.link || opened.dir || opened.links != 1 {
+            return None;
+        }
         if name == "config" {
             let mut config = String::new();
-            fs::File::open(path)
-                .ok()?
-                .take(16_385)
-                .read_to_string(&mut config)
-                .ok()?;
+            opened.file.take(16_385).read_to_string(&mut config).ok()?;
             if config.len() > 16_384 || !plain_config(&config) {
                 return None;
             }
@@ -267,7 +267,8 @@ fn add_paths(
             }
             add_paths(&checked.abs, root, folders, paths, entries, depth + 1)?;
         } else if meta.is_file() {
-            if paths.len() >= MAX_PATHS {
+            let opened = policy::open_allowed(&checked).ok()?;
+            if opened.dir || opened.links != 1 || paths.len() >= MAX_PATHS {
                 return None;
             }
             paths.push(

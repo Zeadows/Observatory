@@ -574,6 +574,30 @@ fn h4_restricted_git_checks_repository_metadata_before_launch() {
 }
 
 #[test]
+fn h4_restricted_git_refuses_hard_links_in_worktree_and_metadata() {
+    let dir = temp();
+    let outside = temp();
+    let external = outside.0.join("external.txt");
+    std::fs::write(&external, b"fixture").unwrap();
+    std::fs::create_dir(dir.0.join(".git")).unwrap();
+    std::fs::write(dir.0.join(".git/HEAD"), b"ref: refs/heads/main\n").unwrap();
+    std::fs::write(dir.0.join("README.txt"), b"fixture").unwrap();
+    let folders = [dir.0.to_str().unwrap().to_owned()];
+    let call = json!({"program": "git", "args": ["diff"], "cwd": "."});
+    let candidate = Plan::prepare(&folders, &call).unwrap();
+    assert!(candidate.readonly_git());
+    for path in ["linked.txt", ".git/index"] {
+        let path = dir.0.join(path);
+        std::fs::hard_link(&external, &path).unwrap();
+        assert!(!candidate.readonly_git());
+        let result = run_readonly_git(&candidate, &limits(None), &CancelToken::new());
+        assert!(!result.launched);
+        assert!(result.model.contains("single-link"));
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn h4_auto_test_trust_is_project_scoped_and_revocable() {
     use crate::permissions::mode::{Mode, TRUST_KEY};
     let dir = temp();

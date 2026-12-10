@@ -439,7 +439,7 @@ pub fn command_verdict(
             (
                 Decision::Deny,
                 "planReadOnly",
-                "Plan allows structured reads and restricted Git commands after a repository safety check.",
+                "Plan allows structured reads and restricted Git commands in checked repositories with plain, single-link files.",
             )
         }
     } else if verdict.rule == "savedAsk" {
