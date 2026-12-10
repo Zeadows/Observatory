@@ -1,0 +1,34 @@
+# Changelog
+
+What changed in Observatory, newest first. Each stage adds a line here when it is merged; the
+full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/ledger.md`.
+
+## Unreleased
+
+**In progress**
+- S10: Monitor strip on the Chat page, "Pop out Monitor" window, model facts on the Generation
+  tab.
+- S11: maths in replies (KaTeX) and coloured code (Prism).
+- H0: Observatory Bench, which scores the agent harness against OpenCode, Codex and Claude
+  Code running the same local models (`docs/architecture/2026-12-10-harness-plan.md`).
+
+**Planned**
+- UI stage: one top bar with the window buttons, one sidebar, controls in the message box, one
+  status chip, reading width, visual appearance editing, app profiles.
+- Harness stages H1–H8: reliable tool calls, write/edit/undo, running commands, the agent
+  loop, context engine, model routing, project memory, web search and MCP.
+
+**Done since 0.2.0**
+- Release script can publish the `.deb` without the AppImage (`-NoAppImage`); CI's Linux bundle
+  folder starts empty.
+
+## 0.2.0 (2026-12-10)
+
+First-run setup, Local AI On/Off, one-click Ollama install with signature check (Windows),
+signed auto-updates, and the first Linux version (`.deb`). Notes: `docs/releases/v0.2.0.md`.
+Published at https://github.com/Zeadows/Observatory-releases/releases/tag/v0.2.0.
+
+## 0.1.0 (2026-12-09)
+
+The comprehensive review (stages S1a–S7b): data safety, permissions, model memory, speed,
+accessibility. Notes: `docs/releases/v0.1.0.md`.
