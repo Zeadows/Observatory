@@ -1,6 +1,6 @@
 # Handoff — Observatory Rust app
 
-Last updated 2026-12-10 (S9 Linux merged; 0.2.0 next). Active branch `phase0-tauri-spike` (see Branches below; `master` is
+Last updated 2026-12-11 (0.3.0 published; H4 next). Active branch `phase0-tauri-spike` (see Branches below; `master` is
 untouched). Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
 
@@ -9,7 +9,7 @@ IDs (F1…F22) used below.
 `docs/architecture/2026-12-09-phase2c-chat-contract.md`; designs not yet built: web search
 `docs/architecture/2026-12-09-d18-search-design.md`, MCP
 `docs/architecture/2026-12-09-d20-mcp-design.md`; the review programme
-`docs/review/2026-12-09/` (plan, decisions, ledger); the harness plan `docs/architecture/2026-12-10-harness-plan.md`.
+`docs/review/2026-12-09/` (plan, decisions, ledger); the harness plan `docs/architecture/2026-12-10-harness-plan.md`; effort and permission modes `docs/architecture/2026-12-10-effort-and-permissions.md`; command safety lists `docs/architecture/2026-12-10-command-safety-lists.md`; roadmap and where features live `docs/architecture/2026-12-10-roadmap-and-placement.md`; deferred items `docs/BACKLOG.md`; what changed `CHANGELOG.md`.
 
 ## Done (audit stages 0–3)
 
@@ -28,6 +28,14 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 `cargo clippy --all-targets --locked --offline -- -D warnings`, `cargo test --locked --offline`.
 
 ## Current status
+
+**Where things stand (2026-12-11).**
+- **0.3.0 is published** (`docs/releases/v0.3.0.md`, tag `v0.3.0` on `08dd64b`). It includes S10, S11, S12a, S12b and H1–H3.
+- **Next is H4:** the agent loop, the five permission modes and Low/Medium/High effort, all owner-approved in `2026-12-10-effort-and-permissions.md`. It is built alongside S13, the Models page.
+- **Sub-agents run on Codex** `gpt-6.2-sol`, medium reasoning (the owner's choice).
+- **Bench output goes to** `S:\AI\Observatory\bench-results`, never inside a worktree.
+- The stage sections below are history, newest first.
+
 
 **S12b personalisation (2026-12-10, branch `s12b-appearance`, not merged).** Themes, colours,
 text, layout, custom CSS, safe mode, an "Edit appearance" mode and app profiles. No new crates,
