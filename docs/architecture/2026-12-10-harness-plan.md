@@ -161,9 +161,12 @@ Each stage is a normal review stage: worktree agent, review, gate, merge, ledger
    dummy key and a temporary config folder (no Anthropic account, no network beyond
    127.0.0.1).
 4. Bench runs may run whenever a stage needs a score.
-5. **Claude Code: scores only (owner, 2026-12-10).** Anthropic's terms forbid using its services
-   to build a competing product and forbid reverse engineering them. The owner chose to keep
-   Claude Code in the bench anyway, as a comparison score. The line agents hold: its pass or
-   fail, time, tokens and failure category are recorded; its system prompt, tool definitions
-   and transcripts are never captured, quoted or used to design Observatory's harness. Codex
-   (Apache-2.0) and OpenCode (MIT) are open source and may be studied with attribution.
+5. **Claude Code: studied like the others (owner, 2026-12-10).** The lead flagged that
+   Anthropic's terms forbid using its services to build a competing product and forbid reverse
+   engineering; the owner decided, knowing that, to use Claude Code to learn from as much as
+   Codex and OpenCode, for their personal local harness. Limits agents hold: captures of what
+   it sends to the local model stay local and gitignored (never committed, pushed or quoted);
+   only its traffic and behaviour are observed (the program itself is never decompiled or
+   unpacked); its patterns are described in our own words and Observatory's prompts are our
+   own writing (its text is Anthropic's copyright). Codex (Apache-2.0) and OpenCode (MIT) may be
+   quoted briefly with attribution.
