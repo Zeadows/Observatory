@@ -14,8 +14,9 @@ use crate::chat::service::check_model_name;
 use crate::paths::{
     LOCAL_DEFAULT_DATA_DIR, LOCAL_FOLDER_KEY, MODELS_FOLDER_EXAMPLE, MODELS_FOLDER_KEY,
 };
+use crate::settings::appearance;
 use observatory_chats::{
-    ASK_BEFORE_LOOKUP, BACKUP_REMINDER, BACKUP_REMINDERS, INTERFACE, INTERFACE_CHOICES,
+    APPEARANCE, ASK_BEFORE_LOOKUP, BACKUP_REMINDER, BACKUP_REMINDERS, INTERFACE, INTERFACE_CHOICES,
     INTERFACE_SWITCHES, JsonObject, JsonValue, LOCAL_AI, LOCAL_AI_DEFAULTS, SETUP, SETUP_CHOICES,
     SETUP_SKIP, Settings, SettingsStore, UPDATE_MODES, UPDATES,
 };
@@ -217,8 +218,8 @@ pub fn file_state_json(
     })
 }
 
-/// The labels the Interface tab uses, for error messages.
-fn interface_label(key: &str) -> &'static str {
+/// The labels the Interface and Appearance tabs use, for error messages and profile changes.
+pub(crate) fn interface_label(key: &str) -> &'static str {
     match key {
         "textSize" => "Text size",
         "density" => "Density",
@@ -228,13 +229,26 @@ fn interface_label(key: &str) -> &'static str {
         "monitorStrip" => "Monitor strip on Chat",
         "renderMaths" => "Render maths",
         "colourCode" => "Colour code",
+        // S12b
+        "fontFamily" => "Font",
+        "lineSpacing" => "Line spacing",
+        "sidebarSide" => "Sidebar side",
+        "sidebarStart" => "Sidebar when Observatory starts",
+        "statusChip" => "Status chip place",
+        "stripPlace" => "Monitor strip place",
+        "motion" => "Motion",
+        "chipAttach" => "Attach chip",
+        "chipThinking" => "Thinking chip",
+        "chipContext" => "Context meter chip",
+        "chipModel" => "Model chip",
+        "chipSideChat" => "Side chat chip",
         _ => "Show the key hint",
     }
 }
 
 /// Checks a partial `interface` change (Observatory's own key): an object of known keys, each
 /// one of its allowed values. Returns the changes in order.
-fn interface_changes(value: &Value) -> Result<Vec<(String, JsonValue)>, String> {
+pub(crate) fn interface_changes(value: &Value) -> Result<Vec<(String, JsonValue)>, String> {
     let Some(o) = value.as_object() else {
         return Err("interface must be an object".to_owned());
     };
@@ -319,6 +333,17 @@ fn public(settings: &Settings) -> Value {
     public_with_refused(settings)
 }
 
+/// S12b: the stored `appearance` object as JSON (unchecked).
+fn appearance_raw(settings: &Settings) -> Value {
+    Value::Object(
+        settings
+            .appearance_raw()
+            .iter()
+            .map(|(k, x)| (k.to_owned(), x.to_serde_json()))
+            .collect(),
+    )
+}
+
 /// The folder settings Observatory keeps for itself (S1b, moved out of the page's
 /// `localStorage`): `(key, label, example)`. Empty text means the default folder.
 const FOLDER_SETTINGS: [(&str, &str, &str); 2] = [
@@ -372,6 +397,11 @@ pub(crate) fn stored_folders(settings: &Settings) -> Vec<String> {
 pub(crate) fn public_with_refused(settings: &Settings) -> Value {
     let mut v = settings.app_value().to_serde_json();
     if let Some(o) = v.as_object_mut() {
+        // S12b: the appearance, checked again (a hand-edited file).
+        o.insert(
+            APPEARANCE.to_owned(),
+            appearance::clean(&appearance_raw(settings)),
+        );
         for (key, ..) in FOLDER_SETTINGS {
             o.insert(key.to_owned(), Value::from(folder_setting(settings, key)));
         }
@@ -447,6 +477,9 @@ pub fn details_json(d: &ModelDetails) -> Value {
 
 pub struct SettingsService {
     store: Arc<SettingsStore>,
+    /// S12b: theme and profile files (the folder and file dialogs, Rust only); none in tests
+    /// that don't need them.
+    files: Option<appearance::Files>,
     /// The loopback client directly, not `InferenceProvider`: Settings only manages models
     /// (checks a chosen model exists, shows its details, lists and unloads loaded ones) and
     /// never runs inference. The chat and side chat go through the provider (D21).
@@ -455,7 +488,17 @@ pub struct SettingsService {
 
 impl SettingsService {
     pub fn new(store: Arc<SettingsStore>, client: OllamaClient) -> Self {
-        Self { store, client }
+        Self {
+            store,
+            client,
+            files: None,
+        }
+    }
+
+    /// S12b: theme and profile files go through `files` (the folder and file dialogs).
+    pub fn with_files(mut self, files: appearance::Files) -> Self {
+        self.files = Some(files);
+        self
     }
 
     /// The cleaned settings, in LOCAL's shape. When something is wrong with `settings.json`
@@ -500,6 +543,8 @@ impl SettingsService {
                 BACKUP_REMINDER,
                 // S8b: the update choices.
                 UPDATES,
+                // S12b: the custom theme, custom CSS, saved themes and profiles.
+                APPEARANCE,
             ],
         )?;
         let mut changes: Vec<(&str, JsonValue)> = Vec::new();
@@ -515,6 +560,10 @@ impl SettingsService {
         let interface = body.get(INTERFACE).map(interface_changes).transpose()?;
         let local_ai = body.get(LOCAL_AI).map(local_ai_changes).transpose()?;
         let updates = body.get(UPDATES).map(updates_changes).transpose()?;
+        let appearance = body
+            .get(APPEARANCE)
+            .map(appearance::appearance_changes)
+            .transpose()?;
         if let Some(v) = body.get(SETUP) {
             changes.push((SETUP, setup_value(v)?));
         }
@@ -531,7 +580,8 @@ impl SettingsService {
             changes.push(("maxLookups", v.clone().into()));
         }
         if let Some(v) = body.get("theme") {
-            one_of(v, &["system", "dark", "light"], "Theme")?;
+            // S12b: the presets join system, dark and light.
+            one_of(v, &appearance::THEMES, "Theme")?;
             changes.push(("theme", v.clone().into()));
         }
         if let Some(v) = body.get("systemPrompt") {
@@ -582,6 +632,19 @@ impl SettingsService {
                         u.insert(key, value);
                     }
                     s.set(UPDATES, u);
+                }
+                if let Some(partial) = appearance {
+                    // Merged into the checked current object, so the file holds every key.
+                    let mut a = appearance::clean(&appearance_raw(s));
+                    if let Some(o) = a.as_object_mut() {
+                        for (key, value) in partial {
+                            o.insert(key, value);
+                        }
+                        if o.get("customCss") == Some(&Value::from("")) {
+                            o.insert("customCssOn".to_owned(), Value::Bool(false));
+                        }
+                    }
+                    s.set(APPEARANCE, JsonValue::from(a));
                 }
             })
             .map_err(store_error)?;
@@ -666,6 +729,58 @@ impl SettingsService {
             })
             .map_err(store_error)?;
         Ok(public(&settings))
+    }
+
+    // ---- S12b: profiles and theme or profile files ----------------------------------------
+
+    /// The built-in profiles: `{ builtIn: [{ id, name, description, tip, settings }] }`.
+    pub fn profiles(&self) -> Value {
+        json!({ "builtIn": appearance::built_in_json() })
+    }
+
+    /// What applying `profile` (`{ builtIn: id }` or a profile) would change:
+    /// `{ name, tip, changes: [{ key, label, from, to }], undo }`. Nothing is saved.
+    pub fn profile_preview(&self, profile: &Value) -> Result<Value, String> {
+        let p = appearance::profile_from_request(profile)?;
+        let current = self.get()?;
+        let plan = appearance::plan(&current, &p["settings"]);
+        Ok(json!({
+            "name": p["name"], "tip": p.get("tip").cloned().unwrap_or(json!("")),
+            "changes": plan.changes, "undo": plan.undo,
+        }))
+    }
+
+    /// Applies `profile` through the normal save (every check runs again). Returns
+    /// `{ settings, changes, undo }`; saving `undo` with `settings_save` puts back exactly what
+    /// it changed.
+    pub fn profile_apply(&self, profile: &Value) -> Result<Value, String> {
+        let p = appearance::profile_from_request(profile)?;
+        let current = self.get()?;
+        let plan = appearance::plan(&current, &p["settings"]);
+        let settings = if plan.apply.is_empty() {
+            current
+        } else {
+            self.save(&Value::Object(plan.apply))?
+        };
+        Ok(json!({ "settings": settings, "changes": plan.changes, "undo": plan.undo }))
+    }
+
+    /// Saves a theme or profile as a file in a folder the owner picks.
+    pub fn file_export(&self, kind: &str, item: &Value) -> Result<Value, String> {
+        let kind = appearance::FileKind::parse(kind)?;
+        self.files
+            .as_ref()
+            .ok_or("Saving files is not available here")?
+            .export(kind, item)
+    }
+
+    /// Reads a theme or profile file the owner picks (checked; nothing is saved).
+    pub fn file_import(&self, kind: &str) -> Result<Value, String> {
+        let kind = appearance::FileKind::parse(kind)?;
+        self.files
+            .as_ref()
+            .ok_or("Opening files is not available here")?
+            .import(kind)
     }
 
     /// LOCAL's `/api/models/details`: what the Model and Generation sections show.

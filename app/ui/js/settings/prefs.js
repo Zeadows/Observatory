@@ -9,7 +9,13 @@ export const THEMES = [
   ['system', 'System'],
   ['dark', 'Dark'],
   ['light', 'Light'],
+  // S12b: presets (css/tokens.css; the Rust core accepts exactly these: appearance.rs THEMES).
+  ['midnight', 'Midnight'],
+  ['high-contrast', 'High contrast'],
+  ['warm', 'Warm'],
 ];
+/** S12b: every theme but System sets data-theme on <html>. */
+export const THEME_IDS = THEMES.map(([id]) => id);
 
 /** LOCAL's MAX_SYSTEM_PROMPT_CHARS. */
 export const MAX_PROMPT = 20000;
@@ -20,7 +26,7 @@ const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 /** The theme to apply: a hand-edited file may hold anything, which means "system". */
 export function themeOf(settings) {
   const t = settings?.theme;
-  return t === 'dark' || t === 'light' ? t : 'system';
+  return THEME_IDS.includes(t) ? t : 'system';
 }
 
 /** One model's stored choices ({ think?, options? }), or {}. */

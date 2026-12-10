@@ -2,7 +2,7 @@
 // and announced to every page that listens (theme, chat, settings). Commands and shapes are
 // those of docs/architecture/2026-12-09-phase2c-chat-contract.md (section 2d-1).
 
-import { themeOf } from './prefs.js';
+import { themeOf, THEME_IDS } from './prefs.js';
 
 const THEME_KEY = 'observatory.theme';
 
@@ -165,22 +165,39 @@ export function settingsApi(tauri) {
     openExternal: (url) => invoke('open_external', { url }),
     /** { first_run, ... }: what start-up found (the setup opens on a first run). */
     startupStatus: () => invoke('startup_status'),
+    // ---- S12b: profiles, and theme and profile files (the contract's "Stage S12b") ----
+    /** { builtIn: [{ id, name, description, tip, settings }] }. */
+    appearanceProfiles: () => invoke('appearance_profiles'),
+    /** `profile`: { builtIn: id } or a saved profile. { name, tip, changes: [{ key, label, from, to }], undo }. */
+    profilePreview: (profile) => invoke('appearance_profile_preview', { profile }),
+    /** Applies it; { settings, changes, undo }. Saving `undo` puts back what it changed. */
+    profileApply: (profile) => invoke('appearance_profile_apply', { profile }),
+    /** `kind` 'theme' | 'profile'. The folder dialog opens in Rust; { cancelled } or { path, folder, name }. */
+    appearanceExport: (kind, item) => invoke('appearance_export', { kind, item }),
+    /** The file dialog opens in Rust; { cancelled } or { kind, item, warnings } (checked; nothing saved). */
+    appearanceImport: (kind) => invoke('appearance_import', { kind }),
   };
 }
 
 /** Sets `data-theme` on <html> ("system" removes it, so the system colours apply). */
 export function applyTheme(theme) {
-  const root = document.documentElement;
-  if (theme === 'dark' || theme === 'light') root.dataset.theme = theme;
-  else delete root.dataset.theme;
+  setThemeAttribute(theme);
   try { localStorage.setItem(THEME_KEY, theme); } catch { /* preference only */ }
+}
+
+/** S12b: `data-theme` for a theme id (dark, light or a preset); anything else is "system". */
+export function setThemeAttribute(theme) {
+  const root = document.documentElement;
+  if (theme !== 'system' && THEME_IDS.includes(theme)) {
+    if (root.dataset.theme !== theme) root.dataset.theme = theme;
+  } else if ('theme' in root.dataset) delete root.dataset.theme;
 }
 
 /** Applies the theme saved last time at once, before the settings arrive from Rust. */
 export function applyCachedTheme() {
   let theme = null;
   try { theme = localStorage.getItem(THEME_KEY); } catch { /* preference only */ }
-  if (theme === 'dark' || theme === 'light') document.documentElement.dataset.theme = theme;
+  setThemeAttribute(theme);
 }
 
 /**

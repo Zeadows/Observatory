@@ -955,6 +955,8 @@ mod checks;
 mod compact;
 /// Pin, export, delete all, and a reply's request bodies for "What was sent".
 mod extras;
+/// S12b: theme and profile files are named the same way as chat exports.
+pub(crate) use extras::export_name;
 mod request;
 mod turn;
 

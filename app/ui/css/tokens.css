@@ -16,6 +16,8 @@
   --t-scale: 1;
   --t-xs: calc(11px * var(--t-scale)); --t-sm: calc(12.5px * var(--t-scale)); --t-md: calc(14px * var(--t-scale));
   --t-lg: calc(16px * var(--t-scale)); --t-xl: calc(20px * var(--t-scale)); --t-2xl: calc(28px * var(--t-scale));
+  /* S12b: line spacing of body text and messages (Settings › Appearance › Line spacing). */
+  --lh: 1.55;
 
   /* S12a: the shell (css/shell.css). Every colour, size, radius and spacing of the top bar,
      sidebar, composer, status chip and messages comes from a token, so S12b's appearance editor
@@ -104,8 +106,9 @@
   color-scheme: dark;
 }
 
+/* "System" sets no data-theme; S12b: so a preset (midnight, warm, …) never mixes with this. */
 @media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) {
+  :root:not([data-theme]) {
     --bg: #f7f8fa;
     --bg-rail: #eef0f3;
     --surface: #ffffff;
@@ -185,6 +188,128 @@
   color-scheme: light;
 }
 
+/* S12b: theme presets (Settings › Appearance). Each sets every colour the dark block sets, so
+   nothing of another theme shows through, and passes AA (tests/contrast.test.js). */
+:root[data-theme="midnight"] {
+  --bg: #0a0e1a;
+  --bg-rail: #070a13;
+  --surface: #10162a;
+  --surface-2: #161d35;
+  --surface-3: #1f2842;
+  --border: #1c2440;
+  --border-strong: #2c3658;
+  --text: #e8ecf8;
+  --text-2: #b6bfd9;
+  --muted: #8e99b9;
+  --accent: #7fa6ff;
+  --accent-soft: rgb(127 166 255 / 0.14);
+  --on-accent: #0a1330;
+  --ok: #5fd99a;
+  --warn: #f2c15b;
+  --bad: #ff8585;
+  --on-bad: #2a0a0a;
+  --info: #a8b4ff;
+  --series-1: #7fa6ff;
+  --series-2: #5fd1bf;
+  --series-3: #d59cf0;
+  --series-4: #f2a46b;
+  --code-keyword: #d0a2ff;
+  --code-string: #a3dc8e;
+  --code-comment: #8e99b9;
+  --code-number: #f5ab74;
+  --code-function: #8fb3ff;
+  --code-type: #6fdcc9;
+  --code-tag: #ff9a9a;
+  --code-attr: #f2cf85;
+  --code-punct: #b6bfd9;
+  --grid: rgb(255 255 255 / 0.06);
+  --focus-ring: #7fa6ff;
+  --border-field: #66729a;
+  --focus: 0 0 0 2px var(--focus-ring);
+  color-scheme: dark;
+}
+
+/* High contrast: black, white and yellow, well past AA (most text is 15:1 or more). Windows'
+   own contrast themes still win over it (forced colours). */
+:root[data-theme="high-contrast"] {
+  --bg: #000000;
+  --bg-rail: #000000;
+  --surface: #0a0a0a;
+  --surface-2: #141414;
+  --surface-3: #1f1f1f;
+  --border: #8a8a8a;
+  --border-strong: #c0c0c0;
+  --text: #ffffff;
+  --text-2: #f0f0f0;
+  --muted: #d6d6d6;
+  --accent: #ffd60a;
+  --accent-soft: rgb(255 214 10 / 0.16);
+  --on-accent: #000000;
+  --ok: #4dff88;
+  --warn: #ffd60a;
+  --bad: #ff7b7b;
+  --on-bad: #000000;
+  --info: #9ecbff;
+  --series-1: #ffd60a;
+  --series-2: #4dd8ff;
+  --series-3: #ff8ad8;
+  --series-4: #7dff9a;
+  --code-keyword: #ff9cf0;
+  --code-string: #8dff8d;
+  --code-comment: #d6d6d6;
+  --code-number: #ffc46b;
+  --code-function: #9ecbff;
+  --code-type: #6ff0e0;
+  --code-tag: #ff9a9a;
+  --code-attr: #ffe27a;
+  --code-punct: #f0f0f0;
+  --grid: rgb(255 255 255 / 0.14);
+  --focus-ring: #ffd60a;
+  --border-field: #c0c0c0;
+  --focus: 0 0 0 2px var(--focus-ring);
+  color-scheme: dark;
+}
+
+/* Warm: a light, paper-coloured theme with a burnt-orange accent. */
+:root[data-theme="warm"] {
+  --bg: #f7f1e6;
+  --bg-rail: #efe6d6;
+  --surface: #fffaf1;
+  --surface-2: #f3ebdd;
+  --surface-3: #e8dcc8;
+  --border: #e2d5bf;
+  --border-strong: #cdbb9c;
+  --text: #2b2118;
+  --text-2: #54463a;
+  --muted: #6b5a4a;
+  --accent: #9a4610;
+  --accent-soft: rgb(154 70 16 / 0.1);
+  --on-accent: #ffffff;
+  --ok: #2f6b2a;
+  --warn: #835400;
+  --bad: #a8322b;
+  --on-bad: #ffffff;
+  --info: #4650c0;
+  --series-1: #9a4610;
+  --series-2: #4650c0;
+  --series-3: #8a3f9e;
+  --series-4: #2f6b2a;
+  --code-keyword: #8a3ab9;
+  --code-string: #3a6b1f;
+  --code-comment: #6b5a4a;
+  --code-number: #96440f;
+  --code-function: #3a4bb8;
+  --code-type: #0f6a5c;
+  --code-tag: #a8322b;
+  --code-attr: #744c00;
+  --code-punct: #54463a;
+  --grid: rgb(0 0 0 / 0.07);
+  --focus-ring: #9a4610;
+  --border-field: #8c7a62;
+  --focus: 0 0 0 2px var(--focus-ring);
+  color-scheme: light;
+}
+
 /* Reduced motion: transitions take no time, and every animation and smooth scroll stops
    (spinners and pulses stay still at a readable opacity). */
 @media (prefers-reduced-motion: reduce) {
@@ -201,3 +326,19 @@
 /* S12a: Settings › Interface › Chat width. Comfortable is the default above. */
 :root[data-chat-width="wide"] { --chat-width: calc(1100px * var(--t-scale)); }
 :root[data-chat-width="full"] { --chat-width: 100%; }
+
+/* S12b: Settings › Appearance (set on <html> by js/settings/interface.js). Fonts are ones the
+   system already has; nothing is loaded. "default" is the app's own stack above. */
+:root[data-font="system"] { --font: system-ui, sans-serif; --font-display: system-ui, sans-serif; }
+:root[data-font="arial"] { --font: Arial, "Liberation Sans", Helvetica, sans-serif; --font-display: var(--font); }
+:root[data-font="verdana"] { --font: Verdana, "DejaVu Sans", sans-serif; --font-display: var(--font); }
+:root[data-font="tahoma"] { --font: Tahoma, "DejaVu Sans", sans-serif; --font-display: var(--font); }
+:root[data-font="georgia"] { --font: Georgia, "DejaVu Serif", "Times New Roman", serif; --font-display: var(--font); }
+:root[data-font="mono"] { --font: var(--font-mono); --font-display: var(--font-mono); }
+:root[data-line-spacing="compact"] { --lh: 1.4; }
+:root[data-line-spacing="relaxed"] { --lh: 1.75; }
+/* "Reduce motion" chosen in Observatory: the same as the system setting above. */
+:root[data-motion="reduced"] { --dur: 0ms; }
+:root[data-motion="reduced"]:focus-within { scroll-behavior: auto; }
+:root[data-motion="reduced"] *, :root[data-motion="reduced"] *::before, :root[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; }

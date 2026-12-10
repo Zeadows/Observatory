@@ -29,6 +29,55 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 ## Current status
 
+**S12b personalisation (2026-12-10, branch `s12b-appearance`, not merged).** Themes, colours,
+text, layout, custom CSS, safe mode, an "Edit appearance" mode and app profiles. No new crates,
+no new JS libraries, no new page permission. Contract: "Stage S12b" in
+`docs/architecture/2026-12-09-phase2c-chat-contract.md`. Screenshots (browser preview):
+`docs/review/2026-12-09/s12b-shots/`.
+- **Settings › Appearance** (`js/settings/appearancetab.js`): theme presets System, Dark,
+  Light, Midnight, High contrast and Warm with a live miniature of the window; per-colour
+  editing of accent, background, panels, text, muted text and borders (colour picker plus hex
+  box) with readability warnings that never block; saved themes (use, export, rename, delete,
+  save as, import); text and spacing (font, text size, line spacing, density, motion); layout
+  (sidebar side, sidebar at start-up, chat width, status chip side, Monitor strip
+  top/bottom/off, which message-box chips show); custom CSS (off by default); Reset everything.
+  Theme, text size, density and chat width moved here from Interface.
+- **Rules live in Rust** (`app/src-tauri/src/settings/appearance.rs`): known token names only,
+  colours only as `#rgb`/`#rrggbb`/`rgb()`, sizes in bounds, no `url(`/`var(`/expressions,
+  custom CSS at most 64 KB with `@import`, `url(` and other loaders refused (after escapes and
+  comments are undone), theme files at most 32 KB and profile files 64 KB, unknown keys
+  refused. Contrast maths and the AA check of every preset are tested in Rust and in
+  `contrast.test.js`.
+- **Custom CSS is CSP-safe** (`js/settings/appearanceapply.js`): a constructed stylesheet
+  (`new CSSStyleSheet()` + `replaceSync` + `document.adoptedStyleSheets`), which `style-src
+  'self'` allows; a `<style>` element would need `'unsafe-inline'` and is blocked (checked in
+  headless Edge with the app's CSP). Tokens go through `style.setProperty` on `<html>`.
+- **Safe mode**: Shift held while Observatory starts (Windows, `GetAsyncKeyState`) or
+  `--safe-mode` (any platform, the only way on Linux; Settings says so). Custom CSS and custom
+  colours stay off and a banner offers "Turn custom CSS off" or "Keep for this session".
+- **Edit appearance** (`js/editmode.js`, from Settings › Appearance or Ctrl+K): the app stays
+  usable; a bar lists the areas; hover outlines an area and a click (or Enter on its button)
+  opens a small panel beside it with only that area's colours and sizes. Undo/Redo
+  (Ctrl+Z/Ctrl+Y), Cancel, Save as theme, Done. Arrow keys move between areas; Esc closes the
+  panel, then leaves keeping the changes (Cancel throws them away). No dragging.
+- **Profiles** (Settings › Profiles, `js/settings/profilestab.js`): built-in Standard,
+  Beginner, Coder, Writer, Low power (motion reduced, Monitor strip off, no maths or code
+  colouring, and a tip to pick a small model; a profile never chooses the model). Preview shows
+  every change before applying; Apply is undoable in one step. Save current, import, export,
+  rename, delete. Ctrl+K: "Profile: <name>" for the built-ins. **Profiles never include
+  permission keys** (`mode`, `allowedFolders`, `maxLookups`, `askBeforeLookup`), `localAi`,
+  `updates`, the model or custom instructions; Rust refuses them in saves and files.
+- **Decisions for the owner:** permission keys left out of profiles entirely (not "included
+  but confirmed"); Esc in edit mode keeps the changes; the preset names extend the stored
+  `theme` key (LOCAL only knew system/dark/light); the permission chip can't be hidden; the
+  Monitor strip switch shows on both Interface and Appearance; the pop-out Monitor follows the
+  preset theme but not custom colours or custom CSS; saved profiles are not in Ctrl+K (built-ins
+  are).
+- **NOT TESTED:** a real app window (only the browser preview, headless Edge and the self-tests);
+  holding Shift at a real start-up; the native file and folder dialogs for import/export
+  (Rust tests use a fixed picker); `adoptedStyleSheets` on Linux WebKitGTK (the page says so if
+  it is missing); a screen reader in edit mode; Windows contrast themes with a custom theme.
+
 **S12a UI shell redesign (2026-12-10, branch `s12a-ui`, not merged).** One top bar, one
 sidebar, the chat controls in the message box, one Local AI status chip, a reading width and a
 centred start screen. No new crates and no new JS libraries. Screenshots (browser preview, dark

@@ -18,9 +18,16 @@ use tauri::State;
 pub struct SettingsState(Arc<SettingsService>);
 
 impl SettingsState {
-    /// Settings in `store` (shared with the chat service); Ollama through `client`.
-    pub fn new(store: Arc<SettingsStore>, client: OllamaClient) -> Self {
-        Self(Arc::new(SettingsService::new(store, client)))
+    /// Settings in `store` (shared with the chat service); Ollama through `client`; S12b: theme
+    /// and profile files through `files`.
+    pub fn with_files(
+        store: Arc<SettingsStore>,
+        client: OllamaClient,
+        files: crate::settings::appearance::Files,
+    ) -> Self {
+        Self(Arc::new(
+            SettingsService::new(store, client).with_files(files),
+        ))
     }
 
     fn service(&self) -> Arc<SettingsService> {
@@ -85,6 +92,72 @@ pub async fn models_unload(state: State<'_, SettingsState>, name: String) -> Res
             );
         }
         Ok(unloaded)
+    })
+    .await
+}
+
+// ---- S12b: profiles and theme or profile files ------------------------------------------
+
+/// The built-in profiles: `{ builtIn: [...] }`.
+#[tauri::command]
+pub async fn appearance_profiles(state: State<'_, SettingsState>) -> Result<Value, String> {
+    off_main(state.service(), "appearance_profiles", TASK, |s| {
+        Ok(s.profiles())
+    })
+    .await
+}
+
+/// What a profile would change, and how to undo it. Saves nothing.
+#[tauri::command]
+pub async fn appearance_profile_preview(
+    state: State<'_, SettingsState>,
+    profile: Value,
+) -> Result<Value, String> {
+    off_main(
+        state.service(),
+        "appearance_profile_preview",
+        TASK,
+        move |s| s.profile_preview(&profile),
+    )
+    .await
+}
+
+/// Applies a profile through the normal settings checks; returns `{ settings, changes, undo }`.
+#[tauri::command]
+pub async fn appearance_profile_apply(
+    state: State<'_, SettingsState>,
+    profile: Value,
+) -> Result<Value, String> {
+    off_main(
+        state.service(),
+        "appearance_profile_apply",
+        TASK,
+        move |s| s.profile_apply(&profile),
+    )
+    .await
+}
+
+/// Saves a theme or a profile as a file in a folder chosen in the system dialog (Rust only).
+#[tauri::command]
+pub async fn appearance_export(
+    state: State<'_, SettingsState>,
+    kind: String,
+    item: Value,
+) -> Result<Value, String> {
+    off_main(state.service(), "appearance_export", TASK, move |s| {
+        s.file_export(&kind, &item)
+    })
+    .await
+}
+
+/// Opens a theme or profile file chosen in the system dialog (Rust only), checked.
+#[tauri::command]
+pub async fn appearance_import(
+    state: State<'_, SettingsState>,
+    kind: String,
+) -> Result<Value, String> {
+    off_main(state.service(), "appearance_import", TASK, move |s| {
+        s.file_import(&kind)
     })
     .await
 }

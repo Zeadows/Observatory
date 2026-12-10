@@ -34,12 +34,74 @@ export const CHAT_WIDTHS = [
   ['full', 'Full'],
 ];
 
+// S12b: Settings › Appearance. Fonts are ones the system has ("default" is the app's own).
+export const FONTS = [
+  ['default', 'System default'],
+  ['system', 'System UI'],
+  ['arial', 'Arial'],
+  ['verdana', 'Verdana'],
+  ['tahoma', 'Tahoma'],
+  ['georgia', 'Georgia (serif)'],
+  ['mono', 'Cascadia Mono (monospace)'],
+];
+export const LINE_SPACINGS = [
+  ['compact', 'Compact'],
+  ['default', 'Default'],
+  ['relaxed', 'Relaxed'],
+];
+export const SIDEBAR_SIDES = [
+  ['left', 'Left'],
+  ['right', 'Right'],
+];
+export const SIDEBAR_STARTS = [
+  ['remember', 'As I left it'],
+  ['open', 'Open'],
+  ['folded', 'Folded'],
+];
+export const STATUS_PLACES = [
+  ['right', 'Beside Search'],
+  ['left', 'After the page name'],
+];
+/** The Monitor strip: its place, or off (`monitorStrip` false). */
+export const STRIP_CHOICES = [
+  ['top', 'Top'],
+  ['bottom', 'Bottom'],
+  ['off', 'Off'],
+];
+export const MOTIONS = [
+  ['system', 'As the system is set'],
+  ['reduced', 'Reduced'],
+];
+/** The message-box chips that can be hidden: [setting, data-chips-hidden word, label]. The
+ *  permission chip and Send always show. */
+export const CHIPS = [
+  ['chipAttach', 'attach', 'Attach'],
+  ['chipThinking', 'thinking', 'Thinking'],
+  ['chipContext', 'context', 'Context meter'],
+  ['chipModel', 'model', 'Model'],
+  ['chipSideChat', 'side-chat', 'Side chat'],
+];
+
 // S10: `monitorStrip` (the Monitor strip on the Chat page), off by default.
 // S11: `renderMaths` (KaTeX) and `colourCode` (Prism) in replies; both on by default.
+// S12b: the Appearance tab's text, layout and motion choices, and the message-box chips.
 export const INTERFACE_DEFAULTS = {
   textSize: 'default', density: 'comfortable', sendKey: 'enter', composerHint: true, sideChat: 'closed',
   monitorStrip: false, renderMaths: true, colourCode: true, chatWidth: 'comfortable',
+  fontFamily: 'default', lineSpacing: 'default', sidebarSide: 'left', sidebarStart: 'remember',
+  statusChip: 'right', stripPlace: 'top', motion: 'system',
+  chipAttach: true, chipThinking: true, chipContext: true, chipModel: true, chipSideChat: true,
 };
+
+/** S12b: the words of `data-chips-hidden` for these interface settings ('' when all show). */
+export function hiddenChips(ui) {
+  return CHIPS.filter(([key]) => ui?.[key] === false).map(([, word]) => word).join(' ');
+}
+
+/** S12b: the Monitor strip's three-way choice from its two settings. */
+export function stripChoice(ui) {
+  return ui?.monitorStrip ? (ui.stripPlace === 'bottom' ? 'bottom' : 'top') : 'off';
+}
 
 const pick = (v, choices, fallback) => (choices.some(([k]) => k === v) ? v : fallback);
 
@@ -57,6 +119,14 @@ export function interfaceOf(settings) {
     renderMaths: typeof i.renderMaths === 'boolean' ? i.renderMaths : INTERFACE_DEFAULTS.renderMaths,
     colourCode: typeof i.colourCode === 'boolean' ? i.colourCode : INTERFACE_DEFAULTS.colourCode,
     chatWidth: pick(i.chatWidth, CHAT_WIDTHS, INTERFACE_DEFAULTS.chatWidth),
+    fontFamily: pick(i.fontFamily, FONTS, INTERFACE_DEFAULTS.fontFamily),
+    lineSpacing: pick(i.lineSpacing, LINE_SPACINGS, INTERFACE_DEFAULTS.lineSpacing),
+    sidebarSide: pick(i.sidebarSide, SIDEBAR_SIDES, INTERFACE_DEFAULTS.sidebarSide),
+    sidebarStart: pick(i.sidebarStart, SIDEBAR_STARTS, INTERFACE_DEFAULTS.sidebarStart),
+    statusChip: pick(i.statusChip, STATUS_PLACES, INTERFACE_DEFAULTS.statusChip),
+    stripPlace: i.stripPlace === 'bottom' ? 'bottom' : 'top',
+    motion: pick(i.motion, MOTIONS, INTERFACE_DEFAULTS.motion),
+    ...Object.fromEntries(CHIPS.map(([key]) => [key, i[key] !== false])),
   };
 }
 
