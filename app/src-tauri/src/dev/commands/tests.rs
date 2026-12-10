@@ -680,6 +680,34 @@ fn h4_auto_test_trust_is_project_scoped_and_revocable() {
         JsonValue::from(json!([project_grant("cargo", &sibling)])),
     );
     assert!(project_is_trusted(&settings, "cargo", &sibling));
+    std::fs::write(sibling.join("tests.rs"), "changed").unwrap();
+    assert!(project_is_trusted(&settings, "cargo", &sibling));
+    let with_prefix = dir.0.join("sibling2");
+    std::fs::create_dir(&with_prefix).unwrap();
+    assert!(!project_is_trusted(&settings, "cargo", &with_prefix));
+    #[cfg(windows)]
+    {
+        assert!(project_is_trusted(
+            &settings,
+            "cargo",
+            &sibling.canonicalize().unwrap()
+        ));
+        assert!(project_is_trusted(
+            &settings,
+            "cargo",
+            Path::new(&sibling.to_string_lossy().to_ascii_uppercase())
+        ));
+        assert!(!project_is_trusted(
+            &settings,
+            "cargo",
+            Path::new(r"\\server\share\sibling")
+        ));
+        assert!(!project_is_trusted(
+            &settings,
+            "cargo",
+            Path::new(r"\\?\UNC\server\share\sibling")
+        ));
+    }
     assert!(!project_is_trusted(&settings, "npm", &sibling));
     assert!(!project_is_trusted(&settings, "cargo", &dir.0));
     assert_eq!(

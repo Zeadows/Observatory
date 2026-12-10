@@ -129,9 +129,23 @@ pub fn trusted_projects(settings: &Settings) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter_map(JsonValue::as_str)
-        .filter(|p| Path::new(trust_parts(p).1).is_absolute())
+        .filter(|p| local_project_path(Path::new(trust_parts(p).1)))
         .map(str::to_owned)
         .collect()
+}
+
+fn local_project_path(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        matches!(path.components().next(), Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+    }
+    #[cfg(not(windows))]
+    true
 }
 
 fn trust_parts(entry: &str) -> (Option<&str>, &str) {
@@ -148,6 +162,9 @@ pub fn project_grant(runner: &str, project: &Path) -> String {
 }
 
 pub fn project_is_trusted(settings: &Settings, runner: &str, project: &Path) -> bool {
+    if !local_project_path(project) {
+        return false;
+    }
     let Ok(project) = project.canonicalize() else {
         return false;
     };
