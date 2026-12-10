@@ -1041,8 +1041,13 @@ impl ChatService {
             // H1: whether the model still wants to look (it called a tool it was offered, or it
             // was corrected), and if lookups stop now, why; else a reminder when few are left.
             let wants_more = known_count > 0 || !notes.is_empty() || checks.over_cap;
+            let repeat_limit = checks.repeats >= toolcheck::MAX_REPEATS;
             let mut budget_notes = Vec::new();
-            if run.setup.developer && wants_more && !stopped && checks.stopped.is_none() {
+            if run.setup.developer
+                && (wants_more || repeat_limit)
+                && !stopped
+                && checks.stopped.is_none()
+            {
                 let reads_left = lookups.len() - changes_used - command_steps < max_lookups;
                 let changes_left = changes_used < max_changes;
                 let commands_left = commands_used < max_commands;
@@ -1054,7 +1059,7 @@ impl ChatService {
                             || edits::is_write_tool(o)
                             || o == commands::NAME
                     });
-                checks.stopped = if checks.repeats >= toolcheck::MAX_REPEATS {
+                checks.stopped = if repeat_limit {
                     Some(StopReason::Repeats)
                 } else if checks.over_cap {
                     Some(StopReason::Corrections)
@@ -1822,10 +1827,8 @@ impl CallChecks {
         });
     }
 
-    /// Checks one call. Only offered file tools are checked for shape and repeats; a name that
-    /// is not a tool at all is corrected; repeated unavailable tools count toward the repeat
-    /// limit when other developer tools are still offered. Everything else (`load_skill`, a known tool that was
-    /// not offered in this request, any call once no file tools were offered) goes on as usual.
+    /// Checks offered tools for shape and repeats. Track unavailable developer tools
+    /// even when no tools remain on the request.
     pub(super) fn pre(
         &mut self,
         name: &str,
@@ -1833,26 +1836,24 @@ impl CallChecks {
         offered: &[String],
         defs: &[Value],
     ) -> Pre {
-        let file_tools_offered = offered.iter().any(|o| {
-            dev_tools::TOOL_NAMES.contains(&o.as_str())
-                || edits::is_write_tool(o)
-                || o == commands::NAME
-        });
-        if name == LOAD_SKILL || !file_tools_offered {
-            return Pre::Normal(parse_arguments(raw.clone()));
-        }
+        let is_developer_tool = |name: &str| {
+            dev_tools::TOOL_NAMES.contains(&name)
+                || edits::is_write_tool(name)
+                || name == commands::NAME
+        };
         let is_offered = offered.iter().any(|o| o == name);
-        let check = if is_offered {
-            toolcheck::check_arguments(name, raw, defs)
-        } else if dev_tools::TOOL_NAMES.contains(&name)
-            || edits::is_write_tool(name)
-            || name == commands::NAME
-        {
+        if is_developer_tool(name) && !is_offered {
             let args = parse_arguments(raw.clone());
             if !self.unavailable.insert(toolcheck::call_key(name, &args)) {
                 self.repeats += 1;
             }
             return Pre::Normal(args);
+        }
+        if name == LOAD_SKILL || !offered.iter().any(|o| is_developer_tool(o)) {
+            return Pre::Normal(parse_arguments(raw.clone()));
+        }
+        let check = if is_offered {
+            toolcheck::check_arguments(name, raw, defs)
         } else {
             Check::Correct {
                 kind: "unknown_tool",
