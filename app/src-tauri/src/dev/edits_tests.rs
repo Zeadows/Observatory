@@ -429,6 +429,20 @@ fn h4_folder_move_checks_descendants_and_auto_file_count() {
 }
 
 #[test]
+fn h4_folder_move_with_uncertain_file_count_asks_and_still_checks_descendants() {
+    let w = ws();
+    let args = json!({"from": "src", "to": "lib"});
+    for i in 0..MOVE_COUNT_ENTRIES {
+        fs::create_dir(w.proj.join(format!("src/dir{i}"))).unwrap();
+    }
+    let broad = plan(&w.folders(), "move", &args).unwrap();
+    assert!(broad.broad_move());
+    fs::create_dir(w.proj.join("src/dir0/.git")).unwrap();
+    assert!(apply(&broad, &w.folders(), &w.ctx()).steps.is_empty());
+    assert!(!w.proj.join("lib").exists());
+}
+
+#[test]
 fn create_folder_and_its_undo() {
     let w = ws();
     w.run("create_folder", json!({ "path": "a/b" })).unwrap();

@@ -41,6 +41,8 @@ pub const CHANGE_MAX_BYTES: u64 = 2 * 1024 * 1024;
 pub const MOVE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// The most folders one call creates on the way to a new file or folder.
 pub const MAX_NEW_FOLDERS: usize = 8;
+const AUTO_MOVE_FILE_LIMIT: usize = 20;
+const MOVE_COUNT_ENTRIES: usize = 256;
 pub fn is_write_tool(name: &str) -> bool {
     WRITE_TOOLS.contains(&name)
 }
@@ -133,7 +135,7 @@ enum Action {
         to: NewPlace,
         dir: bool,
         file_hash: Option<String>,
-        files: usize,
+        files: Option<usize>,
     },
 }
 
@@ -158,7 +160,7 @@ pub struct Plan {
 
 impl Plan {
     pub fn broad_move(&self) -> bool {
-        matches!(self.action, Action::Move { files: 21.., .. })
+        matches!(self.action, Action::Move { files, .. } if move_needs_broad_approval(files))
     }
 
     /// The change as the ask card, the chip and the request record show it.
@@ -766,14 +768,14 @@ fn plan_delete(folders: &[String], args: &Map<String, Value>) -> Result<Plan, St
 
 // A bounded walk of the actual subtree, including hidden names. Never move a
 // subtree whose descendants cannot all be checked against the hard floor.
-fn move_file_count(place: &Allowed) -> Result<usize, String> {
+fn move_file_count(place: &Allowed) -> Result<Option<usize>, String> {
     const MAX_ENTRIES: usize = 12_000;
     const MAX_DEPTH: usize = 64;
     fn walk(
         place: &Allowed,
         depth: usize,
         entries: &mut usize,
-        files: &mut usize,
+        files: &mut Option<usize>,
     ) -> Result<(), String> {
         let read_error = |e: std::io::Error| {
             format!("Could not check {} before moving: {e}", place.abs.display())
@@ -782,6 +784,10 @@ fn move_file_count(place: &Allowed) -> Result<usize, String> {
             *entries += 1;
             if *entries > MAX_ENTRIES || depth >= MAX_DEPTH {
                 return Err("The folder is too large to check safely before moving. Move smaller groups of files.".into());
+            }
+            // The safety walk continues even when the approval count reaches its bound.
+            if *entries > MOVE_COUNT_ENTRIES {
+                *files = None;
             }
             let child = Allowed {
                 abs: entry.map_err(read_error)?.path(),
@@ -795,15 +801,19 @@ fn move_file_count(place: &Allowed) -> Result<usize, String> {
                     "Refused: {} is a hard link, so it cannot be moved.",
                     child.abs.display()
                 ));
-            } else {
+            } else if let Some(files) = files {
                 *files += 1;
             }
         }
         Ok(())
     }
-    let mut files = 0;
+    let mut files = Some(0);
     walk(place, 0, &mut 0, &mut files)?;
     Ok(files)
+}
+
+fn move_needs_broad_approval(files: Option<usize>) -> bool {
+    files.is_none_or(|count| count > AUTO_MOVE_FILE_LIMIT)
 }
 
 fn plan_move(folders: &[String], args: &Map<String, Value>) -> Result<Plan, String> {
@@ -838,7 +848,11 @@ fn plan_move(folders: &[String], args: &Map<String, Value>) -> Result<Plan, Stri
     } else {
         Some(hash_of(&from, MOVE_MAX_BYTES)?)
     };
-    let files = if dir { move_file_count(&from)? } else { 1 };
+    let files = if dir {
+        move_file_count(&from)?
+    } else {
+        Some(1)
+    };
     let (path, dest) = (from.abs.display().to_string(), to.abs.display().to_string());
     Ok(Plan {
         tool: "move".into(),
@@ -1230,7 +1244,7 @@ fn apply_move(
         }
         if dir {
             let files = move_file_count(&from)?;
-            if files > 20 && !plan.broad_move() {
+            if move_needs_broad_approval(files) && !plan.broad_move() {
                 return Err(changed_meanwhile(&from.abs));
             }
         } else {

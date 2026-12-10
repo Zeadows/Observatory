@@ -513,7 +513,9 @@ pub fn planned_change_verdict(mut verdict: Verdict, mode: Mode, broad_move: bool
     if verdict.decision == Decision::Allow && mode == Mode::Auto && broad_move {
         verdict.decision = Decision::Ask;
         verdict.rule = "autoBroadMove";
-        verdict.reason = "Auto asks before moving more than 20 files.".into();
+        verdict.reason =
+            "Auto asks before moving more than 20 files or a folder with an uncertain file count."
+                .into();
     }
     verdict
 }
