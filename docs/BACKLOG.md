@@ -28,6 +28,8 @@ where it came from. Move an item out when a stage takes it on; delete it when it
   option or a lazy, sandboxed load.
 - **Web search (D18) and MCP (D20):** open questions in `docs/review/2026-12-09/decisions.md`;
   they become harness stage H8.
+- **Workflows tab (owner-approved, after H4 and sub-agents):** build and save big multi-step agent
+  jobs as connected boxes, like ComfyUI (the Ultracode idea).
 - **Agents from other tools (Claude Code, Codex, OpenCode as agents, ACP hosting):** after the
   harness plan (H0–H8).
 - **H1 follow-up:** when a reply is empty, use the answer the model left in its thinking. It
@@ -40,10 +42,6 @@ where it came from. Move an item out when a stage takes it on; delete it when it
   network-drive gap was also noted during the S9 work; its details still need writing down here.
 - **Bench:** the gemma4 and llama tool profiles are unit-tested only; there is no Qwen4 coding run
   with H1; the results path in `bench/bench.py` is specific to this PC.
-
-- **Flaky Windows CI test:** `observatory-chats` `killing_the_process_mid_save_never_damages_a_chat`
-  sometimes fails on a slow runner with "the child never saved". Rerun passed (CI 48537638259).
-  Make its timing robust.
 
 ## Review lows (not fixed, low risk)
 

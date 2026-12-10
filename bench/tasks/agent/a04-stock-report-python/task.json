@@ -1,0 +1,20 @@
+{
+  "id": "a04-stock-report-python",
+  "suite": "agent",
+  "prompt": "Plan the work before editing. Add --below N to the stock report across cli.py, stock.py and render.py. The CLI should accept a nonnegative integer and pass it to select_rows(rows, below=None) and render(rows, below=None). Keep only rows with a quantity strictly below N, preserving input order. In filtered mode render a first line 'Stock below N:' and print '(none)' on its own line when no rows match. The old output must stay byte-for-byte identical when the flag is absent. Reject negative input with a CLI error. Run the tests and fix any failures. Work only in this project. Keep the supplied tests unchanged. Run: python -m pytest -q",
+  "timeout_secs": 420,
+  "writes": true,
+  "check": {
+    "command": [
+      "python",
+      "-m",
+      "pytest",
+      "-q",
+      "-p",
+      "no:cacheprovider"
+    ],
+    "protected": [
+      "tests/test_stock.py"
+    ]
+  }
+}

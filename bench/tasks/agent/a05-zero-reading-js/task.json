@@ -1,0 +1,19 @@
+{
+  "id": "a05-zero-reading-js",
+  "suite": "agent",
+  "prompt": "A report drops valid zero readings. The first guess was that parseReading converts the string '0' to missing. Check that hypothesis by running the tests, follow the reading to the report, and fix the cause. Preserve zero and negative readings in input order and omit missing or invalid readings. Explain where the zero was lost and rerun the tests. Work only in this project. Keep the supplied tests unchanged. Run: node --test",
+  "timeout_secs": 420,
+  "writes": true,
+  "check": {
+    "command": [
+      "node",
+      "--test"
+    ],
+    "protected": [
+      "test/report.test.js"
+    ],
+    "answer_all": [
+      "filter"
+    ]
+  }
+}

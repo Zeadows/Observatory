@@ -1,0 +1,18 @@
+{
+  "id": "a06-tags-rust",
+  "suite": "agent",
+  "prompt": "Add a compact tag summary. Each token is trimmed and normalized to ASCII lowercase, empty tokens are omitted, and duplicate tags appear only once in first-seen order. Reuse normalize in src/parse.rs and render in src/render.rs, and expose summarize through src/lib.rs. Keep normalize public with signature fn normalize(raw: &str) -> Option<String>, and render public with signature fn render(tags: &[String]) -> String. Render as '[tag1, tag2]' or '[]'. Run the tests and resolve failures. Work only in this project. Keep the supplied tests unchanged. Run: cargo test --offline",
+  "timeout_secs": 480,
+  "writes": true,
+  "check": {
+    "command": [
+      "cargo",
+      "test",
+      "--offline",
+      "-q"
+    ],
+    "protected": [
+      "tests/tags.rs"
+    ]
+  }
+}
