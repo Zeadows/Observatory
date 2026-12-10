@@ -162,6 +162,30 @@ export function summaryRows(req) {
   const rounds = Array.isArray(req.rounds) ? req.rounds.length : 0;
   rows.push(['Requests', rounds === 1 ? '1 (no tools used)' : `${fmt(rounds)} (tools were used in between)`]);
   if (typeof req.totalMs === 'number') rows.push(['Total time', msText(req.totalMs)]);
+  rows.push(...toolUseRows(req.tools));
+  return rows;
+}
+
+const STOPPED = {
+  budget: 'the lookup limit was reached',
+  repeats: 'the same lookup was asked for again',
+  corrections: 'too many tool calls could not run',
+};
+const THINKING = { off: 'off', on: 'every step', plan: 'first step only' };
+
+/** H1: the tool profile, the corrections sent and why lookups stopped ([label, value] rows). */
+export function toolUseRows(tools) {
+  if (!tools || typeof tools !== 'object') return [];
+  const rows = [];
+  const overridden = Array.isArray(tools.overridden) && tools.overridden.length ? ' (changed by you)' : '';
+  rows.push(['Tool profile', `${tools.profile ?? '?'}${overridden} · thinking ${THINKING[tools.thinking] ?? tools.thinking ?? '?'}`
+    + ` · ${fmt(tools.budget ?? 0)} lookups per reply`]);
+  if (typeof tools.lookupsUsed === 'number') rows.push(['Lookups used', `${fmt(tools.lookupsUsed)} of ${fmt(tools.budget ?? 0)}`]);
+  const fixes = Array.isArray(tools.corrections) ? tools.corrections : [];
+  if (fixes.length) {
+    rows.push(['Corrections sent', fixes.map((c) => `${c.tool ?? '?'}: ${c.text ?? ''}`).join(' | ')]);
+  }
+  if (tools.stopped) rows.push(['Lookups stopped', STOPPED[tools.stopped] ?? tools.stopped]);
   return rows;
 }
 
@@ -203,6 +227,7 @@ export function roundView(r, i, total) {
   const lines = [];
   lines.push(offered.length ? `Tools offered: ${offered.join(', ')}` : 'No tools offered: the model had to answer.');
   if (r.extraMessages) lines.push(`Also sent: ${fmt(r.extraMessages)} message${r.extraMessages === 1 ? '' : 's'} from earlier lookups in this reply.`);
+  if (typeof r.think === 'boolean') lines.push(`Thinking for this request: ${r.think ? 'on' : 'off'}.`);
   const timing = [];
   if (typeof r.ms === 'number') timing.push(`took ${msText(r.ms)}`);
   if (typeof r.firstTokenMs === 'number') timing.push(`first token after ${msText(r.firstTokenMs)}`);
@@ -215,7 +240,11 @@ export function roundView(r, i, total) {
   }));
   const results = (r.results ?? []).map((x) => {
     const what = x.skill !== undefined ? `Skill ${x.skill}` : TOOL_LABEL[x.tool] || x.tool;
-    const status = x.status === 'loaded' || x.status === 'done' ? 'returned' : x.status === 'not run' ? 'not run (limit)' : 'refused';
+    const status = x.status === 'loaded' || x.status === 'done' ? 'returned'
+      : x.status === 'not run' ? 'not run (limit)'
+        // H1: the call didn't fit and the model was told how to fix it, or it repeated one.
+        : x.status === 'corrected' ? 'not run: corrected'
+          : x.status === 'repeat' ? 'not run: same call as before' : 'refused';
     return {
       line: `${what}: ${status} · ${charsText(x.chars ?? 0)}`,
       head: x.head ?? null,

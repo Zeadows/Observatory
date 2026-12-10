@@ -107,7 +107,8 @@ export function buildDevTab(panel, settings, { details }) {
   // ---- lookups per reply ---------------------------------------------------------------------
   const limitCard = card(panel, 'Lookups per reply');
   const limitRow = row(limitCard, 'Most lookups in one reply',
-    `Default: ${DEFAULT_MAX_LOOKUPS}. When the model reaches it, it is told to answer with what it has. From 1 to 50.`);
+    `Default: ${DEFAULT_MAX_LOOKUPS}. The most any model may use; each model's tool profile may use fewer (Generation › Tool use). `
+    + 'When the model reaches it, it is told to answer with what it has. From 1 to 50.');
   limitRow.row.classList.add('set-row-field');
   const limitInput = document.createElement('input');
   limitInput.type = 'number';
