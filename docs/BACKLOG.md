@@ -43,10 +43,6 @@ where it came from. Move an item out when a stage takes it on; delete it when it
 - **Bench:** the gemma4 and llama tool profiles are unit-tested only; there is no Qwen4 coding run
   with H1; the results path in `bench/bench.py` is specific to this PC.
 
-- **Flaky Windows CI test:** `observatory-chats` `killing_the_process_mid_save_never_damages_a_chat`
-  sometimes fails on a slow runner with "the child never saved". Rerun passed (CI 48537638259).
-  Make its timing robust.
-
 ## Review lows (not fixed, low risk)
 
 - **S10 pop-out Monitor:**
