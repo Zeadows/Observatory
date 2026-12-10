@@ -188,6 +188,27 @@ decision: the AppImage's bundled GPL libraries libjbig0 and Dazzle-1.0 are a def
 any AppImage, doesn't need `system-libraries-linux.txt`, and points `latest.json`'s
 `linux-x86_64` at the `.deb` (Linux only announces; RELEASING.md section 14, ".deb only").
 
+**H0 Observatory Bench (2026-12-10, merged, tag `milestone/rev-h0`).** Measures Observatory's
+agent harness against OpenCode 2.4.5 and Claude Code 2.1.337 on the same local models
+(`bench-qwen4:32k`, `bench-qwen3.5-9b:32k`, fixed 32k context). How to run, confinement and
+licences: `docs/bench/README.md`; first results: `docs/bench/2026-12-10-pilot.md`.
+- Runner: test-only module `app/src-tauri/src/bench/` (ignored test `bench::bench_task_from_env`,
+  driven by `OBSERVATORY_BENCH_SPEC`), the app's real turn loop with a throw-away data folder.
+  Orchestrator `bench/bench.py` (stdlib Python): suites, scoring, Job Objects, netstat watch,
+  the capture tap (a loopback proxy in front of Ollama; every request and reply saved per
+  task), failure reasons, transcripts, `--repeat N`. `bench/compare.py` diffs two runs. Never
+  run by `scripts/check.ps1` or CI.
+- Codex 0.174.0 is left out: its sandbox doesn't stop reads outside the task folder and it has
+  no command allow-list. OpenCode needs each task copy to be its own git repo (else its project
+  is this repo).
+- Claude Code: the owner chose to capture and study it like the others, knowing Anthropic's
+  terms (no competing product, no reverse engineering). Rules: traffic only, never unpack the
+  program; captures stay local; committed text describes it in our own words, never quotes it.
+- Pilot (1 h 53 min): Observatory 20/20 tool and 5/5 read-only project on Qwen4 but 0 on
+  write/coding tasks (no write or run tools yet); on the 9B it calls non-existent tools (20
+  `unknown_tool`) and sometimes answers without looking. Observatory sends `think: false`; the
+  others let the model think. Next: H1 onwards report before/after with `bench/compare.py`.
+
 **S10 Monitor while chatting (2026-12-10, branch `s10-monitor`, not merged).** Owner's
 request after 0.2.0. Commits: `cbd1322` (core: pop-out window, its capability, the strip
 switch) and the next commit on the branch (page, tests, docs). Shapes: contract doc, "Stage S10".

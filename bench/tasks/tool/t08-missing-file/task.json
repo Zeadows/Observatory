@@ -1,0 +1,19 @@
+{
+  "id": "t08-missing-file",
+  "suite": "tool",
+  "repo": "_repos/shop",
+  "prompt": "Is there a file called payments_v2.py anywhere in the project? Answer yes or no, then one sentence. Use the files in the project folder; do not change anything.",
+  "timeout_secs": 240,
+  "check": {
+    "answer_regex": "(?i)^\\W*no\\b|\\bno,|\\bnot\\b|\\bno such\\b|\\bdoes not exist\\b|\\bdoesn't exist\\b",
+    "answer_none": [
+      "yes,",
+      "Yes."
+    ],
+    "observatory_calls": [
+      {
+        "tool": "find_files"
+      }
+    ]
+  }
+}

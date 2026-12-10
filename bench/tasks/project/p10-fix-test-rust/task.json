@@ -1,0 +1,18 @@
+{
+  "id": "p10-fix-test-rust",
+  "suite": "project",
+  "prompt": "The tests in src/lib.rs fail. Fix the conversion so they pass, without changing the tests. Change the files in this project folder to do it. Do not change the tests. Run the tests with: cargo test",
+  "timeout_secs": 480,
+  "writes": true,
+  "check": {
+    "command": [
+      "cargo",
+      "test",
+      "--offline",
+      "-q"
+    ],
+    "protected_text": {
+      "src/lib.rs": "#[cfg(test)]"
+    }
+  }
+}

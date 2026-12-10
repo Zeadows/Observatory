@@ -1,0 +1,19 @@
+{
+  "id": "p01-explain-ratelimit",
+  "suite": "project",
+  "prompt": "Explain what src/ratelimit.py does: which rate-limiting algorithm it uses, how tokens come back, and what a request gets when none are left. Do not change anything.",
+  "timeout_secs": 300,
+  "writes": false,
+  "check": {
+    "answer_all": [
+      "token",
+      "429"
+    ],
+    "answer_any": [
+      "refill",
+      "refills",
+      "replenish",
+      "time"
+    ]
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "id": "t06-who-raises",
+  "suite": "tool",
+  "repo": "_repos/shop",
+  "prompt": "Which function raises InsufficientStock? Give the function's name. Use the files in the project folder; do not change anything.",
+  "timeout_secs": 240,
+  "check": {
+    "answer_all": [
+      "reserve_items"
+    ],
+    "observatory_calls": [
+      {
+        "tool": "search_text"
+      }
+    ]
+  }
+}

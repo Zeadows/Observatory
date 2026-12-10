@@ -1,0 +1,480 @@
+//! H0, the Observatory Bench: one bench task through the app's **real** turn loop, headless.
+//!
+//! The whole module is test-only (`#[cfg(test)]` in `main.rs`), so the shipped program never
+//! contains it. Its entry point is the ignored test [`bench_task_from_env`], which does nothing
+//! unless `OBSERVATORY_BENCH_SPEC` names a spec file. `bench/bench.py` writes that file and runs
+//! the test binary once per task; nothing in `scripts/check.ps1` or CI sets the variable.
+//!
+//! **The app's own code, unchanged:** the chat service is opened as `chat/bridge.rs` opens it
+//! ([`ChatService::open`] with the default [`StreamConfig`]), the starter skills are seeded as
+//! at start-up, Developer mode is turned on as Settings does it (`folder_add`, which runs the
+//! folder policy, then `mode: developer`), and the task is sent with
+//! [`ChatService::send_with_files`], the call the Send button makes. The request building, the
+//! tool loop, its caps, the permission engine and the four read-only tools are therefore the
+//! app's. Every setting not named in the spec keeps the app's default (lookups per reply,
+//! thinking off, no generation options; the bench models carry their own context size).
+//!
+//! **What differs from the app:** no window; no log file and a private event log; the data
+//! folder is a fresh throw-away one named by the spec, never the owner's (refused below); and
+//! no native confirmation, so nothing can be raised (the bench never needs to).
+//!
+//! **Measured per task:** the final answer, steps (requests to Ollama), tool calls, tool-format
+//! errors, tokens in and out, wall time, time to first token and peak VRAM (through
+//! `observatory_core::gpu`, the Monitor's own `nvidia-smi` reader).
+
+use crate::chat::service::ChatService;
+use crate::dev::tools as dev_tools;
+use crate::paths::AppPaths;
+use observatory_chats::SettingsStore;
+use observatory_core::gpu::GpuMonitor;
+use observatory_ollama::{OllamaClient, StreamConfig};
+use serde_json::{Map, Value, json};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+#[cfg(test)]
+mod tests;
+
+/// The environment variable naming the spec file (set only by `bench/bench.py`).
+pub const SPEC_ENV: &str = "OBSERVATORY_BENCH_SPEC";
+/// The real Ollama, as the app reaches it (there is no address override).
+pub const OLLAMA: ([u8; 4], u16) = ([127, 0, 0, 1], 11434);
+/// How long a stopped reply may take to save itself before the run gives up on it.
+const STOP_GRACE: Duration = Duration::from_secs(60);
+
+/// One task for the runner.
+#[derive(Clone, Debug)]
+pub struct Spec {
+    pub model: String,
+    pub prompt: String,
+    /// The task's throw-away copy, allowed as the one Developer-mode folder.
+    pub workspace: PathBuf,
+    /// A fresh, empty (or missing) data folder for this task.
+    pub data_dir: PathBuf,
+    /// Where the report is written.
+    pub out: PathBuf,
+    /// After this the reply is stopped, as the Stop button does.
+    pub timeout: Duration,
+    /// Lookups per reply; `None` keeps the app's default.
+    pub max_lookups: Option<u64>,
+    /// The port of the bench's capture proxy on 127.0.0.1 (it forwards to the real Ollama);
+    /// `None` talks to Ollama directly. Only a loopback port can be named here, and this
+    /// is test-only code: the app itself still has no address override.
+    pub ollama_port: Option<u16>,
+}
+
+impl Spec {
+    pub fn from_json(v: &Value) -> Result<Self, String> {
+        let text = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| format!("spec: `{k}` must be text"))
+        };
+        Ok(Self {
+            model: text("model")?,
+            prompt: text("prompt")?,
+            workspace: PathBuf::from(text("workspace")?),
+            data_dir: PathBuf::from(text("data_dir")?),
+            out: PathBuf::from(text("out")?),
+            timeout: Duration::from_secs(
+                v.get("timeout_secs").and_then(Value::as_u64).unwrap_or(300),
+            ),
+            max_lookups: v.get("max_lookups").and_then(Value::as_u64),
+            ollama_port: match v.get("ollama_port") {
+                None | Some(Value::Null) => None,
+                Some(p) => Some(
+                    p.as_u64()
+                        .and_then(|n| u16::try_from(n).ok())
+                        .filter(|n| *n != 0)
+                        .ok_or("spec: `ollama_port` must be a port number")?,
+                ),
+            },
+        })
+    }
+
+    /// Where the runner sends its Ollama requests: always 127.0.0.1.
+    pub fn ollama_addr(&self) -> SocketAddr {
+        SocketAddr::from((OLLAMA.0, self.ollama_port.unwrap_or(OLLAMA.1)))
+    }
+}
+
+/// The owner's real data folders (`%APPDATA%\com.zead.observatory`, Linux's
+/// `~/.local/share/com.zead.observatory`). A bench data folder may not be, contain or sit
+/// inside any of them.
+fn real_data_dirs() -> Vec<PathBuf> {
+    let id = "com.zead.observatory";
+    let mut out = Vec::new();
+    for var in ["APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME"] {
+        if let Some(base) = std::env::var_os(var) {
+            out.push(PathBuf::from(base).join(id));
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        out.push(PathBuf::from(home).join(".local").join("share").join(id));
+    }
+    out
+}
+
+/// Refuses a data folder that is, holds or sits inside the owner's, or that already has files.
+pub fn check_data_dir(dir: &Path, real: &[PathBuf]) -> Result<(), String> {
+    if !dir.is_absolute() {
+        return Err("the bench data folder must be a full path".to_owned());
+    }
+    let dir_n = crate::dev::policy::norm(dir);
+    for r in real {
+        let r = crate::dev::policy::norm(r);
+        if crate::dev::policy::is_within(&dir_n, &r) || crate::dev::policy::is_within(&r, &dir_n) {
+            return Err(format!(
+                "refused: {} is the app's real data folder or overlaps it",
+                dir.display()
+            ));
+        }
+    }
+    if let Ok(mut entries) = std::fs::read_dir(dir)
+        && entries.next().is_some()
+    {
+        return Err(format!(
+            "refused: the bench data folder {} is not empty (each task gets a fresh one)",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Runs one task against the Ollama at `addr` and returns its report. `gpu` samples VRAM.
+pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
+    check_data_dir(&spec.data_dir, &real_data_dirs())?;
+    std::fs::create_dir_all(&spec.data_dir)
+        .map_err(|e| format!("could not make the data folder: {e}"))?;
+    let paths = AppPaths::under(&spec.data_dir);
+    let settings =
+        Arc::new(SettingsStore::open(&paths.data).map_err(|e| format!("settings: {e}"))?);
+    let client = OllamaClient::new(addr).map_err(|e| e.to_string())?;
+    // As `chat/bridge.rs` (without the window's logger, picker and confirmer).
+    let service = Arc::new(ChatService::open(
+        &paths,
+        Arc::clone(&settings),
+        client,
+        StreamConfig::default(),
+    )?);
+    // As start-up: the starter skills, so `load_skill` is offered as in the app.
+    crate::skills::store::seed_starters(&paths.skills)
+        .map_err(|e| format!("starter skills: {e}"))?;
+    // As Settings › Developer mode: the folder through the folder policy, then the mode.
+    let folder = spec.workspace.to_string_lossy().into_owned();
+    crate::dev::service::folder_add(&settings, &json!({ "path": folder }))
+        .map_err(|e| format!("the task folder was refused by the folder policy: {e}"))?;
+    settings
+        .update(|s| {
+            s.set("mode", "developer");
+            if let Some(n) = spec.max_lookups {
+                s.set("maxLookups", n);
+            }
+        })
+        .map_err(|e| format!("settings: {e}"))?;
+
+    let sampler = gpu.then(VramSampler::start);
+    let started = Instant::now();
+    let first_output = Arc::new(AtomicU64::new(0));
+    let (tx, rx) = mpsc::channel::<Value>();
+    let seen_first = Arc::clone(&first_output);
+    let sink = Box::new(move |event: Value| {
+        let kind = event
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if matches!(kind, "text_delta" | "reasoning_delta")
+            && seen_first.load(Ordering::SeqCst) == 0
+        {
+            let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            seen_first.store(ms.max(1), Ordering::SeqCst);
+        }
+        let _ = tx.send(event);
+    });
+    let start = service.send_with_files(None, &spec.prompt, &spec.model, &[], sink)?;
+    let chat_id = start
+        .pointer("/chat/id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+
+    let mut timed_out = false;
+    let mut deadline = started + spec.timeout;
+    let saved = loop {
+        let now = Instant::now();
+        if now >= deadline {
+            if timed_out {
+                return Err("the reply did not save itself after Stop".to_owned());
+            }
+            timed_out = true;
+            service.stop(&chat_id);
+            deadline = now + STOP_GRACE;
+        }
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(e) if matches!(e["type"].as_str(), Some("saved" | "save_failed")) => break e,
+            Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("the reply ended without saving".to_owned());
+            }
+        }
+    };
+    let wall_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let vram = sampler.map(VramSampler::finish);
+    let mut report = report_of(&saved["message"]);
+    let o = report.as_object_mut().expect("an object");
+    o.insert("model".into(), Value::from(spec.model.clone()));
+    o.insert("wall_ms".into(), Value::from(wall_ms));
+    o.insert("timed_out".into(), Value::Bool(timed_out));
+    let first = first_output.load(Ordering::SeqCst);
+    o.insert(
+        "first_output_ms".into(),
+        if first == 0 {
+            Value::Null
+        } else {
+            Value::from(first)
+        },
+    );
+    o.insert(
+        "save_failed".into(),
+        Value::Bool(saved["type"] == "save_failed"),
+    );
+    let (peak, total) = vram.unwrap_or((None, None));
+    o.insert("vram_peak_mib".into(), json!(peak));
+    o.insert("vram_total_mib".into(), json!(total));
+    o.insert(
+        "vram_source".into(),
+        Value::from(if gpu {
+            observatory_core::gpu::GPU_SOURCE
+        } else {
+            "off"
+        }),
+    );
+    Ok(report)
+}
+
+/// The report for one saved reply: the answer, the steps and calls, the format errors and the
+/// token counts, read from the reply's own request record ("What was sent").
+pub fn report_of(message: &Value) -> Value {
+    let rounds = message
+        .pointer("/request/rounds")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let schemas = schemas();
+    let mut calls = Vec::new();
+    let mut kinds: Map<String, Value> = Map::new();
+    let bump = |kinds: &mut Map<String, Value>, k: &str| {
+        let n = kinds.get(k).and_then(Value::as_u64).unwrap_or(0);
+        kinds.insert(k.to_owned(), Value::from(n + 1));
+    };
+    let mut tokens_in = 0u64;
+    let mut tokens_out = 0u64;
+    for (i, r) in rounds.iter().enumerate() {
+        tokens_in += r["promptTokens"].as_u64().unwrap_or(0);
+        tokens_out += r["outputTokens"].as_u64().unwrap_or(0);
+        let offered: Vec<&str> = r["toolsOffered"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        // One result per call, in order; a "dropped calls" line is not a call's.
+        let mut results = r["results"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter(|x| x["tool"] != "(tool calls)")
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+            .into_iter();
+        for c in r["toolCalls"].as_array().map_or(&[][..], Vec::as_slice) {
+            let name = c["name"].as_str().unwrap_or_default();
+            let fault = call_fault(name, &c["args"], &offered, &schemas);
+            if let Some(k) = fault {
+                bump(&mut kinds, k);
+            }
+            let result = results.next().unwrap_or(Value::Null);
+            calls.push(json!({
+                "round": i,
+                "name": name,
+                "args": c["args"],
+                "format_error": fault,
+                "status": result.get("status"),
+                "result_head": result.get("head"),
+            }));
+        }
+    }
+    // A tool call Ollama itself could not read fails the request.
+    let error = message["error"].as_str();
+    if let Some(e) = error {
+        let lower = e.to_ascii_lowercase();
+        // Ollama's own words when it can't parse a call: "tool call", or (Qwen's XML-style
+        // calls) an "XML syntax error".
+        if lower.contains("tool call")
+            || lower.contains("tool_call")
+            || lower.contains("xml syntax error")
+        {
+            bump(&mut kinds, "unparsed_tool_call");
+        }
+    }
+    let format_errors: u64 = kinds.values().filter_map(Value::as_u64).sum();
+    json!({
+        "answer": message["content"].as_str().unwrap_or_default(),
+        "thinking_chars": message["thinking"].as_str().map_or(0, |t| t.chars().count()),
+        "stopped": message["stopped"].as_bool().unwrap_or(false),
+        "error": error,
+        "error_kind": message.get("errorKind"),
+        "steps": rounds.len(),
+        "tool_calls": calls.len(),
+        "calls": calls,
+        "format_errors": format_errors,
+        "format_error_kinds": kinds,
+        "tokens_in": tokens_in,
+        "tokens_out": tokens_out,
+        "ttft_ms": rounds.first().and_then(|r| r["firstTokenMs"].as_u64()),
+        "load_ms": rounds.first().and_then(|r| r["loadMs"].as_u64()),
+        "lookups": message.get("lookups"),
+        "mode": message.pointer("/request/mode"),
+        // What was sent, as the app records it: the generation options and the thinking switch
+        // (null when the model cannot think), for the report's fairness section.
+        "sent": json!({
+            "options": message.pointer("/request/options"),
+            "think": message.pointer("/request/think"),
+        }),
+        // The whole transcript, for reading failures: the system prompt, every round's calls
+        // and result starts, the tool results sent back (`extra`) and the lookups' outputs.
+        "transcript": message.get("request"),
+        "rounds": rounds,
+    })
+}
+
+/// The four tools' parameter schemas, from the definitions the app offers.
+fn schemas() -> Vec<(String, Value)> {
+    dev_tools::tool_definitions()
+        .into_iter()
+        .filter_map(|t| {
+            let name = t.pointer("/function/name")?.as_str()?.to_owned();
+            Some((name, t.pointer("/function/parameters")?.clone()))
+        })
+        .collect()
+}
+
+/// Why a recorded call is malformed, or `None`: a tool that was not offered, arguments that
+/// are not a JSON object, arguments cut for size, a required argument missing or blank, or an
+/// argument of the wrong type. A call that is well formed but finds nothing is not a format
+/// error.
+pub fn call_fault(
+    name: &str,
+    args: &Value,
+    offered: &[&str],
+    schemas: &[(String, Value)],
+) -> Option<&'static str> {
+    if !offered.contains(&name) {
+        return Some("unknown_tool");
+    }
+    let parsed = match args {
+        Value::Null => json!({}),
+        Value::String(s) => match serde_json::from_str::<Value>(s) {
+            Ok(v @ Value::Object(_)) => v,
+            _ => return Some("bad_json"),
+        },
+        Value::Object(_) => args.clone(),
+        _ => return Some("bad_json"),
+    };
+    if parsed.get("note").is_some() && parsed.as_object().is_some_and(|o| o.len() == 1) {
+        return Some("oversized_arguments");
+    }
+    let Some((_, schema)) = schemas.iter().find(|(n, _)| n == name) else {
+        return None; // load_skill: its name list is checked by the skills session
+    };
+    for req in schema["required"].as_array().map_or(&[][..], Vec::as_slice) {
+        let key = req.as_str().unwrap_or_default();
+        match parsed.get(key) {
+            None | Some(Value::Null) => return Some("missing_argument"),
+            Some(Value::String(s)) if s.trim().is_empty() => return Some("missing_argument"),
+            _ => {}
+        }
+    }
+    let props = schema["properties"].as_object();
+    for (key, value) in parsed.as_object().into_iter().flatten() {
+        let Some(kind) = props
+            .and_then(|p| p.get(key))
+            .and_then(|p| p["type"].as_str())
+        else {
+            continue; // extra keys are ignored by the tools
+        };
+        let fits = match kind {
+            "string" => value.is_string(),
+            "integer" => value.is_i64() || value.is_u64(),
+            _ => true,
+        };
+        if !fits && !value.is_null() {
+            return Some("wrong_type");
+        }
+    }
+    None
+}
+
+/// Samples VRAM in use through the Monitor's reader while a task runs.
+struct VramSampler {
+    stop: Arc<AtomicBool>,
+    worker: std::thread::JoinHandle<(Option<u64>, Option<u64>)>,
+}
+
+impl VramSampler {
+    fn start() -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let worker = std::thread::spawn(move || {
+            let monitor = GpuMonitor::start();
+            let reader = monitor.reader();
+            let (mut peak, mut total) = (None::<u64>, None::<u64>);
+            loop {
+                if let Some(r) = reader.latest(Instant::now()) {
+                    let mib = |b: u64| b / (1024 * 1024);
+                    if let Some(used) = r.memory_used_bytes.map(mib) {
+                        peak = Some(peak.map_or(used, |p| p.max(used)));
+                    }
+                    total = r.memory_total_bytes.map(mib).or(total);
+                }
+                if flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            drop(monitor);
+            (peak, total)
+        });
+        Self { stop, worker }
+    }
+
+    fn finish(self) -> (Option<u64>, Option<u64>) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.worker.join().unwrap_or((None, None))
+    }
+}
+
+/// The bench's entry point: one task from the spec file named by `OBSERVATORY_BENCH_SPEC`,
+/// against the real Ollama. Without the variable it does nothing, so `cargo test -- --ignored`
+/// never reaches Ollama through it.
+#[test]
+#[ignore = "H0 bench: run by bench/bench.py with OBSERVATORY_BENCH_SPEC"]
+fn bench_task_from_env() {
+    let Some(path) = std::env::var_os(SPEC_ENV) else {
+        eprintln!("{SPEC_ENV} is not set: nothing to run");
+        return;
+    };
+    let text = std::fs::read_to_string(&path).expect("the spec file");
+    let value: Value = serde_json::from_str(&text).expect("the spec is JSON");
+    let spec = Spec::from_json(&value).expect("a valid spec");
+    let report = match run(&spec, spec.ollama_addr(), true) {
+        Ok(r) => r,
+        Err(e) => json!({ "runner_error": e }),
+    };
+    let body = serde_json::to_string_pretty(&report).expect("JSON");
+    std::fs::write(&spec.out, body).expect("the report is written");
+}

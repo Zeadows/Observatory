@@ -32,6 +32,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod applog;
+// H0: the bench runner (test-only; run by bench/bench.py, never by the gate).
+#[cfg(test)]
+mod bench;
 mod bridge_util;
 mod chat;
 mod data;

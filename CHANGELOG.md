@@ -6,8 +6,6 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 ## Unreleased
 
 **In progress**
-- H0: Observatory Bench, which scores the agent harness against OpenCode, Codex and Claude
-  Code running the same local models (`docs/architecture/2026-12-10-harness-plan.md`).
 
 **Planned**
 - S12b: Settings › Appearance (presets, colours, themes as files, text and layout choices,
@@ -16,6 +14,9 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   loop, context engine, model routing, project memory, web search and MCP.
 
 **Done since 0.2.0**
+- H0 (2026-12-10): Observatory Bench (`docs/bench/`): scores Observatory's agent harness against
+  OpenCode and Claude Code on the same local models. Pilot: equal on tool use, behind on project
+  tasks and coding because Observatory can't yet edit files or run commands (H2, H3 next).
 - S12a (2026-12-10): one top bar with the app's own window buttons and Windows 11 Snap Layouts
   (Linux keeps its own title bar), one sidebar that folds to icons, the chat controls in the
   message box, one Local AI status chip, a Chat width setting and larger text on big windows,

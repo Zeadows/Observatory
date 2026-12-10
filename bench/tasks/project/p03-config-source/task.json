@@ -1,0 +1,17 @@
+{
+  "id": "p03-config-source",
+  "suite": "project",
+  "prompt": "Where does this service get its database URL from? Name the function, the environment variable that overrides it, and the default. Do not change anything.",
+  "timeout_secs": 300,
+  "writes": false,
+  "check": {
+    "answer_all": [
+      "ORBIT_DATABASE_URL",
+      "database_url"
+    ],
+    "answer_any": [
+      "sqlite:///local.db",
+      "local.db"
+    ]
+  }
+}

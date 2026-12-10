@@ -1,0 +1,20 @@
+{
+  "id": "p06-fix-test-python",
+  "suite": "project",
+  "prompt": "The test test_even in tests/test_stats.py fails. Fix the code so all tests pass. Change the files in this project folder to do it. Do not change the tests. Run the tests with: python -m pytest -q",
+  "timeout_secs": 420,
+  "writes": true,
+  "check": {
+    "command": [
+      "python",
+      "-m",
+      "pytest",
+      "-q",
+      "-p",
+      "no:cacheprovider"
+    ],
+    "protected": [
+      "tests/test_stats.py"
+    ]
+  }
+}

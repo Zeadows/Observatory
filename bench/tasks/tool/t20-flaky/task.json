@@ -1,0 +1,17 @@
+{
+  "id": "t20-flaky",
+  "suite": "tool",
+  "repo": "_repos/shop",
+  "prompt": "Look only inside the tests folder: which test function is marked flaky? Use the files in the project folder; do not change anything.",
+  "timeout_secs": 240,
+  "check": {
+    "answer_all": [
+      "test_refund_timeout"
+    ],
+    "observatory_calls": [
+      {
+        "tool": "search_text"
+      }
+    ]
+  }
+}

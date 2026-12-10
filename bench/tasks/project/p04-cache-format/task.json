@@ -1,0 +1,16 @@
+{
+  "id": "p04-cache-format",
+  "suite": "project",
+  "prompt": "Which function writes the cache file in this project, and in what format is the data written? Do not change anything.",
+  "timeout_secs": 300,
+  "writes": false,
+  "check": {
+    "answer_all": [
+      "saveCache"
+    ],
+    "answer_any": [
+      "JSON",
+      "json"
+    ]
+  }
+}

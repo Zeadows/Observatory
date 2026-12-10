@@ -1,0 +1,18 @@
+{
+  "id": "t07-count-imports",
+  "suite": "tool",
+  "repo": "_repos/shop",
+  "prompt": "How many Python files under src/ import the logging module? Answer with the number. Use the files in the project folder; do not change anything.",
+  "timeout_secs": 240,
+  "check": {
+    "answer_regex": "\\b(3|three)\\b",
+    "observatory_calls": [
+      {
+        "tool": "search_text",
+        "args": {
+          "query": "*logging*"
+        }
+      }
+    ]
+  }
+}
