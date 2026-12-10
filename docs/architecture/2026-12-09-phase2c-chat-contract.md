@@ -1650,16 +1650,18 @@ can be undone. Branch `h2-edits`.
 
 - `run_command { program, args, cwd }` takes an executable name from PATH, a JSON list of
   argument strings, and a working folder. Offered in Developer mode with the Coding profile.
-  The runner uses an absolute resolved executable path, with no implicit shell. On Windows it
-  runs native `.exe` programs. Rust resolves the starting folder with the file tools' rules,
+  Use `.` for the project root. The runner uses an absolute PATH entry, with no implicit shell.
+  It keeps the entry name for tools that dispatch by that name, such as Rustup's `cargo` shim,
+  and checks its resolved target again before launch. On Windows it runs native `.exe` programs.
+  Rust resolves the starting folder with the file tools' rules,
   opens and checks its handle, and checks the folder again immediately before spawn. The check
   governs where the program starts. Programs can access other files with the account's permissions.
-- Commands ask by default. The ask card shows the executable, arguments, working folder,
+- Commands ask by default. The ask card shows the executable, its target if different, arguments, working folder,
   project and environment names. It accepts Deny or Allow once. Saved deny and ask rules take
   precedence. Session approvals and saved lookup or edit approvals cannot authorize a command.
 - `permission_command_rules { expected, rules }` updates the Settings › Developer allow-list.
   Each rule has `project`, `executable`, and `argPrefix`. Matching uses the selected workspace
-  root, the resolved executable and a prefix of whole arguments. Additional arguments are
+  root, the absolute PATH entry and a prefix of whole arguments. Additional arguments are
   permitted. The command runs the executable currently at that path. Adding or editing one rule
   requires native confirmation. Removing rules or clearing the list takes effect immediately.
   Backup restore treats adding a rule as a permission raise.
@@ -1689,8 +1691,9 @@ can be undone. Branch `h2-edits`.
   `running` and `done` or `refused`. Command steps have a `command` object with the program,
   executable, arguments, project, working folder, environment names, status, duration, exit
   code, output streams and truncation. The reply groups these steps in a collapsed row.
-- Each command's permission decision and short result are in the request round, and
+- Each command's permission decision and result preview are in the request round, and
   `request.commands` keeps the full capped output for commands in the reply budget. What was
-  sent opens the command details. The model receives the exit code, recent stderr and stdout
-  and a marker when more output is available. Developer guidance tells the model to run the
-  project's tests after editing, fix failures, and rerun.
+  sent opens the command details. The model receives the exit code and up to 2,400 UTF-16
+  units of diagnostic and recent output across stderr and stdout, plus labels and a marker
+  when output was shortened. A lone stream gets the entire excerpt budget. Developer
+  guidance tells the model to run the project's tests after editing, fix failures, and rerun.

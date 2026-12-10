@@ -1,5 +1,5 @@
 use super::{Plan, checked_folder};
-use crate::chat::service::toolcheck;
+use crate::{chat::service::js_len, dev::tools::js_slice};
 use observatory_ollama::CancelToken;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -61,35 +61,81 @@ fn model_output(
         code.map_or_else(|| "none".to_owned(), |n| n.to_string())
     );
     if let Some(error) = error {
-        out.push_str(&format!("\n{}", super::super::tools::js_slice(error, 100)));
+        out.push_str(&format!("\n{}", js_slice(error, 300)));
     }
-    for (name, data) in [("stderr", stderr), ("stdout", stdout)] {
-        let data = data.trim_end();
+    let stderr = stderr.trim_end();
+    let stdout = stdout.trim_end();
+    // Give a lone stream the whole budget. Tests often write their diagnostics to stdout.
+    const STREAM_BUDGET: usize = 1200;
+    let stderr_cap = (2 * STREAM_BUDGET) - js_len(stdout).min(STREAM_BUDGET);
+    let stdout_cap = (2 * STREAM_BUDGET) - js_len(stderr).min(STREAM_BUDGET);
+    let mut omitted = cut;
+    for (name, data, cap) in [
+        ("stderr", stderr, stderr_cap),
+        ("stdout", stdout, stdout_cap),
+    ] {
         if data.is_empty() {
             continue;
         }
-        let tail: String = data
-            .chars()
+        let len = js_len(data);
+        if len <= cap {
+            out.push_str(&format!("\n{name}:\n{data}"));
+            continue;
+        }
+        omitted = true;
+        let mut tail_units = 0;
+        let tail_start = data
+            .char_indices()
             .rev()
-            .take(100)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        out.push_str(&format!("\n{name} (last): {tail}"));
-        if tail != data {
+            .find_map(|(i, c)| {
+                tail_units += c.len_utf16();
+                (tail_units > cap * 2 / 3).then_some(i + c.len_utf8())
+            })
+            .unwrap_or(0);
+        let (earlier, tail) = data.split_at(tail_start);
+        // Keep the tail, plus earlier diagnostic lines when the summary alone lacks detail.
+        out.push_str(&format!("\n{name} (last):\n{tail}"));
+        let diagnostic = earlier.lines().find(|line| {
+            let line = line.trim_start().to_ascii_lowercase();
+            ["error", "fail", "e ", "panic", "traceback"]
+                .iter()
+                .any(|prefix| line.starts_with(prefix))
+        });
+        if let Some(line) = diagnostic {
             out.push_str(&format!(
-                "\n{name} (earlier): {}",
-                super::super::tools::js_slice(data, 70)
+                "\n{name} (earlier diagnostic):\n{}",
+                js_slice(line, cap / 3)
             ));
         }
     }
-    if cut || stdout.chars().count() > 100 || stderr.chars().count() > 100 {
-        const MARKER: &str = "\nMore output is available on the reply.";
-        let short = super::super::tools::js_slice(&out, toolcheck::CORRECTION_MAX - MARKER.len());
-        return format!("{short}{MARKER}");
+    if omitted {
+        out.push_str("\nOutput was shortened. The reply shows the captured output.");
     }
-    toolcheck::bounded(out)
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summary_keeps_diagnostics_and_tail_within_a_separate_model_budget() {
+        let stderr = format!(
+            "error[E0308]: mismatched types\n{}",
+            "build output\n".repeat(300)
+        );
+        let stdout = format!(
+            "{}E       AssertionError: expected '11 digits must start with 1'\n1 failed, 20 passed\n",
+            "pytest output\n".repeat(300)
+        );
+        let summary = model_output(Some(1), "exited", None, &stdout, &stderr, false);
+        assert!(summary.starts_with("Exit code: 1"));
+        assert!(summary.contains("error[E0308]: mismatched types"));
+        assert!(summary.contains("expected '11 digits must start with 1'"));
+        assert!(summary.contains("1 failed, 20 passed"));
+        assert!(summary.contains("Output was shortened"));
+        assert!(js_len(&summary) < 2600);
+    }
 }
 
 pub fn run(plan: &Plan, limits: &Value, cancel: &CancelToken) -> Output {
@@ -183,6 +229,9 @@ pub fn run(plan: &Plan, limits: &Value, cancel: &CancelToken) -> Output {
 
 fn launch(plan: &Plan, cancel: &CancelToken) -> Result<(Child, platform::Tree), String> {
     let folder = checked_folder(&plan.place)?;
+    if plan.executable.canonicalize().ok().as_ref() != Some(&plan.target) {
+        return Err("The executable path changed before launch.".into());
+    }
     let mut cmd = Command::new(&plan.executable);
     cmd.args(&plan.args)
         .env_clear()

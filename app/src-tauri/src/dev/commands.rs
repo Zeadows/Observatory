@@ -61,13 +61,13 @@ pub fn definition() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": "Run a program from PATH and get its exit code and output. Use the project's working folder.",
+            "description": "Run a program from PATH without a shell and get its exit code and output.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "program": {"type": "string", "description": "Executable name, e.g. cargo"},
-                    "args": {"type": "array", "items": {"type": "string"}, "description": "Separate arguments, e.g. [\"test\"]"},
-                    "cwd": {"type": "string", "description": "Working folder in the workspace"}
+                    "program": {"type": "string", "description": "Executable name only, e.g. cargo"},
+                    "args": {"type": "array", "items": {"type": "string"}, "description": "Separate arguments without the executable name, e.g. [\"test\", \"--offline\"]"},
+                    "cwd": {"type": "string", "description": "Use \".\" for the project root, or give a folder inside the workspace"}
                 },
                 "required": ["program", "args", "cwd"]
             }
@@ -150,7 +150,13 @@ fn resolve_program(program: &str, path: &OsStr) -> Result<PathBuf, String> {
                 .to_str()
                 .is_some_and(|p| p.len() <= 1200 && !p.chars().any(char::is_control))
         {
-            return Ok(real);
+            // Resolve the PATH directory, but preserve the entry name. Multicall tools such
+            // as rustup dispatch using argv[0] (cargo.exe is often a link to rustup.exe).
+            let entry = dir
+                .canonicalize()
+                .map_err(|e| format!("Could not resolve PATH directory: {e}"))?
+                .join(&program);
+            return Ok(entry);
         }
     }
     Err(format!("Program {program} was not found on PATH."))
@@ -176,6 +182,7 @@ fn checked_folder(place: &Allowed) -> Result<Opened, String> {
 pub struct Plan {
     pub program: String,
     pub executable: PathBuf,
+    target: PathBuf,
     pub args: Vec<String>,
     pub place: Allowed,
     env: Vec<(&'static str, OsString)>,
@@ -214,9 +221,13 @@ impl Plan {
             .find(|(k, _)| *k == "PATH")
             .ok_or("PATH is unavailable.")?;
         let executable = resolve_program(program, &path.1)?;
+        let target = executable
+            .canonicalize()
+            .map_err(|e| format!("Could not resolve the executable: {e}"))?;
         Ok(Self {
             program: program.to_owned(),
             executable,
+            target,
             args: args_list,
             place,
             env,
@@ -225,7 +236,7 @@ impl Plan {
 
     pub fn details(&self) -> Value {
         json!({
-            "program": self.program, "executable": self.executable, "args": self.args,
+            "program": self.program, "executable": self.executable, "target": self.target, "args": self.args,
             "cwd": self.place.abs, "project": self.place.root,
             "environment": self.env.iter().map(|(name, _)| name).collect::<Vec<_>>()
         })
@@ -265,6 +276,7 @@ impl Rule {
             && policy::key(Path::new(&self.project)) == policy::key(&plan.place.root)
             && plan.args.starts_with(&self.arg_prefix)
             && !is_shell(path)
+            && !is_shell(&plan.target)
             && !is_shell(Path::new(&plan.program))
     }
 }
@@ -340,7 +352,11 @@ pub fn resolve_rule(rule: &Rule, folders: &[String]) -> Result<(), String> {
         return Err("Choose a workspace folder as the project.".into());
     }
     let exe = Path::new(&rule.executable);
-    if !exe.is_file() || exe.canonicalize().ok().as_deref() != Some(exe) {
+    let canonical_parent = exe.parent().and_then(|p| p.canonicalize().ok());
+    if !exe.is_file()
+        || canonical_parent.as_deref() != exe.parent()
+        || exe.canonicalize().map_or(true, |path| is_shell(&path))
+    {
         return Err("Use the resolved executable path shown on the command card.".into());
     }
     Ok(())

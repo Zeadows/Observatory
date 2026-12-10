@@ -258,7 +258,8 @@ pub fn developer_lines(setup: &Setup) -> String {
         );
         lines.push(
             "Change only what the task needs. After editing, run the project's tests with run_command. \
-             Pass the program and each argument separately. Fix failures and rerun the tests. \
+             For example, cargo test --offline is {\"program\":\"cargo\",\"args\":[\"test\",\"--offline\"],\"cwd\":\".\"}. \
+             Use paths relative to the project root for files. Fix failures and rerun the tests. \
              If a command is denied, report what you could verify."
                 .to_owned(),
         );

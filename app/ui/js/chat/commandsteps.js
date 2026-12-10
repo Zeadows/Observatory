@@ -1,6 +1,6 @@
 import { el } from '../dom.js';
 
-export const COMMAND_ACCESS = 'Programs can access files and the network with your account’s permissions. Observatory checks the starting folder.';
+export const COMMAND_ACCESS = 'Observatory checks the starting folder. Programs can access other files with your account’s permissions. Programs can use the network on Windows. Linux attempts to restrict network access, but some connections may still work.';
 
 export function commandLine(command) {
   const program = typeof command?.program === 'string' ? command.program : 'Command';
@@ -17,6 +17,9 @@ export function commandFacts(command) {
     ['Project', command?.project || '—'],
     ['Environment names', (Array.isArray(command?.environment) ? command.environment.join(', ') : '') || '—'],
   ];
+  if (command?.target && command.target !== command.executable) {
+    rows.splice(2, 0, ['Executable target', command.target]);
+  }
   if (command?.status) rows.push(['Status', command.status]);
   if (command?.durationMs != null) {
     rows.push(['Exit code', command.exitCode == null ? '—' : String(command.exitCode)]);

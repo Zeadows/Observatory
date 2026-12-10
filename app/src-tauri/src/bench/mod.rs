@@ -453,6 +453,8 @@ fn command_inside(lookup: &Value, workspace: &Path) -> bool {
             "python",
             ["-m", "pytest"]
                 | ["-m", "pytest", "-q"]
+                | ["-m", "pytest", "-v"]
+                | ["-m", "pytest", "-v", "--tb=short"]
                 | ["-m", "pytest", "-q", "-p", "no:cacheprovider"]
         ) | ("node", ["--test"] | ["run-tests.mjs"])
             | (

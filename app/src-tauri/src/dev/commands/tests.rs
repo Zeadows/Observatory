@@ -32,9 +32,11 @@ impl Drop for Temp {
 
 fn plan(dir: &Temp, fixture: &str) -> Plan {
     let root = policy::norm(&dir.0);
+    let executable = std::env::current_exe().unwrap();
     Plan {
         program: "fixture".into(),
-        executable: std::env::current_exe().unwrap(),
+        target: executable.canonicalize().unwrap(),
+        executable,
         args: ["--ignored", "--exact", "--nocapture", fixture]
             .map(str::to_owned)
             .to_vec(),
@@ -180,6 +182,24 @@ fn command_start_directory_must_be_checked() {
 }
 
 #[test]
+fn cargo_runs_under_its_path_entry_name() {
+    let dir = Temp::new();
+    let workspace = vec![dir.0.to_str().unwrap().to_owned()];
+    let call = json!({"cwd": ".", "program": "cargo", "args": ["--version"]});
+    let plan = Plan::prepare(&workspace, &call).unwrap();
+    let output = run(&plan, &limits(None), &CancelToken::default());
+    assert_eq!(output.details["exitCode"], 0, "{}", output.model);
+    assert!(
+        output.details["stdout"]
+            .as_str()
+            .unwrap()
+            .starts_with("cargo "),
+        "{}",
+        output.model
+    );
+}
+
+#[test]
 #[ignore = "spawned by the bounded command-output test"]
 fn output_fixture() {
     println!("{}last stdout line", "a".repeat(15000));
@@ -210,7 +230,7 @@ fn command_captures_capped_output_and_its_exit_code() {
     );
     assert!(output.model.starts_with("Exit code: 7"));
     assert!(output.model.contains("last stderr line"));
-    assert!(output.model.contains("More output is available"));
+    assert!(output.model.contains("Output was shortened"));
 }
 
 #[test]

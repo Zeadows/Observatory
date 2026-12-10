@@ -24,6 +24,22 @@ fn tool_rounds(body: &Value) -> usize {
         .map_or(0, |m| m.iter().filter(|m| m["role"] == "tool").count())
 }
 
+#[test]
+fn bench_approves_supported_test_args_only_in_the_task_root() {
+    let work = task("Run the tests.", Duration::from_secs(5));
+    let root = &work.spec.workspace;
+    let mut ask = json!({
+        "scope": {"kind": "command"},
+        "args": {"cwd": root, "program": "python", "args": ["-m", "pytest", "-v", "--tb=short"]}
+    });
+    assert!(command_inside(&ask, root));
+    ask["args"]["cwd"] = json!(root.join("src"));
+    assert!(!command_inside(&ask, root));
+    ask["args"]["cwd"] = json!(root);
+    ask["args"]["args"] = json!(["-m", "pytest", "-p", "unapproved-plugin"]);
+    assert!(!command_inside(&ask, root));
+}
+
 struct Task {
     _root: TempDir,
     _data: TempDir,
