@@ -50,25 +50,38 @@ impl Mode {
     }
 
     pub fn for_chat(settings: &Settings, chat: &str) -> Self {
+        Self::chat_override(settings, chat).unwrap_or_else(|| Self::default_for(settings))
+    }
+
+    pub(super) fn chat_override(settings: &Settings, chat: &str) -> Option<Self> {
         let value = settings
             .get(CHAT_MODES_KEY)
             .and_then(JsonValue::as_object)
             .and_then(|m| m.get(chat));
-        Self::stored(value).unwrap_or_else(|| Self::default_for(settings))
+        Self::stored(value)
     }
 
     pub fn save_chat(self, settings: &mut Settings, chat: &str) {
+        Self::set_chat_override(settings, chat, Some(self));
+    }
+
+    pub(super) fn set_chat_override(settings: &mut Settings, chat: &str, mode: Option<Self>) {
         let mut modes = settings
             .get(CHAT_MODES_KEY)
             .and_then(JsonValue::as_object)
             .cloned()
             .unwrap_or_else(JsonObject::new);
-        let stored = if self == Self::Bypass {
-            Self::Manual
-        } else {
-            self
-        };
-        modes.insert(chat, stored.id());
+        match mode {
+            Some(Self::Bypass) => {
+                modes.insert(chat, Self::Manual.id());
+            }
+            Some(mode) => {
+                modes.insert(chat, mode.id());
+            }
+            None => {
+                modes.remove(chat);
+            }
+        }
         settings.set(CHAT_MODES_KEY, modes);
     }
 
@@ -154,6 +167,29 @@ mod tests {
     use crate::permissions::confirm::NoDialog;
     use crate::permissions::engine::PermissionEngine;
     use std::sync::Arc;
+
+    #[test]
+    fn h4_permission_override_removal_restores_inheritance_and_clears_bypass() {
+        let mut settings = Settings::default();
+        let engine = PermissionEngine::new(Arc::new(NoDialog));
+        settings.set(MODE_KEY, "auto");
+        Mode::Bypass.save_chat(&mut settings, "one");
+        engine.apply_mode(Some("one"), Some(Mode::Bypass));
+        assert_eq!(engine.mode_for(Some("one"), &settings), Mode::Bypass);
+        Mode::set_chat_override(&mut settings, "one", None);
+        engine.apply_mode(Some("one"), None);
+        assert!(!engine.mode_is_overridden(Some("one"), &settings));
+        assert_eq!(engine.mode_for(Some("one"), &settings), Mode::Auto);
+
+        engine.apply_mode(None, Some(Mode::Plan));
+        assert!(engine.mode_is_overridden(None, &settings));
+        engine.apply_mode(None, None);
+        assert!(!engine.mode_is_overridden(None, &settings));
+        assert_eq!(engine.mode_for(None, &settings), Mode::Auto);
+        settings.set(MODE_KEY, Mode::Manual.id());
+        assert_eq!(engine.mode_for(Some("one"), &settings), Mode::Manual);
+        assert_eq!(engine.mode_for(None, &settings), Mode::Manual);
+    }
 
     #[test]
     fn migration_and_restart_cannot_create_bypass_authority() {

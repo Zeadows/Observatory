@@ -1,5 +1,5 @@
 ﻿import { el } from '../dom.js';
-import { card, row, button } from './ui.js';
+import { card, row, button, resetButton } from './ui.js';
 import { toast } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
 
@@ -23,12 +23,14 @@ function select(label, options) {
 export function buildEffortCard(parent, settings, { model, details }) {
   const box = card(parent, 'Effort', 'Budgets apply per Coding reply. A chat can choose its own level.');
   const defaultLevel = select('Default effort', LEVELS);
-  row(box, 'Default effort', '').control.append(defaultLevel);
-  defaultLevel.addEventListener('change', async () => {
-    try { await settings.save({ effort: defaultLevel.value }); }
+  async function saveDefault(value) {
+    try { await settings.save({ effort: value }); }
     catch (err) { toast(errorText(err), { kind: 'error' }); }
     sync();
-  });
+  }
+  const defaultReset = resetButton('Reset', () => saveDefault('medium'));
+  row(box, 'Default effort', '').control.append(defaultLevel, defaultReset.el);
+  defaultLevel.addEventListener('change', () => saveDefault(defaultLevel.value));
   const level = select('Effort level to inspect', LEVELS);
   level.value = 'medium';
   row(box, 'Inspect or override', 'Overrides apply to this model and level. Developer limits can cap the effective budget.').control.append(level);
@@ -82,6 +84,7 @@ export function buildEffortCard(parent, settings, { model, details }) {
 
   function sync() {
     defaultLevel.value = settings.current?.effort ?? 'medium';
+    defaultReset.show(defaultLevel.value !== 'medium', 'Reset default effort to Medium');
     const current = stored()[level.value] ?? {};
     const thinkingChoice = settings.current?.perModel?.[model()]?.think;
     const hasThinkingChoice = typeof thinkingChoice === 'boolean';

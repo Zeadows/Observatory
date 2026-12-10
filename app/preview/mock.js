@@ -952,7 +952,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       defaultPermissionMode: settings.defaultPermissionMode,
       profiles: structuredClone(PROFILES),
       defaultProfile: defaultProfile(),
-      chat: { id: chatId, profile: chatProfileOf(chatId), permissionMode: chatModes.get(chatId) ?? settings.defaultPermissionMode, source: perm.chats.has(chatId ?? '') ? 'chat' : 'default',
+      chat: { id: chatId, profile: chatProfileOf(chatId), permissionMode: chatModes.get(chatId) ?? settings.defaultPermissionMode, permissionModeOverridden: chatModes.has(chatId), source: perm.chats.has(chatId ?? '') ? 'chat' : 'default',
         approvals: perm.approvals.filter((x) => x.chat === chatId).map(({ capability, tool, scope }) => ({ capability, tool, scope })) },
       workspace: [...settings.allowedFolders],
       askFirst: settings.askBeforeLookup === true,
@@ -1058,14 +1058,16 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         return true;
       }
       case 'permission_set_mode':
-        if (a.default) settings.defaultPermissionMode = a.mode;
+        if (a.default) settings.defaultPermissionMode = a.mode === 'default' ? 'manual' : a.mode;
+        else if (a.mode === 'default') chatModes.delete(a.chatId ?? null);
         else chatModes.set(a.chatId ?? null, a.mode);
         return permState(a.chatId ?? null);
       case 'permission_revoke_test_trust':
         settings.trustedTestProjects = settings.trustedTestProjects.filter((p) => p !== a.project);
         return permState(null);
       case 'chat_set_effort':
-        settings.chatEffort[a.chatId ?? 'next'] = a.effort;
+        if (a.effort === 'default') delete settings.chatEffort[a.chatId ?? 'next'];
+        else settings.chatEffort[a.chatId ?? 'next'] = a.effort;
         return clone();
       case 'permissions_get': return permState(a.chatId ?? null);
       case 'permission_command_rules': {

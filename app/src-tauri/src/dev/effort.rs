@@ -141,13 +141,18 @@ pub fn valid_thinking(value: &str) -> Option<&'static str> {
         .find(|v| *v == value)
 }
 
-pub fn set_chat(settings: &mut Settings, chat: Option<&str>, level: Effort) {
+pub fn set_chat(settings: &mut Settings, chat: Option<&str>, level: Option<Effort>) {
     let mut values = settings
         .get(CHATS_KEY)
         .and_then(JsonValue::as_object)
         .cloned()
         .unwrap_or_default();
-    values.insert(chat.unwrap_or("next"), level.id());
+    let key = chat.unwrap_or("next");
+    if let Some(level) = level {
+        values.insert(key, level.id());
+    } else {
+        values.remove(key);
+    }
     settings.set(CHATS_KEY, values);
 }
 
@@ -218,4 +223,34 @@ pub fn patch_overrides(existing: Option<&JsonValue>, patch: &JsonObject) -> Json
         }
     }
     levels
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn h4_effort_override_removal_restores_inheritance() {
+        let mut settings = Settings::default();
+        settings.set(DEFAULT_KEY, "low");
+        set_chat(&mut settings, Some("one"), Some(Effort::High));
+        set_chat(&mut settings, None, Some(Effort::High));
+        assert_eq!(Effort::for_chat(&settings, Some("one")), Effort::High);
+        assert_eq!(Effort::for_chat(&settings, None), Effort::High);
+        set_chat(&mut settings, Some("one"), None);
+        set_chat(&mut settings, None, None);
+        assert!(
+            settings
+                .get(CHATS_KEY)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(Effort::for_chat(&settings, Some("one")), Effort::Low);
+        assert_eq!(Effort::for_chat(&settings, None), Effort::Low);
+        settings.set(DEFAULT_KEY, Effort::Medium.id());
+        assert_eq!(Effort::for_chat(&settings, Some("one")), Effort::Medium);
+        assert_eq!(Effort::for_chat(&settings, None), Effort::Medium);
+    }
 }

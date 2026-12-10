@@ -51,14 +51,17 @@ export function buildDevTab(panel, settings, { details }) {
   for (const [id, label] of [['manual', 'Manual'], ['accept-edits', 'Accept edits'], ['plan', 'Plan'], ['auto', 'Auto']]) {
     mode.append(new Option(label, id));
   }
-  row(permissionsCard, 'Default mode', 'Manual asks before changes and commands unless an approval applies.').control.append(mode);
-  mode.addEventListener('change', async () => {
+  async function savePermissionMode(value) {
     try {
-      const next = await settings.api.permissionSetMode(null, mode.value, true);
+      const next = await settings.api.permissionSetMode(null, value, true);
       settings.adopt(next.settings);
     } catch (err) { toast(errorText(err), { kind: 'error' }); }
     sync();
-  });
+  }
+  const permissionReset = resetButton('Reset', () => savePermissionMode('default'));
+  row(permissionsCard, 'Default mode', 'Manual asks before changes and commands unless an approval applies.')
+    .control.append(mode, permissionReset.el);
+  mode.addEventListener('change', () => savePermissionMode(mode.value));
   const manual = el('select', 'set-select');
   manual.setAttribute('aria-label', 'Manual edit approval');
   manual.append(new Option('Ask each time', 'askEach'), new Option('Ask once per reply', 'oncePerTask'));
@@ -231,6 +234,8 @@ export function buildDevTab(panel, settings, { details }) {
     limitReset.show(Boolean(s) && max !== DEFAULT_MAX_LOOKUPS);
     limitReset.el.disabled = saving;
     mode.value = s?.defaultPermissionMode ?? 'manual';
+    permissionReset.show(Boolean(s) && mode.value !== 'manual', 'Reset default permission mode to Manual');
+    permissionReset.el.disabled = saving;
     mode.disabled = !s || saving;
     manual.value = s?.editApproval === 'oncePerTask' ? 'oncePerTask' : 'askEach';
     manual.disabled = !s || saving;

@@ -139,7 +139,11 @@ pub async fn chat_set_effort(
 ) -> Result<Value, String> {
     off_main(state.service(), "chat_set_effort", TASK, move |s| {
         use crate::dev::effort::{self, Effort};
-        let level = Effort::parse(&effort).ok_or("Choose Low, Medium or High.")?;
+        let level = if effort == "default" {
+            None
+        } else {
+            Some(Effort::parse(&effort).ok_or("Choose Low, Medium, High or Use default.")?)
+        };
         if let Some(chat) = &chat_id
             && s.chat_title(chat)?.is_none()
         {

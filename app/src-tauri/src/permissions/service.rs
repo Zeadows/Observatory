@@ -67,6 +67,7 @@ pub fn state_json(engine: &PermissionEngine, chat: Option<&str>, settings: &Sett
             "id": chat,
             "profile": profile.id(),
             "permissionMode": engine.mode_for(chat, settings).id(),
+            "permissionModeOverridden": engine.mode_is_overridden(chat, settings),
             "source": source,
             "approvals": approvals,
         },
@@ -440,13 +441,22 @@ pub fn set_mode(
     default: bool,
 ) -> Result<Value, String> {
     check_chat(chat)?;
-    let mode = Mode::parse(id).ok_or("Choose a known permission mode.")?;
+    let store = svc.settings_store();
+    let settings = store.get().map_err(store_error)?;
+    let reset = id == "default";
+    let mode = if reset {
+        if default {
+            Mode::Manual
+        } else {
+            Mode::default_for(&settings)
+        }
+    } else {
+        Mode::parse(id).ok_or("Choose a known permission mode.")?
+    };
     if default && mode == Mode::Bypass {
         return Err("Bypass permissions is only available for one chat.".into());
     }
     let engine = svc.permissions();
-    let store = svc.settings_store();
-    let settings = store.get().map_err(store_error)?;
     let current = if default {
         Mode::default_for(&settings)
     } else {
@@ -458,12 +468,26 @@ pub fn set_mode(
                 .update(|s| s.set(mode::MODE_KEY, mode.id()))
                 .map_err(store_error)?;
         } else {
+            let choice = (!reset).then_some(mode);
+            let mut default_changed = false;
             if let Some(chat) = chat {
                 store
-                    .update(|s| mode.save_chat(s, chat))
+                    .update(|s| {
+                        default_changed = reset && Mode::default_for(s) != mode;
+                        if !default_changed {
+                            Mode::set_chat_override(s, chat, choice);
+                        }
+                    })
                     .map_err(store_error)?;
+            } else if reset {
+                default_changed = Mode::default_for(&store.get().map_err(store_error)?) != mode;
             }
-            engine.apply_mode(chat, mode);
+            if default_changed {
+                return Err(
+                    "The default permission mode changed. Choose Use default again.".into(),
+                );
+            }
+            engine.apply_mode(chat, choice);
         }
         state(svc, chat)
     };
@@ -490,8 +514,7 @@ pub fn revoke_test_trust(svc: &ChatService, project: &str) -> Result<Value, Stri
     svc.settings_store()
         .update(|s| {
             let mut projects = mode::trusted_projects(s);
-            let key = crate::dev::policy::key(std::path::Path::new(project));
-            projects.retain(|p| crate::dev::policy::key(std::path::Path::new(p)) != key);
+            projects.retain(|p| p != project);
             s.set(mode::TRUST_KEY, JsonValue::from(json!(projects)));
         })
         .map_err(store_error)?;

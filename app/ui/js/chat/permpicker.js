@@ -112,8 +112,12 @@ export function startPermissions({ settings, headTools, busy, onChange }) {
     const status = el('p', 'set-note');
     status.setAttribute('role', 'status');
     status.hidden = true;
-    const current = chip.dataset.mode;
-    const modes = [...(perm?.permissionModes ?? []), { id: 'chat-only', label: 'Chat Only', summary: 'Answer without tools.' }];
+    const coding = chip.dataset.mode !== 'chat-only';
+    const current = coding && !perm?.chat?.permissionModeOverridden ? 'default' : chip.dataset.mode;
+    const modes = [...(perm?.permissionModes ?? []),
+      { id: 'default', label: 'Use default', summary: 'Follow the default Coding permission mode in Settings.' },
+      { id: 'chat-only', label: 'Chat Only', summary: 'Answer without tools.' },
+    ];
     const options = modes.map((mode) => {
       const button = el('button', 'perm-option');
       button.type = 'button';
@@ -125,7 +129,7 @@ export function startPermissions({ settings, headTools, busy, onChange }) {
       button.append(mode.key ? el('kbd', null, String(mode.key)) : toolIcon(profileIcon('chatOnly')), text);
       button.addEventListener('click', async () => {
         if (saving || target !== chatId) return;
-        if (mode.id === chip.dataset.mode) {
+        if (mode.id === current) {
           dlg.close();
           return;
         }

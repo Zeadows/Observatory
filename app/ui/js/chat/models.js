@@ -108,10 +108,12 @@ export function startModelPicker(ctx) {
     if (effortSaving) return;
     const chatId = state.current?.chat.id ?? null;
     const { dlg, body, close } = previewShell('Effort', 'Applies to the next reply in this chat.');
-    const options = levels.map(([id, label, description]) => {
+    const own = settings.current?.chatEffort?.[chatId ?? 'next'];
+    const choices = [...levels, ['default', 'Use default', 'Follow the default effort in Settings.']];
+    const options = choices.map(([id, label, description]) => {
       const button = el('button', 'perm-option');
       button.type = 'button';
-      button.setAttribute('aria-pressed', String(id === currentEffort()));
+      button.setAttribute('aria-pressed', String(id === (own ?? 'default')));
       const text = el('span', 'perm-option-text');
       text.append(el('strong', null, label), el('span', 'perm-option-summary', description));
       button.append(text);

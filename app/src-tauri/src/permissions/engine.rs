@@ -690,16 +690,24 @@ impl PermissionEngine {
         }
     }
 
-    pub(super) fn apply_mode(&self, chat: Option<&str>, mode: Mode) {
+    pub(super) fn mode_is_overridden(&self, chat: Option<&str>, settings: &Settings) -> bool {
+        let session = self.lock();
+        match chat {
+            Some(id) => session.bypass.contains(id) || Mode::chat_override(settings, id).is_some(),
+            None => session.next_mode.is_some(),
+        }
+    }
+
+    pub(super) fn apply_mode(&self, chat: Option<&str>, mode: Option<Mode>) {
         let mut session = self.lock();
         match chat {
-            Some(id) if mode == Mode::Bypass => {
+            Some(id) if mode == Some(Mode::Bypass) => {
                 session.bypass.insert(id.to_owned());
             }
             Some(id) => {
                 session.bypass.remove(id);
             }
-            None => session.next_mode = Some(mode),
+            None => session.next_mode = mode,
         }
     }
 
@@ -716,7 +724,7 @@ impl PermissionEngine {
             store
                 .update(|s| mode.save_chat(s, id))
                 .map_err(|e| e.to_string())?;
-            self.apply_mode(Some(id), mode);
+            self.apply_mode(Some(id), Some(mode));
         }
         Ok(())
     }
