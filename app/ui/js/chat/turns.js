@@ -24,6 +24,9 @@ export function startTurns(ctx) {
   const { inputEl } = ctx.dom;
   const { api, state, views, turns, waiting, tray } = ctx;
 
+  const approvals = new Set();
+  const approvingPlan = (view = state.current) => approvals.has(view);
+  const turnClaimed = (view) => turns.has(view) || waiting.has(view) || approvingPlan(view);
   let pendingIds = 0;
   const turnAnnouncement = createTurnAnnouncements();
 
@@ -235,30 +238,57 @@ export function startTurns(ctx) {
     }
   }
 
-  function send(approvedPlan = null) {
+  function send() {
     const view = state.current;
-    if (!view || turns.has(view) || waiting.has(view)) return;
-    if (approvedPlan ? !view.chat.id || !state.selectedModel || !state.models.reachable || view.chat.readOnly : ctx.sendBlocker()) return;
-    // With files attached the text may be empty, as in LOCAL.
-    const text = approvedPlan ?? (inputEl.value.trim() ? inputEl.value : '');
-    const files = approvedPlan ? [] : tray.takeReady();
-    if (!approvedPlan) inputEl.value = '';
+    if (!view || turnClaimed(view) || view.busy || ctx.sendBlocker()) return;
+    // With files attached the text may be empty.
+    const text = inputEl.value.trim() ? inputEl.value : '';
+    const files = tray.takeReady();
+    inputEl.value = '';
     ctx.autosize();
+    sendMessage(view, text, files, state.selectedModel, { restoreDraft: true });
+  }
+
+  async function approvePlan(view, msg, mode) {
+    const chatId = view.chat.id;
+    const model = state.selectedModel;
+    if (view !== state.current || !chatId || view.readOnly || view.busy || turnClaimed(view)
+      || !msg.agent?.planReady || view.rows.at(-1)?.msg.id !== msg.id
+      || !['manual', 'accept-edits'].includes(mode)) return;
+    if (!model || !state.models.reachable) {
+      toast('Connect a model before approving this plan.', { kind: 'error' });
+      return;
+    }
+    approvals.add(view);
+    view.setBusy(true);
+    ctx.renderComposer();
+    try {
+      await ctx.devBar.setMode(mode, chatId);
+      sendMessage(view, 'I approve the plan in the preceding reply. Carry it out and report what you verified.', [], model);
+    } catch (err) {
+      toast(errorText(err), { kind: 'error' });
+    } finally {
+      approvals.delete(view);
+      if (!turns.has(view)) view.setBusy(false);
+      if (view === state.current) ctx.renderComposer();
+    }
+  }
+
+  function sendMessage(view, text, files, model, { restoreDraft = false } = {}) {
     const pendingId = `pending-${++pendingIds}`;
     const optimistic = { id: pendingId, role: 'user', content: text, createdAt: new Date().toISOString(), pending: true };
     if (files.length) optimistic.attachments = files;
     view.append(optimistic);
     const chatId = view.chat.id;
-    const model = state.selectedModel;
     runTurn(view, {
       pendingId,
       call: (onEv) => api.send({ chatId, content: text, model, attachments: attachmentIds(files) }, onEv),
       undo: () => {
         const i = view.rows.findIndex((r) => r.msg.id === pendingId);
         if (i >= 0) view.truncate(i);
-        if (!approvedPlan) tray.restore(files); // not used: they can be sent again
+        if (restoreDraft) tray.restore(files); // not used: they can be sent again
         // Give the words back, as LOCAL does, unless something new was typed meanwhile.
-        if (!approvedPlan && view === state.current && !inputEl.value) {
+        if (restoreDraft && view === state.current && !inputEl.value) {
           inputEl.value = text;
           ctx.autosize();
         }
@@ -272,7 +302,7 @@ export function startTurns(ctx) {
    */
   function editMessage(view, msg, text) {
     if (view.readOnly) return; // S1a: the buttons are hidden; the core would refuse anyway
-    if (turns.has(view) || !view.chat.id || !state.selectedModel || !state.models.reachable) {
+    if (turnClaimed(view) || view.busy || !view.chat.id || !state.selectedModel || !state.models.reachable) {
       if (!state.models.reachable || !state.selectedModel) toast(ctx.sendBlocker() ?? 'Not available right now.', { kind: 'error' });
       return;
     }
@@ -293,7 +323,7 @@ export function startTurns(ctx) {
 
   function regenerate(view) {
     if (view.readOnly) return;
-    if (turns.has(view) || !view.chat.id) return;
+    if (turnClaimed(view) || view.busy || !view.chat.id) return;
     if (!state.models.reachable || !state.selectedModel) {
       toast(ctx.sendBlocker() ?? 'Not available right now.', { kind: 'error' });
       return;
@@ -346,7 +376,7 @@ export function startTurns(ctx) {
    */
   let switching = false;
   async function switchVersion(view, shownId, otherId, dir = 0) {
-    if (view.readOnly || switching || !otherId || !view.chat.id || turns.has(view) || waiting.has(view)) return;
+    if (view.readOnly || switching || !otherId || !view.chat.id || turnClaimed(view) || view.busy) return;
     const i = view.chat.messages.findIndex((m) => m.id === shownId);
     if (i < 0) return;
     const hadFocus = view.el.contains(document.activeElement);
@@ -404,6 +434,6 @@ export function startTurns(ctx) {
 
   return {
     busyIds, drawTurn, schedule, endTurn, send, editMessage, regenerate, stop, replyRunning,
-    watchBusy, stopWatching, switchVersion,
+    watchBusy, stopWatching, switchVersion, approvePlan, approvingPlan,
   };
 }

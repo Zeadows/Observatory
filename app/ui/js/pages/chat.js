@@ -200,21 +200,7 @@ export function startChat(tauri, settings) {
     edit: (view, msg, text) => ctx.editMessage(view, msg, text),
     regenerate: (view) => ctx.regenerate(view),
     transcriptDetail: detail,
-    approvePlan: async (view, msg, mode) => {
-      if (view !== state.current || ctx.replyRunning() || view.rows.at(-1)?.msg.id !== msg.id) return;
-      if (!state.models.reachable || !state.selectedModel) {
-        toast('Connect a model before approving this plan.', { kind: 'error' });
-        return;
-      }
-      try {
-        await ctx.devBar.setMode(mode, view.chat.id);
-        if (view === state.current && !ctx.replyRunning() && view.rows.at(-1)?.msg.id === msg.id) {
-          ctx.send('I approve the plan in the preceding reply. Carry it out and report what you verified.');
-        }
-      } catch (err) {
-        toast(errorText(err), { kind: 'error' });
-      }
-    },
+    approvePlan: (view, msg, mode) => ctx.approvePlan(view, msg, mode),
     retry: (view) => ctx.regenerate(view),
     fileChip: (meta) => sentChip(api, meta, openAttachment),
     requestBody: (chatId, messageId) => api.requestBody(chatId, messageId),

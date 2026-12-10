@@ -26,6 +26,7 @@ export function startComposer(ctx) {
   function sendBlocker() {
     const readOnly = readOnlyNow();
     if (readOnly) return readOnly;
+    if (ctx.approvingPlan()) return 'Approving the plan?';
     if (state.current && waiting.has(state.current)) return 'A reply is still being written in this chat';
     if (!state.models.reachable) return state.models.reachable === null ? 'Checking Ollama…' : 'Ollama is not running';
     if (!state.selectedModel) return 'Install a model first';
@@ -60,9 +61,9 @@ export function startComposer(ctx) {
     // A read-only chat switches the box off rather than letting a send fail; the banner above
     // the messages says why, and the placeholder and button titles repeat it.
     const readOnly = Boolean(readOnlyNow());
-    if (inputEl.disabled !== readOnly) inputEl.disabled = readOnly;
-    attachBtn.disabled = readOnly;
-    attachBtn.title = readOnly ? READ_ONLY_SEND : ATTACH_TITLE;
+    const approving = ctx.approvingPlan();
+    inputEl.disabled = attachBtn.disabled = readOnly || approving;
+    attachBtn.title = readOnly ? READ_ONLY_SEND : approving ? 'Approving the plan?' : ATTACH_TITLE;
     formEl.classList.toggle('is-readonly', readOnly);
     if (readOnly) {
       inputEl.placeholder = READ_ONLY_PLACEHOLDER;
@@ -118,14 +119,14 @@ export function startComposer(ctx) {
   mainEl.addEventListener('dragenter', (e) => {
     if (!dragHasFiles(e)) return;
     e.preventDefault();
-    if (readOnlyNow()) return; // nothing can be attached to a read-only chat
+    if (readOnlyNow() || ctx.approvingPlan()) return;
     dragDepth += 1;
     showDrop(true);
   });
   mainEl.addEventListener('dragover', (e) => {
     if (!dragHasFiles(e)) return;
     e.preventDefault();
-    e.dataTransfer.dropEffect = readOnlyNow() ? 'none' : 'copy';
+    e.dataTransfer.dropEffect = readOnlyNow() || ctx.approvingPlan() ? 'none' : 'copy';
   });
   mainEl.addEventListener('dragleave', (e) => {
     if (!dragHasFiles(e)) return;
@@ -137,7 +138,7 @@ export function startComposer(ctx) {
     e.preventDefault();
     dragDepth = 0;
     showDrop(false);
-    if (readOnlyNow()) return;
+    if (readOnlyNow() || ctx.approvingPlan()) return;
     tray.addFiles(Array.from(e.dataTransfer.files || []));
     inputEl.focus();
   });

@@ -468,11 +468,8 @@ export class ChatView {
       const select = document.createElement('select');
       select.setAttribute('aria-label', 'Permissions for the approved plan');
       select.append(new Option('Manual', 'manual'), new Option('Accept edits', 'accept-edits'));
-      approve.addEventListener('click', async () => {
-        approve.disabled = true;
-        try { await this.handlers.approvePlan(this, msg, select.value); }
-        finally { approve.disabled = false; }
-      });
+      approve.addEventListener('click', () => this.handlers.approvePlan(this, msg, select.value));
+      row.planControls = [approve, select];
       actions.append(select, approve);
       el.append(actions);
     }
@@ -632,6 +629,7 @@ export class ChatView {
     row.el.classList.toggle('is-last', last);
     this.#syncVersion(row, idle);
     if (!row.full) return;
+    for (const control of row.planControls ?? []) control.disabled = !idle || !last;
     // Edit needs a stored id (not the optimistic copy).
     setHidden(row.edit, !(idle && !row.msg.pending && this.chat.id));
     setHidden(row.regen, !(idle && last && this.chat.id));
