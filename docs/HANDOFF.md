@@ -188,7 +188,7 @@ decision: the AppImage's bundled GPL libraries libjbig0 and Dazzle-1.0 are a def
 any AppImage, doesn't need `system-libraries-linux.txt`, and points `latest.json`'s
 `linux-x86_64` at the `.deb` (Linux only announces; RELEASING.md section 14, ".deb only").
 
-**H0 Observatory Bench (2026-12-10, merged, tag `milestone/rev-h0`).** Measures Observatory's
+**H0 Observatory Bench (2026-12-10, merged, tag `milestone/rev-h0`).** **The pilot's raw results (captures, transcripts, report.md) were lost** when the lead removed the agent's worktree (they were gitignored inside it); the committed summary `docs/bench/2026-12-10-pilot.md` is intact. Rule from now on: bench runs write raw results outside any worktree (H1 sets the default to `S:\AI\Observatoryench-results`), and nothing is removed until gitignored outputs are moved. Measures Observatory's
 agent harness against OpenCode 2.4.5 and Claude Code 2.1.337 on the same local models
 (`bench-qwen4:32k`, `bench-qwen3.5-9b:32k`, fixed 32k context). How to run, confinement and
 licences: `docs/bench/README.md`; first results: `docs/bench/2026-12-10-pilot.md`.
