@@ -210,6 +210,42 @@ search, a shortcuts list and Ctrl+K exist; an app menu and transcript detail lev
 - **Settings grouped with dividers:** a "Your setup" group (custom instructions, memory, the
   settings file) above the feature groups.
 
+Third set: effort and permission modes. These are proposed by the lead and still need the owner's
+yes.
+
+- **Effort (with H4, tuned in H6).** One control with four levels: Low, Medium (recommended),
+  High and Max. Each level is a bundle of harness settings shown in plain words, because local
+  models have no hidden "effort" setting of their own. A level sets:
+  - **Thinking:** off, plan (on for the first request of a reply) or on.
+  - **The lookup and change budgets.**
+  - **The maximum number of agent steps.**
+  - **The context size (`num_ctx`),** with an estimate of the extra VRAM and time.
+  - **Whether the agent checks its own work before finishing,** for example re-running the
+    tests.
+
+  Where a model supports graded thinking (Ollama's `think` set to low, medium or high), the
+  level maps straight onto it. The control lives in the model chip next to the message box,
+  with number keys for the models.
+- **One permission-mode chip (with H4).** It replaces today's separate controls: the chat
+  profile, H2's Approving changes setting and H3's command approvals. Each mode has a one-line
+  plain description and a number key.
+
+  | Mode | What it does |
+  |---|---|
+  | Chat only | No tools |
+  | Ask (the default) | Asks before every change and command |
+  | Accept edits | Changes in the workspace without asking (always undoable); commands still ask unless allow-listed |
+  | Plan | Read-only. Explores, then shows a plan; approving it switches to Ask and starts. Needs H4's agent loop. |
+
+  Not proposed:
+  - **"Auto",** where the model judges the risk itself. A small local model is not a reliable
+    judge of its own risk. A rule-based version (allow-listed commands, plus edits that can be
+    undone) can come later.
+  - **"Bypass permissions",** because the owner's rule is that safety is never weakened.
+- **Ultracode-style big runs: later.** These would become a Workflows tab where multi-step agent
+  runs are built and saved as graphs, like ComfyUI. They come after H4 (the agent loop) and after
+  sub-agents.
+
 ## Order
 
 1. S10 (Monitor, Generation facts) and S11 (maths, code colouring): in progress.
