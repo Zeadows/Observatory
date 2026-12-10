@@ -183,8 +183,22 @@ fn custom_css_can_never_load_anything() {
         "a { width: expression(alert(1)) }",
         "@namespace svg 'http://www.w3.org/2000/svg';",
         "a\0b",
+        // Comment markers inside strings are text, so they can't hide a url(.
+        "a{content:\"/*\"} b{background:url(https://example.com/x.png)} c{content:\"*/\"}",
+        "a{content:'/*'} b{background:url(x.png)} c{content:'*/'}",
+        "a{content:\"/*\"} b{background:u/**/rl(x.png)} c{content:\"*/\"}",
+        "a{content:\"\\\"/*\"} b{background:url(x.png)} c{content:\"*/\"}",
+        "a { behavior: x }",
+        "a{BEHAVIOR:x}",
     ] {
         assert!(check_custom_css(bad).is_err(), "{bad}");
+    }
+    for fine in [
+        "html { scroll-behavior: smooth }",
+        ".log { overscroll-behavior: contain }",
+        "a::after { content: \"/* not a comment */\" }",
+    ] {
+        assert!(check_custom_css(fine).is_ok(), "{fine}");
     }
     let e = check_custom_css("@import 'x';").unwrap_err();
     assert!(

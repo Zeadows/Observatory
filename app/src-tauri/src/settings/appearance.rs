@@ -398,14 +398,24 @@ pub fn name_value(value: Option<&Value>, what: &str) -> Result<String, String> {
 }
 
 /// Undoes CSS comments and escapes and lower-cases the rest, so a disguised `url(` or
-/// `@import` is seen for what it is.
+/// `@import` is seen for what it is. Comment markers inside quoted strings are plain text,
+/// as in real CSS, so `"/*"` can't hide what follows it.
 fn css_plain(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
     let chars: Vec<char> = css.chars().collect();
+    let mut quote: Option<char> = None;
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
-        if c == '/' && chars.get(i + 1) == Some(&'*') {
+        if let Some(q) = quote {
+            // An unescaped newline ends a string too (CSS treats it as a bad string).
+            if c == q || c == '\n' {
+                quote = None;
+            }
+        } else if c == '"' || c == '\'' {
+            quote = Some(c);
+        }
+        if quote.is_none() && c == '/' && chars.get(i + 1) == Some(&'*') {
             // A comment: skipped (an unclosed one runs to the end, as in CSS).
             i += 2;
             while i < chars.len() && !(chars[i] == '*' && chars.get(i + 1) == Some(&'/')) {
@@ -450,7 +460,7 @@ fn css_plain(css: &str) -> String {
 }
 
 /// What custom CSS may never contain, after [`css_plain`]: each with the plain reason.
-const CSS_REFUSED: [(&str, &str); 9] = [
+const CSS_REFUSED: [(&str, &str); 8] = [
     ("@import", "@import (it loads another stylesheet)"),
     ("url(", "url(…) (it loads a file or a web address)"),
     ("image-set(", "image-set(…) (it loads pictures)"),
@@ -458,9 +468,19 @@ const CSS_REFUSED: [(&str, &str); 9] = [
     ("src(", "src(…) (it loads a file)"),
     ("expression(", "expression(…)"),
     ("-moz-binding", "-moz-binding"),
-    ("behavior", "behavior"),
     ("@namespace", "@namespace"),
 ];
+
+/// True when the old IE `behavior:` property is used as a property in its own right, so
+/// `scroll-behavior` and `overscroll-behavior` stay allowed. `squeezed` has no whitespace.
+fn uses_behavior_property(squeezed: &str) -> bool {
+    squeezed.match_indices("behavior:").any(|(at, _)| {
+        !squeezed[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|p| p == '-' || p == '_' || p.is_alphanumeric())
+    })
+}
 
 /// Checks custom CSS: at most 64 KB, and nothing that could load anything.
 pub fn check_custom_css(css: &str) -> Result<(), String> {
@@ -481,6 +501,11 @@ pub fn check_custom_css(css: &str) -> Result<(), String> {
                 "Custom CSS can't load anything, so it can't use {what}. Remove it and try again."
             ));
         }
+    }
+    if uses_behavior_property(&squeezed) {
+        return Err(
+            "Custom CSS can't use the old behavior property. Remove it and try again.".to_owned(),
+        );
     }
     Ok(())
 }
