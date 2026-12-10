@@ -1,7 +1,7 @@
 # Review 01: installer and application lifecycle
 
-Discovery only. Nothing in the source, config or tests was changed. Repository
-`S:\AI\Observatory\rust-observatory`, branch `phase0-tauri-spike` at `e840e44`, 2026-12-09.
+Discovery only. Nothing in the source, config or tests was changed. Branch
+`phase0-tauri-spike` at `e840e44`, 2026-12-09.
 
 Scope: the NSIS installer, single instance, shutdown and crash recovery, updates and releases,
 tray and autostart, and version numbers.
@@ -252,8 +252,8 @@ crash (Job Object), except for the documented microsecond window in `child.rs:11
 **Alternative without a new crate:** `CreateMutexW` from `windows-sys 0.61.2`
 (`Win32_System_Threading` is already enabled in `observatory-core`). Detecting a second instance
 is ~20 lines. Bringing the first window forward is the hard part: the second process must find
-it. `FindWindowW` by the title "Observatory" is unsafe on this machine (an Explorer window on
-`S:\AI\Observatory` has the same title) and Tao's window class is generic, so a robust version
+it. `FindWindowW` by the title "Observatory" is unsafe (an Explorer window on a folder named
+`Observatory` has the same title) and Tao's window class is generic, so a robust version
 needs its own hidden message window and `WM_COPYDATA` handling, i.e. re-implementing the plugin
 (~150 lines of unsafe Win32 to own and test). A lock file instead of a mutex adds stale-lock
 cleanup after crashes.

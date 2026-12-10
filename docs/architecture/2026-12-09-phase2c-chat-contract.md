@@ -24,7 +24,7 @@ AssistantMsg{ id, role: "assistant", content, thinking, model, think, createdAt,
               stats: { ...Ollama counts..., contextLimit } | null, mode?, lookups?, skills?, skillCost? }
 ```
 
-Ollama `stats` keys as LOCAL stores them (read `S:\AI\LOCAL\app\server\routes\chat-stream.js`;
+Ollama `stats` keys as LOCAL stores them (read LOCAL's `app\server\routes\chat-stream.js`;
 the Rust side must write the same keys, mapping from `observatory_ollama::TurnStats`).
 
 `ChatSummary` (lists) uses **snake_case**, because it is Observatory's own type:

@@ -22,17 +22,19 @@ here is a starting point that the bench must confirm or change, following plan p
 - **Draft models (speculative decoding):** Ollama added a `DRAFT` Modelfile command and MTP for
   the gemma4 family as experimental. ([PR #15980](https://github.com/ollama/ollama/pull/15980),
   [issue #5800](https://github.com/ollama/ollama/issues/5800)). Blogs claim automatic MTP for Qwen
-  in later versions, but their versions and dates disagree. The bench must check what 0.40.21
-  on this PC really does before we rely on it. Speculative decoding changes **speed only, never
-  quality**, and it can backfire when a model is already partly in system RAM (Qwen4: 7.7 of
-  28 GB on the GPU).
+  in later versions, but their versions and dates disagree. The bench must check what the
+  installed Ollama really does before we rely on it. Speculative decoding changes **speed only,
+  never quality**, and it can backfire when a model is already partly in system RAM (as Qwen4
+  is on a 10 GB GPU).
 - **Context costs memory and speed:**
-  - The KV cache (the model's working memory) grows with context size. Qwen4 runs at 35.7 tok/s
-    with 8k of context and 27.7 tok/s with 32k.
+  - The KV cache (the model's working memory) grows with context size, and generation slows
+    as it grows: a large model that only partly fits on the GPU is clearly slower at 32k of
+    context than at 8k.
   - `OLLAMA_KV_CACHE_TYPE=q8_0` about halves the cache with a small loss. It needs flash
     attention and is server-wide.
-- **The GPU has 10 GB.** Two big models can't share it, so a helper model must be small (the E4B
-  or the embedding model) or must be the main model itself.
+- **The target is a desktop with a 10 GB consumer GPU.** Two big models can't share it, so a
+  helper model must be small (a model the size of Gemma 4 E4B, or the embedding model) or must
+  be the main model itself.
 
 ## Effort: what each level changes
 
@@ -97,13 +99,14 @@ is recommended. Observatory never changes an Ollama server it didn't start.
 
 - **Helpers are small and optional.** The default is no helper; the main model does everything.
   A helper is enabled per level only if the bench shows a win.
-- **Candidates on this PC:**
-  - Huihui gemma-4 E4B (about 3 to 4 GB) as a summariser and step-title writer next to the 9B.
+- **Candidates for a 10 GB GPU:**
+  - A small model such as Gemma 4 E4B (about 3 to 4 GB) as a summariser and step-title writer
+    next to the 9B.
   - `nomic-embed-text` for retrieval.
   - Two large models are never kept loaded together.
 - **Model routing** (a later, opt-in part of H6): quick questions go to the 9B and hard coding to
   Qwen4. It is shown on the reply ("answered by …") and can be turned off.
-- **Draft or MTP:** one bench probe in H4 checks, per model, whether 0.40.21 supports it and
+- **Draft or MTP:** one bench probe in H4 checks, per model, whether the installed Ollama supports it and
   whether it speeds up or slows down. Where it is supported and faster, it is turned on and
   shown in the Monitor and the request record.
 

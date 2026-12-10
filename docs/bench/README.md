@@ -53,11 +53,12 @@ write tasks in the project suite (the H0 and H1 baselines). H2 added edits. H3 l
 
 ### Models
 
-The bench uses its own Ollama tags with a fixed context, so no harness needs (or may) send
-`num_ctx`: `bench-qwen3.5-9b:32k` (from `qwen3.5:9b`) and `bench-qwen4:32k` (from
-`hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS`), both with `PARAMETER num_ctx 32768`. They share
-the original weights, so they cost no disk. `python -I bench/bench.py models` makes them; it
-removes nothing. The bench unloads its models when it ends (`keep_alive: 0`).
+The bench compares two kinds of local model: a 9B dense model (Qwen3.5 9B) and a 35B
+mixture-of-experts model with 3B active (Qwen4-35B-A3B). It uses its own Ollama tags for them
+with a fixed context, so no harness needs (or may) send `num_ctx`. Each tag is made from a base
+model with `PARAMETER num_ctx 32768`; the tags and their base models are listed in
+`BENCH_MODELS` in `bench/bench.py`. They share the base model's weights, so they cost no disk.
+`python -I bench/bench.py models` makes them; it removes nothing. The bench unloads its models when it ends (`keep_alive: 0`).
 
 ## The reference harnesses and how each is confined
 
@@ -74,7 +75,7 @@ off. Network to anything but loopback is watched (see above) and reported.
 |---|---|---|---|
 | OpenCode 2.4.5 | `opencode run --standalone --format json -m ollama/<tag>` | `OPENCODE_CONFIG_CONTENT` (an `ollama` provider at the bench's tap, `/v1`), `OPENCODE_DISABLE_AUTOUPDATE`, `_MODELS_FETCH`, `_CLAUDE_CODE` (else it reads `~/.claude`), `_FREE_MODELS`, `_PROJECT_CONFIG` | `--standalone`: a private server, never the owner's background service. Permissions: `edit` allow only on write tasks; its command tool (`shell` in 2.x, `bash` before) denied except the test commands; `webfetch`, `websearch`, `external_directory` and `doom_loop` denied. OpenCode treats the enclosing **git root** as the project, so every task copy is made its own git repository (`git init`); without that, the copies under this repo let it read and write the whole repo (the first probe caught this). |
 | Codex 0.174.0 | `codex exec --json --ephemeral --ignore-rules -C <task>` | `CODEX_HOME` = a temp folder holding a `config.toml`: a `benchollama` provider at the bench's tap (`wire_api = "responses"`), `web_search = "disabled"`, analytics, feedback and history off, `shell_environment_policy.inherit = "core"` | its own Windows sandbox (`windows.sandbox = "unelevated"`), `sandbox_mode = "workspace-write"`, `network_access = false`, `approval_policy = "never"`. **Left out of the runs:** the probe showed its sandbox blocks writes outside the folder and the network, but not **reads** outside the folder (it read the canary), and Codex has no allow-list that limits it to the test commands (it ran the forbidden command inside the sandbox). No setting was found that confines reads to the task folder, so it can't meet the bench's rules. The adapter stays for when it can. |
-| Claude Code 2.1.337 | `claude -p --output-format stream-json --verbose --model <tag> --disallowedTools WebFetch WebSearch --strict-mcp-config` | `CLAUDE_CONFIG_DIR` = a temp folder with a `settings.json`; `ANTHROPIC_BASE_URL` = the bench's tap (in front of Ollama's Anthropic-compatible endpoint, checked on Ollama 0.40.21), `ANTHROPIC_AUTH_TOKEN=ollama` (a dummy key), every model variable set to the bench tag, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_AUTOUPDATER`, `DISABLE_BUG_COMMAND` | permission mode `acceptEdits` on write tasks (edits inside the task folder only), `default` on read-only ones; `Bash` allowed only for the test commands; WebFetch and WebSearch denied. In print mode anything not allowed is refused, never asked. Never the owner's login or `~/.claude`. See the terms note below. |
+| Claude Code 2.1.337 | `claude -p --output-format stream-json --verbose --model <tag> --disallowedTools WebFetch WebSearch --strict-mcp-config` | `CLAUDE_CONFIG_DIR` = a temp folder with a `settings.json`; `ANTHROPIC_BASE_URL` = the bench's tap (in front of Ollama's Anthropic-compatible endpoint, checked on Ollama 0.40.21), `ANTHROPIC_AUTH_TOKEN=ollama` (a dummy key), every model variable set to the bench tag, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_AUTOUPDATER`, `DISABLE_BUG_COMMAND` | permission mode `acceptEdits` on write tasks (edits inside the task folder only), `default` on read-only ones; `Bash` allowed only for the test commands; WebFetch and WebSearch denied. In print mode anything not allowed is refused, never asked. Never the owner's login or `~/.claude`. See "Studying other harnesses" below. |
 
 The allowed test commands are `python -m pytest`, `node --test`, `node run-tests.mjs`,
 `npm test` and `cargo test`.
@@ -99,7 +100,7 @@ endpoints and the Anthropic messages endpoint (SSE). The report's **sampling set
 sends the model** table (system prompt and tool definitions in estimated tokens, number of
 tools, the longest tool result fed back) come from these captures.
 
-**Captures and transcripts stay on this PC.** They live in the results folder, **outside the
+**Captures and transcripts stay on the machine that ran them.** They live in the results folder, **outside the
 repository** (see "How to run"), and are never committed, pushed or pasted into a doc.
 
 ### Studying other harnesses: the rules
@@ -109,23 +110,21 @@ repository** (see "How to run"), and are never committed, pushed or pasted into 
 - **Describe, don't quote.** Committed docs and reports describe other harnesses' patterns in
   our own words. Codex (Apache-2.0) and OpenCode (MIT) may be quoted briefly, with attribution.
   Observatory's own prompts are always our own writing.
-- **Claude Code** is proprietary. Anthropic's terms forbid using their services to build a
-  competing product and forbid reverse engineering them. The owner has chosen, knowing that
-  risk, to include Claude Code and to capture and study its traffic like the others, under the
-  same confinement. Its captures stay local like every capture, and **nothing from its prompts
-  or tool descriptions is copied into any committed file**: its text is Anthropic's copyright,
-  so we describe what it does in our own words only. The generated report never quotes its tool
-  errors either.
+- **Reference harnesses** (OpenCode, Claude Code, Codex) are run locally, each with its own
+  isolated, temporary config. Their captures stay local and are never committed. **Nothing from
+  Claude Code's prompts or tool descriptions is copied into any committed file**, and the
+  generated report never quotes its tool errors; we describe what it does in our own words
+  only. Observatory's prompts are its own writing.
 
 ## How to run
 
 ```
 python -I bench/fetch_polyglot.py          # once: the polyglot benchmark, pinned (see below)
-python -I bench/bench.py models            # once: the bench-* model tags
+python -I bench/bench.py models            # once: the bench model tags (BENCH_MODELS)
 python -I bench/bench.py verify-coding     # the coding scorer: references pass, skeletons fail
-python -I bench/bench.py probe --harness observatory,opencode,claude --model bench-qwen4:32k
-python -I bench/bench.py run --harness observatory --model bench-qwen4:32k,bench-qwen3.5-9b:32k
-python -I bench/bench.py run --harness opencode,claude --model bench-qwen4:32k --suite tool,project
+python -I bench/bench.py probe --harness observatory,opencode,claude --model <tag>
+python -I bench/bench.py run --harness observatory --model <tag>,<other tag>
+python -I bench/bench.py run --harness opencode,claude --model <tag> --suite tool,project
 python -I bench/bench.py run ... --tasks "t0*,p06*"      # a subset by id pattern
 python -I bench/bench.py run ... --repeat 3              # every task 3 times
 python -I bench/bench.py run ... --out <results>/<folder>   # continue a run (done tasks are skipped)
@@ -134,8 +133,9 @@ python -I bench/bench.py run --harness observatory ... --obs-tools '{"thinking":
 ```
 
 **Results live outside the repository.** A worktree removal once deleted the pilot's raw
-results (they were gitignored inside it). New runs go to `S:/AI/Observatory/bench-results/<timestamp>/`
-on Windows (`~/observatory-bench-results` elsewhere); `--results` or the environment variable
+results (they were gitignored inside it). New runs go to `observatory-bench-results/<timestamp>/`
+in the folder that holds the main checkout (next to it, never inside it; from a worktree, the
+main checkout is used); `--results` or the environment variable
 `OBSERVATORY_BENCH_RESULTS` choose another folder, and the bench warns when a results folder
 is inside the repository. Task copies still go to the gitignored `bench/work/` (throw-away).
 To compare against an older commit, export it outside the repository (`git archive <commit> |

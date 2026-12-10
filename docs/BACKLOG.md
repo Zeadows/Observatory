@@ -37,6 +37,14 @@ where it came from. Move an item out when a stage takes it on; delete it when it
   jobs as connected boxes, like ComfyUI (the Ultracode idea).
 - **Agents from other tools (Claude Code, Codex, OpenCode as agents, ACP hosting):** after the
   harness plan (H0–H8).
+- **Community results and model picks (later, after Arena and the Models page, well after the
+  harness):** pool bench and Labs results so the Models page can suggest models that did well on
+  similar hardware. Opt-in only, anonymous, the minimum needed, shown in full before anything is
+  sent, and deletable afterwards.
+- **Further out:** local fine-tuning so a small model matches the user's style (needs a lot of
+  graphics memory today), and using Observatory from a phone on the home network (off by
+  default, with a login). Placed in `docs/architecture/2026-12-10-roadmap-and-placement.md`,
+  along with the nearer ideas from 2026-12-11.
 - **H1 follow-up:** when a reply is empty, use the answer the model left in its thinking. It
   would fix the 9B's collapse with thinking on for every request.
 
@@ -46,7 +54,7 @@ where it came from. Move an item out when a stage takes it on; delete it when it
   was never tried on real NFS or SMB mounts (HANDOFF, S9 not-tested list). A Windows
   network-drive gap was also noted during the S9 work; its details still need writing down here.
 - **Bench:** the gemma4 and llama tool profiles are unit-tested only; there is no Qwen4 coding run
-  with H1; the results path in `bench/bench.py` is specific to this PC.
+  with H1.
 
 ## Review lows (not fixed, low risk)
 

@@ -21,10 +21,10 @@ Implement:
 Use existing working egui API patterns.
 Do not invent APIs or page helper functions.
 Consult installed egui 0.33.3 source when uncertain:
-C:/Users/samue/.cargo/registry/src/
+~/.cargo/registry/src/
 
 Use the installed Cargo executable:
-C:/Users/samue/.cargo/bin/cargo.exe
+~/.cargo/bin/cargo.exe
 
 Run cargo check during implementation.
 Then run cargo test --locked --offline.

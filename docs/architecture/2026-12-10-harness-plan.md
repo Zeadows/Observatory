@@ -7,7 +7,7 @@ tools in as agents is a later stage, not this plan.
 **What "harness" means here:** everything around the model: the tools it can use, the loop
 that plans, acts and checks, how its context is chosen and kept small, how its changes are
 reviewed and undone, and the safety around all of it. The model is a separate question; on a
-10 GB card it stays behind the frontier models. The harness is where Observatory can match or
+consumer 10 GB GPU it stays behind the frontier models. The harness is where Observatory can match or
 beat them, and where it has the most to gain, because small models are far more sensitive to
 harness quality than large ones.
 
@@ -59,9 +59,9 @@ Each stage is a normal review stage: worktree agent, review, gate, merge, ledger
      across files, add a flag, explain a module), with checks.
 - Baselines: `qwen3.5:9b` and Qwen4-35B-A3B in Observatory today (read-only tools, so most
   coding tasks fail; that is the honest starting point).
-- Reference harnesses, same models: OpenCode and Codex (both installed on this PC) run with the
-  same local model on the same tasks, each with its **own isolated config folder** (the owner's
-  real configs are never read or changed).
+- Reference harnesses, same models: OpenCode and Codex (installed locally) run with the
+  same local model on the same tasks, each with its **own isolated config folder** (real user
+  configs are never read or changed).
 - Runs only on the owner's say-so, because it loads the real Ollama.
 
 ### H1. Reliable tool calls
@@ -113,6 +113,12 @@ Each stage is a normal review stage: worktree agent, review, gate, merge, ledger
   only the relevant pieces of the project go into the prompt.
 - Stable prompt prefix and ordered context so Ollama's cache is reused between steps (a large
   speed win on local hardware).
+- Code checks while the agent works (added 2026-12-11). After each edit, the agent gets the
+  project's own fast check (for example `cargo check` or `tsc --noEmit`), run through H3's safe
+  command path, so it sees an error like a misspelled name right away instead of only when the
+  tests fail. Small models gain the most. A language server (rust-analyzer, pyright and so on,
+  if the user has one installed) can follow for faster checks. It is an external program, not a
+  new library, but it is still noted when the stage starts.
 
 ### H6. Models working together
 
@@ -132,10 +138,30 @@ Each stage is a normal review stage: worktree agent, review, gate, merge, ledger
 - Web search (D18 design) and MCP servers (D20 design), both off by default, both through the
   permission engine, both shown in the request record.
 
-### Later (not this plan)
+### Later stages (owner request 2026-12-11: support whatever local models can do)
 
-- Sub-agents and parallel tasks (VRAM-limited on one card).
+Observatory should grow with local models. Each feature below checks what the chosen model can do
+(tools, vision, context size) and what the hardware fits. If they fall short, the feature says
+plainly what it needs and links to the Models page, instead of being hidden or failing midway.
+Each stage gets its own bench suite, so progress can be measured as models improve.
+
+- **H9. Sub-agents.** The main agent hands a bounded job (search the project, write the tests,
+  review a change) to a helper with its own clean context and narrower permissions (`grant.rs`
+  already narrows them). On one graphics card helpers run one after another or use a small
+  model; with more memory they run in parallel. The Workflows tab later builds on this.
+- **H10. Browser use.** The agent drives a separate browser that keeps nothing between sessions,
+  never the user's own browser or logins. It reads pages as text (the page structure, not
+  screenshots), so models without vision can use it; screenshots are added for models that have
+  vision. It can click and fill forms, but each site asks first. Sending forms, downloading
+  and logging in always ask. Builds on H8's web search.
+- **H11. Computer use.** The agent sees the screen and uses the mouse and keyboard. It is the
+  riskiest stage, so it comes last. By default it runs inside an isolated sandbox (such as
+  Windows Sandbox or a virtual machine), never on the user's real desktop. Using the real
+  desktop needs separate permission for each session, and a Stop button and a log of each
+  action are always shown. It needs a vision model that is good with screens.
 - Hosting Claude Code, Codex and OpenCode as agents through ACP (Phase 5).
+
+New libraries (for example a browser driver) need owner approval when each stage starts.
 
 ## Related owner requests (not harness, already planned)
 
@@ -260,18 +286,11 @@ history.
 1. H0 starts now, in parallel with the UI work.
 2. The Aider polyglot exercises (Apache-2.0; Exercism, MIT) may be downloaded for the coding
    suite.
-3. Reference harnesses, each with its own isolated, throw-away config and never the owner's:
-   OpenCode (v2.4.5), Codex (codex-cli 0.174.0) and, at the owner's suggestion, **Claude Code**
-   (2.1.337), pointed at the local Ollama through its Anthropic-compatible endpoint with a
-   dummy key and a temporary config folder (no Anthropic account, no network beyond
+3. Reference harnesses, each with its own isolated, throw-away config and never a real user
+   config: OpenCode (v2.4.5), Codex (codex-cli 0.174.0) and Claude Code (2.1.337), pointed at
+   the local Ollama with a dummy key and a temporary config folder (no network beyond
    127.0.0.1).
 4. Bench runs may run whenever a stage needs a score.
-5. **Claude Code: studied like the others (owner, 2026-12-10).** The lead flagged that
-   Anthropic's terms forbid using its services to build a competing product and forbid reverse
-   engineering; the owner decided, knowing that, to use Claude Code to learn from as much as
-   Codex and OpenCode, for their personal local harness. Limits agents hold: captures of what
-   it sends to the local model stay local and gitignored (never committed, pushed or quoted);
-   only its traffic and behaviour are observed (the program itself is never decompiled or
-   unpacked); its patterns are described in our own words and Observatory's prompts are our
-   own writing (its text is Anthropic's copyright). Codex (Apache-2.0) and OpenCode (MIT) may be
-   quoted briefly with attribution.
+5. **Reference harnesses** (OpenCode, Claude Code, Codex) are run locally with their own
+   isolated, temporary configs. Captures stay local and are never committed. Observatory's
+   prompts are its own writing.

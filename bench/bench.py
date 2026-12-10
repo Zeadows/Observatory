@@ -1,12 +1,13 @@
 """H0, the Observatory Bench: runs the bench suites through Observatory's real turn loop and
 through reference harnesses (OpenCode, Codex, Claude Code) on the same local models, and writes
 results as JSON plus a readable report under <results>/<timestamp>/, where <results> is outside
-the repository (default S:/AI/Observatory/bench-results on Windows; see RESULTS below).
+the repository (default: an `observatory-bench-results` folder next to the main checkout; see
+RESULTS below).
 
     python -I bench/bench.py models            # make the bench-* model tags (idempotent)
     python -I bench/bench.py verify-coding     # reference solutions pass, skeletons fail
-    python -I bench/bench.py probe --harness opencode,codex,claude --model bench-qwen4:32k
-    python -I bench/bench.py run --harness observatory --model bench-qwen4:32k --suite tool
+    python -I bench/bench.py probe --harness opencode,codex,claude --model <bench tag>
+    python -I bench/bench.py run --harness observatory --model <bench tag> --suite tool
     python -I bench/bench.py report <results>/<timestamp>
     python -I bench/compare.py <run A> <run B>
 
@@ -42,14 +43,29 @@ WORK = HERE / "work"
 # Raw results live OUTSIDE the repository and every worktree (H1): removing a worktree once
 # destroyed the pilot's captures and transcripts. `OBSERVATORY_BENCH_RESULTS` or `--results`
 # choose another folder.
-DEFAULT_RESULTS = (pathlib.Path("S:/AI/Observatory/bench-results") if os.name == "nt"
-                   else pathlib.Path.home() / "observatory-bench-results")
+
+
+def main_checkout() -> pathlib.Path:
+    """The main checkout, also when this file runs from a linked worktree (which may sit inside
+    it). Falls back to this checkout when git can't say."""
+    try:
+        common = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--path-format=absolute",
+                                 "--git-common-dir"], capture_output=True, text=True, timeout=10)
+        if common.returncode == 0 and common.stdout.strip():
+            return pathlib.Path(common.stdout.strip()).parent
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return REPO
+
+
+# Default: a folder next to the main checkout, e.g. <parent>/observatory-bench-results.
+DEFAULT_RESULTS = main_checkout().resolve().parent / "observatory-bench-results"
 RESULTS = pathlib.Path(os.environ.get("OBSERVATORY_BENCH_RESULTS") or DEFAULT_RESULTS)
 POLYGLOT = HERE / "cache" / "polyglot-benchmark"
 SUPPORT = HERE / "support"
 OLLAMA = "http://127.0.0.1:11434"
 
-# The bench model tags: the owner's models with a fixed context, so no harness has to (or may)
+# The bench model tags: the base models with a fixed context, so no harness has to (or may)
 # send num_ctx. Same weights, so no extra disk.
 BENCH_MODELS = {
     "bench-qwen3.5-9b:32k": "qwen3.5:9b",
@@ -80,7 +96,7 @@ def ollama(path: str, body: dict | None = None, timeout: float = 600) -> dict:
 
 
 def make_models() -> None:
-    """Creates each bench tag from the owner's model with PARAMETER num_ctx. Removes nothing."""
+    """Creates each bench tag from its base model with PARAMETER num_ctx. Removes nothing."""
     have = {m["name"] for m in ollama("/api/tags").get("models", [])}
     for tag, base in BENCH_MODELS.items():
         if tag in have:

@@ -33,7 +33,8 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 - **0.3.0 is published** (`docs/releases/v0.3.0.md`, tag `v0.3.0` on `08dd64b`). It includes S10, S11, S12a, S12b and H1–H3.
 - **Next is H4:** the agent loop, the five permission modes and Low/Medium/High effort, all owner-approved in `2026-12-10-effort-and-permissions.md`. It is built alongside S13, the Models page.
 - **Sub-agents run on Codex** `gpt-6.2-sol`, medium reasoning (the owner's choice).
-- **Bench output goes to** `S:\AI\Observatory\bench-results`, never inside a worktree.
+- **Bench output goes to** `observatory-bench-results` next to the main checkout (the bench's
+  default; see `docs/bench/README.md`), never inside a worktree.
 - The stage sections below are history, newest first.
 
 
@@ -377,16 +378,16 @@ it off, the profile decides per request. `calling: off` means chat
   hard caps are unchanged.
 - Tool guidance rewritten in our own words (`chat/service/request.rs`, `developer_lines`);
   fixed prompt 1,469 to 1,617 tokens.
-- Bench: results default to `S:/AI/Observatory/bench-results` (env
+- Bench: results default to a folder outside the repository (env
   `OBSERVATORY_BENCH_RESULTS` or `--results`; warns if inside the repo); `--obs-tools` passes
   tool overrides; `compare.py` adds a tool-use table.
 - Open: Qwen3.5 9B with thinking on every request puts its answer in the thinking channel and
   leaves the reply empty (4/40); a rescue (use the thinking text when the reply is empty) is a
   possible follow-up. gemma4/llama profiles not benched. UI card not seen in a window.
 
-**H0 Observatory Bench (2026-12-10, merged, tag `milestone/rev-h0`).** **The pilot's raw results (captures, transcripts, report.md) were lost** when the lead removed the agent's worktree (they were gitignored inside it); the committed summary `docs/bench/2026-12-10-pilot.md` is intact. Rule from now on: bench runs write raw results outside any worktree (H1 sets the default to `S:/AI/Observatory/bench-results`), and nothing is removed until gitignored outputs are moved. Measures Observatory's
+**H0 Observatory Bench (2026-12-10, merged, tag `milestone/rev-h0`).** **The pilot's raw results (captures, transcripts, report.md) were lost** when the lead removed the agent's worktree (they were gitignored inside it); the committed summary `docs/bench/2026-12-10-pilot.md` is intact. Rule from now on: bench runs write raw results outside any worktree (H1 sets a default outside the repository), and nothing is removed until gitignored outputs are moved. Measures Observatory's
 agent harness against OpenCode 2.4.5 and Claude Code 2.1.337 on the same local models
-(`bench-qwen4:32k`, `bench-qwen3.5-9b:32k`, fixed 32k context). How to run, confinement and
+(Qwen4-35B-A3B and Qwen3.5 9B, fixed 32k context). How to run, confinement and
 licences: `docs/bench/README.md`; first results: `docs/bench/2026-12-10-pilot.md`.
 - Runner: test-only module `app/src-tauri/src/bench/` (ignored test `bench::bench_task_from_env`,
   driven by `OBSERVATORY_BENCH_SPEC`), the app's real turn loop with a throw-away data folder.
@@ -397,9 +398,9 @@ licences: `docs/bench/README.md`; first results: `docs/bench/2026-12-10-pilot.md
 - Codex 0.174.0 is left out: its sandbox doesn't stop reads outside the task folder and it has
   no command allow-list. OpenCode needs each task copy to be its own git repo (else its project
   is this repo).
-- Claude Code: the owner chose to capture and study it like the others, knowing Anthropic's
-  terms (no competing product, no reverse engineering). Rules: traffic only, never unpack the
-  program; captures stay local; committed text describes it in our own words, never quotes it.
+- Reference harnesses (OpenCode, Claude Code, Codex) are run locally with their own isolated,
+  temporary configs. Captures stay local and are never committed; committed text describes
+  other harnesses in our own words, and Observatory's prompts are its own writing.
 - Pilot (1 h 53 min): Observatory 20/20 tool and 5/5 read-only project on Qwen4 but 0 on
   write/coding tasks (no write or run tools yet); on the 9B it calls non-existent tools (20
   `unknown_tool`) and sometimes answers without looking. Observatory sends `think: false`; the
@@ -467,7 +468,7 @@ the AppImage carries, their licences and where to get the source; it is generate
 by `scripts/linux-system-libraries.py` in CI's Linux job (dpkg's file lists → binary →
 source package; licences from the script's table), which also writes the exact versions to
 `system-libraries-linux.txt` in the artifact. Both CI jobs and the gate check the crate lists
-for drift. (2) Updates: `publish-release.ps1 -LinuxDir` signs the AppImage on the owner's PC
+for drift. (2) Updates: `publish-release.ps1 -LinuxDir` signs the AppImage on the release machine
 (`cargo tauri signer sign --app-version`, key only through `TAURI_SIGNING_PRIVATE_KEY_PATH` /
 `_PASSWORD`; `TAURI_SIGNING_PRIVATE_KEY` is cleared for that call), checks the signature is
 minisign and by the installer's key, and adds `linux-x86_64` to `latest.json`; it also finds the
@@ -604,7 +605,7 @@ steps: `docs/RELEASING.md` section 13.
   "Ollama Inc." (`OLLAMA`); the issuer is not pinned. The file is opened deny-write and the same
   handle is held until the program has started, so it can't be swapped after the check.
   Reasons in plain words: no signature, changed after signing, signed by someone else, not
-  trusted. The real installed `ollama.exe` on this PC passes (ignored test
+  trusted. A real installed `ollama.exe` passes (ignored test
   `installed_ollama_passes_the_pin`, run by hand: O and CN "Ollama Inc.").
 - **Local AI On** checks `ollama.exe` before starting it (supervisor gate). Refused → `failed`
   with the reason. New Advanced switch **Settings › General › Local AI › Allow an unsigned
@@ -1322,7 +1323,7 @@ and waits only for the owner's visual acceptance:
   `<data>/chats/<id>.json`. Writes are byte-identical to LOCAL (its own small JSON writer,
   because `serde_json` sorts keys and prints numbers differently without new crates).
   Unknown fields survive. Import copies bytes and never touches the source. Choices where
-  chats.js was ambiguous are in the crate docs and commit `e156c76`. Original brief: from `S:\AI\LOCAL\app\server\storage\chats.js`:
+  chats.js was ambiguous are in the crate docs and commit `e156c76`. Original brief: from LOCAL's `app\server\storage\chats.js`:
   one `<id>.json` per chat in `<data>/chats`, ids `^[a-f0-9]{24}$` (message ids 16 hex),
   `{version:1, id, title, titleSetByUser, model, createdAt, updatedAt, messages:[]}`,
   pretty-printed, written atomically (temp file + rename, retry on Windows EPERM/EBUSY), one
@@ -1335,7 +1336,7 @@ and waits only for the owner's visual acceptance:
   `docs/architecture/2026-12-09-phase2c-chat-contract.md`. Rust: `app/src-tauri/src/chat_service.rs`
   (logic, tested against a fake Ollama) + `chat_bridge.rs` (thin commands). Chats live in
   `%APPDATA%\com.zead.observatory\chats`. UI: `app/ui/js/chat/*` + `pages/chat.js`, ported
-  from `S:\AI\LOCAL\app\public`. **Not yet tried against the real Ollama** (tests never chat
+  from LOCAL's `app\public`. **Not yet tried against the real Ollama** (tests never chat
   with it): the owner does the first real conversation. Known follow-ups: stored stats only
   have LOCAL's keys, so time to first token and tokens/s show only live (add them as extra
   stored keys); `chat_get` has no `busy` flag, so a reply still running in a chat you left is
@@ -1487,7 +1488,7 @@ and waits only for the owner's visual acceptance:
   2d-2 attachments, 2d-3 skills, 2d-4 developer mode, 2d-5 side chat / HTML preview / usage /
   import from LOCAL.
 - **PDF decision (owner, 2026-12-09, verified):** bundle pdf.js (`pdfjs-dist` 6.5.438,
-  Apache-2.0, the copy LOCAL already uses; copy it from `S:\AI\LOCAL\app\node_modules\pdfjs-dist`,
+  Apache-2.0, the copy LOCAL already uses; copy it from LOCAL's `app\node_modules\pdfjs-dist`,
   only the files needed for text extraction, plus its LICENSE). Why: battle-tested, same results
   as LOCAL, no Rust crate. Rust options were weaker: lopdf has no text extraction, pdf-extract
   misses complex layouts, pdf_oxide is pre-1.0 and its quality figures are its own.
@@ -1606,8 +1607,8 @@ Residual risks left open:
 
 ### Rules that bind this work
 
-- `S:\AI\LOCAL` is read-only: copy from it, never write to it (it is not under git).
-- `S:\AI\Downloads\final` (reference pack, licence file missing) is read **only by Opus 4.6
+- LOCAL's folder is read-only: copy from it, never write to it (it is not under git).
+- The `final` reference pack (kept outside the repo, licence file missing) is read **only by Opus 4.6
   subagents**, which produce prose specs. The lead agent does not open it. No verbatim code
   from it enters this repo unless the owner produces the licence.
 - Downloaded projects (goose, oi-kit, final) are never built or run.
@@ -1617,8 +1618,8 @@ Residual risks left open:
   approved. Force-pushing needs the owner's explicit say-so.
 - Credits go only to "zead" (owner, 2026-12-09): no `Co-Authored-By: Claude` or "Generated
   with Claude Code" lines in commits or PRs, whatever a tool suggests. History was rewritten
-  on 2026-12-09 to remove them, so every hash and tag changed. The pre-rewrite copy is
-  `S:\AI\Observatory\backups\rust-observatory-before-credit-rewrite-2026-12-09.bundle`.
+  on 2026-12-09 to remove them, so every hash and tag changed. A pre-rewrite bundle is kept
+  outside the repo.
 
 ### How to verify a change
 
@@ -1732,16 +1733,6 @@ the review and addendum on `unified-architecture` were approved on 2026-12-09.
      Current status), not merged. **Still open:** a monitor that keeps running on its own when
      Observatory's main window is closed (tray mode), a later stage.
   2. **Model facts on the Generation tab:** built in S10 (same branch).
-  3. **Personal model line-up:** the owner wants a curated set of models (by task, with
-     abliterated/heretic/distilled and quant options) to replace the many context-size
-     variants in their Ollama. Done 2026-12-10 with the owner's approval: 19 entries removed
-     (duplicate context sizes, `llama3.1:8b`, `qwen2.5-coder:14b`; settings backed up in
-     `S:\AI\Observatory\ollama-modelfile-backup-2026-12-10`). Kept: `qwen3.5:9b`, the huihui
-     abliterated Qwen3.5 9B, `gemma4:12b`, `gemma-4-12b-heretic`, the huihui abliterated Gemma 4
-     E4B, `nomic-embed-text`. Added `hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS` (28 GB; Unsloth's
-     repo is sharded, which Ollama can't pull). Timed (400 tokens, thinking off): 35.7 tok/s at
-     8k context, 27.7 tok/s at 32k, 7.7 of 28.1 GB on the GPU, about 20-30 s to load; `qwen3.5:9b`
-     for comparison: 93.9 tok/s, all on the GPU.
 - **Stage 6 done 2026-12-09:** MIT OR Apache-2.0, copyright "zead" (the owner wants all
   and only credits to "zead"; the repo stays private for now). `THIRD-PARTY-NOTICES.md` lists
   the shipped crates (generated from `cargo metadata --filter-platform x86_64-pc-windows-msvc`,
