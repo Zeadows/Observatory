@@ -54,6 +54,12 @@ the Beginner profile hides it.
 | **Voice** | Chat (microphone in the message box, speaker on replies) | Offline speech in and out. Needs new libraries (Whisper and Piper families), so the owner must approve them after a licence check. Later. |
 | **ComfyUI link** | Chat (as a tool) and Labs (setup) | "Make an image of…" sends the request to the user's local ComfyUI and shows the result in the chat. Works only when the user turns it on and points it at their ComfyUI. Later, next to H8. |
 | **App menu** | Top bar | File, Edit, View, Go and Help (from the earlier screenshots). |
+| **Quick test on this PC** | Models page | A "Test on this PC" button on an installed model. It measures speed, whether the model fits on the graphics card, and whether tool calls work, in about a minute. The results are stored and shown on the model's card and in Discover's estimates. The full bench in Labs comes later. Nothing leaves the PC. |
+| **Models on another computer** | Settings › Model, shown on the Models page | Point Observatory at Ollama on another PC or home server, as well as or instead of this one, for example a small model here and a big one there. Off by default. Each model shows which machine it runs on, and the request record shows where each request went. Observatory warns if the address isn't on the home network, because Ollama has no login of its own. |
+| **Game mode** | Monitor (with power and heat), with a setting in Settings | Observatory notices a full-screen game or heavy graphics use by another program. It pauses any agent run at a safe point, can unload models to free graphics memory (a setting, on by default), and resumes when the game closes. It shows a notice and never cancels work silently. |
+| **Background jobs** | Tray, with S18 | An agent task can keep running after the window closes. A tray notice appears when it finishes or needs a permission answer. Interrupted runs offer to continue after a restart. The permission mode still applies; background never means Bypass. |
+| **"Look at this"** | Quick-ask box (S18) | Capture a window or an area of the screen and ask about it. Needs a model with vision; without one, it says so. The capture is shown before sending and saved with the quick ask, nowhere else. A screen-capture library would need the owner's approval. |
+| **Voice for the agent** | Chat, with voice | Talk to the agent while it works and hear short spoken updates ("tests passed, 2 files changed"). Comes with voice. |
 
 ### The model library (Models page)
 
@@ -91,15 +97,25 @@ protection; this labelling makes it visible.
 |---|---|---|
 | 1 | **H3** run commands | building now |
 | 2 | **Release 0.3.0** | everything since 0.2.0; `.deb` only, as before, unless the AppImage question is settled |
-| 3 | **H4** agent loop, five permission modes, effort levels, content-is-data labelling | Built in parallel with **S13**, the Models page and model library (a separate part of the app) |
-| 4 | **S14** small stage | App menu, power and heat in the Monitor, and the Labs, Library and Models sidebar shell (Skills move to Library) |
-| 5 | **H5** context engine | |
+| 3 | **H4** agent loop, five permission modes, effort levels, content-is-data labelling | Built in parallel with **S13**, the Models page and model library (a separate part of the app), including the quick test on this PC |
+| 4 | **S14** small stage | App menu, power and heat in the Monitor, game mode, models on another computer, and the Labs, Library and Models sidebar shell (Skills move to Library) |
+| 5 | **H5** context engine, plus code checks while the agent works | |
 | 6 | **S15** chat branching and agent replay | Both build on H4's run records and H2's checkpoints |
 | 7 | **S16** knowledge collections | Reuses H5's embeddings and retrieval |
 | 8 | **H6** models working together | Built together with **S17 Arena**, since Arena votes feed routing |
-| 9 | **S18** tray mode and the quick-ask hotkey | |
+| 9 | **S18** tray mode and the quick-ask hotkey | Plus background jobs and "Look at this" |
 | 10 | **H7** project memory, **H8** web and MCP | The ComfyUI link comes alongside H8 |
-| 11 | Characters, voice, Workflows | Voice and its libraries need the owner's approval first |
+| 11 | **H9** sub-agents | Workflows build on it |
+| 12 | Characters, voice (with voice for the agent), Workflows | Voice and its libraries need the owner's approval first |
+| 13 | **H10** browser use, then **H11** computer use | Measured on the bench first; they ship when local models handle them well |
+
+Further out (backlog): teaching a small model the user's style (local fine-tuning), and using
+Observatory from a phone on the home network (off by default, with a login).
+
+**Why this order (2026-12-11):** the cheapest big wins come first. The quick test and models on
+another computer make "which model, where" easy for every user. Code checks help small models
+the most. Game mode protects the PC the app runs on. Things that need strong vision models
+(computer use) come last, because models are still catching up there.
 
 Each stage stays a normal review stage: build, review (two for security-sensitive work), gate,
 merge, CHANGELOG, tag. Releases go out at natural points, for example after H4 and S13 (0.4.0).

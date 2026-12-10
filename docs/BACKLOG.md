@@ -41,6 +41,10 @@ where it came from. Move an item out when a stage takes it on; delete it when it
   harness):** pool bench and Labs results so the Models page can suggest models that did well on
   similar hardware. Opt-in only, anonymous, the minimum needed, shown in full before anything is
   sent, and deletable afterwards.
+- **Further out:** local fine-tuning so a small model matches the user's style (needs a lot of
+  graphics memory today), and using Observatory from a phone on the home network (off by
+  default, with a login). Placed in `docs/architecture/2026-12-10-roadmap-and-placement.md`,
+  along with the nearer ideas from 2026-12-11.
 - **H1 follow-up:** when a reply is empty, use the answer the model left in its thinking. It
   would fix the 9B's collapse with thinking on for every request.
 

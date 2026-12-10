@@ -113,6 +113,12 @@ Each stage is a normal review stage: worktree agent, review, gate, merge, ledger
   only the relevant pieces of the project go into the prompt.
 - Stable prompt prefix and ordered context so Ollama's cache is reused between steps (a large
   speed win on local hardware).
+- Code checks while the agent works (added 2026-12-11). After each edit, the agent gets the
+  project's own fast check (for example `cargo check` or `tsc --noEmit`), run through H3's safe
+  command path, so it sees an error like a misspelled name right away instead of only when the
+  tests fail. Small models gain the most. A language server (rust-analyzer, pyright and so on,
+  if the user has one installed) can follow for faster checks. It is an external program, not a
+  new library, but it is still noted when the stage starts.
 
 ### H6. Models working together
 
