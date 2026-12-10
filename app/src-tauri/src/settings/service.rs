@@ -818,7 +818,13 @@ impl SettingsService {
         let model = model_name(body.get("model"))?;
         let think = body
             .get("think")
-            .map(|v| boolean(v, "Thinking"))
+            .map(|v| {
+                if v.is_null() {
+                    Ok(None)
+                } else {
+                    boolean(v, "Thinking").map(Some)
+                }
+            })
             .transpose()?;
         let mut options: Vec<(String, Option<f64>)> = Vec::new();
         if let Some(v) = body.get("options") {
@@ -871,8 +877,14 @@ impl SettingsService {
                 };
                 // LOCAL sets `options` before `think`, which decides their order in the file.
                 prefs.insert("options", JsonObject::new());
-                if let Some(t) = think {
-                    prefs.insert("think", t);
+                match think {
+                    Some(Some(t)) => {
+                        prefs.insert("think", t);
+                    }
+                    Some(None) => {
+                        prefs.remove("think");
+                    }
+                    None => {}
                 }
                 for (key, value) in options {
                     match value {
@@ -979,6 +991,7 @@ impl SettingsService {
         let mut defaults = settings.clone();
         if let Some(JsonValue::Object(prefs)) = defaults.per_model_mut().get_mut(name) {
             prefs.remove("effort");
+            prefs.remove("think");
         }
         value["effortDefaults"] = json!(
             crate::dev::effort::Effort::ALL

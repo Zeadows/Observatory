@@ -603,6 +603,37 @@ fn generation_options_are_range_checked() {
 }
 
 #[test]
+fn h4_model_thinking_overrides_effort_until_reset() {
+    let fake = fake();
+    let data = TempDir::new();
+    let svc = service(fake.addr, &data);
+    let model = DEFAULT_MODEL;
+    svc.save_model(
+        &json!({"model": model, "effort": {"high": {"thinking": "plan"}}, "think": false}),
+    )
+    .unwrap();
+    let bundle = |level: &str| {
+        svc.model_details(model).unwrap()["effortLevels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|bundle| bundle["effort"] == level)
+            .unwrap()["thinking"]
+            .clone()
+    };
+    assert_eq!(bundle("high"), "off");
+    svc.save_model(&json!({"model": model, "think": true}))
+        .unwrap();
+    assert_eq!(bundle("low"), "on");
+    let saved = svc
+        .save_model(&json!({"model": model, "think": null}))
+        .unwrap();
+    assert!(saved["perModel"][model].get("think").is_none());
+    assert_eq!(bundle("high"), "plan");
+    assert_eq!(bundle("medium"), "recover");
+}
+
+#[test]
 fn reset_clears_options_but_keeps_the_thinking_choice() {
     // LOCAL: settings.test.js "reset to recommended clears options but keeps the thinking
     // choice".

@@ -48,9 +48,18 @@ export function buildEffortCard(parent, settings, { model, details }) {
     ['review', 'Review the diff', [['false', 'Off'], ['true', 'On']]],
   ]) {
     const input = select(label, options);
-    row(box, label, '').control.append(input);
+    const control = row(box, label, '').control;
+    control.append(input);
     fields.push({ key, input, read: () => key === 'review' ? input.value === 'true' : input.value });
   }
+  const thinkingReset = button('Use effort schedule', 'btn btn-small');
+  const thinkingField = fields.find(({ key }) => key === 'thinking').input;
+  thinkingField.after(thinkingReset);
+  thinkingReset.addEventListener('click', async () => {
+    try { await settings.saveModel({ model: model(), think: null }); }
+    catch (err) { toast(errorText(err), { kind: 'error' }); }
+    sync();
+  });
   const reset = button('Reset this level', 'btn btn-small');
   box.append(reset);
   const stored = () => settings.current?.perModel?.[model()]?.effort ?? {};
@@ -77,12 +86,16 @@ export function buildEffortCard(parent, settings, { model, details }) {
   function sync() {
     defaultLevel.value = settings.current?.effort ?? 'medium';
     const current = stored()[level.value] ?? {};
+    const thinkingChoice = settings.current?.perModel?.[model()]?.think;
+    const hasThinkingChoice = typeof thinkingChoice === 'boolean';
+    thinkingReset.hidden = !hasThinkingChoice;
     const base = (details()?.effortDefaults ?? []).find((bundle) => bundle.effort === level.value);
     for (const { key, input } of fields) {
       let value = current[key] ?? base?.[key];
       if (key === 'lookups' && value != null) value = Math.min(value, settings.current?.maxLookups ?? 20);
       if (key === 'commands' && value != null) value = Math.min(value, settings.current?.commandLimits?.perReply ?? 20);
-      input.disabled = value == null || !model();
+      if (key === 'thinking' && hasThinkingChoice) value = thinkingChoice ? 'on' : 'off';
+      input.disabled = value == null || !model() || (key === 'thinking' && hasThinkingChoice);
       input.value = value == null ? '' : String(value);
     }
     reset.disabled = !model() || !Object.keys(current).length;

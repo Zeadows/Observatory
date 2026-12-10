@@ -46,10 +46,15 @@ impl Effort {
             Self::Medium => (profile.budget, 20, 10, 20, 1, "recover"),
             Self::High => (profile.budget * 2, 40, 20, 50, 2, "review"),
         };
-        let overrides = settings
+        let prefs = settings
             .per_model()
             .get(model)
-            .and_then(JsonValue::as_object)
+            .and_then(JsonValue::as_object);
+        let thinking_choice = prefs
+            .and_then(|p| p.get("think"))
+            .and_then(JsonValue::as_bool)
+            .map(|on| if on { "on" } else { "off" });
+        let overrides = prefs
             .and_then(|p| p.get("effort"))
             .and_then(JsonValue::as_object)
             .and_then(|e| e.get(self.id()))
@@ -88,9 +93,12 @@ impl Effort {
             review: value("review")
                 .and_then(JsonValue::as_bool)
                 .unwrap_or(self == Self::High),
-            thinking: value("thinking")
-                .and_then(JsonValue::as_str)
-                .and_then(valid_thinking)
+            thinking: thinking_choice
+                .or_else(|| {
+                    value("thinking")
+                        .and_then(JsonValue::as_str)
+                        .and_then(valid_thinking)
+                })
                 .or(old_thinking)
                 .unwrap_or(thinking),
         }
