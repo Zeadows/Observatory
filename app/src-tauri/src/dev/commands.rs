@@ -1,5 +1,6 @@
 //! H3 command preparation and explicit project rules. Process control is in the runner.
 mod process;
+mod safety;
 #[cfg(test)]
 mod tests;
 
@@ -214,6 +215,9 @@ impl Plan {
                     .into(),
             );
         }
+        if let Some(reason) = safety::forbidden(&safety::name(Path::new(program)), &args_list) {
+            return Err(reason.into());
+        }
         let place = working_folder(folders, args)?;
         if [&place.abs, &place.root]
             .iter()
@@ -231,14 +235,16 @@ impl Plan {
         let target = executable
             .canonicalize()
             .map_err(|e| format!("Could not resolve the executable: {e}"))?;
-        Ok(Self {
+        let plan = Self {
             program: program.to_owned(),
             executable,
             target,
             args: args_list,
             place,
             env,
-        })
+        };
+        safety::validate(&plan)?;
+        Ok(plan)
     }
 
     pub fn details(&self) -> Value {

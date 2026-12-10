@@ -1,0 +1,377 @@
+use super::{Plan, inline_code, is_shell, policy};
+use std::path::{Component, Path};
+
+pub(super) fn name(path: &Path) -> String {
+    let base = path.file_name().unwrap_or_default().to_string_lossy();
+    #[cfg(windows)]
+    {
+        let base = base.to_ascii_lowercase();
+        return [".exe", ".cmd", ".bat", ".ps1"]
+            .iter()
+            .find_map(|ext| base.strip_suffix(ext))
+            .unwrap_or(&base)
+            .to_owned();
+    }
+    #[cfg(not(windows))]
+    base.into_owned()
+}
+
+pub(super) fn forbidden(program: &str, args: &[String]) -> Option<&'static str> {
+    let words: Vec<_> = args.iter().map(String::as_str).collect();
+    if matches!(
+        program,
+        "wsl"
+            | "ssh"
+            | "xargs"
+            | "busybox"
+            | "env"
+            | "runas"
+            | "psexec"
+            | "sudo"
+            | "doas"
+            | "su"
+            | "pkexec"
+    ) {
+        return Some("Elevation and unchecked delegation are blocked.");
+    }
+    if system_change(program, &words) {
+        return Some("This system operation is on the never-allowed list.");
+    }
+    None
+}
+
+#[cfg(windows)]
+fn system_change(program: &str, args: &[&str]) -> bool {
+    let args: Vec<_> = args.iter().map(|arg| arg.to_ascii_lowercase()).collect();
+    let first = args.first().map_or("", String::as_str);
+    let service_verb = |word: &str| {
+        matches!(
+            word,
+            "create"
+                | "config"
+                | "delete"
+                | "start"
+                | "stop"
+                | "pause"
+                | "continue"
+                | "control"
+                | "failure"
+                | "failureflag"
+                | "sdset"
+                | "description"
+                | "privs"
+                | "sidtype"
+                | "triggerinfo"
+                | "preferrednode"
+        )
+    };
+    match program {
+        "diskpart"
+        | "format"
+        | "mountvol"
+        | "convert"
+        | "fsutil"
+        | "diskmgmt.msc"
+        | "bcdedit"
+        | "bcdboot"
+        | "bootrec"
+        | "bootsect"
+        | "reagentc"
+        | "regedit"
+        | "regini"
+        | "shutdown"
+        | "logoff"
+        | "takeown"
+        | "cacls"
+        | "gpedit.msc"
+        | "diskshadow"
+        | "vssadmin"
+        | "manage-bde"
+        | "clear-disk"
+        | "initialize-disk"
+        | "set-disk"
+        | "new-partition"
+        | "remove-partition"
+        | "resize-partition"
+        | "set-partition"
+        | "format-volume"
+        | "restart-computer"
+        | "stop-computer"
+        | "set-acl"
+        | "set-mppreference"
+        | "add-mppreference"
+        | "remove-mppreference"
+        | "set-netfirewallprofile"
+        | "disable-netfirewallrule"
+        | "remove-netfirewallrule"
+        | "set-netfirewallrule"
+        | "new-netfirewallrule" => true,
+        "reg" => matches!(
+            first,
+            "add" | "delete" | "copy" | "import" | "restore" | "load" | "unload"
+        ),
+        "sc" => args.iter().take(2).any(|arg| service_verb(arg)),
+        "net" | "net1" => match first {
+            "start" => args.len() > 1,
+            "stop" | "pause" | "continue" => true,
+            "user" | "group" | "localgroup" => {
+                args.iter().skip(1).any(|arg| arg.starts_with('/')) || args.len() > 2
+            }
+            _ => false,
+        },
+        "schtasks" => !matches!(first, "/query" | "/?"),
+        "icacls" => args.iter().any(|arg| {
+            matches!(
+                arg.split(':').next().unwrap_or(""),
+                "/grant"
+                    | "/deny"
+                    | "/remove"
+                    | "/reset"
+                    | "/restore"
+                    | "/substitute"
+                    | "/setowner"
+                    | "/setintegritylevel"
+                    | "/inheritance"
+            )
+        }),
+        "netsh" => {
+            args.iter().any(|arg| arg == "-f")
+                || args
+                    .iter()
+                    .position(|arg| matches!(arg.as_str(), "advfirewall" | "firewall"))
+                    .is_some_and(|i| {
+                        !args[i + 1..]
+                            .iter()
+                            .any(|arg| matches!(arg.as_str(), "show" | "help" | "?"))
+                    })
+        }
+        "start-process" => args.iter().any(|arg| arg == "runas"),
+        _ => program
+            .split_once('-')
+            .is_some_and(|(verb, noun)| match noun {
+                "service" => matches!(
+                    verb,
+                    "new" | "set" | "remove" | "start" | "stop" | "restart" | "suspend" | "resume"
+                ),
+                "localuser" | "localgroup" | "localgroupmember" => matches!(
+                    verb,
+                    "new" | "set" | "enable" | "disable" | "rename" | "add" | "remove"
+                ),
+                _ => false,
+            }),
+    }
+}
+
+#[cfg(not(windows))]
+fn system_change(program: &str, args: &[&str]) -> bool {
+    let action = args.iter().find(|arg| !arg.starts_with('-')).copied();
+    match program {
+        "fdisk" | "sfdisk" | "cfdisk" | "gdisk" | "sgdisk" | "parted" | "wipefs" | "blkdiscard"
+        | "mkfs" | "mkswap" | "grub-install" | "grub-mkconfig" | "update-grub" | "efibootmgr"
+        | "shutdown" | "reboot" | "halt" | "poweroff" | "init" | "telinit" | "update-rc.d"
+        | "chkconfig" | "useradd" | "userdel" | "usermod" | "groupadd" | "groupdel"
+        | "groupmod" | "gpasswd" | "passwd" | "chpasswd" | "visudo" | "chmod" | "chown"
+        | "chgrp" | "setfacl" | "setcap" | "nft" | "iptables" | "ip6tables" | "ufw"
+        | "firewall-cmd" | "setenforce" | "aa-disable" | "insmod" | "rmmod" | "modprobe" => true,
+        "mount" | "umount" | "swapon" | "swapoff" => action.is_some(),
+        "dd" => args
+            .iter()
+            .find_map(|arg| arg.strip_prefix("of="))
+            .is_none_or(str::is_empty),
+        "bootctl" => action.is_some_and(|verb| {
+            matches!(
+                verb,
+                "install" | "update" | "remove" | "set-default" | "set-oneshot"
+            )
+        }),
+        "systemctl" => !matches!(
+            action,
+            Some(
+                "status"
+                    | "show"
+                    | "cat"
+                    | "is-active"
+                    | "is-enabled"
+                    | "list-units"
+                    | "list-unit-files"
+            )
+        ),
+        "service" | "rc-service" => args.get(1) != Some(&"status"),
+        "crontab" => args != ["-l"],
+        "loginctl" => {
+            action.is_some_and(|verb| verb.starts_with("terminate-") || verb.starts_with("kill-"))
+        }
+        "sysctl" => args.iter().any(|arg| {
+            arg.contains('=')
+                || matches!(*arg, "-w" | "--write" | "-p" | "--load" | "--system")
+                || arg.starts_with("-p")
+                || arg.starts_with("--load=")
+        }),
+        _ => program.starts_with("mkfs."),
+    }
+}
+
+pub(super) fn needs_inline_approval(path: &Path, args: &[String]) -> bool {
+    is_shell(path) || inline_code(path, args)
+}
+
+fn unsupported_shell(program: &str, args: &[String]) -> bool {
+    if !is_shell(Path::new(program)) {
+        return false;
+    }
+    if args.is_empty() || args.iter().any(|arg| arg == "-") {
+        return true;
+    }
+    if matches!(program, "powershell" | "pwsh") {
+        let encoded = args.iter().any(|arg| {
+            let flag = arg.to_ascii_lowercase();
+            let flag = flag.trim_start_matches('-');
+            flag == "ec" || (!flag.is_empty() && "encodedcommand".starts_with(flag))
+        });
+        return encoded
+            || !args.iter().any(|arg| {
+                let flag = arg.to_ascii_lowercase();
+                matches!(
+                    flag.as_str(),
+                    "-c" | "-command" | "-commandwithargs" | "-f" | "-file"
+                )
+            });
+    }
+    if program == "cmd" {
+        return !args
+            .iter()
+            .any(|arg| arg.to_ascii_lowercase().starts_with("/c"));
+    }
+    !args
+        .iter()
+        .any(|arg| !arg.starts_with('-') || arg == "--command" || arg.starts_with("--command="))
+}
+
+pub(super) fn validate(plan: &Plan) -> Result<(), &'static str> {
+    for exe in [&plan.executable, &plan.target, Path::new(&plan.program)] {
+        let program = name(exe);
+        if let Some(reason) = forbidden(&program, &plan.args) {
+            return Err(reason);
+        }
+        if unsupported_shell(&program, &plan.args) {
+            return Err("Interactive, encoded and stdin-driven shells are blocked.");
+        }
+    }
+    let program = name(Path::new(&plan.program));
+    let words: Vec<_> = plan.args.iter().map(String::as_str).collect();
+    let lower: Vec<_> = plan
+        .args
+        .iter()
+        .map(|arg| arg.to_ascii_lowercase())
+        .collect();
+    let tree_delete = matches!(
+        program.as_str(),
+        "rm" | "rmdir" | "rd" | "del" | "erase" | "robocopy" | "rsync"
+    ) || program == "find" && words.contains(&"-delete")
+        || program == "git" && words.first() == Some(&"clean");
+    let root = plan.place.root.to_string_lossy().into_owned();
+    let folders = [root];
+    for (index, arg) in plan.args.iter().enumerate() {
+        // Windows command switches and URL schemes are distinct from filesystem paths.
+        if cfg!(windows)
+            && matches!(
+                program.as_str(),
+                "cmd"
+                    | "rd"
+                    | "rmdir"
+                    | "del"
+                    | "erase"
+                    | "robocopy"
+                    | "icacls"
+                    | "reg"
+                    | "schtasks"
+                    | "net"
+                    | "net1"
+            )
+            && arg.starts_with('/')
+            && !arg[1..].contains(['/', '\\'])
+            && arg[1..].chars().all(|c| c.is_ascii_alphabetic())
+        {
+            continue;
+        }
+        if arg.starts_with('@') {
+            return Err("Response files cannot be checked by the command launcher.");
+        }
+        let candidate = arg.split_once('=').map_or(arg.as_str(), |(_, value)| value);
+        let candidate = ["-I", "-L", "-o", "-C"]
+            .iter()
+            .find_map(|flag| candidate.strip_prefix(flag).filter(|path| !path.is_empty()))
+            .unwrap_or(candidate);
+        let path = Path::new(candidate);
+        let explicit = index.checked_sub(1).is_some_and(|i| {
+            matches!(
+                words[i],
+                "--manifest-path"
+                    | "--target-dir"
+                    | "--prefix"
+                    | "--cwd"
+                    | "--directory"
+                    | "-C"
+                    | "-o"
+                    | "--output"
+                    | "-File"
+                    | "-f"
+            )
+        }) || tree_delete && !arg.starts_with('-')
+            || matches!(
+                program.as_str(),
+                "cp" | "mv" | "copy" | "move" | "cat" | "type" | "ls" | "mkdir" | "touch" | "dd"
+            ) && !arg.starts_with('-');
+        if (!explicit
+            && !candidate.contains(['/', '\\'])
+            && !(cfg!(windows) && candidate.contains(':') && !candidate.contains("::"))
+            && !candidate.starts_with('.'))
+            || candidate.starts_with("https://")
+            || candidate.starts_with("http://")
+        {
+            continue;
+        }
+        if candidate.starts_with('-') && !explicit {
+            continue;
+        }
+        // Inline strings are opaque code and are never covered by saved approvals.
+        if needs_inline_approval(Path::new(&program), &plan.args)
+            && candidate.contains(char::is_whitespace)
+            && !path.is_absolute()
+            && !explicit
+        {
+            continue;
+        }
+        if path.components().any(|part| part == Component::ParentDir)
+            || candidate.contains(['*', '?', '~', '$', '%', '!'])
+            || matches!(path.components().next(), Some(Component::Prefix(_))) && !path.is_absolute()
+            || cfg!(windows) && candidate.starts_with(['/', '\\']) && !path.is_absolute()
+        {
+            return Err("A command path is ambiguous or expands to unchecked files.");
+        }
+        let absolute = plan.place.abs.join(path);
+        let Some(absolute) = absolute.to_str() else {
+            return Err("A command path could not be checked.");
+        };
+        let checked = policy::resolve_allowed(&folders, absolute);
+        if tree_delete
+            && checked
+                .as_ref()
+                .is_ok_and(|p| policy::key(&p.abs) == policy::key(&p.root))
+        {
+            return Err("Deleting a workspace root is blocked.");
+        }
+        if checked.is_err() && policy::resolve_place(&folders, absolute).is_err() {
+            return Err(
+                "A command argument points outside the project or to a private or redirected path.",
+            );
+        }
+    }
+    if tree_delete
+        && (words.is_empty()
+            || program == "git" && lower.iter().any(|arg| arg.contains("pathspec-from-file")))
+    {
+        return Err("The delete targets cannot be checked.");
+    }
+    Ok(())
+}

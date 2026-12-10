@@ -373,6 +373,7 @@ pub fn run(plan: &Plan, limits: &Value, cancel: &CancelToken) -> Output {
 
 fn launch(plan: &Plan, cancel: &CancelToken) -> Result<(Child, platform::Tree), String> {
     let folder = checked_folder(&plan.place)?;
+    super::safety::validate(plan).map_err(str::to_owned)?;
     if plan.executable.canonicalize().ok().as_ref() != Some(&plan.target) {
         return Err("The executable path changed before launch.".into());
     }
