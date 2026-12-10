@@ -64,7 +64,12 @@ impl ChatService {
             // The first request's switch; H1 records each request's own in its round.
             think: setup.details.thinking.then_some(setup.think_at(0)),
             // H1: the model's tool profile, and later the corrections and why lookups stopped.
-            tools: setup.developer.then(|| setup.tools.to_json()),
+            tools: setup.developer.then(|| {
+                let mut tools = setup.tools.to_json();
+                tools["budget"] = json!(setup.agent.lookups);
+                tools["thinking"] = json!(setup.agent.thinking);
+                tools
+            }),
             options: setup.options.clone(),
             mode: if setup.developer { "developer" } else { "chat" }.to_owned(),
             system_text: system_prompt.clone(),
@@ -224,9 +229,11 @@ impl ChatService {
         }
         let mut calls_used = 0usize;
         let mut last_change = 0;
-        let mut changed_project = None;
+        let mut changed_projects = std::collections::BTreeMap::<String, usize>::new();
         let mut verification = Vec::new();
-        let mut verifying = false;
+        let mut checked_revision = 0;
+        let mut recovery_used = false;
+        let mut review_done = false;
         let mut recovered_with_thinking = false;
         let mut planning = None;
         let mut provenance = Vec::new();
@@ -343,48 +350,62 @@ impl ChatService {
                 }
             }
             if calls.is_empty()
-                && !verifying
-                && let Some(project) = changed_project.as_deref()
-                && (run.setup.agent.checks > 0 || run.setup.agent.review)
+                && !changed_projects.is_empty()
+                && (run.setup.agent.checks > 0 && checked_revision < last_change
+                    || run.setup.agent.review && !review_done)
             {
-                verifying = true;
                 sink(json!({"type": "agent_phase", "phase": "verify"}));
                 let mut evidence = Vec::new();
-                if let Some(args) = agent::test_command(project) {
-                    let passed = agent::test_passes(&lookups[last_change..], &args);
-                    for _ in passed..run.setup.agent.checks {
-                        if calls_used >= max_calls
-                            || commands_used >= max_commands
-                            || cancel.is_cancelled()
-                        {
-                            break;
+                let mut test_failed = false;
+                if checked_revision < last_change && run.setup.agent.checks > 0 {
+                    for (project, after) in &changed_projects {
+                        let Some(args) = agent::test_command(project) else {
+                            verification.push(json!({"kind": "test", "project": project, "summary": "No supported project test entry point was found."}));
+                            continue;
+                        };
+                        let passed = agent::test_passes(&lookups[*after..], &args);
+                        let before = verification.len();
+                        for _ in passed..run.setup.agent.checks {
+                            if calls_used >= max_calls
+                                || commands_used >= max_commands
+                                || cancel.is_cancelled()
+                            {
+                                break;
+                            }
+                            let outcome = self.command_call(
+                                &run.chat_id,
+                                &args,
+                                (commands_used, max_commands),
+                                &command_limits,
+                                false,
+                                &cancel,
+                                &mut sink,
+                            );
+                            commands_used += 1;
+                            command_steps += 1;
+                            calls_used += 1;
+                            verification.push(json!({"kind": "test", "project": project, "lookupId": outcome.id, "result": outcome.result, "permission": verdict_json(&outcome.verdict, &[])}));
+                            evidence.push(outcome.model);
+                            let succeeded =
+                                outcome.lookup.as_object().is_some_and(agent::succeeded);
+                            test_failed |= !succeeded && outcome.launched;
+                            lookups.push(outcome.lookup);
+                            if !succeeded {
+                                break;
+                            }
                         }
-                        let outcome = self.command_call(
-                            &run.chat_id,
-                            &args,
-                            (commands_used, max_commands),
-                            &command_limits,
-                            false,
-                            &cancel,
-                            &mut sink,
-                        );
-                        commands_used += 1;
-                        command_steps += 1;
-                        calls_used += 1;
-                        let step = json!({"kind": "test", "lookupId": outcome.id, "result": outcome.result, "permission": verdict_json(&outcome.verdict, &[])});
-                        verification.push(step);
-                        evidence.push(outcome.model);
-                        let succeeded = outcome.lookup.as_object().is_some_and(agent::succeeded);
-                        lookups.push(outcome.lookup);
-                        if !succeeded {
-                            break;
+                        if before == verification.len() {
+                            let summary = if passed >= run.setup.agent.checks {
+                                "Project tests already passed after editing."
+                            } else {
+                                "The run reached its limit before completing the tests."
+                            };
+                            verification.push(
+                                json!({"kind": "test", "project": project, "summary": summary}),
+                            );
                         }
                     }
-                    if verification.is_empty() {
-                        verification.push(json!({"kind": "test", "summary": if passed > 0 { "Project tests already passed after editing." } else { "The run reached its limit before testing." }}));
-                    }
-                } else {
-                    verification.push(json!({"kind": "test", "summary": "No supported project test entry point was found."}));
+                    checked_revision = last_change;
                 }
                 if cancel.is_cancelled() {
                     run.record.rounds.push(round);
@@ -392,23 +413,48 @@ impl ChatService {
                     final_reason = FinishReason::Cancelled;
                     break;
                 }
-                if run.setup.agent.review && calls_used < max_calls {
-                    calls_used += 1;
-                    verification.push(
-                        json!({"kind": "review", "summary": "Review the checkpointed diff."}),
-                    );
-                    evidence.push(agent::review_data(&lookups));
+                let can_fix = test_failed
+                    && !recovery_used
+                    && calls_used < max_calls
+                    && changes_used < max_changes
+                    && checks.stopped.is_none()
+                    && self.read_still_granted(&run.chat_id);
+                if can_fix {
+                    recovery_used = true;
+                } else if run.setup.agent.review && !review_done {
+                    review_done = true;
+                    if calls_used < max_calls {
+                        calls_used += 1;
+                        verification.push(
+                            json!({"kind": "review", "summary": "Review the checkpointed diff."}),
+                        );
+                        evidence.push(agent::review_data(&lookups));
+                    } else {
+                        verification.push(json!({"kind": "review", "summary": "The run reached its limit before reviewing the diff."}));
+                    }
                 }
                 if !evidence.is_empty() {
                     run.record.rounds.push(round);
                     extra.push(json!({"role": "assistant", "content": content.get(round_text_from..).unwrap_or_default()}));
-                    extra.push(json!({"role": "user", "content": format!("[Observatory] Review this verification evidence and give a short update. Report failures or refusals honestly. Consider regressions in the diff if supplied. {}", agent::data(&evidence.join("\n")))}));
-                    match self.make_request(&run, &extra, false, false, round_no + 1) {
+                    let instruction = if can_fix {
+                        "A project check failed. Use the remaining tools to diagnose and fix the failure if it is related to your changes. Report any remaining failures."
+                    } else {
+                        "Review this verification evidence and give a short update. Report failures and refusals. Consider regressions in the diff if supplied."
+                    };
+                    extra.push(json!({"role": "user", "content": format!("[Observatory] {instruction} {}", agent::data(&evidence.join("\n")))}));
+                    match self.make_request(&run, &extra, can_fix, false, round_no + 1) {
                         Ok(mut next) => {
                             if run.setup.details.thinking {
-                                next["think"] =
-                                    thinking_value(&run.setup, round_no + 1, false, true);
+                                let recovery_thinking = can_fix && !recovered_with_thinking;
+                                recovered_with_thinking |= recovery_thinking;
+                                next["think"] = thinking_value(
+                                    &run.setup,
+                                    round_no + 1,
+                                    recovery_thinking,
+                                    !can_fix,
+                                );
                             }
+                            run.record.note_tools(&next);
                             current = next;
                             if !content.is_empty() && !content.ends_with('\n') {
                                 content.push_str("\n\n");
@@ -426,10 +472,7 @@ impl ChatService {
             }
             // H2: rounds spent on changes count as the changes made, so a reply that only
             // reads ends exactly as before.
-            if !with_tools
-                || calls.is_empty()
-                || round_no > max_lookups + changes_used + commands_used + MAX_LOADS_PER_REPLY
-            {
+            if !with_tools || calls.is_empty() || round_no > max_calls + 3 {
                 // Calls that are never answered (no tools were offered, or the round limit) are
                 // still decided and recorded: the audit trail has one decision per call.
                 for (name, args) in &calls {
@@ -769,7 +812,9 @@ impl ChatService {
                     );
                     if outcome.changed {
                         last_change = lookups.len() + 1;
-                        changed_project = outcome.verdict.scope.first().cloned();
+                        for root in &outcome.verdict.scope {
+                            changed_projects.insert(root.clone(), last_change);
+                        }
                         // Reading a changed file again is not a repeat.
                         checks.forget_calls();
                     }

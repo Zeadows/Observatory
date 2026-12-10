@@ -245,6 +245,31 @@ decision: the AppImage's bundled GPL libraries libjbig0 and Dazzle-1.0 are a def
 any AppImage, doesn't need `system-libraries-linux.txt`, and points `latest.json`'s
 `linux-x86_64` at the `.deb` (Linux only announces; RELEASING.md section 14, ".deb only").
 
+**H4 agent loop, permission modes and effort (2026-12-11, branch `h4-agent`).**
+The Coding composer has one permission picker and a Low, Medium or High effort control.
+Manual is the default when no edit approval was previously saved. A saved “Allow in the
+workspace folders” preference becomes Accept edits, and “Ask once per task” stays available
+under Manual. Chat Only continues to gate workspace tools.
+
+- **Plan** offers structured reads and restricted Git. Standalone repositories that pass the
+  Git checks qualify. Status, diff and show use checked paths present in the workspace.
+  Approve plan lets the owner select Manual or Accept edits and starts a reply in the same chat.
+- **Auto** uses the Rust permission rules. Recognised tests and builds ask for project trust
+  on first use. Settings › Developer lists trusted projects and lets the owner revoke them.
+  **Bypass** uses a native confirmation for the chat, shows a red indicator and banner, and
+  resumes as Manual after a restart. Saved denies and the command floor still apply.
+- **Effort** sets the thinking schedule, lookup, change and command budgets, step cap, and
+  completion checks. Medium attempts a supported project test after edits. High can test
+  again and review the checkpointed diff. Settings › Generation shows the bundle, per-model
+  overrides and reset. Developer ceilings can cap the bundle.
+- Replies group steps and show counts, elapsed time and a stop reason. What was sent keeps
+  the model rounds, tool calls, decisions and verification. Settings › Interface offers
+  Focus, Normal, Thinking and Verbose. Tool results and attachments are marked as data in
+  the prompt. Literal matches to instructions from earlier results are labelled on steps.
+- Command safety checks visible arguments and resolved paths. Arbitrary project code still
+  runs with the account's access. Observatory checkpoints structured file changes.
+  See [the H4 bench write-up](bench/2026-12-11-h4.md) for measurements and remaining checks.
+
 **H3 run commands (2026-12-10, branch `h3-commands`).** Results are in
 `docs/bench/2026-12-10-h3.md` and the contract is under “Stage H3” in
 `docs/architecture/2026-12-09-phase2c-chat-contract.md`.

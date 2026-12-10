@@ -638,6 +638,7 @@ pub fn bounded(mut v: Value) -> Value {
             "estimate",
             "possibleTruncation",
             "commands",
+            "agent",
         ];
         let mut small = Map::new();
         for k in keep {
@@ -645,13 +646,37 @@ pub fn bounded(mut v: Value) -> Value {
                 small.insert(k.into(), x.clone());
             }
         }
-        let note = if small.contains_key("commands") {
+        if small.contains_key("agent")
+            && let Some(rounds) = v["rounds"].as_array()
+        {
+            let steps: Vec<_> = rounds
+                .iter()
+                .flat_map(|round| round["permissions"].as_array().into_iter().flatten())
+                .map(|step| {
+                    json!({
+                        "tool": step["tool"], "lookupId": step["lookupId"],
+                        "decision": step["decision"], "rule": step["rule"],
+                    })
+                })
+                .collect();
+            small.insert("agentSteps".into(), json!(steps));
+        }
+        let mut compact = Value::Object(small);
+        if size(&compact) > MAX_RECORD_BYTES
+            && let Some(commands) = compact["commands"].as_array_mut()
+        {
+            for command in commands.iter_mut().filter_map(Value::as_object_mut) {
+                command.remove("stdout");
+                command.remove("stderr");
+            }
+        }
+        let note = if compact.get("commands").is_some() {
             "This request was too big to keep in full; its summary and command records are kept."
         } else {
             "This request was too big to keep in full; only its summary is kept."
         };
-        small.insert("trimmed".into(), Value::from(note));
-        return Value::Object(small);
+        compact["trimmed"] = Value::from(note);
+        return compact;
     }
     v["trimmed"] = Value::from(format!("Trimmed to fit: {}.", notes.join("; ")));
     v

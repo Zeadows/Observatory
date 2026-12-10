@@ -1290,8 +1290,8 @@ def annotate(out_dir: pathlib.Path, results: list[dict]) -> bool:
             t = idx.get(e["task"])
             e["writes"] = bool(t and t.writes)
             changed = True
-        run_id = e["task"] if not e.get("rep") else f"{e['task']}.r{e['rep']}"
-        cap = out_dir / "logs" / safe(e["harness"]) / safe(e["model"]) / f"{run_id}.capture.jsonl"
+        log = task_log(out_dir, e)
+        cap = log.with_suffix(".capture.jsonl")
         if not e.get("tap_tokens") or "prompt" not in e["tap_tokens"]:
             e["tap_tokens"] = tap_tokens(cap)
             changed = changed or e["tap_tokens"] is not None
@@ -1299,14 +1299,22 @@ def annotate(out_dir: pathlib.Path, results: list[dict]) -> bool:
         if e.get("failure", "missing") != failure:
             e["failure"] = failure
             changed = True
-        run_id = e["task"] if not e.get("rep") else f"{e['task']}.r{e['rep']}"
-        log = out_dir / "logs" / safe(e["harness"]) / safe(e["model"]) / f"{run_id}.jsonl"
         if not e.get("transcript") and log.exists():
             idx = idx or task_index()
             t = idx.get(e["task"])
             write_transcript(log, e, t.prompt if t else None)
             changed = True
     return changed
+
+
+def task_log(out_dir: pathlib.Path, entry: dict) -> pathlib.Path:
+    logs = out_dir / "logs" / safe(entry["harness"]) / safe(entry["model"])
+    run_id = entry["task"] if not entry.get("rep") else f"{entry['task']}.r{entry['rep']}"
+    leaf = f"{run_id}.jsonl"
+    if entry.get("mode") and entry.get("effort"):
+        return logs / f"{entry['mode']}-{entry['effort']}" / leaf
+    new = logs / "defaults" / leaf
+    return new if new.exists() else logs / leaf
 
 
 def model_defaults(model: str) -> dict:
@@ -1438,11 +1446,12 @@ def summary_rows(results: list[dict]) -> list[dict]:
     for r in results:
         if r["suite"] == "probe":
             continue
-        groups.setdefault((r["harness"], r["model"], r["suite"]), []).append(r)
+        groups.setdefault((r["harness"], r["model"], r["suite"], r.get("mode") or "", r.get("effort") or ""), []).append(r)
     rows = []
-    for (h, m, s), rs in sorted(groups.items()):
+    for (h, m, s, mode, effort), rs in sorted(groups.items()):
         rows.append({
-            "harness": h, "model": m, "suite": s, "tasks": len(rs), "repeats": max((r.get("rep") or 0) for r in rs) + 1,
+            "harness": h, "model": m, "suite": s, "mode": mode, "effort": effort,
+            "tasks": len(rs), "repeats": max((r.get("rep") or 0) for r in rs) + 1,
             "passed": sum(r["passed"] for r in rs),
             "format_errors": sum(r.get("format_errors") or 0 for r in rs),
             "tool_calls": sum(r.get("tool_calls") or 0 for r in rs),
@@ -1476,9 +1485,9 @@ def noise_lines(rows: list[dict]) -> list[str]:
            "gives a firmer answer).", ""]
     by = {}
     for r in rows:
-        by.setdefault((r["model"], r["suite"]), []).append(r)
+        by.setdefault((r["model"], r["suite"], r["mode"], r["effort"]), []).append(r)
     any_pair = False
-    for (model, suite), rs in sorted(by.items()):
+    for (model, suite, _, _), rs in sorted(by.items()):
         rs = sorted(rs, key=lambda r: -r["passed"])
         for i, a in enumerate(rs):
             for b in rs[i + 1:]:
@@ -1601,8 +1610,7 @@ def prompt_lines(out_dir: pathlib.Path, results: list[dict]) -> list[str]:
     for e in results:
         if e.get("suite") == "probe":
             continue
-        run_id = e["task"] if not e.get("rep") else f"{e['task']}.r{e['rep']}"
-        cap = out_dir / "logs" / safe(e["harness"]) / safe(e["model"]) / f"{run_id}.capture.jsonl"
+        cap = task_log(out_dir, e).with_suffix(".capture.jsonl")
         g = groups.setdefault((e["harness"], e["model"]), {"system": [], "tools": [], "tool_chars": [],
                                                            "result_max": 0, "errors": [], "n": 0})
         for rec in read_jsonl(cap):
@@ -1660,12 +1668,12 @@ def write_report(out_dir: pathlib.Path) -> None:
               "and averaged per task: the whole prompt of every request, the part of it Ollama "
               "reused from its cache (\"-\" where the endpoint doesn't report it: Ollama's native "
               "API, which Observatory uses), and output. Requests = model requests per task.", "",
-              "| Harness | Model | Suite | Passed | Format errors | Tool calls | Timeouts | Avg time | Avg requests | Avg tokens prompt (cached) / out | Avg first output | Peak VRAM |",
-              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+              "| Harness | Model | Suite | Mode / effort | Passed | Format errors | Tool calls | Timeouts | Avg time | Avg requests | Avg tokens prompt (cached) / out | Avg first output | Peak VRAM |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         calls_ok = f" (right calls {r['calls_ok']}/{r['tasks']})" if r["calls_ok"] is not None else ""
         lines.append(
-            f"| {r['harness']} | {r['model']} | {r['suite']} | {r['passed']}/{r['tasks']}{calls_ok} | "
+            f"| {r['harness']} | {r['model']} | {r['suite']} | {r['mode'] or '-'} / {r['effort'] or '-'} | {r['passed']}/{r['tasks']}{calls_ok} | "
             f"{r['format_errors']} | {r['tool_calls']} | {r['timeouts']} | {fmt(r['avg_wall_s'], ' s', 1)} | "
             f"{fmt(r['avg_requests'] if r['avg_requests'] is not None else r['avg_steps'], '', 1)} | "
             f"{fmt(r['avg_ollama_prompt'] if r['avg_ollama_prompt'] is not None else r['avg_tokens_in'])} "
@@ -1804,7 +1812,7 @@ def draft_probe(models: list[str], out_dir: pathlib.Path) -> None:
                       if line.startswith("DRAFT ")]
         row = {"model": model, "family": details.get("details", {}).get("family"),
                "capabilities": details.get("capabilities", []),
-               "metadata": metadata, "directions": directives, "generation": [],
+               "metadata": metadata, "directives": directives, "generation": [],
                "speedup": "Undetermined. No supported way to switch speculative decoding for this model was established."}
         try:
             for i in range(3):

@@ -220,3 +220,16 @@ html[data-maximized] .win-icon-restore { display: block; }
 [data-transcript="focus"] .agent-steps,
 [data-transcript="focus"] .agent-summary,
 [data-transcript="focus"] .msg-assistant .tool-chips { display: none; }
+
+.composer-chips .model-effort-chip {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-chip);
+}
+.composer-chips .model-effort-chip .think-chip {
+  border-left-color: var(--border);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}

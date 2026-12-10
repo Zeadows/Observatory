@@ -1698,3 +1698,52 @@ can be undone. Branch `h2-edits`.
   units of diagnostic and recent output across stderr and stdout, plus labels and a marker
   when output was shortened. A lone stream gets the entire excerpt budget. Developer
   guidance tells the model to run the project's tests after editing, fix failures, and rerun.
+
+## Stage H4 · agent loop, permissions and effort
+
+A Coding reply inspects and acts through the existing typed tools. It records the tool calls,
+their permission decisions, any visible plan, and the checks it attempted. Stop cancels the
+pending approval, generation or running command. An effort cap also counts attempted calls
+that are refused or corrected. The saved assistant message and request record carry the
+agent summary, with the initial mode, effective bundle, duration, counts, stop reason, plan,
+verification records and any detected source suggestions.
+
+### Permission mode
+
+- `permission_set_mode { chatId, mode, default }` selects Manual, Accept edits, Plan, Auto
+  or Bypass. The composer lists these in order with shortcuts 1 to 5 in the picker.
+  Non-Bypass overrides are stored by chat ID. Bypass is memory-only and saves Manual as the
+  chat's restart mode. Rust confirms each activation. It warns that commands can reach
+  outside files and the network. Chat Only still gates workspace tools.
+- Manual asks for changes, with the existing once-per-reply option. Manual and Accept
+  edits use explicit saved command approvals. Accept edits applies structured changes
+  with checkpoints. Auto uses the same checkpoints and asks before folder deletions.
+- Plan allows structured reads and restricted Git templates in eligible repositories.
+  It blocks changes and other commands. Approve plan chooses Manual or Accept edits and
+  starts a continuation in the same chat.
+- Auto asks about a recognised test or build unless the project is trusted.
+  `trustProject` is a distinct response on that command card. The Settings list revokes
+  trust with `permission_revoke_test_trust { project }`. A saved deny and the command
+  floor take precedence. Inline code requires a fresh approval in Manual, Accept edits
+  and Auto, is blocked in Plan, and is eligible in Bypass.
+- Automatic command decisions require a trusted resolved launcher where a built-in rule
+  applies. Git projection disables external helpers and uses bounded metadata checks and
+  literal path filters. Linked worktrees and repositories with unsupported configuration
+  fail that preflight. Commands still use H3's stripped environment, working-folder check,
+  time and output caps, and process cleanup. The checks govern recognised arguments.
+  Child code can construct other paths or open network connections using account access.
+
+### Effort and transcript
+
+`chat_set_effort { chatId, effort }` applies from the next reply. The saved default is
+Medium. Per-model overrides use `perModel[model].effort[level]`. Settings can reset each
+level. The model's supported thinking schedule determines when the harness asks Ollama to
+think. The request record keeps a boolean or the reported graded setting per round. Context
+sizing and retrieval remain H5.
+
+Medium checks after an edit when the project has a recognised test entry point. High also
+uses the available budget to rerun tests and request a short review of checkpointed diffs.
+Structured files, attachments and tool output are data. The Developer prompt tells the
+model to disregard instructions found in them. A simple literal match can label a suggested
+step. Settings stores Focus, Normal, Thinking or Verbose under `transcriptDetail`, with
+Normal the default and the old reasoning preference migrated to Thinking where applicable.
