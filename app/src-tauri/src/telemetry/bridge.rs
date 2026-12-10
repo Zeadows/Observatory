@@ -325,6 +325,9 @@ pub struct PageReport {
     /// a download through the fake Ollama.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<serde_json::Value>,
+    /// S11: maths and coloured code under the real CSP (`js/selftest-richtext.js`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub richtext: Option<serde_json::Value>,
     /// How long each part of the chat self-test took on the page, in milliseconds (to see
     /// where the time goes against `SELFTEST_TIMEOUT`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

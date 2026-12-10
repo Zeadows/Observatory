@@ -12,6 +12,7 @@ import { runPreviewSelftest } from './selftest-preview.js';
 import { runContextSelftest } from './selftest-context.js';
 import { runHistorySelftest } from './selftest-history.js';
 import { runSetupSelftest } from './selftest-setup.js';
+import { runRichTextSelftest } from './selftest-richtext.js';
 import { $ } from './dom.js';
 
 const STEP_MS = 8000;
@@ -125,6 +126,11 @@ export async function runChatSelftest({ tauri, mode, monitor }) {
     // Ollama (js/selftest-setup.js).
     out.setup = await runSetupSelftest({ waitFor });
     lap('setup');
+
+    // 9. S11: maths drawn by KaTeX and code coloured by Prism's worker, under the real CSP
+    // (js/selftest-richtext.js).
+    out.richtext = await runRichTextSelftest();
+    lap('richtext');
   } catch (err) {
     out.chat_error = String(err?.message ?? err);
   }
