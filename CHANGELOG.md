@@ -6,11 +6,12 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 ## Unreleased
 
 **In progress**
+- S12b: Settings › Appearance, the visual "Edit appearance" mode, app profiles.
+- H1: reliable tool calls (checked calls, one-line corrections, per-model profiles, smarter
+  lookup budget), measured on the bench.
 
 **Planned**
-- S12b: Settings › Appearance (presets, colours, themes as files, text and layout choices,
-  custom CSS), the visual "Edit appearance" mode, and app profiles.
-- Harness stages H1–H8: reliable tool calls, write/edit/undo, running commands, the agent
+- Harness stages H2–H8: write/edit/undo, running commands, the agent
   loop, context engine, model routing, project memory, web search and MCP.
 
 **Done since 0.2.0**
