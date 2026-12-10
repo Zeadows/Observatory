@@ -238,7 +238,8 @@ any AppImage, doesn't need `system-libraries-linux.txt`, and points `latest.json
 `linux-x86_64` at the `.deb` (Linux only announces; RELEASING.md section 14, ".deb only").
 
 **H2 write, edit and undo (2026-12-10, branch `h2-edits`, not merged; builds on H1).** Results:
-`docs/bench/2026-12-10-h2.md`. Contract: "Stage H2" in
+`docs/bench/2026-12-10-h2.md` (project 9B 9/20 to 17/20, Qwen4 10/20 to 20/20; coding 9B 0/20 to 1/20,
+Qwen4 8/20; fixed prompt 1,625 to 2,219 tokens). Contract: "Stage H2" in
 `docs/architecture/2026-12-09-phase2c-chat-contract.md`.
 - Five write tools in Developer mode (`dev/edits.rs`): `write_file` (new file, or replace a
   whole file, always confirmed), `edit_file` (exact `old_text` first, then a fallback that
