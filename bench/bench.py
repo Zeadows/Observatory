@@ -460,7 +460,15 @@ class OllamaTap:
 
             do_GET = do_POST = do_HEAD = do_DELETE = _forward
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        class Server(http.server.ThreadingHTTPServer):
+            daemon_threads = True
+
+            def handle_error(self, request, client_address):
+                # a harness killed at the end of its task drops its keep-alive connections
+                if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+                    super().handle_error(request, client_address)
+
+        self.server = Server(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         self.port = self.server.server_address[1]
         self.url = f"http://127.0.0.1:{self.port}"
@@ -1442,8 +1450,11 @@ def request_shape(path: str, body: dict) -> dict:
     """System prompt, tool definitions and fed-back tool results in one captured request."""
     system = []
     results = []
-    if isinstance(body.get("system"), str):
-        system.append(body["system"])
+    sysv = body.get("system")
+    if isinstance(sysv, str):
+        system.append(sysv)
+    elif isinstance(sysv, list):  # Anthropic: a list of text blocks
+        system += [b.get("text") or "" for b in sysv if isinstance(b, dict)]
     if isinstance(body.get("instructions"), str):
         system.append(body["instructions"])
     for m in body.get("messages") or body.get("input") or []:
@@ -1454,6 +1465,11 @@ def request_shape(path: str, body: dict) -> dict:
         text = content if isinstance(content, str) else json.dumps(content) if content else ""
         if role in ("system", "developer"):
             system.append(text)
+        elif role == "user" and isinstance(content, list):  # Anthropic tool results
+            for b in content:
+                if isinstance(b, dict) and b.get("type") == "tool_result":
+                    c = b.get("content")
+                    results.append(c if isinstance(c, str) else json.dumps(c))
         elif role == "tool":
             results.append(text)
         elif m.get("type") == "function_call_output":
@@ -1488,7 +1504,7 @@ def prompt_lines(out_dir: pathlib.Path, results: list[dict]) -> list[str]:
                 g["tool_chars"].append(sh["tool_chars"])
             for t in sh["results"]:
                 g["result_max"] = max(g["result_max"], len(t))
-                low = t.lower()
+                low = t[:80].lower()
                 if len(g["errors"]) < 2 and ("error" in low or "denied" in low or "not found" in low):
                     one = " ".join(t.split())[:110]
                     if one not in g["errors"]:

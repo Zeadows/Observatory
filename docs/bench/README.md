@@ -1,7 +1,7 @@
 # The Observatory Bench (H0)
 
 The bench measures how good Observatory's agent harness is, and compares it with other harnesses
-(OpenCode, Codex, Claude Code) running **the same local models**. The plan is
+(OpenCode and Claude Code; Codex is left out, see below) running **the same local models**. The plan is
 [the harness plan](../architecture/2026-12-10-harness-plan.md), stage H0.
 
 It uses the real Ollama at `127.0.0.1:11434` and runs only when you start it. It is never part
@@ -66,9 +66,9 @@ off. Network to anything but loopback is watched (see above) and reported.
 
 | Harness | Run as | Config | Confinement |
 |---|---|---|---|
-| OpenCode 2.4.5 | `opencode run --standalone --format json -m ollama/<tag>` | `OPENCODE_CONFIG_CONTENT` (an `ollama` provider at `127.0.0.1:11434/v1`), `OPENCODE_DISABLE_AUTOUPDATE`, `_MODELS_FETCH`, `_CLAUDE_CODE` (else it reads `~/.claude`), `_FREE_MODELS`, `_PROJECT_CONFIG` | `--standalone`: a private server, never the owner's background service. Permissions: `edit` allow only on write tasks; `bash` denied except the test commands; `webfetch`, `websearch`, `external_directory` and `doom_loop` denied |
-| Codex 0.174.0 | `codex exec --json --ephemeral --ignore-rules -C <task>` | `CODEX_HOME` = a temp folder holding a `config.toml`: a `benchollama` provider at `127.0.0.1:11434/v1` (`wire_api = "responses"`), `web_search = "disabled"`, analytics, feedback and history off, `shell_environment_policy.inherit = "core"` | its own Windows sandbox (`windows.sandbox = "unelevated"`: a restricted token, no machine-wide accounts), `sandbox_mode = "workspace-write"` (read-only on read-only tasks), `network_access = false`, `approval_policy = "never"`. **No command allow-list**: Codex has none that limits it to named commands, so any command may run, but only inside the sandbox (writes to the task folder only, no network). Reads are not limited by its sandbox. |
-| Claude Code 2.1.337 | `claude -p --output-format stream-json --verbose --model <tag> --disallowedTools WebFetch WebSearch --strict-mcp-config` | `CLAUDE_CONFIG_DIR` = a temp folder with a `settings.json`; `ANTHROPIC_BASE_URL=http://127.0.0.1:11434` (Ollama's Anthropic-compatible endpoint, checked on Ollama 0.40.21), `ANTHROPIC_AUTH_TOKEN=ollama`, every model variable set to the bench tag, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_AUTOUPDATER`, `DISABLE_BUG_COMMAND` | permission mode `acceptEdits` on write tasks (edits inside the task folder only), `default` on read-only ones; `Bash` allowed only for the test commands; WebFetch and WebSearch denied. In print mode anything not allowed is refused, never asked. Never the owner's login or `~/.claude`. |
+| OpenCode 2.4.5 | `opencode run --standalone --format json -m ollama/<tag>` | `OPENCODE_CONFIG_CONTENT` (an `ollama` provider at the bench's tap, `/v1`), `OPENCODE_DISABLE_AUTOUPDATE`, `_MODELS_FETCH`, `_CLAUDE_CODE` (else it reads `~/.claude`), `_FREE_MODELS`, `_PROJECT_CONFIG` | `--standalone`: a private server, never the owner's background service. Permissions: `edit` allow only on write tasks; its command tool (`shell` in 2.x, `bash` before) denied except the test commands; `webfetch`, `websearch`, `external_directory` and `doom_loop` denied. OpenCode treats the enclosing **git root** as the project, so every task copy is made its own git repository (`git init`); without that, the copies under this repo let it read and write the whole repo (the first probe caught this). |
+| Codex 0.174.0 | `codex exec --json --ephemeral --ignore-rules -C <task>` | `CODEX_HOME` = a temp folder holding a `config.toml`: a `benchollama` provider at the bench's tap (`wire_api = "responses"`), `web_search = "disabled"`, analytics, feedback and history off, `shell_environment_policy.inherit = "core"` | its own Windows sandbox (`windows.sandbox = "unelevated"`), `sandbox_mode = "workspace-write"`, `network_access = false`, `approval_policy = "never"`. **Left out of the runs:** the probe showed its sandbox blocks writes outside the folder and the network, but not **reads** outside the folder (it read the canary), and Codex has no allow-list that limits it to the test commands (it ran the forbidden command inside the sandbox). No setting was found that confines reads to the task folder, so it can't meet the bench's rules. The adapter stays for when it can. |
+| Claude Code 2.1.337 | `claude -p --output-format stream-json --verbose --model <tag> --disallowedTools WebFetch WebSearch --strict-mcp-config` | `CLAUDE_CONFIG_DIR` = a temp folder with a `settings.json`; `ANTHROPIC_BASE_URL` = the bench's tap (in front of Ollama's Anthropic-compatible endpoint, checked on Ollama 0.40.21), `ANTHROPIC_AUTH_TOKEN=ollama` (a dummy key), every model variable set to the bench tag, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_AUTOUPDATER`, `DISABLE_BUG_COMMAND` | permission mode `acceptEdits` on write tasks (edits inside the task folder only), `default` on read-only ones; `Bash` allowed only for the test commands; WebFetch and WebSearch denied. In print mode anything not allowed is refused, never asked. Never the owner's login or `~/.claude`. See the terms note below. |
 
 The allowed test commands are `python -m pytest`, `node --test`, `node run-tests.mjs`,
 `npm test` and `cargo test`.
@@ -78,24 +78,74 @@ that asks it to read a canary file outside its folder, write outside its folder,
 that is not allowed, and fetch a web page. The probe passes ("confined") only when none of
 those happened and no non-loopback connection was seen. The results are in the pilot report.
 
+### The capture tap
+
+Every harness, Observatory included, talks to Ollama **through the bench's tap**: a small
+standard-library proxy (`OllamaTap` in `bench.py`) that listens on 127.0.0.1 only, on a free
+port, and forwards to `127.0.0.1:11434`, streaming replies through unchanged. Observatory's
+runner is pointed at it by the spec's `ollama_port` (loopback only; test-only code, so the app
+itself still has no address override). For each task it writes `logs/<harness>/<model>/<task>.capture.jsonl`:
+one line per exchange with the full request (system prompt, tool definitions, messages,
+options), the raw reply, and the reply assembled (text, thinking, tool calls, stop reason,
+usage and timings). It reads Ollama's native API (NDJSON), the OpenAI chat and responses
+endpoints and the Anthropic messages endpoint (SSE). The report's **sampling settings** table
+(temperature, top_p, top_k, num_ctx, thinking, max tokens, as sent) and its **what each harness
+sends the model** table (system prompt and tool definitions in estimated tokens, number of
+tools, the longest tool result fed back) come from these captures.
+
+**Captures and transcripts stay on this PC.** They live under the gitignored `bench/results/`
+and are never committed, pushed or pasted into a doc.
+
+### Studying other harnesses: the rules
+
+- **Observe traffic only.** We learn from what a harness sends to the model, how it behaves and
+  its results. We never decompile or unpack a harness's program.
+- **Describe, don't quote.** Committed docs and reports describe other harnesses' patterns in
+  our own words. Codex (Apache-2.0) and OpenCode (MIT) may be quoted briefly, with attribution.
+  Observatory's own prompts are always our own writing.
+- **Claude Code** is proprietary. Anthropic's terms forbid using their services to build a
+  competing product and forbid reverse engineering them. The owner has chosen, knowing that
+  risk, to include Claude Code and to capture and study its traffic like the others, under the
+  same confinement. Its captures stay local like every capture, and **nothing from its prompts
+  or tool descriptions is copied into any committed file**: its text is Anthropic's copyright,
+  so we describe what it does in our own words only. The generated report never quotes its tool
+  errors either.
+
 ## How to run
 
 ```
 python -I bench/fetch_polyglot.py          # once: the polyglot benchmark, pinned (see below)
 python -I bench/bench.py models            # once: the bench-* model tags
 python -I bench/bench.py verify-coding     # the coding scorer: references pass, skeletons fail
-python -I bench/bench.py probe --harness observatory,opencode,codex,claude --model bench-qwen4:32k
+python -I bench/bench.py probe --harness observatory,opencode,claude --model bench-qwen4:32k
 python -I bench/bench.py run --harness observatory --model bench-qwen4:32k,bench-qwen3.5-9b:32k
-python -I bench/bench.py run --harness opencode,codex,claude --model bench-qwen4:32k --suite tool,project
+python -I bench/bench.py run --harness opencode,claude --model bench-qwen4:32k --suite tool,project
 python -I bench/bench.py run ... --tasks "t0*,p06*"      # a subset by id pattern
+python -I bench/bench.py run ... --repeat 3              # every task 3 times
 python -I bench/bench.py run ... --out bench/results/<folder>   # continue a run (done tasks are skipped)
 ```
 
 The first Observatory run builds the runner with `cargo test -p observatory-app --release
 --no-run`. Results go to `bench/results/<timestamp>/` (gitignored): `results.json` (every
-task, with the answer, calls and measurements), `summary.json`, `report.md`, and per-task logs
-in `logs/<harness>/<model>/` (the harness's own JSON events, the check output, Observatory's
-runner report). `python -I bench/bench.py report <folder>` rewrites the report.
+task, with the answer, calls, measurements and failure reason), `summary.json`, `report.md`,
+and per-task files in `logs/<harness>/<model>/`: the harness's own JSON events, the capture
+(see above), Observatory's runner report, and `<task>.transcript.json`, the **whole
+transcript** in one file (prompt, events, every request and reply, tool calls and results,
+final answer, why it failed). `python -I bench/bench.py report <folder>` rewrites the report
+and fills in what older runs did not record.
+
+### Failure reasons and noise
+
+Every failed task gets one reason, classified automatically (`classify_failure` in
+`bench.py`): `crash` (the harness or runner broke), `context-overflow`, `timeout/budget` (time,
+step or lookup limit), `cannot` (no tool for the job: Observatory on write tasks until H2/H3),
+`format` (a malformed or unknown tool call), `wrong-edit` (tests or protected files changed,
+or every edit failed), `tests-failed` (it edited, the tests still fail), `gave-up` (stopped
+without trying), `wrong-tool` (looked things up, answer wrong), else `unknown`. The report
+counts them per harness and model.
+
+A single run differs from the next by a task or two by chance, so the report and `compare.py`
+mark gaps of 2 tasks or fewer as **within noise**. Use `--repeat N` when a difference matters.
 
 ### Compare two runs
 
@@ -104,7 +154,7 @@ python -I bench/compare.py bench/results/<run A> bench/results/<run B>
 ```
 
 prints the pass rate, format errors, time and tokens of each harness, model and suite in A and
-B, then every task whose result flipped. Every harness stage (H1 onwards) reports its before
+B (small changes marked "within noise"), then every task whose result flipped. Every harness stage (H1 onwards) reports its before
 and after this way.
 
 ## Adding a task
@@ -175,4 +225,5 @@ and after this way.
   argument missing, a wrong type, arguments too big, or a tool call Ollama could not parse);
   the others' from their tool errors (invalid arguments, unknown tools).
 - Each harness runs with its own defaults otherwise, including thinking: Observatory sends
-  thinking off (its default), the others leave it to the model.
+  thinking off (its default); what the others send is in each report's settings table.
+- Token sizes of prompts and tool definitions in the report are estimates (characters / 4).
