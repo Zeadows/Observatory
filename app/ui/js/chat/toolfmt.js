@@ -8,6 +8,12 @@ export const TOOL_LABEL = {
   read_file: 'Read file',
   search_text: 'Search text',
   find_files: 'Find files',
+  // H2: the write tools (Coding profiles, each change approved as Settings › Developer says).
+  write_file: 'Write file',
+  edit_file: 'Edit file',
+  create_folder: 'Create folder',
+  move: 'Move',
+  delete: 'Delete',
 };
 
 /** LOCAL's defaults (settings.js), shown next to each setting with a reset. */
@@ -41,7 +47,7 @@ export function sizeText(n) {
 export function lookupChipText(l) {
   const label = TOOL_LABEL[l?.tool] || String(l?.tool ?? 'Lookup');
   if (l?.status === 'running') {
-    const what = l.args?.path || l.args?.query || l.args?.pattern || '';
+    const what = l.args?.path || l.args?.from || l.args?.query || l.args?.pattern || '';
     return `${label}${what ? `: ${baseName(what)}` : ''}…`;
   }
   if (l?.ok === false) return refusedChipText(l);
@@ -51,6 +57,13 @@ export function lookupChipText(l) {
 // Short causes for a refused lookup's chip, matched against the core's full sentence (which
 // stays in the chip's tooltip and its dialog). First match wins.
 const REFUSED_CAUSES = [
+  // H2: changes.
+  [/you chose Deny|did not allow this change/i, 'denied'],
+  [/old_text was not found/i, 'text not found'],
+  [/old_text matches \d+ places/i, 'not unique'],
+  [/changed (after|since|meanwhile)|changed by/i, 'file changed meanwhile'],
+  [/change limit/i, 'limit'],
+  [/already exists/i, 'already exists'],
   [/private file/i, 'private file'],
   [/outside the allowed folders/i, 'outside your folders'],
   [/hard link|is a link|junction/i, 'a link'],
@@ -70,7 +83,7 @@ const REFUSED_CAUSES = [
  * whole reason is in `lookupChipDetail` (the tooltip) and the chip's dialog.
  */
 export function refusedChipText(l) {
-  const target = l?.args?.path || l?.args?.query || l?.args?.pattern || '';
+  const target = l?.args?.path || l?.args?.from || l?.args?.query || l?.args?.pattern || '';
   const name = target ? baseName(target) : (TOOL_LABEL[l?.tool] || 'lookup').toLowerCase();
   const short = name.length > 32 ? `${name.slice(0, 31)}…` : name;
   const cause = REFUSED_CAUSES.find(([re]) => re.test(l?.summary ?? ''))?.[1];

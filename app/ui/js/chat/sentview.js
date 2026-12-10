@@ -4,6 +4,7 @@
 
 import { sentView, charsText, rebuiltMessages } from './sentfmt.js';
 import { previewShell, lookupDialog, skillDialog } from './toolchips.js';
+import { diffView } from './diffview.js';
 import { el } from '../dom.js';
 
 function section(parent, title, sub) {
@@ -241,6 +242,8 @@ export function openSentView(msg, { requestBody = null } = {}) {
           b.type = 'button';
           b.addEventListener('click', () => (lookup ? lookupDialog(lookup) : skillDialog(skill, msg.skillCost ?? null)));
           li.append(b);
+        } else if (x.change?.diff) {
+          li.append(details('Show the change', diffView(x.change)));
         } else if (x.head) {
           li.append(details('Show how it starts', pre(x.head)));
         }

@@ -210,6 +210,12 @@
         output: 'pub fn take(s: String) -> usize {\n    s.len()\n}\n', status: 'done' },
       { id: 'lk3', tool: 'read_file', args: { path: '.env' }, ok: false, path: '.env', summary: 'Refused: .env looks like a private file (keys or passwords), so it is never read.',
         output: 'Refused: .env looks like a private file (keys or passwords), so it is never read.', status: 'done' },
+      // H2: a change, with its diff and checkpoint (`task` is set to the reply's id below).
+      { id: 'lk4', tool: 'edit_file', args: { path: 'crates/core/src/own.rs', old_text: 's.len()', new_text: 's.chars().count()' }, ok: true,
+        path: `${ROOT}\\crates\\core\\src\\own.rs`, summary: 'Edited own.rs (+1 −1)', output: 'Edited crates/core/src/own.rs (+1 −1).', status: 'done',
+        change: { kind: 'modify', path: `${ROOT}\\crates\\core\\src\\own.rs`, to: null, overwrite: false, newFolders: [], note: null,
+          diff: { text: '@@ -1,3 +1,3 @@\n pub fn take(s: String) -> usize {\n-    s.len()\n+    s.chars().count()\n }', added: 1, removed: 1, truncated: false, firstLine: 2 },
+          task: 'TASK', steps: [1], applied: true, undone: false } },
     ];
     const skill = { name: 'code-review', group: 'coding', via: 'tool', status: 'loaded', tokens: 34,
       text: '# Code review\n\n1. Read the whole change first.\n2. Look for bugs before style.\n3. Say what you did not check.' };
@@ -597,7 +603,11 @@
   })() : null;
 
   const store = new Map();
-  const add = (c) => store.set(c.id, c);
+  // H2: a sample change's checkpoint belongs to the reply that made it.
+  const add = (c) => {
+    for (const m of c.messages) for (const l of m.lookups ?? []) if (l.change?.task === 'TASK') l.change.task = m.id;
+    store.set(c.id, c);
+  };
   if (MODE !== 'chatempty') {
     const t = now - 20 * 60e3;
     const last = has('meter') ? { ...STATS(310, 4100), promptTokens: 6410 } : STATS(61, 1890);
@@ -879,8 +889,8 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
   const PROFILES = [
     { id: 'chatOnly', label: 'Chat Only', summary: 'The model only sees what you type and attach. No tools.', grants: [], available: true, reason: null },
     { id: 'chatWeb', label: 'Chat + Web', summary: 'Chat, plus looking things up on the web.', grants: ['network'], available: false, reason: 'Web access isn’t built yet: Observatory has no web backend.' },
-    { id: 'coding', label: 'Coding', summary: 'The model may read files in your allowed folders (never change them).', grants: ['read'], available: true, reason: null },
-    { id: 'codingWeb', label: 'Coding + Web', summary: 'Coding, plus looking things up on the web.', grants: ['read', 'network'], available: false, reason: 'Web access isn’t built yet: Observatory has no web backend.' },
+    { id: 'coding', label: 'Coding', summary: 'The model may read files in your workspace folders, and change them as your edit approval allows (by default it asks before each change, and every change can be undone). It can’t run programs or go online.', grants: ['read', 'write'], available: true, reason: null },
+    { id: 'codingWeb', label: 'Coding + Web', summary: 'Coding, plus looking things up on the web.', grants: ['read', 'write', 'network'], available: false, reason: 'Web access isn’t built yet: Observatory has no web backend.' },
   ];
   const perm = {
     chats: new Map(),
@@ -892,8 +902,15 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
   };
   const defaultProfile = () => (settings.mode === 'developer' ? 'coding' : 'chatOnly');
   const chatProfileOf = (id) => perm.chats.get(id ?? '') ?? defaultProfile();
+  const EDIT_APPROVALS = [
+    { id: 'askEach', label: 'Ask before each edit', summary: 'Every change waits for you, with its diff.' },
+    { id: 'oncePerTask', label: 'Ask once per task', summary: 'The first change of a reply waits; allowing it for the reply lets the rest of that reply’s changes in the same folder go ahead.' },
+    { id: 'allowInFolder', label: 'Allow in the workspace folders', summary: 'Changes in your workspace folders go ahead without asking.' },
+  ];
   function permState(chatId) {
     return {
+      editApproval: EDIT_APPROVALS.some((x) => x.id === settings.editApproval) ? settings.editApproval : 'askEach',
+      editApprovals: structuredClone(EDIT_APPROVALS),
       profiles: structuredClone(PROFILES),
       defaultProfile: defaultProfile(),
       chat: { id: chatId, profile: chatProfileOf(chatId), source: perm.chats.has(chatId ?? '') ? 'chat' : 'default',
@@ -1002,6 +1019,30 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         return true;
       }
       case 'permissions_get': return permState(a.chatId ?? null);
+      case 'permission_set_edit_approval': {
+        const order = EDIT_APPROVALS.map((x) => x.id);
+        if (!order.includes(a.approval)) return reject(`Unknown edit approval: ${a.approval}`);
+        const now = order.includes(settings.editApproval) ? settings.editApproval : 'askEach';
+        if (order.indexOf(a.approval) > order.indexOf(now) && has('noconfirm')) return reject(CONFIRM_PENDING);
+        settings.editApproval = a.approval;
+        return permState(a.chatId ?? null);
+      }
+      case 'chat_undo': {
+        // H2: marks the reply's changes undone (the real core puts the files back first).
+        const c = store.get(a.chatId);
+        const m = c?.messages.find((x) => x.id === a.messageId);
+        if (!m) return reject('That reply is gone.');
+        const undone = [];
+        for (const l of m.lookups ?? []) {
+          if (!l.change?.applied || l.change.undone) continue;
+          if (a.step !== null && a.step !== undefined && !l.change.steps.includes(a.step)) continue;
+          undone.push(...l.change.steps);
+          l.change.undone = true;
+          l.change.undoneSteps = [...l.change.steps];
+        }
+        if (!undone.length) return reject('Every change of this reply was already undone.');
+        return { undone: undone.sort((x, y) => y - x), refused: [], steps: [], message: structuredClone(m) };
+      }
       case 'permission_set_profile': {
         const to = PROFILES.find((p) => p.id === a.profile);
         if (!to) return reject(`Unknown profile: ${a.profile}`);

@@ -1126,15 +1126,20 @@ def score(task: Task, work: pathlib.Path, answer: str, scratch: pathlib.Path) ->
 # ------------------------------------------------------------------------ failure reasons
 FAILURES = ["format", "wrong-tool", "gave-up", "wrong-edit", "tests-failed", "timeout/budget",
             "context-overflow", "cannot", "crash", "unknown"]
-EDIT_TOOLS = {"edit", "write", "patch", "apply_patch", "multiedit", "notebookedit", "file_change"}
+EDIT_TOOLS = {"edit", "write", "patch", "apply_patch", "multiedit", "notebookedit", "file_change",
+              # H2: Observatory's own write tools
+              "write_file", "edit_file", "create_folder", "move", "delete"}
+# A call's status that means it did not take effect (Observatory records refused, corrected,
+# repeated and not-run calls; the reference harnesses record error or failed).
+NOT_APPLIED = ("error", "failed", "refused", "corrected", "repeat", "not run")
 
 
 def classify_failure(e: dict) -> str | None:
     """One reason per failed task, from what was recorded (automatic; `unknown` when none fits).
 
     crash: the harness or runner broke. context-overflow: the prompt no longer fit.
-    timeout/budget: the time limit, or a step or lookup budget, ran out. cannot: the harness
-    has no tool for the job (Observatory cannot write or run yet). format: a malformed or
+    timeout/budget: the time limit, or a step, lookup or change budget, ran out. cannot: the
+    harness has no tool for the job (none since H2 gave Observatory write tools). format: a malformed or
     unknown tool call. wrong-edit: tests or protected files changed, every edit failed to
     apply, or the edit left the job half done. tests-failed: it edited, the tests still fail.
     gave-up: it stopped without trying (no tool call, or no edit on a write task). wrong-tool:
@@ -1154,17 +1159,16 @@ def classify_failure(e: dict) -> str | None:
     if e.get("timed_out") or "tests timed out" in probs:
         return "timeout/budget"
     if e.get("budget_hit") or any(
-            "lookup limit reached" in str(c.get("result_head") or "").lower() for c in calls):
+            any(w in str(c.get("result_head") or "").lower()
+                for w in ("lookup limit reached", "change limit reached")) for c in calls):
         return "timeout/budget"
     if "max turns" in err or "max_turns" in err:
         return "timeout/budget"
-    if e.get("writes") and e.get("harness") == "observatory":
-        return "cannot"
     if e.get("format_errors"):
         return "format"
     if e.get("writes"):
         edits = [c for c in calls if str(c.get("name") or "").lower() in EDIT_TOOLS]
-        good = [c for c in edits if not c.get("error") and c.get("status") not in ("error", "failed")]
+        good = [c for c in edits if not c.get("error") and c.get("status") not in NOT_APPLIED]
         if not edits and e.get("files_changed"):
             # edits made through the shell or an unlisted tool: the outcome decides
             edits = good = [None] * (e.get("files_changed") or 0)

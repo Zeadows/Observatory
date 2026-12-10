@@ -181,6 +181,8 @@ export function toolUseRows(tools) {
   rows.push(['Tool profile', `${tools.profile ?? '?'}${overridden} · thinking ${THINKING[tools.thinking] ?? tools.thinking ?? '?'}`
     + ` · ${fmt(tools.budget ?? 0)} lookups per reply`]);
   if (typeof tools.lookupsUsed === 'number') rows.push(['Lookups used', `${fmt(tools.lookupsUsed)} of ${fmt(tools.budget ?? 0)}`]);
+  // H2: change calls in this reply (made or refused) against the reply's change limit.
+  if (typeof tools.changesUsed === 'number') rows.push(['Change calls', `${fmt(tools.changesUsed)} of ${fmt(tools.changesMax ?? 0)}`]);
   const fixes = Array.isArray(tools.corrections) ? tools.corrections : [];
   if (fixes.length) {
     rows.push(['Corrections sent', fixes.map((c) => `${c.tool ?? '?'}: ${c.text ?? ''}`).join(' | ')]);
@@ -245,9 +247,16 @@ export function roundView(r, i, total) {
         // H1: the call didn't fit and the model was told how to fix it, or it repeated one.
         : x.status === 'corrected' ? 'not run: corrected'
           : x.status === 'repeat' ? 'not run: same call as before' : 'refused';
+    // H2: a change says what it did and where its checkpoint is.
+    const c = x.change && typeof x.change === 'object' ? x.change : null;
+    const changeText = c
+      ? ` · ${c.applied ? 'changed' : 'not changed'} ${c.path ?? ''}${c.diff ? ` (+${c.diff.added ?? 0} −${c.diff.removed ?? 0})` : ''}`
+        + (c.applied && Array.isArray(c.steps) && c.steps.length ? ` · checkpoint step ${c.steps.join(', ')}` : '')
+      : '';
     return {
-      line: `${what}: ${status} · ${charsText(x.chars ?? 0)}`,
+      line: `${what}: ${status} · ${charsText(x.chars ?? 0)}${changeText}`,
       head: x.head ?? null,
+      change: c,
       lookupId: x.lookupId ?? null,
       skill: x.skill ?? null,
     };

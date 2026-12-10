@@ -1,12 +1,21 @@
 // Skill and lookup chips on replies, ported from LOCAL's public/js/skills.js and the lookup part
 // of developer.js. Click one to see exactly what the model got. Text nodes only: skill text and
 // file text are shown as plain text, never as HTML.
+//
+// H2: a change (write_file, edit_file, create_folder, move, delete) is a chip too. Its dialog
+// shows the diff, where it was made and its checkpoint, with Undo; the reply's Changes row
+// undoes all of them. Undo is an `observatory:undo` event on the document (the Chat page sends
+// `chat_undo`); Rust refuses it wherever a file changed since, and says why.
 
 import { svgIcon } from '../icons.js';
 import {
   lookupChipText, lookupChipDetail, lookupTitle, argsText, skillChipText, skillChipTitle, skillHow, costText,
 } from './toolfmt.js';
 import { askCard } from './askcard.js';
+import {
+  changeKindText, countsText, diffCutText, changeState, changeChipText, undoableSteps, replyChanges,
+} from './difffmt.js';
+import { diffView } from './diffview.js';
 import { el } from '../dom.js';
 
 /** Outline icons (24 × 24) for skills and Developer mode. */
@@ -22,9 +31,15 @@ export const TOOL_ICONS = {
   close: ['M6 6l12 12', 'M18 6 6 18'],
   up: ['M12 19V5', 'M6 11l6-6 6 6'],
   alert: ['M12 8v5', 'M12 16.5v.5', 'M10.3 3.9 2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z'],
+  pencil: ['M4 20h4L19 9l-4-4L4 16Z', 'M13.5 6.5l4 4'],
+  undo: ['M9 14 4 9l5-5', 'M4 9h10.5a5.5 5.5 0 0 1 0 11H11'],
+  trash: ['M4 7h16', 'M10 11v6', 'M14 11v6', 'M6 7l1 13h10l1-13', 'M9 7V4h6v3'],
 };
 
-const LOOKUP_ICON = { list_folder: 'folder', read_file: 'file', search_text: 'search', find_files: 'search' };
+const LOOKUP_ICON = {
+  list_folder: 'folder', read_file: 'file', search_text: 'search', find_files: 'search',
+  write_file: 'pencil', edit_file: 'pencil', create_folder: 'folder', move: 'pencil', delete: 'trash',
+};
 
 export function toolIcon(name, size = 'sm') {
   const svg = svgIcon(TOOL_ICONS[name] ?? []);
@@ -67,7 +82,89 @@ function textBlock(text) {
   return pre;
 }
 
+/** Asks the Chat page to undo one change (`step`) or all of a reply's (`step` null). */
+function requestUndo(messageId, step, button, status, next = null) {
+  button.disabled = true;
+  status.textContent = 'Undoing…';
+  document.dispatchEvent(new CustomEvent('observatory:undo', {
+    detail: {
+      messageId,
+      step,
+      done: (text, ok) => {
+        status.textContent = text;
+        if (ok && next) next();
+      },
+      failed: (text) => {
+        status.textContent = text;
+        button.disabled = false;
+      },
+    },
+  }));
+}
+
+/** The undo controls for one change in its dialog (nothing when it can't be undone). */
+function changeUndo(l) {
+  const box = el('div', 'change-undo');
+  const status = el('p', 'preview-note');
+  status.setAttribute('role', 'status');
+  const steps = undoableSteps(l);
+  const state = changeState(l);
+  if (state === 'undone') status.textContent = 'This change was undone.';
+  if (steps.length && l.change?.task) {
+    const b = el('button', 'btn');
+    b.type = 'button';
+    b.append(toolIcon('undo'), el('span', null, 'Undo this change'));
+    b.title = 'Puts back what was there before this change. Refused, with the reason, if the file was changed since.';
+    // A change of several steps (a file and its new folders) is undone newest first.
+    b.addEventListener('click', () => {
+      const undoNext = (left) => {
+        if (!left.length) return;
+        requestUndo(l.change.task, left[0], b, status, () => undoNext(left.slice(1)));
+      };
+      undoNext([...steps].sort((x, y) => y - x));
+    });
+    box.append(b);
+  }
+  box.append(status);
+  return box;
+}
+
+/** What a change did, with its diff and checkpoint, and Undo. */
+export function changeDialog(l) {
+  const c = l.change ?? {};
+  const label = TOOL_LABEL_SAFE(l.tool);
+  const state = changeState(l);
+  const { dlg, body, close } = previewShell(
+    `${label}${state === 'refused' ? ' (not made)' : ''}`,
+    [changeKindText(c), countsText(c), c.path].filter(Boolean).join(' · '),
+  );
+  const facts = el('dl', 'ask-args');
+  const add = (k, v) => facts.append(el('dt', null, k), el('dd', 'mono', v));
+  if (c.path) add(c.kind === 'move' ? 'From' : 'File', String(c.path));
+  if (c.to) add('To', String(c.to));
+  if (Array.isArray(c.newFolders) && c.newFolders.length) add('New folders', c.newFolders.join('; '));
+  if (state !== 'refused' && Array.isArray(c.steps) && c.steps.length) {
+    add('Checkpoint', `step ${c.steps.join(', ')} of this reply, kept in Observatory’s own checkpoint store`);
+  }
+  body.append(facts);
+  body.append(el('p', 'preview-note', state === 'refused'
+    ? 'Nothing was changed. This is the change the model asked for:' : 'The change, as made:'));
+  body.append(diffView(c));
+  const cut = diffCutText(c);
+  if (cut) body.append(el('p', 'preview-note', cut));
+  body.append(el('p', 'preview-note', 'The model was told:'), textBlock(l.output || ''));
+  if (state !== 'refused') body.append(changeUndo(l));
+  dlg.showModal();
+  close.focus();
+}
+
+const TOOL_LABEL_SAFE = (tool) => lookupTitle({ tool, ok: true });
+
 export function lookupDialog(l) {
+  if (l?.change) {
+    changeDialog(l);
+    return;
+  }
   const { dlg, body, close } = previewShell(lookupTitle(l), `Asked for: ${argsText(l.args)}`);
   body.append(
     el('p', 'preview-note', l.ok ? 'This is exactly what the model was given (read-only):' : 'Nothing was read. The model was told:'),
@@ -103,6 +200,15 @@ export function lookupChip(l) {
   const running = l.status === 'running';
   b.classList.toggle('is-running', running);
   b.classList.toggle('is-refused', !running && !l.ok);
+  if (l.change) {
+    const state = changeState(l);
+    b.classList.add('change-chip');
+    b.classList.toggle('is-undone', state === 'undone');
+    b.append(toolIcon(LOOKUP_ICON[l.tool] || 'pencil'), el('span', 'tool-chip-text', changeChipText(l, lookupChipText(l))));
+    b.title = state === 'refused' ? lookupChipDetail(l) : 'See the change and undo it';
+    b.addEventListener('click', () => changeDialog(l));
+    return b;
+  }
   b.append(toolIcon(LOOKUP_ICON[l.tool] || 'alert'), el('span', 'tool-chip-text', lookupChipText(l)));
   if (running) b.disabled = true;
   else {
@@ -110,6 +216,32 @@ export function lookupChip(l) {
     b.addEventListener('click', () => lookupDialog(l));
   }
   return b;
+}
+
+/**
+ * H2: the reply's Changes row, next to the reply that made them: how many changes, and Undo
+ * all (newest first). Null when the reply changed nothing.
+ */
+export function changesBar(msg) {
+  const info = replyChanges(msg);
+  if (!info || !msg?.id) return null;
+  const bar = el('div', 'changes-bar');
+  bar.setAttribute('role', 'group');
+  bar.setAttribute('aria-label', 'Changes this reply made');
+  bar.append(toolIcon('pencil'), el('span', 'changes-text', info.text));
+  const status = el('span', 'changes-status');
+  status.setAttribute('role', 'status');
+  if (info.undoable > 0) {
+    const b = el('button', 'btn btn-small');
+    b.type = 'button';
+    b.append(toolIcon('undo'), el('span', null, info.count === 1 ? 'Undo' : 'Undo all'));
+    b.title = 'Puts every file this reply changed back as it was, newest change first. '
+      + 'A file changed since (by you or another program) is left alone, and you are told which.';
+    b.addEventListener('click', () => requestUndo(msg.id, null, b, status));
+    bar.append(b);
+  }
+  bar.append(status);
+  return bar;
 }
 
 export function skillChip(s, cost) {
