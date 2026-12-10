@@ -16,6 +16,10 @@ where it came from. Move an item out when a stage takes it on; delete it when it
 - **AppImage:** withheld from 0.2.0 because it bundles GPL libraries (libjbig0, Dazzle-1.0).
   Decide whether to ship it with source offers, rebuild without them, or stay `.deb` only.
 
+- **Should backups include the undo checkpoints folder? (H2)** Not decided.
+- **H2 Coding profile:** existing Coding chats now offer write tools (asking before each edit).
+  Owner to confirm.
+
 ## Planned features
 
 - **Monitor in the tray:** a "keeps running" mode after the window closes (owner request after
@@ -37,6 +41,10 @@ where it came from. Move an item out when a stage takes it on; delete it when it
 - **Bench:** the gemma4 and llama tool profiles are unit-tested only; there is no Qwen4 coding run
   with H1; the results path in `bench/bench.py` is specific to this PC.
 
+- **Flaky Windows CI test:** `observatory-chats` `killing_the_process_mid_save_never_damages_a_chat`
+  sometimes fails on a slow runner with "the child never saved". Rerun passed (CI 48537638259).
+  Make its timing robust.
+
 ## Review lows (not fixed, low risk)
 
 - **S10 pop-out Monitor:**
@@ -57,3 +65,6 @@ where it came from. Move an item out when a stage takes it on; delete it when it
 - **H1:**
   - correction slots are counted before the permission engine's verdict
   - the repeat message says "its result is above" even when the first call failed
+- **H2:** files that tools run automatically (`.vscode/tasks.json`, `.bat`) aren't specially guarded
+  (the ask card shows their content); restored files get new timestamps; a crash before the reply
+  is saved leaves a checkpoint with no Undo button.
