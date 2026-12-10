@@ -244,6 +244,8 @@ pub struct ChatService {
     asks: ask::Asks,
     /// How long a lookup waits for an answer before it counts as denied.
     ask_timeout: std::time::Duration,
+    #[cfg(test)]
+    bench_workspace: Option<std::path::PathBuf>,
     /// The permission engine (S2b): every tool call is decided here, right before it runs.
     permissions: Arc<PermissionEngine>,
     /// H2: the model's file changes, kept so each can be undone (`<data>/checkpoints`).
@@ -301,6 +303,8 @@ impl ChatService {
             exports: paths.exports.clone(),
             asks: Arc::default(),
             ask_timeout: ask::ASK_TIMEOUT,
+            #[cfg(test)]
+            bench_workspace: None,
             // No window, no confirmation: every raise is refused until the app gives the
             // service its native confirmer (`with_confirmer`, from main.rs via start-up).
             permissions: Arc::new(PermissionEngine::new(Arc::new(NoDialog))),
@@ -349,6 +353,12 @@ impl ChatService {
         confirmer: Arc<dyn crate::permissions::confirm::Confirmer>,
     ) -> Self {
         self.permissions = Arc::new(PermissionEngine::new(confirmer));
+        self
+    }
+
+    #[cfg(test)]
+    pub fn with_bench_workspace(mut self, path: std::path::PathBuf) -> Self {
+        self.bench_workspace = Some(path);
         self
     }
 
@@ -765,6 +775,16 @@ impl ChatService {
             // The profile chosen before the chat existed becomes this chat's own.
             self.permissions.adopt_next_chat(chat.id());
             self.permissions.adopt_mode(&self.settings, chat.id())?;
+            if setup
+                .settings
+                .get(crate::dev::effort::CHATS_KEY)
+                .and_then(JsonValue::as_object)
+                .is_some_and(|m| m.get("next").is_some())
+            {
+                self.settings
+                    .update(|s| crate::dev::effort::adopt_next(s, chat.id()))
+                    .map_err(store_error)?;
+            }
         }
         let mut metas = Vec::with_capacity(files.len());
         let mut marked = Vec::with_capacity(files.len());

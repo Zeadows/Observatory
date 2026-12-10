@@ -679,7 +679,7 @@ fn import_report_names_every_folder_and_shows_the_start_of_the_prompt() {
         "{:?}",
         here.allowed_folders()
     );
-    assert_eq!(here.max_lookups(), 10);
+    assert_eq!(here.max_lookups(), 20);
 }
 
 #[test]

@@ -235,13 +235,14 @@ export function startTurns(ctx) {
     }
   }
 
-  function send() {
+  function send(approvedPlan = null) {
     const view = state.current;
-    if (!view || turns.has(view) || ctx.sendBlocker()) return;
+    if (!view || turns.has(view) || waiting.has(view)) return;
+    if (approvedPlan ? !view.chat.id || !state.selectedModel || !state.models.reachable || view.chat.readOnly : ctx.sendBlocker()) return;
     // With files attached the text may be empty, as in LOCAL.
-    const text = inputEl.value.trim() ? inputEl.value : '';
-    const files = tray.takeReady();
-    inputEl.value = '';
+    const text = approvedPlan ?? (inputEl.value.trim() ? inputEl.value : '');
+    const files = approvedPlan ? [] : tray.takeReady();
+    if (!approvedPlan) inputEl.value = '';
     ctx.autosize();
     const pendingId = `pending-${++pendingIds}`;
     const optimistic = { id: pendingId, role: 'user', content: text, createdAt: new Date().toISOString(), pending: true };
@@ -255,9 +256,9 @@ export function startTurns(ctx) {
       undo: () => {
         const i = view.rows.findIndex((r) => r.msg.id === pendingId);
         if (i >= 0) view.truncate(i);
-        tray.restore(files); // not used: they can be sent again
+        if (!approvedPlan) tray.restore(files); // not used: they can be sent again
         // Give the words back, as LOCAL does, unless something new was typed meanwhile.
-        if (view === state.current && !inputEl.value) {
+        if (!approvedPlan && view === state.current && !inputEl.value) {
           inputEl.value = text;
           ctx.autosize();
         }

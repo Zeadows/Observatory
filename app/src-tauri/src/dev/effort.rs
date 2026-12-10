@@ -32,7 +32,8 @@ impl Effort {
 
     pub fn for_chat(settings: &Settings, chat: Option<&str>) -> Self {
         let overrides = settings.get(CHATS_KEY).and_then(JsonValue::as_object);
-        chat.and_then(|id| overrides.and_then(|m| m.get(id)))
+        overrides
+            .and_then(|m| m.get(chat.unwrap_or("next")))
             .or_else(|| settings.get(DEFAULT_KEY))
             .and_then(JsonValue::as_str)
             .and_then(Self::parse)
@@ -130,4 +131,53 @@ pub fn valid_thinking(value: &str) -> Option<&'static str> {
     ["off", "plan", "recover", "review", "on"]
         .into_iter()
         .find(|v| *v == value)
+}
+
+pub fn set_chat(settings: &mut Settings, chat: Option<&str>, level: Effort) {
+    let mut values = settings
+        .get(CHATS_KEY)
+        .and_then(JsonValue::as_object)
+        .cloned()
+        .unwrap_or_default();
+    values.insert(chat.unwrap_or("next"), level.id());
+    settings.set(CHATS_KEY, values);
+}
+
+pub fn adopt_next(settings: &mut Settings, chat: &str) {
+    if let Some(mut values) = settings
+        .get(CHATS_KEY)
+        .and_then(JsonValue::as_object)
+        .cloned()
+        && let Some(level) = values.remove("next")
+    {
+        values.insert(chat, level);
+        settings.set(CHATS_KEY, values);
+    }
+}
+
+pub fn validate_overrides(value: &Value) -> Result<JsonValue, String> {
+    let levels = value
+        .as_object()
+        .ok_or("Effort overrides must be an object.")?;
+    for (level, fields) in levels {
+        Effort::parse(level).ok_or("Unknown effort level.")?;
+        for (key, value) in fields
+            .as_object()
+            .ok_or("Effort fields must be an object.")?
+        {
+            let valid = match key.as_str() {
+                "lookups" | "steps" => value.as_u64().is_some_and(|n| (1..=50).contains(&n)),
+                "changes" => value.as_u64().is_some_and(|n| (1..=40).contains(&n)),
+                "commands" => value.as_u64().is_some_and(|n| (1..=20).contains(&n)),
+                "checks" => value.as_u64().is_some_and(|n| n <= 2),
+                "thinking" => value.as_str().and_then(valid_thinking).is_some(),
+                "review" => value.is_boolean(),
+                _ => false,
+            };
+            if !valid {
+                return Err(format!("Invalid effort setting: {key}."));
+            }
+        }
+    }
+    Ok(JsonValue::from(value.clone()))
 }

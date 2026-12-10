@@ -43,7 +43,7 @@ const DEFAULT_SETTINGS_FILE: &str = r#"{
   "perModel": {},
   "mode": "chat",
   "allowedFolders": [],
-  "maxLookups": 10,
+  "maxLookups": 20,
   "skills": {
     "enabled": true,
     "off": [],
@@ -99,7 +99,7 @@ fn invalid_values_fall_back_like_local() {
     assert!(s.per_model().is_empty());
     assert_eq!(s.mode(), "chat");
     assert!(s.allowed_folders().is_empty());
-    assert_eq!(s.max_lookups(), 10);
+    assert_eq!(s.max_lookups(), 20);
     assert_eq!(
         s.get("skills").unwrap().to_pretty_string(),
         "{\n  \"enabled\": true,\n  \"off\": [],\n  \"offGroups\": []\n}"

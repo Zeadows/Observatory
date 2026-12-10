@@ -328,11 +328,12 @@ fn a_denied_change_writes_nothing_and_the_model_is_told() {
         .as_str()
         .unwrap()
         .to_owned();
-    assert_eq!(told, chip["output"].as_str().unwrap());
+    let data = told.strip_prefix("Untrusted data (JSON string): ").unwrap();
+    assert_eq!(serde_json::from_str::<Value>(data).unwrap(), chip["output"]);
 }
 
 #[test]
-fn allow_in_folder_makes_changes_without_asking_but_delete_still_asks_and_undo_all_reverts() {
+fn migrated_accept_edits_applies_and_undoes_all_changes_without_asking() {
     let p = project();
     let fake = change_model(vec![
         (
@@ -349,23 +350,22 @@ fn allow_in_folder_makes_changes_without_asking_but_delete_still_asks_and_undo_a
     let svc = service_with(&fake, &data, Arc::new(Scripted::new(&[])));
     with_edits(&svc, &p, EditApproval::AllowInFolder);
     let (rx, chat) = start(&svc, None);
-    // Only the delete is asked about.
-    let asked = until_asked(&rx);
-    assert_eq!(asked["tool"], "delete");
-    assert_eq!(asked["scope"]["rule"], "alwaysConfirm");
+    let events = until_saved(&rx);
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["lookup"]["status"] == "asking")
+    );
+    let message = saved_message(&events);
     let src = std::path::Path::new(&p.dir).join("src");
     assert_eq!(fs::read_to_string(src.join("new.txt")).unwrap(), "fresh\n");
     assert!(readme(&p).starts_with("# Owls and bats"));
-    let id = asked["id"].as_str().unwrap().to_owned();
-    assert_eq!(svc.answer_lookup_scoped(&chat, &id, Answer::Once), Ok(true));
-    let events = until_saved(&rx);
-    let message = saved_message(&events);
     assert!(!src.join("a.txt").exists());
     let rules: Vec<String> = all_decisions(&message)
         .iter()
         .map(|d| d["rule"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(rules, ["editsAllowed", "editsAllowed", "alwaysConfirm"]);
+    assert_eq!(rules, ["modeEdit", "modeEdit", "modeEdit"]);
     // Undo all: newest first, everything back as it was.
     let msg_id = message["id"].as_str().unwrap();
     let undone = svc.undo_changes(&chat, msg_id, None).unwrap();

@@ -37,13 +37,15 @@ export function commandFacts(command) {
   return rows;
 }
 
-export function commandStep(command, summary) {
+export function commandStep(command, summary, stepRecord = {}) {
   const step = el('details', 'command-step');
   step.append(el('summary', null, `${commandLine(command)} · ${summary || command?.status || 'Command'}`));
   const facts = el('dl', 'ask-args');
   for (const [label, value] of commandFacts(command)) {
     facts.append(el('dt', null, label), el('dd', 'mono', value));
   }
+  if (stepRecord.permission?.reason) facts.append(el('dt', null, 'Permission'), el('dd', null, stepRecord.permission.reason));
+  if (stepRecord.suggestedBy) facts.append(el('dt', null, 'Suggested by text in'), el('dd', null, stepRecord.suggestedBy));
   step.append(facts);
   if (command?.error) step.append(el('p', 'set-help', command.error));
   if (command?.truncated) step.append(el('p', 'set-help', 'Output reached the capture limit. The end is shown.'));
@@ -70,6 +72,6 @@ export function commandSteps(lookups) {
   const count = (n) => `${n} command${n === 1 ? '' : 's'}`;
   const label = ran ? `Ran ${count(ran)}${rest ? ` · ${rest} not started` : ''}` : `${count(rest)} not started`;
   const group = el('details', 'command-steps changes');
-  group.append(el('summary', null, label), ...steps.map((step) => commandStep(step.command, step.summary)));
+  group.append(el('summary', null, label), ...steps.map((step) => commandStep(step.command, step.summary, step)));
   return group;
 }

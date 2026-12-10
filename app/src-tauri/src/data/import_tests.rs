@@ -268,7 +268,7 @@ fn import_copies_merges_is_idempotent_and_never_touches_the_source() {
     assert_eq!(qwen.options.get("temperature"), Some(&JsonValue::from(0.5)));
     assert_eq!(qwen.options.get("bogus"), None);
     assert!(here.per_model().get("../bad").is_none());
-    assert_eq!(here.max_lookups(), 10);
+    assert_eq!(here.max_lookups(), 20);
     assert_eq!(
         here.get("localOnlyKey"),
         None,

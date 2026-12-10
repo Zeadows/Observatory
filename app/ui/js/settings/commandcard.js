@@ -6,7 +6,7 @@ import { button, card, row, note, showNote, resetButton } from './ui.js';
 const LIMITS = [
   ['seconds', 'Seconds per command', 120, 300],
   ['outputBytes', 'Output bytes per command', 8192, 10240],
-  ['perReply', 'Commands per reply', 5, 8],
+  ['perReply', 'Command ceiling per reply', 20, 20],
 ];
 
 export function buildCommandSettings(panel, settings, saveLimits) {

@@ -188,7 +188,8 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
             client,
             StreamConfig::default(),
         )?
-        .with_confirmer(Arc::new(BenchConfirmer)),
+        .with_confirmer(Arc::new(BenchConfirmer))
+        .with_bench_workspace(spec.workspace.clone()),
     );
     // As start-up: the starter skills, so `load_skill` is offered as in the app.
     crate::skills::store::seed_starters(&paths.skills)
@@ -460,7 +461,7 @@ impl crate::permissions::confirm::Confirmer for BenchConfirmer {
 }
 
 /// H3: answer once for the fixed test commands only, in the checked task root.
-fn command_inside(lookup: &Value, workspace: &Path) -> bool {
+pub(crate) fn command_inside(lookup: &Value, workspace: &Path) -> bool {
     use crate::dev::policy::is_within;
     if lookup.pointer("/scope/kind").and_then(Value::as_str) != Some("command") {
         return false;

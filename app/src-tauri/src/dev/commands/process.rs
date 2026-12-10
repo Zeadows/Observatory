@@ -269,6 +269,14 @@ mod tests {
 }
 
 pub fn run(plan: &Plan, limits: &Value, cancel: &CancelToken) -> Output {
+    run_inner(plan, limits, cancel, false)
+}
+
+pub fn run_readonly_git(plan: &Plan, limits: &Value, cancel: &CancelToken) -> Output {
+    run_inner(plan, limits, cancel, true)
+}
+
+fn run_inner(plan: &Plan, limits: &Value, cancel: &CancelToken, readonly_git: bool) -> Output {
     let start = Instant::now();
     let cap = limits["outputBytes"].as_u64().unwrap_or(8192) as usize;
     let seconds = limits["seconds"].as_u64().unwrap_or(120);
@@ -278,7 +286,7 @@ pub fn run(plan: &Plan, limits: &Value, cancel: &CancelToken) -> Output {
     let mut stderr = Tail::default();
     let mut error = None;
     let mut launched = false;
-    let status = match launch(plan, cancel) {
+    let status = match launch(plan, cancel, readonly_git) {
         Err(e) => {
             error = Some(e);
             if cancel.is_cancelled() {
@@ -371,19 +379,32 @@ pub fn run(plan: &Plan, limits: &Value, cancel: &CancelToken) -> Output {
     }
 }
 
-fn launch(plan: &Plan, cancel: &CancelToken) -> Result<(Child, platform::Tree), String> {
+fn launch(
+    plan: &Plan,
+    cancel: &CancelToken,
+    readonly_git: bool,
+) -> Result<(Child, platform::Tree), String> {
     let folder = checked_folder(&plan.place)?;
     super::safety::validate(plan).map_err(str::to_owned)?;
     if plan.executable.canonicalize().ok().as_ref() != Some(&plan.target) {
         return Err("The executable path changed before launch.".into());
     }
     let mut cmd = Command::new(&plan.executable);
-    cmd.args(&plan.args)
-        .env_clear()
+    cmd.env_clear()
         .envs(plan.env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if readonly_git {
+        use super::git_read;
+        let args = git_read::arguments(plan)
+            .ok_or("The repository no longer qualifies for read-only Git.")?;
+        cmd.args(args)
+            .envs(git_read::ENV.iter().copied())
+            .env("GIT_CONFIG_GLOBAL", git_read::NULL_FILE);
+    } else {
+        cmd.args(&plan.args);
+    }
     if cancel.is_cancelled() {
         return Err("Stopped before launch.".into());
     }

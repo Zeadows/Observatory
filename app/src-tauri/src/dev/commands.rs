@@ -1,10 +1,11 @@
 //! H3 command preparation and explicit project rules. Process control is in the runner.
+mod git_read;
 mod process;
 mod safety;
 #[cfg(test)]
 mod tests;
 
-pub use process::run;
+pub use process::{run, run_readonly_git};
 
 use super::policy::{self, Allowed};
 use crate::win_fs::Opened;
@@ -21,7 +22,7 @@ pub const MAX_RULES: usize = 40;
 pub const LIMIT_FIELDS: [(&str, u64, u64); 3] = [
     ("seconds", 120, 300),
     ("outputBytes", 8192, 10240),
-    ("perReply", 5, 20),
+    ("perReply", 20, 20),
 ];
 
 pub fn limits(value: Option<&Value>) -> Value {
@@ -320,6 +321,10 @@ impl Plan {
         paths
             .iter()
             .all(|path| roots.iter().any(|root| policy::is_within(path, root)))
+    }
+
+    pub fn readonly_git(&self) -> bool {
+        git_read::arguments(self).is_some()
     }
 
     pub fn auto_ask(&self) -> bool {

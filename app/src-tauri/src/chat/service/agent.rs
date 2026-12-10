@@ -52,15 +52,17 @@ pub(super) fn test_command(root: &str) -> Option<Value> {
     };
     let (program, args): (&str, &[&str]) = if exists("Cargo.toml", false) {
         ("cargo", &["test", "--offline"])
+    } else if exists("run-tests.mjs", false) {
+        ("node", &["run-tests.mjs"])
+    } else if exists("test", true) {
+        ("node", &["--test"])
     } else if exists("package.json", false) {
         ("npm", &["test"])
     } else if exists("pyproject.toml", false)
         || exists("pytest.ini", false)
-        || exists("tests", true) && !exists("test", true)
+        || exists("tests", true)
     {
         ("python", &["-m", "pytest"])
-    } else if exists("test", true) {
-        ("node", &["--test"])
     } else if exists("go.mod", false) {
         ("go", &["test", "./..."])
     } else {
@@ -86,9 +88,21 @@ pub(super) fn test_passes(steps: &[JsonValue], requested: &Value) -> usize {
                 .is_some_and(|(a, b)| policy::key(Path::new(a)) == policy::key(Path::new(b)));
             let exact =
                 command["program"] == requested["program"] && command["args"] == requested["args"];
-            let pytest =
-                requested["args"] == json!(["-m", "pytest"]) && command["program"] == "pytest";
-            same_root && (exact || pytest)
+            let pytest = requested["args"] == json!(["-m", "pytest"])
+                && (command["program"] == "pytest"
+                    || command["program"] == "python"
+                        && command["args"]
+                            .as_array()
+                            .is_some_and(|args| args.starts_with(&[json!("-m"), json!("pytest")])));
+            let cargo = requested["program"] == "cargo"
+                && command["program"] == "cargo"
+                && command["args"].as_array().is_some_and(|args| {
+                    args.first() == Some(&json!("test"))
+                        && args.iter().all(|a| {
+                            matches!(a.as_str(), Some("test" | "--offline" | "--locked" | "-q"))
+                        })
+                });
+            same_root && (exact || pytest || cargo)
         })
         .count()
 }

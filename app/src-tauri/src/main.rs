@@ -253,6 +253,7 @@ fn main() {
             // S2b: the permission engine (profiles, saved rules, "Ask before each lookup")
             permissions::bridge::permissions_get,
             permissions::bridge::permission_set_mode,
+            permissions::bridge::chat_set_effort,
             permissions::bridge::permission_revoke_test_trust,
             permissions::bridge::permission_set_profile,
             permissions::bridge::permission_set_ask,

@@ -56,7 +56,7 @@ fn command_caps_and_environment_are_validated() {
     assert_eq!(
         limits(Some(&json!({"seconds": 2, "perReply": 500}))),
         json!({
-            "seconds": 2, "perReply": 5, "outputBytes": 8192
+            "seconds": 2, "perReply": 20, "outputBytes": 8192
         })
     );
     let names = environment()

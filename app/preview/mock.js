@@ -322,7 +322,9 @@
     localDataFolder: '',
     allowedFolders: has('dev') || has('sdev') || has('ask') ? ['C:\\Users\\sam\\projects\\observatory', 'D:\\notes\\recipes'] : [],
     maxLookups: has('sdev') ? 6 : 10,
-    commandLimits: { seconds: 120, outputBytes: 8192, perReply: 5 },
+    commandLimits: { seconds: 120, outputBytes: 8192, perReply: 20 },
+    effort: 'medium', chatEffort: {}, transcriptDetail: 'normal',
+    defaultPermissionMode: 'manual', trustedTestProjects: [],
     commandRules: [],
     skills: { enabled: true, off: has('skilloff') ? ['sql'] : [], offGroups: has('skilloff') ? ['writing'] : [] },
     perModel: {
@@ -497,7 +499,7 @@
   }
   function saveSettings(changes) {
     for (const [k, v] of Object.entries(changes ?? {})) {
-      if (!['theme', 'systemPrompt', 'showReasoning', 'model', 'mode', 'maxLookups', 'commandLimits', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates', 'appearance'].includes(k)) return reject(`Unknown field: ${k}`);
+      if (!['theme', 'systemPrompt', 'showReasoning', 'transcriptDetail', 'effort', 'model', 'mode', 'maxLookups', 'commandLimits', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates', 'appearance'].includes(k)) return reject(`Unknown field: ${k}`);
       if (k === 'localAi' && v?.allowUnsigned === true) return reject('Allowing an unsigned Ollama lets Observatory start a program it can’t confirm is Ollama’s, so it needs your confirmation: use the switch in Settings › General › Local AI.');
       if ((k === 'modelsFolder' || k === 'localDataFolder') && typeof v === 'string' && v.trim() && !/^[A-Za-z]:\\/.test(v.trim())) {
         return reject(k === 'modelsFolder' ? 'Use a full folder path, such as D:\\Ollama\\models' : 'Use a full folder path, such as S:\\AI\\LOCAL\\app\\data');
@@ -924,13 +926,23 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     { id: 'oncePerTask', label: 'Ask once per task', summary: 'The first change of a reply waits; allowing it for the reply lets the rest of that reply’s changes in the same folder go ahead.' },
     { id: 'allowInFolder', label: 'Allow in the workspace folders', summary: 'Changes in your workspace folders go ahead without asking.' },
   ];
+  const chatModes = new Map();
+  const permissionModes = [
+    ['manual', 'Manual', 'Ask before changes and commands.'],
+    ['accept-edits', 'Accept edits', 'Apply undoable changes and ask before commands.'],
+    ['plan', 'Plan', 'Inspect the project and propose a plan.'],
+    ['auto', 'Auto', 'Use permission rules for commands.'],
+    ['bypass', 'Bypass permissions', 'Skip approval prompts for this chat.'],
+  ].map(([id, label, summary], i) => ({ id, label, summary, key: i + 1 }));
   function permState(chatId) {
     return {
       editApproval: EDIT_APPROVALS.some((x) => x.id === settings.editApproval) ? settings.editApproval : 'askEach',
       editApprovals: structuredClone(EDIT_APPROVALS),
+      permissionModes: structuredClone(permissionModes),
+      defaultPermissionMode: settings.defaultPermissionMode,
       profiles: structuredClone(PROFILES),
       defaultProfile: defaultProfile(),
-      chat: { id: chatId, profile: chatProfileOf(chatId), source: perm.chats.has(chatId ?? '') ? 'chat' : 'default',
+      chat: { id: chatId, profile: chatProfileOf(chatId), permissionMode: chatModes.get(chatId) ?? settings.defaultPermissionMode, source: perm.chats.has(chatId ?? '') ? 'chat' : 'default',
         approvals: perm.approvals.filter((x) => x.chat === chatId).map(({ capability, tool, scope }) => ({ capability, tool, scope })) },
       workspace: [...settings.allowedFolders],
       askFirst: settings.askBeforeLookup === true,
@@ -1035,6 +1047,16 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         askWaiting.answer(a.allow);
         return true;
       }
+      case 'permission_set_mode':
+        if (a.default) settings.defaultPermissionMode = a.mode;
+        else chatModes.set(a.chatId ?? null, a.mode);
+        return permState(a.chatId ?? null);
+      case 'permission_revoke_test_trust':
+        settings.trustedTestProjects = settings.trustedTestProjects.filter((p) => p !== a.project);
+        return permState(null);
+      case 'chat_set_effort':
+        settings.chatEffort[a.chatId ?? 'next'] = a.effort;
+        return clone();
       case 'permissions_get': return permState(a.chatId ?? null);
       case 'permission_command_rules': {
         settings.commandRules = structuredClone(a.rules);

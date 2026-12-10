@@ -56,7 +56,7 @@ test('stored overrides, the lookup limit and the budget box', () => {
   assert.deepEqual(toolOverrides(s, 'b'), {});
   assert.deepEqual(toolOverrides(s, 'c'), {});
   assert.equal(lookupLimit(s), 6);
-  assert.equal(lookupLimit({ maxLookups: 'ten' }), 10);
+  assert.equal(lookupLimit({ maxLookups: 'ten' }), 20);
   assert.equal(budgetValue(' 12 '), 12);
   for (const bad of ['0', '51', '2.5', 'many', '']) assert.equal(budgetValue(bad), null, bad);
 });

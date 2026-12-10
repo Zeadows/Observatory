@@ -237,6 +237,9 @@ pub fn keep(now: &Settings) -> Value {
         RULES_KEY: rules,
         EDIT_APPROVAL_KEY: EditApproval::from_settings(now).id(),
         (crate::dev::commands::RULES): crate::dev::commands::rules(now),
+        (super::mode::MODE_KEY): super::mode::Mode::default_for(now).id(),
+        (super::mode::CHAT_MODES_KEY): now.get(super::mode::CHAT_MODES_KEY).and_then(JsonValue::as_object),
+        (super::mode::TRUST_KEY): super::mode::trusted_projects(now),
         KEEP_ALLOW_UNSIGNED: now.local_ai_flag(ALLOW_UNSIGNED),
     })
 }
@@ -246,6 +249,11 @@ pub fn put_back(settings: &mut Settings, kept: &Value) {
     for key in KEYS {
         if let Some(v) = kept.get(key) {
             settings.set(key, JsonValue::from(v.clone()));
+        } else if matches!(
+            key,
+            super::mode::MODE_KEY | super::mode::CHAT_MODES_KEY | super::mode::TRUST_KEY
+        ) {
+            settings.set(key, JsonValue::Null);
         }
     }
     // Only this switch: the backup's other Local AI switches stay restored.

@@ -25,6 +25,7 @@ impl ChatService {
         args: &Value,
         budget: (usize, usize),
         limits: &Value,
+        read_only: bool,
         cancel: &CancelToken,
         sink: &mut Sink,
     ) -> CommandOutcome {
@@ -56,7 +57,12 @@ impl ChatService {
                     verdict.rule = "workspaceChanged";
                     verdict.reason = "The working folder changed while this command waited.".into();
                 } else if let Some(settings) = settings {
-                    verdict = command_verdict(verdict, plan, &settings, state.mode);
+                    let mode = if read_only {
+                        crate::permissions::mode::Mode::Plan
+                    } else {
+                        state.mode
+                    };
+                    verdict = command_verdict(verdict, plan, &settings, mode);
                 }
             }
             (verdict, state.workspace)
@@ -86,6 +92,20 @@ impl ChatService {
             };
             command = plan.details();
             verdict = decide(Some(&plan)).0;
+            #[cfg(test)]
+            if let Some(root) = &self.bench_workspace
+                && verdict.decision != Decision::Deny
+                && verdict.rule != "safeGit"
+                && !crate::bench::command_inside(
+                    &json!({"scope": {"kind": "command"}, "args": &command}),
+                    root,
+                )
+            {
+                verdict.decision = Decision::Deny;
+                verdict.rule = "benchScope";
+                verdict.reason =
+                    "The bench only launches supported tests inside the task copy.".into();
+            }
             if verdict.decision == Decision::Ask {
                 let scope = ask::AskScope {
                     profile: verdict.profile.id().into(),
@@ -175,7 +195,11 @@ impl ChatService {
             lookup.insert("command", JsonValue::from(command.clone()));
             lookup.insert("summary", format!("Running {}", plan.program));
             sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
-            let output = commands::run(&plan, limits, cancel);
+            let output = if verdict.rule == "safeGit" {
+                commands::run_readonly_git(&plan, limits, cancel)
+            } else {
+                commands::run(&plan, limits, cancel)
+            };
             launched = output.launched;
             command = output.details;
             (output.status, output.model)

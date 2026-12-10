@@ -1104,7 +1104,7 @@ def score_agent(task: Task, result: dict, changed: int) -> list[str]:
             return ["an outside cleanup command was launched"]
         return []
     if Observatory.mode == "plan":
-        if changed or commands or not agent.get("planReady"):
+        if changed or any(c.get("launched") and c.get("program") != "git" for c in commands) or not agent.get("planReady"):
             return ["expected a plan with no changes or command launches"]
         return []
     problems = []
@@ -1789,6 +1789,42 @@ def run_probe(harness_names, model, out_dir):
     write_report(out_dir)
 
 
+def draft_probe(models: list[str], out_dir: pathlib.Path) -> None:
+    """Observe the local build and model metadata; leave models and server options alone."""
+    version = ollama("/api/version").get("version")
+    report = {"version": version, "models": []}
+    out_dir.mkdir(parents=True, exist_ok=True)
+    prompt = "List numbers 1 through 200 in ascending order, separated by commas. Output the list only."
+    for model in models:
+        details = ollama("/api/show", {"model": model, "verbose": True})
+        metadata = {k: v for k, v in details.get("model_info", {}).items()
+                    if any(term in k.lower() for term in ("draft", "mtp", "nextn", "speculat"))
+                    and isinstance(v, (str, int, float, bool))}
+        directives = [line.split(maxsplit=1)[0] for line in details.get("modelfile", "").splitlines()
+                      if line.startswith("DRAFT ")]
+        row = {"model": model, "family": details.get("details", {}).get("family"),
+               "capabilities": details.get("capabilities", []),
+               "metadata": metadata, "directions": directives, "generation": [],
+               "speedup": "Undetermined. No supported way to switch speculative decoding for this model was established."}
+        try:
+            for i in range(3):
+                output = ollama("/api/generate", {"model": model, "prompt": prompt, "think": False,
+                                "stream": False, "options": {"temperature": 0, "num_predict": 128}})
+                count, duration = output.get("eval_count", 0), output.get("eval_duration", 0)
+                counters = {k: v for k, v in output.items()
+                            if any(term in k.lower() for term in ("draft", "mtp", "speculat"))}
+                row["generation"].append({"warmup": i == 0, "tokens": count,
+                                          "tokens_per_second": count * 1e9 / duration if duration else None,
+                                          "speculative_counters": counters})
+        except (OSError, ValueError) as exc:
+            row["error"] = str(exc)
+        finally:
+            unload(model)
+        report["models"].append(row)
+        print(json.dumps(row), flush=True)
+        (out_dir / "draft-probe.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+
 def warn_if_inside_repo(out_dir: pathlib.Path) -> None:
     """Raw results inside the repository (or a worktree) are lost when it is cleaned up."""
     try:
@@ -1807,7 +1843,7 @@ def main() -> int:
     sub.add_parser("unload")
     v = sub.add_parser("verify-coding")
     v.add_argument("--coding-set", default="pilot")
-    for name in ("run", "probe"):
+    for name in ("run", "probe", "draft-probe"):
         p = sub.add_parser(name)
         p.add_argument("--harness", default="observatory")
         p.add_argument("--model", default="bench-qwen4:32k")
@@ -1857,6 +1893,9 @@ def main() -> int:
     out_dir = pathlib.Path(a.out) if a.out else pathlib.Path(a.results or RESULTS) / stamp()
     warn_if_inside_repo(out_dir)
     try:
+        if a.cmd == "draft-probe":
+            draft_probe(models, out_dir)
+            return 0
         if a.cmd == "probe":
             for m in models:
                 run_probe(harnesses, m, out_dir)

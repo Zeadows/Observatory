@@ -37,6 +37,7 @@ import { buildSettingsSearch } from '../settings/search.js';
 import { buildLocalAiCard } from '../settings/localaicard.js';
 import { buildUpdatesCard } from '../settings/updatescard.js';
 import { buildGenFacts } from '../settings/genfacts.js';
+import { buildEffortCard } from '../settings/effortcard.js';
 import { buildToolProfileCard } from '../settings/toolprofile.js';
 import { fitEstimate, noEstimateReason, contextFitNote } from '../settings/genfactsfmt.js';
 
@@ -441,6 +442,7 @@ export function startSettings(settings, {
   });
   thinkRow.control.append(thinkToggle.el);
   // H1: this model's tool profile (settings/toolprofile.js).
+  const effortCard = buildEffortCard(gen, settings, { model: () => genModel, details: () => genDetails() });
   const toolCard = buildToolProfileCard(gen, settings, { model: () => genModel, details: () => genDetails() });
 
   const gs = card(gen, 'Generation settings');
@@ -611,6 +613,7 @@ export function startSettings(settings, {
     thinkToggle.input.disabled = !ready || !d.thinking;
     setText(thinkRow.help, thinkingHelp(name, d));
     thinkRow.row.classList.toggle('is-off', Boolean(d && !d.thinking));
+    effortCard.sync();
     toolCard.sync();
     // Sampling
     const rec = d ? recommended(d) : null;

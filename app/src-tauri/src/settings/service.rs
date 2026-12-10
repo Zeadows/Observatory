@@ -457,6 +457,45 @@ pub(crate) fn public_with_refused(settings: &Settings) -> Value {
         use crate::dev::commands;
         o.insert(commands::LIMITS.into(), commands::settings_limits(settings));
         o.insert(commands::RULES.into(), json!(commands::rules(settings)));
+        use crate::dev::effort::{self, Effort};
+        o.insert(
+            effort::DEFAULT_KEY.into(),
+            json!(
+                settings
+                    .get(effort::DEFAULT_KEY)
+                    .and_then(JsonValue::as_str)
+                    .and_then(Effort::parse)
+                    .unwrap_or_default()
+                    .id()
+            ),
+        );
+        o.insert(
+            effort::CHATS_KEY.into(),
+            settings
+                .get(effort::CHATS_KEY)
+                .map(JsonValue::to_serde_json)
+                .unwrap_or_else(|| json!({})),
+        );
+        let detail = settings
+            .get(effort::DETAIL_KEY)
+            .and_then(JsonValue::as_str)
+            .filter(|v| effort::DETAILS.contains(v))
+            .unwrap_or(
+                if settings.get("showReasoning").and_then(JsonValue::as_bool) == Some(true) {
+                    "thinking"
+                } else {
+                    "normal"
+                },
+            );
+        o.insert(effort::DETAIL_KEY.into(), json!(detail));
+        o.insert(
+            "defaultPermissionMode".into(),
+            json!(crate::permissions::mode::Mode::default_for(settings).id()),
+        );
+        o.insert(
+            "trustedTestProjects".into(),
+            json!(crate::permissions::mode::trusted_projects(settings)),
+        );
         // S12b: the appearance, checked again (a hand-edited file).
         o.insert(
             APPEARANCE.to_owned(),
@@ -756,7 +795,20 @@ impl SettingsService {
     /// but keeps the thinking choice.
     pub fn save_model(&self, body: &Value) -> Result<Value, String> {
         let body = body_object(body)?;
-        only_keys(body, &["model", "think", "options", "reset", TOOLS_KEY])?;
+        only_keys(
+            body,
+            &["model", "think", "options", "reset", TOOLS_KEY, "effort"],
+        )?;
+        let effort = body
+            .get("effort")
+            .map(|v| {
+                if v.is_null() {
+                    Ok(None)
+                } else {
+                    crate::dev::effort::validate_overrides(v).map(Some)
+                }
+            })
+            .transpose()?;
         // H1: the tool profile's overrides (`null` for the whole object resets them all).
         let tools = match body.get(TOOLS_KEY) {
             None => None,
@@ -799,7 +851,7 @@ impl SettingsService {
                 let mut prefs = if reset {
                     // Reset is the generation options' reset: thinking and tool use stay.
                     let mut p = JsonObject::new();
-                    for key in ["think", TOOLS_KEY] {
+                    for key in ["think", TOOLS_KEY, "effort"] {
                         if let Some(t) = existing.as_ref().and_then(|e| e.get(key)) {
                             p.insert(key, t.clone());
                         }
@@ -845,6 +897,15 @@ impl SettingsService {
                             prefs.remove(TOOLS_KEY);
                         }
                     }
+                }
+                match effort {
+                    Some(Some(v)) => {
+                        prefs.insert("effort", v);
+                    }
+                    Some(None) => {
+                        prefs.remove("effort");
+                    }
+                    None => {}
                 }
                 per.insert(model, prefs);
             })
@@ -908,7 +969,22 @@ impl SettingsService {
     pub fn model_details(&self, name: &str) -> Result<Value, String> {
         check_model_name(name)?;
         let details = self.client.model_details(name).map_err(|e| e.message)?;
-        Ok(details_json(&details))
+        let settings = self.store.get().map_err(store_error)?;
+        let mut value = details_json(&details);
+        let setup = resolve_setup(&settings, details);
+        value["effortLevels"] = json!(
+            crate::dev::effort::Effort::ALL
+                .map(|level| level.bundle(&settings, name, &setup.tools).json())
+        );
+        let mut defaults = settings.clone();
+        if let Some(JsonValue::Object(prefs)) = defaults.per_model_mut().get_mut(name) {
+            prefs.remove("effort");
+        }
+        value["effortDefaults"] = json!(
+            crate::dev::effort::Effort::ALL
+                .map(|level| level.bundle(&defaults, name, &setup.tools).json())
+        );
+        Ok(value)
     }
 
     /// LOCAL's `/api/models/loaded`: models Ollama has in memory now.

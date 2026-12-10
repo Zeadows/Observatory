@@ -65,7 +65,7 @@ fn defaults_are_locals() {
     assert_eq!(s.as_object().unwrap().len(), 24);
     assert_eq!(
         s["commandLimits"],
-        json!({"seconds": 120, "outputBytes": 8192, "perReply": 5})
+        json!({"seconds": 120, "outputBytes": 8192, "perReply": 20})
     );
     assert_eq!(s["commandRules"], json!([]));
     assert_eq!(s["editApproval"], "askEach");

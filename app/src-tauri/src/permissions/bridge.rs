@@ -130,3 +130,26 @@ pub async fn permission_revoke_test_trust(
     )
     .await
 }
+
+#[tauri::command]
+pub async fn chat_set_effort(
+    state: State<'_, ChatState>,
+    chat_id: Option<String>,
+    effort: String,
+) -> Result<Value, String> {
+    off_main(state.service(), "chat_set_effort", TASK, move |s| {
+        use crate::dev::effort::{self, Effort};
+        let level = Effort::parse(&effort).ok_or("Choose Low, Medium or High.")?;
+        if let Some(chat) = &chat_id
+            && s.chat_title(chat)?.is_none()
+        {
+            return Err("The chat no longer exists.".into());
+        }
+        let saved = s
+            .settings_store()
+            .update(|settings| effort::set_chat(settings, chat_id.as_deref(), level))
+            .map_err(|e| e.to_string())?;
+        Ok(crate::settings::service::public_with_refused(&saved))
+    })
+    .await
+}

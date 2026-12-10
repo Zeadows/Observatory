@@ -165,7 +165,8 @@ export function startChat(tauri, settings) {
   const shown = (view) => visible() && view === state.current;
   const nearBottom = () => scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 120;
   const scrollToBottom = () => { scrollEl.scrollTop = scrollEl.scrollHeight; };
-  const showReasoning = () => settings.current?.showReasoning === true;
+  const detail = () => settings.current?.transcriptDetail ?? 'normal';
+  const showReasoning = () => ['thinking', 'verbose'].includes(detail());
 
   // ---- the open conversation -----------------------------------------------------------
 
@@ -198,6 +199,22 @@ export function startChat(tauri, settings) {
     copy: (text, button) => ctx.copyText(text, button),
     edit: (view, msg, text) => ctx.editMessage(view, msg, text),
     regenerate: (view) => ctx.regenerate(view),
+    transcriptDetail: detail,
+    approvePlan: async (view, msg, mode) => {
+      if (view !== state.current || ctx.replyRunning() || view.rows.at(-1)?.msg.id !== msg.id) return;
+      if (!state.models.reachable || !state.selectedModel) {
+        toast('Connect a model before approving this plan.', { kind: 'error' });
+        return;
+      }
+      try {
+        await ctx.devBar.setMode(mode, view.chat.id);
+        if (view === state.current && !ctx.replyRunning() && view.rows.at(-1)?.msg.id === msg.id) {
+          ctx.send('I approve the plan in the preceding reply. Carry it out and report what you verified.');
+        }
+      } catch (err) {
+        toast(errorText(err), { kind: 'error' });
+      }
+    },
     retry: (view) => ctx.regenerate(view),
     fileChip: (meta) => sentChip(api, meta, openAttachment),
     requestBody: (chatId, messageId) => api.requestBody(chatId, messageId),
@@ -460,6 +477,10 @@ export function startChat(tauri, settings) {
   // Settings changed (here or on the Settings page): reasoning, thinking, default model.
   function applySettings() {
     page.classList.toggle('hide-reasoning', !showReasoning());
+    page.dataset.transcript = detail();
+    for (const group of page.querySelectorAll('.agent-steps, .command-steps, .command-step')) {
+      group.open = detail() === 'verbose';
+    }
     ctx.renderModels();
     ctx.syncEmpty();
     ctx.devBar.render();
@@ -504,6 +525,7 @@ export function startChat(tauri, settings) {
 
   show(newDraft(), { focus: false });
   page.classList.toggle('hide-reasoning', !showReasoning());
+  page.dataset.transcript = detail();
   ctx.renderList();
   ctx.refreshList();
   ctx.loadModels();

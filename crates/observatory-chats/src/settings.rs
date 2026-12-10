@@ -69,7 +69,7 @@ fn defaults() -> JsonObject {
     // Developer mode and skills: stored and cleaned, not used by this app yet.
     o.insert("mode", "chat"); // chat | developer
     o.insert("allowedFolders", JsonValue::Array(Vec::new()));
-    o.insert("maxLookups", 10u64);
+    o.insert("maxLookups", 20u64);
     o.insert("skills", skill_defaults());
     o
 }
@@ -193,7 +193,7 @@ impl Settings {
             .and_then(js_integer)
             .is_some_and(|n| (1.0..=50.0).contains(&n));
         if !lookups_ok {
-            fields.insert("maxLookups", 10u64);
+            fields.insert("maxLookups", 20u64);
         }
         let skills = clean_skill_prefs(fields.get("skills").unwrap_or(&JsonValue::Null));
         fields.insert("skills", skills);
@@ -244,7 +244,7 @@ impl Settings {
         self.fields
             .get("maxLookups")
             .and_then(js_integer)
-            .map_or(10, |n| n as u64)
+            .map_or(20, |n| n as u64)
     }
 
     pub fn allowed_folders(&self) -> Vec<&str> {

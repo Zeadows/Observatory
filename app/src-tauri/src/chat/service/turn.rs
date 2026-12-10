@@ -203,7 +203,9 @@ impl ChatService {
         };
         let mut changes_used = 0usize;
         let command_limits = commands::settings_limits(&run.setup.settings);
-        let max_commands = if run.setup.edits {
+        let max_commands = if run.setup.edits
+            || run.setup.permission_mode == crate::permissions::mode::Mode::Plan
+        {
             run.setup.agent.commands
         } else {
             0
@@ -225,6 +227,7 @@ impl ChatService {
         let mut changed_project = None;
         let mut verification = Vec::new();
         let mut verifying = false;
+        let mut recovered_with_thinking = false;
         let mut planning = None;
         let mut provenance = Vec::new();
         let mut current = std::mem::take(&mut run.request);
@@ -330,7 +333,7 @@ impl ChatService {
                 run.record.rounds.push(round);
                 break;
             }
-            if round_no == 0 && run.setup.developer && !calls.is_empty() {
+            if planning.is_none() && last_change == 0 && run.setup.developer && !calls.is_empty() {
                 let text = content.get(round_text_from..).unwrap_or_default().trim();
                 if !text.is_empty() {
                     planning = Some(js_slice(text, 1800));
@@ -357,6 +360,7 @@ impl ChatService {
                             &args,
                             (commands_used, max_commands),
                             &command_limits,
+                            false,
                             &cancel,
                             &mut sink,
                         );
@@ -687,13 +691,14 @@ impl ChatService {
                     }
                     continue;
                 }
-                if name == commands::NAME && run.setup.edits && offered.contains(name) {
+                if name == commands::NAME && offered.contains(name) {
                     let source = agent::source(name, args, &lookups);
                     let mut outcome = self.command_call(
                         &run.chat_id,
                         args,
                         (commands_used, max_commands),
                         &command_limits,
+                        run.setup.permission_mode == crate::permissions::mode::Mode::Plan,
                         &cancel,
                         &mut sink,
                     );
@@ -847,7 +852,8 @@ impl ChatService {
                 let mut timed_out = false;
                 let output = if let Some(refusal) = asked_refusal {
                     // "Ask before each lookup": not allowed, no answer in time, or stopped.
-                    let lookup = ask::refused_lookup(&id, name, args, &refusal);
+                    let mut lookup = ask::refused_lookup(&id, name, args, &refusal);
+                    lookup.insert("permission", JsonValue::from(verdict_json(&verdict, &[])));
                     sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
                     round.results.push(request_record::result_value(
                         name,
@@ -936,6 +942,7 @@ impl ChatService {
                         }
                     }
                     lookup.insert("status", "done");
+                    lookup.insert("permission", JsonValue::from(verdict_json(&verdict, &[])));
                     sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
                     let ok = result.get("ok").and_then(JsonValue::as_bool) == Some(true);
                     round.results.push(request_record::result_value(
@@ -1072,10 +1079,12 @@ impl ChatService {
             match self.make_request(&run, &extra, dev_next, skill_next, round_no + 1) {
                 Ok(mut next) => {
                     if run.setup.developer && run.setup.details.thinking {
-                        let failed = lookups
-                            .last()
-                            .and_then(JsonValue::as_object)
-                            .is_some_and(|step| !agent::succeeded(step));
+                        let failed =
+                            !recovered_with_thinking
+                                && lookups.last().and_then(JsonValue::as_object).is_some_and(
+                                    |step| step.get("command").is_some() && !agent::succeeded(step),
+                                );
+                        recovered_with_thinking |= failed;
                         next["think"] = thinking_value(&run.setup, round_no + 1, failed, false);
                     }
                     run.record.note_tools(&next);

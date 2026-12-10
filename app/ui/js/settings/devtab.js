@@ -1,7 +1,7 @@
 // Settings › Developer, ported from LOCAL's public/js/settings/developer.js: the default
 // profile for new chats (S2b; default Chat Only, stored as LOCAL's `mode`), the folders the
 // model may read (add by typed path, remove one or all), and how many
-// lookups one reply may make (default 10, with a reset). The model can list, read, search and find files
+// lookups one reply may make (with a reset). The model can list, read, search and find files
 // in these folders, approve edits, and configure command limits and approvals.
 //
 // Live-view rule: built once; `sync()` rewrites only what changed.
@@ -45,6 +45,35 @@ export function buildDevTab(panel, settings, { details }) {
   modeRow.control.append(seg);
   const modeNote = note(modeCard);
   const profileNote = note(modeCard);
+  const permissionsCard = card(panel, 'Permission mode', 'Applies to new Coding chats. Each chat can choose its own mode.');
+  const mode = el('select', 'set-select');
+  mode.setAttribute('aria-label', 'Default permission mode');
+  for (const [id, label] of [['manual', 'Manual'], ['accept-edits', 'Accept edits'], ['plan', 'Plan'], ['auto', 'Auto']]) {
+    mode.append(new Option(label, id));
+  }
+  row(permissionsCard, 'Default mode', 'Manual asks before changes and commands unless an approval applies.').control.append(mode);
+  mode.addEventListener('change', async () => {
+    try {
+      const next = await settings.api.permissionSetMode(null, mode.value, true);
+      settings.adopt(next.settings);
+    } catch (err) { toast(errorText(err), { kind: 'error' }); }
+    sync();
+  });
+  const manual = el('select', 'set-select');
+  manual.setAttribute('aria-label', 'Manual edit approval');
+  manual.append(new Option('Ask each time', 'askEach'), new Option('Ask once per reply', 'oncePerTask'));
+  row(permissionsCard, 'Manual edit approval', 'Moves, deletes and whole-file replacements still ask each time.').control.append(manual);
+  manual.addEventListener('change', async () => {
+    try {
+      const next = await settings.api.permissionSetEditApproval(manual.value, null);
+      settings.adopt(next.settings);
+    } catch (err) { toast(errorText(err), { kind: 'error' }); }
+    sync();
+  });
+  const trust = card(panel, 'Trusted tests and builds', 'Auto runs recognised tests and builds in trusted projects. Project code can access files and the network.');
+  const trustList = el('ul', 'folder-list');
+  trust.append(trustList);
+  let trustKey = null;
 
   async function loadPerm() {
     const mine = ++permToken;
@@ -81,7 +110,7 @@ export function buildDevTab(panel, settings, { details }) {
 
   // ---- folders -----------------------------------------------------------------------------
   const folderCard = card(panel, 'Folders the model can read',
-    `The model reads here, and changes files only as the Approving changes setting allows. Up to ${MAX_FOLDERS} folders; never a whole drive, your user folder or a system folder. Private files (keys, .env, passwords), hidden files and links inside them are never read.`);
+    `The model reads here, and changes files according to the chat’s permission mode. Up to ${MAX_FOLDERS} folders; never a whole drive, your user folder or a system folder. Private files (keys, .env, passwords), hidden files and links inside them are never read.`);
   const folderList = el('ul', 'folder-list');
   const folderEmpty = el('p', 'set-help', 'No folders yet. Until you add one, Developer mode answers like a normal chat.');
   const folderBar = el('div', 'set-bar');
@@ -201,6 +230,26 @@ export function buildDevTab(panel, settings, { details }) {
     limitRow.row.classList.toggle('changed', max !== DEFAULT_MAX_LOOKUPS);
     limitReset.show(Boolean(s) && max !== DEFAULT_MAX_LOOKUPS);
     limitReset.el.disabled = saving;
+    mode.value = s?.defaultPermissionMode ?? 'manual';
+    mode.disabled = !s || saving;
+    manual.value = s?.editApproval === 'oncePerTask' ? 'oncePerTask' : 'askEach';
+    manual.disabled = !s || saving;
+    const projects = Array.isArray(s?.trustedTestProjects) ? s.trustedTestProjects : [];
+    const keyNow = JSON.stringify(projects);
+    if (keyNow !== trustKey) {
+      trustKey = keyNow;
+      trustList.replaceChildren(...projects.map((project) => {
+        const item = el('li', 'folder-item');
+        const revoke = button('Revoke', 'btn btn-small');
+        revoke.addEventListener('click', async () => {
+          try { settings.adopt((await settings.api.permissionRevokeTestTrust(project)).settings); }
+          catch (err) { toast(errorText(err), { kind: 'error' }); }
+        });
+        item.append(el('span', 'set-path', project), revoke);
+        return item;
+      }));
+      if (!projects.length) trustList.append(el('li', 'set-help', 'No trusted projects.'));
+    }
     commandSettings.sync(saving);
   }
 

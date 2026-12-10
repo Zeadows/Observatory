@@ -113,6 +113,7 @@ pub enum CallScope {
     None,
     /// These workspace folders (one when a path was given, all for a search without one).
     Folders(Vec<String>),
+    FolderDeletion(Vec<String>),
     /// Outside every workspace folder, or refused by the folder rules: the reason.
     Outside(String),
 }
@@ -120,7 +121,7 @@ pub enum CallScope {
 impl CallScope {
     pub fn folders(&self) -> &[String] {
         match self {
-            Self::Folders(f) => f,
+            Self::Folders(f) | Self::FolderDeletion(f) => f,
             _ => &[],
         }
     }
@@ -130,7 +131,7 @@ impl CallScope {
 /// rule the tools use ([`resolve_allowed`]); the tools check again when they open anything.
 pub fn call_scope(workspace: &[String], tool: &str, args: &Value) -> CallScope {
     if classify(tool) == Some(ToolClass::Needs(Capability::Write)) {
-        return change_scope(workspace, args);
+        return change_scope(workspace, tool, args);
     }
     if tool == crate::dev::commands::NAME {
         return match crate::dev::commands::working_folder(workspace, args) {
@@ -161,7 +162,7 @@ pub fn call_scope(workspace: &[String], tool: &str, args: &Value) -> CallScope {
 /// H2: the scope of a change: the workspace folder of every path it names (`path`, or `from`
 /// and `to`), resolved with the rule the write tools use (a path may not exist yet). A change
 /// with no path, or any path refused by the folder rules, is outside.
-fn change_scope(workspace: &[String], args: &Value) -> CallScope {
+fn change_scope(workspace: &[String], tool: &str, args: &Value) -> CallScope {
     let paths: Vec<&str> = ["path", "from", "to"]
         .iter()
         .filter_map(|k| args.get(*k).and_then(Value::as_str))
@@ -170,9 +171,14 @@ fn change_scope(workspace: &[String], args: &Value) -> CallScope {
         return CallScope::Outside("No path was given.".to_owned());
     }
     let mut roots: Vec<String> = Vec::new();
+    let mut folder_delete = false;
     for p in paths {
         let root = match resolve_place(workspace, p) {
-            Ok(Place::Existing(a)) => a.root,
+            Ok(Place::Existing(a)) => {
+                folder_delete |= tool == "delete"
+                    && crate::dev::policy::open_allowed(&a).is_ok_and(|item| item.dir);
+                a.root
+            }
             Ok(Place::New(n)) => n.root,
             Err(r) => return CallScope::Outside(r.0.replace("never read", "never changed")),
         };
@@ -181,7 +187,11 @@ fn change_scope(workspace: &[String], args: &Value) -> CallScope {
             roots.push(root);
         }
     }
-    CallScope::Folders(roots)
+    if folder_delete {
+        CallScope::FolderDeletion(roots)
+    } else {
+        CallScope::Folders(roots)
+    }
 }
 
 /// The facts of one call that are not policy.
@@ -419,11 +429,19 @@ pub fn command_verdict(
         return verdict;
     }
     let (decision, rule, reason) = if mode == Mode::Plan {
-        (
-            Decision::Deny,
-            "planReadOnly",
-            "Plan mode uses structured read-only tools.",
-        )
+        if verdict.rule != "savedAsk" && plan.readonly_git() {
+            (
+                Decision::Allow,
+                "safeGit",
+                "Plan allows this restricted read-only Git command.",
+            )
+        } else {
+            (
+                Decision::Deny,
+                "planReadOnly",
+                "Plan allows structured reads and restricted Git commands after a repository safety check.",
+            )
+        }
     } else if verdict.rule == "savedAsk" {
         return verdict;
     } else if mode == Mode::Bypass {
@@ -443,6 +461,12 @@ pub fn command_verdict(
             Decision::Ask,
             "autoAsk",
             "Auto asks before installs, transfers, and potentially broad changes.",
+        )
+    } else if mode == Mode::Auto && plan.readonly_git() {
+        (
+            Decision::Allow,
+            "safeGit",
+            "Auto allows this restricted read-only Git command.",
         )
     } else if mode == Mode::Auto && plan.project_check() {
         if super::mode::project_is_trusted(settings, &plan.place.root) {
@@ -490,6 +514,14 @@ fn change_verdict(
     verdict: impl Fn(Decision, &'static str, String, Option<Capability>) -> Verdict,
 ) -> Verdict {
     let cap = Some(Capability::Write);
+    if state.mode == Mode::Auto && matches!(call.scope, CallScope::FolderDeletion(_)) {
+        return verdict(
+            Decision::Ask,
+            "autoFolderDelete",
+            "Auto asks before deleting a folder.".into(),
+            cap,
+        );
+    }
     if matches!(state.mode, Mode::AcceptEdits | Mode::Auto | Mode::Bypass) {
         return verdict(
             Decision::Allow,

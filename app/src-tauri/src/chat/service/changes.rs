@@ -114,6 +114,10 @@ impl ChatService {
             lookup.insert("summary", js_slice(&summary, 120));
             lookup.insert("output", output.as_str());
             lookup.insert("status", "done");
+            lookup.insert(
+                "permission",
+                JsonValue::from(crate::permissions::engine::verdict_json(&verdict, &[])),
+            );
             let mut result = request_record::result_value(
                 name,
                 ("lookupId", &id),

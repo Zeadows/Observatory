@@ -467,6 +467,11 @@ pub fn set_mode(
         }
         state(svc, chat)
     };
+    if !default && let Some(chat) = chat {
+        if svc.chat_title(chat)?.is_none() {
+            return Err("The chat no longer exists.".into());
+        }
+    }
     if mode == Mode::Bypass || mode != current && matches!(mode, Mode::AcceptEdits | Mode::Auto) {
         engine.raise(
             &RaiseAction::PermissionMode {

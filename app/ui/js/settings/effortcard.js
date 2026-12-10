@@ -1,0 +1,92 @@
+﻿import { el } from '../dom.js';
+import { card, row, button } from './ui.js';
+import { toast } from '../chat/dialog.js';
+import { errorText } from '../chat/chatfmt.js';
+
+const LEVELS = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']];
+const NUMBERS = [
+  ['lookups', 'Lookups', 1, 50], ['changes', 'Changes', 1, 40],
+  ['commands', 'Commands', 1, 20], ['steps', 'Steps', 1, 50], ['checks', 'Test runs', 0, 2],
+];
+const THINKING = [
+  ['off', 'Off'], ['plan', 'At the start'], ['recover', 'At the start and after a failure'],
+  ['review', 'At the start and during review'], ['on', 'Every request for this model'],
+];
+
+function select(label, options) {
+  const input = el('select', 'set-select');
+  input.setAttribute('aria-label', label);
+  input.append(...options.map(([value, name]) => new Option(name, value)));
+  return input;
+}
+
+export function buildEffortCard(parent, settings, { model, details }) {
+  const box = card(parent, 'Effort', 'Budgets apply per Coding reply. A chat can choose its own level.');
+  const defaultLevel = select('Default effort', LEVELS);
+  row(box, 'Default effort', '').control.append(defaultLevel);
+  defaultLevel.addEventListener('change', async () => {
+    try { await settings.save({ effort: defaultLevel.value }); }
+    catch (err) { toast(errorText(err), { kind: 'error' }); }
+    sync();
+  });
+  const level = select('Effort level to inspect', LEVELS);
+  level.value = 'medium';
+  row(box, 'Inspect or override', 'Overrides apply to this model and level. Developer limits can cap the effective budget.').control.append(level);
+  level.addEventListener('change', sync);
+  const fields = NUMBERS.map(([key, label, min, max]) => {
+    const input = el('input', 'set-number');
+    input.type = 'number';
+    input.min = String(min);
+    input.max = String(max);
+    input.step = '1';
+    input.setAttribute('aria-label', label);
+    row(box, label, '').control.append(input);
+    return { key, input, read: () => Number(input.value) };
+  });
+  for (const [key, label, options] of [
+    ['thinking', 'Thinking schedule', THINKING],
+    ['review', 'Review the diff', [['false', 'Off'], ['true', 'On']]],
+  ]) {
+    const input = select(label, options);
+    row(box, label, '').control.append(input);
+    fields.push({ key, input, read: () => key === 'review' ? input.value === 'true' : input.value });
+  }
+  const reset = button('Reset this level', 'btn btn-small');
+  box.append(reset);
+  const stored = () => settings.current?.perModel?.[model()]?.effort ?? {};
+  async function save(prefs) {
+    if (!model()) return;
+    try {
+      await settings.saveModel({ model: model(), effort: Object.keys(prefs).length ? prefs : null });
+    } catch (err) { toast(errorText(err), { kind: 'error' }); }
+    sync();
+  }
+  for (const { key, input, read } of fields) {
+    input.addEventListener('change', () => {
+      if (!input.reportValidity() || !input.value) return sync();
+      const prefs = stored();
+      void save({ ...prefs, [level.value]: { ...(prefs[level.value] ?? {}), [key]: read() } });
+    });
+  }
+  reset.addEventListener('click', () => {
+    const prefs = { ...stored() };
+    delete prefs[level.value];
+    void save(prefs);
+  });
+
+  function sync() {
+    defaultLevel.value = settings.current?.effort ?? 'medium';
+    const current = stored()[level.value] ?? {};
+    const base = (details()?.effortDefaults ?? []).find((bundle) => bundle.effort === level.value);
+    for (const { key, input } of fields) {
+      let value = current[key] ?? base?.[key];
+      if (key === 'lookups' && value != null) value = Math.min(value, settings.current?.maxLookups ?? 20);
+      if (key === 'commands' && value != null) value = Math.min(value, settings.current?.commandLimits?.perReply ?? 20);
+      input.disabled = value == null || !model();
+      input.value = value == null ? '' : String(value);
+    }
+    reset.disabled = !model() || !Object.keys(current).length;
+  }
+  sync();
+  return { sync };
+}

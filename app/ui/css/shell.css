@@ -202,3 +202,17 @@ html[data-maximized] .win-icon-restore { display: block; }
   .status-panel, .sidebar, .titlebar { border: 1px solid CanvasText; }
   .composer-chips .model-picker select { border: 1px solid ButtonText; }
 }
+
+.composer-chips .perm-chip[data-mode="bypass"],
+.bypass-banner {
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--bad) 50%, transparent);
+}
+.bypass-banner { border-radius: var(--r-sm); padding: var(--s1) var(--s2); font-size: var(--t-sm); }
+.agent-steps, .agent-summary { margin: var(--s1) 0; }
+.agent-steps summary { cursor: pointer; }
+.agent-plan-actions { display: flex; gap: var(--s2); align-items: center; margin-top: var(--s2); }
+[data-transcript="focus"] .agent-steps,
+[data-transcript="focus"] .agent-summary,
+[data-transcript="focus"] .msg-assistant .tool-chips { display: none; }
