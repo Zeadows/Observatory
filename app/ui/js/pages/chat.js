@@ -269,7 +269,7 @@ export function startChat(tauri, settings) {
     if (views.size <= MAX_CACHED_VIEWS) return;
     for (const [id, view] of views) {
       if (views.size <= MAX_CACHED_VIEWS) break;
-      if (view !== state.current && !turns.has(view) && !waiting.has(view)) views.delete(id);
+      if (view !== state.current && !turns.has(view) && !waiting.has(view) && !ctx.approvingPlan(view)) views.delete(id);
     }
   }
 

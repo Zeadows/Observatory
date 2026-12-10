@@ -62,7 +62,8 @@ export function startComposer(ctx) {
     // the messages says why, and the placeholder and button titles repeat it.
     const readOnly = Boolean(readOnlyNow());
     const approving = ctx.approvingPlan();
-    inputEl.disabled = attachBtn.disabled = readOnly || approving;
+    inputEl.disabled = readOnly || approving;
+    attachBtn.disabled = readOnly || approving;
     attachBtn.title = readOnly ? READ_ONLY_SEND : approving ? 'Approving the plan…' : ATTACH_TITLE;
     formEl.classList.toggle('is-readonly', readOnly);
     if (readOnly) {
@@ -138,7 +139,8 @@ export function startComposer(ctx) {
     e.preventDefault();
     dragDepth = 0;
     showDrop(false);
-    if (readOnlyNow() || ctx.approvingPlan()) return;
+    if (ctx.approvingPlan()) return;
+    if (readOnlyNow()) return;
     tray.addFiles(Array.from(e.dataTransfer.files || []));
     inputEl.focus();
   });

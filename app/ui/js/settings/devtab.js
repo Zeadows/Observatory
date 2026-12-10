@@ -51,17 +51,20 @@ export function buildDevTab(panel, settings, { details }) {
   for (const [id, label] of [['manual', 'Manual'], ['accept-edits', 'Accept edits'], ['plan', 'Plan'], ['auto', 'Auto']]) {
     mode.append(new Option(label, id));
   }
-  async function savePermissionMode(value) {
+  async function savePermissionMode() {
     try {
-      const next = await settings.api.permissionSetMode(null, value, true);
+      const next = await settings.api.permissionSetMode(null, mode.value, true);
       settings.adopt(next.settings);
     } catch (err) { toast(errorText(err), { kind: 'error' }); }
     sync();
   }
-  const permissionReset = resetButton('Reset', () => savePermissionMode('default'));
+  const permissionReset = resetButton('Reset', () => {
+    mode.value = 'manual';
+    return savePermissionMode();
+  });
   row(permissionsCard, 'Default mode', 'Manual asks before changes and commands unless an approval applies.')
     .control.append(mode, permissionReset.el);
-  mode.addEventListener('change', () => savePermissionMode(mode.value));
+  mode.addEventListener('change', savePermissionMode);
   const manual = el('select', 'set-select');
   manual.setAttribute('aria-label', 'Manual edit approval');
   manual.append(new Option('Ask each time', 'askEach'), new Option('Ask once per reply', 'oncePerTask'));
