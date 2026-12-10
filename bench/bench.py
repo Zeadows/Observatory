@@ -4,7 +4,7 @@ results as JSON plus a readable report under <results>/<timestamp>/, where <resu
 the repository (default: an `observatory-bench-results` folder next to the main checkout; see
 RESULTS below).
 
-    python -I bench/bench.py models            # make the bench-* model tags (idempotent)
+    python -I bench/bench.py models            # make the benchmark model tags (idempotent)
     python -I bench/bench.py verify-coding     # reference solutions pass, skeletons fail
     python -I bench/bench.py probe --harness opencode,codex,claude --model <bench tag>
     python -I bench/bench.py run --harness observatory --model <bench tag> --suite tool
@@ -68,8 +68,8 @@ OLLAMA = "http://127.0.0.1:11434"
 # The bench model tags: the base models with a fixed context, so no harness has to (or may)
 # send num_ctx. Same weights, so no extra disk.
 BENCH_MODELS = {
-    "bench-qwen3.5-9b:32k": "qwen3.5:9b",
-    "bench-qwen4:32k": "hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS",
+    "observatory-small:32k": "qwen3.5:9b",
+    "observatory-large:32k": "hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS",
 }
 BENCH_CTX = 32768
 
@@ -1886,7 +1886,7 @@ def main() -> int:
     for name in ("run", "probe", "draft-probe"):
         p = sub.add_parser(name)
         p.add_argument("--harness", default="observatory")
-        p.add_argument("--model", default="bench-qwen4:32k")
+        p.add_argument("--model", default="observatory-large:32k")
         p.add_argument("--out", help="results folder to create or continue (default: a new timestamp)")
         p.add_argument("--results", help=f"where new timestamped result folders go (default {RESULTS}; "
                                          "also OBSERVATORY_BENCH_RESULTS). Keep it outside the repository.")

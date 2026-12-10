@@ -442,7 +442,7 @@ pub const ADD_TYPE_PATH: &str = "Type or paste a folder path.";
 
 /// The refusal for a path that is not a full one, with an example for this system.
 const USE_FULL_PATH: &str = if cfg!(windows) {
-    "Use the full path, for example S:\\PROJECTS\\MyProject."
+    "Use the full path, for example C:\\Projects\\MyProject."
 } else {
     "Use the full path, for example /home/you/Projects/MyProject."
 };

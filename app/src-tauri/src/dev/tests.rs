@@ -106,7 +106,7 @@ fn whole_drives_the_home_folder_system_folders_links_and_relative_paths_are_refu
     let h = home();
     let bad = [
         PathBuf::from("C:\\"),
-        PathBuf::from("S:\\"),
+        PathBuf::from("D:\\"),
         h.clone(),
         h.parent().unwrap().to_path_buf(), // C:\Users
         PathBuf::from("C:\\Windows"),

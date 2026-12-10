@@ -256,22 +256,27 @@ workspace folders” preference becomes Accept edits, and “Ask once per task�
 under Manual. Chat Only continues to gate workspace tools.
 
 - **Plan** offers structured reads and restricted Git. Standalone repositories that pass the
-  Git checks qualify. Status, diff and show use checked paths present in the workspace.
-  Approve plan lets the owner select Manual or Accept edits and starts a reply in the same chat.
-- **Auto** uses the Rust permission rules. Recognised tests and builds ask for project trust
-  on first use. Settings › Developer lists trusted projects and lets the owner revoke them.
+  Git checks qualify. Status, diff and show use checked, single-link files.
+  Approve plan claims the continuation before changing mode. Read-only chats and replies
+  cut off by the token limit cannot be approved.
+- **Auto** uses the Rust permission rules. Recognised tests and builds ask once per project
+  directory and runner. Settings › Developer lists trusted projects and lets the owner revoke
+  them. Auto asks before broad folder moves. All modes check move descendants for protected
+  paths and links.
   **Bypass** uses a native confirmation for the chat, shows a red indicator and banner, and
   resumes as Manual after a restart. Saved denies and the command floor still apply.
 - **Effort** sets the thinking schedule, lookup, change and command budgets, step cap, and
-  completion checks. Medium attempts a supported project test after edits. High can test
-  again and review the checkpointed diff. Settings › Generation shows the bundle, per-model
-  overrides and reset. Developer ceilings can cap the bundle.
+  completion checks. Medium attempts a supported project test after edits unless the full
+  scheduled suite already passed. High can test again and review the checkpointed diff.
+  Settings › Generation shows the bundle and any explicit model Thinking choice that overrides
+  it. Chats can use the Settings defaults again. The built-in defaults are Manual and Medium.
 - Replies group steps and show counts, elapsed time and a stop reason. What was sent keeps
   the model rounds, tool calls, decisions and verification. Settings › Interface offers
   Focus, Normal, Thinking and Verbose. Tool results and attachments are marked as data in
   the prompt. Literal matches to instructions from earlier results are labelled on steps.
 - Command safety checks visible arguments and resolved paths. Arbitrary project code still
-  runs with the account's access. Observatory checkpoints structured file changes.
+  runs with the account's access. The floor blocks implicit Git configuration and hook
+  operations. Observatory checkpoints structured file changes and checks Stop before applying them.
   See [the H4 bench write-up](bench/2026-12-11-h4.md) for measurements and remaining checks.
 
 **H3 run commands (2026-12-10, branch `h3-commands`).** Results are in

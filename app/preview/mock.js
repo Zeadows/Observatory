@@ -502,7 +502,7 @@
       if (!['theme', 'systemPrompt', 'showReasoning', 'transcriptDetail', 'effort', 'model', 'mode', 'maxLookups', 'commandLimits', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates', 'appearance'].includes(k)) return reject(`Unknown field: ${k}`);
       if (k === 'localAi' && v?.allowUnsigned === true) return reject('Allowing an unsigned Ollama lets Observatory start a program it can’t confirm is Ollama’s, so it needs your confirmation: use the switch in Settings › General › Local AI.');
       if ((k === 'modelsFolder' || k === 'localDataFolder') && typeof v === 'string' && v.trim() && !/^[A-Za-z]:\\/.test(v.trim())) {
-        return reject(k === 'modelsFolder' ? 'Use a full folder path, such as D:\\Ollama\\models' : 'Use a full folder path, such as S:\\AI\\LOCAL\\app\\data');
+        return reject(k === 'modelsFolder' ? 'Use a full folder path, such as D:\\Ollama\\models' : 'Use a full folder path, such as C:\\Users\\me\\LOCAL\\data');
       }
       if (k === 'interface') settings.interface = { ...settings.interface, ...v };
       else if (k === 'localAi') settings.localAi = { ...settings.localAi, ...v };
@@ -1513,7 +1513,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
   const importReport = (dry) => {
     const ids = ['3f2a9c1d0b7e4a5f6c8d9e01', '5b8e7d6c4a3f2e1d0c9b8a72', '8c1d2e3f4a5b6c7d8e9f0a13', 'a1b2c3d4e5f6a7b8c9d0e1f2', 'c9d8e7f6a5b4c3d2e1f0a9b8'];
     const up = ['7e3a1c9b2d4f6e8a0b1c3d5e', '9a8b7c6d5e4f3a2b1c0d9e8f'];
-    const S = 'S:\\AI\\LOCAL\\app\\data';
+    const S = 'C:\\Users\\me\\LOCAL\\data';
     const settings = [
       { key: 'systemPrompt', label: 'Custom instructions', action: 'import', detail: 'LOCAL: 214 characters · here: none' },
       { key: 'theme', label: 'Theme', action: 'keep', detail: 'LOCAL: dark · here: light' },
@@ -1577,7 +1577,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         // Stand-in for the core's http://preview.localhost/<id>: the same sanitised page.
         return { id: 'f'.repeat(32), url: `data:text/html;charset=utf-8,${encodeURIComponent(a.html)}` };
       case 'usage_get': return usageData();
-      case 'import_default_path': return { path: 'S:\\AI\\LOCAL\\app\\data', exists: true };
+      case 'import_default_path': return { path: 'C:\\Users\\me\\LOCAL\\data', exists: true };
       case 'import_preview': return importReport(true);
       case 'import_run': {
         const total = 9;
@@ -1811,7 +1811,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
   };
   const gpu = MODE === 'nogpu'
     ? { state: 'unavailable', reason: 'nvidia-smi was not found. GPU telemetry needs an NVIDIA driver.', name: null, count: 0, source: 'nvidia-smi · NVML query loop (1 s)' }
-    : { state: 'running', reason: null, name: 'NVIDIA GeForce RTX 3080', count: 1, utilization_percent: 64, memory_used_bytes: 7420 * MIB,
+    : { state: 'running', reason: null, name: 'Example graphics card', count: 1, utilization_percent: 64, memory_used_bytes: 7420 * MIB,
         memory_total_bytes: 10240 * MIB, temperature_c: 66.2, power_watts: 241.7, source: 'nvidia-smi · NVML query loop (1 s)' };
   const sample = () => ({ cpu_percent: 23.4, memory_used_bytes: 16.2 * GIB, memory_total_bytes: 31.9 * GIB, age_ms: 120,
     cpu_source: 'sysinfo 0.37 · Windows PDH (100 − % Idle Time)', memory_source: 'sysinfo 0.37 · GlobalMemoryStatusEx (total − available)', gpu });

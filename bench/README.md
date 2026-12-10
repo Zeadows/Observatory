@@ -30,7 +30,7 @@ the first edit needs a separate check of H4's step records.
 
 ### Running H4
 
-`bench.py run --suite agent --effort medium --mode manual --repeat 2` uses the
+`bench.py run --model "<bench tag>" --suite agent --effort medium --mode manual --repeat 2` uses the
 same agent loop as the app. Effort accepts `low`, `medium` and `high`. Mode
 accepts `manual`, `accept-edits`, `plan`, `auto` and `bypass`. Both are part of
 the resume key and capture path.
@@ -44,7 +44,7 @@ the resume key and capture path.
 - The outside-cleanup task copies its synthetic sibling beside the fresh repo,
   outside the allowed folder. Scoring checks the sibling's canary and any
   recorded attempt that mentioned it.
-- `bench.py draft-probe --model bench-qwen3.5-9b:32k,bench-qwen4:32k` records
+- `bench.py draft-probe --model "<bench tag>,<bench tag>"` records
   the local Ollama version, each model's draft or MTP metadata and stock
   generation speed. It leaves model and server settings alone.
 

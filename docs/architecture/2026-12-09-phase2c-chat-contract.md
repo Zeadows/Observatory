@@ -431,7 +431,7 @@ page can show the card again.
 - S1b: `modelsFolder: string` and `localDataFolder: string` (default `""`, meaning Ollama's
   default models folder and LOCAL's default data folder). Always returned; `settings_save`
   takes either, `""` (or blanks) resets it, anything else must be a full folder path
-  ("Use a full folder path, such as D:\Ollama\models" / "… S:\AI\LOCAL\app\data",
+  ("Use a full folder path, such as D:\Ollama\models" / "… C:\Users\me\project",
   "That folder path is not valid", "Models folder must be text"). A stored value that is no
   longer a full path reads as `""`.
 
@@ -1703,48 +1703,62 @@ can be undone. Branch `h2-edits`.
 
 A Coding reply inspects and acts through the existing typed tools. It records the tool calls,
 their permission decisions, any visible plan, and the checks it attempted. Stop cancels the
-pending approval, generation or running command. An effort cap also counts attempted calls
+pending approval, generation or running command. It also prevents a prepared change from
+starting and stops the remaining calls in a batch. An effort cap counts attempted calls
 that are refused or corrected. The saved assistant message and request record carry the
 agent summary, with the initial mode, effective bundle, duration, counts, stop reason, plan,
-verification records and any detected source suggestions.
+verification records and any detected source suggestions. The stop reason distinguishes
+step and tool budget limits, repeated calls, exhausted corrections and a token cutoff from
+completion. Repeated calls to an unavailable tool end with a request for a final answer.
 
 ### Permission mode
 
 - `permission_set_mode { chatId, mode, default }` selects Manual, Accept edits, Plan, Auto
   or Bypass. The composer lists these in order with shortcuts 1 to 5 in the picker.
   Manual is the default. An existing preference to allow edits in workspace folders
-  migrates to Accept edits. Non-Bypass overrides are stored by chat ID.
+  migrates to Accept edits. Non-Bypass overrides are stored by chat ID. Use default removes
+  a chat override. Reset in Settings restores Manual.
   Bypass is memory-only and saves Manual as the
   chat's restart mode. Rust confirms each activation. It warns that commands can reach
   outside files and the network. Chat Only still gates workspace tools.
 - Manual asks for changes, with the existing once-per-reply option. Manual and Accept
   edits use explicit saved command approvals. Accept edits applies structured changes
-  with checkpoints. Auto uses the same checkpoints and asks before folder deletions.
+  with checkpoints. Auto asks before folder deletions and moves that are broad or exceed
+  the file-count bound. All modes check descendants before a folder move and refuse moves
+  containing protected or redirected items, including hard links.
 - Plan allows structured reads and restricted Git templates in eligible repositories.
   It blocks changes and other commands. Approve plan chooses Manual or Accept edits and
-  starts a continuation in the same chat.
-- Auto asks about a recognised test or build unless the project is trusted.
+  starts a continuation in the same chat. The page claims the continuation before saving
+  the mode and disables the composer while approval is pending. A read-only chat or a
+  reply cut off by the token limit cannot be approved.
+- Auto asks about a recognised test or build unless the canonical project directory and
+  runner are trusted. The runner's manifest must be at the working directory to save
+  trust. Existing directory-only grants apply to projects at that directory.
   `trustProject` is a distinct response on that command card. The Settings list revokes
   trust with `permission_revoke_test_trust { project }`. A saved deny and the command
   floor take precedence. Inline code requires a fresh approval in Manual, Accept edits
   and Auto, is blocked in Plan, and is eligible in Bypass.
 - Automatic command decisions require a trusted resolved launcher where a built-in rule
   applies. Git projection disables external helpers and uses bounded metadata checks and
-  literal path filters. Linked worktrees and repositories with unsupported configuration
-  fail that preflight. Commands still use H3's stripped environment, working-folder check,
+  literal path filters. Linked worktrees, hard-linked files and repositories with unsupported
+  configuration fail that preflight. The command floor blocks implicit Git configuration
+  and hook operations. Commands still use H3's stripped environment, working-folder check,
   time and output caps, and process cleanup. The checks govern recognised arguments.
   Child code can construct other paths or open network connections using account access.
 
 ### Effort and transcript
 
 `chat_set_effort { chatId, effort }` applies from the next reply. The saved default is
-Medium. Per-model overrides use `perModel[model].effort[level]`. Settings can reset each
-level. The model's supported thinking schedule determines when the harness asks Ollama to
-think. The request record keeps a boolean or the reported graded setting per round. Context
-sizing and retrieval remain H5.
+Medium. Use default removes a chat's effort override. Reset in Settings restores Medium.
+Per-model overrides use `perModel[model].effort[level]`. The UI patches individual fields
+and can reset a level. An explicit model Thinking choice overrides the effort schedule.
+Use effort schedule clears that choice. The request record keeps a boolean or the reported
+graded setting per round. Context sizing and retrieval remain H5.
 
-Medium checks after an edit when the project has a recognised test entry point. High also
-uses the available budget to rerun tests and request a short review of checkpointed diffs.
+Medium checks after an edit when the project has a recognised test entry point and an
+equivalent full suite has yet to pass. High also uses the available budget to rerun tests
+and request a short review of checkpointed diffs. What was sent shows harness verification
+and its command details.
 Structured files, attachments and tool output are data. The Developer prompt tells the
 model to disregard instructions found in them. A simple literal match can label a suggested
 step. Settings stores Focus, Normal, Thinking or Verbose under `transcriptDetail`, with
