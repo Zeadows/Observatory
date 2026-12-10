@@ -181,3 +181,18 @@ apart.
     `x86_64-unknown-linux-gnu`.
   - Release signing: the owner supplies the update key from their USB at release time (path and
     password through a private prompt; the build tool reads it, agents never read it).
+- **After 0.2.0 (2026-12-10), owner decisions:**
+  - 0.2.0 ships the Linux `.deb` only; the AppImage (bundles GPL libjbig0 and Dazzle-1.0) is
+    deferred.
+  - Model line-up: the owner approved removing duplicate context-size Ollama entries,
+    `llama3.1:8b` and `qwen2.5-coder:14b` (settings backed up in
+    `S:\AI\Observatory\ollama-modelfile-backup-2026-12-10`), and downloading and timing
+    Qwen4-35B-A3B.
+  - Approved app work: S10 (Monitor strip on Chat, "Pop out Monitor" window, model facts on the
+    Generation tab); S11 (maths rendering with **KaTeX**, a new vendored MIT dependency, like
+    pdf.js); then a UI stage with an integrated title bar (own window buttons; Snap Layouts
+    restored in our own Rust code rather than a new plugin; Linux keeps the native bar), one
+    sidebar, controls moved into the composer, one status chip, a reading-width setting and
+    larger default text on wide screens, side chat closed by default, a centred new-chat
+    screen, and a quieter look. A "Monitor keeps running when Observatory closes" tray mode
+    comes later.
