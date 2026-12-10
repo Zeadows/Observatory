@@ -15,7 +15,7 @@ import { startEventsCard } from './pages/eventscard.js';
 import { startupStatus, showFatal, showWarnings } from './startup.js';
 import { moveLocalStorageFolders } from './settings/migrate.js';
 import { announce, startAnnouncer } from './announce.js';
-import { plainError } from './errorfmt.js';
+import { plainError, failedTo } from './errorfmt.js';
 import { syncErrorDetails } from './errorview.js';
 import { createLocalAi, mountLocalAiButton } from './localai.js';
 import { createSetup } from './setup/wizard.js';
@@ -25,6 +25,16 @@ import { setupMode } from './setup/setupfmt.js';
 import { startSetupNotice, startBackupReminder } from './setup/notices.js';
 import { createUpdates, startUpdateNotice } from './updates.js';
 import { setPlatform } from './platform.js';
+import { isMonitorWindow, startMonitorWindow, SPEED_EVENT } from './popout.js';
+import { createMonitorWindow } from './monitorwindow.js';
+import { createMonitorStrip } from './monitorstrip.js';
+import { createLoadedSource } from './pages/loadedsource.js';
+import { generationSpeed } from './genspeed.js';
+import { interfaceOf } from './settings/interfacefmt.js';
+import { toast } from './chat/dialog.js';
+
+/** The pop-out Monitor window's label (monitor_window::LABEL in Rust). */
+const POPOUT_LABEL = 'monitor';
 
 const tauri = window.__TAURI__;
 
@@ -60,7 +70,88 @@ function showError(message, { reload = false } = {}) {
 const PAGE_FAILED = (page, err) => `The ${page} page failed to start, so it is empty. ${plainError(err)} `
   + 'Reloading the window usually fixes it; your chats and settings are not affected.';
 
+/**
+ * S10: the Monitor strip on the Chat page (Settings › Interface turns it on), sharing the
+ * loaded-models source with the Monitor's card; and the speed sent to the pop-out Monitor.
+ */
+function startMonitorExtras(settings, monitorWindow, loadedSource) {
+  const strip = createMonitorStrip({
+    tauri,
+    source: loadedSource,
+    speed: generationSpeed,
+    onPopOut: () => monitorWindow.open().catch((err) => showError(failedTo('open the pop-out Monitor', err))),
+    onHide: async () => {
+      try {
+        await settings.save({ interface: { monitorStrip: false } });
+        toast('Monitor strip hidden. Settings › Interface (or Ctrl+K) turns it back on.');
+      } catch (err) {
+        showError(failedTo('hide the Monitor strip', err));
+      }
+    },
+  });
+  document.querySelector('.chat-main > .chat-head')?.after(strip.el);
+  let chatShown = false;
+  const sync = () => {
+    const on = interfaceOf(settings.current).monitorStrip;
+    if (strip.el.hidden === on) strip.el.hidden = !on;
+    strip.setActive(chatShown && on);
+  };
+  settings.onChange(sync);
+  sync();
+  // The pop-out gets the speed from here (it may not ask anything of the chats itself): on a
+  // change, at most twice a second, and again every few seconds while it is open, so a window
+  // opened after the last reply still shows it.
+  let sendTimer = 0;
+  const sendSpeed = () => {
+    sendTimer = 0;
+    const now = generationSpeed.current();
+    if (!now || !monitorWindow.status?.open) return;
+    Promise.resolve(tauri.event?.emitTo?.(POPOUT_LABEL, SPEED_EVENT, now)).catch(() => {});
+  };
+  generationSpeed.subscribe(() => { if (!sendTimer) sendTimer = setTimeout(sendSpeed, 500); });
+  setInterval(sendSpeed, 3000);
+  return {
+    setChatShown(on) {
+      chatShown = on;
+      sync();
+    },
+    actions: [
+      { id: 'monitor:popout', label: 'Monitor: pop out into its own window', hint: 'A small Monitor window you can keep on top while you chat',
+        run: () => monitorWindow.open().catch((err) => showError(failedTo('open the pop-out Monitor', err))) },
+      { id: 'monitor:strip', label: 'Monitor strip on Chat: show or hide', hint: 'GPU, VRAM, model and speed above the chat',
+        run: () => settings.save({ interface: { monitorStrip: !interfaceOf(settings.current).monitorStrip } })
+          .catch((err) => showError(failedTo('change the Monitor strip', err))) },
+    ],
+  };
+}
+
+/** S10: "Pop out" beside the Monitor's "Now" title. */
+function mountPopOutButton(monitorWindow) {
+  const title = document.querySelector('#now-title');
+  if (!title) return;
+  const head = document.createElement('div');
+  head.className = 'section-head monitor-now-head';
+  title.before(head);
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'btn btn-small monitor-popout-btn';
+  b.textContent = 'Pop out';
+  b.title = 'Open the Monitor in its own small window, which you can keep on top while you chat';
+  b.addEventListener('click', () => monitorWindow.open().catch((err) => showError(failedTo('open the pop-out Monitor', err))));
+  monitorWindow.subscribe((st) => {
+    const text = st.open ? 'Bring pop-out to front' : 'Pop out';
+    if (b.textContent !== text) b.textContent = text;
+  });
+  head.append(title, b);
+}
+
 async function start() {
+  // S10: the pop-out Monitor window loads this same page with ?view=monitor and starts only
+  // the Monitor (js/popout.js); it has its own, smaller capability.
+  if (isMonitorWindow()) {
+    await startMonitorWindow(tauri);
+    return;
+  }
   startAnnouncer(); // S6b: the two live regions exist before anything needs to speak
   applyCachedTheme(); // the last theme at once, before the settings arrive from the core
   applyCachedInterface(); // text size, density and send key, likewise
@@ -126,16 +217,34 @@ async function start() {
     { id: 'local-ai:off', label: 'Local AI: turn off', hint: 'Unload models and stop the Ollama Observatory started', run: () => localAi.stop() },
     { id: 'updates:check', label: 'Check for updates now', hint: 'Ask github.com once for a newer Observatory', run: () => updates.check() },
   ]);
+  // S10: the pop-out Monitor window and the Monitor strip (one loaded-models source for the
+  // strip and the Monitor's card).
+  const monitorWindow = createMonitorWindow(tauri);
+  monitorWindow.refresh().catch(() => {});
+  const loadedSource = createLoadedSource(() => settings.api.loaded());
+  let extras = null;
+  try {
+    extras = startMonitorExtras(settings, monitorWindow, loadedSource);
+    addActions(extras.actions);
+  } catch (err) {
+    showError(`The Monitor strip did not start. ${plainError(err)} The Chat page works without it.`);
+  }
   try {
     const chat = startChat(tauri, settings);
-    registerPage('chat', chat);
+    registerPage('chat', {
+      ...chat,
+      setActive(on) {
+        chat.setActive(on);
+        extras?.setChatShown(on);
+      },
+    });
     addActions(chat.actions);
     setChatSource(chat.recentChats);
   } catch (err) {
     showError(PAGE_FAILED('Chat', err), { reload: true });
   }
   try {
-    const page = startSettings(settings, { localAi, openSetup, updates });
+    const page = startSettings(settings, { localAi, openSetup, updates, monitorWindow });
     registerPage('settings', page);
     addActions(page.actions);
   } catch (err) {
@@ -171,8 +280,9 @@ async function start() {
   // Asked once: the core says whether this is a self-test run (never true for the owner).
   const mode = (await tauri.core.invoke('selftest_mode').catch(() => null)) ?? { chat: false };
   const monitor = await startMonitor(tauri, { onError: showError, autoReport: !mode.chat });
+  mountPopOutButton(monitorWindow);
   // The "Loaded models" card refreshes only while the Monitor is shown.
-  const loadedCard = startLoadedCard(settings.api);
+  const loadedCard = startLoadedCard(settings.api, undefined, { source: loadedSource });
   // S5: the in-session event log (model loads, retries, errors, summaries), also only while shown.
   const eventsCard = startEventsCard((cmd, args) => tauri.core.invoke(cmd, args));
   registerPage('monitor', {

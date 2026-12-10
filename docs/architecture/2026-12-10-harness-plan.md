@@ -1,0 +1,172 @@
+# Observatory's own harness: plan (2026-12-10)
+
+**Goal (owner, 2026-12-10):** Observatory gets its own agent harness that competes with the
+frontier tools (Claude Code, Codex, OpenCode) on its own, with local models. Bringing those
+tools in as agents is a later stage, not this plan.
+
+**What "harness" means here:** everything around the model: the tools it can use, the loop
+that plans, acts and checks, how its context is chosen and kept small, how its changes are
+reviewed and undone, and the safety around all of it. The model is a separate question; on a
+10 GB card it stays behind the frontier models. The harness is where Observatory can match or
+beat them, and where it has the most to gain, because small models are far more sensitive to
+harness quality than large ones.
+
+## Where we are
+
+- A tool loop in `app/src-tauri/src/chat/service/turn.rs`: ask, run tools, ask again; at most
+  10 tool calls per response; every call decided by the permission engine at the moment it
+  runs (deny beats ask beats allow, default deny, native confirmation to raise).
+- Four **read-only** tools in Developer mode (`dev/tools.rs`: `list_folder`, `read_file`,
+  `search_text`, `find_files`), through checked handles, inside allowed folders only.
+- Skills (`load_skill`, `/name`), per-chat permission profiles, request records (what was
+  sent and why), compaction by summary on request, context estimates per model.
+- Designed, not built: web search (D18), MCP (D20).
+- Missing: writing and editing files, running commands, checking work (tests, linters), a plan
+  or to-do list, automatic context management for long tasks, project instructions, model
+  routing, and any measurement of how good the harness is.
+
+## Principles
+
+1. **Measure everything.** No harness change is "better" until the bench says so (H0). Every
+   stage reports bench results before and after.
+2. **Same model, better harness.** The fair comparison with Claude Code, Codex and OpenCode is
+   the same local model in each harness. That is the number Observatory has to win.
+3. **Designed for small models.** Strict output formats, few and sharp tools, short tool
+   results, retries on format errors, stable prompt prefixes (so Ollama reuses its cache),
+   context chosen, not dumped.
+4. **Safety is never traded for capability.** Every new power (write, run, web) goes through
+   the permission engine, is shown before it happens, and can be undone. Transparency: the
+   user can see every prompt, tool call, result and diff (owner principles 9–10).
+5. **Local first.** Nothing leaves the PC unless the user turns on a feature that says it does.
+
+## Stages
+
+Each stage is a normal review stage: worktree agent, review, gate, merge, ledger, tag.
+
+### H0. Observatory Bench (measure first)
+
+- A headless runner that drives the **real** turn loop (no window) against Ollama, in a
+  throw-away copy of each task's folder, and records pass or fail, steps, tool-format errors,
+  tokens, time and peak VRAM per task. Results are saved as JSON and a readable report, so runs
+  can be compared over time.
+- Three suites:
+  1. **Tool reliability:** synthetic tasks that need exact tool calls (right tool, right
+     arguments, right order). Measures format errors directly.
+  2. **Coding:** a subset of the Aider "polyglot" benchmark (Apache-2.0; its exercises come from
+     Exercism, MIT): small programming problems with unit tests, in Python, JavaScript and Rust
+     to start (all three are installed here; Java later).
+  3. **Project tasks:** small realistic jobs in synthetic repos (fix a failing test, rename
+     across files, add a flag, explain a module), with checks.
+- Baselines: `qwen3.5:9b` and Qwen4-35B-A3B in Observatory today (read-only tools, so most
+  coding tasks fail; that is the honest starting point).
+- Reference harnesses, same models: OpenCode and Codex (both installed on this PC) run with the
+  same local model on the same tasks, each with its **own isolated config folder** (the owner's
+  real configs are never read or changed).
+- Runs only on the owner's say-so, because it loads the real Ollama.
+
+### H1. Reliable tool calls
+
+- Tool calls constrained to each tool's JSON schema where Ollama supports it, validated
+  before running; a malformed call gets one short, precise "fix this" reply instead of
+  failing the turn.
+- Per-model-family profiles (prompt template quirks, whether native tool calling works,
+  thinking on or off for tool steps), chosen from the model's metadata, editable.
+- Tool results shaped for small models: short, structured, with "more available" markers
+  instead of truncation mid-line.
+
+### H2. Write, edit and undo
+
+- Tools: `write_file`, `edit_file` (replace an exact block, with whitespace-tolerant fallback
+  and a clear error when the block isn't unique or isn't found), `create_folder`,
+  `move`/`delete` (always confirmed).
+- Every change goes through the same checked-handle file code as the read tools, only inside
+  allowed folders.
+- **Checkpoints:** every file the agent touches is snapshotted first, in Observatory's own
+  store (works without git). One click undoes a step or the whole task.
+- A diff view: what changed, per file, before or after applying, depending on the permission
+  profile ("ask before each edit", "ask once per task", "allow in this folder").
+
+### H3. Run commands
+
+- A `run_command` tool: no shell by default (program plus arguments), working folder confined
+  to the project, a Job Object (Windows) or process group (Linux) so everything it starts dies
+  with it, time and output caps, a minimal environment (no tokens or keys passed through).
+- Confirmation per command, with an allow-list the user builds ("always allow `cargo test` in
+  this project"). Network for commands is off by default where the platform allows it.
+- Output fed back to the model in short form (errors and the last lines first).
+
+### H4. The agent loop
+
+- Plan, act, observe, verify: a visible to-do list the model keeps updated; after edits it
+  runs the project's checks (tests, linter, type check) automatically when the project defines
+  them, and fixes what fails.
+- Budgets the user sets: steps, time, tokens. Clear stop reasons. The user can pause, steer
+  ("don't touch that file") or stop at any point, and every step is shown.
+- Long tasks: tool outputs are summarised automatically when the context fills; the original
+  stays in the record.
+
+### H5. The context engine
+
+- A repository map: files, and the main symbols (functions, types) per file, so the model sees
+  the shape of a project without reading it all.
+- Retrieval with the local embedding model (`nomic-embed-text` now, `qwen3-embedding` later):
+  only the relevant pieces of the project go into the prompt.
+- Stable prompt prefix and ordered context so Ollama's cache is reused between steps (a large
+  speed win on local hardware).
+
+### H6. Models working together
+
+- Routing: a fast model (for example `qwen3.5:9b`) for quick steps (summaries, simple edits,
+  tool-format repair) and a strong one (Qwen4-35B-A3B) for planning and hard steps, chosen
+  automatically or pinned by the user, with VRAM-aware loading so they don't fight.
+- Speculative decoding and other speed features as Ollama supports them.
+
+### H7. Project memory and instructions
+
+- `OBSERVATORY.md` in a project (instructions the agent always reads), user-level
+  instructions, and agent notes it may write (with permission) for the next session.
+- Skills (already built) usable by the agent loop.
+
+### H8. Web and MCP
+
+- Web search (D18 design) and MCP servers (D20 design), both off by default, both through the
+  permission engine, both shown in the request record.
+
+### Later (not this plan)
+
+- Sub-agents and parallel tasks (VRAM-limited on one card).
+- Hosting Claude Code, Codex and OpenCode as agents through ACP (Phase 5).
+
+## Related owner requests (not harness, already planned)
+
+- **App profiles:** whole-app presets across every setting (for example "Beginner", "Coder",
+  "Writer", "Low power"), switchable in one click, savable and exportable, each with reset.
+  Part of the settings and UI work.
+
+## Order
+
+1. S10 (Monitor, Generation facts) and S11 (maths, code colouring): in progress.
+2. **H0 can start now, in parallel:** it is mostly a new runner and task files, away from the UI.
+3. The UI stage (title bar, sidebar, composer, personalisation, app profiles).
+4. H1 → H2 → H3 → H4, each measured on the bench; then H5–H8.
+
+## Owner decisions (2026-12-10)
+
+1. H0 starts now, in parallel with the UI work.
+2. The Aider polyglot exercises (Apache-2.0; Exercism, MIT) may be downloaded for the coding
+   suite.
+3. Reference harnesses, each with its own isolated, throw-away config and never the owner's:
+   OpenCode (v2.4.5), Codex (codex-cli 0.174.0) and, at the owner's suggestion, **Claude Code**
+   (2.1.337), pointed at the local Ollama through its Anthropic-compatible endpoint with a
+   dummy key and a temporary config folder (no Anthropic account, no network beyond
+   127.0.0.1).
+4. Bench runs may run whenever a stage needs a score.
+5. **Claude Code: studied like the others (owner, 2026-12-10).** The lead flagged that
+   Anthropic's terms forbid using its services to build a competing product and forbid reverse
+   engineering; the owner decided, knowing that, to use Claude Code to learn from as much as
+   Codex and OpenCode, for their personal local harness. Limits agents hold: captures of what
+   it sends to the local model stay local and gitignored (never committed, pushed or quoted);
+   only its traffic and behaviour are observed (the program itself is never decompiled or
+   unpacked); its patterns are described in our own words and Observatory's prompts are our
+   own writing (its text is Anthropic's copyright). Codex (Apache-2.0) and OpenCode (MIT) may be
+   quoted briefly with attribution.

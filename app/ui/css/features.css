@@ -315,3 +315,57 @@
 .set-help.set-help-error { color: var(--bad); }
 .setup-install { display: grid; gap: var(--s2); }
 .setup-install[hidden] { display: none; }
+
+/* ---- S10: the Monitor strip (js/monitorstrip.js) ------------------------------------------
+   A slim line in the conversation's flow, under the chat header: it never covers the messages
+   or the message box. Quiet on purpose: no fill, muted text, a hairline below. */
+.monitor-strip { flex: none; display: flex; align-items: center; gap: var(--s1) var(--s4); flex-wrap: wrap; min-height: 28px;
+  padding: 2px var(--s2) 2px var(--s4); border-bottom: 1px solid var(--border); background: transparent;
+  font-size: var(--t-xs); color: var(--text-2); }
+.monitor-strip[hidden] { display: none; }
+.monitor-strip-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+.monitor-strip-item[hidden] { display: none; }
+.monitor-strip-item[data-part="models"] { max-width: 260px; }
+.monitor-strip-text { overflow: hidden; text-overflow: ellipsis; }
+.monitor-strip-item .dot { width: 6px; height: 6px; flex: none; }
+.monitor-strip-item[data-state="ok"] .dot { background: var(--ok); }
+.monitor-strip-item[data-state="stale"] .dot { background: var(--warn); }
+.monitor-strip-item[data-state="wait"], .monitor-strip-item[data-state="off"] { color: var(--muted); }
+.monitor-strip-tools { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; }
+.monitor-strip-btn { width: 24px; height: 24px; color: var(--muted); }
+.monitor-strip-btn svg.icon { width: 14px; height: 14px; }
+.monitor-strip-btn:hover { color: var(--text); }
+.chat-main.is-narrow .monitor-strip-item[data-part="models"] { max-width: 150px; }
+.chat-main.is-tight .monitor-strip-item[data-part="vram"] { display: none; }
+
+/* The Monitor's "Now" title with "Pop out" beside it. */
+.monitor-now-head { margin-bottom: var(--s3); }
+.set-inline-switch, .popout-ontop { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--t-sm); color: var(--text-2); cursor: pointer; white-space: nowrap; }
+
+/* ---- S10: the pop-out Monitor (js/popout.js): the same page, Monitor only, compact ---------- */
+html[data-view="monitor"] .shell { grid-template-columns: 1fr; }
+html[data-view="monitor"] .rail, html[data-view="monitor"] .topbar, html[data-view="monitor"] .setup-notice,
+html[data-view="monitor"] .page:not([data-page="monitor"]), html[data-view="monitor"] .monitor-popout-btn,
+html[data-view="monitor"] .sources, html[data-view="monitor"] .monitor-trend .footnote { display: none; }
+html[data-view="monitor"] .content { padding: var(--s3); }
+html[data-view="monitor"] .monitor-layout { gap: var(--s3); }
+html[data-view="monitor"] .cards, html[data-view="monitor"] .charts { gap: var(--s2); }
+.popout-bar { display: flex; align-items: center; gap: var(--s2) var(--s3); flex-wrap: wrap; margin-bottom: var(--s3); }
+.popout-bar .monitor-strip { flex: 1 1 auto; border: 1px solid var(--border); border-radius: var(--r-sm); padding: 2px var(--s3); }
+
+/* ---- S10: the model's facts on Settings › Generation (js/settings/genfacts.js) ----------- */
+.gen-facts { margin: 0 0 var(--s3); padding: var(--s3) var(--s4); border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: var(--surface-2); display: grid; gap: var(--s2); }
+.gen-facts-head { font: 600 var(--t-sm) var(--font); color: var(--text); overflow-wrap: anywhere; }
+.gen-facts-status { margin: 0; font-size: var(--t-sm); color: var(--text-2); }
+.gen-facts-status[hidden], .gen-facts-list[hidden], .gen-facts-how[hidden] { display: none; }
+.gen-facts .kv dt[hidden], .gen-facts .kv dd[hidden] { display: none; }
+.gen-facts-how { font-size: var(--t-sm); color: var(--text-2); }
+.gen-facts-how summary { cursor: pointer; color: var(--accent); width: max-content; max-width: 100%; }
+.gen-facts-how summary:focus-visible { outline: none; box-shadow: var(--focus); border-radius: 4px; }
+.gen-facts-how-body p { margin: var(--s1) 0 0; }
+
+@media (forced-colors: active) {
+  .monitor-strip, .popout-bar .monitor-strip, .gen-facts { border: 1px solid CanvasText; }
+  .monitor-strip-btn { border: 1px solid ButtonText; color: ButtonText; }
+}

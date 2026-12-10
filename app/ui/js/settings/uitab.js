@@ -1,5 +1,6 @@
 // Settings › Interface: theme, text size, density, send key, the default mode, showing the
-// model's reasoning, the key hint under the message box, and the keyboard shortcuts. Every
+// model's reasoning, the key hint under the message box, the Monitor strip and the pop-out
+// Monitor (S10), and the keyboard shortcuts. Every
 // row says its default and has its own Reset. Built once; `sync()` only writes what changed.
 
 import { el, setText } from '../dom.js';
@@ -55,7 +56,7 @@ function segmented(label, choices, onPick) {
  * Builds the tab in `panel`. `openTab(id, then)` shows another Settings tab, then runs `then`.
  * Returns { sync, actions } (the palette's "Settings: …" entries for these rows).
  */
-export function buildUiTab(panel, settings, { openTab }) {
+export function buildUiTab(panel, settings, { openTab, monitorWindow = null }) {
   const current = () => settings.current;
   const save = async (changes, done) => {
     try {
@@ -216,6 +217,62 @@ export function buildUiTab(panel, settings, { openTab }) {
     isDefault: (s) => (s?.mode ?? 'chat') === 'chat', reset: () => save({ mode: 'chat' }),
     sync: (s) => mode.sync(s?.mode ?? 'chat', !s),
   });
+
+  // ---- S10: the Monitor while chatting -----------------------------------------------------
+  const watch = card(panel, 'Monitor while chatting');
+  const strip = toggle('Monitor strip on Chat', (v, input) => saveUi({ monitorStrip: v }).then(() => {
+    if (interfaceOf(current()).monitorStrip !== v) input.checked = !v;
+  }));
+  settingRow(watch, {
+    id: 'monitor-strip', label: 'Monitor strip on Chat',
+    help: 'A slim line above the messages with GPU use, graphics memory, the loaded model and the reply speed. It never covers the messages or the message box.',
+    hint: 'GPU, VRAM, model and speed above the chat', defaultText: 'Off', control: strip.el, focus: () => strip.input.focus(),
+    isDefault: (s) => interfaceOf(s).monitorStrip === INTERFACE_DEFAULTS.monitorStrip,
+    reset: () => saveUi({ monitorStrip: INTERFACE_DEFAULTS.monitorStrip }),
+    sync: (s) => {
+      strip.input.checked = interfaceOf(s).monitorStrip;
+      strip.input.disabled = !s;
+    },
+  });
+
+  if (monitorWindow) {
+    // The pop-out's own state lives in the core (monitor_window_status), not in this tab's
+    // settings object, so this row syncs from its status.
+    const popRow = row(watch, 'Pop-out Monitor', 'The Monitor in its own small window, which you can keep on top of other windows. It remembers its size and place, and closes when Observatory closes.');
+    popRow.row.dataset.setting = 'monitor-window';
+    const popReset = resetLine('Pop-out Monitor', 'Not on top, default size', async () => {
+      try {
+        await monitorWindow.reset();
+        toast('The pop-out Monitor is back to its default size and is not kept on top.');
+      } catch (err) {
+        toast(errorText(err), { kind: 'error' });
+      }
+    });
+    popRow.text.append(popReset.el);
+    const popBox = el('div', 'set-buttons');
+    const openBtn = button('Open');
+    openBtn.addEventListener('click', () => monitorWindow.open().catch((err) => toast(errorText(err), { kind: 'error' })));
+    const onTopLabel = el('label', 'set-inline-switch');
+    const onTop = toggle('Keep the pop-out Monitor on top', (v, input) => monitorWindow.setOnTop(v).catch((err) => {
+      input.checked = !v;
+      toast(errorText(err), { kind: 'error' });
+    }));
+    onTopLabel.append(onTop.el, el('span', '', 'Keep on top'));
+    popBox.append(openBtn, onTopLabel);
+    popRow.control.append(popBox);
+    rows.push({ id: 'monitor-window', label: 'Pop-out Monitor', hint: 'Open the Monitor in its own window, keep it on top', focus: () => openBtn.focus() });
+    const syncPop = (st) => {
+      const isDefault = !st || (!st.alwaysOnTop && !st.remembered);
+      popReset.sync(isDefault);
+      popRow.row.classList.toggle('changed', !isDefault);
+      onTop.input.checked = Boolean(st?.alwaysOnTop);
+      onTop.input.disabled = !st;
+      setText(openBtn, st?.open ? 'Bring to front' : 'Open');
+    };
+    syncPop(null);
+    monitorWindow.subscribe(syncPop);
+    monitorWindow.refresh().catch(() => {});
+  }
 
   // ---- keyboard ----------------------------------------------------------------------------
   const keys = card(panel, 'Keyboard shortcuts', 'These cannot be changed, apart from the send key above.');

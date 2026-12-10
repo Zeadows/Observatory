@@ -42,6 +42,8 @@ mod events;
 mod external;
 mod lifecycle;
 mod local_ai;
+/// S10: the pop-out Monitor window.
+mod monitor_window;
 mod paths;
 mod permissions;
 mod preview;
@@ -257,6 +259,11 @@ fn main() {
             updates::bridge::updates_download,
             updates::bridge::updates_cancel,
             updates::bridge::updates_install,
+            // S10: the pop-out Monitor window.
+            monitor_window::bridge::monitor_window_open,
+            monitor_window::bridge::monitor_window_status,
+            monitor_window::bridge::monitor_window_set_on_top,
+            monitor_window::bridge::monitor_window_reset,
         ])
         .register_uri_scheme_protocol(preview::bridge::scheme(), preview::bridge::protocol)
         .on_window_event(|window, event| {
@@ -264,7 +271,13 @@ fn main() {
                 event,
                 WindowEvent::Resized(_) | WindowEvent::Focused(_) | WindowEvent::Moved(_)
             ) {
-                lifecycle::window_visibility_changed(window);
+                lifecycle::window_visibility_changed(window, false);
+            }
+            // S10: the pop-out Monitor (its size and position, and it closes with the main
+            // window); telemetry pauses again once it is gone and the main window can't be seen.
+            monitor_window::bridge::on_window_event(window, event);
+            if matches!(event, WindowEvent::Destroyed) && window.label() == monitor_window::LABEL {
+                lifecycle::window_visibility_changed(window, true);
             }
         })
         .setup(move |app| {
@@ -428,6 +441,10 @@ fn main() {
                     });
                 }
                 app.manage(updates::bridge::UpdatesState::new(updates));
+                // S10: the pop-out Monitor's saved state (always on top, size and position).
+                app.manage(monitor_window::MonitorWindow::new(Arc::clone(
+                    &services.settings,
+                )));
                 app.manage(services.chat);
                 app.manage(services.settings_state);
                 app.manage(services.side);

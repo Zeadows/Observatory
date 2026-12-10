@@ -33,6 +33,8 @@ import { navigate } from '../shell.js';
 import { buildSettingsSearch } from '../settings/search.js';
 import { buildLocalAiCard } from '../settings/localaicard.js';
 import { buildUpdatesCard } from '../settings/updatescard.js';
+import { buildGenFacts } from '../settings/genfacts.js';
+import { fitEstimate, noEstimateReason, contextFitNote } from '../settings/genfactsfmt.js';
 
 const TAB_KEY = 'settings.tab';
 const TABS = [
@@ -75,7 +77,7 @@ function fillSelect(select, names, { label = (n) => n, missing = null, empty = '
  * Starts the Settings page. `settings` is the shared store (settings/store.js). Returns
  * { setActive(bool), actions } for the shell.
  */
-export function startSettings(settings, { localAi = null, openSetup = () => {}, updates = null } = {}) {
+export function startSettings(settings, { localAi = null, openSetup = () => {}, updates = null, monitorWindow = null } = {}) {
   const api = settings.api;
   // .page: the shell also writes data-page on .content, which comes first in the document.
   const page = $('.page[data-page="settings"]');
@@ -166,7 +168,7 @@ export function startSettings(settings, { localAi = null, openSetup = () => {}, 
     showTab(id);
     then?.();
   };
-  const uiTab = buildUiTab(panels.get('interface'), settings, { openTab });
+  const uiTab = buildUiTab(panels.get('interface'), settings, { openTab, monitorWindow });
 
   // ---- General: custom instructions ------------------------------------------------------
   const general = panels.get('general');
@@ -453,16 +455,33 @@ export function startSettings(settings, { localAi = null, openSetup = () => {}, 
   resetBtn.addEventListener('click', resetOptions);
   genBar.append(genHint, resetBtn);
   gs.append(genBar);
+  // S10: the model's facts and what fits on the graphics card, right under the context control.
+  const genFacts = buildGenFacts();
+  fieldRows.get('num_ctx').row.after(genFacts.el);
+  const detailErrors = new Map(); // model → why its details couldn't be read
 
   // The graphics card's memory as the Monitor reads it, for the context warning (null when
   // there is no NVIDIA reading; the warning then says it falls back to LOCAL's 8 GB plan).
+  // S10: the whole reading and what Ollama has loaded, for the fit estimate (chat/fit.js).
   let vramTotal = null;
+  let gpuNow = null; // the telemetry sample's gpu, or null before the first read
+  let loadedNow = []; // models_loaded, for the memory a model already holds
   async function readVram() {
     try {
       const sample = await api.telemetry();
+      gpuNow = sample?.gpu ?? null;
       vramTotal = sample?.gpu?.state === 'running' ? sample.gpu.memory_total_bytes ?? null : null;
     } catch {
+      gpuNow = null;
       vramTotal = null;
+    }
+    if (vramTotal && models.reachable) {
+      try {
+        const got = await api.loaded();
+        loadedNow = Array.isArray(got) ? got : [];
+      } catch {
+        loadedNow = [];
+      }
     }
     syncContextNote(Number(fieldRows.get('num_ctx').input.value));
   }
@@ -471,11 +490,46 @@ export function startSettings(settings, { localAi = null, openSetup = () => {}, 
     return genModel ? details.get(genModel) ?? null : null;
   }
 
+  /** What the fit estimate needs for the Generation tab's model. */
+  function fitInputs() {
+    const d = genDetails();
+    return {
+      size: models.models.find((m) => m.name === genModel)?.size_bytes ?? null,
+      shape: d?.shape ?? null,
+      gpu: gpuNow,
+      holding: loadedNow.find((l) => l.name === genModel)?.sizeVram ?? 0,
+      maxContext: d?.maxContext ?? null,
+    };
+  }
+
+  function syncFacts() {
+    const name = genModel;
+    const d = genDetails();
+    let status = null;
+    if (models.reachable === false) status = 'The model’s facts appear when Ollama is running.';
+    else if (models.reachable === null) status = 'Asking Ollama for your models…';
+    else if (!models.models.length) status = 'No models are installed, so there are no facts to show.';
+    else if (!name) status = 'Choose a model above to see its facts.';
+    else if (!d && detailErrors.has(name)) status = `Couldn't read details for ${name}. ${detailErrors.get(name)}`;
+    else if (!d) status = 'Reading model details…';
+    if (status) {
+      genFacts.sync({ status, name });
+      return;
+    }
+    const inputs = fitInputs();
+    const est = fitEstimate(inputs);
+    genFacts.sync({ name, details: d, size: inputs.size, est, estReason: est ? null : noEstimateReason(inputs) });
+  }
+
   function syncContextNote(value) {
     const d = genDetails();
     const w = fieldRows.get('num_ctx').warn;
     const n = d && Number.isFinite(value) ? contextNote(value, d, vramTotal) : null;
-    showNote(w, n?.text ?? null, n?.warn ? 'warn' : 'info');
+    // S10: how the value compares with what fits on the card, said first when it is past it.
+    const fit = d && Number.isFinite(value) ? contextFitNote(value, fitInputs()) : null;
+    const text = [fit?.warn ? fit.text : null, n?.text, fit && !fit.warn ? fit.text : null].filter(Boolean).join(' ');
+    showNote(w, text || null, fit?.warn || n?.warn ? 'warn' : 'info');
+    syncFacts();
   }
 
   async function saveOption(f, entry) {
@@ -527,7 +581,11 @@ export function startSettings(settings, { localAi = null, openSetup = () => {}, 
     const name = genModel;
     const d = genDetails();
     if (fetch && name && !details.has(name) && models.reachable) {
-      loadDetails(name).then(() => { if (genModel === name) syncGeneration(); });
+      detailErrors.delete(name);
+      loadDetails(name).then(() => { if (genModel === name) syncGeneration(); }, (err) => {
+        detailErrors.set(name, errorText(err));
+        if (genModel === name) syncFacts();
+      });
     }
     const ready = Boolean(d && current());
     const s = current();

@@ -185,14 +185,16 @@ test('an empty chat still exports', () => {
 // ---- interface settings --------------------------------------------------------------------
 
 test('interface settings fill defaults and ignore odd values', () => {
-  const on = { renderMaths: true, colourCode: true }; // S11
+  const on = { monitorStrip: false, renderMaths: true, colourCode: true }; // S10, S11
   assert.deepEqual(interfaceOf({}), { textSize: 'default', density: 'comfortable', sendKey: 'enter', composerHint: true, sideChat: 'remember', ...on });
   assert.deepEqual(
-    interfaceOf({ interface: { textSize: 'large', density: 'huge', sendKey: 'ctrl-enter', composerHint: false, sideChat: 'open', renderMaths: false, colourCode: 'no' } }),
-    { textSize: 'large', density: 'comfortable', sendKey: 'ctrl-enter', composerHint: false, sideChat: 'open', renderMaths: false, colourCode: true },
+    interfaceOf({ interface: { textSize: 'large', density: 'huge', sendKey: 'ctrl-enter', composerHint: false, sideChat: 'open', monitorStrip: true, renderMaths: false, colourCode: 'no' } }),
+    { textSize: 'large', density: 'comfortable', sendKey: 'ctrl-enter', composerHint: false, sideChat: 'open', monitorStrip: true, renderMaths: false, colourCode: true },
   );
   // S8a: an unknown side-chat value falls back to "As I left it".
   assert.equal(interfaceOf({ interface: { sideChat: 'sometimes' } }).sideChat, 'remember');
+  // S10: the Monitor strip is on only when saved as true.
+  assert.equal(interfaceOf({ interface: { monitorStrip: 'yes' } }).monitorStrip, false);
 });
 
 test('the send key follows the setting', () => {

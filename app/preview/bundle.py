@@ -13,7 +13,7 @@ ui, mock, out, mode = sys.argv[1:5]
 route = sys.argv[5] if len(sys.argv) > 5 else ''
 ORDER = ['js/diag.js', 'js/platform.js', 'js/dom.js', 'js/errorfmt.js', 'js/errorview.js', 'js/announce.js', 'js/announcefmt.js', 'js/startup.js', 'js/format.js', 'js/chartmath.js', 'js/chart.js', 'js/areas.js', 'js/icons.js', 'js/pages/roadmap.js',
          'js/shell.js', 'js/pages/monitor.js',
-         'js/chat/markdown.js', 'js/chat/codefmt.js', 'js/chat/richtext.js', 'js/chat/chatfmt.js', 'js/chat/context.js', 'js/settings/prefs.js', 'js/settings/store.js', 'js/settings/interfacefmt.js', 'js/settings/interface.js', 'js/shortcuts.js', 'js/chat/stream.js', 'js/chat/api.js', 'js/chat/render.js',
+         'js/chat/markdown.js', 'js/chat/codefmt.js', 'js/chat/richtext.js', 'js/chat/chatfmt.js', 'js/genspeed.js', 'js/chat/context.js', 'js/settings/prefs.js', 'js/settings/store.js', 'js/settings/interfacefmt.js', 'js/settings/interface.js', 'js/shortcuts.js', 'js/chat/stream.js', 'js/chat/api.js', 'js/chat/render.js',
          'js/chat/dialog.js', 'js/chat/toolfmt.js', 'js/chat/permfmt.js', 'js/chat/askfmt.js', 'js/chat/askcard.js', 'js/chat/sentfmt.js', 'js/chat/toolchips.js', 'js/chat/sentview.js',
          'js/chat/estimatefmt.js', 'js/chat/compactfmt.js', 'js/chat/msgwindow.js', 'js/chat/versionfmt.js', 'js/chat/view.js', 'js/chat/attachfmt.js', 'js/chat/pdftext.js', 'js/chat/attachments.js', 'js/chat/permpicker.js', 'js/chat/devbar.js',
          'js/chat/preview-allowlist.js', 'js/chat/preview-sanitize.js', 'js/chat/preview.js', 'js/chat/sidefmt.js', 'js/chat/side.js',
@@ -26,8 +26,9 @@ ORDER = ['js/diag.js', 'js/platform.js', 'js/dom.js', 'js/errorfmt.js', 'js/erro
          'js/settings/backupfmt.js', 'js/settings/backup.js', 'js/settings/trash.js', 'js/settings/searchfmt.js', 'js/settings/search.js',
          'js/setup/links.js', 'js/setup/catalog.js', 'js/setup/modelref.js', 'js/setup/setupfmt.js', 'js/setup/pulls.js', 'js/localai.js', 'js/setup/tour.js', 'js/updatesfmt.js', 'js/setup/wizard.js', 'js/setup/notices.js', 'js/settings/localaicard.js',
          'js/updates.js', 'js/settings/updatescard.js',
-         'js/pages/settings.js',
-         'js/pages/loadedfmt.js', 'js/pages/loadedcard.js', 'js/pages/eventsfmt.js', 'js/pages/eventscard.js',
+         'js/settings/genfactsfmt.js', 'js/settings/genfacts.js', 'js/pages/settings.js',
+         'js/pages/loadedfmt.js', 'js/pages/loadedsource.js', 'js/pages/loadedcard.js', 'js/pages/eventsfmt.js', 'js/pages/eventscard.js',
+         'js/monitorstripfmt.js', 'js/monitorstrip.js', 'js/monitorwindow.js', 'js/popout.js',
          'js/selftest-preview.js', 'js/selftest-context.js', 'js/selftest-history.js', 'js/selftest-setup.js', 'js/selftest-richtext.js', 'js/selftest.js', 'js/main.js']
 h = open(f'{ui}/index.html', encoding='utf-8').read()
 h = re.sub(r'<link rel="stylesheet" href="([^"]+)">',
@@ -40,6 +41,7 @@ for f in ORDER:
     names = re.findall(r'^export\s+(?:async\s+)?(?:function|const|let|class)\s+([A-Za-z_$][\w$]*)', s, flags=re.M)
     s = re.sub(r'^export\s+', '', s, flags=re.M)
     s = s.replace('show(parseRoute(location.hash));', 'show(parseRoute(window.__MOCK_HASH__ ?? location.hash));')
+    s = s.replace('isMonitorWindow(search = location.search)', 'isMonitorWindow(search = window.__MOCK_SEARCH__ ?? location.search)')  # S10: +popout
     # pdf.js cannot run in the preview: mock.js stands in for the module and its worker, and the
     # page's own extraction code (page loop, limits, progress) runs against it.
     s = s.replace('import(PDFJS_SRC)', 'Promise.resolve(window.__MOCK_PDFJS__)')

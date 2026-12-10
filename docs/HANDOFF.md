@@ -9,7 +9,7 @@ IDs (F1…F22) used below.
 `docs/architecture/2026-12-09-phase2c-chat-contract.md`; designs not yet built: web search
 `docs/architecture/2026-12-09-d18-search-design.md`, MCP
 `docs/architecture/2026-12-09-d20-mcp-design.md`; the review programme
-`docs/review/2026-12-09/` (plan, decisions, ledger).
+`docs/review/2026-12-09/` (plan, decisions, ledger); the harness plan `docs/architecture/2026-12-10-harness-plan.md`.
 
 ## Done (audit stages 0–3)
 
@@ -82,6 +82,8 @@ advisories checked, and the SHA-256 of every shipped file (a node test re-checks
   (`js/selftest-richtext.js`, checked by `verify_richtext` in `diag/selftest.rs`): in the real
   WebView, maths draws with its font loaded, untrusted commands make no links, the worker colours
   a Rust block, an HTML block stays text, and no CSP violation happens.
+- **Screenshots** (browser preview, dark, light, and both switches off):
+  `docs/review/2026-12-09/s11-shots/`.
 - **Known limits:** maths is not found by Ctrl+F; jsx/tsx/vue and other unlisted labels stay plain; the browser preview fails to
   load one KaTeX font (data-URI only, not the app). One heavy KaTeX expression (near the
   4,000-character cap, worst case about 45 ms) is drawn on the page thread in one go: within the
@@ -99,6 +101,38 @@ decision: the AppImage's bundled GPL libraries libjbig0 and Dazzle-1.0 are a def
 `publish-release.ps1 -LinuxDir <folder> -NoAppImage` attaches and signs only the `.deb`, ignores
 any AppImage, doesn't need `system-libraries-linux.txt`, and points `latest.json`'s
 `linux-x86_64` at the `.deb` (Linux only announces; RELEASING.md section 14, ".deb only").
+
+**S10 Monitor while chatting (2026-12-10, branch `s10-monitor`, not merged).** Owner's
+request after 0.2.0. Commits: `cbd1322` (core: pop-out window, its capability, the strip
+switch) and the next commit on the branch (page, tests, docs). Shapes: contract doc, "Stage S10".
+- **Settings › Generation** shows "About <model>" under the context limit: the Model tab's
+  facts (same labels, `aboutRows`), LOCAL's plan ceiling, "Fits on the graphics card
+  (estimate)" and a "How is this estimated?" disclosure. The context note warns plainly when the
+  value goes past the estimate (`chat/fit.js`'s formula, worked backwards in
+  `settings/genfactsfmt.js`). Edge states: Ollama off, no models, none chosen, details failed,
+  still reading, no GPU reading, unknown values ("unknown", muted).
+- **Monitor strip on Chat** (Settings › Interface, default Off, Reset; Ctrl+K): GPU %, VRAM,
+  loaded model(s), tok/s (live estimate while writing, Ollama's figure after). Same telemetry
+  event as the Monitor, and one shared `/api/ps` poll (`pages/loadedsource.js`) for the strip
+  and the Loaded models card. Not a live region; nothing animates; forced-colors styles.
+- **Pop-out Monitor** (Interface card, the Monitor page's "Pop out" button, the strip, Ctrl+K):
+  window `monitor` on `index.html?view=monitor`, its own capability
+  (`capabilities/monitor-window.json`, 8 grants, enforced by a security test), worker CSP hook,
+  Keep on top, size and position remembered (restored only when still on a screen), closes with
+  the main window. Telemetry now also runs while only the pop-out can be seen.
+- **Not built:** the tray mode (a later stage; it would need the tray feature and a menu, and
+  probably the pop-out as its window).
+- Screenshots (browser preview, headless Edge with a fresh profile):
+  `docs/review/2026-12-09/s10-shots/`.
+
+**S10 NOT TESTED** (no app window may be opened here): the real pop-out window at all
+(creation, Keep on top, the saved place on one or several screens and at other display
+scaling, closing with the main window, the telemetry pause with only the pop-out visible,
+`emitTo` reaching it, the capability refusing other commands at runtime: only the static test);
+WebKitGTK on Linux beyond CI compiling it; speed figures from a real Ollama; a screen reader;
+Windows contrast themes for real (forced-colors styles checked by reading only). The pop-out
+can hear app-wide events (`local-ai`, updates) like any window with `core:event:allow-listen`;
+it shows none of them.
 
 **S9 Linux version (2026-12-10, merged into `phase0-tauri-spike`, tag `milestone/rev-s9`).** A `.deb` and an
 `.AppImage` for x86_64 Linux, built by CI's new Linux job (Ubuntu 22.04); Windows behaves as
@@ -1390,17 +1424,21 @@ the review and addendum on `unified-architecture` were approved on 2026-12-09.
 
 ## Not done yet
 
-- **Owner requests after 0.2.0 (2026-12-10), not started:**
-  1. **Monitor while chatting:** the Monitor is only visible on its own tab. Ideas the owner
-     gave: a pop-out Monitor window, a small semi-transparent overlay on the chat, or a
-     monitor that keeps running on its own when Observatory's main window is closed.
-  2. **Model facts on the Generation tab:** Settings › Model shows the estimated/recommended
-     max context and other gathered model facts; Settings › Generation (where context and
-     other settings are tuned) shows none of it. Show them there too.
+- **Owner requests after 0.2.0 (2026-12-10):**
+  1. **Monitor while chatting:** built in S10 on branch `s10-monitor` (strip and pop-out; see
+     Current status), not merged. **Still open:** a monitor that keeps running on its own when
+     Observatory's main window is closed (tray mode), a later stage.
+  2. **Model facts on the Generation tab:** built in S10 (same branch).
   3. **Personal model line-up:** the owner wants a curated set of models (by task, with
      abliterated/heretic/distilled and quant options) to replace the many context-size
-     variants in their Ollama. A research-backed proposal was given in chat on 2026-12-10;
-     nothing was pulled or removed.
+     variants in their Ollama. Done 2026-12-10 with the owner's approval: 19 entries removed
+     (duplicate context sizes, `llama3.1:8b`, `qwen2.5-coder:14b`; settings backed up in
+     `S:\AI\Observatory\ollama-modelfile-backup-2026-12-10`). Kept: `qwen3.5:9b`, the huihui
+     abliterated Qwen3.5 9B, `gemma4:12b`, `gemma-4-12b-heretic`, the huihui abliterated Gemma 4
+     E4B, `nomic-embed-text`. Added `hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS` (28 GB; Unsloth's
+     repo is sharded, which Ollama can't pull). Timed (400 tokens, thinking off): 35.7 tok/s at
+     8k context, 27.7 tok/s at 32k, 7.7 of 28.1 GB on the GPU, about 20-30 s to load; `qwen3.5:9b`
+     for comparison: 93.9 tok/s, all on the GPU.
 - **Stage 6 done 2026-12-09:** MIT OR Apache-2.0, copyright "zead" (the owner wants all
   and only credits to "zead"; the repo stays private for now). `THIRD-PARTY-NOTICES.md` lists
   the shipped crates (generated from `cargo metadata --filter-platform x86_64-pc-windows-msvc`,

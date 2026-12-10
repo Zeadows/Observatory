@@ -181,3 +181,33 @@ apart.
     `x86_64-unknown-linux-gnu`.
   - Release signing: the owner supplies the update key from their USB at release time (path and
     password through a private prompt; the build tool reads it, agents never read it).
+- **After 0.2.0 (2026-12-10), owner decisions:**
+  - 0.2.0 ships the Linux `.deb` only; the AppImage (bundles GPL libjbig0 and Dazzle-1.0) is
+    deferred.
+  - Model line-up: the owner approved removing duplicate context-size Ollama entries,
+    `llama3.1:8b` and `qwen2.5-coder:14b` (settings backed up in
+    `S:\AI\Observatory\ollama-modelfile-backup-2026-12-10`), and downloading and timing
+    Qwen4-35B-A3B.
+  - Approved app work: S10 (Monitor strip on Chat, "Pop out Monitor" window, model facts on the
+    Generation tab); S11 (maths rendering with **KaTeX**, a new vendored MIT dependency, like
+    pdf.js); then a UI stage with an integrated title bar (own window buttons; Snap Layouts
+    restored in our own Rust code rather than a new plugin; Linux keeps the native bar), one
+    sidebar, controls moved into the composer, one status chip, a reading-width setting and
+    larger default text on wide screens, side chat closed by default, a centred new-chat
+    screen, and a quieter look. A "Monitor keeps running when Observatory closes" tray mode
+    comes later.
+  - Personalisation (owner, 2026-12-10): part of the UI stage. Settings › Appearance with live
+    preview: theme presets and per-colour editing with a readability (contrast) warning, theme
+    export/import, font, text size, spacing and density, bounded layout choices (sidebar side
+    and folding, chat width, composer chips, status chip place, Monitor strip place), and an
+    off-by-default custom CSS box with a Shift-at-start safe mode. Every item has a default and a
+    reset. No free drag-and-drop layout editor (fragile, hurts keyboard and screen-reader use).
+  - Dependencies (owner, 2026-12-10): **Prism 1.30.0** (MIT) for code colouring, added to S11,
+    used only through `Prism.tokenize` (no HTML output, no plugins). **Mermaid** not now: 12.4.1
+    is about 131 MB unpacked (the shipped bundle is several MB) and renders SVG markup, so it is
+    deferred until diagram replies are common.
+  - Appearance editing is visual (owner, 2026-12-10): an "Edit appearance" mode on the live app.
+    Hovering outlines an area (sidebar, messages, composer, header, Monitor strip); clicking it
+    opens a small panel with only that area's colours, sizes and spacing; changes show
+    instantly, with undo/redo, Cancel/Save as a theme. Built on the same design tokens (each
+    area lists the tokens it uses), so it stays bounded: no free drag-and-drop.

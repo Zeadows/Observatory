@@ -404,6 +404,7 @@ fn observatory_keys_are_cleaned_and_kept_out_of_locals_shape() {
             ("sendKey", "\"enter\"".to_owned()),
             ("sideChat", "\"remember\"".to_owned()),
             ("composerHint", "true".to_owned()),
+            ("monitorStrip", "false".to_owned()),
             ("renderMaths", "true".to_owned()),
             ("colourCode", "true".to_owned()),
         ]
@@ -462,6 +463,75 @@ fn observatory_keys_are_cleaned_and_kept_out_of_locals_shape() {
     // A non-boolean ask switch is off.
     let s = Settings::clean(&JsonValue::parse(r#"{"askBeforeLookup": "yes"}"#).unwrap());
     assert!(!s.ask_before_lookup());
+}
+
+/// S10: the Monitor strip switch is off unless saved as true; the pop-out window's state is
+/// cleaned value by value and never reaches the page's settings object.
+#[test]
+fn s10_monitor_strip_and_window_state_are_cleaned() {
+    let strip = |text: &str| {
+        Settings::clean(&JsonValue::parse(text).unwrap())
+            .interface()
+            .get("monitorStrip")
+            .and_then(JsonValue::as_bool)
+    };
+    assert_eq!(strip("{}"), Some(false), "off by default");
+    assert_eq!(
+        strip(r#"{"interface": {"monitorStrip": true}}"#),
+        Some(true)
+    );
+    assert_eq!(
+        strip(r#"{"interface": {"monitorStrip": "yes"}}"#),
+        Some(false)
+    );
+    assert_eq!(strip(r#"{"interface": {"monitorStrip": 1}}"#), Some(false));
+
+    let window = |text: &str| {
+        Settings::clean(&JsonValue::parse(text).unwrap())
+            .monitor_window()
+            .iter()
+            .map(|(k, v)| format!("{k}={}", v.to_pretty_string()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(
+        window("{}"),
+        "alwaysOnTop=false x=null y=null width=null height=null"
+    );
+    assert_eq!(
+        window(
+            r#"{"monitorWindow": {"alwaysOnTop": true, "x": -1280, "y": 40, "width": 480, "height": 640, "extra": 1}}"#
+        ),
+        "alwaysOnTop=true x=-1280 y=40 width=480 height=640"
+    );
+    // Odd values fall back one by one: text, fractions, huge numbers, a non-object.
+    assert_eq!(
+        window(
+            r#"{"monitorWindow": {"alwaysOnTop": "yes", "x": "10", "y": 1.5, "width": 1e9, "height": 300}}"#
+        ),
+        "alwaysOnTop=false x=null y=null width=null height=300"
+    );
+    assert_eq!(
+        window(r#"{"monitorWindow": [1, 2]}"#),
+        "alwaysOnTop=false x=null y=null width=null height=null"
+    );
+    // Kept in the file, never in the app's settings object.
+    let s =
+        Settings::clean(&JsonValue::parse(r#"{"monitorWindow": {"alwaysOnTop": true}}"#).unwrap());
+    assert!(
+        s.app_value()
+            .as_object()
+            .unwrap()
+            .get(MONITOR_WINDOW)
+            .is_none()
+    );
+    assert!(
+        s.to_value()
+            .as_object()
+            .unwrap()
+            .get(MONITOR_WINDOW)
+            .is_some()
+    );
 }
 
 /// S8a: the Local AI switches, the setup's progress and the backup reminder are cleaned

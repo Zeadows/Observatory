@@ -224,6 +224,7 @@ fn interface_label(key: &str) -> &'static str {
         "density" => "Density",
         "sendKey" => "Send key",
         "sideChat" => "Side chat when Chat opens",
+        "monitorStrip" => "Monitor strip on Chat",
         "renderMaths" => "Render maths",
         "colourCode" => "Colour code",
         _ => "Show the key hint",
