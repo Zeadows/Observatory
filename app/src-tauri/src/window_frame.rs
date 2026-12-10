@@ -29,6 +29,8 @@
 //! No crate was added: `windows-sys` 0.61.2 is already in Cargo.lock (through Tauri and
 //! `observatory-core`). Not verified in a real window (none may be opened by the agents): see
 //! HANDOFF, S12a.
+// Only the Windows code and the tests use the geometry; Linux builds keep it for the tests.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 /// The page's window buttons are this many CSS pixels wide (`--winbtn-w`).
 pub const BUTTON_WIDTH: i32 = 46;
