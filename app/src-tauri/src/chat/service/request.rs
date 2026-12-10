@@ -98,7 +98,7 @@ impl ChatService {
         if setup.developer {
             parts.push((
                 "Developer mode".to_owned(),
-                js_len(&developer_lines(&setup.folders, setup.max_lookups)),
+                js_len(&developer_lines(setup)),
             ));
         }
         parts.extend(skills.block_parts());
@@ -119,12 +119,15 @@ impl ChatService {
     }
 
     /// One request of a reply (LOCAL's `makeRequest`), checked against what the mode allows.
+    /// `round` is the request's number in the reply (0 = the first): H1's tool profile may
+    /// think on some requests only.
     pub(super) fn make_request(
         &self,
         run: &TurnRun,
         extra: &[Value],
         dev_tools: bool,
         skill_tool: bool,
+        round: usize,
     ) -> Result<Value, String> {
         build_request(
             self.provider.as_ref(),
@@ -136,6 +139,7 @@ impl ChatService {
             extra,
             dev_tools,
             skill_tool,
+            round,
         )
     }
 }
@@ -153,6 +157,7 @@ pub(super) fn build_request(
     extra: &[Value],
     dev_tools: bool,
     skill_tool: bool,
+    round: usize,
 ) -> Result<Value, String> {
     let mut tools = if dev_tools {
         dev_tools::tool_definitions()
@@ -166,7 +171,7 @@ pub(super) fn build_request(
         model: setup.details.name.clone(),
         history: history.to_vec(),
         system_prompt: Some(system_prompt.to_owned()),
-        think: setup.think,
+        think: setup.think_at(round),
         supports_thinking: setup.details.thinking,
         options: setup.options.clone(),
         tools,
@@ -203,17 +208,38 @@ pub(super) fn chars_of_extra(extra: &[Value]) -> usize {
         .sum()
 }
 
-/// What the lookups can do in Developer mode (LOCAL's `developerLines`).
-pub fn developer_lines(folders: &[String], max_lookups: u64) -> String {
+/// What the lookups can do in Developer mode (LOCAL's `developerLines`, rewritten for H1: look
+/// before answering, search before reading, stop when the answer is found, and say plainly
+/// that nothing can be changed). Then the model's tool-profile lines. Observatory's own words.
+pub fn developer_lines(setup: &Setup) -> String {
     let mut lines = vec![
-        "You are in Developer mode. You can look at files on this PC, but only inside these folders:".to_owned(),
+        "You are in Developer mode. You can read files on this PC, only inside these folders:"
+            .to_owned(),
     ];
-    lines.extend(folders.iter().map(|f| format!("- {f}")));
-    lines.push("Tools (all read-only): list_folder, read_file, search_text, find_files. Use full paths from the folders above.".to_owned());
-    lines.push("You cannot write, change, move or delete files, run commands or go online. Never claim you did.".to_owned());
+    lines.extend(setup.folders.iter().map(|f| format!("- {f}")));
+    lines.push(
+        "Questions about the project, the code, a service or a file are about these folders: \
+         look at the files before you answer. Never guess, and never say you can't see them."
+            .to_owned(),
+    );
+    lines.push(
+        "Tools (all read-only): search_text finds text inside files, find_files finds files by \
+         name, list_folder lists one folder, read_file reads a file. Start with search_text or \
+         find_files, then read_file from a start_line near what you found. Use full paths."
+            .to_owned(),
+    );
     lines.push(format!(
-        "You may make at most {max_lookups} lookups per reply, so choose them carefully. When you use a file, name its path."
+        "You have {} lookups for this reply. Stop as soon as you can answer, and name the files \
+         and lines you used.",
+        setup.max_lookups
     ));
+    lines.push(
+        "You cannot write, edit, move or delete files, run commands or go online: there are no \
+         tools for that. If a change is needed, say exactly what to change and where. Never \
+         claim you did it."
+            .to_owned(),
+    );
+    lines.extend(setup.tools.notes.iter().map(|n| (*n).to_owned()));
     lines.join("\n")
 }
 
@@ -224,7 +250,7 @@ pub fn developer_lines(folders: &[String], max_lookups: u64) -> String {
 pub fn compose_system_prompt(setup: &Setup, skill_block: &str) -> String {
     let mut parts = Vec::new();
     if setup.developer {
-        parts.push(developer_lines(&setup.folders, setup.max_lookups));
+        parts.push(developer_lines(setup));
     }
     if !skill_block.is_empty() {
         parts.push(skill_block.to_owned());

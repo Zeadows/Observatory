@@ -2,6 +2,7 @@
 //! file picker, and their commands.
 
 pub mod bridge;
+pub mod model_profiles;
 pub mod policy;
 pub mod service;
 pub mod tools;

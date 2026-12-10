@@ -2,6 +2,7 @@
 //! again), the caps on tool calls and reply size, the stored stats, saving and the log line.
 
 use super::request::{Prepared, chars_of_extra};
+use super::toolcheck::{self, Check, StopReason};
 use super::{
     ChatService, Sink, TurnGuard, TurnPlan, ask, en_gb, js_len, message_json, summary_of,
     versions_json,
@@ -59,7 +60,10 @@ impl ChatService {
         let record = RequestRecord {
             started_at: started_at.clone(),
             model: setup.details.name.clone(),
-            think: setup.details.thinking.then_some(setup.think),
+            // The first request's switch; H1 records each request's own in its round.
+            think: setup.details.thinking.then_some(setup.think_at(0)),
+            // H1: the model's tool profile, and later the corrections and why lookups stopped.
+            tools: setup.developer.then(|| setup.tools.to_json()),
             options: setup.options.clone(),
             mode: if setup.developer { "developer" } else { "chat" }.to_owned(),
             system_text: system_prompt.clone(),
@@ -91,7 +95,7 @@ impl ChatService {
             estimated_tokens: None,
         };
         // Built up front so a refused request fails before streaming.
-        run.request = self.make_request(&run, &[], dev, skill_tool)?;
+        run.request = self.make_request(&run, &[], dev, skill_tool, 0)?;
         run.record.note_tools(&run.request);
         // S5: the pre-send estimate, kept with the record (the truncation check and the next
         // reply's calibration read it).
@@ -191,9 +195,12 @@ impl ChatService {
         let max_calls = max_tool_calls_per_reply(max_lookups);
         let mut calls_used = 0usize;
         let mut current = std::mem::take(&mut run.request);
+        // H1: corrections sent, calls already made (to spot repeats), and why lookups stopped.
+        let mut checks = CallChecks::default();
 
         for round_no in 0usize.. {
             let round_started = Instant::now();
+            let round_text_from = content.len();
             let mut round = Round {
                 tools_offered: current
                     .get("tools")
@@ -201,6 +208,12 @@ impl ChatService {
                     .map(|t| request_record::tool_names(t))
                     .unwrap_or_default(),
                 extra_messages: extra.len(),
+                // H1: each Developer-mode request's own thinking switch.
+                think: if run.setup.developer {
+                    current.get("think").and_then(Value::as_bool)
+                } else {
+                    None
+                },
                 ..Round::default()
             };
             let mut calls: Vec<(String, Value)> = Vec::new();
@@ -300,10 +313,29 @@ impl ChatService {
             }
 
             let offered = round.tools_offered.clone();
+            // H1: in Developer mode each call is checked against the offered tool's schema
+            // before anything is decided or run (a correction instead of a silent refusal).
+            let offered_defs: Vec<Value> = current
+                .get("tools")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let prechecks: Vec<Option<Pre>> = calls
+                .iter()
+                .map(|(name, raw)| {
+                    run.setup
+                        .developer
+                        .then(|| checks.pre(name, raw, &offered, &offered_defs))
+                })
+                .collect();
             let calls: Vec<(String, Value)> = calls
                 .into_iter()
                 .map(|(name, args)| (name, parse_arguments(args)))
                 .collect();
+            // Corrections for tools that don't exist go back as one note after this round's
+            // tool results (a tool message may only name a tool that exists).
+            let mut notes: Vec<String> = Vec::new();
+            let mut last_tool_message: Option<usize> = None;
             // Only tools offered in THIS request are answered; anything else is refused.
             let known: Vec<&(String, Value)> = calls
                 .iter()
@@ -318,8 +350,14 @@ impl ChatService {
             }
             let known_count = known.len();
             let skill_offered = offered.iter().any(|n| n == LOAD_SKILL);
-            for (name, args) in &calls {
+            for (index, (name, args)) in calls.iter().enumerate() {
                 let limits = limits_json(lookups.len(), max_lookups, calls_used, max_calls);
+                let pre = prechecks.get(index).cloned().flatten();
+                // A checked call runs with its arguments as checked ("40" read as 40).
+                let args: &Value = match &pre {
+                    Some(Pre::Normal(a)) => a,
+                    _ => args,
+                };
                 if name == LOAD_SKILL {
                     // Decided by the engine too (a skill is text: allowed when offered).
                     let verdict = self.decide(&run.chat_id, name, args, skill_offered, 0, 1);
@@ -387,6 +425,61 @@ impl ChatService {
                         &limits,
                         false,
                     );
+                    continue;
+                }
+                // H1: a call that doesn't fit (or repeats one already made) is not run and gets
+                // one short correction, unless the engine refused it for its own reason (that
+                // refusal is what the model must hear).
+                let fix = match &pre {
+                    Some(Pre::Correct { kind, text }) => Some((false, *kind, text.clone())),
+                    Some(Pre::Repeat(text)) => Some((true, "repeat", text.clone())),
+                    _ => None,
+                };
+                if let Some((repeat, kind, text)) = fix
+                    && (verdict.decision != Decision::Deny || verdict.rule == "unknownTool")
+                {
+                    let text = toolcheck::bounded(text);
+                    let not_run = Verdict {
+                        decision: Decision::Deny,
+                        rule: if repeat { "repeat" } else { "invalidCall" },
+                        reason: if repeat {
+                            "the same call was already made in this reply, so it was not run again"
+                                .to_owned()
+                        } else {
+                            "the call did not fit the tool's description, so it was not run; the \
+                             model was told how to fix it"
+                                .to_owned()
+                        },
+                        ..verdict
+                    };
+                    self.note_decision(
+                        &mut round,
+                        &run.chat_id,
+                        name,
+                        None,
+                        &not_run,
+                        None,
+                        &limits,
+                        false,
+                    );
+                    round.results.push(request_record::result_value(
+                        name,
+                        ("check", kind),
+                        if repeat { "repeat" } else { "corrected" },
+                        &text,
+                    ));
+                    checks.corrections.push(json!({
+                        "round": round_no,
+                        "tool": js_slice(name, 64),
+                        "kind": kind,
+                        "text": text,
+                    }));
+                    if offered.contains(name) {
+                        extra.push(json!({ "role": "tool", "tool_name": name, "content": text }));
+                        last_tool_message = Some(extra.len() - 1);
+                    } else {
+                        notes.push(text);
+                    }
                     continue;
                 }
                 let id = new_message_id();
@@ -577,7 +670,51 @@ impl ChatService {
                 }
                 if is_known {
                     extra.push(json!({ "role": "tool", "tool_name": name, "content": output }));
+                    last_tool_message = Some(extra.len() - 1);
                 }
+            }
+            // H1: whether the model still wants to look (it called a tool it was offered, or it
+            // was corrected), and if lookups stop now, why; else a reminder when few are left.
+            let wants_more = known_count > 0 || !notes.is_empty() || checks.over_cap;
+            let mut note: Option<String> = None;
+            if run.setup.developer && wants_more && !stopped && checks.stopped.is_none() {
+                let budget_used = lookups.len() >= max_lookups
+                    && offered.iter().any(|o| dev_tools::TOOL_NAMES.contains(&o.as_str()));
+                checks.stopped = if checks.repeats >= toolcheck::MAX_REPEATS {
+                    Some(StopReason::Repeats)
+                } else if checks.over_cap {
+                    Some(StopReason::Corrections)
+                } else if budget_used {
+                    Some(StopReason::Budget)
+                } else {
+                    None
+                };
+                note = match checks.stopped {
+                    Some(reason) => Some(toolcheck::stop_text(reason, run.setup.max_lookups)),
+                    None => toolcheck::nearly_text(
+                        (max_lookups.saturating_sub(lookups.len())) as u64,
+                    ),
+                };
+            }
+            if let Some(note) = note {
+                match last_tool_message {
+                    Some(i) => {
+                        let before = extra[i]["content"].as_str().unwrap_or_default().to_owned();
+                        extra[i]["content"] = Value::from(format!("{before}\n\n{note}"));
+                    }
+                    None => notes.push(note),
+                }
+            }
+            if !notes.is_empty() {
+                if known_count == 0 {
+                    // Keeps the turns in order: the model's own words this round, then the note.
+                    let said = content.get(round_text_from..).unwrap_or_default().trim();
+                    extra.push(json!({ "role": "assistant", "content": said }));
+                }
+                extra.push(json!({
+                    "role": "user",
+                    "content": format!("[Observatory] {}", notes.join("\n")),
+                }));
             }
             run.record.rounds.push(round);
             if stopped || cancel.is_cancelled() {
@@ -593,12 +730,14 @@ impl ChatService {
             // no tools.
             // S2b: file tools are offered again only while the chat's profile still grants
             // Read in a workspace folder (a revocation mid-reply also stops the offer).
+            // H1: also after a correction, unless lookups were stopped for this reply.
             let dev_next = run.setup.developer
-                && known_count > 0
+                && wants_more
+                && checks.stopped.is_none()
                 && lookups.len() < max_lookups
                 && self.read_still_granted(&run.chat_id);
             let skill_next = known_count > 0 && run.skills.can_offer_tool();
-            match self.make_request(&run, &extra, dev_next, skill_next) {
+            match self.make_request(&run, &extra, dev_next, skill_next, round_no + 1) {
                 Ok(next) => {
                     run.record.note_tools(&next);
                     current = next;
@@ -623,6 +762,16 @@ impl ChatService {
         );
         run.record.total_ms = millis(started);
         run.record.extra = extra;
+        // H1 (S6/D19 transparency): every correction sent, the repeats, and why lookups stopped.
+        if let Some(Value::Object(o)) = run.record.tools.as_mut() {
+            o.insert("lookupsUsed".into(), Value::from(lookups.len()));
+            o.insert("corrections".into(), Value::from(checks.corrections));
+            o.insert("repeats".into(), Value::from(checks.repeats));
+            o.insert(
+                "stopped".into(),
+                checks.stopped.map_or(Value::Null, |r| Value::from(r.id())),
+            );
+        }
 
         // As LOCAL: the last successful request's stats (they stay after a later stop or
         // failure); a stop keeps the partial text.
@@ -1145,6 +1294,83 @@ pub(crate) fn limit_tool_calls(
         }
     }
     dropped
+}
+
+// ---- H1: tool-call checks ---------------------------------------------------------------------
+
+/// What one Developer-mode call gets, decided before the permission engine is asked.
+#[derive(Clone, Debug)]
+pub(super) enum Pre {
+    /// Decided and run as usual, with these (checked) arguments.
+    Normal(Value),
+    /// Not run: a correction goes back instead (`kind` is the format-error kind).
+    Correct { kind: &'static str, text: String },
+    /// Not run: the same call was already made in this reply.
+    Repeat(String),
+}
+
+/// One reply's call checks: the corrections sent, the calls made so far (to spot repeats),
+/// and why lookups stopped, if they did.
+#[derive(Default)]
+pub(super) struct CallChecks {
+    /// Every correction and repeat sent back, for the request record.
+    pub(super) corrections: Vec<Value>,
+    /// Corrections decided so far (capped at [`toolcheck::MAX_CORRECTIONS`]).
+    sent: usize,
+    seen: std::collections::HashSet<String>,
+    pub(super) repeats: usize,
+    /// A call needed a correction after the cap was reached.
+    pub(super) over_cap: bool,
+    pub(super) stopped: Option<StopReason>,
+}
+
+impl CallChecks {
+    /// Checks one call. Only offered file tools are checked for shape and repeats; a name that
+    /// is not a tool at all is corrected; everything else (`load_skill`, a known tool that was
+    /// not offered in this request, any call once no file tools were offered) goes on as usual.
+    pub(super) fn pre(
+        &mut self,
+        name: &str,
+        raw: &Value,
+        offered: &[String],
+        defs: &[Value],
+    ) -> Pre {
+        let file_tools_offered = offered
+            .iter()
+            .any(|o| dev_tools::TOOL_NAMES.contains(&o.as_str()));
+        if name == LOAD_SKILL || !file_tools_offered {
+            return Pre::Normal(parse_arguments(raw.clone()));
+        }
+        let is_offered = offered.iter().any(|o| o == name);
+        let check = if is_offered {
+            toolcheck::check_arguments(name, raw, defs)
+        } else if dev_tools::TOOL_NAMES.contains(&name) {
+            return Pre::Normal(parse_arguments(raw.clone()));
+        } else {
+            Check::Correct {
+                kind: "unknown_tool",
+                text: toolcheck::unknown_tool(name, defs, true),
+            }
+        };
+        match check {
+            Check::Correct { kind, text } => {
+                if self.sent >= toolcheck::MAX_CORRECTIONS {
+                    self.over_cap = true;
+                    return Pre::Normal(parse_arguments(raw.clone()));
+                }
+                self.sent += 1;
+                Pre::Correct { kind, text }
+            }
+            Check::Run(args) => {
+                if self.seen.insert(toolcheck::call_key(name, &args)) {
+                    Pre::Normal(args)
+                } else {
+                    self.repeats += 1;
+                    Pre::Repeat(toolcheck::repeat_text(name))
+                }
+            }
+        }
+    }
 }
 
 /// The request record's line for calls dropped by [`limit_tool_calls`].

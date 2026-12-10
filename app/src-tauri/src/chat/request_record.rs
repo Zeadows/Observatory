@@ -55,6 +55,9 @@ pub struct Round {
     /// S2b: the permission engine's decision for each tool call of this round (the rule that
     /// made it, the profile, the scope folders and the limits; never file contents).
     pub permissions: Vec<Value>,
+    /// H1: this request's thinking switch, in Developer mode (a tool profile may think on
+    /// some requests only). `None` elsewhere, so other records are unchanged.
+    pub think: Option<bool>,
 }
 
 impl Round {
@@ -88,6 +91,9 @@ impl Round {
             && let Some(o) = v.as_object_mut()
         {
             o.insert("permissions".into(), Value::Array(self.permissions.clone()));
+        }
+        if let (Some(think), Some(o)) = (self.think, v.as_object_mut()) {
+            o.insert("think".into(), Value::Bool(think));
         }
         v
     }
@@ -390,10 +396,21 @@ pub struct RequestRecord {
     pub summaries: Vec<Value>,
     /// S5: `{estimated, evaluated}` when the first request looked truncated.
     pub possible_truncation: Option<Value>,
+    /// H1 (Developer mode): the model's tool profile, every correction sent, the repeats
+    /// refused and why lookups stopped. `None` in chat mode, so those records are unchanged.
+    pub tools: Option<Value>,
 }
 
 impl RequestRecord {
     fn full_value(&self) -> Value {
+        let mut v = self.base_value();
+        if let (Some(tools), Some(o)) = (&self.tools, v.as_object_mut()) {
+            o.insert("tools".into(), tools.clone());
+        }
+        v
+    }
+
+    fn base_value(&self) -> Value {
         json!({
             "version": VERSION,
             "startedAt": self.started_at,

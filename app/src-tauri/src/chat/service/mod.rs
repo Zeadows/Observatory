@@ -362,7 +362,7 @@ impl ChatService {
         let (profile, _) = self.permissions.profile_for(chat, &setup.settings);
         setup.developer = profile.grants_capability(Capability::Read)
             && !setup.folders.is_empty()
-            && setup.details.tools;
+            && setup.can_call_tools();
         setup
     }
 
@@ -956,6 +956,7 @@ mod compact;
 /// Pin, export, delete all, and a reply's request bodies for "What was sent".
 mod extras;
 mod request;
+pub(crate) mod toolcheck;
 mod turn;
 
 #[cfg(test)]

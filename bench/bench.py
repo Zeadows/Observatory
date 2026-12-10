@@ -1,12 +1,13 @@
 """H0, the Observatory Bench: runs the bench suites through Observatory's real turn loop and
 through reference harnesses (OpenCode, Codex, Claude Code) on the same local models, and writes
-results as JSON plus a readable report under bench/results/<timestamp>/ (gitignored).
+results as JSON plus a readable report under <results>/<timestamp>/, where <results> is outside
+the repository (default S:/AI/Observatory/bench-results on Windows; see RESULTS below).
 
     python -I bench/bench.py models            # make the bench-* model tags (idempotent)
     python -I bench/bench.py verify-coding     # reference solutions pass, skeletons fail
     python -I bench/bench.py probe --harness opencode,codex,claude --model bench-qwen4:32k
     python -I bench/bench.py run --harness observatory --model bench-qwen4:32k --suite tool
-    python -I bench/bench.py report bench/results/<timestamp>
+    python -I bench/bench.py report <results>/<timestamp>
     python -I bench/compare.py <run A> <run B>
 
 Uses the real Ollama at 127.0.0.1:11434 and only runs when started by hand; never part of
@@ -38,7 +39,12 @@ HERE = pathlib.Path(os.environ.get("OBSERVATORY_BENCH_DIR") or pathlib.Path(__fi
 REPO = HERE.parent
 TASKS = HERE / "tasks"
 WORK = HERE / "work"
-RESULTS = HERE / "results"
+# Raw results live OUTSIDE the repository and every worktree (H1): removing a worktree once
+# destroyed the pilot's captures and transcripts. `OBSERVATORY_BENCH_RESULTS` or `--results`
+# choose another folder.
+DEFAULT_RESULTS = (pathlib.Path("S:/AI/Observatory/bench-results") if os.name == "nt"
+                   else pathlib.Path.home() / "observatory-bench-results")
+RESULTS = pathlib.Path(os.environ.get("OBSERVATORY_BENCH_RESULTS") or DEFAULT_RESULTS)
 POLYGLOT = HERE / "cache" / "polyglot-benchmark"
 SUPPORT = HERE / "support"
 OLLAMA = "http://127.0.0.1:11434"
@@ -1722,6 +1728,16 @@ def run_probe(harness_names, model, out_dir):
     write_report(out_dir)
 
 
+def warn_if_inside_repo(out_dir: pathlib.Path) -> None:
+    """Raw results inside the repository (or a worktree) are lost when it is cleaned up."""
+    try:
+        out_dir.resolve().relative_to(REPO.resolve())
+    except ValueError:
+        return
+    print(f"warning: {out_dir} is inside the repository; removing this checkout or worktree "
+          "deletes these results. Prefer --results outside it.", file=sys.stderr, flush=True)
+
+
 # -------------------------------------------------------------------------------------- main
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1735,6 +1751,8 @@ def main() -> int:
         p.add_argument("--harness", default="observatory")
         p.add_argument("--model", default="bench-qwen4:32k")
         p.add_argument("--out", help="results folder to create or continue (default: a new timestamp)")
+        p.add_argument("--results", help=f"where new timestamped result folders go (default {RESULTS}; "
+                                         "also OBSERVATORY_BENCH_RESULTS). Keep it outside the repository.")
         if name == "run":
             p.add_argument("--suite", default="tool,project,coding")
             p.add_argument("--coding-set", default="pilot")
@@ -1767,7 +1785,8 @@ def main() -> int:
     for m in models:
         if m not in BENCH_MODELS:
             sys.exit(f"{m} is not a bench model tag ({', '.join(BENCH_MODELS)}); harnesses may not pass num_ctx")
-    out_dir = pathlib.Path(a.out) if a.out else RESULTS / stamp()
+    out_dir = pathlib.Path(a.out) if a.out else pathlib.Path(a.results or RESULTS) / stamp()
+    warn_if_inside_repo(out_dir)
     try:
         if a.cmd == "probe":
             for m in models:

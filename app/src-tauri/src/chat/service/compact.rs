@@ -83,6 +83,7 @@ impl ChatService {
             &[],
             setup.developer,
             skills.can_offer_tool(),
+            0,
         )?;
         let mut estimate = self.estimate_of(&chat, &history, &request, &active, &setup, limits);
         // The draft's own part, and its files and images, on top of what the body measured.
