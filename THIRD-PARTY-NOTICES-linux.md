@@ -19,6 +19,8 @@ change (see `docs/RELEASING.md`).
 | Component | Version | Licence | Where |
 |---|---|---|---|
 | PDF.js (`pdfjs-dist`), Mozilla | 6.5.438 | Apache-2.0 (`app/ui/vendor/pdfjs/LICENSE`); its character maps (`cmaps/*.bcmap`) are Adobe's, BSD-3-Clause (`app/ui/vendor/pdfjs/cmaps/LICENSE`) | `app/ui/vendor/pdfjs/`: `pdf.min.mjs`, `pdf.worker.min.mjs` and `cmaps/`, copied unmodified from the npm package; used only to read the text of attached PDFs (`app/ui/js/chat/pdftext.js`) |
+| KaTeX (`katex`), Khan Academy and contributors | 0.19.1 | MIT (`app/ui/vendor/katex/LICENSE`) | `app/ui/vendor/katex/`: `katex.min.js` and the woff2 fonts copied unmodified from the npm package, and `katex.min.css` cut to the woff2 fonts (`SOURCE.txt` records the hashes); draws LaTeX maths in replies (`app/ui/js/chat/richtext.js`) |
+| Prism (`prismjs`), Lea Verou and contributors | 1.30.0 | MIT (`app/ui/vendor/prism/LICENSE`) | `app/ui/vendor/prism/`: `prism-core.min.js` and 25 language files copied unmodified from the npm package (`SOURCE.txt` lists them); colours code blocks in replies, in a worker (`app/ui/js/chat/prismworker.js`) |
 
 ## Rust crates compiled into the app
 
