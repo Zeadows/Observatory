@@ -122,7 +122,7 @@ test('Developer mode state, folders and the lookup limit', () => {
   assert.equal(lookupsValue('10'), 10);
   assert.equal(lookupsValue(' 50 '), 50);
   for (const bad of ['0', '51', '2.5', '', 'ten']) assert.equal(lookupsValue(bad), null, bad);
-  assert.equal(DEFAULT_MAX_LOOKUPS, 10);
+  assert.equal(DEFAULT_MAX_LOOKUPS, 20);
   assert.equal(baseName('C:\\Users\\me\\proj\\'), 'proj');
   assert.equal(sizeText(2048), '2 KiB');
   assert.equal(sizeText(undefined), '');

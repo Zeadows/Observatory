@@ -105,12 +105,12 @@ fn invalid_values_fall_back_like_local() {
         "{\n  \"enabled\": true,\n  \"off\": [],\n  \"offGroups\": []\n}"
     );
     for (n, want) in [
-        ("0", 10),
+        ("0", 20),
         ("1", 1),
         ("50", 50),
-        ("2.5", 10),
+        ("2.5", 20),
         ("12.0", 12),
-        ("-3", 10),
+        ("-3", 20),
     ] {
         let s = settings_from(&format!(r#"{{"maxLookups": {n}}}"#));
         assert_eq!(s.max_lookups(), want, "maxLookups {n}");

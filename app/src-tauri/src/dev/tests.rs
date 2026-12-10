@@ -683,9 +683,11 @@ fn a_tool_call_after_the_limit_is_told_to_answer_and_never_run() {
         1,
         "only one lookup ran"
     );
-    // LOCAL: round > maxLookups + 3 ends the loop.
+    // Medium caps all attempted calls at 20. The final request offers no reads either.
     let bodies = fake.chat_bodies();
-    assert_eq!(bodies.len(), 1 + 1 + 3 + 1);
+    assert_eq!(bodies.len(), 21);
+    assert_eq!(message["agent"]["stepsUsed"], 20);
+    assert_eq!(message["agent"]["stop"], "stepLimit");
     for b in &bodies[1..] {
         assert!(!offers_reads(b));
     }
