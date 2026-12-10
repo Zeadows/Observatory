@@ -103,7 +103,7 @@ pub const FAMILIES: [Family; 5] = [
         label: "Qwen 3 / 3.5",
         description: "Small Qwen models. They call tools well but drift without a plan, so they \
                       think on their first step only, get a reminder that only the listed \
-                      read-only tools exist, and have 8 lookups per reply.",
+                      tools exist, and have 8 lookups per reply.",
         thinking: Thinking::Plan,
         budget: 8,
         notes: &["Call only the tools listed here; there are no others."],

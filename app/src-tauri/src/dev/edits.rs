@@ -593,9 +593,17 @@ fn plan_edit(folders: &[String], args: &Map<String, Value>) -> Result<Plan, Stri
     let mut done = if edited.count > 1 {
         format!("Edited {shown}: replaced {} places.", edited.count)
     } else {
+        let lines = |n: usize| {
+            if n == 1 {
+                "1 line".to_owned()
+            } else {
+                format!("{n} lines")
+            }
+        };
         format!(
-            "Edited {shown} at line {where_}: {} lines removed, {} added.",
-            d.removed, d.added
+            "Edited {shown} at line {where_}: {} removed, {} added.",
+            lines(d.removed),
+            lines(d.added)
         )
     };
     let note = edited

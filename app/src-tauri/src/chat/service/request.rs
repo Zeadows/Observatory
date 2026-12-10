@@ -244,7 +244,8 @@ pub fn developer_lines(setup: &Setup) -> String {
             crate::dev::edits::MAX_CHANGES_PER_REPLY
         ));
         lines.push(
-            "Changing: read a file before you change it. edit_file replaces old_text, copied \
+            "Changing: read a file (and its tests, if any) before you change it. edit_file \
+             replaces old_text, copied \
              exactly from the file with its spaces, by new_text; include just enough lines to \
              match once. write_file is for new files. The user may have to approve each change; \
              if one is refused, don't repeat it."

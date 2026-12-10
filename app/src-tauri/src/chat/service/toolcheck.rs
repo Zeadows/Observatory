@@ -56,6 +56,19 @@ const CHANGE_WORDS: [&str; 22] = [
     "powershell",
 ];
 
+/// H2: words in tool names that mean running something (no tool here runs anything).
+const RUN_WORDS: [&str; 9] = [
+    "run",
+    "exec",
+    "shell",
+    "bash",
+    "command",
+    "terminal",
+    "powershell",
+    "pytest",
+    "python",
+];
+
 /// Common names for the tools we do have, and which of ours does that job (a write tool is only
 /// suggested when it was offered).
 const ALIASES: [(&str, &str); 28] = [
@@ -165,6 +178,13 @@ pub fn unknown_tool(name: &str, defs: &[Value], read_only: bool) -> String {
             "No tool named {shown}: in this mode you can only read files (available: {available}). \
              Nothing can be written, edited or run, so answer with what you found and, if a change \
              is needed, say exactly what to change and where."
+        );
+    }
+    // H2: files can be changed, but nothing can be run (no tests, no commands).
+    if !read_only && RUN_WORDS.iter().any(|w| lower.contains(w)) {
+        return format!(
+            "No tool named {shown}: commands and tests can't be run here (available: {available}). \
+             Check your change by reading the file again, then answer and say how to test it."
         );
     }
     let guess = ALIASES
