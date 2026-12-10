@@ -370,8 +370,16 @@ impl ChatService {
         setup.developer = profile.grants_capability(Capability::Read)
             && !setup.folders.is_empty()
             && setup.can_call_tools();
+        setup.permission_mode = self.permissions.mode_for(chat, &setup.settings);
+        use crate::dev::effort::Effort;
+        let settings = &setup.settings;
+        setup.agent =
+            Effort::for_chat(settings, chat).bundle(settings, &setup.details.name, &setup.tools);
+        setup.max_lookups = setup.agent.lookups;
         // H2: the write tools only with Developer mode on and a profile that grants Write.
-        setup.edits = setup.developer && profile.grants_capability(Capability::Write);
+        setup.edits = setup.developer
+            && profile.grants_capability(Capability::Write)
+            && setup.permission_mode != crate::permissions::mode::Mode::Plan;
         setup
     }
 
@@ -756,6 +764,7 @@ impl ChatService {
         if chat_id.is_none() {
             // The profile chosen before the chat existed becomes this chat's own.
             self.permissions.adopt_next_chat(chat.id());
+            self.permissions.adopt_mode(&self.settings, chat.id())?;
         }
         let mut metas = Vec::with_capacity(files.len());
         let mut marked = Vec::with_capacity(files.len());
@@ -958,6 +967,7 @@ impl ChatService {
 }
 
 /// "Ask before each lookup" (Developer mode): the wait for Allow or Deny.
+mod agent;
 mod ask;
 mod changes;
 mod checks;

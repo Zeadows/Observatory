@@ -375,3 +375,29 @@ pub(super) fn validate(plan: &Plan) -> Result<(), &'static str> {
     }
     Ok(())
 }
+
+pub(super) fn auto_ask(program: &str, args: &[String]) -> bool {
+    let first = args.first().map(String::as_str);
+    match program {
+        "curl" | "wget" | "winget" | "choco" | "apt" | "apt-get" | "dnf" | "yum" | "pacman"
+        | "zypper" | "msiexec" | "npx" | "bunx" | "rm" | "rmdir" | "rd" | "del" | "erase"
+        | "robocopy" | "rsync" | "find" | "invoke-webrequest" | "invoke-restmethod" => true,
+        "cargo" => matches!(first, Some("install" | "fetch" | "update")),
+        "npm" | "pnpm" | "yarn" => !matches!(
+            args.iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice(),
+            ["test"] | ["run", "test" | "build"]
+        ),
+        "git" => args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "clone" | "push" | "fetch" | "pull" | "clean" | "submodule"
+            )
+        }),
+        p if p.starts_with("pip") => args.iter().any(|arg| arg == "install"),
+        p if p.starts_with("python") => args.iter().any(|arg| arg == "pip"),
+        _ => false,
+    }
+}

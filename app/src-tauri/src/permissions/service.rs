@@ -8,12 +8,15 @@
 
 use super::confirm::RaiseAction;
 use super::engine::{PermissionEngine, default_profile, mode_for, profiles_json};
+use super::mode::{self, Mode};
 use super::model::{Capability, EDIT_APPROVAL_KEY, EditApproval, ProfileId, Scope};
 use super::rules::{self, SavedRule, rules_json};
 use crate::chat::service::ChatService;
 use crate::dev::policy::check_folder_to_allow;
 use crate::settings::service::{body_object, only_keys, public_with_refused};
-use observatory_chats::{ASK_BEFORE_LOOKUP, Settings, SettingsStore, is_valid_chat_id, now_iso};
+use observatory_chats::{
+    ASK_BEFORE_LOOKUP, JsonValue, Settings, SettingsStore, is_valid_chat_id, now_iso,
+};
 use serde_json::{Value, json};
 
 fn store_error(e: observatory_chats::ChatError) -> String {
@@ -56,10 +59,14 @@ pub fn state_json(engine: &PermissionEngine, chat: Option<&str>, settings: &Sett
         .collect();
     json!({
         "profiles": profiles_json(),
+        "permissionModes": Mode::list(),
+        "defaultPermissionMode": Mode::default_for(settings).id(),
+        "trustedTestProjects": mode::trusted_projects(settings),
         "defaultProfile": default_profile(settings).id(),
         "chat": {
             "id": chat,
             "profile": profile.id(),
+            "permissionMode": engine.mode_for(chat, settings).id(),
             "source": source,
             "approvals": approvals,
         },
@@ -424,4 +431,63 @@ pub fn set_command_rules(
         }
         _ => Err("Change one command approval at a time.".into()),
     }
+}
+
+pub fn set_mode(
+    svc: &ChatService,
+    chat: Option<&str>,
+    id: &str,
+    default: bool,
+) -> Result<Value, String> {
+    check_chat(chat)?;
+    let mode = Mode::parse(id).ok_or("Choose a known permission mode.")?;
+    if default && mode == Mode::Bypass {
+        return Err("Bypass permissions is only available for one chat.".into());
+    }
+    let engine = svc.permissions();
+    let store = svc.settings_store();
+    let settings = store.get().map_err(store_error)?;
+    let current = if default {
+        Mode::default_for(&settings)
+    } else {
+        engine.mode_for(chat, &settings)
+    };
+    let save = || {
+        if default {
+            store
+                .update(|s| s.set(mode::MODE_KEY, mode.id()))
+                .map_err(store_error)?;
+        } else {
+            if let Some(chat) = chat {
+                store
+                    .update(|s| mode.save_chat(s, chat))
+                    .map_err(store_error)?;
+            }
+            engine.apply_mode(chat, mode);
+        }
+        state(svc, chat)
+    };
+    if mode == Mode::Bypass || mode != current && matches!(mode, Mode::AcceptEdits | Mode::Auto) {
+        engine.raise(
+            &RaiseAction::PermissionMode {
+                chat: chat.map(str::to_owned),
+                to: mode,
+            },
+            save,
+        )
+    } else {
+        save()
+    }
+}
+
+pub fn revoke_test_trust(svc: &ChatService, project: &str) -> Result<Value, String> {
+    svc.settings_store()
+        .update(|s| {
+            let mut projects = mode::trusted_projects(s);
+            let key = crate::dev::policy::key(std::path::Path::new(project));
+            projects.retain(|p| crate::dev::policy::key(std::path::Path::new(p)) != key);
+            s.set(mode::TRUST_KEY, JsonValue::from(json!(projects)));
+        })
+        .map_err(store_error)?;
+    state(svc, None)
 }

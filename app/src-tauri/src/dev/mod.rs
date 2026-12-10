@@ -7,6 +7,7 @@ pub mod checkpoints;
 pub mod commands;
 pub mod diff;
 pub mod edits;
+pub mod effort;
 pub mod fsops;
 pub mod model_profiles;
 pub mod policy;

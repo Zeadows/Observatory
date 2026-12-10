@@ -90,6 +90,8 @@ pub fn card_defaults(details: &ModelDetails) -> Map<String, Value> {
 /// What one reply runs with: LOCAL's `resolveModel` result.
 #[derive(Clone, Debug)]
 pub struct Setup {
+    pub agent: crate::dev::effort::Bundle,
+    pub permission_mode: crate::permissions::mode::Mode,
     pub details: ModelDetails,
     /// The owner's own instructions, trimmed (LOCAL's `composeSystemPrompt` in chat mode).
     pub system_prompt: String,
@@ -127,10 +129,10 @@ impl Setup {
     /// whose own Thinking switch is on, keep that switch; in Developer mode the tool profile
     /// decides the rest (off, on, or the first request only).
     pub fn think_at(&self, round: usize) -> bool {
-        if self.think || !self.developer {
+        if !self.developer {
             return self.think;
         }
-        self.tools.thinking.thinks_at(round)
+        self.agent.thinks(round, false, false)
     }
 }
 
@@ -161,7 +163,14 @@ pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
             .and_then(|p| p.get(TOOLS_KEY)),
         settings.max_lookups(),
     );
+    let agent = crate::dev::effort::Effort::for_chat(settings, None).bundle(
+        settings,
+        &details.name,
+        &tools,
+    );
     Setup {
+        agent,
+        permission_mode: crate::permissions::mode::Mode::default_for(settings),
         developer: settings.mode() == "developer"
             && !folders.is_empty()
             && details.tools
@@ -583,6 +592,8 @@ impl SettingsService {
                 "theme",
                 "systemPrompt",
                 "showReasoning",
+                crate::dev::effort::DEFAULT_KEY,
+                crate::dev::effort::DETAIL_KEY,
                 "model",
                 "mode",
                 "maxLookups",
@@ -604,6 +615,21 @@ impl SettingsService {
             ],
         )?;
         let mut changes: Vec<(&str, JsonValue)> = Vec::new();
+        for (key, allowed) in [
+            (
+                crate::dev::effort::DEFAULT_KEY,
+                &["low", "medium", "high"][..],
+            ),
+            (
+                crate::dev::effort::DETAIL_KEY,
+                &crate::dev::effort::DETAILS[..],
+            ),
+        ] {
+            if let Some(v) = body.get(key) {
+                one_of(v, allowed, key)?;
+                changes.push((key, v.clone().into()));
+            }
+        }
         for (key, label, example) in FOLDER_SETTINGS {
             if let Some(v) = body.get(key) {
                 changes.push((key, folder_change(v, label, example)?));

@@ -40,6 +40,7 @@
 //! persisted, as `mode` in `settings.json` (see [`default_profile`]).
 
 use super::confirm::{Confirmation, Confirmer, RaiseAction};
+use super::mode::Mode;
 use super::model::{Capability, Decision, EditApproval, ProfileId, Scope, ToolClass, classify};
 use super::rules::{SavedRule, saved_rules};
 use crate::dev::policy::{Place, resolve_allowed, resolve_place, usable_folders};
@@ -96,6 +97,7 @@ pub struct PolicyState {
     pub approvals: Vec<Approval>,
     /// H2: how changes are approved.
     pub edit_approval: EditApproval,
+    pub mode: Mode,
 }
 
 impl PolicyState {
@@ -325,6 +327,14 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
             Some(cap),
         );
     }
+    if state.mode == Mode::Plan && cap == Capability::Write {
+        return verdict(
+            Decision::Deny,
+            "planReadOnly",
+            "Plan mode does not change files.".into(),
+            Some(cap),
+        );
+    }
     if let Some(r) = state
         .rules
         .iter()
@@ -398,22 +408,77 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
     )
 }
 
-/// Only the explicit project allow-list can answer the default command ask.
+/// Apply command-specific rules after resolving the launcher and checking the floor.
 pub fn command_verdict(
     mut verdict: Verdict,
     plan: &crate::dev::commands::Plan,
     settings: &Settings,
+    mode: Mode,
 ) -> Verdict {
-    if verdict.rule == "askCommand"
-        && crate::dev::commands::rules(settings)
-            .iter()
-            .any(|r| r.matches(plan))
-    {
-        verdict.decision = Decision::Allow;
-        verdict.rule = "commandAllowList";
-        verdict.reason =
-            "The project command allow-list covers this program and argument prefix.".into();
+    if verdict.decision == Decision::Deny {
+        return verdict;
     }
+    let (decision, rule, reason) = if mode == Mode::Plan {
+        (
+            Decision::Deny,
+            "planReadOnly",
+            "Plan mode uses structured read-only tools.",
+        )
+    } else if verdict.rule == "savedAsk" {
+        return verdict;
+    } else if mode == Mode::Bypass {
+        (
+            Decision::Allow,
+            "bypass",
+            "Bypass allows this command after safety checks.",
+        )
+    } else if plan.requires_approval() {
+        (
+            Decision::Ask,
+            "inlineApproval",
+            "Inline code or a shell needs approval for this call.",
+        )
+    } else if mode == Mode::Auto && plan.auto_ask() {
+        (
+            Decision::Ask,
+            "autoAsk",
+            "Auto asks before installs, transfers, and potentially broad changes.",
+        )
+    } else if mode == Mode::Auto && plan.project_check() {
+        if super::mode::project_is_trusted(settings, &plan.place.root) {
+            (
+                Decision::Allow,
+                "trustedProject",
+                "Auto allows this test or build in a project you trust.",
+            )
+        } else {
+            (
+                Decision::Ask,
+                "trustProject",
+                "Trust this project to run its tests and builds?",
+            )
+        }
+    } else if crate::dev::commands::rules(settings)
+        .iter()
+        .any(|r| r.matches(plan))
+    {
+        (
+            Decision::Allow,
+            "commandAllowList",
+            "The project command allow-list covers this program and argument prefix.",
+        )
+    } else if mode == Mode::Auto {
+        (
+            Decision::Ask,
+            "autoAsk",
+            "Auto asks because no automatic rule covers this command.",
+        )
+    } else {
+        return verdict;
+    };
+    verdict.decision = decision;
+    verdict.rule = rule;
+    verdict.reason = reason.into();
     verdict
 }
 
@@ -425,6 +490,17 @@ fn change_verdict(
     verdict: impl Fn(Decision, &'static str, String, Option<Capability>) -> Verdict,
 ) -> Verdict {
     let cap = Some(Capability::Write);
+    if matches!(state.mode, Mode::AcceptEdits | Mode::Auto | Mode::Bypass) {
+        return verdict(
+            Decision::Allow,
+            "modeEdit",
+            format!(
+                "{} allows a checkpointed change within the workspace.",
+                state.mode.label()
+            ),
+            cap,
+        );
+    }
     if crate::dev::edits::always_confirmed(call.tool) || call.overwrite {
         return verdict(
             Decision::Ask,
@@ -480,6 +556,8 @@ struct Session {
     chats: HashMap<String, ProfileId>,
     /// The profile chosen for the next new chat (before it has an id).
     next_chat: Option<ProfileId>,
+    next_mode: Option<Mode>,
+    bypass: std::collections::HashSet<String>,
     approvals: Vec<Approval>,
     /// Issued raise tokens: id → the action binding they were issued for.
     tokens: HashMap<u64, String>,
@@ -557,6 +635,48 @@ impl PermissionEngine {
         }
     }
 
+    pub fn mode_for(&self, chat: Option<&str>, settings: &Settings) -> Mode {
+        let session = self.lock();
+        match chat {
+            Some(id) if session.bypass.contains(id) => Mode::Bypass,
+            Some(id) => Mode::for_chat(settings, id),
+            None => session
+                .next_mode
+                .unwrap_or_else(|| Mode::default_for(settings)),
+        }
+    }
+
+    pub(super) fn apply_mode(&self, chat: Option<&str>, mode: Mode) {
+        let mut session = self.lock();
+        match chat {
+            Some(id) if mode == Mode::Bypass => {
+                session.bypass.insert(id.to_owned());
+            }
+            Some(id) => {
+                session.bypass.remove(id);
+            }
+            None => session.next_mode = Some(mode),
+        }
+    }
+
+    pub fn take_next_mode(&self) -> Option<Mode> {
+        self.lock().next_mode.take()
+    }
+
+    pub fn adopt_mode(
+        &self,
+        store: &observatory_chats::SettingsStore,
+        id: &str,
+    ) -> Result<(), String> {
+        if let Some(mode) = self.take_next_mode() {
+            store
+                .update(|s| mode.save_chat(s, id))
+                .map_err(|e| e.to_string())?;
+            self.apply_mode(Some(id), mode);
+        }
+        Ok(())
+    }
+
     /// The state a decision for `chat` uses, from `settings` as read now. Without settings
     /// (the file could not be read) everything is denied.
     pub fn state_for(&self, chat: Option<&str>, settings: Option<&Settings>) -> PolicyState {
@@ -585,7 +705,11 @@ impl PermissionEngine {
             ask_first: settings.ask_before_lookup(),
             rules: saved_rules(settings),
             approvals,
-            edit_approval: EditApproval::from_settings(settings),
+            mode: self.mode_for(chat, settings),
+            edit_approval: match EditApproval::from_settings(settings) {
+                EditApproval::OncePerTask => EditApproval::OncePerTask,
+                _ => EditApproval::AskEach,
+            },
         }
     }
 
@@ -637,6 +761,7 @@ impl PermissionEngine {
     pub fn forget_chat(&self, id: &str) {
         let mut s = self.lock();
         s.chats.remove(id);
+        s.bypass.remove(id);
         s.approvals.retain(|a| a.chat != id);
     }
 
@@ -644,6 +769,7 @@ impl PermissionEngine {
     pub fn forget_all_chats(&self) {
         let mut s = self.lock();
         s.chats.clear();
+        s.bypass.clear();
         s.approvals.clear();
     }
 

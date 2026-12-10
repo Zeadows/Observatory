@@ -122,30 +122,30 @@ fn command_rules_are_distinct_from_lookup_approvals_and_match_whole_arguments() 
     assert_eq!(evaluate(&state, &call).rule, "askCommand");
     settings.set(RULES, JsonValue::from(json!([rule])));
     assert_eq!(
-        command_verdict(evaluate(&state, &call), &plan, &settings).rule,
+        command_verdict(evaluate(&state, &call), &plan, &settings, state.mode).rule,
         "commandAllowList"
     );
     plan.args[0] = "test-other".into();
     assert_eq!(
-        command_verdict(evaluate(&state, &call), &plan, &settings).decision,
+        command_verdict(evaluate(&state, &call), &plan, &settings, state.mode).decision,
         Decision::Ask
     );
     plan.args[0] = "test".into();
     let other = temp();
     let old_root = std::mem::replace(&mut plan.place.root, other.0.clone());
     assert_eq!(
-        command_verdict(evaluate(&state, &call), &plan, &settings).decision,
+        command_verdict(evaluate(&state, &call), &plan, &settings, state.mode).decision,
         Decision::Ask
     );
     plan.place.root = old_root;
     state.rules[0].effect = Decision::Ask;
     assert_eq!(
-        command_verdict(evaluate(&state, &call), &plan, &settings).rule,
+        command_verdict(evaluate(&state, &call), &plan, &settings, state.mode).rule,
         "savedAsk"
     );
     state.rules[0].effect = Decision::Deny;
     assert_eq!(
-        command_verdict(evaluate(&state, &call), &plan, &settings).rule,
+        command_verdict(evaluate(&state, &call), &plan, &settings, state.mode).rule,
         "savedDeny"
     );
     let limited = CallFacts {

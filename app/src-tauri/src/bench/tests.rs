@@ -66,6 +66,8 @@ fn task(prompt: &str, timeout: Duration) -> Task {
         timeout,
         max_lookups: None,
         tools: None,
+        effort: Default::default(),
+        mode: Default::default(),
         ollama_port: None,
     };
     Task {

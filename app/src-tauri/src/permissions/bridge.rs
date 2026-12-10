@@ -103,3 +103,30 @@ pub async fn permission_command_rules(
     )
     .await
 }
+
+#[tauri::command]
+pub async fn permission_set_mode(
+    state: State<'_, ChatState>,
+    chat_id: Option<String>,
+    mode: String,
+    default: bool,
+) -> Result<Value, String> {
+    off_main(state.service(), "permission_set_mode", TASK, move |s| {
+        service::set_mode(&s, chat_id.as_deref(), &mode, default)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn permission_revoke_test_trust(
+    state: State<'_, ChatState>,
+    project: String,
+) -> Result<Value, String> {
+    off_main(
+        state.service(),
+        "permission_revoke_test_trust",
+        TASK,
+        move |s| service::revoke_test_trust(&s, &project),
+    )
+    .await
+}

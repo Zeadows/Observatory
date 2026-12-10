@@ -58,6 +58,7 @@ pub struct Round {
     /// H1: this request's thinking switch, in Developer mode (a tool profile may think on
     /// some requests only). `None` elsewhere, so other records are unchanged.
     pub think: Option<bool>,
+    pub think_level: Option<String>,
 }
 
 impl Round {
@@ -91,6 +92,9 @@ impl Round {
             && let Some(o) = v.as_object_mut()
         {
             o.insert("permissions".into(), Value::Array(self.permissions.clone()));
+        }
+        if let Some(level) = &self.think_level {
+            v["think"] = json!(level);
         }
         if let (Some(think), Some(o)) = (self.think, v.as_object_mut()) {
             o.insert("think".into(), Value::Bool(think));
@@ -401,6 +405,7 @@ pub struct RequestRecord {
     pub tools: Option<Value>,
     /// H3: capped command output and the command details shown on the reply.
     pub commands: Vec<Value>,
+    pub agent: Option<Value>,
 }
 
 impl RequestRecord {
@@ -408,6 +413,9 @@ impl RequestRecord {
         let mut v = self.base_value();
         if let (Some(tools), Some(o)) = (&self.tools, v.as_object_mut()) {
             o.insert("tools".into(), tools.clone());
+        }
+        if let Some(agent) = &self.agent {
+            v["agent"] = agent.clone();
         }
         if !self.commands.is_empty() {
             v["commands"] = json!(self.commands);

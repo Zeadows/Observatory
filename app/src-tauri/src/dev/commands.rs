@@ -21,7 +21,7 @@ pub const MAX_RULES: usize = 40;
 pub const LIMIT_FIELDS: [(&str, u64, u64); 3] = [
     ("seconds", 120, 300),
     ("outputBytes", 8192, 10240),
-    ("perReply", 5, 8),
+    ("perReply", 5, 20),
 ];
 
 pub fn limits(value: Option<&Value>) -> Value {
@@ -245,6 +245,86 @@ impl Plan {
         };
         safety::validate(&plan)?;
         Ok(plan)
+    }
+
+    pub fn requires_approval(&self) -> bool {
+        [&self.executable, &self.target, Path::new(&self.program)]
+            .into_iter()
+            .any(|path| safety::needs_inline_approval(path, &self.args))
+    }
+
+    /// Exact offline project tasks. A workspace executable never inherits this trust.
+    pub fn project_check(&self) -> bool {
+        if !self.trusted_launcher() {
+            return false;
+        }
+        let args: Vec<_> = self.args.iter().map(String::as_str).collect();
+        match (safety::name(&self.executable).as_str(), args.as_slice()) {
+            ("cargo", ["test" | "build", "--offline"])
+            | ("cargo", ["test" | "build", "--locked", "--offline"])
+            | ("npm" | "pnpm" | "yarn", ["test"] | ["run", "test" | "build"])
+            | ("pytest", [])
+            | ("node", ["--test"])
+            | ("go", ["test" | "build"] | ["test" | "build", "./..."])
+            | ("dotnet", ["test" | "build", "--no-restore"])
+            | ("gradle", ["--offline", "test" | "build"])
+            | ("mvn", ["-o", "test" | "package"])
+            | ("make", ["test" | "build"]) => true,
+            (program, ["-m", "pytest" | "unittest", ..]) if program.starts_with("python") => {
+                matches!(
+                    args.as_slice(),
+                    ["-m", "pytest"]
+                        | ["-m", "pytest", "-q"]
+                        | ["-m", "pytest", "-q", "-p", "no:cacheprovider"]
+                        | ["-m", "unittest", "discover", "-s", "tests"]
+                )
+            }
+            _ => false,
+        }
+    }
+
+    fn trusted_launcher(&self) -> bool {
+        let paths = [&self.executable, &self.target];
+        if paths
+            .iter()
+            .any(|path| policy::is_within(path, &self.place.root))
+        {
+            return false;
+        }
+        let mut roots: Vec<PathBuf> = Vec::new();
+        #[cfg(windows)]
+        for var in [
+            "SystemRoot",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+        ] {
+            roots.extend(std::env::var_os(var).map(PathBuf::from));
+        }
+        #[cfg(windows)]
+        if let Some(path) = std::env::var_os("LOCALAPPDATA") {
+            roots.push(PathBuf::from(path).join("Programs").join("Python"));
+        }
+        #[cfg(not(windows))]
+        roots.extend(["/usr/bin", "/usr/local/bin", "/bin"].map(PathBuf::from));
+        if safety::name(&self.executable) == "cargo" {
+            if let Some(path) = std::env::var_os("CARGO_HOME") {
+                roots.push(PathBuf::from(path).join("bin"));
+            }
+            let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+            if let Some(path) = std::env::var_os(home_var) {
+                roots.push(PathBuf::from(path).join(".cargo").join("bin"));
+            }
+        }
+        let roots: Vec<_> = roots.iter().filter_map(|p| p.canonicalize().ok()).collect();
+        paths
+            .iter()
+            .all(|path| roots.iter().any(|root| policy::is_within(path, root)))
+    }
+
+    pub fn auto_ask(&self) -> bool {
+        safety::auto_ask(&safety::name(&self.executable), &self.args)
+            || safety::auto_ask(&safety::name(&self.target), &self.args)
     }
 
     pub fn details(&self) -> Value {

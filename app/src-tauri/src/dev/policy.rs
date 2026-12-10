@@ -89,7 +89,7 @@ fn root_len(s: &str) -> usize {
 }
 
 /// The comparison key: Windows paths compare without case. Linux names keep their case.
-pub(super) fn key(p: &Path) -> String {
+pub(crate) fn key(p: &Path) -> String {
     let s = norm(p).to_string_lossy().into_owned();
     if cfg!(windows) {
         s.replace('/', "\\").to_lowercase()

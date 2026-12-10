@@ -19,13 +19,16 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 /// The settings keys that carry permissions.
-pub const KEYS: [&str; 6] = [
+pub const KEYS: [&str; 9] = [
     "mode",
     "allowedFolders",
     "askBeforeLookup",
     RULES_KEY,
     EDIT_APPROVAL_KEY,
     crate::dev::commands::RULES,
+    super::mode::MODE_KEY,
+    super::mode::CHAT_MODES_KEY,
+    super::mode::TRUST_KEY,
 ];
 
 /// S8b: "Allow an unsigned Ollama" lives inside `localAi` (with switches that are not
@@ -115,6 +118,29 @@ pub fn diff(now: &Settings, then: &Settings) -> Diff {
         (true, false) => d.raises.push("Ask before each lookup: on → off".to_owned()),
         (false, true) => d.lowers.push("Ask before each lookup: off → on".to_owned()),
         _ => {}
+    }
+    use super::mode::{self, Mode};
+    let (from, to) = (Mode::default_for(now), Mode::default_for(then));
+    if from != to {
+        let text = format!("Default permission mode: {} ? {}", from.label(), to.label());
+        if to == Mode::Plan || from != Mode::Plan && to == Mode::Manual {
+            d.lowers.push(text);
+        } else {
+            d.raises.push(text);
+        }
+    }
+    if now.get(mode::CHAT_MODES_KEY) != then.get(mode::CHAT_MODES_KEY) {
+        d.raises.push("Restore per-chat permission choices.".into());
+    }
+    let trusted = mode::trusted_projects(now);
+    let restored = mode::trusted_projects(then);
+    for project in restored.iter().filter(|p| !trusted.contains(p)) {
+        d.raises
+            .push(format!("Trust tests and builds in {project}"));
+    }
+    for project in trusted.iter().filter(|p| !restored.contains(p)) {
+        d.lowers
+            .push(format!("Revoke test and build trust in {project}"));
     }
     // H2: how file changes are approved.
     let (ea, eb) = (

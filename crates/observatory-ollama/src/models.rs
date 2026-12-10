@@ -203,7 +203,7 @@ impl OllamaClient {
             .and_then(|arch| info.get(format!("{arch}.context_length")))
             .and_then(Value::as_u64)
             .filter(|n| *n > 0);
-        let capabilities: Vec<String> = list_of(&v, "capabilities")
+        let mut capabilities: Vec<String> = list_of(&v, "capabilities")
             .iter()
             .filter_map(|c| c.as_str().map(str::to_owned))
             .collect();
@@ -215,6 +215,17 @@ impl OllamaClient {
             .filter(|n| *n >= 1.0 && n.fract() == 0.0)
             .map(|n| n as u64);
         let details = v.get("details").unwrap_or(&Value::Null);
+        if v.get("thinking_levels")
+            .and_then(Value::as_array)
+            .is_some_and(|levels| {
+                ["low", "medium", "high"]
+                    .iter()
+                    .all(|level| levels.iter().any(|v| v.as_str() == Some(*level)))
+            })
+            && !capabilities.iter().any(|c| c == "thinking_levels")
+        {
+            capabilities.push("thinking_levels".into());
+        }
         let has = |c: &str| capabilities.iter().any(|x| x == c);
         Ok(ModelDetails {
             name: name.to_owned(),

@@ -56,7 +56,7 @@ impl ChatService {
                     verdict.rule = "workspaceChanged";
                     verdict.reason = "The working folder changed while this command waited.".into();
                 } else if let Some(settings) = settings {
-                    verdict = command_verdict(verdict, plan, &settings);
+                    verdict = command_verdict(verdict, plan, &settings, state.mode);
                 }
             }
             (verdict, state.workspace)
@@ -93,7 +93,12 @@ impl ChatService {
                     folders: verdict.scope.clone(),
                     rule: verdict.rule.into(),
                 };
-                let still_allowed = || decide(Some(&plan)).0.decision != Decision::Deny;
+                let still_allowed = || {
+                    let fresh = decide(Some(&plan)).0;
+                    fresh.decision != Decision::Deny
+                        && (scope.rule != "trustProject"
+                            || matches!(fresh.rule, "trustProject" | "trustedProject"))
+                };
                 match self.ask_lookup(
                     chat,
                     &id,
@@ -105,6 +110,35 @@ impl ChatService {
                     sink,
                     &still_allowed,
                 ) {
+                    Ok(ask::Answer::TrustProject)
+                        if scope.rule == "trustProject"
+                            && still_allowed()
+                            && !cancel.is_cancelled() =>
+                    {
+                        let project = plan.place.root.to_string_lossy().into_owned();
+                        if let Err(error) = self.settings.update(|s| {
+                            use crate::permissions::mode::{self, Mode};
+                            if self.permissions.mode_for(Some(chat), s) != Mode::Auto
+                                || !self
+                                    .permissions
+                                    .state_for(Some(chat), Some(s))
+                                    .workspace
+                                    .contains(&project)
+                            {
+                                return;
+                            }
+                            let mut projects = mode::trusted_projects(s);
+                            if !mode::project_is_trusted(s, &plan.place.root) {
+                                projects.push(project);
+                                s.set(mode::TRUST_KEY, JsonValue::from(json!(projects)));
+                            }
+                        }) {
+                            verdict.decision = Decision::Deny;
+                            verdict.reason = format!("Could not save project trust: {error}");
+                            break 'result ("refused", format!("Refused: {}", verdict.reason));
+                        }
+                        answer = Some("trustProject");
+                    }
                     Ok(ask::Answer::Once) => answer = Some("once"),
                     Ok(_) => {
                         verdict.decision = Decision::Deny;
@@ -183,6 +217,10 @@ impl ChatService {
                 .and_then(|c| c.get("exitCode"))
                 .and_then(JsonValue::as_u64)
                 == Some(0),
+        );
+        lookup.insert(
+            "permission",
+            JsonValue::from(crate::permissions::engine::verdict_json(&verdict, &[])),
         );
         lookup.insert("output", model.as_str());
         sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));

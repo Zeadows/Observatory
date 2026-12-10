@@ -45,6 +45,10 @@ pub enum RaiseAction {
     StopAsking,
     /// H2: ask less before the model changes files.
     EditApproval { to: EditApproval },
+    PermissionMode {
+        chat: Option<String>,
+        to: super::mode::Mode,
+    },
     /// S8b: let Local AI On start an `ollama.exe` that has no signature (a build of one's own).
     AllowUnsignedOllama,
     /// Take permission settings from a backup being restored that are broader than the
@@ -456,6 +460,25 @@ impl RaiseAction {
                     "In chats using Coding, the model will read files in your workspace folders without asking you first. Each lookup still shows on the reply. {ONLY_IF_YOU}"
                 ),
                 "Stop asking".to_owned(),
+            ),
+            Self::PermissionMode { chat, to } => (
+                format!("Use {}?", to.label()),
+                if *to == super::mode::Mode::Bypass {
+                    format!(
+                        "Enable Bypass permissions for {}. Commands run without asking and can reach files outside your workspace and access the network. Bypass ends when Observatory restarts.",
+                        if chat.is_some() {
+                            "this chat"
+                        } else {
+                            "the next chat"
+                        }
+                    )
+                } else {
+                    format!(
+                        "{} can apply undoable changes without asking. Saved denies and the command safety floor still apply.",
+                        to.label()
+                    )
+                },
+                format!("Use {}", to.label()),
             ),
             Self::EditApproval { to } => (
                 format!("{}?", to.label()),

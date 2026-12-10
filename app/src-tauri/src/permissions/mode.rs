@@ -1,0 +1,129 @@
+use observatory_chats::{JsonObject, JsonValue, Settings};
+use serde_json::{Value, json};
+use std::path::Path;
+
+pub const MODE_KEY: &str = "permissionMode";
+pub const CHAT_MODES_KEY: &str = "chatPermissionModes";
+pub const TRUST_KEY: &str = "trustedTestProjects";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Manual,
+    AcceptEdits,
+    Plan,
+    Auto,
+    Bypass,
+}
+
+impl Mode {
+    const ALL: [Self; 5] = [
+        Self::Manual,
+        Self::AcceptEdits,
+        Self::Plan,
+        Self::Auto,
+        Self::Bypass,
+    ];
+
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.id() == id)
+    }
+
+    fn stored(value: Option<&JsonValue>) -> Option<Self> {
+        value
+            .and_then(JsonValue::as_str)
+            .and_then(Self::parse)
+            .filter(|m| *m != Self::Bypass)
+    }
+
+    pub fn default_for(settings: &Settings) -> Self {
+        Self::stored(settings.get(MODE_KEY)).unwrap_or_else(|| {
+            use super::model::EditApproval;
+            if settings.get(MODE_KEY).is_none()
+                && EditApproval::from_settings(settings) == EditApproval::AllowInFolder
+            {
+                Self::AcceptEdits
+            } else {
+                Self::Manual
+            }
+        })
+    }
+
+    pub fn for_chat(settings: &Settings, chat: &str) -> Self {
+        let value = settings
+            .get(CHAT_MODES_KEY)
+            .and_then(JsonValue::as_object)
+            .and_then(|m| m.get(chat));
+        Self::stored(value).unwrap_or_else(|| Self::default_for(settings))
+    }
+
+    pub fn save_chat(self, settings: &mut Settings, chat: &str) {
+        let mut modes = settings
+            .get(CHAT_MODES_KEY)
+            .and_then(JsonValue::as_object)
+            .cloned()
+            .unwrap_or_else(JsonObject::new);
+        let stored = if self == Self::Bypass {
+            Self::Manual
+        } else {
+            self
+        };
+        modes.insert(chat, stored.id());
+        settings.set(CHAT_MODES_KEY, modes);
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::AcceptEdits => "accept-edits",
+            Self::Plan => "plan",
+            Self::Auto => "auto",
+            Self::Bypass => "bypass",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Manual => "Manual",
+            Self::AcceptEdits => "Accept edits",
+            Self::Plan => "Plan",
+            Self::Auto => "Auto",
+            Self::Bypass => "Bypass permissions",
+        }
+    }
+
+    fn summary(self) -> &'static str {
+        match self {
+            Self::Manual => "Ask before changes and commands unless an approval applies.",
+            Self::AcceptEdits => "Apply undoable changes and ask before commands unless approved.",
+            Self::Plan => "Inspect the project and propose a plan for approval.",
+            Self::Auto => "Apply undoable changes and use permission rules for commands.",
+            Self::Bypass => "Skip approval prompts for eligible changes and commands in this chat.",
+        }
+    }
+
+    pub fn list() -> Vec<Value> {
+        Self::ALL.into_iter().enumerate().map(|(i, mode)| {
+            json!({"id": mode.id(), "label": mode.label(), "summary": mode.summary(), "key": i + 1})
+        }).collect()
+    }
+}
+
+pub fn trusted_projects(settings: &Settings) -> Vec<String> {
+    settings
+        .get(TRUST_KEY)
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(JsonValue::as_str)
+        .filter(|p| Path::new(p).is_absolute())
+        .map(str::to_owned)
+        .collect()
+}
+
+pub fn project_is_trusted(settings: &Settings, project: &Path) -> bool {
+    let key = crate::dev::policy::key(project);
+    trusted_projects(settings)
+        .iter()
+        .any(|p| crate::dev::policy::key(Path::new(p)) == key)
+}
