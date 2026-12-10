@@ -43,7 +43,7 @@ export function changeKindText(change) {
 }
 
 /** "+3 −1" for a change with a diff ('' when it has none). */
-export function countsText(change) {
+export function changeCountsText(change) {
   const d = change?.diff;
   if (!d || (typeof d.added !== 'number' && typeof d.removed !== 'number')) return '';
   return `+${d.added ?? 0} −${d.removed ?? 0}`;
@@ -58,7 +58,7 @@ export function changeAskTitle(change, label) {
 /** The ask card's rows ([label, value]): what, where, where to, and new folders. */
 export function changeAskRows(change) {
   if (!change || typeof change !== 'object') return [];
-  const rows = [['Change', [changeKindText(change), countsText(change)].filter(Boolean).join(' · ')]];
+  const rows = [['Change', [changeKindText(change), changeCountsText(change)].filter(Boolean).join(' · ')]];
   if (change.path) rows.push(['File', String(change.path)]);
   if (change.to) rows.push(['Moves to', String(change.to)]);
   const made = Array.isArray(change.newFolders) ? change.newFolders.filter((f) => typeof f === 'string') : [];

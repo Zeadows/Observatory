@@ -13,7 +13,7 @@ import {
 } from './toolfmt.js';
 import { askCard } from './askcard.js';
 import {
-  changeKindText, countsText, diffCutText, changeState, changeChipText, undoableSteps, replyChanges,
+  changeKindText, changeCountsText, diffCutText, changeState, changeChipText, undoableSteps, replyChanges,
 } from './difffmt.js';
 import { diffView } from './diffview.js';
 import { el } from '../dom.js';
@@ -136,7 +136,7 @@ export function changeDialog(l) {
   const state = changeState(l);
   const { dlg, body, close } = previewShell(
     `${label}${state === 'refused' ? ' (not made)' : ''}`,
-    [changeKindText(c), countsText(c), c.path].filter(Boolean).join(' · '),
+    [changeKindText(c), changeCountsText(c), c.path].filter(Boolean).join(' · '),
   );
   const facts = el('dl', 'ask-args');
   const add = (k, v) => facts.append(el('dt', null, k), el('dd', 'mono', v));

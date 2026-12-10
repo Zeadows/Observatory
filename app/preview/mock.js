@@ -72,6 +72,8 @@
 //   'export'   with 'open': open "Export chat…"; 'exported' also presses Export (Markdown)
 //   'findbar'  with 'open': press Ctrl+F and type "own" (matches highlighted, "1 of N")
 //   'ask'      as 'send' in Developer mode: the model wants to read a file and the reply pauses
+//   'askchange' with 'ask': H2: the model wants to edit a file instead (the card shows the diff;
+//              Ask once per task, so it offers "Allow changes for this reply")
 //              on the Allow / Deny card ('allow' then presses Allow)
 //   'askwait'  with 'busy' + 'open': the waiting reply (after a reload) is asking (chat_get asking)
 //   'sentcopy' with 'tools' + 'open' + 'sent': press the first "Copy request (JSON)"
@@ -715,8 +717,16 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     const overflow = has('overflow') ? { needed: 9412, available: 8192 } : null;
     if (has('ask')) {
       const args = { path: 'crates/core/src/own.rs' };
-      events.push({ type: 'lookup', lookup: { id: 'lkask0000000001', tool: 'read_file', args, status: 'asking', askedAt: iso(Date.now() - 12e3), timeoutSecs: 300,
-        scope: { profile: 'coding', capability: 'read', folders: ['C:\\Users\\sam\\projects\\observatory'], canAlways: true, rule: 'askFirst' } } });
+      events.push({ type: 'lookup', lookup: has('askchange')
+        ? { id: 'lkask0000000001', tool: 'edit_file', args: { ...args, old_text: 's.len()', new_text: 's.chars().count()' }, status: 'asking',
+          askedAt: iso(Date.now() - 12e3), timeoutSecs: 300,
+          scope: { profile: 'coding', capability: 'write', folders: ['C:\\Users\\sam\\projects\\observatory'], canAlways: false, canChat: false,
+            canTask: true, kind: 'change', rule: 'askOnce' },
+          change: { kind: 'modify', path: 'C:\\Users\\sam\\projects\\observatory\\crates\\core\\src\\own.rs', to: null, overwrite: false,
+            newFolders: [], note: null, diff: { text: '@@ -1,3 +1,4 @@\n pub fn take(s: String) -> usize {\n-    s.len()\n+    // Characters, not bytes.\n+    s.chars().count()\n }',
+              added: 2, removed: 1, truncated: false, firstLine: 2 } } }
+        : { id: 'lkask0000000001', tool: 'read_file', args, status: 'asking', askedAt: iso(Date.now() - 12e3), timeoutSecs: 300,
+          scope: { profile: 'coding', capability: 'read', folders: ['C:\\Users\\sam\\projects\\observatory'], canAlways: true, rule: 'askFirst' } } });
       events.push({ type: 'halt-ask', args });
     }
     if (!overflow) {

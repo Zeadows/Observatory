@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
-  diffRows, changeKindText, countsText, changeAskTitle, changeAskRows, diffCutText, changeState, changeChipText,
+  diffRows, changeKindText, changeCountsText, changeAskTitle, changeAskRows, diffCutText, changeState, changeChipText,
   undoableSteps, replyChanges, undoResultText,
 } from '../js/chat/difffmt.js';
 import {
@@ -56,7 +56,7 @@ test('the ask card names the change, where it goes and what it adds', () => {
   ]);
   assert.equal(changeKindText({ kind: 'create', overwrite: true }), 'Replaces the whole file');
   assert.equal(changeKindText({ kind: 'nope' }), 'Change');
-  assert.equal(countsText({}), '');
+  assert.equal(changeCountsText({}), '');
   assert.equal(diffCutText({ diff: { truncated: true } }), 'The diff is long, so only part of it is shown.');
   assert.equal(diffCutText(c), '');
   assert.deepEqual(changeAskRows(null), []);
