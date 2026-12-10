@@ -192,7 +192,9 @@ fn a_reply_past_its_time_limit_is_stopped_and_reported() {
         let _ = chunk_line(s, done_line());
         end_chunks(s);
     });
-    let t = task("Talk", Duration::from_millis(600));
+    // The stream lasts 5 s. The limit leaves a busy CI runner time to deliver the first words
+    // (600 ms was too tight there and the answer came back empty).
+    let t = task("Talk", Duration::from_millis(2000));
     let report = run(&t.spec, fake.addr, false).unwrap();
     assert_eq!(report["timed_out"], true);
     assert_eq!(report["stopped"], true);
