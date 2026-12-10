@@ -34,10 +34,141 @@ pub(super) fn forbidden(program: &str, args: &[String]) -> Option<&'static str> 
     ) {
         return Some("Elevation and unchecked delegation are blocked.");
     }
+    if program == "git" && git_changes_protected_config(&words) {
+        return Some("Git operations that change repository configuration or hooks are blocked.");
+    }
     if system_change(program, &words) {
         return Some("This system operation is on the never-allowed list.");
     }
     None
+}
+
+fn git_changes_protected_config(mut args: &[&str]) -> bool {
+    while let Some((flag, rest)) = args.split_first() {
+        if !flag.starts_with('-') {
+            break;
+        }
+        let (option, attached) = flag
+            .split_once('=')
+            .map_or((*flag, None), |(k, v)| (k, Some(v)));
+        let separate = matches!(
+            option,
+            "-C" | "-c" | "--config-env" | "--git-dir" | "--work-tree" | "--namespace"
+        );
+        let value = attached.or_else(|| separate.then(|| rest.first().copied()).flatten());
+        if matches!(option, "-c" | "--config-env")
+            && value.is_some_and(|value| {
+                value
+                    .split('=')
+                    .next()
+                    .is_some_and(|key| key.eq_ignore_ascii_case("core.hooksPath"))
+            })
+        {
+            return true;
+        }
+        args = if separate && attached.is_none() {
+            rest.get(1..).unwrap_or_default()
+        } else {
+            rest
+        };
+    }
+    let Some((command, args)) = args.split_first() else {
+        return false;
+    };
+    match *command {
+        "config" => {
+            // Keep explicit read operations. Bare keys with a value are legacy writes.
+            let mut args = args;
+            while let [flag, rest @ ..] = args {
+                if !matches!(
+                    *flag,
+                    "--local"
+                        | "--global"
+                        | "--system"
+                        | "--worktree"
+                        | "--no-includes"
+                        | "--includes"
+                ) {
+                    break;
+                }
+                args = rest;
+            }
+            !matches!(
+                args,
+                [
+                    "get"
+                        | "get-all"
+                        | "get-regexp"
+                        | "get-urlmatch"
+                        | "list"
+                        | "--get"
+                        | "--get-all"
+                        | "--get-regexp"
+                        | "--get-urlmatch"
+                        | "--list"
+                        | "-l",
+                    ..
+                ]
+            ) || args.iter().any(|arg| {
+                matches!(
+                    *arg,
+                    "--add"
+                        | "--replace-all"
+                        | "--unset"
+                        | "--unset-all"
+                        | "--rename-section"
+                        | "--remove-section"
+                        | "--edit"
+                        | "-e"
+                )
+            })
+        }
+        "remote" => !matches!(
+            args,
+            [] | ["-v" | "--verbose"]
+                | ["show" | "get-url", ..]
+                | ["-v" | "--verbose", "show" | "get-url", ..]
+        ),
+        "branch" => args.iter().any(|arg| {
+            matches!(
+                arg.split('=').next(),
+                Some(
+                    "--set-upstream-to"
+                        | "--unset-upstream"
+                        | "--track"
+                        | "-t"
+                        | "-u"
+                        | "--edit-description"
+                        | "--move"
+                        | "-m"
+                        | "-M"
+                        | "--copy"
+                        | "-c"
+                        | "-C"
+                        | "--delete"
+                        | "-d"
+                        | "-D"
+                )
+            ) || arg.starts_with("-u") && !arg.starts_with("--")
+        }),
+        "checkout" | "switch" => args
+            .iter()
+            .any(|arg| matches!(arg.split('=').next(), Some("--track" | "-t"))),
+        "push" => args
+            .iter()
+            .any(|arg| matches!(*arg, "--set-upstream" | "-u")),
+        "submodule" => {
+            matches!(
+                args,
+                [
+                    "add" | "init" | "deinit" | "sync" | "set-url" | "set-branch",
+                    ..
+                ]
+            ) || matches!(args, ["update", rest @ ..] if rest.contains(&"--init"))
+        }
+        "hook" => matches!(args, ["run", ..]),
+        _ => false,
+    }
 }
 
 #[cfg(windows)]

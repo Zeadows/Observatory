@@ -140,6 +140,12 @@ Settings such as Cargo offline mode cannot stop network use by arbitrary code.
 | Folder deletes including empty-folder removal, `git clean`, and mutations over 20 files | Can remove or alter whole groups of files. Count the expanded set, and ask if it cannot be counted. Block a destructive call whose targets cannot be confined. |
 | Unknown executable, arguments outside an approved grammar, and supported script launches without project approval | The app lacks evidence about the operation. Apply hard-floor blocks first. |
 
+The hard floor blocks Git configuration writes, remote mutations, branch operations that
+change saved configuration, explicit tracking setup, submodule configuration changes, and
+explicit hook execution or hook-path overrides. These commands can target protected Git
+configuration and hooks without naming the files. Explicit config and remote queries still
+follow the ordinary permission rules.
+
 ## Plan mode
 
 Allow the built-in structured file read, search, find and listing tools, plus the fixed Git

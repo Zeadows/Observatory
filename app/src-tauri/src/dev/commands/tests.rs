@@ -519,6 +519,46 @@ fn h4_floor_blocks_protected_programs_and_paths_before_launch() {
 }
 
 #[test]
+fn h4_git_config_and_hook_writes_are_blocked_by_the_floor() {
+    let dir = temp();
+    let mut candidate = plan(&dir, &fixture("output_fixture"));
+    candidate.program = "git".into();
+    for args in [
+        &["config", "core.hooksPath", "hooks"][..],
+        &[
+            "-C",
+            ".",
+            "config",
+            "--local",
+            "--unset",
+            "remote.origin.url",
+        ],
+        &["config", "set", "branch.main.remote", "origin"],
+        &["--no-pager", "remote", "set-url", "origin", "example"],
+        &["remote", "add", "origin", "example"],
+        &["-c", "core.hooksPath=hooks", "status"],
+        &["branch", "--set-upstream-to=origin/main"],
+        &["hook", "run", "pre-commit"],
+    ] {
+        candidate.args = args.iter().map(|arg| (*arg).to_owned()).collect();
+        assert!(
+            safety::validate(&candidate)
+                .unwrap_err()
+                .contains("configuration or hooks"),
+            "{args:?}"
+        );
+    }
+    for args in [
+        &["status"][..],
+        &["config", "--local", "--get", "core.bare"],
+        &["remote", "-v"],
+    ] {
+        candidate.args = args.iter().map(|arg| (*arg).to_owned()).collect();
+        assert!(safety::validate(&candidate).is_ok(), "{args:?}");
+    }
+}
+
+#[test]
 fn h4_inline_code_always_asks_except_in_bypass_and_is_blocked_in_plan() {
     use crate::permissions::mode::Mode;
     let dir = temp();
