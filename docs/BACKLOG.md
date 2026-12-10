@@ -79,3 +79,8 @@ where it came from. Move an item out when a stage takes it on; delete it when it
 - **H2:** files that tools run automatically (`.vscode/tasks.json`, `.bat`) aren't specially guarded
   (the ask card shows their content); restored files get new timestamps; a crash before the reply
   is saved leaves a checkpoint with no Undo button.
+- **H4:** granting project trust and removing "ask" or "deny" rules are confirmed only in the
+  app window, not with a native dialog like Bypass. It matters only if the window's own scripts
+  were compromised; the review found no route from model text to that. Arbitrary project code
+  (tests, builds) still runs with the account's access, so OS-level sandboxing is the real
+  answer later.
