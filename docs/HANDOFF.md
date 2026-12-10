@@ -1,6 +1,6 @@
 # Handoff — Observatory Rust app
 
-Last updated 2026-12-11 (0.3.0 published; H4 next). Active branch `phase0-tauri-spike` (see Branches below; `master` is
+Last updated 2026-12-11 (0.3.0 published; H4 implemented). Active branch `phase0-tauri-spike` (see Branches below; `master` is
 untouched). Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
 
@@ -31,7 +31,10 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 **Where things stand (2026-12-11).**
 - **0.3.0 is published** (`docs/releases/v0.3.0.md`, tag `v0.3.0` on `08dd64b`). It includes S10, S11, S12a, S12b and H1–H3.
-- **Next is H4:** the agent loop, the five permission modes and Low/Medium/High effort, all owner-approved in `2026-12-10-effort-and-permissions.md`. It is built alongside S13, the Models page.
+- **H4 is implemented on `h4-agent`.** Coding replies have an agent loop, five permission
+  modes with Manual as the default, and Low, Medium and High effort. The reply shows the
+  work and checks attempted. See the [H4 benchmark](bench/2026-12-11-h4.md) and the
+  [chat contract](architecture/2026-12-09-phase2c-chat-contract.md#stage-h4--agent-loop-permissions-and-effort).
 - **Sub-agents run on Codex** `gpt-6.2-sol`, medium reasoning (the owner's choice).
 - **Bench output goes to** `observatory-bench-results` next to the main checkout (the bench's
   default; see `docs/bench/README.md`), never inside a worktree.

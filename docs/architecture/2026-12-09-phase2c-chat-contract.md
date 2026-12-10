@@ -1712,7 +1712,9 @@ verification records and any detected source suggestions.
 
 - `permission_set_mode { chatId, mode, default }` selects Manual, Accept edits, Plan, Auto
   or Bypass. The composer lists these in order with shortcuts 1 to 5 in the picker.
-  Non-Bypass overrides are stored by chat ID. Bypass is memory-only and saves Manual as the
+  Manual is the default. An existing preference to allow edits in workspace folders
+  migrates to Accept edits. Non-Bypass overrides are stored by chat ID.
+  Bypass is memory-only and saves Manual as the
   chat's restart mode. Rust confirms each activation. It warns that commands can reach
   outside files and the network. Chat Only still gates workspace tools.
 - Manual asks for changes, with the existing once-per-reply option. Manual and Accept
