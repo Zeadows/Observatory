@@ -269,7 +269,7 @@ pub(super) fn validate(plan: &Plan) -> Result<(), &'static str> {
     if git_clean || find_delete {
         return Err("The command's implicit delete targets cannot be checked.");
     }
-    if is_shell(Path::new(&program)) && shell_has_blocked_literal(&plan.args) {
+    if is_shell(Path::new(&program)) && shell_has_blocked_literal(plan) {
         return Err("The shell arguments contain a blocked system operation or an outside path.");
     }
     let mut delete_operands = 0;
@@ -395,8 +395,9 @@ pub(super) fn validate(plan: &Plan) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn shell_has_blocked_literal(args: &[String]) -> bool {
-    for arg in args {
+fn shell_has_blocked_literal(plan: &Plan) -> bool {
+    let folders = [plan.place.root.to_string_lossy().into_owned()];
+    for arg in &plan.args {
         let normalized = arg.trim_start_matches(['"', '\'']);
         let normalized = if cfg!(windows)
             && normalized
@@ -416,11 +417,64 @@ fn shell_has_blocked_literal(args: &[String]) -> bool {
             let rest: Vec<_> = parts.map(str::to_owned).collect();
             if forbidden(&program, &rest).is_some()
                 || rest.iter().any(|part| {
+                    let lower = part.to_ascii_lowercase();
                     part.starts_with("../")
                         || part.starts_with("..\\")
-                        || part.starts_with("HKLM:")
-                        || part.starts_with("HKCU:")
-                        || part.starts_with("Registry::")
+                        || lower.starts_with("hklm:")
+                        || lower.starts_with("hkcu:")
+                        || lower.starts_with("registry::")
+                })
+            {
+                return true;
+            }
+            let delete = matches!(
+                program.as_str(),
+                "remove-item" | "rm" | "rmdir" | "rd" | "ri" | "del" | "erase"
+            );
+            let path_command = delete
+                || matches!(
+                    program.as_str(),
+                    "copy-item"
+                        | "move-item"
+                        | "get-content"
+                        | "set-content"
+                        | "copy"
+                        | "move"
+                        | "cp"
+                        | "mv"
+                        | "cat"
+                        | "type"
+                );
+            if path_command
+                && rest.iter().any(|part| {
+                    let path = Path::new(part);
+                    if delete && part.contains(['*', '?', '$', '%', '!']) {
+                        return true;
+                    }
+                    let has_prefix = matches!(path.components().next(), Some(Component::Prefix(_)));
+                    if !path.has_root() && !has_prefix && !part.starts_with('.') {
+                        return false;
+                    }
+                    if has_prefix && !path.is_absolute() {
+                        return true;
+                    }
+                    if cfg!(windows) && !path.is_absolute() && path.has_root() {
+                        let cmd_switch =
+                            matches!(program.as_str(), "rd" | "rmdir" | "del" | "erase")
+                                && matches!(
+                                    part.to_ascii_lowercase().as_str(),
+                                    "/s" | "/q" | "/f" | "/p"
+                                );
+                        return !cmd_switch;
+                    }
+                    let joined = plan.place.abs.join(path);
+                    let Some(joined) = joined.to_str() else {
+                        return true;
+                    };
+                    match policy::resolve_allowed(&folders, joined) {
+                        Ok(place) => delete && policy::key(&place.abs) == policy::key(&place.root),
+                        Err(_) => policy::resolve_place(&folders, joined).is_err(),
+                    }
                 })
             {
                 return true;

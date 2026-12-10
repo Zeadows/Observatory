@@ -500,6 +500,7 @@ fn h4_floor_blocks_protected_programs_and_paths_before_launch() {
         ("reg.EXE", vec!["ADD", r"HKLM\Example"]),
         ("powershell.exe", vec!["-Command", "Stop-Computer"]),
         ("cmd.exe", vec!["/c", r"rd /s ..\sibling"]),
+        ("cmd.exe", vec!["/c", r"rd /s C:\"]),
     ] {
         candidate.program = program.into();
         candidate.args = args.into_iter().map(str::to_owned).collect();
