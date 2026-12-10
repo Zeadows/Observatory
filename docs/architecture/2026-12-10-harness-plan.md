@@ -132,10 +132,30 @@ Each stage is a normal review stage: worktree agent, review, gate, merge, ledger
 - Web search (D18 design) and MCP servers (D20 design), both off by default, both through the
   permission engine, both shown in the request record.
 
-### Later (not this plan)
+### Later stages (owner request 2026-12-11: support whatever local models can do)
 
-- Sub-agents and parallel tasks (VRAM-limited on one card).
+Observatory should grow with local models. Each feature below checks what the chosen model can do
+(tools, vision, context size) and what the hardware fits. If they fall short, the feature says
+plainly what it needs and links to the Models page, instead of being hidden or failing midway.
+Each stage gets its own bench suite, so progress can be measured as models improve.
+
+- **H9. Sub-agents.** The main agent hands a bounded job (search the project, write the tests,
+  review a change) to a helper with its own clean context and narrower permissions (`grant.rs`
+  already narrows them). On one graphics card helpers run one after another or use a small
+  model; with more memory they run in parallel. The Workflows tab later builds on this.
+- **H10. Browser use.** The agent drives a separate browser that keeps nothing between sessions,
+  never the user's own browser or logins. It reads pages as text (the page structure, not
+  screenshots), so models without vision can use it; screenshots are added for models that have
+  vision. It can click and fill forms, but each site asks first. Sending forms, downloading
+  and logging in always ask. Builds on H8's web search.
+- **H11. Computer use.** The agent sees the screen and uses the mouse and keyboard. It is the
+  riskiest stage, so it comes last. By default it runs inside an isolated sandbox (such as
+  Windows Sandbox or a virtual machine), never on the user's real desktop. Using the real
+  desktop needs separate permission for each session, and a Stop button and a log of each
+  action are always shown. It needs a vision model that is good with screens.
 - Hosting Claude Code, Codex and OpenCode as agents through ACP (Phase 5).
+
+New libraries (for example a browser driver) need owner approval when each stage starts.
 
 ## Related owner requests (not harness, already planned)
 
