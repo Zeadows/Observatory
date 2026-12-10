@@ -188,6 +188,39 @@ decision: the AppImage's bundled GPL libraries libjbig0 and Dazzle-1.0 are a def
 any AppImage, doesn't need `system-libraries-linux.txt`, and points `latest.json`'s
 `linux-x86_64` at the `.deb` (Linux only announces; RELEASING.md section 14, ".deb only").
 
+**H1 reliable tool calls (2026-12-10, branch `h1-tools`, not merged).** Results:
+`docs/bench/2026-12-10-h1.md` (9B tool 37/40 to 39/40, read-only project 8/10 to 9/10,
+answered-without-looking 8 to 0, budget hits 6 to 0; Qwen4 unchanged at its ceiling).
+- Every tool call in Developer mode is checked before it runs
+  (`chat/service/toolcheck.rs`): unknown tool, bad JSON, missing or wrong-typed arguments get one
+  short correction with the right call shape; a write or run tool is told this mode can only
+  read. At most 3 corrections per reply (`MAX_CORRECTIONS`), then lookups stop. An identical
+  repeated call is not run and the model is told; a second repeat stops lookups. Corrections to
+  names the model wasn't offered go as a `user` note starting `[Observatory] ` (the request check
+  forbids unoffered names in tool messages). The permission engine still decides every call
+  first; a correction never turns a Deny into a run. Recorded as rule `invalidCall` / `repeat`,
+  status `corrected` / `repeat`, and a `tools` block in the request record (profile, budget,
+  lookups used, corrections, repeats, why lookups stopped).
+- Model-family profiles in code (`dev/model_profiles.rs`): qwen35 (thinking on the first
+  request only, 8 lookups), qwen4 (off, 10), gemma4 (off, 8), llama (off, 6), generic (off, 8),
+  chosen from Ollama's family and name. Per-model overrides in `perModel[model].tools`
+  (`profile`, `calling`, `thinking`, `budget`), edited in the "Tool use (Developer mode)" card
+  in Settings > Generation (`settings/toolprofile.js`), reset with "Reset tool use"; the options
+  reset keeps them. The global "Lookups per reply" is now a ceiling: the budget is the profile's,
+  capped by it. If the user turns the model's Think switch on, thinking stays on for every request; with
+it off, the profile decides per request. `calling: off` means chat
+  mode for that model (there is no text-parsing fallback).
+- Lookup budget: a warning when 2 and 1 lookups are left, a plain stop message at the limit; the
+  hard caps are unchanged.
+- Tool guidance rewritten in our own words (`chat/service/request.rs`, `developer_lines`);
+  fixed prompt 1,469 to 1,617 tokens.
+- Bench: results default to `S:/AI/Observatory/bench-results` (env
+  `OBSERVATORY_BENCH_RESULTS` or `--results`; warns if inside the repo); `--obs-tools` passes
+  tool overrides; `compare.py` adds a tool-use table.
+- Open: Qwen3.5 9B with thinking on every request puts its answer in the thinking channel and
+  leaves the reply empty (4/40); a rescue (use the thinking text when the reply is empty) is a
+  possible follow-up. gemma4/llama profiles not benched. UI card not seen in a window.
+
 **H0 Observatory Bench (2026-12-10, merged, tag `milestone/rev-h0`).** **The pilot's raw results (captures, transcripts, report.md) were lost** when the lead removed the agent's worktree (they were gitignored inside it); the committed summary `docs/bench/2026-12-10-pilot.md` is intact. Rule from now on: bench runs write raw results outside any worktree (H1 sets the default to `S:/AI/Observatory/bench-results`), and nothing is removed until gitignored outputs are moved. Measures Observatory's
 agent harness against OpenCode 2.4.5 and Claude Code 2.1.337 on the same local models
 (`bench-qwen4:32k`, `bench-qwen3.5-9b:32k`, fixed 32k context). How to run, confinement and
