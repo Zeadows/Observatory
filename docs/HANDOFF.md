@@ -35,6 +35,38 @@ decision: the AppImage's bundled GPL libraries libjbig0 and Dazzle-1.0 are a def
 any AppImage, doesn't need `system-libraries-linux.txt`, and points `latest.json`'s
 `linux-x86_64` at the `.deb` (Linux only announces; RELEASING.md section 14, ".deb only").
 
+**S10 Monitor while chatting (2026-12-10, branch `s10-monitor`, not merged).** Owner's
+request after 0.2.0. Commits: `cbd1322` (core: pop-out window, its capability, the strip
+switch) and the next commit on the branch (page, tests, docs). Shapes: contract doc, "Stage S10".
+- **Settings › Generation** shows "About <model>" under the context limit: the Model tab's
+  facts (same labels, `aboutRows`), LOCAL's plan ceiling, "Fits on the graphics card
+  (estimate)" and a "How is this estimated?" disclosure. The context note warns plainly when the
+  value goes past the estimate (`chat/fit.js`'s formula, worked backwards in
+  `settings/genfactsfmt.js`). Edge states: Ollama off, no models, none chosen, details failed,
+  still reading, no GPU reading, unknown values ("unknown", muted).
+- **Monitor strip on Chat** (Settings › Interface, default Off, Reset; Ctrl+K): GPU %, VRAM,
+  loaded model(s), tok/s (live estimate while writing, Ollama's figure after). Same telemetry
+  event as the Monitor, and one shared `/api/ps` poll (`pages/loadedsource.js`) for the strip
+  and the Loaded models card. Not a live region; nothing animates; forced-colors styles.
+- **Pop-out Monitor** (Interface card, the Monitor page's "Pop out" button, the strip, Ctrl+K):
+  window `monitor` on `index.html?view=monitor`, its own capability
+  (`capabilities/monitor-window.json`, 8 grants, enforced by a security test), worker CSP hook,
+  Keep on top, size and position remembered (restored only when still on a screen), closes with
+  the main window. Telemetry now also runs while only the pop-out can be seen.
+- **Not built:** the tray mode (a later stage; it would need the tray feature and a menu, and
+  probably the pop-out as its window).
+- Screenshots (browser preview, headless Edge with a fresh profile):
+  `docs/review/2026-12-09/s10-shots/`.
+
+**S10 NOT TESTED** (no app window may be opened here): the real pop-out window at all
+(creation, Keep on top, the saved place on one or several screens and at other display
+scaling, closing with the main window, the telemetry pause with only the pop-out visible,
+`emitTo` reaching it, the capability refusing other commands at runtime: only the static test);
+WebKitGTK on Linux beyond CI compiling it; speed figures from a real Ollama; a screen reader;
+Windows contrast themes for real (forced-colors styles checked by reading only). The pop-out
+can hear app-wide events (`local-ai`, updates) like any window with `core:event:allow-listen`;
+it shows none of them.
+
 **S9 Linux version (2026-12-10, merged into `phase0-tauri-spike`, tag `milestone/rev-s9`).** A `.deb` and an
 `.AppImage` for x86_64 Linux, built by CI's new Linux job (Ubuntu 22.04); Windows behaves as
 before. Commits: `5faacb9` (CI job, 8.3-path test fix), `d7915f1` (core: process groups),
@@ -1325,13 +1357,11 @@ the review and addendum on `unified-architecture` were approved on 2026-12-09.
 
 ## Not done yet
 
-- **Owner requests after 0.2.0 (2026-12-10), not started:**
-  1. **Monitor while chatting:** the Monitor is only visible on its own tab. Ideas the owner
-     gave: a pop-out Monitor window, a small semi-transparent overlay on the chat, or a
-     monitor that keeps running on its own when Observatory's main window is closed.
-  2. **Model facts on the Generation tab:** Settings › Model shows the estimated/recommended
-     max context and other gathered model facts; Settings › Generation (where context and
-     other settings are tuned) shows none of it. Show them there too.
+- **Owner requests after 0.2.0 (2026-12-10):**
+  1. **Monitor while chatting:** built in S10 on branch `s10-monitor` (strip and pop-out; see
+     Current status), not merged. **Still open:** a monitor that keeps running on its own when
+     Observatory's main window is closed (tray mode), a later stage.
+  2. **Model facts on the Generation tab:** built in S10 (same branch).
   3. **Personal model line-up:** the owner wants a curated set of models (by task, with
      abliterated/heretic/distilled and quant options) to replace the many context-size
      variants in their Ollama. A research-backed proposal was given in chat on 2026-12-10;

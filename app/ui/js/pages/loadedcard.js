@@ -2,24 +2,28 @@
 // the graphics card, when it unloads by itself, and an Unload button (with a confirmation).
 // It asks Ollama (`models_loaded`, which only reads /api/ps) every 5 seconds, and only while
 // the Monitor is shown and the window is visible. The rows are built once per model and only
-// their text changes after that (the live-view rule).
+// their text changes after that (the live-view rule). S10: the asking is shared with the
+// Monitor strip (pages/loadedsource.js), and the pop-out Monitor shows the card without Unload
+// (`readOnly`; that window may not unload anything).
 
 import { el, setText } from '../dom.js';
 import { button } from '../settings/ui.js';
 import { confirmDialog, toast } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
 import { untilUnloadText, vramText, loadedErrorText } from './loadedfmt.js';
-
-export const REFRESH_MS = 5000;
+import { createLoadedSource } from './loadedsource.js';
 
 const UNLOAD_MESSAGE = 'This frees its memory now. Ollama is shared, so another app using this same model will have to '
   + 'load it again (a few seconds). Ollama itself keeps running, and other models are not touched.';
 
 /**
  * Adds the card to the Monitor page (right after "Now"). `api` is settingsApi
- * (loaded, unload). Returns { setActive(bool), refresh(), section }.
+ * (loaded, unload). `source` is the shared loaded-models source (one is made when none is
+ * given); `readOnly` leaves out Unload. Returns { setActive(bool), refresh(), section }.
  */
-export function startLoadedCard(api, page = document.querySelector('.page[data-page="monitor"]')) {
+export function startLoadedCard(api, page = document.querySelector('.page[data-page="monitor"]'), {
+  source = createLoadedSource(() => api.loaded()), readOnly = false,
+} = {}) {
   const section = el('section', 'loaded-card');
   section.id = 'loaded-models';
   section.setAttribute('aria-labelledby', 'loaded-title');
@@ -44,8 +48,6 @@ export function startLoadedCard(api, page = document.querySelector('.page[data-p
   const rows = new Map(); // name → { row, vram, until, ctx, unload }
   let models = [];
   let active = false;
-  let timer = 0;
-  let seq = 0;
   const busy = new Set(); // names being unloaded
 
   function makeRow(name) {
@@ -61,9 +63,13 @@ export function startLoadedCard(api, page = document.querySelector('.page[data-p
     const ctx = el('span', 'num');
     facts.append(vram, until, ctx);
     body.append(nameEl, facts);
-    const unload = button('Unload');
-    unload.addEventListener('click', () => unloadModel(name));
-    r.append(dot, body, unload);
+    r.append(dot, body);
+    let unload = null;
+    if (!readOnly) {
+      unload = button('Unload');
+      unload.addEventListener('click', () => unloadModel(name));
+      r.append(unload);
+    }
     return { row: r, vram, until, ctx, unload };
   }
 
@@ -86,6 +92,7 @@ export function startLoadedCard(api, page = document.querySelector('.page[data-p
       setText(r.until, untilUnloadText(m.expiresAt, now));
       setText(r.ctx, m.contextLength ? `context ${Number(m.contextLength).toLocaleString('en-GB')}` : '');
       r.ctx.hidden = !m.contextLength;
+      if (!r.unload) return;
       const unloading = busy.has(m.name);
       if (r.unload.disabled !== unloading) r.unload.disabled = unloading;
       setText(r.unload, unloading ? 'Unloading…' : 'Unload');
@@ -99,22 +106,15 @@ export function startLoadedCard(api, page = document.querySelector('.page[data-p
     if (empty.className !== cls) empty.className = cls;
   }
 
-  async function refresh() {
-    const mine = ++seq;
-    try {
-      const got = await api.loaded();
-      if (mine !== seq) return;
-      models = Array.isArray(got) ? got : [];
-      render();
-      showEmpty(models.length ? '' : 'No models are loaded. Ollama loads one when it is sent a message.');
-    } catch (err) {
-      if (mine !== seq) return;
-      models = [];
-      render();
-      showEmpty(loadedErrorText(err), 'error');
-    }
-    setText(checked, `Checked ${new Date().toLocaleTimeString('en-GB')} · every 5 s while shown`);
+  function show(s) {
+    models = s.error ? [] : s.models;
+    render();
+    if (s.error) showEmpty(loadedErrorText(s.error), 'error');
+    else showEmpty(models.length ? '' : 'No models are loaded. Ollama loads one when it is sent a message.');
+    setText(checked, `Checked ${new Date(s.at ?? Date.now()).toLocaleTimeString('en-GB')} · every 5 s while shown`);
   }
+  source.subscribe(show);
+  const refresh = () => source.refresh();
 
   async function unloadModel(name) {
     const ok = await confirmDialog({ title: `Unload ${name}?`, message: UNLOAD_MESSAGE, confirmLabel: 'Unload' });
@@ -131,23 +131,13 @@ export function startLoadedCard(api, page = document.querySelector('.page[data-p
     await refresh();
   }
 
-  const visible = () => active && !document.hidden;
-  function schedule() {
-    clearInterval(timer);
-    timer = 0;
-    if (!visible()) return;
-    refresh();
-    timer = setInterval(() => { if (visible()) refresh(); }, REFRESH_MS);
-  }
-  document.addEventListener('visibilitychange', schedule);
-
   return {
     section,
     refresh,
     setActive(on) {
       if (active === on) return;
       active = on;
-      schedule();
+      source.want('monitor-card', on); // asks at once when shown, then every 5 s
     },
   };
 }

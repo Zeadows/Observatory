@@ -13,6 +13,7 @@ import { toast } from './dialog.js';
 import { announce } from '../announce.js';
 import { createTurnAnnouncements } from '../announcefmt.js';
 import { versionOf, versionName } from './versionfmt.js';
+import { noteGenerationEvent, endGeneration } from '../genspeed.js';
 
 const BUSY_POLL_MS = 1500; // re-check a chat whose reply this page did not start
 const SAVE_WAIT_MS = 15000; // after turn_finished; then the reply shows as interrupted
@@ -136,6 +137,7 @@ export function startTurns(ctx) {
     if (ctl.frame) cancelAnimationFrame(ctl.frame);
     const { view, turn } = ctl;
     turns.delete(view);
+    endGeneration(ctl);
     if (deleted) return;
     const extra = { firstTokenMs: turn.stats?.time_to_first_token_ms ?? measuredFirstToken(turn) };
     const stick = view === state.current && ctx.nearBottom();
@@ -160,6 +162,7 @@ export function startTurns(ctx) {
   function onEvent(ctl, ev) {
     if (ctl.ended) return;
     const changed = applyEvent(ctl.turn, ev, now());
+    noteGenerationEvent(ctl, ev, ctl.model); // S10: the Monitor strip's speed (no DOM work here)
     // S6b: milestones (started, retrying, failed, finished) for screen readers, never the words.
     const said = turnAnnouncement(ctl.turn, changed, { title: ctl.view.chat.title, shown: ctl.view === state.current && state.active });
     if (said) announce(said.text, said);
