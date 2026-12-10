@@ -80,6 +80,7 @@ pub(super) fn test_command(root: &str) -> Option<Value> {
         ("npm", &["test"])
     } else if exists("pyproject.toml", false)
         || exists("pytest.ini", false)
+        || exists("setup.cfg", false)
         || exists("tests", true)
     {
         ("python", &["-m", "pytest"])
@@ -105,15 +106,23 @@ pub(super) fn test_passes(steps: &[JsonValue], requested: &Value) -> usize {
             let same_root = command["cwd"]
                 .as_str()
                 .zip(requested["cwd"].as_str())
-                .is_some_and(|(a, b)| policy::key(Path::new(a)) == policy::key(Path::new(b)));
+                .and_then(|(a, b)| {
+                    Path::new(a)
+                        .canonicalize()
+                        .ok()
+                        .zip(Path::new(b).canonicalize().ok())
+                })
+                .is_some_and(|(a, b)| policy::key(&a) == policy::key(&b));
             let exact =
                 command["program"] == requested["program"] && command["args"] == requested["args"];
+            // Accept only known whole-suite pytest forms. Unknown options can change collection.
             let pytest = requested["args"] == json!(["-m", "pytest"])
                 && (command["program"] == "pytest"
+                    && (command["args"] == json!([]) || command["args"] == json!(["-q"]))
                     || command["program"] == "python"
-                        && command["args"]
-                            .as_array()
-                            .is_some_and(|args| args.starts_with(&[json!("-m"), json!("pytest")])));
+                        && (command["args"] == json!(["-m", "pytest", "-q"])
+                            || command["args"]
+                                == json!(["-m", "pytest", "-q", "-p", "no:cacheprovider"])));
             let cargo = requested["program"] == "cargo"
                 && command["program"] == "cargo"
                 && command["args"].as_array().is_some_and(|args| {
@@ -144,4 +153,49 @@ pub(super) fn review_data(steps: &[JsonValue]) -> String {
 
 pub(super) fn succeeded(step: &JsonObject) -> bool {
     step.get("ok").and_then(JsonValue::as_bool) == Some(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TempDir;
+
+    #[test]
+    fn h4_only_full_pytest_runs_satisfy_scheduled_verification() {
+        let root = TempDir::in_workspace();
+        let other = TempDir::in_workspace();
+        let requested = json!({"program": "python", "args": ["-m", "pytest"], "cwd": root.0});
+        let step = |program: &str, args: &[&str], exit_code, cwd: &Path| {
+            JsonValue::from(json!({
+                "command": {"program": program, "args": args, "cwd": cwd, "exitCode": exit_code}
+            }))
+        };
+        for (program, args) in [
+            ("pytest", &["test_unit.py"][..]),
+            ("pytest", &["test_unit.py::test_case"]),
+            ("pytest", &["--lf"]),
+            ("python", &["-m", "pytest", "-k", "one"]),
+        ] {
+            assert_eq!(
+                test_passes(&[step(program, args, 0, &root.0)], &requested),
+                0
+            );
+        }
+        assert_eq!(
+            test_passes(&[step("pytest", &[], 0, &other.0)], &requested),
+            0
+        );
+        assert_eq!(
+            test_passes(&[step("pytest", &[], 1, &root.0)], &requested),
+            0
+        );
+        assert_eq!(
+            test_passes(&[step("pytest", &["-q"], 0, &root.0)], &requested),
+            1
+        );
+        assert_eq!(
+            test_passes(&[step("python", &["-m", "pytest"], 0, &root.0)], &requested),
+            1
+        );
+    }
 }
