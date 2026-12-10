@@ -508,6 +508,16 @@ pub fn command_verdict(
     verdict
 }
 
+/// Apply the Auto file-count threshold once the move planner has checked the subtree.
+pub fn planned_change_verdict(mut verdict: Verdict, mode: Mode, broad_move: bool) -> Verdict {
+    if verdict.decision == Decision::Allow && mode == Mode::Auto && broad_move {
+        verdict.decision = Decision::Ask;
+        verdict.rule = "autoBroadMove";
+        verdict.reason = "Auto asks before moving more than 20 files.".into();
+    }
+    verdict
+}
+
 /// H2: the decision for a change, after steps 1 to 6.
 fn change_verdict(
     state: &PolicyState,

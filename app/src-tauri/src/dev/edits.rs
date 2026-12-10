@@ -133,6 +133,7 @@ enum Action {
         to: NewPlace,
         dir: bool,
         file_hash: Option<String>,
+        files: usize,
     },
 }
 
@@ -156,6 +157,10 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub fn broad_move(&self) -> bool {
+        matches!(self.action, Action::Move { files: 21.., .. })
+    }
+
     /// The change as the ask card, the chip and the request record show it.
     pub fn to_json(&self) -> Value {
         json!({
@@ -759,6 +764,48 @@ fn plan_delete(folders: &[String], args: &Map<String, Value>) -> Result<Plan, St
     })
 }
 
+// A bounded walk of the actual subtree, including hidden names. Never move a
+// subtree whose descendants cannot all be checked against the hard floor.
+fn move_file_count(place: &Allowed) -> Result<usize, String> {
+    const MAX_ENTRIES: usize = 12_000;
+    const MAX_DEPTH: usize = 64;
+    fn walk(
+        place: &Allowed,
+        depth: usize,
+        entries: &mut usize,
+        files: &mut usize,
+    ) -> Result<(), String> {
+        let read_error = |e: std::io::Error| {
+            format!("Could not check {} before moving: {e}", place.abs.display())
+        };
+        for entry in std::fs::read_dir(&place.abs).map_err(read_error)? {
+            *entries += 1;
+            if *entries > MAX_ENTRIES || depth >= MAX_DEPTH {
+                return Err("The folder is too large to check safely before moving. Move smaller groups of files.".into());
+            }
+            let child = Allowed {
+                abs: entry.map_err(read_error)?.path(),
+                root: place.root.clone(),
+            };
+            let opened = open_allowed(&child).map_err(open_fail)?;
+            if opened.dir {
+                walk(&child, depth + 1, entries, files)?;
+            } else if opened.links != 1 {
+                return Err(format!(
+                    "Refused: {} is a hard link, so it cannot be moved.",
+                    child.abs.display()
+                ));
+            } else {
+                *files += 1;
+            }
+        }
+        Ok(())
+    }
+    let mut files = 0;
+    walk(place, 0, &mut 0, &mut files)?;
+    Ok(files)
+}
+
 fn plan_move(folders: &[String], args: &Map<String, Value>) -> Result<Plan, String> {
     let from_text = text_arg(args, "from")?;
     let to_text = text_arg(args, "to")?;
@@ -791,6 +838,7 @@ fn plan_move(folders: &[String], args: &Map<String, Value>) -> Result<Plan, Stri
     } else {
         Some(hash_of(&from, MOVE_MAX_BYTES)?)
     };
+    let files = if dir { move_file_count(&from)? } else { 1 };
     let (path, dest) = (from.abs.display().to_string(), to.abs.display().to_string());
     Ok(Plan {
         tool: "move".into(),
@@ -807,6 +855,7 @@ fn plan_move(folders: &[String], args: &Map<String, Value>) -> Result<Plan, Stri
             to,
             dir,
             file_hash,
+            files,
         },
     })
 }
@@ -876,6 +925,7 @@ pub fn apply(plan: &Plan, folders: &[String], ctx: &TaskCtx) -> Applied {
             to,
             dir,
             file_hash,
+            ..
         } => apply_move(
             plan,
             folders,
@@ -1151,7 +1201,12 @@ fn apply_move(
         if source.dir != dir {
             return Err(changed_meanwhile(&from.abs));
         }
-        if !dir {
+        if dir {
+            let files = move_file_count(&from)?;
+            if files > 20 && !plan.broad_move() {
+                return Err(changed_meanwhile(&from.abs));
+            }
+        } else {
             let bytes = read_change_handle(&mut source, &from.abs, MOVE_MAX_BYTES)?;
             if Some(&hash(&bytes)) != file_hash {
                 return Err(changed_meanwhile(&from.abs));

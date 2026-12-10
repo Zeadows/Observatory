@@ -191,6 +191,15 @@ impl ChatService {
                 task_folders,
             );
         }
+        if plan.broad_move()
+            && let Ok(settings) = self.settings.get()
+        {
+            verdict = crate::permissions::engine::planned_change_verdict(
+                verdict,
+                self.permissions.mode_for(Some(&run.chat_id), &settings),
+                true,
+            );
+        }
         let mut answer: Option<&'static str> = None;
         if verdict.decision == Decision::Ask {
             let scope = ask::AskScope {
