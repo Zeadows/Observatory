@@ -674,6 +674,9 @@ def bump(d: dict, k: str) -> None:
 class Observatory:
     name = "observatory"
     exe: str | None = None
+    # H1: the model's tool-profile overrides for this run (`--obs-tools '{"thinking": "on"}'`),
+    # stored as Settings › Generation › Tool use stores them; None keeps the profile defaults.
+    tools: dict | None = None
 
     @classmethod
     def build(cls) -> str:
@@ -705,6 +708,8 @@ class Observatory:
         tap = OllamaTap(log.with_suffix(".capture.jsonl"))
         spec = {"model": model, "prompt": task.prompt, "workspace": str(work), "data_dir": str(data),
                 "out": str(report_file), "timeout_secs": task.timeout, "ollama_port": tap.port}
+        if self.tools:
+            spec["tools"] = self.tools
         spec_file = scratch / "observatory-spec.json"
         spec_file.write_text(json.dumps(spec, indent=2), encoding="utf-8")
         env = dict(os.environ)
@@ -728,7 +733,10 @@ class Observatory:
             return r
         for k in ["answer", "steps", "tool_calls", "format_errors", "format_error_kinds", "tokens_in",
                   "tokens_out", "ttft_ms", "first_output_ms", "wall_ms", "timed_out", "calls",
-                  "vram_peak_mib", "load_ms"]:
+                  "vram_peak_mib", "load_ms",
+                  # H1: tool profile, corrections, why lookups stopped, thinking requests
+                  "tool_profile", "tool_thinking", "tool_budget", "corrections", "lookups_stopped",
+                  "budget_hit", "thinking_rounds", "thinking_chars"]:
             r[k] = rep.get(k)
         r["steps_note"] = "requests to Ollama"
         r["error"] = rep.get("error")
@@ -1145,7 +1153,8 @@ def classify_failure(e: dict) -> str | None:
         return "context-overflow"
     if e.get("timed_out") or "tests timed out" in probs:
         return "timeout/budget"
-    if any("lookup limit reached" in str(c.get("result_head") or "").lower() for c in calls):
+    if e.get("budget_hit") or any(
+            "lookup limit reached" in str(c.get("result_head") or "").lower() for c in calls):
         return "timeout/budget"
     if "max turns" in err or "max_turns" in err:
         return "timeout/budget"
@@ -1759,6 +1768,8 @@ def main() -> int:
             p.add_argument("--tasks", help="comma-separated id patterns, e.g. t0*,p06*")
             p.add_argument("--label", default="")
             p.add_argument("--keep-loaded", action="store_true")
+            p.add_argument("--obs-tools", help="Observatory only: the model's tool-profile overrides as JSON, "
+                                               "e.g. '{\"thinking\": \"on\"}' (keys profile, calling, thinking, budget)")
             p.add_argument("--repeat", type=int, default=1,
                            help="run every task N times (single runs differ by a task or two by chance)")
     r = sub.add_parser("report")
@@ -1785,6 +1796,8 @@ def main() -> int:
     for m in models:
         if m not in BENCH_MODELS:
             sys.exit(f"{m} is not a bench model tag ({', '.join(BENCH_MODELS)}); harnesses may not pass num_ctx")
+    if getattr(a, "obs_tools", None):
+        Observatory.tools = json.loads(a.obs_tools)
     out_dir = pathlib.Path(a.out) if a.out else pathlib.Path(a.results or RESULTS) / stamp()
     warn_if_inside_repo(out_dir)
     try:

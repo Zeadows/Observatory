@@ -20,6 +20,10 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
+/// H1: reliable tool calls (corrections, repeats, budget, thinking per request).
+#[path = "h1_tests.rs"]
+mod h1;
+
 /// LOCAL's test folder: a project with secrets in it, a folder outside it and (when Windows
 /// lets us) a junction from inside to outside.
 struct Project {
@@ -601,7 +605,12 @@ fn lookups_per_reply_are_limited_then_it_must_answer_without_tools() {
     let p = project();
     let fake = tool_model(|body, s| {
         if body.get("tools").is_some() {
-            stream_lines(s, &[tool_call_line("list_folder", json!({"path": "."}))]);
+            // A different lookup each time (H1 never runs the very same call twice).
+            let n = body["messages"].as_array().map_or(0, Vec::len);
+            stream_lines(
+                s,
+                &[tool_call_line("find_files", json!({"pattern": format!("x{n}")}))],
+            );
         } else {
             stream_lines(
                 s,

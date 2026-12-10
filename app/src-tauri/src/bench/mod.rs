@@ -25,7 +25,7 @@
 use crate::chat::service::ChatService;
 use crate::dev::tools as dev_tools;
 use crate::paths::AppPaths;
-use observatory_chats::SettingsStore;
+use observatory_chats::{JsonValue, SettingsStore};
 use observatory_core::gpu::GpuMonitor;
 use observatory_ollama::{OllamaClient, StreamConfig};
 use serde_json::{Map, Value, json};
@@ -64,6 +64,9 @@ pub struct Spec {
     /// `None` talks to Ollama directly. Only a loopback port can be named here, and this
     /// is test-only code: the app itself still has no address override.
     pub ollama_port: Option<u16>,
+    /// H1: the model's tool-profile overrides, as Settings › Generation › Tool use stores them
+    /// (`{"thinking": "on"}`); `None` keeps the profile's defaults.
+    pub tools: Option<Value>,
 }
 
 impl Spec {
@@ -84,6 +87,15 @@ impl Spec {
                 v.get("timeout_secs").and_then(Value::as_u64).unwrap_or(300),
             ),
             max_lookups: v.get("max_lookups").and_then(Value::as_u64),
+            tools: match v.get("tools") {
+                None | Some(Value::Null) => None,
+                Some(t) => {
+                    // Checked as Settings checks it.
+                    crate::dev::model_profiles::check_changes(t)
+                        .map_err(|e| format!("spec: `tools`: {e}"))?;
+                    Some(t.clone())
+                }
+            },
             ollama_port: match v.get("ollama_port") {
                 None | Some(Value::Null) => None,
                 Some(p) => Some(
@@ -173,6 +185,12 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
             s.set("mode", "developer");
             if let Some(n) = spec.max_lookups {
                 s.set("maxLookups", n);
+            }
+            if let Some(t) = &spec.tools {
+                s.per_model_mut().insert(
+                    spec.model.as_str(),
+                    JsonValue::from(json!({ (crate::settings::service::TOOLS_KEY): t })),
+                );
             }
         })
         .map_err(|e| format!("settings: {e}"))?;
@@ -322,7 +340,28 @@ pub fn report_of(message: &Value) -> Value {
         }
     }
     let format_errors: u64 = kinds.values().filter_map(Value::as_u64).sum();
+    // H1: the tool profile, the corrections sent and why lookups stopped (the record's `tools`).
+    let tools = message.pointer("/request/tools").cloned().unwrap_or(Value::Null);
+    let stopped = tools.get("stopped").and_then(Value::as_str);
+    let budget_hit = stopped == Some("budget")
+        || calls.iter().any(|c| {
+            c["result_head"]
+                .as_str()
+                .is_some_and(|h| h.to_ascii_lowercase().contains("lookup limit reached"))
+        });
+    let corrections = tools
+        .get("corrections")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let thinking_rounds = rounds.iter().filter(|r| r["think"] == true).count();
     json!({
+        "tool_profile": tools.get("profile"),
+        "tool_thinking": tools.get("thinking"),
+        "tool_budget": tools.get("budget"),
+        "corrections": corrections,
+        "lookups_stopped": stopped,
+        "budget_hit": budget_hit,
+        "thinking_rounds": thinking_rounds,
         "answer": message["content"].as_str().unwrap_or_default(),
         "thinking_chars": message["thinking"].as_str().map_or(0, |t| t.chars().count()),
         "stopped": message["stopped"].as_bool().unwrap_or(false),
