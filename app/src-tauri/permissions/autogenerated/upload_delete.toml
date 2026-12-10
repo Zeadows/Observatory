@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-upload-delete"
+description = "Enables the upload_delete command without any pre-configured scope."
+commands.allow = ["upload_delete"]
+
+[[permission]]
+identifier = "deny-upload-delete"
+description = "Denies the upload_delete command without any pre-configured scope."
+commands.deny = ["upload_delete"]

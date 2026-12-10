@@ -1,0 +1,85 @@
+# Changelog
+
+What changed in Observatory, newest first. Each stage adds a line here when it is merged; the
+full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/ledger.md`.
+
+## Unreleased
+
+**Merged**
+- H4 (2026-12-11): the agent works in steps until a job is done. Five permission modes (Manual,
+  the default; Accept edits; Plan; Auto; Bypass) and Low, Medium and High effort. Medium and
+  High check their work by running the project's tests. Replies show steps, counts, time and why
+  a run stopped. The bigger test model passed 8 of 8 new agent tasks; the smaller one improved
+  with higher effort.
+
+**In progress**
+- Going public: last personal values out of the code, then a fresh public repository.
+
+**Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
+- Models page with an in-app model library (search, "fits my PC", downloads), in parallel with H4.
+- New Library and Labs pages; chat branching, knowledge collections, agent replay, Arena,
+  quick-ask hotkey, power and heat in the Monitor; later characters, voice, Workflows.
+- Harness stages H5–H8: context engine, model routing, project memory, web search and MCP.
+
+## 0.3.0 (2026-12-11)
+
+The model can edit files (with undo) and run commands (with approval), more reliable tool use,
+Appearance settings with a visual editor and app profiles, a new window frame with Snap Layouts,
+the Monitor while you chat, maths and coloured code. Notes: `docs/releases/v0.3.0.md`.
+Published at https://github.com/Zeadows/Observatory-releases/releases/tag/v0.3.0.
+
+**Stages in 0.3.0**
+- H3 (2026-12-11): the model can run programs, such as a project's tests, in your folders.
+  - It runs no shell by default, and everything a command starts is stopped with it.
+  - Commands get no tokens or keys from your environment.
+  - Every command asks first, unless you allow-list it for that project. Allow-listed
+    commands still ask when extra arguments would change what runs or reach outside the
+    project. Inline code (`python -c` and the like) always asks.
+  - The reply groups the steps as "Ran N commands".
+  - Bench: Qwen4 coding went from 8/20 to 14/19 (pilot exercises 7/8, level with OpenCode and
+    Claude Code), and 9B coding from 1/20 to 4/20.
+  - Results: `docs/bench/2026-12-10-h3.md`.
+  - Limit: commands can still reach the network and your files outside the folders; the app
+    says so.
+- H2 (2026-12-10): the model can write, edit, move and delete files in your allowed folders.
+  Every change is snapshotted first and can be undone per step or per reply (undo refuses if
+  you've changed the file since); the ask card shows the exact diff; default is ask before each
+  edit, and move, delete and full overwrites always ask. Each reply lists its changes. Bench:
+  project tasks 9 to 17 of 20 (9B) and 10 to 20 of 20 (Qwen4); coding still behind until H3.
+  Results: `docs/bench/2026-12-10-h2.md`.
+- H1 (2026-12-10): reliable tool calls. Calls are checked, and the model gets a one-line
+  correction instead of a failure; repeated calls are stopped; each model has its own tool profile
+  (lookup budget, thinking); new Tool use card in Settings › Generation. Bench (9B): tool tasks
+  37 to 39 of 40, read-only project tasks 8 to 9 of 10, answers given without looking 8 to 0.
+  Results: `docs/bench/2026-12-10-h1.md`.
+- S12b (2026-12-10): personalisation. Settings › Appearance (five theme presets, your own colours
+  with a contrast warning, saved themes you can export and import, font, spacing, density, motion,
+  layout, custom CSS that can't load anything), a visual "Edit appearance" mode, app profiles
+  (Standard, Beginner, Coder, Writer, Low power) that never touch permissions, and safe mode
+  (hold Shift at start-up).
+- H0 (2026-12-10): Observatory Bench (`docs/bench/`): scores Observatory's agent harness against
+  OpenCode and Claude Code on the same local models. Pilot: equal on tool use, behind on project
+  tasks and coding because Observatory can't yet edit files or run commands (H2, H3 next).
+- S12a (2026-12-10): one top bar with the app's own window buttons and Windows 11 Snap Layouts
+  (Linux keeps its own title bar), one sidebar that folds to icons, the chat controls in the
+  message box, one Local AI status chip, a Chat width setting and larger text on big windows,
+  side chat closed by default, a centred start screen for a new chat, and a quieter look.
+- S11 (2026-12-10): maths in replies drawn with KaTeX 0.19.1 and code blocks coloured with
+  Prism 1.30.0 (both MIT, vendored, safe by design: no model text becomes HTML), each with an
+  on/off setting; Ctrl+F finds text across coloured code.
+- S10 (2026-12-10): Monitor strip on the Chat page (off by default; Settings › Interface or
+  Ctrl+K), a "Pop out Monitor" window with Keep on top and a remembered place, and the model's
+  facts plus a fits-in-VRAM warning on Settings › Generation.
+- Release script can publish the `.deb` without the AppImage (`-NoAppImage`); CI's Linux bundle
+  folder starts empty.
+
+## 0.2.0 (2026-12-10)
+
+First-run setup, Local AI On/Off, one-click Ollama install with signature check (Windows),
+signed auto-updates, and the first Linux version (`.deb`). Notes: `docs/releases/v0.2.0.md`.
+Published at https://github.com/Zeadows/Observatory-releases/releases/tag/v0.2.0.
+
+## 0.1.0 (2026-12-09)
+
+The comprehensive review (stages S1a–S7b): data safety, permissions, model memory, speed,
+accessibility. Notes: `docs/releases/v0.1.0.md`.

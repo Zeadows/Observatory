@@ -1,0 +1,18 @@
+{
+  "id": "t14-count-sql",
+  "suite": "tool",
+  "repo": "_repos/shop",
+  "prompt": "How many .sql files are in the whole project? Answer with the number. Use the files in the project folder; do not change anything.",
+  "timeout_secs": 240,
+  "check": {
+    "answer_regex": "\\b(3|three)\\b",
+    "observatory_calls": [
+      {
+        "tool": "find_files",
+        "args": {
+          "pattern": "*sql*"
+        }
+      }
+    ]
+  }
+}

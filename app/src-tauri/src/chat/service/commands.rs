@@ -1,0 +1,271 @@
+use super::{ChatService, Sink, ask, turn::record_json};
+use crate::chat::request_record;
+use crate::dev::commands::{self, NAME, Plan};
+use crate::permissions::engine::{CallFacts, Verdict, call_scope, command_verdict, evaluate};
+use crate::permissions::model::Decision;
+use observatory_chats::{JsonObject, JsonValue, new_message_id, now_iso};
+use observatory_ollama::CancelToken;
+use serde_json::{Value, json};
+
+pub(super) struct CommandOutcome {
+    pub id: String,
+    pub verdict: Verdict,
+    pub answer: Option<&'static str>,
+    pub lookup: JsonValue,
+    pub result: Value,
+    pub model: String,
+    pub launched: bool,
+}
+
+impl ChatService {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn command_call(
+        &self,
+        chat: &str,
+        args: &Value,
+        budget: (usize, usize),
+        limits: &Value,
+        read_only: bool,
+        cancel: &CancelToken,
+        sink: &mut Sink,
+    ) -> CommandOutcome {
+        let id = new_message_id();
+        let (used, max) = budget;
+        let decide = |plan: Option<&Plan>| {
+            let settings = self.settings.get().ok();
+            let state = self.permissions.state_for(Some(chat), settings.as_ref());
+            let scope = call_scope(&state.workspace, NAME, args);
+            let mut verdict = evaluate(
+                &state,
+                &CallFacts {
+                    tool: NAME,
+                    offered: true,
+                    scope: &scope,
+                    lookups_used: used,
+                    max_lookups: max,
+                    overwrite: false,
+                    task_folders: &[],
+                },
+            );
+            if let Some(plan) = plan
+                && verdict.decision != Decision::Deny
+            {
+                let same_place = commands::working_folder(&state.workspace, args)
+                    .is_ok_and(|p| p.abs == plan.place.abs && p.root == plan.place.root);
+                if !same_place {
+                    verdict.decision = Decision::Deny;
+                    verdict.rule = "workspaceChanged";
+                    verdict.reason = "The working folder changed while this command waited.".into();
+                } else if let Some(settings) = settings {
+                    let mode = if read_only {
+                        crate::permissions::mode::Mode::Plan
+                    } else {
+                        state.mode
+                    };
+                    verdict = command_verdict(verdict, plan, &settings, mode);
+                }
+            }
+            (verdict, state.workspace)
+        };
+
+        let (mut verdict, workspace) = decide(None);
+        let mut lookup = JsonObject::new();
+        lookup.insert("id", id.as_str());
+        lookup.insert("tool", NAME);
+        lookup.insert("args", JsonValue::from(args.clone()));
+        lookup.insert("at", now_iso());
+        let mut answer = None;
+        let mut launched = false;
+        let mut command = args.clone();
+        let (status, model) = 'result: {
+            if verdict.decision == Decision::Deny {
+                break 'result ("refused", format!("Refused: {}", verdict.reason));
+            }
+            let plan = match Plan::prepare(&workspace, args) {
+                Ok(plan) => plan,
+                Err(e) => {
+                    verdict.decision = Decision::Deny;
+                    verdict.rule = "invalidCommand";
+                    verdict.reason = e;
+                    break 'result ("refused", format!("Refused: {}", verdict.reason));
+                }
+            };
+            command = plan.details();
+            verdict = decide(Some(&plan)).0;
+            #[cfg(test)]
+            if let Some(root) = &self.bench_workspace
+                && verdict.decision != Decision::Deny
+                && verdict.rule != "safeGit"
+                && !crate::bench::command_inside(
+                    &json!({"scope": {"kind": "command"}, "args": &command}),
+                    root,
+                )
+            {
+                verdict.decision = Decision::Deny;
+                verdict.rule = "benchScope";
+                verdict.reason =
+                    "The bench only launches supported tests inside the task copy.".into();
+            }
+            if verdict.decision == Decision::Ask {
+                let scope = ask::AskScope {
+                    profile: verdict.profile.id().into(),
+                    capability: "execute".into(),
+                    folders: verdict.scope.clone(),
+                    rule: verdict.rule.into(),
+                };
+                let trust = (scope.rule == "trustProject")
+                    .then(|| plan.project_check())
+                    .flatten();
+                let still_allowed = || {
+                    let fresh = decide(Some(&plan)).0;
+                    fresh.decision != Decision::Deny
+                        && (scope.rule != "trustProject"
+                            || matches!(fresh.rule, "trustProject" | "trustedProject")
+                                && trust == plan.project_check())
+                };
+                match self.ask_lookup(
+                    chat,
+                    &id,
+                    NAME,
+                    &command,
+                    &scope,
+                    None,
+                    cancel,
+                    sink,
+                    &still_allowed,
+                ) {
+                    Ok(ask::Answer::TrustProject)
+                        if scope.rule == "trustProject"
+                            && still_allowed()
+                            && !cancel.is_cancelled() =>
+                    {
+                        let Some((runner, project)) = trust else {
+                            verdict.decision = Decision::Deny;
+                            verdict.reason =
+                                "The project changed while approval was pending.".into();
+                            break 'result ("refused", format!("Refused: {}", verdict.reason));
+                        };
+                        if let Err(error) = self.settings.update(|s| {
+                            use crate::permissions::mode::{self, Mode};
+                            if self.permissions.mode_for(Some(chat), s) != Mode::Auto
+                                || !self
+                                    .permissions
+                                    .state_for(Some(chat), Some(s))
+                                    .workspace
+                                    .contains(&plan.place.root.to_string_lossy().into_owned())
+                            {
+                                return;
+                            }
+                            let mut projects = mode::trusted_projects(s);
+                            if !mode::project_is_trusted(s, runner, &project) {
+                                projects.push(mode::project_grant(runner, &project));
+                                s.set(mode::TRUST_KEY, JsonValue::from(json!(projects)));
+                            }
+                        }) {
+                            verdict.decision = Decision::Deny;
+                            verdict.reason = format!("Could not save project trust: {error}");
+                            break 'result ("refused", format!("Refused: {}", verdict.reason));
+                        }
+                        answer = Some("trustProject");
+                    }
+                    Ok(ask::Answer::Once) => answer = Some("once"),
+                    Ok(_) => {
+                        verdict.decision = Decision::Deny;
+                        verdict.reason = "The command needs an Allow once answer.".into();
+                        break 'result ("refused", format!("Refused: {}", verdict.reason));
+                    }
+                    Err(refusal) => {
+                        answer = Some(match refusal.output {
+                            ask::STOPPED => "stopped",
+                            ask::TIMED_OUT => "timeout",
+                            ask::REVOKED => "revoked",
+                            _ => "deny",
+                        });
+                        verdict.decision = Decision::Deny;
+                        verdict.reason = refusal.summary.into();
+                        break 'result ("refused", format!("Refused: {}", verdict.reason));
+                    }
+                }
+            }
+            verdict = decide(Some(&plan)).0;
+            if verdict.decision == Decision::Ask && answer == Some("once") {
+                verdict.decision = Decision::Allow;
+                verdict.reason = "You chose Allow once.".into();
+            }
+            if verdict.decision != Decision::Allow || cancel.is_cancelled() {
+                if cancel.is_cancelled() {
+                    verdict.reason = "The reply stopped before the command started.".into();
+                }
+                verdict.decision = Decision::Deny;
+                break 'result ("refused", format!("Refused: {}", verdict.reason));
+            }
+
+            lookup.insert("status", "running");
+            lookup.insert("command", JsonValue::from(command.clone()));
+            lookup.insert("summary", format!("Running {}", plan.program));
+            sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
+            let output = if verdict.rule == "safeGit" {
+                commands::run_readonly_git(&plan, limits, cancel)
+            } else {
+                commands::run(&plan, limits, cancel)
+            };
+            launched = output.launched;
+            command = output.details;
+            (output.status, output.model)
+        };
+
+        if !command.is_object() {
+            command = json!({});
+        }
+        command["status"] = json!(status);
+        if status == "refused" {
+            command["error"] = json!(verdict.reason);
+        }
+        let summary = match command["exitCode"].as_i64() {
+            Some(0) => "Exited successfully".to_owned(),
+            Some(code) => format!("Exited with code {code}"),
+            None if status == "refused" => "Not run".into(),
+            None if status == "exited" => "Terminated".into(),
+            None if status == "killed" || status == "timed out" => {
+                command["error"].as_str().unwrap_or(status).to_owned()
+            }
+            None if status == "failed" => "Command failed".into(),
+            None => "Stopped".into(),
+        };
+        lookup.insert("command", JsonValue::from(command));
+        lookup.insert(
+            "status",
+            if status == "refused" {
+                "refused"
+            } else {
+                "done"
+            },
+        );
+        lookup.insert("summary", summary);
+        lookup.insert(
+            "ok",
+            lookup
+                .get("command")
+                .and_then(JsonValue::as_object)
+                .and_then(|c| c.get("exitCode"))
+                .and_then(JsonValue::as_u64)
+                == Some(0),
+        );
+        lookup.insert(
+            "permission",
+            JsonValue::from(crate::permissions::engine::verdict_json(&verdict, &[])),
+        );
+        lookup.insert("output", model.as_str());
+        sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
+        let result = request_record::result_value(NAME, ("lookupId", &id), status, &model);
+        CommandOutcome {
+            id,
+            verdict,
+            answer,
+            lookup: JsonValue::Object(lookup),
+            result,
+            model,
+            launched,
+        }
+    }
+}

@@ -1,0 +1,107 @@
+// The Chat page's door to the Rust core for chats (settings go through settings/store.js).
+// Command names, argument names and shapes are those of
+// docs/architecture/2026-12-09-phase2c-chat-contract.md; change that file first.
+// Rejections are plain-English strings from Rust (see chatfmt.errorText).
+
+/** Wraps `tauri.core.invoke` and `tauri.core.Channel` for the chat commands. */
+export function chatApi(tauri) {
+  const invoke = (cmd, args) => tauri.core.invoke(cmd, args);
+  /** A Channel whose messages (one JSON object each) go to `onEvent`. */
+  const channel = (onEvent) => {
+    const ch = new tauri.core.Channel();
+    ch.onmessage = onEvent;
+    return ch;
+  };
+  return {
+    /** { reachable, version, models: ModelInfo[], error }; never rejects for "Ollama is off". */
+    models: () => invoke('chat_models'),
+    /** ChatSummary[] newest first; with a query, search results with snippets. */
+    list: (query) => invoke('chats_list', query ? { query } : {}),
+    /**
+     * { chat: Chat (LOCAL v1 format) | null, busy: bool, asking, versions, readOnly? } — busy while
+     * a reply is written; `versions` (S6a): the messages that have other versions.
+     */
+    get: (id) => invoke('chat_get', { id }),
+    /** S6a: shows another version of a message; answers what `get` answers. */
+    switchVersion: (chatId, messageId) => invoke('chat_version_switch', { chatId, messageId }),
+    rename: (id, title) => invoke('chat_rename', { id, title }),
+    remove: (id) => invoke('chat_delete', { id }),
+    /**
+     * Resolves when the turn has started; the reply arrives on `onEvent`. chatId null = new chat.
+     * `attachments`: upload ids (2d-2); the message may then be empty.
+     */
+    send: ({ chatId, content, model, attachments = [] }, onEvent) =>
+      invoke('chat_send', { chatId, content, model, attachments, onEvent: channel(onEvent) }),
+    edit: ({ chatId, messageId, content, model }, onEvent) =>
+      invoke('chat_edit', { chatId, messageId, content, model, onEvent: channel(onEvent) }),
+    regenerate: ({ chatId, model }, onEvent) =>
+      invoke('chat_regenerate', { chatId, model, onEvent: channel(onEvent) }),
+    /** bool: whether a reply was running. */
+    stop: (chatId) => invoke('chat_stop', { chatId }),
+    /** Opens an http(s) link in the default browser; the core checks it strictly first. */
+    openExternal: (url) => invoke('open_external', { url }),
+    // ---- attachments (2d-2) ----
+    /** { attachment } for a file (base64 `data`); `pdf`: { text, pages, truncated } read here. */
+    uploadAdd: (name, data, pdf) => invoke('upload_add', pdf ? { name, data, pdf } : { name, data }),
+    /** { attachment, text }: exactly the text the model is given. */
+    uploadText: (id) => invoke('upload_text', { id }),
+    /** An attached image's bytes (ArrayBuffer), for thumbnails drawn on a canvas. */
+    uploadImage: (id) => invoke('upload_image', { id }),
+    /** Removes an attachment that has not been sent. */
+    uploadDelete: (id) => invoke('upload_delete', { id }),
+    // ---- side chat and HTML preview (2d-5) ----
+    /**
+     * A side question: `messages` is the whole side conversation [{ role, content }];
+     * `mainChatId` (or null) lets the core add a read-only copy of that chat. Resolves the
+     * `start` event; the reply arrives on `onEvent` and always ends with `done`. Never saved.
+     */
+    sideSend: (messages, mainChatId, onEvent) =>
+      invoke('side_chat_send', { messages, mainChatId, onEvent: channel(onEvent) }),
+    /** bool: whether a side reply was running. */
+    sideStop: () => invoke('side_chat_stop'),
+    /** { id, url } for a sanitised page (preview-sanitize.js); the core checks it again. */
+    previewCreate: (html) => invoke('preview_create', { html }),
+    // ---- pin, export, request bodies, ask before each lookup (final review items) ----
+    /** The chat's new summary. Pinning never changes its "last changed" time. */
+    pin: (id, pinned) => invoke('chat_pin', { id, pinned }),
+    /**
+     * Writes an export into <app data>/exports: format 'json' (the chat file itself, no text)
+     * or 'markdown' (the page's text). { path, folder, name, bytes, text }. With `choose` (S3)
+     * the core opens the system folder dialog first; { cancelled: true } if it was closed.
+     */
+    exportChat: (id, format, text, choose = false) => invoke('chat_export', {
+      id, format, ...(text === undefined ? {} : { text }), ...(choose ? { choose: true } : {}),
+    }),
+    /** Shows one of Observatory's own folders (here: the exports folder) in Explorer. */
+    openFolder: (path) => invoke('open_folder', { path }),
+    /** The exact /api/chat bodies behind a reply, images as placeholders (see the contract). */
+    requestBody: (chatId, messageId) => invoke('chat_request_body', { chatId, messageId }),
+    /**
+     * Answers a paused lookup; false when nothing was waiting (already answered or timed out).
+     * `scope` (S2b): 'once', 'chat' or 'always' ("always" shows a native confirmation first).
+     */
+    lookupAnswer: (chatId, lookupId, allow, scope = 'once') =>
+      invoke('chat_lookup_answer', { chatId, lookupId, allow, scope }),
+    /**
+     * H2: undoes one change (`step`) of a reply, or all of its changes (`step` null), newest
+     * first. { undone: [step], refused: [{ step, reason }], steps, message } — `message` is the
+     * reply with its changes marked. Rust refuses a step whose file changed since.
+     */
+    undo: (chatId, messageId, step = null) => invoke('chat_undo', { chatId, messageId, step }),
+    // ---- context and compaction (S5, D15) ----
+    /**
+     * The pre-send estimate for the context meter: { model, estimate: { tokens, reserve,
+     * effective, source, trained, level, method, charsPerToken, parts }, summaries, excluded,
+     * messages, lastReply, warnPct }. Sends nothing to the model. chatId null = a new chat.
+     */
+    estimate: ({ chatId, model, draft = '', attachments = [] }) =>
+      invoke('chat_estimate', { chatId, model, draft, attachments }),
+    /** Writes a summary of whole turns firstId..lastId for review; nothing is saved. chat_stop cancels. */
+    summarise: ({ chatId, firstId, lastId, model }) => invoke('chat_summarise', { chatId, firstId, lastId, model }),
+    /** Saves a reviewed summary: { summaries (stored), active }. The messages are not changed. */
+    summarySave: ({ chatId, firstId, lastId, text, model }) =>
+      invoke('chat_summary_save', { chatId, firstId, lastId, text, model }),
+    /** Undo: removes a summary, so the original messages are sent again. { summaries, active }. */
+    summaryRemove: (chatId, summaryId) => invoke('chat_summary_remove', { chatId, summaryId }),
+  };
+}

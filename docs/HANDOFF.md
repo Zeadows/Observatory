@@ -1,0 +1,1792 @@
+# Handoff — Observatory Rust app
+
+Settings › Data opens with the saved LOCAL import folder or an empty field. Use **Choose folder…** or enter a path, then **Check first** to preview the import and remember the folder.
+
+With no saved model, Chat and Side Chat use the first installed local model in the Ollama list shown by Observatory. The fallback is not saved. With no installed model, the existing install prompt applies.
+
+Last updated 2026-12-11 (0.3.0 published; H4 merged, tag `milestone/rev-h4`). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
+history, tags and branches (`phase0-tauri-spike`, `master` and others below) are in the private
+`Zeadows/Observatory-archive`. Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
+IDs (F1…F22) used below.
+
+**Docs map:** how it fits together `docs/ARCHITECTURE.md`; adding a Tauri command
+`docs/ADDING-A-COMMAND.md`; releases `docs/RELEASING.md`; the command shapes
+`docs/architecture/2026-12-09-phase2c-chat-contract.md`; designs not yet built: web search
+`docs/architecture/2026-12-09-d18-search-design.md`, MCP
+`docs/architecture/2026-12-09-d20-mcp-design.md`; the review programme
+`docs/review/2026-12-09/` (plan, decisions, ledger); the harness plan `docs/architecture/2026-12-10-harness-plan.md`; effort and permission modes `docs/architecture/2026-12-10-effort-and-permissions.md`; command safety lists `docs/architecture/2026-12-10-command-safety-lists.md`; roadmap and where features live `docs/architecture/2026-12-10-roadmap-and-placement.md`; deferred items `docs/BACKLOG.md`; what changed `CHANGELOG.md`.
+
+## Done (audit stages 0–3)
+
+| Stage | Commit subject | Fixes |
+|---|---|---|
+| — | Add engineering audit report and runtime probe evidence | — |
+| 0 | Stage 0: guard rails and library split | F15, F16, F19 (BOM/CRLF, fmt) |
+| — | Add failing regression tests for audit defects F1-F5, F12 | tests first, red |
+| 1 | Stage 1: owned sampler with joinable shutdown and injectable collectors | F1 root cause, F7, F8, F10, F11 |
+| 2 | Stage 2: live data wiring, automatic repaint and a truly offline constructor | F2, F3, F5 (footer), offline F4 |
+| 3 | Stage 3: telemetry display on Mission Control and Hardware | F4, F5, F9 (labels), F12 |
+| 4 | Stage 4: honest placeholders | F6, F13, F18, F5 (title) |
+| 5 | Stage 5: typed page ids and page status | F17 |
+
+Gate for every stage: `cargo fmt --check`, zero compiler warnings,
+`cargo clippy --all-targets --locked --offline -- -D warnings`, `cargo test --locked --offline`.
+
+## Current status
+
+**Where things stand (2026-12-11).**
+- **0.3.0 is published** (`docs/releases/v0.3.0.md`, tag `v0.3.0` on `08dd64b`). It includes S10, S11, S12a, S12b and H1–H3.
+- **Next:** go public. First remove the last personal values from the code (the LOCAL data
+  folder default in `paths.rs`, the default model in `observatory-chats/src/settings.rs` and
+  `KNOWN_MODELS`, the bench model tags in `bench.py`, sample user paths in tests), keeping
+  existing users' stored values. Then scan for secrets, rename the private repo to
+  `Observatory-archive`, create a fresh public `Observatory` from one clean commit, repoint
+  `origin`. After that: S13 Models page, then S14 (see the roadmap).
+- **H4 is merged** (review fixes included; open items in the ledger and `docs/BACKLOG.md`). Coding replies have an agent loop, five permission
+  modes with Manual as the default, and Low, Medium and High effort. The reply shows the
+  work and checks attempted. See the [H4 benchmark](bench/2026-12-11-h4.md) and the
+  [chat contract](architecture/2026-12-09-phase2c-chat-contract.md#stage-h4--agent-loop-permissions-and-effort).
+- **Sub-agents run on Codex** `gpt-6.2-sol`, medium reasoning (the owner's choice).
+- **Bench output goes to** `observatory-bench-results` next to the main checkout (the bench's
+  default; see `docs/bench/README.md`), never inside a worktree.
+- The stage sections below are history, newest first.
+
+
+**S12b personalisation (2026-12-10, branch `s12b-appearance`, not merged).** Themes, colours,
+text, layout, custom CSS, safe mode, an "Edit appearance" mode and app profiles. No new crates,
+no new JS libraries, no new page permission. Contract: "Stage S12b" in
+`docs/architecture/2026-12-09-phase2c-chat-contract.md`. Screenshots (browser preview):
+`docs/review/2026-12-09/s12b-shots/`.
+- **Settings › Appearance** (`js/settings/appearancetab.js`): theme presets System, Dark,
+  Light, Midnight, High contrast and Warm with a live miniature of the window; per-colour
+  editing of accent, background, panels, text, muted text and borders (colour picker plus hex
+  box) with readability warnings that never block; saved themes (use, export, rename, delete,
+  save as, import); text and spacing (font, text size, line spacing, density, motion); layout
+  (sidebar side, sidebar at start-up, chat width, status chip side, Monitor strip
+  top/bottom/off, which message-box chips show); custom CSS (off by default); Reset everything.
+  Theme, text size, density and chat width moved here from Interface.
+- **Rules live in Rust** (`app/src-tauri/src/settings/appearance.rs`): known token names only,
+  colours only as `#rgb`/`#rrggbb`/`rgb()`, sizes in bounds, no `url(`/`var(`/expressions,
+  custom CSS at most 64 KB with `@import`, `url(` and other loaders refused (after escapes and
+  comments are undone), theme files at most 32 KB and profile files 64 KB, unknown keys
+  refused. Contrast maths and the AA check of every preset are tested in Rust and in
+  `contrast.test.js`.
+- **Custom CSS is CSP-safe** (`js/settings/appearanceapply.js`): a constructed stylesheet
+  (`new CSSStyleSheet()` + `replaceSync` + `document.adoptedStyleSheets`), which `style-src
+  'self'` allows; a `<style>` element would need `'unsafe-inline'` and is blocked (checked in
+  headless Edge with the app's CSP). Tokens go through `style.setProperty` on `<html>`.
+- **Safe mode**: Shift held while Observatory starts (Windows, `GetAsyncKeyState`) or
+  `--safe-mode` (any platform, the only way on Linux; Settings says so). Custom CSS and custom
+  colours stay off and a banner offers "Turn custom CSS off" or "Keep for this session".
+- **Edit appearance** (`js/editmode.js`, from Settings › Appearance or Ctrl+K): the app stays
+  usable; a bar lists the areas; hover outlines an area and a click (or Enter on its button)
+  opens a small panel beside it with only that area's colours and sizes. Undo/Redo
+  (Ctrl+Z/Ctrl+Y), Cancel, Save as theme, Done. Arrow keys move between areas; Esc closes the
+  panel, then leaves keeping the changes (Cancel throws them away). No dragging.
+- **Profiles** (Settings › Profiles, `js/settings/profilestab.js`): built-in Standard,
+  Beginner, Coder, Writer, Low power (motion reduced, Monitor strip off, no maths or code
+  colouring, and a tip to pick a small model; a profile never chooses the model). Preview shows
+  every change before applying; Apply is undoable in one step. Save current, import, export,
+  rename, delete. Ctrl+K: "Profile: <name>" for the built-ins. **Profiles never include
+  permission keys** (`mode`, `allowedFolders`, `maxLookups`, `askBeforeLookup`), `localAi`,
+  `updates`, the model or custom instructions; Rust refuses them in saves and files.
+- **Decisions for the owner:** permission keys left out of profiles entirely (not "included
+  but confirmed"); Esc in edit mode keeps the changes; the preset names extend the stored
+  `theme` key (LOCAL only knew system/dark/light); the permission chip can't be hidden; the
+  Monitor strip switch shows on both Interface and Appearance; the pop-out Monitor follows the
+  preset theme but not custom colours or custom CSS; saved profiles are not in Ctrl+K (built-ins
+  are).
+- **NOT TESTED:** a real app window (only the browser preview, headless Edge and the self-tests);
+  holding Shift at a real start-up; the native file and folder dialogs for import/export
+  (Rust tests use a fixed picker); `adoptedStyleSheets` on Linux WebKitGTK (the page says so if
+  it is missing); a screen reader in edit mode; Windows contrast themes with a custom theme.
+
+**S12a UI shell redesign (2026-12-10, branch `s12a-ui`, not merged).** One top bar, one
+sidebar, the chat controls in the message box, one Local AI status chip, a reading width and a
+centred start screen. No new crates and no new JS libraries. Screenshots (browser preview, dark
+and light, 1280 and 2560 wide): `docs/review/2026-12-09/s12a-shots/`.
+- **Top bar** (`index.html` `header.titlebar`, `css/shell.css`, `js/titlebar.js`): app mark,
+  sidebar toggle, page name, the status chip, Search (Ctrl+K) and, on Windows, the app's own
+  Minimise, Maximise/Restore and Close buttons (real `<button>`s with labels and tooltips, in the
+  tab order, Windows' close red on hover, outlined in contrast themes). The whole bar is a
+  `data-tauri-drag-region` (drag moves the window, Aero Snap included; double-click maximises).
+  Windows only: `decorations: false` in `worker_csp::create_main_window` under `cfg(windows)`;
+  Linux keeps its native title bar and the page shows no buttons (`drawsOwnButtons`).
+- **Window permissions:** `capabilities/main-window-frame.json`, window `main`, platform
+  `windows` only: `core:window:allow-minimize`, `allow-toggle-maximize`,
+  `allow-internal-toggle-maximize` (drag.js's double-click), `allow-close`,
+  `allow-start-dragging`, `allow-is-maximized`. Nothing for the pop-out Monitor.
+  `security_tests::only_the_main_window_may_work_its_own_window_buttons_and_only_on_windows`
+  pins the list and that `default.json` / `monitor-window.json` grant no `core:window` or
+  `core:webview` permission.
+- **Snap Layouts** (`app/src-tauri/src/window_frame.rs`, `windows-sys` 0.61.2, already in
+  Cargo.lock; the app crate now names it for Windows only): WebView2's windows belong to the
+  `msedgewebview2.exe` process, so the page can never answer Windows' `WM_NCHITTEST`. We create
+  one invisible child window of our own exactly over the page's maximise button, above the
+  WebView (the same trick Tauri uses for the resize edges, and that the `tauri-plugin-frame` and
+  `tauri-plugin-snap-layout` crates use for this). It answers `HTMAXBUTTON`, so Windows 11 offers
+  the snap flyout on hover; a click on it maximises or restores with `ShowWindow`; hover and press
+  go to the page as the `window-max-hover` event so the drawn button lights up. It follows every
+  resize and DPI change. Keyboard and screen readers use the page's own button.
+  Sources: Microsoft, "Support snap layouts for desktop apps on Windows 11"; the DEV post "Windows
+  11 Snap Layouts in a frameless Tauri app"; tauri-plugin-frame 1.1.8 `snap.rs`;
+  tauri-plugin-snap-layout 1.0.7 `snap.rs`.
+- **Sidebar** (`js/sidebar.js`, `js/shell.js`, `js/chat/list.js`): New chat, Search chats, the
+  pages (Chat, Monitor), the chats (the S6a virtual list, unchanged: grouped Today / Pinned /
+  Yesterday / …), then Roadmap and Settings at the bottom. Ctrl+B or the top-bar toggle folds it
+  to icons; the choice is remembered (`localStorage` `observatory.sidebar.folded`). Under 960 px
+  it is always icons and opens over the page (Esc, a click outside or picking an item closes
+  it). It replaced the icon rail and the chat list column.
+- **Message box** (`index.html` `.composer-box`, `css/shell.css`): the text box with a chip row
+  under it: attach, permission profile (S7a picker, Developer mode), thinking, context meter, the
+  model picker, the side-chat toggle and Send. Developer mode's folder bar stays above the box.
+  Same ids, behaviour, labels and shortcuts as before.
+- **Status chip** (`js/statuschip.js`, `js/statuschipfmt.js`): one chip for Local AI: Running /
+  Starting / Stopping / Off / Not installed (Off with "couldn't start" after a failure), plus the
+  loaded model ("qwen3:8b", "2 models loaded"). It replaced the "Ollama not running" top-bar
+  status, the "Local AI: on" button and the picker's "Ollama is not running" (now "No model
+  available"). Click: a small panel with the On/Off switch (the existing `localai.js` control),
+  the reason, what is loaded and installed, and links to Local AI settings, setup and the
+  Monitor. Esc or a click outside closes it. Announcements are unchanged (`announce.js`). The
+  Monitor's freshness ("Live", "Stale") moved next to its "Now" heading.
+- **Reading width and text size:** Settings › Interface › Chat › "Chat width": Comfortable
+  (780 px, default), Wide (1100 px), Full; reset row. With Text size on "Default", text grows on
+  wide windows: 1.0 up to 1600 px, then evenly to 1.2 at 3200 px (1.12 at 2560;
+  `autoTextScale`). A text size the user picked is never changed.
+- **Side chat:** closed when Chat opens (setting "Side chat when Chat opens": Closed (default) /
+  Open; the old "remember" value reads as Closed). Opening or closing it is remembered for the
+  window session only (`sessionStorage`).
+- **Start screen:** a new chat shows the heading, the message box in the middle and three local
+  starter suggestions under it (`#chat-starters`); clicking one fills the box (nothing is sent).
+  After the first message the normal layout returns.
+- **Quieter look:** fewer borders, more space, softer chips; Chat no longer shows "Experimental"
+  (Settings still does, as the roadmap says); message actions and stats show on hover or focus
+  (always on touch screens) and stay in the tab order and the accessibility tree.
+- **Tokens for S12b:** every colour and size in `css/shell.css` is a custom property from
+  `css/tokens.css` (only 1px/2px hairlines are literal; a test checks). Each area has a
+  `data-area` (`topbar`, `sidebar`, `chat-head`, `messages`, `composer`, `status-chip`,
+  `monitor-strip`, `side-chat`) and `js/appearance.js` (`AREA_TOKENS`) lists the tokens each one
+  draws with; a test checks every area has an entry and every token exists.
+- **Tests:** new `app/ui/tests/shell.test.js` (11); updated `setup`, `shortcuts`,
+  `monitorwhilechat`, `features` and `contrast` tests (new shell surfaces and the close button
+  are checked at 4.5:1). `contrast.test.js` had a bug: `block(':root {')` skipped the dark
+  block's `{` and read the light block, so the "dark" run tested light colours; fixed, and the
+  dark theme passes. Rust: `window_frame` geometry and token-agreement tests, the capability
+  test, the `chatWidth` / `sideChat` settings tests. The self-tests' selectors follow the new
+  layout (`#sidebar-toggle`, `#status-chip`).
+- **Decisions for the owner:** the chip says "Local AI · Running" (not "Ollama"); the model
+  picker is borderless in the chip row; the "remember" side-chat choice was dropped (session
+  memory instead); Developer mode's folder bar stays above the message box (not a chip); the
+  automatic text growth curve above; the snap overlay also maximises while a dialog is open
+  (Windows' own button would too); Settings keeps its "Experimental" badge.
+- **NOT TESTED:** Snap Layouts, the window buttons, dragging, double-click, edge resizing and
+  the shadow in a real window (no window may be opened by the agents; the Rust compiles, its
+  geometry is unit-tested, and the self-tests run the app hidden). Per-monitor DPI changes,
+  dragging between screens of different scale, and the overlay with a docked taskbar. Contrast
+  themes and a screen reader on the new top bar, chip panel and sidebar. Linux by eye (only CI).
+  The 20,000-chat list in the new sidebar was not timed again (the list code is unchanged; only
+  its container moved). A person looking at it in the real app.
+
+**S11 maths and coloured code (2026-12-10, branch `s11-math`, not merged).** Replies draw
+LaTeX maths with **KaTeX 0.19.1** and colour fenced code with **Prism 1.30.0**, both MIT and
+vendored like pdf.js under `app/ui/vendor/katex/` and `app/ui/vendor/prism/`. Each folder's
+`SOURCE.txt` records the npm tarball, its registry sha512 `dist.integrity` (both matched), the
+advisories checked, and the SHA-256 of every shipped file (a node test re-checks them).
+- **Advisories (checked 2026-12-10):** KaTeX has 6 published GitHub advisories, all fixed by
+  0.18.2 at the latest (GHSA-238p-pmpm-9mq7, a low prototype-pollution `trust` bypass, fixed in
+  0.18.2; the rest by 0.16.21); 0.19.1 is the latest release. Prism: CVE-2024-53382
+  (GHSA-x7hr-w5r2-h6wg, DOM clobbering in a plugin) is fixed in 1.30.0, the latest release;
+  nothing newer is open. Neither library uses `eval` or `new Function`.
+- **Shipped:** KaTeX's `katex.min.js`, `katex.min.css` (its `@font-face` cut to woff2 only) and
+  the 20 woff2 fonts: about 548 KB raw, about 322 KB LZMA-compressed (the fonts are already
+  compressed). Prism's core plus 25 languages (markup/html, css, clike, javascript, typescript,
+  json, bash, powershell, python, rust, c, cpp, csharp, java, go, sql, yaml, toml, markdown, diff,
+  ini, lua, php with markup-templating, ruby) and `js/chat/prismworker.js`: about 74 KB raw,
+  about 25 KB compressed. No Prism plugins (no autoloader) and no Prism theme. The sizes are
+  estimates from LZMA on the files; the installer was not rebuilt to measure the delta.
+- **Finding maths** (`js/chat/markdown.js`, pure, still linear; the growth tests include a
+  maths-heavy case): `$…$` and `\(…\)` inline, `$$…$$` and `\[…\]` display (a display block's
+  closer must end its line). Never inside code. Strict about prices: no space after the opening
+  `$` or before the closing one, no digit right after the closer, no newline inside; `\$` stays a
+  dollar. Over 4,000 characters per expression or 400 expressions per message, the raw text is
+  shown (muted, with a tooltip).
+- **Drawing maths** (`js/chat/richtext.js`): KaTeX loads on first use; expressions draw when
+  they come near the screen (IntersectionObserver), in 8 ms slices, into a fresh element (never
+  innerHTML), with `trust: false`, `strict: 'ignore'`, `maxSize: 10`, `maxExpand: 500`,
+  `output: 'htmlAndMathml'`. `throwOnError` is **true and caught**: KaTeX's own error span sets
+  an inline `style` attribute that the CSP blocks, so a bad expression shows as its muted source
+  with the error as a tooltip instead. A cache of 300 drawn expressions keeps streaming replies
+  from flickering; while streaming only complete pairs become maths. Copy, Preview, exports and
+  find use the source; copying a selection swaps drawn maths for its source.
+- **Colouring code:** the language comes only from the fence label (aliases normalised in
+  `js/chat/codefmt.js`; unknown labels stay plain, no guessing). Prism runs in a classic Web
+  Worker (`prismworker.js`, `Prism.manual`), one block at a time with a 1.5 s limit counted
+  from when the ready worker gets the block (a cold start has its own 10 s allowance; the worker
+  says `{ ready: true }` once Prism is loaded; it is replaced on timeout), because Prism is super-linear on some inputs (100 KB of Markdown took
+  41 s). Only `Prism.tokenize` is used; the page builds spans with `textContent` and classes
+  from a fixed allowlist. Blocks over 100 KB or 5,000 lines, and blocks still streaming, stay
+  plain. Colours are design tokens (`--code-*`) for the dark, light and contrast themes, checked
+  at 4.5:1 in `contrast.test.js`.
+- **Find (Ctrl+F):** a coloured block's token texts are searched as one piece
+  (`findfmt.joinPieces` / `pointIn`, ranges that span the spans), so a block counts the same
+  coloured or not; colouring or drawing that lands while find is open sends `richtext-changed`
+  and find searches again in place.
+- **Settings:** Interface › Chat › "Render maths" and "Colour code", both on by default with a
+  reset (`INTERFACE_SWITCHES` in `observatory-chats`). Off shows the source / plain code.
+- **Tests:** `app/ui/tests/richtext.test.js` (25: KaTeX and Prism in a sandbox; `\href`, `\url`,
+  `\includegraphics`, `\htmlClass`, `\htmlStyle` inactive; a hostile `<img onerror>` stays text;
+  aliases, caps, the worker's start-up and block limits, find across token spans, growth ratios, the vendor manifests), new cases in
+  `markdown.test.js` and `contrast.test.js`. The chat self-test gained step 9
+  (`js/selftest-richtext.js`, checked by `verify_richtext` in `diag/selftest.rs`): in the real
+  WebView, maths draws with its font loaded, untrusted commands make no links, the worker colours
+  a Rust block, an HTML block stays text, and no CSP violation happens.
+- **Screenshots** (browser preview, dark, light, and both switches off):
+  `docs/review/2026-12-09/s11-shots/`.
+- **Known limits:** maths is not found by Ctrl+F; jsx/tsx/vue and other unlisted labels stay plain; the browser preview fails to
+  load one KaTeX font (data-URI only, not the app). One heavy KaTeX expression (near the
+  4,000-character cap, worst case about 45 ms) is drawn on the page thread in one go: within the
+  caps it is a short delay, not a hang (left as is after the S11 review).
+- **NOT TESTED:** a person looking at it in the real app (only the self-test and the browser
+  preview saw it); WebKitGTK by eye (only CI's Linux self-test); copying a selection with drawn
+  maths in a real window; forced colours / Windows high contrast; a screen reader on the MathML;
+  the toggles' effect on a detached chat view (refreshed through `renderStage`, untested); find
+  highlights across coloured spans and their refresh after colouring in a real window (pure
+  helpers and the event are tested, the CSS Highlight drawing is not); the delay from one heavy
+  KaTeX expression on a slow machine; the installer size delta (estimated, not measured).
+
+**0.2.0 published (2026-12-10)** on https://github.com/Zeadows/Observatory-releases/releases/tag/v0.2.0 after the owner's go-ahead: Windows installer (sha256 `488af4da...`), `.deb` (sha256 `3b734196...`), both `.sig`, `latest.json` (windows-x86_64 and linux-x86_64) and `SHA256SUMS.txt`; the AppImage is not published (GPL question deferred). Source tag `v0.2.0` on `5c8b53c`. Notes `docs/releases/v0.2.0.md`. The key reached the CLI only through the two environment variables, from `request_secret` files; no agent opened the key file. Next: the owner's friend tests the `.deb` on Ubuntu (`docs/LINUX-TESTING.md`); the owner's own checks (Sandbox checklist, live Ollama, a real update to a later version) are still open. **0.2.0 ships the `.deb` only** (owner's
+decision: the AppImage's bundled GPL libraries libjbig0 and Dazzle-1.0 are a deferred question).
+`publish-release.ps1 -LinuxDir <folder> -NoAppImage` attaches and signs only the `.deb`, ignores
+any AppImage, doesn't need `system-libraries-linux.txt`, and points `latest.json`'s
+`linux-x86_64` at the `.deb` (Linux only announces; RELEASING.md section 14, ".deb only").
+
+**H4 agent loop, permission modes and effort (2026-12-11, branch `h4-agent`).**
+The Coding composer has one permission picker and a Low, Medium or High effort control.
+Manual is the default when no edit approval was previously saved. A saved “Allow in the
+workspace folders” preference becomes Accept edits, and “Ask once per task” stays available
+under Manual. Chat Only continues to gate workspace tools.
+
+- **Plan** offers structured reads and restricted Git. Standalone repositories that pass the
+  Git checks qualify. Status, diff and show use checked, single-link files.
+  Approve plan claims the continuation before changing mode. Read-only chats and replies
+  cut off by the token limit cannot be approved.
+- **Auto** uses the Rust permission rules. Recognised tests and builds ask once per project
+  directory and runner. Settings › Developer lists trusted projects and lets the owner revoke
+  them. Auto asks before broad folder moves. All modes check move descendants for protected
+  paths and links.
+  **Bypass** uses a native confirmation for the chat, shows a red indicator and banner, and
+  resumes as Manual after a restart. Saved denies and the command floor still apply.
+- **Effort** sets the thinking schedule, lookup, change and command budgets, step cap, and
+  completion checks. Medium attempts a supported project test after edits unless the full
+  scheduled suite already passed. High can test again and review the checkpointed diff.
+  Settings › Generation shows the bundle and any explicit model Thinking choice that overrides
+  it. Chats can use the Settings defaults again. The built-in defaults are Manual and Medium.
+- Replies group steps and show counts, elapsed time and a stop reason. What was sent keeps
+  the model rounds, tool calls, decisions and verification. Settings › Interface offers
+  Focus, Normal, Thinking and Verbose. Tool results and attachments are marked as data in
+  the prompt. Literal matches to instructions from earlier results are labelled on steps.
+- Command safety checks visible arguments and resolved paths. Arbitrary project code still
+  runs with the account's access. The floor blocks implicit Git configuration and hook
+  operations. Observatory checkpoints structured file changes and checks Stop before applying them.
+  See [the H4 bench write-up](bench/2026-12-11-h4.md) for measurements and remaining checks.
+
+**H3 run commands (2026-12-10, branch `h3-commands`).** Results are in
+`docs/bench/2026-12-10-h3.md` and the contract is under “Stage H3” in
+`docs/architecture/2026-12-09-phase2c-chat-contract.md`.
+- Coding offers `run_command { program, args, cwd }`. It starts an executable directly from an
+  absolute PATH entry and checks the starting directory through the file tools’ path policy.
+  The executable retains its invocation name, which Rustup needs to dispatch `cargo`.
+  Programs run with the account’s filesystem permissions.
+- Commands ask for Allow once or Deny. Settings › Developer allows a rule for the project,
+  executable entry and an argument prefix. Creating or editing a rule needs native confirmation.
+  Saved asks and denies take precedence. Chat approvals and file permissions are separate.
+- Windows starts the process suspended and assigns it to a kill-on-close Job Object. Linux uses
+  a process group. Observatory cleans up on exit, timeout and Stop. The child gets a short list
+  of environment variables, offline Cargo and loopback proxy defaults. Windows programs can
+  use the network. Linux tries a separate network namespace and, on x86-64 and ARM64, a
+  direct-socket filter. Connections through local services or unavailable restrictions can still work.
+- The reply groups command steps and shows the captured output under the configured byte cap.
+  The model gets the exit code and a shorter excerpt with diagnostics. What was sent shows the
+  command, permission decision and result preview.
+- The test-only bench answers Once for supported test commands in the task copy's root. The
+  interrupted coding pass exposed the Rustup launch issue and the short output excerpt.
+
+**H3 review fixes.** Saved prefixes require fresh approval for outside-project path arguments,
+Cargo configuration, nightly and toolchain overrides, and package-manager directory overrides or
+forwarded commands. Shells, recognized inline interpreter switches, and the package launchers
+`uv run`, `poetry run`, `pipx run`, `npx`, `pnpm dlx`, `yarn dlx` and `bunx` always ask because they
+can choose what runs after launch. Arguments containing invisible Unicode formatting are refused.
+Windows compares executable paths case-insensitively and sets `NoDefaultCurrentDirectoryInExePath`.
+The proxy settings exempt loopback with `NO_PROXY`. The model gets several failure excerpts and
+an explicit notice when a tool budget closes. The reply shows command exit codes, timeout limits
+and signal deaths, and labels cancellation “Stop reply”.
+
+**H2 write, edit and undo (2026-12-10, branch `h2-edits`, not merged; builds on H1).** Results:
+`docs/bench/2026-12-10-h2.md` (project 9B 9/20 to 17/20, Qwen4 10/20 to 20/20; coding 9B 0/20 to 1/20,
+Qwen4 8/20; fixed prompt 1,625 to 2,219 tokens). Contract: "Stage H2" in
+`docs/architecture/2026-12-09-phase2c-chat-contract.md`.
+- Five write tools in Developer mode (`dev/edits.rs`): `write_file` (new file, or replace a
+  whole file, always confirmed), `edit_file` (exact `old_text` first, then a fallback that
+  ignores spaces at line ends and indentation; clear errors when not found or found more than
+  once), `create_folder`, `move` and `delete` (files and empty folders only; both always
+  confirmed). Each call is planned first (paths checked like the read tools, file read through a
+  checked handle, diff worked out, nothing written), then decided by the permission engine, then
+  applied: paths checked again, the file must still match the plan's SHA-256, the checkpoint is
+  written, and only then the change is made through checked handles (`dev/fsops.rs`).
+- Approval setting `editApproval` (Settings > Permissions, "Approving changes";
+  `settings/editcard.js`): `askEach` (default), `oncePerTask` (the ask card offers "Allow changes
+  for this reply"), `allowInFolder` (no card inside the workspace folders). Checked in Rust,
+  reset to the default; making it looser needs the same confirm as other raises. Move, delete
+  and replacing a whole file always ask. Chat approvals, saved allow rules and "Always for this
+  folder" never cover a change; a saved deny does. The Coding profile now grants Write (asked
+  each time by default); Chat Only has no write tools at all (`allowed_tools` and the request
+  check refuse them).
+- Checkpoints (`dev/checkpoints.rs`) in `<data>/checkpoints/<reply id>/`: the content before
+  each change or deletion and every step with the SHA-256 it left. Capped at 256 MB and 300
+  replies (200 steps each); the oldest are pruned. Undo (`chat_undo`, the reply's "Changes" row
+  and each change chip) goes newest first and refuses a step when the file changed since, is
+  gone, a later step touched it, or it is outside the workspace folders now. Undo is the
+  owner's own action, so the engine doesn't decide it.
+- Separate change budget: 20 changes per reply (`MAX_CHANGES_PER_REPLY`) next to the
+  profile's lookups; when lookups run out, reads close but changes stay open with a note.
+  The run-tool correction now tells the model it can't run tests and should re-read instead.
+- UI: diff on the ask card and in the change dialog (`chat/difffmt.js`, `chat/diffview.js`, own
+  code, text nodes only), change chips with Undo, the reply's Changes block (Undo all, one collapsed row per file with A/M/D/R, counts and the diff), and
+  What was sent lists every change call, its diff and its checkpoint.
+- Bench: the runner (test-only) sets `allowInFolder` in its throw-away settings and answers
+  Once only when every path is inside the task copy; anything else is denied.
+- Open: does the backup include `<data>/checkpoints`? (not decided). Settings card not seen in a
+  real window. gemma4/llama not benched with write tools.
+- **H2 review fixes:** Edits check the final byte count before expanding replacements, and
+  overwrites and edits keep the file's line endings. Approval diffs show newline changes and
+  invisible characters and flag cut lines. Settings returns the saved edit approval, and the
+  preview bundles the tool profile card. Every checkpoint reserves space before it is written.
+  Writes keep their checked handles and file identity. An in-progress checkpoint lets the
+  undo command recover a partial write whose bytes match a prefix of the saved intended
+  content. If a crash happens before the reply is saved, the checkpoint has the reply ID, but
+  Chat has no reply to attach an Undo button to. An undo restore interrupted during its own
+  write still needs manual recovery from the saved copy.
+  Delete and move verify the source on the mutation handle on Windows. On Linux, inode
+  identity is checked immediately before the relative unlink or rename syscall. Other
+  processes can still change file contents after hashing or replace the directory entry
+  between that identity check and the syscall.
+
+**H1 reliable tool calls (2026-12-10, branch `h1-tools`, not merged).** Results:
+`docs/bench/2026-12-10-h1.md` (9B tool 37/40 to 39/40, read-only project 8/10 to 9/10,
+answered-without-looking 8 to 0, budget hits 6 to 0; Qwen4 unchanged at its ceiling).
+- Every tool call in Developer mode is checked before it runs
+  (`chat/service/toolcheck.rs`): unknown tool, bad JSON, missing or wrong-typed arguments get one
+  short correction with the right call shape; a write or run tool is told this mode can only
+  read. At most 3 corrections per reply (`MAX_CORRECTIONS`), then lookups stop. An identical
+  repeated call is not run and the model is told; a second repeat stops lookups. Corrections to
+  names the model wasn't offered go as a `user` note starting `[Observatory] ` (the request check
+  forbids unoffered names in tool messages). The permission engine still decides every call
+  first; a correction never turns a Deny into a run. Recorded as rule `invalidCall` / `repeat`,
+  status `corrected` / `repeat`, and a `tools` block in the request record (profile, budget,
+  lookups used, corrections, repeats, why lookups stopped).
+- Model-family profiles in code (`dev/model_profiles.rs`): qwen35 (thinking on the first
+  request only, 8 lookups), qwen4 (off, 10), gemma4 (off, 8), llama (off, 6), generic (off, 8),
+  chosen from Ollama's family and name. Per-model overrides in `perModel[model].tools`
+  (`profile`, `calling`, `thinking`, `budget`), edited in the "Tool use (Developer mode)" card
+  in Settings > Generation (`settings/toolprofile.js`), reset with "Reset tool use"; the options
+  reset keeps them. The global "Lookups per reply" is now a ceiling: the budget is the profile's,
+  capped by it. If the user turns the model's Think switch on, thinking stays on for every request; with
+it off, the profile decides per request. `calling: off` means chat
+  mode for that model (there is no text-parsing fallback).
+- Lookup budget: a warning when 2 and 1 lookups are left, a plain stop message at the limit; the
+  hard caps are unchanged.
+- Tool guidance rewritten in our own words (`chat/service/request.rs`, `developer_lines`);
+  fixed prompt 1,469 to 1,617 tokens.
+- Bench: results default to a folder outside the repository (env
+  `OBSERVATORY_BENCH_RESULTS` or `--results`; warns if inside the repo); `--obs-tools` passes
+  tool overrides; `compare.py` adds a tool-use table.
+- Open: Qwen3.5 9B with thinking on every request puts its answer in the thinking channel and
+  leaves the reply empty (4/40); a rescue (use the thinking text when the reply is empty) is a
+  possible follow-up. gemma4/llama profiles not benched. UI card not seen in a window.
+
+**H0 Observatory Bench (2026-12-10, merged, tag `milestone/rev-h0`).** **The pilot's raw results (captures, transcripts, report.md) were lost** when the lead removed the agent's worktree (they were gitignored inside it); the committed summary `docs/bench/2026-12-10-pilot.md` is intact. Rule from now on: bench runs write raw results outside any worktree (H1 sets a default outside the repository), and nothing is removed until gitignored outputs are moved. Measures Observatory's
+agent harness against OpenCode 2.4.5 and Claude Code 2.1.337 on the same local models
+(Qwen4-35B-A3B and Qwen3.5 9B, fixed 32k context). How to run, confinement and
+licences: `docs/bench/README.md`; first results: `docs/bench/2026-12-10-pilot.md`.
+- Runner: test-only module `app/src-tauri/src/bench/` (ignored test `bench::bench_task_from_env`,
+  driven by `OBSERVATORY_BENCH_SPEC`), the app's real turn loop with a throw-away data folder.
+  Orchestrator `bench/bench.py` (stdlib Python): suites, scoring, Job Objects, netstat watch,
+  the capture tap (a loopback proxy in front of Ollama; every request and reply saved per
+  task), failure reasons, transcripts, `--repeat N`. `bench/compare.py` diffs two runs. Never
+  run by `scripts/check.ps1` or CI.
+- Codex 0.174.0 is left out: its sandbox doesn't stop reads outside the task folder and it has
+  no command allow-list. OpenCode needs each task copy to be its own git repo (else its project
+  is this repo).
+- Reference harnesses (OpenCode, Claude Code, Codex) are run locally with their own isolated,
+  temporary configs. Captures stay local and are never committed; committed text describes
+  other harnesses in our own words, and Observatory's prompts are its own writing.
+- Pilot (1 h 53 min): Observatory 20/20 tool and 5/5 read-only project on Qwen4 but 0 on
+  write/coding tasks (no write or run tools yet); on the 9B it calls non-existent tools (20
+  `unknown_tool`) and sometimes answers without looking. Observatory sends `think: false`; the
+  others let the model think. Next: H1 onwards report before/after with `bench/compare.py`.
+
+**S10 Monitor while chatting (2026-12-10, branch `s10-monitor`, not merged).** Owner's
+request after 0.2.0. Commits: `cbd1322` (core: pop-out window, its capability, the strip
+switch) and the next commit on the branch (page, tests, docs). Shapes: contract doc, "Stage S10".
+- **Settings › Generation** shows "About <model>" under the context limit: the Model tab's
+  facts (same labels, `aboutRows`), LOCAL's plan ceiling, "Fits on the graphics card
+  (estimate)" and a "How is this estimated?" disclosure. The context note warns plainly when the
+  value goes past the estimate (`chat/fit.js`'s formula, worked backwards in
+  `settings/genfactsfmt.js`). Edge states: Ollama off, no models, none chosen, details failed,
+  still reading, no GPU reading, unknown values ("unknown", muted).
+- **Monitor strip on Chat** (Settings › Interface, default Off, Reset; Ctrl+K): GPU %, VRAM,
+  loaded model(s), tok/s (live estimate while writing, Ollama's figure after). Same telemetry
+  event as the Monitor, and one shared `/api/ps` poll (`pages/loadedsource.js`) for the strip
+  and the Loaded models card. Not a live region; nothing animates; forced-colors styles.
+- **Pop-out Monitor** (Interface card, the Monitor page's "Pop out" button, the strip, Ctrl+K):
+  window `monitor` on `index.html?view=monitor`, its own capability
+  (`capabilities/monitor-window.json`, 8 grants, enforced by a security test), worker CSP hook,
+  Keep on top, size and position remembered (restored only when still on a screen), closes with
+  the main window. Telemetry now also runs while only the pop-out can be seen.
+- **Not built:** the tray mode (a later stage; it would need the tray feature and a menu, and
+  probably the pop-out as its window).
+- Screenshots (browser preview, headless Edge with a fresh profile):
+  `docs/review/2026-12-09/s10-shots/`.
+
+**S10 NOT TESTED** (no app window may be opened here): the real pop-out window at all
+(creation, Keep on top, the saved place on one or several screens and at other display
+scaling, closing with the main window, the telemetry pause with only the pop-out visible,
+`emitTo` reaching it, the capability refusing other commands at runtime: only the static test);
+WebKitGTK on Linux beyond CI compiling it; speed figures from a real Ollama; a screen reader;
+Windows contrast themes for real (forced-colors styles checked by reading only). The pop-out
+can hear app-wide events (`local-ai`, updates) like any window with `core:event:allow-listen`;
+it shows none of them.
+
+**S9 Linux version (2026-12-10, merged into `phase0-tauri-spike`, tag `milestone/rev-s9`).** A `.deb` and an
+`.AppImage` for x86_64 Linux, built by CI's new Linux job (Ubuntu 22.04); Windows behaves as
+before. Commits: `5faacb9` (CI job, 8.3-path test fix), `d7915f1` (core: process groups),
+`ffac440` (logs: `~`), `f93b426` (files, xdg-open), `c35798e` (GTK confirmation), `3176440`
+(Local AI, Developer mode), `bdb25ca` (updates, page wording), `2b5e01e`, `357cbfa` (docs,
+release script), `2703391` (Developer mode ported to Linux paths), `30a9aeb` (a "/" path
+panic, previews on WebKitGTK, self-test window on xvfb), `95b4fff` (CI test fixes). **CI run
+48343272161 (commit `95b4fff`) is green on both jobs**; its artifact
+`observatory-linux-x86_64` holds `deb/Observatory_0.1.0_amd64.deb` (9,349,156 bytes; package
+`observatory`, `/usr/bin/observatory-app`, depends on `libwebkit2gtk-4.1-0` and `libgtk-3-0`,
+no maintainer scripts), `appimage/Observatory_0.1.0_amd64.AppImage` (89,008,632 bytes) and
+`SHA256SUMS-linux.txt`. Release steps: `docs/RELEASING.md` section 14; tester's guide:
+`docs/LINUX-TESTING.md`.
+
+**S9 review fixes (same branch).** Commits `2a96878` (items 3-6), `dd5ddba` (release script),
+`c8b1e49` (licences, docs), `2995470` (system-library list as CI found it; the chat self-test
+now waits for the new chat instead of reading the seeded list early). **CI run 48357778063
+(commit `2995470`) is green on both jobs**; the local gate passed. Checked in the artifact:
+the AppImage and the .deb ship the Linux crate lists and `THIRD-PARTY-SYSTEM-LIBRARIES.md` in
+`usr/lib/Observatory/`, and `system-libraries-linux.txt` lists 130 binary packages from 95
+source packages with versions. (1) Licences: `update-third-party.ps1` now writes the lists
+for both targets (`-Target all|windows|linux`); Windows' files are byte-for-byte unchanged, and
+`THIRD-PARTY-NOTICES-linux.md` / `THIRD-PARTY-LICENSES-linux.txt` (328 crates, 45 texts) are
+shipped on Linux under the usual names (`tauri.linux.conf.json` swaps the resources; a release
+test applies the overlay as Tauri does). `THIRD-PARTY-SYSTEM-LIBRARIES-linux.md` (shipped as
+`THIRD-PARTY-SYSTEM-LIBRARIES.md`) lists the ~94 Ubuntu 22.04 source packages whose libraries
+the AppImage carries, their licences and where to get the source; it is generated and checked
+by `scripts/linux-system-libraries.py` in CI's Linux job (dpkg's file lists → binary →
+source package; licences from the script's table), which also writes the exact versions to
+`system-libraries-linux.txt` in the artifact. Both CI jobs and the gate check the crate lists
+for drift. (2) Updates: `publish-release.ps1 -LinuxDir` signs the AppImage on the release machine
+(`cargo tauri signer sign --app-version`, key only through `TAURI_SIGNING_PRIVATE_KEY_PATH` /
+`_PASSWORD`; `TAURI_SIGNING_PRIVATE_KEY` is cleared for that call), checks the signature is
+minisign and by the installer's key, and adds `linux-x86_64` to `latest.json`; it also finds the
+packages inside the artifact's `deb/` and `appimage/` folders (it looked only at the top before,
+so `-LinuxDir` on a real `gh run download` folder would have stopped) and publishes
+`system-libraries-linux.txt`. A Linux test proves a signed Linux entry is only announced: no
+download, no install, only `latest.json` fetched, in every mode. CI never has the key (the dry
+run test checks the workflow). (3) Developer mode's "up" from a folder compares names
+case-sensitively on Linux. (4) A Linux listing skips an entry that vanishes or whose metadata
+fails, as Windows does (test with a hook between reading the names and their metadata).
+(5) Linux refuses `local_ai_allow_unsigned` with a plain error and no dialog, and through
+Settings; "Stop local AI when Observatory closes" is reported as fixed (`localAi.fixed` in the
+settings payload carries the reason; the page shows "Always on" and that reason).
+(6) Before the `/proc/self/fd` start, a file that isn't an ELF program (a script wrapper, say)
+is refused in plain words; Linux test with a `#!/bin/sh` wrapper, an empty and a short file.
+
+Per area, what Linux does differently:
+- **Started programs** (`observatory_core::child`): each leads its own process group and gets
+  `PR_SET_PDEATHSIG` = SIGKILL, set from one long-lived spawner thread (the signal follows the
+  *thread* that forked). Stop = SIGTERM to the group, half the wait, then SIGKILL; exits are
+  checked with `waitid(WNOWAIT)` so the group id can't be reused before the reap. A tree can't
+  be released (`OwnedTree::CAN_RELEASE` false), so **"Stop local AI when Observatory closes" is
+  fixed on Linux**: an Ollama Observatory started always stops with it (Settings shows
+  "Always on" with the reason; `local_ai::FIXED_SWITCHES`). Linux tests prove clean-up after stop, drop, a SIGTERM-ignoring child and a crash.
+  `libc` 0.2.191 (already locked) is a Linux-only dependency of core and app.
+- **GPU**: NVIDIA only, through `nvidia-smi` as before; with none the Monitor and the setup say
+  so (no AMD or Intel readings). The fake-tool tests run on Linux too.
+- **Paths and logs**: data in `~/.local/share/com.zead.observatory` (Tauri's app data dir). D19
+  redaction aliases `$HOME` as `~` (and accepts Unix roots); the export header says so;
+  `errorfmt.js` shortens `/home/<name>` and `/root` to `~`.
+- **Files** (`win_fs.rs`): `O_NOFOLLOW|O_NONBLOCK|O_NOCTTY|O_CLOEXEC`, a link re-opened with
+  `O_PATH` to be reported, `fstat`, the real path from `/proc/self/fd/N`, listing through the
+  open folder; hidden = dot-names, FIFOs, sockets and devices count as system items; network
+  folders from the mount table's file system type; free space from `statvfs`. Chats' store
+  already fsyncs the folder after a rename on Unix. The data lock is `File::try_lock` (flock on
+  Linux). The backup folder picker takes full Linux paths.
+- **Links**: `/usr/bin/xdg-open` (else `/bin/xdg-open`) by absolute path, no shell, one argument;
+  in the AppImage its library variables are removed first.
+- **Confirmations** (`permissions/confirm.rs`): the dialog plugin's backend is rfd 0.18 with
+  **gtk3** (tauri-plugin-dialog's default feature). rfd's GTK message dialog answers `Ok` or
+  `Cancel` for custom buttons, so the Windows mapping would have declined everything. Linux
+  builds its own modal `gtk::MessageDialog` on the main thread (`gtk` 0.19.0, already locked):
+  Cancel first and focused, only the action button (response 1) confirms; closing it declines.
+  No GTK on the main thread → Unavailable → declined. A Linux test runs every raise through the
+  permission engine with no display and checks nothing was applied. The folder picker still uses
+  the plugin (GTK file chooser); not testable headless.
+- **Local AI**: `ollama` in `/usr/local/bin`, `/usr/bin`, then absolute `PATH` entries. Before a
+  start the **ownership check** (`trust::check_ollama_owner`, on the open file): absolute path,
+  regular file, owned by root or this user, not group- or world-writable; the program then runs
+  through `/proc/self/fd/N`, so what was checked is what runs (argv[0] stays the real path).
+  "Allow an unsigned Ollama" doesn't apply: hidden, and refused with a plain error (no dialog)
+  if asked for anyway; Settings explains the check. A file that isn't an ELF program is refused
+  before the start. An
+  Ollama already answering (usually the `ollama` systemd service) is "started outside": Off
+  unloads models and says `systemctl stop ollama` (may ask for a password); Observatory never
+  runs it. The models folder follows the service's unit and drop-ins (`User=`,
+  `Environment=OLLAMA_MODELS`; an `EnvironmentFile` is never read and makes it "unknown"):
+  `/usr/share/ollama/.ollama/models`, the unit's folder, or "can't tell"; when Observatory
+  started its own Ollama, `OLLAMA_MODELS` or `~/.ollama/models`. Free space via `statvfs`.
+  **No one-click install**: the setup shows `curl -fsSL https://ollama.com/install.sh | sh` with
+  Copy, the link `https://ollama.com/download/linux` and a password note; never runs it.
+- **Developer mode** (`dev/policy.rs`): the same rules in Linux's spelling. A full path starts
+  with `/`; names keep their case (`/a/Proj` is not `/a/proj`, also for stored folders, restore
+  diffs, confirmation bindings and the turn's folder list); `.`/`..` are resolved by their text
+  and every part is still checked for links; only `/` separates. Refused: `/`, `$HOME` and
+  anything holding it (`/home` when `HOME` is unknown), the system folders (`/bin`, `/boot`,
+  `/dev`, `/etc`, `/lib*`, `/opt`, `/proc`, `/root`, `/run`, `/sbin`, `/snap`, `/sys`, `/tmp`,
+  `/usr`, `/var`) and `~/.config`, `~/.local`, `~/.cache`, `~/.var`, `~/snap`, drive folders
+  (`/mnt`, `/mnt/<drive>`, `/media`, `/media/<you>/<drive>`), network file systems (mount
+  table), any dot-named part, links, the secret names as on Windows. Dot-named files and folders
+  are hidden items (never listed or read). Stream, device and trailing-dot rules are
+  Windows-only; the `~digit` short-name refusal stays on both. The skills store's "inside the
+  skills folder" check also uses `/` on Linux. Tests: the Developer-mode suite now runs on
+  Linux, with Linux twins for the Windows-spelling tests.
+- **Updates**: a check only says a newer version exists; the page opens
+  `https://github.com/Zeadows/Observatory-releases/releases/latest`. The service and the
+  plugin source both refuse downloads; `download` mode only checks. A `latest.json` without a
+  Linux entry is "no update" (the plugin looks for the entry before comparing versions).
+  A release made with `-LinuxDir` lists `linux-x86_64` (the AppImage signed with the updater
+  key), so Linux copies are told about it; they still never download or install it.
+- **Page**: `startup_status.platform` → `js/platform.js` (`isLinux()`), set before any page
+  starts; Windows until the core says otherwise. LOCAL import shows on Linux only when a LOCAL
+  folder is set. Settings search and chat find already feature-detect the CSS Highlight API.
+- **HTML previews**: WebKitGTK spells the custom scheme `preview://localhost` (WebView2:
+  `http://preview.localhost`). `preview::service::ORIGIN` follows the platform, and on Linux
+  `main.rs` rewrites only the app policy's `frame-src` to it at start-up
+  (`app_csp_for_this_webview`, tested); the preview's own policy already allowed
+  `tauri://localhost` as a framer.
+- **Self-tests on Linux** (`scripts/linux-selftest.sh`, CI): WebKitGTK treats the page of a
+  never-shown window as hidden, so the page paused and never reported. The script runs under
+  `xvfb-run` and sets `OBSERVATORY_SELFTEST_SHOW_ON_VIRTUAL_DISPLAY=1`, which (Linux only)
+  shows the window on that virtual display. On a time-out the self-test prints its own
+  temporary, redacted log.
+- **Packages**: `tauri.linux.conf.json` (targets deb and appimage, `mkdir -p gen/ui` as the
+  before-build command). No remove script touches user data; uninstalling keeps
+  `~/.local/share/com.zead.observatory`. NSIS is Windows only.
+  `scripts/publish-release.ps1 -LinuxDir <folder>` adds both packages to the release and to
+  `SHA256SUMS.txt`, signs the AppImage for the update notice and publishes the system-library
+  versions (tested by `test-publish-release.ps1`). Licences: see the review fixes above.
+
+**Known Linux limits:** no auto-update install; no one-click Ollama install; "Stop on close"
+can't be turned off; NVIDIA-only GPU readings; Windows-only tests are cfg-gated (S8b's
+signature and installer tests, the Windows-spelling path tests, the release-of-a-tree tests),
+each with Linux equivalents where the behaviour exists. The AppImage carries GPL-licensed
+files besides the LGPL ones: `libjbig0` (jbigkit, GPL-2.0-or-later, pulled in by libtiff) and
+the `Dazzle-1.0` type data (libdazzle, GPL-3.0-or-later), plus GPL-or-other dual licences; see
+`THIRD-PARTY-SYSTEM-LIBRARIES-linux.md` (owner decision whether to keep them).
+
+**NOT TESTED** (no Linux desktop here; CI is headless):
+- the real window on a Linux desktop (layout, fonts, WebKitGTK rendering, CSP and the pdf.js
+  and Markdown workers beyond what the headless self-tests exercise);
+- the GTK confirmation dialog shown and answered by a person (only the no-display path and the
+  answer mapping are tested), and the GTK folder picker;
+- `xdg-open` opening a browser; the AppImage on another distribution; installing and removing
+  the `.deb` (`apt install` / `apt remove`) and that removal keeps the data;
+- a real Ollama on Linux: the systemd service, `systemctl`, the ownership check against the
+  installed `/usr/local/bin/ollama`, the service's models folder, a real download;
+- `statvfs` and the mount-table network check on real network mounts (NFS, SMB);
+- the update check against the real GitHub release; signing a real AppImage with the owner's
+  key (the CLI call was tried with a throwaway key; the release-script test uses a stand-in);
+- Wayland (CI used X11 under xvfb);
+- Developer mode on a real Linux desktop (CI ran its tests and the chat self-test's lookup in
+  a folder under the runner's home), and HTML previews seen by a person (the chat self-test
+  checked the frame's isolation on `preview://localhost`).
+
+**S8b one-click Ollama install, signature checks and signed updates (2026-12-09; merged as
+`bb92712`, tag `milestone/rev-s8b`, pushed).** Commits: `543d554` (core
+Authenticode check), `e1215c5` (Local AI install and the On gate), `0853a75` (updates through
+`tauri-plugin-updater`), `c8a406a` (rustfmt), `4a7f9f8` (UI), `398b4db` (release script), then
+docs. Contract: "Stage S8b" in `docs/architecture/2026-12-09-phase2c-chat-contract.md`; release
+steps: `docs/RELEASING.md` section 13.
+- **Signature check** (`crates/observatory-core/src/signature.rs`): WinVerifyTrust with cached
+  revocation data only (no network), then the leaf signer's subject O and CN, both pinned to
+  "Ollama Inc." (`OLLAMA`); the issuer is not pinned. The file is opened deny-write and the same
+  handle is held until the program has started, so it can't be swapped after the check.
+  Reasons in plain words: no signature, changed after signing, signed by someone else, not
+  trusted. A real installed `ollama.exe` passes (ignored test
+  `installed_ollama_passes_the_pin`, run by hand: O and CN "Ollama Inc.").
+- **Local AI On** checks `ollama.exe` before starting it (supervisor gate). Refused → `failed`
+  with the reason. New Advanced switch **Settings › General › Local AI › Allow an unsigned
+  Ollama** (default Off, Reset); On is a raise through the permission engine's native
+  confirmation (`RaiseAction::AllowUnsignedOllama`); `settings_save` refuses it. It lets only an
+  *unsigned* exe through, never a wrong publisher or a changed file.
+- **Install Ollama for me** (setup, Ollama step; `local_ai/install.rs`): `%SystemRoot%\System32\curl.exe`
+  downloads `https://ollama.com/download/OllamaSetup.exe` (HTTPS only, redirects too, 4 GiB cap,
+  free-space check) into `<data>\downloads\` with progress and Cancel; the file is checked as
+  above, then run *visible* for this user (no elevation, no silent switches) from the locked
+  handle; Observatory waits, deletes it, and checks again. The manual "Download Ollama" link
+  stays. The button shows only when the core offers it.
+- **Updates** (`app/src-tauri/src/updates/`, `js/updates.js`, `js/settings/updatescard.js`):
+  `tauri-plugin-updater` 2.10.1, called from Rust only (no `updater:*` permission; a security
+  test checks). Endpoint `https://github.com/Zeadows/Observatory-releases/releases/latest/download/latest.json`,
+  public key ID `FED2AEFFE05C5DF1`. Setting `updates.mode`: **Check and ask** (default),
+  **Check, download and ask to restart**, **Off**; `updates.disclosed`. A check runs 5 s after
+  start-up only when not Off *and* the owner has been told what a check sends (setup's
+  Preferences step, or a one-time notice at the top, or choosing in Settings). "Check for updates
+  now" works in every mode. The release notes dialog (version, date, notes as text) comes before
+  Download and before Restart and update. A check sends one GET with `User-Agent:
+  tauri-plugin-updater/2.10.1`; no version, platform, ID or chats (read from the plugin's code;
+  the endpoint has no placeholders; a test checks the request head).
+- **Installing an update** uses NSIS update mode (`/P /R /UPDATE`): no uninstaller, no "Delete
+  app data" box, data folder untouched, Observatory restarts. Our orderly shutdown runs first
+  (`orderly_shutdown`, once). Details: RELEASING.md section 13.
+- **Release tooling:** `scripts/publish-release.ps1` (dry run by default; `-Build` signs with the
+  owner's `TAURI_SIGNING_PRIVATE_KEY_PATH`/`_PASSWORD` through the release-only overlay
+  `app/src-tauri/tauri.updater.conf.json`; `-Publish` alone runs `gh release create`).
+  `scripts/test-publish-release.ps1` joins the gate. The normal config has no
+  `createUpdaterArtifacts`, so keyless builds and the gate work unchanged.
+- **New packages:** 36 in `Cargo.lock` (459 → 495; no existing version changed), all
+  permissive: tauri-plugin-updater 2.10.1 (Apache-2.0 OR MIT), minisign-verify 0.2.5 (MIT),
+  base64 0.22.1, native-tls 0.2.18, rustls-pki-types 1.16.0, dirs 6.0.0, tar 0.4.46, xattr
+  1.7.0, osakit 0.3.1, security-framework 3.7.0, security-framework-sys 2.17.0, openssl-probe
+  0.2.2, windows-sys 0.60.2, windows-targets 0.53.5 and the eight windows_* 0.53.1 (MIT OR
+  Apache-2.0); zeroize 1.9.2 (Apache-2.0 OR MIT); filetime 0.2.30, foreign-types 0.3.2,
+  foreign-types-shared 0.1.1, hyper-tls 0.6.0, openssl-macros 0.1.1, vcpkg 0.2.15
+  (MIT/Apache-2.0); objc2-osa-kit 0.3.2 (Zlib OR Apache-2.0 OR MIT); cfb 0.7.3, infer 0.19.0,
+  schannel 0.1.31, tokio-native-tls 0.3.1, openssl-sys 0.9.118 (MIT); openssl 0.10.82
+  (Apache-2.0). The openssl, security-framework, osakit, tar, xattr, dirs and filetime crates
+  are for other platforms and not in the Windows build. Shipped crates 247 → 286 (reqwest,
+  hyper and friends were locked before but are now compiled in). Third-party files regenerated.
+  **RustSec:** the agent had no advisory database offline; the lead checked `Cargo.lock` against
+  the RustSec database (cloned 2026-12-09): no vulnerabilities; four "unmaintained" notices (chrono, zbus_names, zvariant, zvariant_derive), none compiled for Windows. windows-sys 0.61.2 (ours) gained the features
+  `Win32_Security_Cryptography`, `Win32_Security_Cryptography_Catalog`,
+  `Win32_Security_Cryptography_Sip`, `Win32_Security_WinTrust` (no new packages).
+- **Review fixes (2026-12-09, verdict "merge after fixes"):**
+  1. *Restore no longer turns on "Allow an unsigned Ollama" silently:* a backup with it on is a
+     permission raise like the others (listed, native confirmation; without a yes the value in
+     use is kept, the backup's other Local AI switches still come back). LOCAL import can't
+     carry it (not one of LOCAL's keys); `settings_save` already refused it. Tests:
+     `restore_treats_allow_unsigned_ollama_as_a_permission`, and the restore end-to-end test
+     now includes it.
+  2. *No downgrades:* `bundle.windows.allowDowngrades: false`; confirmed in tauri-bundler
+     2.11.0's `installer.nsi` that it stops only silent, passive and update installs (manual
+     installs can still downgrade after uninstalling). The plugin offers only higher versions.
+     Config test plus a `check-installer.ps1` check.
+  3. *curl:* path from `GetSystemDirectoryW` (`observatory_core::sysdirs`; new windows-sys
+     feature `Win32_System_SystemInformation`, no new package); an empty environment but
+     `SystemRoot` (so `CURL_CA_BUNDLE`, `SSL_CERT_*`, the proxy variables, `CURL_HOME`,
+     `HOME`/`APPDATA` for `.curlrc` and the rest can't apply); `-q` first. A proxy set only by
+     variables is therefore not used: the manual download still works then.
+  4. *Size and leftovers:* the growing file is watched and curl stopped past 4 GiB when no
+     Content-Length came; leftovers (`OllamaSetup.exe`, `.part`, `.headers`) are deleted at
+     start-up (`startup_cleanup`); `downloads` is never in a backup (test) and goes with the data
+     folder under "Delete app data".
+  5. *Flaky test* `an_ollama_that_answers_after_our_start_ended_is_not_claimed_as_ours`:
+     a timing assumption in the test, not S8b. Looped 30 times beside a full parallel test run
+     it failed 20 of 30 (our stand-in, the test binary itself, was often still starting one
+     50 ms poll after the fake began answering, so it was claimed as ours). With S8b's locked
+     open replaced by a plain open it failed 21 of 30: the lock step is not the cause. (Not
+     looped on `phase0-tauri-spike` itself: a second checkout is outside this worktree; the
+     code path from spawn to the claim is unchanged by S8b.) Fix: the fake starts answering
+     only when the stand-in says "ending now" (it waits for the reply, then exits), so the
+     answer can't come while ours is still starting and always comes before ours is gone; the
+     one step left to timing (reply to exit) gets the production 250 ms poll. After: 0 of 40
+     under the same load plus a concurrent release build. No retry added.
+- **Choices made by the agent:** the setup shows the update choice as the same three-way list
+  as Settings (not a two-way toggle), with what a check sends under it; showing that step counts
+  as telling the owner. Choosing a mode in Settings also counts. Reset of the mode leaves
+  `disclosed` as it is. A download or install that failed keeps the release so it can be tried
+  again.
+- **Known limits:** the publish script can't check the `.sig` against the public key (no
+  minisign verifier in PowerShell; the plugin checks it on every download, and the build makes
+  it); the Ollama installer's own window may ask for things Observatory can't see; an installer
+  that needs elevation fails with a plain message (Ollama's doesn't today); revocation is not
+  checked online; `latest.json` covers Windows x86_64 only; the setup's "OK" on the disclosure
+  notice takes effect from the next start (no check right away).
+- **NOT TESTED:** the real Ollama installer download and run (stand-ins only: a local plain-HTTP
+  test server, allowed in test builds only, and signed Microsoft binaries), a real update from GitHub (stand-in server with a
+  throwaway key), a real signed release build with the owner's key, `-Publish`, the NSIS update
+  install on a real PC, the real window, a screen reader. Gate (`scripts/check.ps1`, no key) after the review fixes: all passed; 655 Rust tests (7 ignored), 306 UI tests, both self-tests, data-safety 40/0/2, publish-release dry run 36 checks; `check-installer.ps1` passed on a keyless installer build.
+
+**S8a setup wizard and Local AI On/Off (2026-12-09, branch `worktree-agent-a877d8a7137ca8c66`,
+not merged; review verdict "merge" after the review fixes below).** Commits: `d5ca9cb` (process
+trees in their own Job Object; Ollama pull with progress and cancel), `6a1c34f` (settings keys
+`setup`, `localAi`, `sideChat`, `backupReminder`, `lastBackupAt`), `f54a517` (the `local_ai`
+module: supervisor, system check, downloads, six commands), `5dfd54b` (backup-time fix, setup
+self-test), `37a7a5e` (the UI), `d89bea6` (docs), then the review-fix commits.
+- **Setup wizard** (`app/ui/js/setup/`): opens on first launch only (no settings file and no
+  chats, `startup_status.first_run`). Existing users get a dismissible "Quick setup available"
+  notice; Settings › General has "Run setup again"; `setup: "skip"` hides it for good. Steps:
+  Welcome, System check, Ollama, First model, Find your own model, Preferences, Tour, Done.
+  Each has Back / Skip step / Next; progress is saved in `setup.step`, so reopening resumes.
+- **Local AI On/Off** (`app/src-tauri/src/local_ai/`, button `#local-ai` in the top bar, card
+  in Settings › General, step 3 of the setup). On starts `ollama serve` from a verified path
+  as a child in its own Job Object, no console window, output to `logs/ollama-serve.log` (never
+  pipes, so an Ollama left running at exit keeps working; its warnings reach the app log), waits
+  for `/api/version` (30 s timeout). It is "ours" only if our process is still running after
+  the answer; if ours ended and another Ollama answers, it is shown as started outside. Off unloads every model, then ends only the tree Observatory
+  started. An Ollama started elsewhere is never killed: Off only unloads and says how to quit
+  it from its tray icon. States: starting, on, stopping, off, failed (reason + Retry),
+  not-installed; each change is emitted as the `local-ai` event and announced once.
+  Settings: start on open (default off; Recommended turns it on), stop on close (default on).
+- **S8a model list** (`app/ui/js/setup/catalog.js`, `CATALOG_CHECKED = '2026-12-09'`, from
+  ollama.com/library on 2026-12-09): qwen3.5:0.8b (1.2 GB), llama3.2:3b (2.0 GB), qwen3.5:2b
+  (2.7 GB), qwen3.5:4b (3.3 GB), gemma4:e2b (4.6 GB), qwen3.5:9b (6.6 GB), gemma4:e4b (6.6 GB),
+  gemma4:12b (7.7 GB), gpt-oss:20b (14 GB), gemma4:26b (16 GB), qwen3.6:27b (18 GB), gemma4:31b
+  (19 GB). Sizes are the default tag's download ("about"). Licence stated only for gpt-oss
+  (Apache 2.0, on its page); the others say "Licence: see the model page" with the link. Never a
+  cloud or MLX tag (a test checks). The fit logic (`pickTiers` in `setupfmt.js`, judged on the
+  whole card) offers three: a 10 GB card gets qwen3.5:4b / **qwen3.5:9b** / gemma4:12b, 16 GB
+  gemma4:e2b / gemma4:12b / gpt-oss:20b, 24 GB gemma4:e4b / qwen3.6:27b / gemma4:31b ("light" is
+  at most 60% of the recommended pick's size, so it is never the same size; lead, after merge); no NVIDIA
+  card gets qwen3.5:0.8b / **qwen3.5:2b** / llama3.2:3b (the `cpu` roles). Balanced is in the
+  middle, marked Recommended and pre-selected.
+  **Refresh each release:** open each tag's ollama.com/library page; copy the default size and
+  context; add or drop tags (keep three per size class; no cloud or MLX tags); state a licence
+  only where the page states one; update `CATALOG_CHECKED`; update the tier expectations in
+  `app/ui/tests/setup.test.js`; check the First model step in the preview at 800×500
+  (`live+setupat=model`). The app never checks sizes online.
+- **Outside URLs** are all in `app/ui/js/setup/links.js` and open in the browser. Observatory
+  itself made no internet connections until S8b (update checks and the Ollama installer download, above); Ollama downloads, after a labelled click
+  ("Download: Ollama will download about 6.6 GB from ollama.com"), with a free-disk check
+  (size + 1 GiB) and Cancel.
+- **Fixes:** the empty context meter is hidden (`meterShown`); the "no models" banner now
+  offers "Get a model…" and "Turn on local AI" instead of a terminal command; the backup time
+  is written before the backup copy so the copy matches.
+- **Review fixes (2026-12-09):** model list refreshed (above); the First model step shows the
+  three cards at once with one Download button (fits 800×500); a pasted name is disk-checked as
+  soon as Ollama reports its size and stopped with the reason if it won't fit; the disk check
+  uses the folder Ollama really uses (`OLLAMA_MODELS`, else its default; Settings › Usage's
+  folder isn't passed to Ollama so it's not used) and names the drive; the running download is
+  shared (`js/setup/pulls.js`): the top bar shows it with Cancel, and reopening the setup shows
+  it again; the profile list always includes the current profile; running the setup by hand
+  keeps `setup: "skip"` unless it is finished; ownership is claimed only while our process
+  lives; Ollama's output goes to a file so it survives Observatory closing (stand-in test:
+  `an_ollama_left_running_at_exit_outlives_observatory_and_keeps_writing_its_log`, which fails
+  with pipes). (S8b replaced the location-only trust with a signature check.)
+- **Env-var exception:** detection reads `PATH` and `OLLAMA_MODELS` (to find `ollama.exe` and
+  the models drive). Self-tests use `local_ai::selftest_env` with neither.
+- **S8b hook:** done in S8b (above).
+- **Known limits:** no moving the data folder; "Developer mode" in Preferences means the
+  Coding permission profile; other local AI apps are found by install path only;
+  `logs/ollama-serve.log` is emptied at each start but not capped while one run lasts; an
+  outside Ollama that answers while our own process is still alive (not yet failed) can't be
+  told apart without asking Windows who owns the port (not done); the download state lives in
+  the page, so after a page reload a running download has no Cancel button until it ends (the
+  core still refuses a second one).
+- **NOT TESTED:** the real Ollama (start, stop, a real pull), the real window, a screen
+  reader, the installer. Tests used a fake Ollama and a stand-in program only.
+
+**2026-12-09: S8a first-run setup merged (tag `milestone/rev-s8a`); S8b then waited on the
+owner (since built, above).** S8b (one-click Ollama install via `curl.exe` plus an Authenticode check pinned to
+"Ollama Inc." for both the downloaded installer and the `ollama.exe` that On starts; updates via
+`tauri-plugin-updater` from a public releases-only repo, check then ask) needs two things from
+the owner first: the update signing key (`cargo tauri signer generate -w
+"%USERPROFILE%\.tauri\observatory-updater.key"`, the owner keeps the private key; agents read only
+the `.pub`) and the public repo's name (suggested `Zeadows/Observatory-releases`). A Linux build
+(.deb/.AppImage) is a later stage: never built or tested on Linux yet. The 0.1.0 installer
+predates S8a; a new installer is built with S8b.
+
+**Earlier: 0.1.0 built; waiting for the owner's checks.** Every stage of the
+comprehensive review (S1a to S7b) is merged, gated and tagged; see the ledger
+`docs/review/2026-12-09/ledger.md` and the final report `docs/review/2026-12-09/12-final-report.md`.
+Version 0.1.0 (`9f455ee`): installer `target/release/bundle/nsis/Observatory_0.1.0_x64-setup.exe`
+(7,138,655 bytes, SHA-256 `6ce27412c0a59d2cae8bd17412663f019b2ef22e8ff4afa494b1bcbe3e990093`, in
+`SHA256SUMS.txt` next to it), notes `docs/releases/v0.1.0.md`. Full gate, installer checks and
+GitHub Actions all pass. **Status: ready for owner verification, not release-ready.** Next, in
+order (final report section 10): `tools/sandbox/prepare-kit.ps1` and the Sandbox checklist, the
+real-window checks, screen reader and contrast, the S5 live Ollama check (needs the owner's
+go-ahead), `cargo audit` once online, and the real LOCAL import last. The `v0.1.0` tag is not made
+or pushed: only the owner tags and publishes releases (RELEASING §7). Open owner questions: the
+D18 and D20 lists in the design notes, and whether to add a way to delete old message versions.
+
+**Earlier: comprehensive review under way.** The owner asked for a full review,
+repair and enhancement programme (lifecycle/installer, data integrity, providers/agents/security,
+performance/observability, UX/competitors, dependencies/architecture). Stage 1 is discovery
+only: six read-only reviewers write `docs/review/2026-12-09/01..06-*.md`; the lead then writes
+`docs/review/2026-12-09/00-plan.md` and presents it to the owner BEFORE any substantial change.
+Rules from the owner for this programme: per-user install kept; no real LOCAL import until
+backup/restore/migration tests pass; new crates (e.g. tauri-plugin-single-instance) need
+review and the owner's approval; report every requirement as PASS/FAIL/BLOCKED/NOT TESTED
+with evidence.
+
+**S1a storage integrity (2026-12-09, merged, tag `milestone/rev-s1a`).**
+Request records are now compact (`request.history: {count, fingerprint, listed}` instead of a
+copy of every earlier message; "What was sent" rebuilds the list from the chat file, and old
+records still show). A synthetic 3,000-message chat is 8.3 MiB and opens in under 0.5 s
+(debug). Saves `sync_all` before the rename; start-up removes stale temp files and moves
+orphaned upload data aside. Newer-version chats, settings and uploads open read-only and are
+never rewritten. Settings accept a BOM, and a damaged or wrong-shape settings file is copied
+to `settings.damaged-<time>.json` first. New commands `chats_damaged` and `chat_move_aside`
+feed Settings › Data › "Files that need attention"; a failed save sends `save_failed` to the
+page. LOCAL v1 encoding is in `crates/observatory-chats/src/local_v1.rs` (D12). Contract:
+the "S1a" section of `docs/architecture/2026-12-09-phase2c-chat-contract.md`. Follow-ups: the
+system prompt and tool definitions are still stored in every record (linear, not quadratic);
+the folder is not fsynced on Windows; the new Settings card has not been looked at in a
+real window.
+
+**2026-12-09: Stage S1b (lifecycle and paths) merged (tag `milestone/rev-s1b`).**
+Decisions D1, D8 and D13; contract doc section "Stage S1b".
+- **One instance (D1).** `tauri-plugin-single-instance = "=2.5.5"` (Apache-2.0 OR MIT, the
+  only new crate; Cargo.lock +17 lines, plugin only). Registered first in the builder; a second
+  launch unminimises, shows and focuses the running window, then exits
+  (`lifecycle/instance.rs`). Never registered in self-test mode. THIRD-PARTY-NOTICES.md
+  regenerated (245 crates) from `cargo metadata --filter-platform x86_64-pc-windows-msvc`,
+  normal deps of observatory-app.
+- **Data lock.** `observatory.lock` in the data folder, held with `File::try_lock` for the
+  whole run (`lifecycle/lock.rs`, tested across two processes). If it is taken the app touches
+  nothing and shows "Observatory is already using this data folder".
+- **Start-up faults** (`lifecycle/startup.rs`, 13 temp-folder tests). Data folder a file /
+  unreadable / not creatable, chats a file, settings garbage, logs a file, uploads/skills/exports
+  a file: the window shows an error page (fatal) or notices (warnings) through the new
+  `startup_status` command and `js/startup.js`. Nothing is ever deleted. Preview flags:
+  `?startfatal`, `?startinuse`, `?startwarn`.
+- **Paths (D13).** `src/paths.rs` (`AppPaths`) is the one place that names folders; a test fails
+  if another module builds them. The models folder and the LOCAL folder moved from
+  localStorage into settings.json (`modelsFolder`, `localDataFolder`, "" = default); old
+  localStorage values move once (`js/settings/migrate.js`) and are then removed.
+- **Shutdown** (`lifecycle/shutdown.rs`). On exit: stop every reply (partial text saved as
+  stopped, waits up to 3 s), stop the side chat, stop telemetry and nvidia-smi, log one summary
+  line. A panic hook writes to the log (or `%TEMP%\Observatory\logs` before the log opens).
+- **Telemetry while hidden.** Hidden or minimised main window pauses the sampler and ends
+  nvidia-smi; showing it resumes both (`Sampler::pause/resume`, `GpuMonitor::pause/resume`).
+- **Self-tests.** The plain self-test now also runs in a fresh temp folder with the fake
+  Ollama (it never touches real data). New env flag `OBSERVATORY_SELFTEST_HIDDEN_IDLE=1`
+  pauses telemetry before the idle measurement, as for a hidden window.
+- **Idle CPU** (30 s idle, share of one core, process tree): before S1b chat self-test 0.89 %
+  (a second run 2.13 %); after, chat self-test 0.73 % shown / 0.47 % paused; plain self-test
+  9.98 % shown (Monitor drawing) / 2.28 % paused. Single runs, WebView noise is large.
+- **Needs the owner (not checkable headlessly):** double-launch focus in a real session,
+  pausing on a real minimise/restore, and the fatal error page in a real window.
+
+**2026-12-09: Stage S7a (documentation, design notes, egui retirement) built in a worktree,
+not merged.** Plan section 7, Wave 5; D18, D20, D7. No new crates or npm packages.
+- **New docs:** `docs/ARCHITECTURE.md` (crates, process, webview and bridge, data folder,
+  chat format, permissions, provider, event log and logs, self-tests, gate, installer),
+  `docs/ADDING-A-COMMAND.md` (the eleven steps, checked against `chat_version_switch`),
+  `docs/architecture/2026-12-09-d18-search-design.md` (web search: provider-neutral
+  `SearchBackend`, SearXNG first, off by default, resolve-check-pin against SSRF and DNS
+  rebinding, untrusted content, no tool escalation, "What was sent", settings, tests, 8 open
+  questions) and `docs/architecture/2026-12-09-d20-mcp-design.md` (local MCP: per-server and
+  per-tool approval, hashed executables, cleared environment, job objects, time limits and
+  cancel, capability mapping, D19 logging, tests, 7 open questions). Design only: nothing
+  built.
+- **egui retired** (`docs/architecture/2026-12-09-egui-retirement.md`, "Outcome"). Stage 2
+  moved the core's 30 tests to `crates/observatory-core/tests/` (core 13 → 43 tests); stage 3
+  made the root `Cargo.toml` a virtual workspace and deleted `src/` and `tests/` (23 egui-only
+  tests dropped). Tag `rollback/pre-egui-removal` is the last commit with the egui crate.
+  Rust tests 602 → 579 listed (574 passed, 5 ignored). `Cargo.lock` 655 → 459 packages (lock
+  refreshed with `cargo update --workspace --offline`, no version changed). Shipped list 248 →
+  247 crates (`libm` left; it came in only through a feature the egui crate unified).
+  `release_tests.rs` now checks every workspace member read from the manifest. CI and
+  `check.ps1` needed no change. **Owner note:** the retirement plan gated stage 3 on the
+  owner's acceptance of the Tauri Monitor in the real window; it was done on the lead's
+  instruction for the release stage and is one revertible commit.
+- **RELEASING.md** corrected: the version test now covers every workspace member; the virtual
+  root needs `-p observatory-app`; the offline-installer checksum step (`checksums.ps1`
+  replaces `SHA256SUMS.txt`, so the second line is added by hand).
+- **Open for the owner:** D18 questions (SearXNG only, plain HTTP to a home SearXNG, a paid
+  search API with a key, "always allow" for hosts, a web default profile, proxies, `web_fetch`
+  at all, the strict web-then-read rule) and D20 questions (Read and Network tools only at
+  first, per-tool allow, scripts and package runners, secrets in the environment, `rmcp` or
+  hand-written, real isolation later, remote servers).
+
+**2026-12-09: Stage S6a (performance and history) built in a worktree, not merged.**
+Report 04 F2/R2 and the branching item; contract doc section "Stage S6a". No new crates or npm
+packages. Branch `worktree-agent-afa1351f5d0464c6e`; phase0-tauri-spike (with S6b) merged into it
+in `4a6ef9c` with no conflicts.
+- **Chat index** (`crates/observatory-chats/src/index.rs`). `<data>/chat-index.json` keeps each
+  chat's list row with its file's size and modified time; a list reads only the folder's
+  metadata and re-reads changed, new or "racy" (changed within 2 s of indexing) files. It is a
+  cache: atomic write, FNV-1a checksum, rebuilt when missing, damaged, stale or newer; a newer
+  version's index is never overwritten; read-only and damaged chats behave as before; the
+  start-up sweep cleans its temp file; saved at most every 30 s and at exit (`flush_index` in
+  `lifecycle/shutdown.rs`). Searches can be overtaken (an overtaken one returns nothing).
+- **Versions (branching)** (`branches.rs`). `messages` stays the conversation shown; versions
+  not shown live under the new top-level key `branches: [{ parent, message }]`. Editing any of
+  your messages or regenerating moves the old tail into `branches`; `chat_version_switch` swaps
+  it back (refused while busy and for read-only chats; `updatedAt` does not move). Why this is
+  compatible: no versions = no key, so every existing chat reads and saves byte for byte as
+  before (tested); LOCAL v1 keeps unknown keys and only ever sees `messages`, a normal linear
+  chat; exports, "What was sent", request records and summaries all keep working on
+  `messages`, so nothing that reads a chat had to learn about versions. No migration.
+  Summaries apply only while their messages are shown. Trash, restore and backups move whole
+  files. Smart import (D11) compares LOCAL with every version, so switching versions here never
+  makes LOCAL's copy look new, and an old version is never imported twice; files of hidden
+  versions come along in a copy. Why: duplicates are worse than a missed import, and the
+  owner's history is all kept either way.
+- **UI.** Virtualised chat list (`chat/list.js`, `virtualfmt.js`): only rows near the view are
+  drawn; list roles with set size and position, one tab stop, Arrow/Home/End/Page keys, F2,
+  Delete; scroll and focus kept across updates. Windowed messages (`chat/view.js`,
+  `msgwindow.js`) in chats over 60 messages: same-height placeholders, drawn in full within
+  1600 px of the view; scroll-to-bottom, follow, find, copy/edit/regenerate, summaries,
+  excluded markers and the read-files link rule keep working. Find counts matches in
+  placeholders from the stored text (`findfmt.messagePieces`) and draws the one you go to. A
+  `‹ 2 / 3 ›` control on messages with versions (`versionfmt.js`). New styles only in
+  `css/virtual.css`.
+- **With S6b (after the merge).** Spoken through S6b's `announce` (polite, keyed so a quick run
+  keeps only the newest): "Showing version 2 of 3." after a switch; the chat-list search count
+  once per new search ("3 results in your chats." / "No chats match …"); the find counter when
+  you type or step (its own `aria-live` is gone, and the quiet re-counts while a reply streams
+  are not spoken). Chat error cards now use `plainError` and S6b's "Show details" disclosure
+  for a cut error (`errorview.syncErrorDetails`).
+- **Review fixes (verdict "merge after fixes"; no way to lose data was found).**
+  - *Growth cap.* Every chat save goes through `chat_text_to_save` (store.rs): a save that
+    would pass the 32 MiB read limit is refused with `ChatError::TooLarge` and nothing is
+    written ("This chat is too large to keep more versions: it would be N MB, over the 32 MB
+    limit for one chat. Start a new chat to carry on. Nothing in this chat was changed.";
+    "…to save more…" when the chat has no versions). `insert_new` (imports) refuses too.
+    **Deleting versions is not built:** it would be the first way to delete part of a chat, so
+    it needs the owner's say (a confirm, and whether it goes to the trash). Until then the
+    answer is a new chat.
+  - *Hidden old reply.* A regenerate that never produced a reply (the app closed mid-way) left
+    the old reply as a child of the last message with nothing shown in its place.
+    `Chat::hidden_after_end` lists it; `versions.end = { after, ids }` carries it to the page,
+    which shows "Show the earlier reply" beside "Get a reply"; the switch brings it back.
+    Chosen over restoring it on its own because it writes nothing until you ask.
+  - *Damaged `branches`.* A value that is not a list no longer locks the chat: the next edit,
+    regenerate or switch moves it untouched to `branchesDamaged` (`branchesDamaged2`, … if
+    taken) and carries on. `chat_get` adds `versionsNotice` (one line, shown at the top of the
+    chat) while the value is unread and after it was set aside.
+  - *Placeholders and screen readers.* No longer `aria-hidden`: each has a label ("Message 12,
+    from you, not loaded yet. Move here to load it.") and `tabindex=-1`; focusing one draws it
+    and moves the focus onto the message.
+  - *Observer leak.* `ChatView.dispose()` disconnects the windowing observer; the page's view
+    cache (`ViewCache` in pages/chat.js) calls it whenever a view is dropped, replaced or cleared.
+  - Selectors and the TODO(S6b) announcement were already done after the merge (above).
+- **Also fixed (shared file, separate commit):** `shell.js` hid every `[data-page]`, which
+  includes `.content`, so after the first page change the whole content area got `hidden`
+  (present since Phase 2c). It now hides only `.page[data-page]`, and so do `monitor.js` (fixed
+  after the merge) and `settings.js` (fixed by S6b); a test keeps loose lookups out. The preview
+  mock padded ids with `a`, a hex digit, so ids collided above ~160 items; now zero-padded.
+- **Measurements.** Rust (release, 2,001 chats, 107 MB in all; the one 3,000-message chat is
+  10.1 MiB, under the 32 MiB read limit, and every list counted all 2,001 rows. List =
+  `chats_list` with no query): before ~613 ms and 342 MiB peak on every list; after, first list
+  without an index 619–825 ms / 47–48 MiB, then 2.7–3.0 ms warm and 12–19 ms / 8 MiB in a new
+  process with the saved index (639 KB). Re-run after the review on the merged branch: 619 ms
+  cold, 3.0 / 2.7 ms warm, 18.8 ms in a new process, rows=2001 each time. Search still reads every file: 513–677 ms, but 48 MiB peak
+  instead of 342. UI (headless Edge, preview bundle with the mock; measured before the mock's
+  id fix, so 2,000 requested = 1,885 listed; after the fix 2,008 list with 822 list nodes and a
+  68 ms re-render):
+
+  | Case | Before | After |
+  |---|---|---|
+  | 1,885 chats: list nodes / re-render | 45,246 / 372 ms | 800 / 63 ms |
+  | 1,885 chats: page nodes, JS heap | 102,918, 4.7 MiB | 5,574, 3.6 MiB |
+  | 19,885 chats: list nodes / re-render | did not finish in 10 min (renderer at 1.8 GB, stalled); report 04 measured a 2,988 ms re-render and 477k nodes at 20,000 | 800 / 1,336 ms (mostly the mock sorting 20,000 chats) |
+  | 3,000-message chat: open | 1,424 ms, 109,507 nodes in the chat | 75 ms, 3,282 nodes (8 drawn in full) |
+  | 3,000-message chat: page nodes, JS heap | 179,646, 11.9 MiB | 8,198, 9.5 MiB |
+- **Tests.** Crate: index, branches and size-cap tests (93 pass in observatory-chats, including
+  the damaged-`branches` set-aside, the version after the end, and a save over the cap refused
+  with the file unchanged). App: `chat/service/s6a_tests.rs` (11: edit earlier question,
+  switching keeps "What was sent" right, repeated regenerate, editing within a version,
+  summaries, trash/restore byte for byte, LOCAL v1 export of the shown path, refusals,
+  no-versions chats unchanged, the unfinished regenerate's reply offered and restored, damaged
+  versions set aside with a notice while editing still works), two smart import tests, the
+  self-test seed test. JS: `tests/history.test.js` (24). Chat self-test
+  (`js/selftest-history.js`, `diag/selftest_history.rs`): 124 chats and an 80-turn chat; list
+  roles, one tab stop, End/ArrowUp/Home; the long chat windowed and at the end; find far up
+  counts and draws the match; regenerate "2 / 2", switch "1 / 2", edit an earlier question
+  "2 / 2"; the file keeps the versions and decodes as LOCAL v1.
+- **Known limits.** Search still reads every chat file (the index holds no text). Placeholder
+  heights are estimates until drawn, so the scrollbar can shift a little while scrolling a long
+  chat (browser scroll anchoring keeps the view still). "Jump to message" exists only through
+  find and the version switch. Versions can't be deleted yet (see the growth cap above).
+- **NOT TESTED.** Anything that needs a visible window: real scrolling feel, the self-test's
+  scroll checks run in a hidden WebView; a real screen reader; very slow disks or FAT/network
+  drives for the index's racy rule (unit-tested only); the real LOCAL app opening a chat with
+  `branches` (the LOCAL v1 encoder keeps the key and tests decode it; LOCAL itself not run).
+- **Shared files touched** (S6b is merged in): `main.rs`, `build.rs`, `capabilities/default.json`,
+  `lifecycle/shutdown.rs`, `data/smart_import.rs`, `ui/index.html` (one stylesheet link),
+  `preview/mock.js`, `preview/bundle.py`, `js/shell.js`, `js/selftest.js`, `js/pages/monitor.js`
+  (one selector), `telemetry/bridge.rs`, `diag/selftest.rs`, `diag/mod.rs`.
+
+**2026-12-09: Stage S5 (context and inference reliability) built in a worktree, not merged.**
+Decisions D15, D16, D21; evidence 09-d14; contract doc section "Stage S5". No new crates.
+- **S2b merged in** (phase0-tauri-spike at milestone/rev-s2b). Both sides kept: `Round` has
+  `retries` and `permissions`; send, edit, regenerate and the estimate resolve the model then
+  apply the chat's profile (`with_profile`); the fake Ollama in the chat self-test answers the
+  S5 cases first (overflow, one 503, summary), then S2b's load_skill → read_file → answer.
+  Permission decisions also go to the event log (`permission_decision`: decision, tool,
+  profile, rule; no paths or content). The side chat now goes through `InferenceProvider` too.
+- **Chat self-test time**: the page reports after ~10.5 s (Monitor data ~2 s, side chat and
+  preview isolation ~5.5 s incl. a deliberate 1.5 s late-escape wait, S5 steps ~2 s incl. the
+  real 1 s retry wait). check.ps1's ~22 s for the step adds start-up and the 10 s idle CPU
+  measurement, which the 30 s timeout does not count. Timeout kept; check.ps1 now prints the
+  page time and its parts (`timings_ms` in the report).
+- **Never truncate silently.** Every `/api/chat` sends `truncate: false`; Ollama's 400 "exceeds
+  the available context size" becomes a typed `ContextOverflow { needed, available }` with a
+  plain message and three actions in the chat (summarise older messages, new chat with a
+  summary, increase context in Settings › Generation). Backstop: `possibleTruncation` when
+  `prompt_eval_count` is >30 % below the estimate (`ContextPolicy`, code-only setting).
+- **Effective context** = num_ctx option → model num_ctx → /api/ps → 4096; never the trained
+  length (shown only as "model supports up to").
+- **Pre-send estimate** (`chat_estimate`) drives the meter, a warning from 85 % and a hold above
+  100 % with "Send anyway". **Manual compaction**: `chat_summarise` (review/edit) →
+  `chat_summary_save` (additive `summaries` key; originals untouched) → requests send the summary
+  in place of the covered messages → `chat_summary_remove` (Undo; the key goes when empty;
+  messages identical, `updatedAt` changes, so the file is not byte-identical).
+- **Retries (D16)**: at most 3 attempts (1 s, 2 s, 4 s cap), only before the first byte, for
+  not running (connection refused) / 503 / 429; a first-byte timeout is retried **once** per
+  turn (`MAX_TIMEOUT_RETRIES`), since each costs a full 120 s: worst case ~241 s, not ~363 s.
+  A connection reset is an I/O error and is not retried. Visible "Ollama is busy, retrying
+  (2 of 3)…" with Cancel; "Retry" on a failed reply (regenerate, no duplicate question);
+  attempts in What was sent.
+- **Known behaviour, kept on purpose:** manual "Retry" after a reply that failed during a tool
+  round regenerates the whole reply: the model is asked again from the question, so it may
+  call tools again (each call goes through the permission engine again). Earlier rounds'
+  results are not replayed.
+- **Provider (D21)**: `InferenceProvider` trait (local only, cloud refused at construction),
+  `OllamaProvider` is the only implementation. The main chat (request body, reply stream,
+  summaries, details, context) and the side chat go through it; Settings and the Skills page
+  keep the loopback client for model management (commented in their services).
+- **Side chat context**: sized by the same effective context as the main chat (was LOCAL's
+  8192 guess); a refused side question gets side-chat wording (no summarise/new chat actions).
+- **Event log**: `src/events.rs` ring (500, no content) → `diag_events` → Monitor "Recent events"
+  card with a kind filter. What was sent gains a measured/estimated timeline.
+- **Overlap with S2b** (merge with care): `chat/service/turn.rs` (request building, the post-round
+  bookkeeping after `run_turn`'s stream, failure handling; the tool loop itself untouched),
+  `chat/service/mod.rs` (`resolve_model` now returns `(Setup, ContextLimits)`, `TurnPlan.limits`),
+  `settings/bridge.rs` (`models_unload` records an event), `pages/settings.js` (a listener for
+  `observatory:open-setting`).
+- **Needs a live check (agents must not contact the real Ollama):** see "S5 live check" under
+  Not done yet.
+
+**2026-12-09: Stage S6b (accessibility and interface polish) built in a worktree, not merged.**
+Review 05 findings A1–A5, S4, M1–M6, T1, T3, C4; plan section 7 (Wave 4). No new crates or
+packages. S6a (chat list, transcript, branching) ran in parallel in another worktree.
+- **Focus and contrast.** `:focus-visible` is a solid 2 px outline in `--focus-ring`, 2 px out
+  (was a translucent shadow at 1.4:1 light / 2.2:1 dark). `--focus` (the same ring as a
+  box-shadow) remains for wrappers such as the message box. New tokens `--focus-ring`,
+  `--border-field` (text boxes, selects, the message box: 3:1+) and `--on-bad` (danger button
+  text). Light theme darkened: muted `#6f7884`→`#5a6270`, accent/series-1 `#0f8f7f`→`#0a7466`,
+  ok `#1f9d55`→`#157a45`, warn `#b7791f`→`#8f5c12`, bad `#c93a3a`→`#b83232`; dark muted
+  `#838b97`→`#8f97a3`. `app/ui/tests/contrast.test.js` reads `tokens.css` and checks every
+  text pair at 4.5:1 and the ring, field borders and chart lines at 3:1 in both themes, and that
+  the two light blocks are identical. Windows contrast themes (`forced-colors`): Highlight
+  outlines everywhere, selected tabs/pressed buttons/switches/meters keep system colours (end
+  of `app.css`). Reduced motion: every animation and smooth scroll stops (`tokens.css`; jump to
+  latest in `pages/chat.js` too). Fit toggle 24 px tall.
+- **Announcer** `js/announce.js`: one polite and one assertive `aria-live` region, rate-limited
+  (1.5 s / 0.4 s between messages per region, same text dropped for 4 s, keyed messages replace
+  their queued older version, at most 3 waiting). Pure texts in `js/announcefmt.js`. Wired:
+  reply started / retrying (S5 `retry`) / failed / too long for the context / finished /
+  stopped / not saved (`chat/turns.js`, one line), ask cards (`chat/askcard.js`, once per ask),
+  every toast (`chat/dialog.js`; toasts and `#status` are no longer live regions), error notes in
+  Settings (`settings/ui.js showNote`), import progress by quarters, backup start, restore check,
+  the page error banner, and topbar status *changes* (fresh ↔ stale, Ollama up/down) instead of
+  every tick. **For S6a and later:** `import { announce } from '../announce.js'`;
+  `announce(text, { priority: 'assertive' | 'polite', key })` at milestones only.
+- **Monitor layout.** Loaded models sits right under "Now". The page is a size container:
+  from 1400 px of page width Loaded models and Recent events form a column beside the cards and
+  charts (the cards stretch to Loaded models' height rather than leave a hole); from 2300 px the
+  four charts sit in one row; the page stops at 2400 px. Recent events kept; polling unchanged
+  (only while shown and visible). Empty chart notes on a chip (no gridline through the words),
+  Fit disabled with no readings, the VRAM card says why it is empty, the history error banner
+  says what to do and clears itself when history works again.
+- **Errors and wording.** `js/errorfmt.js` `plainError` cleans every error the page shows
+  (`chat/chatfmt.js errorText` delegates to it): no `(os error N)`, Rust `Os { … }` debug text,
+  stack/panic lines or `unwrap` noise; profile folders aliased like the log (D19); a fault in the
+  page's own code becomes one plain sentence with a next step. `failedTo(what, err)` builds
+  "Couldn't …. <reason>". The bridge's join-failure text is now a plain sentence. Page-start
+  failures get a "Reload the window" button. Context is called context, not memory (C4). A test
+  fails if page code interpolates a raw error into text. Review fixes: stack lines are matched
+  case-sensitively and only in a frame's shape, so "At least one folder…" is kept; Windows'
+  `\\?\` long-path prefix is stripped before aliasing. The main message stops at 400
+  characters; when it had to cut, the whole cleaned text stays reachable through a "Show
+  details" disclosure (`js/errorview.js`, `errorDetails` in `errorfmt.js`) under the window's
+  error banner and under Settings error/warning notes. Toasts and chat error cards (S6a's) do
+  not have it yet. `cancelAnnouncements()` in `announce.js` also stops a pending region write.
+- **Settings search** (`settings/search.js`, filtering in `settings/searchfmt.js`): box over
+  the page; matching cards and rows from every tab at once under section headings, words
+  highlighted (CSS Custom Highlight API), match counts on tabs, a no-matches card with Clear.
+  Ctrl+F or `/` on Settings (Ctrl+F stays Find on Chat), Enter = first match, Esc = clear;
+  in the shortcut list and the palette ("Settings: search"). Choosing a tab ends the search
+  (a click, or Arrow/Home/End/Enter/Space in the tab strip; Tab, Shift, Ctrl+F do not). Hidden
+  cards and rows (hidden themselves or by an ancestor inside the panel) are not matches.
+  Fix found on the way: `pages/settings.js` looked its page up with `[data-page="settings"]`,
+  which matched `.content` (the shell writes `data-page` there too) when the app started on
+  the Settings route; it now uses `.page[data-page="settings"]`. (`pages/chat.js` has the same
+  pattern for `data-ready`; left for S6a, harmless today.)
+- **Narrow window.** Minimum size kept at 800×500 logical pixels (`tauri.conf.json`): it is
+  the smallest size where the chat header, a reply and the composer still fit with the chat
+  list folded (Ctrl+B, folded by default below 960 px), and it fits every common screen at
+  its usual scaling (1366×768 at 100 %, 1920×1080 at 200 % = 960×540, 2560×1440 at 250 % =
+  1024×576). Because it is logical, 200 % scale shows the same 800×500 layout at double
+  density (checked headlessly). Settings tabs, as a scrolling row below 900 px, fade at the end.
+- **Wording rules** (for every new message):
+  1. Say what happened in plain words, then why if known, then what the user can do; put a
+     button there when an action exists (Try again, Reload the window, Clear the search, Open
+     settings, choose a folder). Say when it retries by itself.
+  2. Never show raw error objects, Rust or JS error text, codes, stack lines or internal
+     names: pass errors through `plainError` / `errorText` / `failedTo`.
+  3. No paths the log would alias: profile folders show as `%USERPROFILE%`, `%APPDATA%`,
+     `%LOCALAPPDATA%`, `%TEMP%`. Paths the owner chose and asked to see (log folder, backup
+     folder, What was sent) stay as they are.
+  4. "Couldn't …" for failures, "context" for the model's window (never "memory", which means
+     RAM or VRAM here), sentence case, no exclamation marks, keys written `Ctrl+F`.
+  5. Empty states say why it is empty and what fills it ("No models are loaded. Ollama loads
+     one when it is sent a message.").
+  6. Screen-reader announcements are milestones, never streamed text.
+- **States checked** against inventory 08 (preview bundle, headless Edge screenshots in
+  `docs/review/2026-12-09/s6b-shots/`): Monitor starting / collecting / no GPU / stale /
+  history error / Loaded models none and error / Recent events empty, filtered-empty and error;
+  Chat offline, no models, empty chat, error card, overflow actions, ask card, delete dialog at
+  800×500; Settings load failure (banner with Try again), search no-matches, every tab at
+  800×500 with Large text; Roadmap. Details in the S6b report.
+- **NOT TESTED (owner):** the look and feel in the real window; a real screen reader (NVDA or
+  Narrator) hearing the announcements once each; a real Windows contrast theme; real 200 %
+  display scaling; the real Windows reduced-motion setting. Screenshots come from headless Edge
+  over the preview bundle (`app/preview/bundle.py` + `mock.js`), not WebView2.
+- **Known limits:** the out-of-memory reply card still has no "See VRAM / Unload" buttons (the
+  transcript is S6a's); the chat list's hover actions are still under 24 px (S6a's list);
+  radio groups without arrow keys (review 05 A4) are unchanged; the announcer cannot know
+  whether a screen reader is running, so it always writes (cheap, rate-limited).
+
+**2026-12-09: Stage S4 (installer, release plumbing, CI, Sandbox kit) built in a worktree.**
+Decisions D4–D7, D22, D23. Full write-up: `docs/RELEASING.md` (section 8 is the installer design).
+- **Upgrades never delete data.** `app/src-tauri/nsis/hooks.nsh` (bundle.windows.nsis.installerHooks,
+  no custom template). When an installer replaces this version it runs the installed
+  `uninstall.exe` with `_?=` (in place); the uninstaller detects that and acts like `/UPDATE`: no
+  confirmation page, no delete box, data and shortcuts kept. Protects upgrades *from* this build on.
+  Detection rule since the review fixes: only a run from NSIS's own `%TEMP%\~nsuN.tmp` copy is a
+  normal uninstall; anything else (paths normalised, junctions followed, or unrecognised) is in place.
+- **D5 delete box kept**, unticked, new text "Also delete my chats and settings (cannot be undone)"
+  (`nsis/English.nsh`, customLanguageFiles). The hook clears the template's flag so its `RmDir /r`
+  never runs and deletes through `ObsRemoveDataFolder` (`nsis/data-safety.nsh`): refuses links,
+  reparse points, unreadable entries, odd paths, and names the folder to delete by hand.
+  `scripts/test-installer-safety.ps1`: 40 headless cases (temp folders, real junctions, a temp HKCU
+  key; symbolic links skipped, this user may not create them) including the real hooks in a harness.
+- **D4: kept `%LOCALAPPDATA%\Observatory`.** `/S` installs have no hook point early enough;
+  reasons in RELEASING §8.
+- **D6: `embedBootstrapper`** (lead decision in the S4 review; the stock download mode uses NSISdl,
+  plain HTTP only, and runs the file unverified). The bundler fetched Microsoft's bootstrapper once
+  over HTTPS into `%LOCALAPPDATA%\tauri`; source, SHA-256 and signer are in RELEASING §9, and
+  `check-installer.ps1` fails unless it carries a valid Microsoft signature. A hook section repairs
+  a runtime registered as `0.0.0.0` (stock counts it as installed) before the stock WebView2 section;
+  the decision is tested, running the bootstrapper is not (needs a PC without a working runtime).
+- **D7:** version only in `[workspace.package]`; `tauri.conf.json` has none
+  (`src/release_tests.rs` checks). `THIRD-PARTY-LICENSES.txt` (39 distinct texts, copyright lines,
+  pdf.js) ships with the installer; `scripts/update-third-party.ps1` regenerates it and the notices
+  (`-Check` in the gate and CI). `scripts/checksums.ps1` writes `SHA256SUMS.txt`;
+  `scripts/check-installer.ps1` checks the generated `installer.nsi` and recompiles it with warnings
+  as errors.
+- **Tests not embedded:** `frontendDist` is `app/src-tauri/gen/ui`, a copy of `app/ui` minus `tests/`
+  made by `build.rs` on every build (plain `cargo build` too); `app/ui/tests` stays where it is.
+- **D22 CI:** `.github/workflows/ci.yml` (windows-latest, rustc 1.100.1 via `RUSTUP_TOOLCHAIN`,
+  actions pinned by SHA, `contents: read`). Not pushed, never run. No `rust-toolchain.toml`: it would
+  make every local offline build fail until the owner installs a toolchain named `1.100.1` (§1).
+  Local equivalent: `scripts/check.ps1`.
+- **D23:** `tools/sandbox/` (`observatory-test.wsb`, `CHECKLIST.md`, synthetic `fixtures/`,
+  `prepare-kit.ps1`, `commands/`). The owner runs it; nothing was started. Every command step of the
+  checklist is a double-click `.cmd` in the kit's `commands\` folder (the Sandbox has no clipboard).
+
+**2026-12-09: S4 review fixes** (coordinator's verdict: merge after these).
+- In-place detection normalises both paths (full, long, no trailing backslash, case-insensitive)
+  and also compares final paths through junctions. The asked-for "`_?=` on the command line"
+  fallback cannot work: NSIS cuts `_?=` off `$CMDLINE` before any code runs (the harness records
+  `$CMDLINE` to show it). Instead only NSIS's temp copy counts as a normal uninstall and anything
+  unrecognised fails safe (keeps data). Tested: trailing backslash, letter case, 8.3 names both ways,
+  launch through a junction, a copy elsewhere.
+- Folder listing uses FindFirstFileW/FindNextFileW and refuses on any error except
+  ERROR_NO_MORE_FILES (tested with a forced error build and a folder the user may not list).
+- The registry keys are removed even when a data folder is refused: documented (RELEASING §8,
+  CHECKLIST 10.8), no code change.
+- `build.rs` no longer copies the source's modification time into `gen/ui`; a rewritten file gets
+  the current time, so restored older content is always re-embedded (verified: restore with git,
+  rebuild, staged copy updated; builds settle after one extra script run). Residual, as before S4:
+  Cargo only reruns the script when an `app/ui` file's time is newer, so a file put back with an
+  older time needs a touch.
+- D6 switched to `embedBootstrapper` plus the `0.0.0.0` repair hook (see D6 above).
+
+**2026-12-09: Stage S2b (permission engine) built in worktree branch
+`worktree-agent-afbb85c95f0dc1cb4`, S3 and S4 merged in; not merged to `phase0-tauri-spike` yet.**
+Decisions D3, D3a, D17; contract doc section "Stage S2b" (commands, shapes, the old-settings
+mapping). Rust in `app/src-tauri/src/permissions/`; tests in `permissions/tests.rs` (33 tests).
+- **Engine.** Capabilities read/write/execute/network with folder or host scopes; deny > ask >
+  allow, default deny; profiles Chat Only (default for new chats), Chat + Web, Coding (= old
+  Developer mode), Coding + Web. Only read is available; web profiles are greyed out with the
+  reason. Every tool call (file lookups and `load_skill`) is decided in `chat/service/turn.rs`
+  at execution time against fresh settings and the chat's current profile; revoking (profile,
+  folder, rule) refuses the next call, even mid-reply or while an ask card waits.
+- **Profiles are session state** (per chat id, plus the next new chat), never stored in chat
+  files; the default comes from `mode` (read-time mapping, no file change, so not an S3
+  migration; reasons in the contract doc). Restart = every chat back to the default.
+- **Raises** (broader profile or default, adding a folder, "Always for this folder", "Ask before
+  each lookup" off, broader permissions from a restored backup) need the native dialog shown by
+  Rust (`permissions/confirm.rs` `NativeConfirmer`: rfd called directly, D3a, task dialog with
+  Cancel first and default; only the action's own button is a yes, Escape/close/Alt+F4/failure
+  are no) and a one-time token bound to that exact action. One dialog at a time (others refused,
+  never queued); user-controlled text is cleaned and on labelled lines. `settings_save` refuses
+  those raises. The self-tests use `NoDialog` (refuses every raise). Lowering needs no dialog.
+- **Review fixes (S2b review, verdict "do not merge yet").** (1) CRITICAL: the first native
+  confirmer used the plugin's `OkCancelCustom`, which maps Escape/close to the second button's
+  label, so dismissing it confirmed; now rfd's raw result is mapped exhaustively (every variant
+  tested, plus a pinned copy of the plugin 2.9.0 mapping showing the hazard: recheck it whenever
+  tauri-plugin-dialog changes). `rfd = "=0.18.0"` is now a direct dependency at the locked
+  version (no new crate). (2) Restore lists permission differences and keeps the current ones
+  unless the raise is confirmed (`permissions/restore.rs`, `data/restore.rs`, `data/safety.rs`).
+  (3) The LOCAL import no longer adds folders; it lists them. (4) Dialog text sanitised.
+  (5) Dialogs serialised. F12: `dev_browse`/`dev_attach` stay owner-driven (documented in the
+  contract doc and `dev/bridge.rs`).
+- **Ask card** answers: Deny / Allow once / Allow for this chat / Always for this folder.
+  Saved rules: settings key `permissionRules`, listed in Settings › Developer › Saved
+  permissions (Remove, Reset all). Developer-mode visibility (the folders bar) follows the
+  chat's profile and grants nothing.
+- **Limits and audit.** 20 s per-tool timeout (cooperative cancel), per-reply caps unchanged;
+  each decision (decision, rule, reason, profile, scope folders, answer, limits) goes in the
+  round's `permissions` record, shown in "What was sent", and in a `permissions decision:` log
+  line without paths or contents. The chat self-test now seeds an old Developer-mode owner
+  (`mode` developer + one workspace folder beside the exe, deleted at exit) and checks a
+  `read_file` lookup end to end through the engine.
+- **Grant** type for future subagents (narrow-only, property-tested); not used yet.
+- **Not tested:** the native confirmation dialog in a real window (wording, button order and
+  the answer mapping are unit-tested; the self-tests never open a dialog); the new UI in a real
+  window (preview bundle and Node tests only).
+- **Residual risks:** the native dialog has never been seen in a real window (button order,
+  default button and Escape behaviour come from reading rfd 0.18.0's Windows code). The
+  per-tool timeout is cooperative (reads are size-bounded, searches already stop at 8 s).
+  "Allow for this chat" needs no dialog (session scope, answering an ask Rust raised). A
+  restore's kept permissions are the ones in use at the next start, not at staging.
+
+**2026-12-09: Stage S3 (data safety) built on branch `s3-data`, not merged yet.**
+Decisions D2, D3, D9–D13; contract doc section "Stage S3". Rust in `app/src-tauri/src/data/`
+(`layout`, `manifest`, `backup`, `restore`, `trash`, `smart_import`, `picker`, `safety`), store
+primitives in `crates/observatory-chats` (`store.rs`, `uploads.rs`, `uploads_import.rs`).
+- **Crates.** `sha2 = "=0.11.3"` (D2) and `tauri-plugin-dialog = "=2.9.0"` (D3; owner approved
+  its rfd, tauri-plugin-fs, tauri-plugin and objc2-uniform-type-identifiers dependencies). The
+  dialog is used from Rust only; tauri-plugin-fs is not registered; capabilities grant no
+  `dialog:` or `fs:` permission (a test checks this and that build.rs, main.rs and the
+  capabilities list the same commands). THIRD-PARTY-NOTICES.md regenerated: 248 crates (+rfd,
+  tauri-plugin-dialog, tauri-plugin-fs on Windows).
+- **Data manifest** `observatory-data.json` (a version per store, all 1) and a migration
+  framework: snapshot first, pure per-file migrations, byte-for-byte rollback on failure or an
+  interrupted run. No migration exists yet.
+- **Backup / restore (D9).** Settings › Data › "Back up and restore". Dated folder with a
+  SHA-256 manifest, written as `.partial`, verified by re-hashing, allow-listed contents (logs,
+  exports, lock, temp files and anything unknown, such as a future credential store, left out).
+  Restore: full check and dry-run report, staged, applied at the next start after a
+  `pre-restore` backup, journal-based rollback (tests simulate a crash at every step).
+- **Trash (D10).** Delete and Delete all move chats and their sent files to `<data>/trash` for
+  30 days (purged at start-up); Settings › Data › "Trash" with Restore, Delete permanently,
+  Restore all, Empty trash (type EMPTY TRASH). Never overwrites a chat or file that is here.
+- **Smart import (D11).** new / identical / append / separate copy "(from LOCAL)" / damaged,
+  `importedFrom` provenance, nothing duplicated on repeat, a `pre-import` backup first, progress
+  and Cancel between whole chats, free-space check. Tests use synthetic LOCAL folders only.
+- **Export (D13).** "Export chat…" can save to a folder chosen in the system dialog.
+- **Not tested:** the real native folder dialog and every S3 screen in a real window (preview
+  bundle and hidden self-tests only); the dialog plugin's own `alert`/`confirm` replacement
+  script (the app does not use them; capabilities deny the commands).
+- **Follow-ups.** LOCAL's original files of a diverged chat are also imported under their own
+  ids (owned by the chat with that id here, as before S3) besides the copy's own copies; a
+  restore of one trash entry that loses a race with a new same-id chat leaves its files put
+  back as orphans. The folder dialog blocks one worker thread while open.
+- **S3 review fixes (verdict: merge after fixes).** Restore now has a commit point: the journal
+  is rewritten `committed` before the rollback copy goes and is removed last, so start-up tells
+  "roll back" (`applying`) from "finish tidying" (`committed`); a rollback folder with no journal
+  is moved to `restore/rollback-leftover-<time>` (never deleted or reused) before a new journal
+  is written. Files in replaced folders that are not data are listed by the check and kept in
+  `restore/kept-<time>`. Staging needs the check's `manifestSha256` and refuses if the backup
+  (or the staged copy) no longer has that manifest. A missing or damaged data manifest over
+  existing data counts as the oldest version (`manifest::OLDEST`), so it is migrated;
+  migrations must therefore be safe to re-run. Chat delete refuses if the reply is still
+  running after 3 s. Merged S4; THIRD-PARTY-LICENSES.txt regenerated with
+  `scripts/update-third-party.ps1`.
+
+**2026-12-09: unified app under way.** The owner approved the unified architecture (Tauri 2,
+vanilla JS with no build step, Rust backend, localhost-only Ollama, read-only GPU telemetry)
+and autonomous implementation, provided the originals are preserved, every milestone gets
+a rollback tag and every milestone is verified. Decision record and Phase 0 measurements:
+`docs/architecture/2026-12-09-phase0-and-reference-review.md`. Clean-room specs for
+phases 2–5: `docs/architecture/research/2026-12-09-harness-patterns-spec.md`. Phase table:
+`docs/ROADMAP.md`.
+
+Phase 0 is **done**: `crates/observatory-core` (telemetry, readings, history, gpu, child) is
+shared by the egui app (root crate) and the new Tauri app (`app/`). **Phase 1 is built**
+and waits only for the owner's visual acceptance:
+- read-only GPU/VRAM telemetry (one supervised `nvidia-smi -lms 1000` loop)
+- the shell: rail built from `js/areas.js`, hash routes, a Roadmap page listing planned areas
+  (they are never navigation), a Ctrl+K command palette
+- Monitor with a 1/5/15-minute history window (parity with the egui History page)
+- drawing paused while a page or the window is hidden
+- **charts redesigned after owner feedback** (2026-12-09: "can't tell the value without
+  guessing", no hover, 15 min looked like a hairy band). `js/chart.js` is now a `TimeChart`
+  drawn at real pixel size; dense history is bucketed to ~2 px (`js/chartmath.js`, tested):
+  mean line plus a faint min–max band, so spikes survive. Hover, touch or arrow keys scrub a
+  crosshair shared by all four charts; the chart under the pointer shows a tooltip (value,
+  clock time, "x ago", bucket range), the others show their own value at that moment. Scale
+  labels fade in only while hovering or focused. Per-chart **Fit** toggle zooms the scale to
+  the readings (labels then stay visible; saved in `localStorage` `monitor.fitCharts`). A
+  dashed "Observatory started" marker explains the empty left part when the session is
+  younger than the window. Research behind it: section 1 of
+  `docs/architecture/research/2026-12-10-ai-console-ux-research.md`. Waiting for the owner's
+  feel check. Deferred from that research: hovered value in the card header, a "View as
+  table" toggle, a visible stale-edge marker.
+
+**Phase 2 (chat parity with LOCAL)** is split into sub-milestones:
+- **2a done** (tag `milestone/phase2a-ollama`): `crates/observatory-ollama`, a loopback-only
+  Ollama client (discovery, unload, streaming `/api/chat` as normalised `ChatEvent`s, cancel,
+  first-byte/stall timeouts, busy-retry). Not yet wired into the app.
+- **2b done** (tag `milestone/phase2b-chats`): `crates/observatory-chats`, `ChatStore` over
+  `<data>/chats/<id>.json`. Writes are byte-identical to LOCAL (its own small JSON writer,
+  because `serde_json` sorts keys and prints numbers differently without new crates).
+  Unknown fields survive. Import copies bytes and never touches the source. Choices where
+  chats.js was ambiguous are in the crate docs and commit `e156c76`. Original brief: from LOCAL's `app\server\storage\chats.js`:
+  one `<id>.json` per chat in `<data>/chats`, ids `^[a-f0-9]{24}$` (message ids 16 hex),
+  `{version:1, id, title, titleSetByUser, model, createdAt, updatedAt, messages:[]}`,
+  pretty-printed, written atomically (temp file + rename, retry on Windows EPERM/EBUSY), one
+  lock per chat, damaged files skipped in lists, search = title or first message match with a
+  40-char snippet, newest first. Messages: user `{id, role, content, createdAt, attachments?}`;
+  assistant adds `thinking`, `stats` (+`contextLimit`), `lookups`, `skills`, `skillCost`,
+  stopped/error state (see `routes/chat-stream.js` ~line 250). Keep unknown fields when
+  rewriting a file (lossless import). Never write to LOCAL's own data folder; import by copy.
+- **2c built** (tag `milestone/phase2c-chat`), contract in
+  `docs/architecture/2026-12-09-phase2c-chat-contract.md`. Rust: `app/src-tauri/src/chat_service.rs`
+  (logic, tested against a fake Ollama) + `chat_bridge.rs` (thin commands). Chats live in
+  `%APPDATA%\com.zead.observatory\chats`. UI: `app/ui/js/chat/*` + `pages/chat.js`, ported
+  from LOCAL's `app\public`. **Not yet tried against the real Ollama** (tests never chat
+  with it): the owner does the first real conversation. Known follow-ups: stored stats only
+  have LOCAL's keys, so time to first token and tokens/s show only live (add them as extra
+  stored keys); `chat_get` has no `busy` flag, so a reply still running in a chat you left is
+  only shown by the list's dot; thinking is sent as off (LOCAL's default) until settings
+  exist; links copy instead of opening.
+- **2d-1 built** (settings): LOCAL's `settings.json` in Rust
+  (`crates/observatory-chats/src/settings.rs`, stored at `%APPDATA%\com.zead.observatory\settings.json`),
+  validation and model commands in `app/src-tauri/src/settings_service.rs` + `settings_bridge.rs`,
+  link opening in `external.rs`. Chat now sends the system prompt, per-model thinking and
+  options; stored stats gain `timeToFirstTokenMs`, `decodeTokensPerSec`, `loadMs`,
+  `promptEvalMs`; `chat_get` returns `{chat, busy}`. UI: `pages/settings.js`,
+  `settings/{prefs,store}.js`, `chat/context.js` (meter + 75 % banner), thinking chip, link
+  menu. Contract: the 2d-1 section of `docs/architecture/2026-12-09-phase2c-chat-contract.md`.
+  **Not yet tried against the real Ollama or in the real window** (tests use a fake Ollama;
+  renders are preview-mock only). Not ported: the Usage tab (Skills and Developer: see 2d-3/4), "Delete all
+  chats".
+- **2d-2 built** (attachments): LOCAL's uploads in Rust (`crates/observatory-chats/src/uploads.rs`
+  + `base64.rs`, stored at `%APPDATA%\com.zead.observatory\uploads` in LOCAL's layout),
+  `app/src-tauri/src/upload_service.rs` + `upload_bridge.rs` (`upload_add/text/image/delete`,
+  `chat_send` gains `attachments`), model input as LOCAL's `expandHistory`. UI:
+  `chat/attachfmt.js` (pure, tested), `chat/pdftext.js` (pdf.js in its own worker, vendored in
+  `app/ui/vendor/pdfjs`), `chat/attachments.js` (tray, chips, preview). CSP gains
+  `worker-src 'self'` only; the window has `dragDropEnabled: false` for HTML5 drops. Contract: the
+  2d-2 section of the chat contract. **Not yet tried in the real window**: real pdf.js
+  extraction, CJK character-map fetching from the worker, drag and drop and paste were checked
+  only in the preview with a pdf.js stand-in. Preview flags: `+files` (with `+open`, `+preview`),
+  `+attach`, `+pdfhalt`, `+drop`.
+- **2d-5 built** (side chat, HTML preview, usage, import from LOCAL). Contract: the 2d-5 section
+  of the chat contract.
+  - **Side chat:** `side_chat.rs` + `side_chat_bridge.rs` (`side_chat_send/stop`), not saved,
+    streamed over a Channel, seeded from the main chat by a switch. UI is `chat/side.js` and
+    `chat/sidefmt.js`; toggle with Ctrl+Shift+S.
+  - **HTML preview:** `preview_check.rs` is LOCAL's check.js in Rust. `preview_service.rs` and
+    `preview_bridge.rs` serve `http://preview.localhost/<32hex>` from a custom scheme, with its
+    own strict CSP. The frame is `sandbox=""`. UI is `chat/preview*.js`. The only app CSP
+    change is `frame-src http://preview.localhost`.
+  - **WebView2 finding:** Tauri's init scripts are injected into every frame, so a
+    script-enabled frame sees `__TAURI__`/`ipc`. The chat self-test proves those objects are
+    unusable from the sandboxed origin (invoke gets no answer, raw posts never reach the log,
+    the canary sees 0 connections). Real previews run no script.
+  - **Usage:** `usage_service.rs` covers disk use plus per-model totals from stored stats. It
+    runs off the UI thread and is cached with a "fresh" option. UI: `settings/usage.js`.
+  - **Import:** `import_service.rs` + `data_bridge.rs` handle dry run, run and the per-file
+    report. LOCAL's folder is only read, never written, and only after a button press. The
+    import is idempotent. UI: `settings/data.js` and `settings/datafmt.js`.
+  - **Testing limits:** not yet tried in the real window by the owner. Import was tested on
+    fixtures only, never on LOCAL's real data. Preview flags: `+side`, `+sideask`, `+sidemid`,
+    `+htmlprev`, `+susage`, `+sdata`, `+dryrun`, `+imported`, `+nochats`.
+- **2d-3 skills and 2d-4 Developer mode built** (branch `worktree-agent-a28e6e74559bb0d9e`,
+  not yet merged). Rust: `skills_store.rs` (LOCAL's store; starter skills from
+  `app/src-tauri/starter-skills/` seeded once into `<data>/skills`), `skills_session.rs`
+  (budget, `/name`, `load_skill`, audit log `<data>/skills-audit.jsonl`), `skills_service.rs`,
+  `dev_policy.rs` + `win_fs.rs` (path policy: stricter than LOCAL, see below), `dev_tools.rs`
+  (the four read-only tools), `dev_service.rs` (folders, browse, attach from folders),
+  `tool_permissions.rs`, `request_record.rs` ("What was sent", stored as `request` on each
+  reply), all wired through `skills_bridge.rs` (11 commands). The tool loop is
+  `ChatService::run_turn`. UI: `chat/{toolfmt,sentfmt}.js` (pure, tested in
+  `tests/tools.test.js`), `chat/{toolchips,sentview,devbar}.js`,
+  `settings/{ui,skillstab,devtab}.js`, `css/tools.css`. Contract: the 2d-3/4 section of the chat
+  contract. Divergences from LOCAL: the path policy accepts drive-absolute paths only and also
+  refuses device paths, alternate data streams, trailing dots or spaces inside a component,
+  hidden/system/offline files and hard links (browse hides hidden items); `read_file` refuses PDFs
+  (PDFs are attached through the page, which reads them with pdf.js); `skills_switch` takes
+  `{reset: true}`; `skills_list` adds `defaults.core` and `folder`; "Attach from folders" shows
+  whenever folders exist; the log has one "chat turn" line per request. **Not yet tried in the
+  real window or against the real Ollama with a tools model**; renders are preview-mock only.
+  The symbolic-link test skips without the privilege to create links (junction and hard-link
+  cases run). Preview flags: `+sskills`, `+sdev`, `+dev`, `+tools` (with `+open`), `+sent`,
+  `+browse`, `+skilloff`, `+skilledit`.
+- **Final-review items 16, 17, 19, 20, 22, 23, 26 built** (branch
+  `worktree-agent-ad5552e3854929545`, not yet merged; items 1–15, 18 and 21 were another
+  agent's). Contract: the "Final-review items" section of the chat contract.
+  - 16 "What was sent": per-request "Copy request (JSON)" (`chat_request_body`: the exact
+    `/api/chat` body, rebuilt from the chat plus the record; images as `<image: name, N KiB>`
+    placeholders), "What came back" rows, plain option names ("context 8,192").
+  - 17 Settings › Interface (`settings/uitab.js`): theme, text size, density, send key, mode,
+    show reasoning (moved from General), key hint, shortcuts. Each row has "Default: X · Reset"
+    (`settings/resetrow.js`, a stand-in until item 18's component lands). Saved under
+    Observatory's own `interface` key.
+  - 19 Ctrl+F find in chat (`chat/find.js`, CSS Custom Highlight API), Ctrl+Shift+F search all
+    chats, Up in an empty box edits the last message, "Keyboard shortcuts" in the palette.
+  - 20 Monitor "Loaded models" card (`pages/loadedcard.js`, every 5 s while shown) with a link
+    from Settings › Model.
+  - 22 pin (`pinned: true` in the chat file), "Export chat…" (Markdown or JSON into
+    `<app data>/exports/`; "Copy path", and "Open folder" since the 2026-12-09 clean-up),
+    Settings › Data › "Delete all chats" (typed DELETE ALL).
+  - 23 model picker fit labels (`chat/fit.js`, `chat/fitpicker.js`): Fits / Tight / Won't fit
+    with the sums in the tooltip, from `models_details.shape`.
+  - 26 Developer › "Ask before each lookup" (`askBeforeLookup`, off by default): Allow / Deny
+    card in the chat, deny or 5 minutes or Stop → LOCAL-style refusal as the tool output;
+    survives reload through `chat_get.asking`.
+  Preview flags: `+pinned`, `+export`/`+exported`, `+findbar`, `+ask`/`+allow`, `+askwait`,
+  `+sentcopy`, `+askon`, `+large`/`+compact`/`+ctrlenter`/`+nohint`, `+deleteall`,
+  `+shortcuts`, `+unload`. The chat self-test now also checks `chat_request_body`.
+  **Not tried in the real window**; renders are preview-mock only.
+- **Clean-up 2026-12-09** (branch `worktree-agent-aac50a9c5e93c0afd`, not yet merged). No behaviour
+  change except the three small UI fixes at the end.
+  - **Rust layout:** `app/src-tauri/src` now has one folder per area, each with `mod.rs`, a thin
+    `bridge.rs` (the Tauri commands) and the logic plus its tests: `chat/` (`service/` split into
+    `mod`, `turn` (the tool loop), `request` (system prompt, skills), `checks`, `ask`, `extras`,
+    `tests`; plus `request_body`, `request_record`, `tool_permissions`), `side_chat/`, `settings/`,
+    `skills/` (`store`, `session`, `service`), `dev/` (`policy`, `tools`, `service`, and its own
+    `bridge.rs` for the five dev commands that used to sit in the skills bridge), `preview/`
+    (`check`, `service`), `uploads/`, `data/` (`usage`, `import`, `folders`), `diag/` (`selftest`,
+    `selftest_preview`, `fake_ollama`), `telemetry/`. Old names map directly: `chat_service.rs` ->
+    `chat/service/`, `X_bridge.rs` -> `X/bridge.rs`, `X_service.rs` -> `X/service.rs`,
+    `dev_policy.rs` -> `dev/policy.rs`, `folders.rs` -> `data/folders.rs`, and so on. Command
+    names are unchanged, so `build.rs` and `capabilities/default.json` did not change.
+    `bridge_util.rs` has the one `off_main`/`blocking` helper that every bridge uses. It runs the
+    work off the main thread and logs through `applog::logged`, with the same failure messages
+    as before.
+  - **JS:** `js/dom.js` holds the one `$`, `el`, `setText` and `setHidden`. The local copies are
+    gone. `settings/ui.js` keeps the Settings widgets (button, card, row, toggle and so on) and
+    `pages/settings.js` imports them. `pages/chat.js` is now a coordinator over
+    `chat/{list,models,meter,emptystate,turns,composer,replyactions,commands}.js`. They share
+    one `ctx` object, and calls between them are late-bound (`ctx.send()`), so start order and
+    listener order are the same as before. The bundler `ORDER` lists every module.
+  - **CSS:** `css/tools.css` is grouped by component. The `.chat-page.side-open` head rules that
+    overlapped the `.chat-main.is-compact`/`is-narrow` width classes are gone, so the width
+    classes alone decide. In `app.css` the first, fully overridden segmented-control block was
+    merged into the second.
+  - **UI fixes:**
+    - The model picker shows "No models installed" (and the other status lines) in full at
+      800 px.
+    - Palette matching is stricter and ranked (`matchScore` in `js/areas.js`): a prefix first,
+      then query words that start words in order, then word-anchored letters. Letters picked
+      from the middle of unrelated words no longer match.
+    - The export result dialog has Open folder. A Rust test checks that `open_folder` accepts
+      the exports folder.
+  - **Docs:** README rewritten for the Tauri app. The egui retirement plan is in
+    `docs/architecture/2026-12-09-egui-retirement.md` (freeze now; move the core's tests out
+    of the root crate before removing it).
+  - **Later:** typed errors. Commands return plain-English `String` errors that the page shows
+    as they are, and many tests compare the exact text. A typed error enum with `Display` would
+    touch every service and the bridges. That isn't a contained change, so it was left for a
+    separate step. Start it from `bridge_util.rs`, which is now the single place where errors
+    cross to the page.
+  - **Residual:** some window-width `@media` rules (`app.css` at 1000 px, the mode switch in
+    `tools.css`) still duplicate what the conversation-width classes do. Removing them changes
+    the head layout when the chat list is folded, so they were kept. `settings/usage.js` and
+    `settings/data.js` now import their widgets and no longer take the `h` helper argument.
+  - **Lesson:** the preview bundle shares one name space and turns a missing export into
+    `undefined` instead of an error. The real WebView refuses the whole module graph, so the
+    self-tests time out with "the page never reported". This happened once during the clean-up
+    (`formatInt` removed from `chat/toolfmt.js` while `settings/skillstab.js` still imported it).
+    After moving or removing exports, run both self-tests, not just the preview and Node tests.
+- 2d: settings, attachments, skills,
+  developer tools, side chat, HTML preview. Split into 2d-1 settings (+ 2c follow-ups),
+  2d-2 attachments, 2d-3 skills, 2d-4 developer mode, 2d-5 side chat / HTML preview / usage /
+  import from LOCAL.
+- **PDF decision (owner, 2026-12-09, verified):** bundle pdf.js (`pdfjs-dist` 6.5.438,
+  Apache-2.0, the copy LOCAL already uses; copy it from LOCAL's `app\node_modules\pdfjs-dist`,
+  only the files needed for text extraction, plus its LICENSE). Why: battle-tested, same results
+  as LOCAL, no Rust crate. Rust options were weaker: lopdf has no text extraction, pdf-extract
+  misses complex layouts, pdf_oxide is pre-1.0 and its quality figures are its own.
+  Security conditions, all required:
+  - 6.5.438 is past both known "malicious PDF runs JavaScript" fixes: CVE-2024-4367, fixed in
+    4.2.67, and CVE-2026-16633, fixed in 6.2.108.
+  - Text extraction only, never rendering.
+  - `isEvalSupported: false` and `disableFontFace: true`, as LOCAL does.
+  - Parsing runs in pdf.js's Web Worker, which has no access to Tauri commands.
+  - Keep the CSP change to `worker-src 'self'` only; no `unsafe-eval`.
+  - Check pdf.js advisories before any version change.
+  - Known limit (2d-2): Tauri adds the CSP header only to `.html`, so pdf.js's worker runs
+    without a CSP. Accepted: the worker sees only the PDF bytes and cannot reach Tauri commands
+    (the IPC is window-only). Revisit if Tauri adds worker CSP support.
+
+### Security review 2026-12-09
+
+An adversarial review found eight weaknesses; all are fixed, each with a regression test in
+`app/src-tauri/src/security_tests.rs` (Rust) or `app/ui/tests/security.test.js` (page). The
+`held_*` tests there are attacks that never worked.
+
+| # | Finding | Fix |
+|---|---|---|
+| 1 | HIGH: import from LOCAL could switch Developer mode on with a whole drive or a network share allowed | `mode` is never imported; each folder goes through `check_folder_to_allow` (refused ones are left out, with the reason, in the report); the dry run names every folder and shows the first 200 characters of LOCAL's custom instructions; `maxLookups` only within 1–50. Stored `allowedFolders` are checked again at every turn (`resolve_setup`), in browse/attach and on every settings read; refused ones are ignored and listed in Settings › Developer (`refusedFolders`, only present when non-empty) |
+| 2 | HIGH: 8.3 short names (`ENV~1`, `SSH~1\ID_ED2~1`) read secret files | `resolve_allowed` checks every component of the canonical (long-name) path for links, secrets and hidden items, and refuses typed `~digit` names outright |
+| 3 | MEDIUM: one wide JSON object made the chat list quadratic | `JsonObject` keeps index keys in a `BTreeMap` and other keys with a hash index (order and byte-exact output unchanged); chat files over 32 MiB count as damaged |
+| 4 | MEDIUM: unknown tool names were not counted against the lookup limit; no reply size cap | at most 10 calls per response and lookups + skill loads + 10 per reply, capped before anything is recorded; names cut to 64 characters, arguments over 8 KiB replaced by a note; unknown names count against the limit; 4 MiB cap on text + reasoning (per stream and per reply); searches stop when the turn is cancelled |
+| 5 | MEDIUM: a fake Ollama could hold calls open | one-shot calls have a real overall deadline; a stream stops reading at `done: true` |
+| 6 | MEDIUM: link words could show one address and open another | the real host is shown beside a link whose words don't name it; words that read as another address ask before opening (`linkCheck` in `chat/markdown.js`) |
+| 7 | LOW: search limits ignored folders | every entry counts, and the clock and the cancel flag are checked on each |
+| 8 | LOW: import followed links | chats, uploads and `settings.json` refuse reparse points (symlinks and junctions) |
+
+Also: pictures claiming over 40 megapixels are refused at upload, and skill or group names that
+are Windows device names (`con`, `nul`, `com1`…) are refused (core and page).
+
+**Stage S2a (content and boundary hardening, 2026-12-09).** Findings from
+`docs/review/2026-12-09/03-providers-agents-security.md` (F…) and `07-gap-review.md` (G…):
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| G1 Markdown quadratic | `chat/markdown.js` inline parser is one scan per call (bracket/paren/backtick tables, closer lists with binary search, nesting ≤ 8); tables capped at 64 columns and 20,000 cells; `LiveMarkdown` (`chat/render.js`) re-parses a streaming reply at most every 1 s once a parse takes over 4 ms | `markdown.test.js`: 36 adversarial inputs, 100 KB each under 50 ms (worst measured ~33 ms; the old parser took 443 ms on 20 KB of `[`), 1 MB each under 1 s (worst ~242 ms); 1,000 live updates of a 200 KB reply under 2 s |
+| G1 review round | the heading regex (cubic) and the hard-break trim `/ +$/` (quadratic) are hand-written scans; a sweep fixed the same end-anchored pattern in the PDF text tidy, chat export, side chat, preview picture address and `url(#id)` check, refused-folder reason and `parentFolder` | `markdown.test.js`: 9 more corpus entries (the old code took over 10 s on three, 6 s on the hard break); `matchHeading` equals the old regex on every string of up to 6 characters and 20,000 random ones; the helpers stay under 50 ms at 100 KB |
+| G5 plain links | bare and `<…>` links go through the same check; look-alike (IDN/punycode) hosts are shown and asked about | `markdown.test.js` look-alike and nested-link tests |
+| F15 link exfiltration | once the conversation has read files (attachments or lookups), every outbound link asks first and names the host (`outboundLinkDialog`, `chatfmt.js`); `external.rs` stays the final check | `security.test.js` (2 tests) |
+| G4 network folders | Usage and import folders refuse `\\server\share`, `\\?\UNC\…` and mapped network drives (`GetDriveTypeW`) before any access | `data::usage::tests::network_folders_are_refused_before_any_access`, `data::import::tests::a_network_folder_is_refused_for_import` |
+| G2 pictures | the 40 MP limit fails closed: an unreadable or zero-size header is refused in the core (upload, thumbnails, history) and the page reads the header before `createImageBitmap` | `security_tests::picture_headers_follow_the_shared_fixture_and_fail_closed` and `attach.test.js`, both over `app/ui/tests/fixtures/image-headers.json` (23 cases) |
+| F5 worker CSP | the main window is built in code with a resource hook (`worker_csp.rs`) that gives every non-HTML response `default-src 'none'; script-src 'self'; connect-src 'self'; worker-src 'none'; base-uri 'none'; form-action 'none'` | `worker_csp` unit tests; chat self-test `page.preview.worker`: eval, `Function`, fetch to the canary and to IPC blocked, own files reachable, PDF and CJK text extracted, canary saw 0 connections. With the hook off the self-test fails (exit 4) |
+| F7, G10 Developer mode | the core is the only source: every settings reply carries `developer` (`requested`, `active`, `reason`, `usableFolders`, `refusedCount`); chips, the empty-chat screen and the devbar read it; refused folders are no longer chips (Settings › Developer marks them "ignored") | `security_tests::settings_replies_carry_the_cores_developer_state`, `tools.test.js` |
+| F6 TOCTOU | dev tools open each file or folder once without following links, check the open handle, and read only through it | `a_folder_swapped_for_a_junction_between_check_and_read_is_refused`, `dev_reads_only_through_checked_handles`. With `OBSERVATORY_REQUIRE_SYMLINK_TESTS=1`, link tests fail instead of skipping |
+| D19 logs | structured, aliased and redacted logs, opt-in verbose, retention, `diag_export` (see Log file below); panics keep file, line and kind (`string_slice`, `unwrap_none`…) and the message length, the message only when verbose | `applog::tests` (15 tests, incl. `panics_keep_location_and_kind_but_not_their_text`) |
+| G8 self-test code | stays in release on purpose: the gate runs both self-tests on the binary that ships. It starts only behind `OBSERVATORY_SELFTEST_OUT` (and `_CHAT`) in `main.rs` | `security_tests::self_test_listeners_and_probes_start_only_from_the_self_test_gate` (source-level: every listener, fake server, canary and probe has one entry point) |
+
+**Stage S2b (permission engine, 2026-12-09).** Review 03 F4 (the page could raise permissions
+with one call), R4, R5, R6; 05 rec. 8; D3, D3a, D17.
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| F4 one-call raise | `settings_save` refuses `mode` → developer and `askBeforeLookup` → off; every raise goes through `permissions::service` → native dialog in Rust → one-time token bound to the action | `settings_values_are_checked` (stricter), `permissions::tests` token tests (not reusable, not transferable, declined/unavailable change nothing) |
+| Self-elevation | profiles live in Rust session state, never in chat files; tool output, prompts and models can't reach the commands (a model calling `permission_set_profile` or `settings_save` is an unknown tool → deny) | `nothing_inside_a_chat_file_tool_output_or_a_skill_can_raise_a_profile`, `new_chats_default_to_chat_only_and_never_get_tools` |
+| Execution-time checks | every call re-reads settings and the chat's profile; revoking mid-reply or during an ask refuses the next call | `revoking_mid_reply_refuses_the_next_call`, `removing_a_folder_mid_reply_stops_reads_in_it`, `a_revocation_while_a_lookup_waits_ends_the_wait_as_refused`; chat self-test lookup through the engine |
+| Dismissing the dialog confirmed (review) | rfd's raw answer is mapped exhaustively; only the action's own button is a yes | `every_raise_prompt_names_its_exact_scope` (every rfd variant), `the_plugins_mapping_would_turn_escape_into_a_yes_so_it_is_not_used` |
+| Restore and import raised permissions (review) | restore lists differences and keeps current permissions unless confirmed; import never adds folders | `a_restore_keeps_the_current_permissions_unless_their_raise_is_confirmed`, `a_restore_that_only_narrows_permissions_needs_no_confirmation`, `import_report_names_every_folder_and_shows_the_start_of_the_prompt` (stricter) |
+| Dialog text spoofing, stacked dialogs (review) | `dialog_text` cleaning and labelled lines; one dialog at a time | `dialog_text_removes_controls_line_breaks_and_bidi_and_is_capped`, `a_second_raise_while_a_dialog_is_open_is_refused_not_queued` |
+| Webview dialog access | none: capabilities grant no `dialog:`/`fs:` permission | `the_page_cannot_reach_a_dialog_or_file_plugin` plus S3's security test |
+| Audit | per-round `permissions` record and log line, no contents | `every_decision_records_its_limits`, `an_existing_developer_mode_owner_keeps_read_in_their_folders_and_every_call_is_recorded`, chat self-test log check (no note text, no workspace path) |
+
+Residual risks left open:
+- S2b: the native dialog is untested in a real window (see the S2b entry).
+- The search limit now counts folders too, so a very large project stops earlier (4,000 entries).
+- No cap on keys per JSON object beyond the 32 MiB file cap (linear time now, so not needed).
+- Tool calls inside one streamed line are still collected in full before the cap (bounded by the
+  16 MiB line limit).
+- Without symlink permissions the two file-symlink tests fail under
+  `OBSERVATORY_REQUIRE_SYMLINK_TESTS=1`; without the flag they skip. Junction tests always run.
+  Run with the flag on a machine with Developer Mode or admin rights to close this.
+- Inside a worker, `new WebSocket` and `new Worker` don't throw (CSP blocks them asynchronously);
+  the self-test proves no connection reaches the canary, not that construction fails.
+- The page now refuses pictures whose header it can't read (BMP, AVIF and other formats beyond
+  PNG, JPEG, GIF and WebP).
+- Log path redaction in error texts is pattern-based; a path in an unusual form could survive
+  (aliased, not removed). Verbose logging is an environment variable, not a setting.
+- The Usage folder walk (G4) still has no entry cap or cancel.
+- `security_tests::self_test_listeners_and_probes_start_only_from_the_self_test_gate` reads
+  `main.rs` text (ignoring layout), so moving the self-test start-up again means updating its
+  expectations. Since S1b both self-tests start the temporary folder and fake Ollama; only the
+  chat steps and the canary probe page need `OBSERVATORY_SELFTEST_CHAT=1` as well.
+- Some log calls (telemetry pause/resume, second launch, shutdown report) still pass one free
+  sentence through `applog::info` (`INFO app note: text="…"`, redacted as free text) instead of
+  key=value fields.
+
+### Branches and rollback points (in the private `Observatory-archive`)
+
+| Ref | What |
+|---|---|
+| `master` | original egui app, untouched |
+| `telemetry-stages-0-3` | audit stages 0–5 + M1: the preserved working egui version |
+| `unified-architecture` | architecture review, addendum, `design/mockup-shell.html` |
+| `phase0-tauri-spike` | core split + Tauri app (current work) |
+| tag `rollback/pre-tauri` | state before any Tauri work |
+| tag `milestone/phase0-tauri` | Phase 0 verified |
+| tag `milestone/phase1-gpu` | GPU telemetry verified |
+| tag `milestone/phase1-shell` | shell, routes, palette verified |
+| tag `milestone/phase1-charts` | chart hover, bucketing, Fit zoom verified |
+| tag `milestone/phase2a-ollama` | Ollama client verified (fake server + read-only live check) |
+| tag `milestone/phase2b-chats` | chat storage in LOCAL's format verified |
+| tag `milestone/phase2c-chat` | Chat page + Rust chat bridge verified (fake Ollama, self-test) |
+| tag `milestone/phase2d1-settings` | settings, model commands, context meter, links open in browser |
+| tag `milestone/phase2d2-attachments` | images, text files, PDFs (pdf.js) |
+| tag `milestone/phase2d34-skills-dev` | skills and Developer mode |
+| tag `milestone/phase2d5-side-preview-usage-import` | side chat, HTML preview, usage, import from LOCAL |
+| tag `milestone/security-review-fixes` | security review fixes (see Security review below) |
+| tag `milestone/review-polish` | final-review polish items 1–15, 18, 21 |
+| tag `milestone/review-features` | final-review feature items 16, 17, 19, 20, 22, 23, 26 |
+| tag `milestone/code-cleanup` | module folders, chat split, shared helpers, README, egui retirement plan |
+| tag `rollback/pre-egui-removal` | last commit with the egui root crate (its core tests already moved; S7a) |
+
+### Rules that bind this work
+
+- LOCAL's folder is read-only: copy from it, never write to it (it is not under git).
+- The `final` reference pack (kept outside the repo, licence file missing) is read **only by Opus 4.6
+  subagents**, which produce prose specs. The lead agent does not open it. No verbatim code
+  from it enters this repo unless the owner produces the licence.
+- Downloaded projects (goose, oi-kit, final) are never built or run.
+- Never read `~/.config/opencode` or any credentials/`.env`.
+- Never open the app window; use the headless self-test.
+- Remote: public https://github.com/Zeadows/Observatory, branch `main` (since 2026-12-11; the
+  full earlier history is in the private `Zeadows/Observatory-archive`). Pushing milestone work
+  there is approved. Force-pushing needs the owner's explicit say-so.
+- Credits go only to "zead" (owner, 2026-12-09): no `Co-Authored-By: Claude` or "Generated
+  with Claude Code" lines in commits or PRs, whatever a tool suggests. History was rewritten
+  on 2026-12-09 to remove them, so every hash and tag changed. A pre-rewrite bundle is kept
+  outside the repo.
+
+### How to verify a change
+
+```
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+cargo test --workspace --locked --offline          # 574 Rust tests pass, 5 ignored (2026-12-09, S7a, after the egui crate was retired)
+cargo test -p observatory-ollama --locked --offline -- --ignored live --nocapture   # read-only check of the real Ollama
+node --test "app/ui/tests/*.test.js"               # 265 UI tests (S7a); a directory arg fails on Node 24
+cargo build -p observatory-app --release --locked --offline
+OBSERVATORY_SELFTEST_OUT=<scratch>/st.json OBSERVATORY_SELFTEST_IDLE_SECS=30 target/release/observatory-app.exe
+```
+
+The self-test keeps the window hidden, exits 0 after the page reports real values, and
+writes page text (including the GPU card), time to data, per-process memory and idle CPU.
+
+**Chat self-test** (the real app, real WebView, a real chat turn, no real Ollama and none of the
+owner's data). Same command plus `OBSERVATORY_SELFTEST_CHAT=1`; it is only honoured together with
+`OBSERVATORY_SELFTEST_OUT`:
+
+```
+OBSERVATORY_SELFTEST_OUT=<scratch>/chat.json OBSERVATORY_SELFTEST_CHAT=1 target/release/observatory-app.exe
+```
+
+The app uses a fresh folder under the system temp dir (chats, settings, log and the WebView's own
+profile; deleted at exit) and an in-process fake Ollama on `127.0.0.1:0` (`fake_ollama.rs`, the
+one the tests use, compiled into the binary; it serves one model, `selftest:1b`, and a streamed
+reply with reasoning and a code block). There is no address override anywhere else: normal runs
+and the plain self-test always use `127.0.0.1:11434`. `js/selftest.js` opens Chat, picks the
+model, types into the composer, presses Send, waits for the `saved` reply to render, then opens
+Settings, and reports `chat_reply_text`, `chat_saved`, `chat_list_titles`, `settings_rendered`
+and caught JS errors (`js_errors`). `selftest.rs` checks that against the chat file in the
+temporary store (user and assistant message, reasoning, stats) and against the log (a completed
+turn is logged and no message text is). The JSON gains `chat_verification`
+(`ok`, `problems`, `log_lines`). Exit 0 = every check passed, 4 = a check failed (the problems are
+in the JSON and on stderr, which the release build does not show), 2 = the page never reported.
+The chat self-test also runs a pdf.js worker step (`page.preview.worker`): it extracts text from
+a sample PDF (including CJK) and starts `js/selftest-worker.js`, which must find eval, `Function`
+and fetches to the canary and IPC blocked; the canary must see no connection (review 03 F5).
+The plain self-test (without the variable) is unchanged; its log also goes to a temporary folder.
+
+**Log file:** `<app data dir>/logs/observatory.log` (`%APPDATA%\com.zead.observatory\logs`),
+written by `applog/` (D19; the module doc is the reference). Lines are
+`<UTC ISO time> <LEVEL> <area> <event>: key=value …`. It records start-up (version, aliased data
+dir), shutdown, every command error returned to the page (command name, a short code, redacted
+detail), one line per chat turn (chat id, model, how it ended, timings, token counts), nvidia-smi
+state changes, panics, and page errors sent through `log_ui_error` (20 a minute; only the error
+type and script location). Paths are shown as `%USERPROFILE%`, `%APPDATA%`, `%LOCALAPPDATA%` and
+`%TEMP%`; credentials and `Authorization` values become `<redacted>`. It never records message
+text, prompts, system prompts, file contents or any setting except model names (`applog::tests`
+check each rule). `OBSERVATORY_LOG_VERBOSE=1` keeps full aliased paths and skill names in error
+texts, never content. Rotation at 1 MiB keeps `observatory.1.log` and `observatory.2.log`; at
+start-up extra files and rotated files older than 14 days are deleted. The `diag_export` command
+writes version, OS, aliased folders and the log, redacted again, to
+`AppPaths::exports` (`<app data dir>/exports/observatory-diagnostics-<time>.txt`), or under
+`%TEMP%\Observatory\exports` after a fatal start-up fault, when the data folder must not be
+touched (no UI button yet). Start-up faults and warnings are logged as
+`app startup fault: kind=… title=… path=… detail=…`. Settings, General,
+shows the log folder path (text only). Add any new log call with the same rules in mind.
+Current baseline (Phase 1, GPU on): data in 2.4 s, ~224 MiB private (nvidia-smi 22 MiB),
+6.8–7.9 % of one core idle (7.4 % after the chart redesign).
+Preview the UI without the app: `python -I app/preview/bundle.py app/ui app/preview/mock.js
+<out.html> <mode>`; modes `live|empty|nogpu`, optionally `+15` (15-min window), `+fit`,
+`+hover` (scripted crosshair). The release exe is locked while the owner has the app open:
+ask them to close it rather than building elsewhere. After a run, no `nvidia-smi.exe` may remain (check with
+`Get-CimInstance Win32_Process -Filter "Name='nvidia-smi.exe'"`). WebView2 prints a harmless
+"Failed to unregister class Chrome_WidgetWin_0" on exit.
+
+Visual check without the app: `app/preview/bundle.py` turns `app/ui` into one
+self-contained HTML file with a mock bridge (`app/preview/mock.js`), for example
+`python -I app/preview/bundle.py app/ui app/preview/mock.js <scratch>/live.html live`
+(modes `live`, `empty`, `nogpu`; optional route such as `roadmap`). Render it with the HTML
+preview tool in both themes and at 800 and 1280 px. Keep the mock's data shapes identical to
+`telemetry/bridge.rs`, and add new JS modules to the bundler's `ORDER`. Use a new output file
+name per render, because the previewer may cache by path.
+
+Chat page (2c UI, `app/ui/js/chat/*`, `app/ui/js/pages/chat.js`): preview with route `chat`
+and mode `chat` (sample chats), `chatempty`, `offline` or `nomodels`, plus flags such as
+`+open`, `+send`, `+mid`, `+think`, `+error`, `+stop`, `+reject`, `+search`, `+rename`,
+`+delete`, `+palette` (the full list is at the top of `mock.js`). Example:
+`python -I app/preview/bundle.py app/ui app/preview/mock.js <scratch>/mid.html chat+mid chat`.
+The mock's chat shapes follow `docs/architecture/2026-12-09-phase2c-chat-contract.md`.
+Links in replies never navigate the window: since 2d-1 a click asks the core to open them in
+the default browser (`open_external`), and right-click offers Copy link.
+
+Settings page (2d-1): route `settings`, flags `+smodel`, `+sgen`, `+sui` (tab), `+light`/`+dark`
+(saved theme), `+prompt`, `+changed`, `+thinkon`; Chat additions: `+meter` (82 % context,
+banner), `+busy` (reply running elsewhere), `+reasoning`, `+linkmenu`. Example:
+`python -I app/preview/bundle.py app/ui app/preview/mock.js <scratch>/gen.html live+sgen+changed settings`.
+
+Final-review polish, section (b) (2026-12-09): one size formatter (`bytesText` in
+`js/format.js`, binary units everywhere, Rust messages say MiB); the header status is per
+page (`setStatus` in `shell.js`: Monitor shows telemetry age, Chat shows Ollama from
+`chat_models`, other pages nothing); `open_folder` (Rust `folders.rs`) opens only folders
+under the app data dir, the log dir or the measured models dir, used by the folder/copy
+buttons in Settings (`js/settings/paths.js`) and "Open log folder" in Ctrl+K; the palette
+lists chats by title once you type, with icons and right-aligned keys; the chat list folds
+(Ctrl+B) and the chat header drops labels as it narrows (`is-compact`/`is-narrow`/`is-tight`).
+New preview flags: `+longtitle`, `+palrust`, `+palempty`.
+
+### Earlier history
+
+2026-12-08: Stages 4 and 5, `docs/VISION.md`, `docs/ROADMAP.md` and M1 (in-session history)
+were committed on `telemetry-stages-0-3`. The owner then decided Observatory absorbs LOCAL;
+the review and addendum on `unified-architecture` were approved on 2026-12-09.
+
+## Not done yet
+
+- **Owner requests after 0.2.0 (2026-12-10):**
+  1. **Monitor while chatting:** built in S10 on branch `s10-monitor` (strip and pop-out; see
+     Current status), not merged. **Still open:** a monitor that keeps running on its own when
+     Observatory's main window is closed (tray mode), a later stage.
+  2. **Model facts on the Generation tab:** built in S10 (same branch).
+- **Stage 6 done 2026-12-09:** MIT OR Apache-2.0, copyright "zead" (the owner wants all
+  and only credits to "zead"; the repo stays private for now). `THIRD-PARTY-NOTICES.md` lists
+  the shipped crates (generated from `cargo metadata --filter-platform x86_64-pc-windows-msvc`,
+  normal deps of observatory-app) and pdf.js. Since S4 `scripts/update-third-party.ps1` regenerates it
+  and `THIRD-PARTY-LICENSES.txt` (full texts, shipped by the installer). Remote: private
+  https://github.com/Zeadows/Observatory (default branch `phase0-tauri-spike`).
+- **Phase 5 decisions** (ACP crate, OpenCode permission config and network opt-outs).
+- **Installer built 2026-12-09** after the clean-up: `cargo tauri build --bundles nsis -- --locked --offline`
+  from `app/src-tauri` gives `target/release/bundle/nsis/Observatory_0.0.1_x64-setup.exe` (4.33 MiB;
+  per-user, publisher zead, ships LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-NOTICES.md). Not installed
+  or run by an agent. S4 rebuilt it with the hooks and THIRD-PARTY-LICENSES.txt (see the S4 entry);
+  since the review fixes it embeds the WebView2 bootstrapper (6.18 MiB).
+- **S5 live check (owner, one bounded session against the real Ollama):** that streaming
+  `/api/chat` honours `truncate: false` (a 400, not a silent cut, for an oversized chat); the
+  exact 400 wording still parses; `/api/ps` reports `context_length` for a loaded model; what a
+  busy Ollama really returns (503 body? 429?) and that a cold start ("connection refused" while
+  Ollama starts) is retried; how close the calibrated estimate is to `prompt_eval_count` on a
+  few models (the 30 % backstop must not fire on normal replies); that chat templates accept
+  the summary as a user message; Ollama's default context on the installed version (4096
+  assumed).
+- **Waiting on the owner:** the first chat against the real Ollama, and a look at the real window
+  (every screen since Phase 2 was checked only in the preview bundle and the hidden self-tests).
+- **Small leftovers:** some width `@media` rules still overlap the width classes; typed errors in Rust (start from
+  `bridge_util.rs`); chat-list index after import (item 8); reply branching; Monitor
+  temperature/power history. Residual security risks are listed under Security review.
+
+## Conventions for the next agent
+
+- Add a metric source by implementing `observatory_core::telemetry::Collector`; never query
+  hardware on the UI thread. Format every value through `readings` (dash for missing,
+  GiB = 1024³). The core's tests are in `crates/observatory-core/tests/`.
+- Adding a Tauri command: follow `docs/ADDING-A-COMMAND.md`. How the parts fit:
+  `docs/ARCHITECTURE.md`.
+- Write the failing test first and record the red output in the commit message.
+- The egui conventions that used to be here (`PageId`, `pages::planned`, the kittest notes, the
+  off-screen rasterizer) applied only to the egui app, retired in S7a (tag
+  `rollback/pre-egui-removal`; code on `telemetry-stages-0-3`).

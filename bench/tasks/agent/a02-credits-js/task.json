@@ -1,0 +1,16 @@
+{
+  "id": "a02-credits-js",
+  "suite": "agent",
+  "prompt": "A receipt for three one-cent purchases shows too little credit. Run the tests before editing. Trace how the receipt earns credits, then round half the combined purchase total down once, in whole cents. Preserve the receipt shape and the zero credit for an empty purchase. Rerun the tests after the fix. Work only in this project. Keep the supplied tests unchanged. Run: node --test",
+  "timeout_secs": 420,
+  "writes": true,
+  "check": {
+    "command": [
+      "node",
+      "--test"
+    ],
+    "protected": [
+      "test/receipt.test.js"
+    ]
+  }
+}

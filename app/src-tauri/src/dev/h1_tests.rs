@@ -1,0 +1,291 @@
+//! H1: reliable tool calls through the real turn loop, against a scripted fake Ollama:
+//! corrections for unknown tools and bad arguments, repeats, the per-reply caps, the budget's
+//! reminders and stop note, and the tool profile's thinking switch.
+
+use super::*;
+use observatory_chats::JsonValue;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const TOOL_CAPS: &[&str] = &["completion", "tools"];
+
+/// A model that makes `calls[i]` on its i-th request (while tools are offered), then answers.
+fn scripted_model(calls: Vec<(&'static str, Value)>, caps: &'static [&'static str]) -> FakeOllama {
+    let n = AtomicUsize::new(0);
+    FakeOllama::start(move |req, s| match req.path.as_str() {
+        "/api/show" => json_reply(s, 200, &show_reply_with(caps)),
+        "/api/chat" => {
+            let i = n.fetch_add(1, Ordering::SeqCst);
+            // A read tool is called only while reading is open (H2: the write tools may
+            // still be offered after it closes).
+            let fits = |name: &str| {
+                req.body.get("tools").is_some()
+                    && (!crate::dev::tools::TOOL_NAMES.contains(&name) || offers_reads(&req.body))
+            };
+            match calls.get(i).filter(|(name, _)| fits(name)) {
+                Some((name, args)) => stream_lines(s, &[tool_call_line(name, args.clone())]),
+                None => stream_lines(
+                    s,
+                    &[json!({"message": {"role": "assistant", "content": "Done."}})],
+                ),
+            }
+        }
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    })
+}
+
+fn last_message(body: &Value) -> Value {
+    body["messages"].as_array().unwrap().last().unwrap().clone()
+}
+
+fn content(body: &Value) -> String {
+    last_message(body)["content"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[test]
+fn a_tool_we_lack_gets_one_plain_correction_and_the_model_may_look_again() {
+    let p = project();
+    let fake = scripted_model(
+        vec![
+            ("run_shell", json!({"command": "echo x > README.md"})),
+            ("read_file", json!({"path": "README.md"})),
+        ],
+        TOOL_CAPS,
+    );
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    let events = send(&svc, "Fix the README");
+    let message = &events.last().unwrap()["message"];
+    let bodies = fake.chat_bodies();
+    assert_eq!(
+        bodies.len(),
+        3,
+        "correction, then a real lookup, then the answer"
+    );
+    // The correction goes back as a note (a tool message may only name a real tool), and the
+    // tools are offered again.
+    let note = last_message(&bodies[1]);
+    assert_eq!(note["role"], "user");
+    assert!(
+        content(&bodies[1]).starts_with(
+            "[Observatory] No tool named run_shell. To run a program, call run_command"
+        )
+    );
+    assert!(bodies[1].get("tools").is_some());
+    // Nothing ran but the read.
+    assert!(
+        fs::read_to_string(p.proj.join("README.md"))
+            .unwrap()
+            .contains("4217")
+    );
+    assert_eq!(message["lookups"].as_array().unwrap().len(), 1);
+    // The record lists the correction and the decision that it was not run.
+    let tools = &message["request"]["tools"];
+    assert_eq!(tools["profile"], "qwen35");
+    assert_eq!(tools["corrections"][0]["kind"], "unknown_tool");
+    assert_eq!(tools["corrections"][0]["tool"], "run_shell");
+    let round = &message["request"]["rounds"][0];
+    assert_eq!(round["results"][0]["status"], "corrected");
+    assert_eq!(round["permissions"][0]["decision"], "deny");
+    assert_eq!(round["permissions"][0]["rule"], "invalidCall");
+}
+
+#[test]
+fn bad_arguments_get_the_right_shape_back_as_the_tools_answer() {
+    let p = project();
+    let fake = scripted_model(
+        vec![("read_file", json!({"file_path": "README.md"}))],
+        TOOL_CAPS,
+    );
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    let events = send(&svc, "What does the README say?");
+    let bodies = fake.chat_bodies();
+    let answer = last_message(&bodies[1]);
+    assert_eq!(answer["role"], "tool");
+    assert_eq!(answer["tool_name"], "read_file");
+    assert!(content(&bodies[1]).starts_with("read_file needs \"path\". You sent file_path"));
+    let message = &events.last().unwrap()["message"];
+    assert_eq!(
+        message["lookups"].as_array().map_or(0, Vec::len),
+        0,
+        "nothing was read"
+    );
+    assert_eq!(
+        message["request"]["tools"]["corrections"][0]["kind"],
+        "missing_argument"
+    );
+}
+
+#[test]
+fn repeated_identical_calls_are_not_run_and_then_lookups_stop() {
+    let p = project();
+    let same = ("list_folder", json!({"path": "."}));
+    let fake = scripted_model(vec![same.clone(); 4], TOOL_CAPS);
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    let events = send(&svc, "Look around");
+    let message = &events.last().unwrap()["message"];
+    assert_eq!(message["lookups"].as_array().unwrap().len(), 1, "run once");
+    let bodies = fake.chat_bodies();
+    assert_eq!(bodies.len(), 4);
+    assert!(content(&bodies[2]).starts_with("Not run: you already called list_folder"));
+    assert!(content(&bodies[3]).contains("Lookups stopped: the same lookup"));
+    assert!(bodies[3].get("tools").is_none(), "it must answer");
+    assert_eq!(message["request"]["tools"]["stopped"], "repeats");
+    assert_eq!(message["request"]["tools"]["repeats"], 2);
+}
+
+#[test]
+fn corrections_are_capped_per_reply() {
+    let names = ["nope", "nada", "zip", "nil", "none", "null"];
+    let p = project();
+    let fake = scripted_model(names.iter().map(|n| (*n, json!({}))).collect(), TOOL_CAPS);
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    let events = send(&svc, "Do something");
+    let max = crate::chat::service::toolcheck::MAX_CORRECTIONS;
+    let tools = &events.last().unwrap()["message"]["request"]["tools"];
+    assert_eq!(tools["corrections"].as_array().unwrap().len(), max);
+    assert_eq!(tools["stopped"], "corrections");
+    let bodies = fake.chat_bodies();
+    assert_eq!(bodies.len(), max + 2);
+    assert!(bodies.last().unwrap().get("tools").is_none());
+    assert!(content(bodies.last().unwrap()).contains("Lookups stopped after 3 tool calls"));
+}
+
+#[test]
+fn the_budget_warns_when_nearly_used_then_stops_with_a_reason() {
+    let p = project();
+    let fake = scripted_model(
+        (0..5)
+            .map(|i| ("find_files", json!({"pattern": format!("x{i}")})))
+            .collect(),
+        TOOL_CAPS,
+    );
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    // Settings › Developer's limit caps the profile's 8.
+    developer_mode(&svc, &p, 3);
+    let events = send(&svc, "Find things");
+    let message = &events.last().unwrap()["message"];
+    assert_eq!(message["request"]["tools"]["budget"], 3);
+    let bodies = fake.chat_bodies();
+    assert_eq!(bodies.len(), 4);
+    assert!(content(&bodies[1]).ends_with("[2 lookups left in this reply: plan to answer soon.]"));
+    assert!(content(&bodies[2]).contains("1 lookup left"));
+    // H2: the lookups are used up but changes are left: reading closes, with a note, and only
+    // the write tools are offered.
+    assert!(content(&bodies[3]).ends_with(&crate::chat::service::toolcheck::reads_closed_text(3)));
+    assert!(!offers_reads(&bodies[3]));
+    assert!(bodies[3].get("tools").is_some());
+    assert_eq!(message["request"]["tools"]["stopped"], Value::Null);
+    assert_eq!(message["request"]["tools"]["changesUsed"], 0);
+    assert!(
+        message["request"]["system"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("You have 3 lookups and 20 changes for this reply.")
+    );
+}
+
+#[test]
+fn command_budget_closes_and_explains_another_command_call() {
+    let p = project();
+    let fake = scripted_model(
+        vec![
+            (
+                "run_command",
+                json!({"program": "missing-fixture-program", "args": [], "cwd": "."}),
+            ),
+            (
+                "run_command",
+                json!({"program": "cargo", "args": ["--version"], "cwd": "."}),
+            ),
+            ("read_file", json!({"path": "README.md"})),
+        ],
+        TOOL_CAPS,
+    );
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    svc.settings_store()
+        .update(|s| {
+            s.set("commandLimits", JsonValue::from(json!({"perReply": 1})));
+        })
+        .unwrap();
+    let events = send(&svc, "Try a command");
+    let bodies = fake.chat_bodies();
+    let notice = "You have used all your commands for this reply (limit of 1).";
+    assert!(content(&bodies[1]).contains(notice), "{}", bodies[1]);
+    assert!(offers_reads(&bodies[1]));
+    assert!(
+        !bodies[1]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["function"]["name"] == "run_command")
+    );
+    assert_eq!(content(&bodies[2]), format!("[Observatory] {notice}"));
+    let request = &events.last().unwrap()["message"]["request"];
+    assert_eq!(request["tools"]["commandsUsed"], 1);
+    assert_eq!(request["rounds"][1]["permissions"][0]["rule"], "limit");
+    assert_eq!(request["rounds"][1]["results"][0]["status"], "not run");
+}
+
+#[test]
+fn a_qwen3_profile_thinks_on_the_first_request_only_and_records_each_switch() {
+    let p = project();
+    let fake = scripted_model(
+        vec![("read_file", json!({"path": "README.md"}))],
+        &["completion", "tools", "thinking"],
+    );
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    let events = send(&svc, "What is the magic number?");
+    let bodies = fake.chat_bodies();
+    assert_eq!(bodies[0]["think"], true);
+    assert_eq!(bodies[1]["think"], false);
+    let rounds = &events.last().unwrap()["message"]["request"]["rounds"];
+    assert_eq!(rounds[0]["think"], true);
+    assert_eq!(rounds[1]["think"], false);
+    // An override for this model: thinking off.
+    svc.settings_store()
+        .update(|s| {
+            s.per_model_mut().insert(
+                "qwen3:8b",
+                JsonValue::from(json!({"tools": {"thinking": "off"}})),
+            );
+        })
+        .unwrap();
+    send(&svc, "Again?");
+    let bodies = fake.chat_bodies();
+    assert!(bodies.iter().skip(2).all(|b| b["think"] == false));
+}
+
+#[test]
+fn a_profile_can_turn_tools_off_for_a_model() {
+    let p = project();
+    let fake = scripted_model(vec![], TOOL_CAPS);
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    svc.settings_store()
+        .update(|s| {
+            s.per_model_mut().insert(
+                "qwen3:8b",
+                JsonValue::from(json!({"tools": {"calling": "off"}})),
+            );
+        })
+        .unwrap();
+    let events = send(&svc, "Hello");
+    assert!(fake.chat_bodies()[0].get("tools").is_none());
+    assert_eq!(events.last().unwrap()["message"]["request"]["mode"], "chat");
+}

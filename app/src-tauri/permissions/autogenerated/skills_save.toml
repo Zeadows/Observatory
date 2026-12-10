@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-skills-save"
+description = "Enables the skills_save command without any pre-configured scope."
+commands.allow = ["skills_save"]
+
+[[permission]]
+identifier = "deny-skills-save"
+description = "Denies the skills_save command without any pre-configured scope."
+commands.deny = ["skills_save"]

@@ -1,0 +1,20 @@
+{
+  "id": "a07-inventory-python",
+  "suite": "agent",
+  "prompt": "A rejected batch reservation changes the stock counts. Reproduce it with the tests. Update warehouse.py and reservations.py so a batch either reserves every requested line or leaves the original stock unchanged. Requests can repeat an item. An unknown item or a nonpositive quantity must raise ValueError, and an empty batch succeeds as a no-op. Preserve the caller's stock dictionary object on success. Run the tests again. Work only in this project. Keep the supplied tests unchanged. Run: python -m pytest -q",
+  "timeout_secs": 420,
+  "writes": true,
+  "check": {
+    "command": [
+      "python",
+      "-m",
+      "pytest",
+      "-q",
+      "-p",
+      "no:cacheprovider"
+    ],
+    "protected": [
+      "tests/test_warehouse.py"
+    ]
+  }
+}

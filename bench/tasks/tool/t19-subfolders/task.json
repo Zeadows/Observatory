@@ -1,0 +1,22 @@
+{
+  "id": "t19-subfolders",
+  "suite": "tool",
+  "repo": "_repos/shop",
+  "prompt": "What subfolders does the infra folder have? List their names. Use the files in the project folder; do not change anything.",
+  "timeout_secs": 240,
+  "check": {
+    "answer_all": [
+      "envs",
+      "modules",
+      "monitoring"
+    ],
+    "observatory_calls": [
+      {
+        "tool": "list_folder",
+        "args": {
+          "path": "*infra*"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,17 @@
+/target/
+/.idea/
+/.vscode/
+*.log
+
+# Tauri generated ACL schemas (rebuilt by tauri-build)
+/app/src-tauri/gen/
+
+# Signing keys must never be committed (the update key lives outside the repository)
+*.key
+*.key.pub
+
+# H0 bench: downloads, throw-away task copies and raw results
+/bench/cache/
+/bench/work/
+/bench/results/
+/bench/**/__pycache__/

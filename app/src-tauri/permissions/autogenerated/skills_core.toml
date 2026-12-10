@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-skills-core"
+description = "Enables the skills_core command without any pre-configured scope."
+commands.allow = ["skills_core"]
+
+[[permission]]
+identifier = "deny-skills-core"
+description = "Denies the skills_core command without any pre-configured scope."
+commands.deny = ["skills_core"]

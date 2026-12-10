@@ -1,0 +1,32 @@
+[package]
+name = "observatory-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+description = "UI-independent Observatory core: native telemetry sampling, session history and display rules."
+
+[dependencies]
+sysinfo = { version = "=0.37.2", default-features = false, features = ["system"] }
+
+# Already in the build graph through Tauri and sysinfo; used for the kill-on-close job object in
+# `child.rs` and (S8b) the Authenticode check in `signature.rs` (the WinTrust and Cryptography
+# features add no packages), and Windows' own folders in `sysdirs.rs`.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
+    "Win32_System_JobObjects",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+# S9, Linux only: already in Cargo.lock (through Tauri, sysinfo and rfd), at the locked version.
+# Used for the process groups and the parent-death signal in `child.rs`.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "=0.2.191"

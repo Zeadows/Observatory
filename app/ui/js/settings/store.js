@@ -1,0 +1,252 @@
+// The app's settings as one shared object: loaded once at start, saved through the Rust core,
+// and announced to every page that listens (theme, chat, settings). Commands and shapes are
+// those of docs/architecture/2026-12-09-phase2c-chat-contract.md (section 2d-1).
+
+import { themeOf, THEME_IDS } from './prefs.js';
+
+const THEME_KEY = 'observatory.theme';
+
+/** The settings and model commands. Rejections are plain-English strings from Rust. */
+export function settingsApi(tauri) {
+  const invoke = (cmd, args) => tauri.core.invoke(cmd, args);
+  return {
+    get: () => invoke('settings_get'),
+    /** A partial update ({ theme }, { systemPrompt }, ...); resolves the cleaned settings. */
+    save: (changes) => invoke('settings_save', { changes }),
+    /** { model, think?, options?, reset? }; resolves the cleaned settings. */
+    saveModel: (prefs) => invoke('settings_save_model', { prefs }),
+    /** { reachable, version, models: ModelInfo[], error }. */
+    models: () => invoke('chat_models'),
+    /** LOCAL's model details (camelCase). */
+    details: (name) => invoke('models_details', { name }),
+    /** [{ name, size, sizeVram, contextLength, expiresAt }]. */
+    loaded: () => invoke('models_loaded'),
+    unload: (name) => invoke('models_unload', { name }),
+    /** { version, log_dir }: the app's version and the folder holding its log files. */
+    appInfo: () => invoke('app_info'),
+    /** Shows one of Observatory's own folders (or the measured models folder) in Explorer. */
+    openFolder: (path) => invoke('open_folder', { path }),
+    /** The newest telemetry sample (the Settings page reads the graphics card's memory). */
+    telemetry: () => invoke('telemetry_snapshot'),
+    // ---- Usage and Data (2d-5) ----
+    /** Disk space and per-model totals; `fresh` measures now. The models folder is the saved
+     *  `modelsFolder` setting (Ollama's default when empty). */
+    usage: (fresh) => invoke('usage_get', { fresh }),
+    /** { path, exists }: LOCAL's default data folder. Nothing inside it is read. */
+    importPickFolder: () => invoke('import_pick_folder'),
+    /** A dry run: what an import would do, file by file. `winner`: 'observatory' | 'local'. */
+    importPreview: (path, winner) => invoke('import_preview', { path, winner }),
+    /** Imports for real; resolves the same report. `onEvent` gets progress events
+     *  ({ type: 'progress', phase: 'backup' | 'chats' | 'uploads' | 'settings', done, total }). */
+    importRun: (path, winner, onEvent = () => {}) => {
+      const ch = new tauri.core.Channel();
+      ch.onmessage = onEvent;
+      return invoke('import_run', { path, winner, onEvent: ch });
+    },
+    /** Stops a running import after the chat it is on. Resolves whether one was running. */
+    importCancel: () => invoke('import_cancel'),
+    // ---- S3: backup, restore and the trash (contract doc, section "Stage S3") ----
+    /** { automaticBackups, pendingRestore, trashDays, emptyConfirm }. */
+    backupStatus: () => invoke('backup_status'),
+    /** Opens the system folder dialog (in Rust); { cancelled: true } or the verified backup. */
+    backupCreate: () => invoke('backup_create'),
+    /** Opens the folder dialog, checks the backup; { cancelled: true } or the dry-run report. */
+    restoreCheck: () => invoke('restore_check'),
+    /**
+     * Stages the backup the last check passed, for the next start. `manifest` is that check's
+     * manifestSha256: the core refuses if the backup is no longer what the owner saw (a hash,
+     * not a path). Resolves the pending restore.
+     */
+    restoreStage: (manifest) => invoke('restore_stage', { manifest }),
+    /** { cancelled }: whether a staged restore was dropped. */
+    restoreCancel: () => invoke('restore_cancel'),
+    /** { items: [{ id, chatId, title, deletedAt, daysLeft, messages, uploads, bytes }], days, folder }. */
+    trashList: () => invoke('trash_list'),
+    /** { chatId }; refused (with the reason) when a chat with that id is here. */
+    trashRestore: (id) => invoke('trash_restore', { id }),
+    trashDelete: (id) => invoke('trash_delete', { id }),
+    /** { restored, refused: ["title: reason"] }. */
+    trashRestoreAll: () => invoke('trash_restore_all'),
+    /** `confirm` must be "EMPTY TRASH". { deleted }. */
+    trashEmpty: (confirm) => invoke('trash_empty', { confirm }),
+    // ---- 2d-3/4: skills and Developer mode (see the contract doc, section 2d-3/4) ----
+    /** Every skill, CORE.md, the switches and what skills cost per message. */
+    skills: () => invoke('skills_list'),
+    /** { entries }: the newest 100 loads, refusals and changes. */
+    skillsAudit: () => invoke('skills_audit'),
+    /** Exactly one of { enabled }, { skill: {name, on} }, { group: {name, on} }, { reset: true }. */
+    skillsSwitch: (change) => invoke('skills_switch', { change }),
+    /** { name, group, description, body, originalName? }. */
+    skillsSave: (skill) => invoke('skills_save', { skill }),
+    /** { name, confirm }: confirm repeats the name. */
+    skillsDelete: (request) => invoke('skills_delete', { request }),
+    /** { text }: replaces CORE.md. */
+    skillsCore: (core) => invoke('skills_core', { core }),
+    /** { path } → { settings, added }. */
+    devFolderAdd: (folder) => invoke('dev_folder_add', { folder }),
+    /** { path } → { settings }. */
+    devFolderRemove: (folder) => invoke('dev_folder_remove', { folder }),
+    /** No path: the allowed folders. Otherwise { path, parent, entries, more }. */
+    devBrowse: (path) => invoke('dev_browse', path ? { path } : {}),
+    /** { path, pdf? } → { attachment }. */
+    devAttach: (file) => invoke('dev_attach', { file }),
+    /** A PDF's bytes (ArrayBuffer), for the page to read its text. */
+    devPdfBytes: (path) => invoke('dev_pdf_bytes', { path }),
+    // ---- permissions (S2b; the contract's "Stage S2b" section) ----
+    /** The permission state for a chat (null = the next new chat); `settings` inside to adopt. */
+    permissionSetMode: (chatId, mode, useDefault = false) =>
+      invoke('permission_set_mode', { chatId: chatId ?? null, mode, default: useDefault }),
+    permissionRevokeTestTrust: (project) => invoke('permission_revoke_test_trust', { project }),
+    setChatEffort: (chatId, effort) => invoke('chat_set_effort', { chatId: chatId ?? null, effort }),
+    permissions: (chatId) => invoke('permissions_get', { chatId: chatId ?? null }),
+    /** `target` 'chat' or 'default'. Raising shows a native confirmation first (Rust). */
+    permissionSetProfile: (chatId, profile, target) =>
+      invoke('permission_set_profile', { chatId: chatId ?? null, profile, target }),
+    /** "Ask before each lookup"; turning it off is a raise (native confirmation). */
+    permissionSetAsk: (ask, chatId) => invoke('permission_set_ask', { ask, chatId: chatId ?? null }),
+    /** H2: the edit approval ('askEach', 'oncePerTask', 'allowInFolder'); asking less is confirmed natively. */
+    permissionCommandRules: (expected, rules) => invoke('permission_command_rules', { expected, rules }),
+    permissionSetEditApproval: (approval, chatId) =>
+      invoke('permission_set_edit_approval', { approval, chatId: chatId ?? null }),
+    /** Removes one saved "always" rule (as listed in `rules`). */
+    permissionRuleRemove: (rule, chatId) => invoke('permission_rule_remove', { rule, chatId: chatId ?? null }),
+    /** Removes every saved rule. */
+    permissionRulesReset: (chatId) => invoke('permission_rules_reset', { chatId: chatId ?? null }),
+    /** Deletes every chat; `confirm` must be "DELETE ALL". { deleted }. */
+    chatsDeleteAll: (confirm) => invoke('chats_delete_all', { confirm }),
+    /** S1a: chat files the list left out. { folder, damagedFolder, files: [{file, reason, bytes, modified}] }. */
+    chatsDamaged: () => invoke('chats_damaged'),
+    /** S1a: moves one damaged chat file into chats\damaged (never deletes). { path, folder }. */
+    chatMoveAside: (file) => invoke('chat_move_aside', { file }),
+    // ---- S8a: Local AI and the setup (the contract's "Stage S8a" section) ----
+    /** { state, owner, version, reason, note, unloaded }. Also sent as the `local-ai` event. */
+    localAiStatus: () => invoke('local_ai_status'),
+    /** On: starts Ollama (or finds it already running). Resolves at once, often `starting`. */
+    localAiStart: () => invoke('local_ai_start'),
+    /** Off: unloads models, then stops only an Ollama that Observatory started. */
+    localAiStop: () => invoke('local_ai_stop'),
+    /** { ollama: {installed, path, foundBy, running, version, owner}, models: {folder, source, freeBytes}, otherApps, canInstallOllama }. */
+    setupCheck: () => invoke('setup_check'),
+    /**
+     * Ollama downloads `name` (checked again in Rust). `expectedBytes` (the curated size) is
+     * checked against the free space first. `onEvent` gets progress: { status, completed, total }.
+     * Resolves { outcome: 'completed' | 'cancelled', name }.
+     */
+    modelsPull: (name, expectedBytes, onEvent = () => {}) => {
+      const ch = new tauri.core.Channel();
+      ch.onmessage = onEvent;
+      return invoke('models_pull', { name, expectedBytes: expectedBytes ?? null, onProgress: ch });
+    },
+    /** Resolves whether a download was running. */
+    modelsPullCancel: () => invoke('models_pull_cancel'),
+    // ---- S8b: installing Ollama, signature checks, updates (the contract's "Stage S8b") ----
+    /**
+     * Downloads Ollama's installer from ollama.com, checks its signature (Ollama Inc.) and runs
+     * it, visible, for this Windows user. `onEvent` gets { phase: 'downloading' | 'checking' |
+     * 'installing', received, total }. Resolves { outcome: 'installed' | 'not-installed' |
+     * 'cancelled', exitCode, check } (`check` is a fresh setupCheck).
+     */
+    ollamaInstall: (onEvent = () => {}) => {
+      const ch = new tauri.core.Channel();
+      ch.onmessage = onEvent;
+      return invoke('ollama_install', { onProgress: ch });
+    },
+    /** Stops the installer download. Resolves whether one was running. */
+    ollamaInstallCancel: () => invoke('ollama_install_cancel'),
+    /** "Allow an unsigned Ollama": on shows a Windows confirmation first. Resolves the settings. */
+    localAiAllowUnsigned: (allow) => invoke('local_ai_allow_unsigned', { allow }),
+    /** { state, mode, disclosed, current, release: {version, notes, date} | null, received, total, reason, checkedAt, host }. Also the `updates` event. */
+    updatesStatus: () => invoke('updates_status'),
+    /** "Check for updates now" (works in every mode). Resolves the status. */
+    updatesCheck: () => invoke('updates_check'),
+    /** Downloads the update found; `onEvent` gets { received, total }. Resolves the status. */
+    updatesDownload: (onEvent = () => {}) => {
+      const ch = new tauri.core.Channel();
+      ch.onmessage = onEvent;
+      return invoke('updates_download', { onProgress: ch });
+    },
+    /** Stops a running update download. Resolves whether one was running. */
+    updatesCancel: () => invoke('updates_cancel'),
+    /** "Restart and update": Observatory closes and the installer runs in update mode. */
+    updatesInstall: () => invoke('updates_install'),
+    /** Opens one of the setup's outside links (js/setup/links.js) in the browser, after the core's checks. */
+    openExternal: (url) => invoke('open_external', { url }),
+    /** { first_run, ... }: what start-up found (the setup opens on a first run). */
+    startupStatus: () => invoke('startup_status'),
+    // ---- S12b: profiles, and theme and profile files (the contract's "Stage S12b") ----
+    /** { builtIn: [{ id, name, description, tip, settings }] }. */
+    appearanceProfiles: () => invoke('appearance_profiles'),
+    /** `profile`: { builtIn: id } or a saved profile. { name, tip, changes: [{ key, label, from, to }], undo }. */
+    profilePreview: (profile) => invoke('appearance_profile_preview', { profile }),
+    /** Applies it; { settings, changes, undo }. Saving `undo` puts back what it changed. */
+    profileApply: (profile) => invoke('appearance_profile_apply', { profile }),
+    /** `kind` 'theme' | 'profile'. The folder dialog opens in Rust; { cancelled } or { path, folder, name }. */
+    appearanceExport: (kind, item) => invoke('appearance_export', { kind, item }),
+    /** The file dialog opens in Rust; { cancelled } or { kind, item, warnings } (checked; nothing saved). */
+    appearanceImport: (kind) => invoke('appearance_import', { kind }),
+  };
+}
+
+/** Sets `data-theme` on <html> ("system" removes it, so the system colours apply). */
+export function applyTheme(theme) {
+  setThemeAttribute(theme);
+  try { localStorage.setItem(THEME_KEY, theme); } catch { /* preference only */ }
+}
+
+/** S12b: `data-theme` for a theme id (dark, light or a preset); anything else is "system". */
+export function setThemeAttribute(theme) {
+  const root = document.documentElement;
+  if (theme !== 'system' && THEME_IDS.includes(theme)) {
+    if (root.dataset.theme !== theme) root.dataset.theme = theme;
+  } else if ('theme' in root.dataset) delete root.dataset.theme;
+}
+
+/** Applies the theme saved last time at once, before the settings arrive from Rust. */
+export function applyCachedTheme() {
+  let theme = null;
+  try { theme = localStorage.getItem(THEME_KEY); } catch { /* preference only */ }
+  setThemeAttribute(theme);
+}
+
+/**
+ * The shared settings. `current` is null until loaded (or when loading failed: then pages
+ * use LOCAL's defaults and the Settings page offers to try again).
+ */
+export function createSettings(api) {
+  const listeners = new Set();
+  let current = null;
+  let error = null;
+  const set = (s) => {
+    current = s;
+    error = null;
+    applyTheme(themeOf(s));
+    for (const fn of listeners) {
+      try { fn(s); } catch (err) { console.error(err); }
+    }
+    return s;
+  };
+  return {
+    api,
+    get current() { return current; },
+    get error() { return error; },
+    async load() {
+      try {
+        set(await api.get());
+      } catch (err) {
+        error = typeof err === 'string' ? err : String(err?.message ?? err);
+        for (const fn of listeners) fn(current);
+      }
+      return current;
+    },
+    /** Rejects with the plain-English reason; nothing changes then. */
+    save: async (changes) => set(await api.save(changes)),
+    saveModel: async (prefs) => set(await api.saveModel(prefs)),
+    /** Takes settings another command returned (skills switches, allowed folders). */
+    adopt: (s) => (s && typeof s === 'object' ? set(s) : current),
+    /** Calls `fn(settings)` after every change. Returns an unsubscribe function. */
+    onChange(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+  };
+}

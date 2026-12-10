@@ -1,0 +1,77 @@
+import { el } from '../dom.js';
+
+export const COMMAND_ACCESS = 'Observatory checks the starting folder. Programs can access other files with your account’s permissions. Programs can use the network on Windows. Linux attempts to restrict network access, but some connections may still work.';
+
+export function commandLine(command) {
+  const program = typeof command?.program === 'string' ? command.program : 'Command';
+  const args = Array.isArray(command?.args) ? command.args.map((arg) => /^[a-z0-9_./:-]+$/i.test(arg) ? arg : JSON.stringify(arg)) : [];
+  return [program, ...args].join(' ');
+}
+
+export function commandPath(path) {
+  if (typeof path !== 'string') return '';
+  if (path.startsWith('\\\\?\\UNC\\')) return '\\\\' + path.slice(8);
+  if (/^\\\\\?\\[a-z]:\\/i.test(path)) return path.slice(4);
+  return path;
+}
+
+export function commandFacts(command) {
+  const executable = commandPath(command?.executable);
+  const target = commandPath(command?.target);
+  const rows = [
+    ['Program', command?.program || '—'],
+    ['Executable', executable || '—'],
+    ['Arguments', JSON.stringify(command?.args ?? [])],
+    ['Working folder', commandPath(command?.cwd) || '—'],
+    ['Project', commandPath(command?.project) || '—'],
+    ['Environment names', (Array.isArray(command?.environment) ? command.environment.join(', ') : '') || '—'],
+  ];
+  if (target && target !== executable) {
+    rows.splice(2, 0, ['Executable target', target]);
+  }
+  if (command?.status) rows.push(['Status', command.status]);
+  if (command?.durationMs != null) {
+    rows.push(['Exit code', command.exitCode == null ? '—' : String(command.exitCode)]);
+    rows.push(['Duration', command.durationMs < 1000 ? `${command.durationMs} ms` : `${(command.durationMs / 1000).toFixed(1)} s`]);
+  }
+  return rows;
+}
+
+export function commandStep(command, summary, stepRecord = {}) {
+  const step = el('details', 'command-step');
+  step.append(el('summary', null, `${commandLine(command)} · ${summary || command?.status || 'Command'}`));
+  const facts = el('dl', 'ask-args');
+  for (const [label, value] of commandFacts(command)) {
+    facts.append(el('dt', null, label), el('dd', 'mono', value));
+  }
+  if (stepRecord.permission?.reason) facts.append(el('dt', null, 'Permission'), el('dd', null, stepRecord.permission.reason));
+  if (stepRecord.suggestedBy) facts.append(el('dt', null, 'Suggested by text in'), el('dd', null, stepRecord.suggestedBy));
+  step.append(facts);
+  if (command?.error) step.append(el('p', 'set-help', command.error));
+  if (command?.truncated) step.append(el('p', 'set-help', 'Output reached the capture limit. The end is shown.'));
+  if (command?.stdout || command?.stderr) {
+    const output = el('div', 'command-output');
+    output.tabIndex = 0;
+    output.setAttribute('role', 'region');
+    output.setAttribute('aria-label', 'Command output');
+    for (const [label, text] of [['Standard error', command.stderr], ['Standard output', command.stdout]]) {
+      if (text) output.append(el('div', 'set-help', label), el('pre', null, text));
+    }
+    step.append(output);
+  } else if (command?.launched) {
+    step.append(el('p', 'set-help', 'No output.'));
+  }
+  return step;
+}
+
+export function commandSteps(lookups) {
+  const steps = (lookups ?? []).filter((step) => step?.command);
+  if (!steps.length) return null;
+  const ran = steps.filter((step) => step.command.launched).length;
+  const rest = steps.length - ran;
+  const count = (n) => `${n} command${n === 1 ? '' : 's'}`;
+  const label = ran ? `Ran ${count(ran)}${rest ? ` · ${rest} not started` : ''}` : `${count(rest)} not started`;
+  const group = el('details', 'command-steps changes');
+  group.append(el('summary', null, label), ...steps.map((step) => commandStep(step.command, step.summary, step)));
+  return group;
+}

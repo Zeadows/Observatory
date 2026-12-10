@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dev-folder-remove"
+description = "Enables the dev_folder_remove command without any pre-configured scope."
+commands.allow = ["dev_folder_remove"]
+
+[[permission]]
+identifier = "deny-dev-folder-remove"
+description = "Denies the dev_folder_remove command without any pre-configured scope."
+commands.deny = ["dev_folder_remove"]

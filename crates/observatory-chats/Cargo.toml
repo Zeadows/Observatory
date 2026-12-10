@@ -1,0 +1,17 @@
+[package]
+name = "observatory-chats"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+description = "Chat storage on disk in LOCAL's v1 JSON format: one file per chat, atomic writes, lossless import."
+
+[features]
+# Test-only: `fault` makes writes in a chosen folder fail or stop before the rename. The app
+# enables it for its own tests (dev-dependency); release builds never have it.
+fault-injection = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

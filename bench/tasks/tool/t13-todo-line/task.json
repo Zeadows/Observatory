@@ -1,0 +1,18 @@
+{
+  "id": "t13-todo-line",
+  "suite": "tool",
+  "repo": "_repos/shop",
+  "prompt": "Find the TODO that mentions currency. In which file and on which line is it? Use the files in the project folder; do not change anything.",
+  "timeout_secs": 240,
+  "check": {
+    "answer_all": [
+      "cart.py",
+      "7"
+    ],
+    "observatory_calls": [
+      {
+        "tool": "search_text"
+      }
+    ]
+  }
+}

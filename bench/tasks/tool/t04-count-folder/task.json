@@ -1,0 +1,18 @@
+{
+  "id": "t04-count-folder",
+  "suite": "tool",
+  "repo": "_repos/shop",
+  "prompt": "How many .py files are directly inside src/shop/util (not counting subfolders)? Answer with the number. Use the files in the project folder; do not change anything.",
+  "timeout_secs": 240,
+  "check": {
+    "answer_regex": "\\b(4|four)\\b",
+    "observatory_calls": [
+      {
+        "tool": "list_folder",
+        "args": {
+          "path": "*util*"
+        }
+      }
+    ]
+  }
+}

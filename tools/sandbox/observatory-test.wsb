@@ -1,0 +1,30 @@
+<!--
+  Windows Sandbox configuration for the Observatory installer checklist (decision D23).
+  For the owner to open by hand; agents never start Sandbox or enable Windows features.
+
+  - No network, no clipboard, no microphone, camera or printers, no GPU passthrough.
+  - One READ-ONLY folder: the test kit made by tools\sandbox\prepare-kit.ps1 (the installer,
+    SHA256SUMS.txt, CHECKLIST.md and synthetic fixtures only). Nothing else of this PC is visible.
+  - No logon command; nothing runs as admin.
+
+  HostFolder below is a placeholder. prepare-kit.ps1 writes a copy of this file next to the kit
+  (target\sandbox-kit\observatory-test.wsb) with the real path for wherever the repository is;
+  open that copy. Everything inside the Sandbox is discarded when it closes.
+-->
+<Configuration>
+  <Networking>Disable</Networking>
+  <ClipboardRedirection>Disable</ClipboardRedirection>
+  <AudioInput>Disable</AudioInput>
+  <VideoInput>Disable</VideoInput>
+  <PrinterRedirection>Disable</PrinterRedirection>
+  <VGpu>Disable</VGpu>
+  <ProtectedClient>Enable</ProtectedClient>
+  <MemoryInMB>4096</MemoryInMB>
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>C:\path\to\rust-observatory\target\sandbox-kit\ObservatoryTest</HostFolder>
+      <SandboxFolder>C:\Users\WDAGUtilityAccount\Desktop\ObservatoryTest</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+</Configuration>

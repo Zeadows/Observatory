@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-diag-events"
+description = "Enables the diag_events command without any pre-configured scope."
+commands.allow = ["diag_events"]
+
+[[permission]]
+identifier = "deny-diag-events"
+description = "Denies the diag_events command without any pre-configured scope."
+commands.deny = ["diag_events"]

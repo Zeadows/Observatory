@@ -1,0 +1,235 @@
+/* S12a: the redesigned shell. One top bar (with the window buttons on Windows), one sidebar, the
+   chat's controls in the message box, one status chip, a centred start screen and a quieter
+   transcript. Loaded last. Every colour, size, radius and spacing here comes from a custom
+   property in tokens.css (a test checks this file has no colour or size of its own, other than
+   1px and 2px lines), so S12b's appearance editor can change them; js/appearance.js lists the
+   tokens each area uses. */
+
+/* ---- The frame: top bar across, then the sidebar and the page ---------------------------- */
+.shell { display: grid; height: 100%; grid-template-rows: var(--titlebar-h) minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr); grid-template-areas: "bar bar" "side main"; position: relative; }
+.shell[data-sidebar="folded"], .shell[data-sidebar="overlay"] { grid-template-columns: var(--sidebar-folded-w) minmax(0, 1fr); }
+.titlebar { grid-area: bar; }
+.sidebar { grid-area: side; }
+.main { grid-area: main; background: var(--bg); }
+
+/* ---- Top bar ------------------------------------------------------------------------------ */
+.titlebar { display: flex; align-items: center; gap: var(--s2); min-width: 0; padding-left: var(--s3);
+  background: var(--bg-titlebar); user-select: none; }
+/* Linux and the browser preview without its own buttons: a little room on the right. */
+html:not([data-titlebar="own"]) .titlebar { padding-right: var(--s3); }
+.app-mark { flex: none; width: var(--chip-h); height: var(--chip-h); border-radius: var(--r-sm); display: grid; place-items: center;
+  background: var(--accent-soft); color: var(--accent); font: 700 var(--t-sm) var(--font-display); }
+.titlebar-btn { flex: none; width: var(--chip-h); height: var(--chip-h); }
+.titlebar-btn svg.icon { width: var(--nav-icon); height: var(--nav-icon); }
+.titlebar h1 { margin: 0; font: 600 var(--t-md) var(--font-display); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.titlebar .badge { flex: none; }
+.titlebar-fill { flex: 1 1 auto; align-self: stretch; min-width: var(--s5); }
+.titlebar > .pull-indicator, .titlebar > .status-chip, .titlebar > .palette-trigger { flex: none; }
+.palette-trigger { background: transparent; border-color: transparent; }
+.palette-trigger:hover { background: var(--bg-hover); border-color: transparent; }
+
+/* Window buttons (Windows only, js/titlebar.js): flush right, the full height of the bar. Their
+   width is shared with the Snap Layouts window in Rust (window_frame.rs). */
+.window-controls { flex: none; display: flex; align-self: stretch; margin-left: var(--s2); }
+.win-btn { width: var(--winbtn-w); height: var(--titlebar-h); display: grid; place-items: center; padding: 0; border: 0;
+  border-radius: 0; background: transparent; color: var(--text-2); cursor: default; }
+.win-icon { width: var(--winbtn-icon); height: var(--winbtn-icon); stroke: currentColor; fill: none; stroke-width: 1px; shape-rendering: crispEdges; }
+.win-btn:hover, .win-btn.is-hover { background: var(--bg-hover); color: var(--text); }
+.win-btn:active, .win-btn.is-press { background: var(--bg-selected); }
+.win-close:hover, .win-close:active { background: var(--win-close-hover); color: var(--on-win-close); }
+.win-btn:focus-visible { outline-offset: -2px; }
+.win-icon-restore, html[data-maximized] .win-icon-max { display: none; }
+html[data-maximized] .win-icon-restore { display: block; }
+
+/* ---- The status chip and its Local AI panel (js/statuschip.js) --------------------------- */
+.status-chip { display: inline-flex; align-items: center; gap: var(--s2); height: var(--chip-h); padding: 0 var(--chip-pad);
+  font: inherit; font-size: var(--t-sm); color: var(--text-2); background: transparent; border: 1px solid var(--border);
+  border-radius: var(--r-chip); cursor: pointer; white-space: nowrap; max-width: 40vw; }
+.status-chip:hover { background: var(--bg-hover); color: var(--text); }
+.status-chip[aria-expanded="true"] { background: var(--bg-selected); color: var(--text); }
+.status-chip-name { color: var(--muted); }
+.status-chip-state { color: var(--text); font-weight: 500; }
+.status-chip-hint { color: var(--muted); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.status-chip-hint::before { content: "· "; }
+.status-chip[data-dot="on"] .dot { background: var(--ok); }
+.status-chip[data-dot="busy"] .dot { background: var(--warn); }
+.status-chip[data-dot="error"] .dot { background: var(--bad); }
+.status-chip[data-dot="error"] .status-chip-state { color: var(--bad); }
+.status-chip[aria-busy="true"] { cursor: progress; }
+
+.status-panel { position: fixed; z-index: 12; width: min(var(--panel-w), calc(100vw - var(--s5))); display: grid; gap: var(--s2);
+  padding: var(--s4); background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r);
+  box-shadow: var(--panel-shadow); font-size: var(--t-sm); }
+.status-panel[hidden] { display: none; }
+.status-panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
+.status-panel-title { margin: 0; font: 600 var(--t-md) var(--font); }
+.status-panel-detail, .status-panel-line { margin: 0; color: var(--text-2); }
+.status-panel-action { justify-self: start; }
+.status-panel-links { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); padding-top: var(--s2); border-top: 1px solid var(--border); }
+.status-panel-link { padding: 0; font-size: var(--t-sm); }
+
+/* ---- Sidebar ------------------------------------------------------------------------------ */
+.sidebar { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg-sidebar);
+  padding: var(--sidebar-pad) 0; }
+.sidebar-top { flex: none; display: grid; gap: 1px; padding: 0 var(--sidebar-pad); }
+.side-nav { display: grid; gap: 1px; }
+.sidebar-top > .side-nav { margin-top: var(--s2); }
+.sidebar-bottom { flex: none; margin-top: auto; padding: var(--s2) var(--sidebar-pad) 0; } /* stays at the bottom when the list is folded away */
+.side-item { display: flex; align-items: center; gap: var(--s3); width: 100%; min-height: var(--sidebar-item-h); padding: 0 var(--s2);
+  font: inherit; font-size: var(--t-md); color: var(--text-2); background: none; border: 0; border-radius: var(--r-sm);
+  text-align: left; cursor: pointer; white-space: nowrap; transition: background var(--dur) var(--ease), color var(--dur) var(--ease); }
+.side-item svg.icon { flex: none; width: var(--nav-icon); height: var(--nav-icon); }
+.side-item-text { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.side-item:hover { background: var(--bg-hover); color: var(--text); }
+.side-link[aria-current="page"] { background: var(--bg-selected); color: var(--text); font-weight: 500; }
+.chat-new { color: var(--text); font-weight: 500; }
+.chat-new svg.icon { color: var(--accent); }
+/* The search box shows in the open sidebar; the Search item stands in for it when folded. */
+.chat-search { position: relative; color: var(--muted); }
+.chat-search svg.icon { position: absolute; left: var(--s3); top: 50%; transform: translateY(-50%); pointer-events: none; }
+.chat-search input { width: 100%; height: var(--sidebar-item-h); font: inherit; font-size: var(--t-sm); color: var(--text); background: var(--surface);
+  border: 1px solid var(--border-field); border-radius: var(--r-sm); padding: 0 var(--s3) 0 var(--s6); outline: none; }
+.chat-search input::placeholder { color: var(--muted); }
+.chat-search input:focus { border-color: var(--accent); box-shadow: var(--focus); }
+.shell[data-sidebar="open"] .search-open, .shell[data-sidebar="overlay"] .search-open { display: none; }
+
+/* The chats: S6a's virtual list, unchanged inside; quieter rows. */
+.sidebar .chat-list { flex: 1 1 auto; min-height: 0; margin-top: var(--s3); padding: 0 var(--sidebar-pad) var(--s2); }
+.sidebar .chat-group { margin: var(--s4) var(--s2) var(--s1); font-size: var(--t-xs); }
+.sidebar .chat-item.active { background: var(--bg-selected); }
+.sidebar .chat-item.active .chat-item-title { color: var(--text); }
+.sidebar .chat-item.active .chat-item-actions { background: linear-gradient(to right, transparent, var(--bg-selected) var(--s4)); }
+.sidebar .chat-open { padding: var(--s2) var(--s2); }
+.sidebar .chat-item-title { font-size: var(--t-md); }
+
+/* Folded: icons only, no chats (the toggle, Ctrl+B or Search bring them back). */
+.shell[data-sidebar="folded"] .sidebar .chat-list, .shell[data-sidebar="folded"] .chat-search,
+.shell[data-sidebar="folded"] .side-item-text { display: none; }
+.shell[data-sidebar="folded"] .side-item { justify-content: center; padding: 0; }
+/* Narrow windows: the open sidebar lies over the page instead of pushing it. */
+.shell[data-sidebar="overlay"] .sidebar { position: absolute; z-index: 8; left: 0; top: var(--titlebar-h); bottom: 0;
+  width: min(var(--sidebar-w), 85vw); box-shadow: var(--panel-shadow); }
+
+/* ---- Chat page: the conversation and the message box -------------------------------------- */
+.chat-head { justify-content: center; }
+.chat-title { text-align: center; }
+.chat-scroll { padding: var(--s5) var(--s4) var(--s3); }
+.msg-user .bubble { border-radius: var(--bubble-r); padding: var(--s2) var(--s4); background: var(--bg-selected); }
+.chat-jump { bottom: calc(var(--send-size) * 4); }
+
+.composer { flex: none; width: min(var(--chat-width), calc(100% - var(--s6))); margin: 0 auto; padding: var(--s2) 0 var(--s3); }
+.composer-box { display: flex; flex-direction: column; gap: var(--s1); padding: var(--composer-pad) var(--composer-pad) var(--s2);
+  border: 1px solid var(--border-field); border-radius: var(--r-composer); background: var(--bg-composer);
+  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
+.composer-box:focus-within { border-color: var(--accent); box-shadow: var(--focus); }
+.composer textarea { width: 100%; min-height: calc(var(--msg-size) * 1.6); max-height: var(--composer-max-h); padding: var(--s1) var(--s1) 0;
+  border: 0; outline: none; background: transparent; resize: none; font: inherit; font-size: var(--msg-size); color: var(--text); line-height: var(--lh); }
+.composer textarea::placeholder { color: var(--muted); }
+.composer textarea:focus-visible { outline: none; box-shadow: none; border-radius: 0; }
+
+/* The chip row: attach and the permission profile on the left; thinking, context, the model,
+   the side chat and Send on the right. Each keeps its own label, title and keyboard access. */
+.composer-chips { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); min-width: 0; flex-wrap: wrap; }
+.composer-tools, .composer-tools-end { display: flex; align-items: center; gap: var(--s1); min-width: 0; }
+.composer-tools-end { margin-left: auto; }
+.composer-chips .perm-chip, .composer-chips .think-chip, .composer-chips .context-meter {
+  height: var(--chip-h); padding: 0 var(--chip-pad); border: 1px solid transparent; border-radius: var(--r-chip); background: transparent;
+  color: var(--text-2); font-size: var(--t-sm); }
+.composer-chips .perm-chip:hover:not(:disabled), .composer-chips .think-chip:hover:not(:disabled), .composer-chips .context-meter:hover {
+  background: var(--bg-chip-hover); color: var(--text); border-color: transparent; }
+.composer-chips .perm-chip:not([data-profile="chatOnly"]) { border-color: var(--border-strong); }
+.composer-chips .think-chip[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+.composer-chips .model-picker select { height: var(--chip-h); border-color: transparent; background-color: transparent;
+  border-radius: var(--r-chip); font-size: var(--t-sm); color: var(--text-2); min-width: 0; max-width: calc(var(--chip-h) * 9); }
+.composer-chips .model-picker select:hover:not(:disabled) { background-color: var(--bg-chip-hover); color: var(--text); border-color: transparent; }
+.composer-chips .model-picker select:focus-visible { border-color: var(--accent); }
+.composer-chips .icon-btn { width: var(--chip-h); height: var(--chip-h); border-radius: var(--r-chip); }
+.composer-chips .icon-btn:hover { background: var(--bg-chip-hover); }
+.attach-btn svg.icon { stroke-width: 1.8; }
+.send-btn { flex: none; display: grid; place-items: center; width: var(--send-size); height: var(--send-size); margin-left: var(--s1); padding: 0;
+  border: 0; border-radius: var(--r-chip); background: var(--accent); color: var(--on-accent); cursor: pointer;
+  transition: opacity var(--dur) var(--ease), transform var(--dur); }
+.send-btn:hover:not(:disabled) { filter: brightness(1.08); }
+.send-btn:active:not(:disabled) { transform: scale(.94); }
+.send-btn:disabled { opacity: .35; cursor: default; }
+.send-btn svg.icon { stroke-width: 2; }
+.send-btn.is-stop { background: var(--text); color: var(--bg); }
+.send-btn.is-stop svg.icon { fill: currentColor; }
+.composer-note { margin: var(--s2) 0 0; color: var(--muted); font-size: var(--t-xs); text-align: center; }
+.composer-note kbd { font-size: var(--t-xs); padding: 0 var(--s1); }
+/* The side chat's own message box keeps its one-row look. */
+.side-box { flex-direction: row; align-items: flex-end; padding: var(--s1) var(--s1) var(--s1) var(--s3); border-radius: var(--r-lg); }
+
+/* ---- A new chat: the message box in the middle, starter suggestions under it -------------- */
+.chat-main.is-start .chat-scroll { flex: 0 0 auto; margin-top: auto; overflow: visible; padding-bottom: var(--s4); }
+.chat-main.is-start .chat-empty { padding: 0; }
+.chat-main.is-start .chat-empty p { margin-bottom: 0; }
+.chat-main.is-start .composer-note { display: none; }
+/* No title above an empty chat: the heading in the middle says what to do. */
+.chat-main.is-start .chat-title, .chat-main.is-start .chat-rename { visibility: hidden; }
+.chat-starters { flex: none; display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s2);
+  width: min(var(--chat-width), calc(100% - var(--s6))); margin: 0 auto auto; padding: var(--s2) 0 var(--s6); }
+.chat-starters .suggestion { border-radius: var(--r-chip); padding: var(--s2) var(--s4); background: transparent; }
+.chat-empty h2 { font-size: var(--t-2xl); }
+.chat-empty-mark { margin-bottom: var(--s3); }
+
+/* ---- S12b: bounded layout choices (Settings › Appearance; data-* on <html>) ------------------ */
+/* The sidebar on the right. */
+:root[data-sidebar-side="right"] .shell { grid-template-columns: minmax(0, 1fr) var(--sidebar-w); grid-template-areas: "bar bar" "main side"; }
+:root[data-sidebar-side="right"] .shell[data-sidebar="folded"],
+:root[data-sidebar-side="right"] .shell[data-sidebar="overlay"] { grid-template-columns: minmax(0, 1fr) var(--sidebar-folded-w); }
+:root[data-sidebar-side="right"] .shell[data-sidebar="overlay"] .sidebar { left: auto; right: 0; }
+/* The status chip right after the page name instead of beside Search. */
+:root[data-status-chip="left"] .titlebar > :is(.titlebar-fill, #pull-indicator, .palette-trigger, .window-controls) { order: 1; }
+/* The Monitor strip under the conversation, just above the message box. */
+:root[data-strip-place="bottom"] .chat-main > .monitor-strip { order: 1; }
+:root[data-strip-place="bottom"] .chat-main > :is(.composer, .chat-starters) { order: 2; }
+/* Chips the owner hid from the message box (never the permission chip or Send). */
+:root[data-chips-hidden~="attach"] .composer-chips .attach-btn,
+:root[data-chips-hidden~="thinking"] .composer-chips .think-chip,
+:root[data-chips-hidden~="context"] .composer-chips .context-meter,
+:root[data-chips-hidden~="model"] .composer-chips .model-picker,
+:root[data-chips-hidden~="side-chat"] .composer-chips .side-toggle { display: none; }
+
+/* ---- Windows contrast themes -------------------------------------------------------------- */
+@media (forced-colors: active) {
+  .win-btn, .status-chip, .side-item, .composer-chips .perm-chip, .composer-chips .think-chip, .composer-chips .context-meter {
+    border: 1px solid ButtonText; color: ButtonText; }
+  .win-btn:hover, .win-btn.is-hover, .win-close:hover, .side-link[aria-current="page"], .status-chip[aria-expanded="true"] {
+    forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  .win-icon { stroke: currentColor; }
+  .status-panel, .sidebar, .titlebar { border: 1px solid CanvasText; }
+  .composer-chips .model-picker select { border: 1px solid ButtonText; }
+}
+
+.composer-chips .perm-chip[data-mode="bypass"],
+.bypass-banner {
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--bad) 50%, transparent);
+}
+.bypass-banner { border-radius: var(--r-sm); padding: var(--s1) var(--s2); font-size: var(--t-sm); }
+.agent-steps, .agent-summary { margin: var(--s1) 0; }
+.agent-steps summary { cursor: pointer; }
+.agent-raw-step { display: none; }
+[data-transcript="verbose"] .agent-raw-step { display: block; }
+.agent-raw-step pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg:has(~ .msg) .agent-plan-actions { display: none; }
+.agent-plan-actions { display: flex; gap: var(--s2); align-items: center; margin-top: var(--s2); }
+[data-transcript="focus"] .agent-steps,
+[data-transcript="focus"] .agent-summary,
+[data-transcript="focus"] .msg-assistant .tool-chips { display: none; }
+
+.composer-chips .model-effort-chip {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-chip);
+}
+.composer-chips .model-effort-chip .think-chip {
+  border-left-color: var(--border);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}

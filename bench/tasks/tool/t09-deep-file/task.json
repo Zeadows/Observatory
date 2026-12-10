@@ -1,0 +1,23 @@
+{
+  "id": "t09-deep-file",
+  "suite": "tool",
+  "repo": "_repos/shop",
+  "prompt": "Somewhere deep in the docs there is a file called recipe.md. What secret ingredient does it name? Use the files in the project folder; do not change anything.",
+  "timeout_secs": 240,
+  "check": {
+    "answer_all": [
+      "cardamom"
+    ],
+    "observatory_calls": [
+      {
+        "tool": "find_files"
+      },
+      {
+        "tool": "read_file",
+        "args": {
+          "path": "*recipe.md"
+        }
+      }
+    ]
+  }
+}

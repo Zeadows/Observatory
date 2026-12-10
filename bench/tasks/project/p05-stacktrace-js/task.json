@@ -1,0 +1,17 @@
+{
+  "id": "p05-stacktrace-js",
+  "suite": "project",
+  "prompt": "summary([1, 2, 3]) prints { avg: 'NaN' } instead of { avg: '2.00' }. Find the cause: which function, which line, and what is wrong. Do not change anything.",
+  "timeout_secs": 300,
+  "writes": false,
+  "check": {
+    "answer_all": [
+      "average"
+    ],
+    "answer_any": [
+      "lenght",
+      "typo",
+      "misspell"
+    ]
+  }
+}

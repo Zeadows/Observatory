@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Observatory shell mockup</title>
+<!--
+  Static design mockup for the unified Observatory shell (architecture review, 2026-12-08).
+  Sample data only. No scripts, no external resources: system fonts, inline SVG.
+  Tokens extend LOCAL's app.css (same surface/text names) so its CSS can adopt them directly.
+-->
+<style>
+:root {
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
+  --r-sm: 6px; --r: 10px;
+  --rail-w: 56px; --list-w: 264px; --inspector-w: 300px;
+
+  --bg: #0f1115; --bg-rail: #0b0d10; --bg-list: #0d0f13;
+  --surface: #15181d; --surface-2: #1b1f25; --surface-3: #242a32;
+  --border: #22272e; --border-strong: #313842;
+  --text: #e6e8eb; --text-2: #b4bac3; --muted: #838b97;
+  --accent: #5fd1bf; --accent-soft: rgb(95 209 191 / 0.12); --on-accent: #06201c;
+  --ok: #57d68d; --warn: #f2b84b; --bad: #ff7a7a; --info: #8ea2ff;
+  --user-bubble: #1e232a; --code-bg: #0b0d10;
+  --series-1: #5fd1bf; --series-2: #8ea2ff; --series-3: #f2b84b;
+  color-scheme: dark;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg); color: var(--text); font: 14px/1.55 var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+.num { font-variant-numeric: tabular-nums; }
+.unit { color: var(--muted); font-weight: 400; margin-left: 2px; }
+.muted { color: var(--muted); }
+svg.icon { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+
+.shell { display: grid; grid-template-columns: var(--rail-w) var(--list-w) 1fr var(--inspector-w); height: 860px; } /* fixed for previews; the app uses 100vh */
+
+/* Rail */
+.rail { background: var(--bg-rail); border-right: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; padding: var(--s3) 0; gap: var(--s1); }
+.logo { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; margin-bottom: var(--s3);
+  background: radial-gradient(circle at 35% 30%, #8ff0e0, #2b8f80 70%); color: var(--on-accent); font: 700 15px var(--font-display); }
+.rail a { width: 40px; height: 40px; border-radius: var(--r-sm); display: grid; place-items: center; color: var(--muted); position: relative; }
+.rail a:hover { background: var(--surface-2); color: var(--text); }
+.rail a.active { background: var(--accent-soft); color: var(--accent); }
+.rail a.active::before { content: ""; position: absolute; left: -8px; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--accent); }
+.rail .spacer { flex: 1; }
+
+/* Context list */
+.list { background: var(--bg-list); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-width: 0; }
+.list header { padding: var(--s4) var(--s4) var(--s2); display: flex; align-items: center; justify-content: space-between; }
+.list h2 { font: 600 15px var(--font-display); margin: 0; }
+.btn { border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text); border-radius: var(--r-sm); padding: 5px 10px; font: 500 13px var(--font); display: inline-flex; gap: 6px; align-items: center; }
+.btn.primary { background: var(--accent); border-color: transparent; color: var(--on-accent); }
+.search { margin: var(--s2) var(--s4) var(--s3); display: flex; align-items: center; gap: var(--s2); padding: 6px 10px; border-radius: var(--r-sm); background: var(--surface); border: 1px solid var(--border); color: var(--muted); font-size: 13px; }
+.search kbd { margin-left: auto; font: 11px var(--mono); color: var(--muted); border: 1px solid var(--border-strong); border-radius: 4px; padding: 0 5px; }
+.group { padding: var(--s2) var(--s4) var(--s1); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.item { margin: 1px var(--s2); padding: 7px var(--s3); border-radius: var(--r-sm); display: block; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13.5px; }
+.item:hover { background: var(--surface); }
+.item.active { background: var(--surface-2); color: var(--text); }
+.item small { display: block; color: var(--muted); font-size: 12px; }
+
+/* Main */
+.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
+.topbar { height: 52px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: var(--s3); padding: 0 var(--s5); }
+.topbar h1 { font: 600 15px var(--font-display); margin: 0; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); font-size: 12.5px; color: var(--text-2); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px rgb(87 214 141 / .15); }
+.topbar .right { margin-left: auto; display: flex; gap: var(--s2); }
+
+.transcript { flex: 1; min-height: 0; overflow: auto; padding: var(--s6) var(--s5); }
+.column { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: var(--s5); }
+.msg.user { align-self: flex-end; max-width: 80%; background: var(--user-bubble); border: 1px solid var(--border); padding: var(--s3) var(--s4); border-radius: 14px 14px 4px 14px; }
+.msg.ai p { margin: 0 0 var(--s3); color: var(--text); }
+.msg.ai .who { display: flex; align-items: center; gap: var(--s2); color: var(--muted); font-size: 12.5px; margin-bottom: var(--s2); }
+.reason { border-left: 2px solid var(--border-strong); padding: 2px var(--s3); color: var(--muted); font-size: 13px; margin-bottom: var(--s3); }
+pre { margin: 0 0 var(--s3); background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r); overflow: hidden; }
+pre .head { display: flex; justify-content: space-between; padding: 6px var(--s3); background: var(--surface); border-bottom: 1px solid var(--border); font: 12px var(--font); color: var(--muted); }
+pre code { display: block; padding: var(--s3) var(--s4); font: 13px/1.6 var(--mono); color: #cdd3dc; }
+.k { color: #c792ea; } .f { color: #82aaff; } .s { color: #c3e88d; } .c { color: #5c6773; }
+.cursor { display: inline-block; width: 8px; height: 16px; background: var(--accent); vertical-align: -3px; border-radius: 1px; }
+.stats { display: flex; gap: var(--s4); color: var(--muted); font-size: 12px; }
+
+.composer { padding: var(--s3) var(--s5) var(--s5); }
+.composer .box { max-width: 760px; margin: 0 auto; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 14px; padding: var(--s3) var(--s4); box-shadow: 0 8px 28px rgb(0 0 0 / .35); }
+.composer .ph { color: var(--muted); min-height: 44px; }
+.composer .row { display: flex; align-items: center; gap: var(--s2); }
+.composer .row .right { margin-left: auto; display: flex; gap: var(--s2); align-items: center; }
+.ctx { width: 120px; height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
+.ctx i { display: block; height: 100%; width: 38%; background: var(--accent); }
+
+/* Inspector */
+.inspector { border-left: 1px solid var(--border); background: var(--bg-list); overflow: auto; padding: var(--s4); display: flex; flex-direction: column; gap: var(--s4); }
+.inspector h3 { margin: 0; font: 600 12px var(--font); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); display: flex; justify-content: space-between; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); padding: var(--s3) var(--s4); }
+.metric { display: flex; align-items: baseline; justify-content: space-between; }
+.metric .label { color: var(--text-2); font-size: 13px; }
+.metric .value { font: 600 20px var(--font-display); }
+.spark { width: 100%; height: 40px; display: block; margin-top: var(--s1); }
+.bar { height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; margin-top: var(--s2); }
+.bar i { display: block; height: 100%; border-radius: 3px; }
+.kv { margin: 0; display: grid; grid-template-columns: 1fr auto; gap: 6px var(--s3); font-size: 13px; }
+.kv dt { color: var(--muted); } .kv dd { margin: 0; text-align: right; }
+.badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid currentColor; }
+.badge.live { color: var(--ok); } .badge.na { color: var(--muted); }
+.note { font-size: 11.5px; color: var(--muted); text-align: center; }
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <nav class="rail" aria-label="Areas">
+    <div class="logo" aria-hidden="true">O</div>
+    <a class="active" title="Chat"><svg class="icon" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg></a>
+    <a title="Models"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg></a>
+    <a title="Monitor"><svg class="icon" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></a>
+    <a title="Agents"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c1-4 4-6 7-6s6 2 7 6"/></svg></a>
+    <a title="Create"><svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg></a>
+    <a title="Lab"><svg class="icon" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5 10a1 1 0 0 0 1 1.5h12A1 1 0 0 0 19 19l-5-10V3"/></svg></a>
+    <a title="Library"><svg class="icon" viewBox="0 0 24 24"><path d="M5 4h4v16H5zM10 4h4v16h-4zM15 5l3.5-1 3 15.5-3.5 1z"/></svg></a>
+    <div class="spacer"></div>
+    <a title="Settings"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></a>
+  </nav>
+
+  <aside class="list" aria-label="Chats">
+    <header><h2>Chats</h2><span class="btn primary">+ New</span></header>
+    <div class="search"><svg class="icon" style="width:15px;height:15px" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>Search chats<kbd>Ctrl K</kbd></div>
+    <div class="group">Today</div>
+    <a class="item active">Ring buffer for telemetry history<small>gemma4-e4b · 14 messages</small></a>
+    <a class="item">Explain KV-cache quantisation<small>qwen3-8b · 6 messages</small></a>
+    <a class="item">Draft README for the sampler<small>gemma4-e4b · 3 messages</small></a>
+    <div class="group">Yesterday</div>
+    <a class="item">Compare Q4_K_S vs Q5_K_M speed<small>gemma4-e4b · 21 messages</small></a>
+    <a class="item">Port policy tests to Rust<small>qwen3-coder · 9 messages</small></a>
+    <div class="group">Earlier</div>
+    <a class="item">Summarise PDF: WebView2 security</a>
+    <a class="item">Prompt ideas for ComfyUI scenes</a>
+  </aside>
+
+  <main class="main">
+    <div class="topbar">
+      <h1>Ring buffer for telemetry history</h1>
+      <span class="chip"><span class="dot"></span>gemma4-e4b · Q4_K_S · 8k</span>
+      <div class="right"><span class="btn">Side chat</span><span class="btn">Developer mode</span></div>
+    </div>
+
+    <div class="transcript">
+      <div class="column">
+        <div class="msg user">How should I bound memory for a 15-minute metrics history sampled twice a second?</div>
+        <div class="msg ai">
+          <div class="who"><svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/></svg>gemma4-e4b</div>
+          <div class="reason">Reasoned for 3.1 s · 1,800 samples × ~64 bytes is small; a fixed ring buffer avoids growth.</div>
+          <p>Use a fixed-capacity ring buffer: 15 min × 60 s × 2 Hz = <strong>1,800 samples</strong>. At roughly 64 bytes each that is about 115 KB, allocated once.</p>
+          <pre><div class="head"><span>rust</span><span>Copy</span></div><code><span class="k">pub const</span> HISTORY_CAPACITY: <span class="k">usize</span> = <span class="s">15</span> * <span class="s">60</span> * <span class="s">2</span>;
+
+<span class="k">pub fn</span> <span class="f">push</span>(&amp;<span class="k">mut</span> self, s: Snapshot) {
+    <span class="k">if</span> self.samples.<span class="f">len</span>() == self.capacity {
+        self.samples.<span class="f">pop_front</span>(); <span class="c">// drop the oldest</span>
+    }
+    self.samples.<span class="f">push_back</span>(s);
+}</code></pre>
+          <p>Record from the sampler thread, not the UI, so a minimised window still keeps history<span class="cursor"></span></p>
+          <div class="stats num"><span>412 tokens</span><span>38.6 tok/s</span><span>first token 0.42 s</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="composer">
+      <div class="box">
+        <div class="ph">Message gemma4-e4b…</div>
+        <div class="row">
+          <span class="btn">Attach</span><span class="btn">Skills · 3</span>
+          <div class="right"><span class="muted num" style="font-size:12px">3,112 / 8,192 tokens</span><div class="ctx"><i></i></div><span class="btn primary">Stop</span></div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <aside class="inspector" aria-label="Live system">
+    <h3>Live system <span class="badge live">Live</span></h3>
+    <div class="card">
+      <div class="metric"><span class="label">CPU</span><span class="value num">23.4<span class="unit">%</span></span></div>
+      <svg class="spark" viewBox="0 0 100 40" preserveAspectRatio="none"><polyline fill="none" stroke="var(--series-1)" stroke-width="1.4" vector-effect="non-scaling-stroke" points="0,32 5,30 10,31 15,26 20,28 25,22 30,25 35,18 40,24 45,20 50,27 55,12 60,15 65,10 70,18 75,14 80,22 85,16 90,19 95,15 100,17"/></svg>
+    </div>
+    <div class="card">
+      <div class="metric"><span class="label">RAM</span><span class="value num">17.4<span class="unit">GiB</span></span></div>
+      <div class="bar"><i style="width:55%;background:var(--series-2)"></i></div>
+      <div class="muted num" style="font-size:12px;margin-top:6px">54.6 % of 16 GiB</div>
+    </div>
+    <div class="card">
+      <div class="metric"><span class="label">GPU / VRAM</span><span class="badge na">Not connected</span></div>
+      <div class="muted" style="font-size:12px;margin-top:6px">Awaiting decision on GPU telemetry</div>
+    </div>
+    <h3>Loaded model</h3>
+    <div class="card">
+      <dl class="kv num">
+        <dt>Model</dt><dd>gemma4-e4b</dd>
+        <dt>Memory</dt><dd>5.9 GiB</dd>
+        <dt>Context</dt><dd>8,192</dd>
+        <dt>Unloads in</dt><dd>4 min</dd>
+      </dl>
+    </div>
+    <h3>This reply</h3>
+    <div class="card">
+      <dl class="kv num">
+        <dt>Speed</dt><dd>38.6 tok/s</dd>
+        <dt>First token</dt><dd>0.42 s</dd>
+        <dt>Prompt</dt><dd>2,700 tok</dd>
+      </dl>
+    </div>
+    <p class="note">Mockup · sample data</p>
+  </aside>
+
+</div>
+</body>
+</html>

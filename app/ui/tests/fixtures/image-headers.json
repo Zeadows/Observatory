@@ -1,0 +1,138 @@
+{
+ "note": "Synthetic picture headers shared by app/ui/tests/attach.test.js and app/src-tauri/src/uploads/tests.rs (review 07 G2). expect: ok = accepted by both; page_ok = a format only the page decodes; too_large / unreadable = refused by both; unsupported = refused by the page.",
+ "cases": [
+  {
+   "name": "png 1600x900",
+   "hex": "89504e470d0a1a0a0000000d494844520000064000000384080600000000000000",
+   "expect": "ok",
+   "width": 1600,
+   "height": 900
+  },
+  {
+   "name": "png 8000x8000 (64 MP)",
+   "hex": "89504e470d0a1a0a0000000d4948445200001f4000001f40080600000000000000",
+   "expect": "too_large"
+  },
+  {
+   "name": "png 40 MP exactly",
+   "hex": "89504e470d0a1a0a0000000d4948445200001f4000001388080600000000000000",
+   "expect": "ok",
+   "width": 8000,
+   "height": 5000
+  },
+  {
+   "name": "png with IHDR moved after another chunk",
+   "hex": "89504e470d0a1a0a000000017445587400000000000000000d494844520000ffff0000ffff",
+   "expect": "unreadable"
+  },
+  {
+   "name": "png cut short",
+   "hex": "89504e470d0a1a0a0000000d4948445200000001",
+   "expect": "unreadable"
+  },
+  {
+   "name": "png zero width",
+   "hex": "89504e470d0a1a0a0000000d49484452000000000000000a080600000000000000",
+   "expect": "unreadable"
+  },
+  {
+   "name": "jpeg 640x480",
+   "hex": "ffd8ffe000104a46494600010100000100010000ffc000110801e0028003012200021101031101",
+   "expect": "ok",
+   "width": 640,
+   "height": 480
+  },
+  {
+   "name": "jpeg with fill bytes before SOF",
+   "hex": "ffd8ffe000104a46494600010100000100010000ffffffffc00011080258032003012200021101031101",
+   "expect": "ok",
+   "width": 800,
+   "height": 600
+  },
+  {
+   "name": "jpeg with a standalone marker",
+   "hex": "ffd8ff01ffe000104a46494600010100000100010000ffc000110800c8014003012200021101031101",
+   "expect": "ok",
+   "width": 320,
+   "height": 200
+  },
+  {
+   "name": "jpeg 65535x65535 behind an extraneous byte",
+   "hex": "ffd8ffe000104a4649460001010000010001000000ffc0001108ffffffff03012200021101031101",
+   "expect": "unreadable"
+  },
+  {
+   "name": "jpeg 65535x65535",
+   "hex": "ffd8ffe000104a46494600010100000100010000ffc0001108ffffffff03012200021101031101",
+   "expect": "too_large"
+  },
+  {
+   "name": "jpeg cut before SOF",
+   "hex": "ffd8ffe000104a46494600010100000100010000",
+   "expect": "unreadable"
+  },
+  {
+   "name": "jpeg scan before any frame header",
+   "hex": "ffd8ffe000104a46494600010100000100010000ffda0002ffc0001108000a000a03012200021101031101",
+   "expect": "unreadable"
+  },
+  {
+   "name": "jpeg height 0 (size given later)",
+   "hex": "ffd8ffe000104a46494600010100000100010000ffc00011080000028003012200021101031101",
+   "expect": "unreadable"
+  },
+  {
+   "name": "jpeg segment length below 2",
+   "hex": "ffd8ffe10001ffc0001108000a000a03012200021101031101",
+   "expect": "unreadable"
+  },
+  {
+   "name": "gif 100x50",
+   "hex": "474946383961640032000000002c000000006400320000020100003b",
+   "expect": "page_ok",
+   "width": 100,
+   "height": 50
+  },
+  {
+   "name": "gif small screen, huge frame",
+   "hex": "474946383961010001000000002c00000000ffffffff00020100003b",
+   "expect": "too_large"
+  },
+  {
+   "name": "webp VP8X 10000x10000",
+   "hex": "524946460000000057454250565038580a000000000000000f27000f2700",
+   "expect": "too_large"
+  },
+  {
+   "name": "webp VP8X 1000x500",
+   "hex": "524946460000000057454250565038580a00000000000000e70300f30100",
+   "expect": "page_ok",
+   "width": 1000,
+   "height": 500
+  },
+  {
+   "name": "webp VP8L 64x32",
+   "hex": "5249464600000000574542505650384c050000002f3fc00700",
+   "expect": "page_ok",
+   "width": 64,
+   "height": 32
+  },
+  {
+   "name": "webp VP8 300x200",
+   "hex": "524946460000000057454250565038200a0000000000009d012a2c01c800",
+   "expect": "page_ok",
+   "width": 300,
+   "height": 200
+  },
+  {
+   "name": "webp VP8 without its start code",
+   "hex": "524946460000000057454250565038200a0000000000000000002c01c800",
+   "expect": "unreadable"
+  },
+  {
+   "name": "bmp",
+   "hex": "424d000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "expect": "unsupported"
+  }
+ ]
+}

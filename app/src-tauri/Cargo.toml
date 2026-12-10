@@ -1,0 +1,73 @@
+[package]
+name = "observatory-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+description = "Observatory unified desktop app: Tauri 2 shell over the Rust core."
+
+[dependencies]
+observatory-core = { path = "../../crates/observatory-core" }
+observatory-ollama = { path = "../../crates/observatory-ollama" }
+observatory-chats = { path = "../../crates/observatory-chats" }
+tauri = { version = "=2.13.0", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sysinfo = { version = "=0.37.2", default-features = false, features = ["system"] }
+# D1 (owner-approved 2026-12-09): a second launch focuses the running window and exits.
+tauri-plugin-single-instance = "=2.5.5"
+# D3 (owner-approved 2026-12-09, with rfd, tauri-plugin-fs and tauri-plugin): native folder
+# pickers for backup, restore and export, called from Rust only. The webview gets no dialog or
+# fs permission, and tauri-plugin-fs is never registered as a plugin.
+tauri-plugin-dialog = "=2.9.0"
+# D3a (approved with the plugin): rfd directly, at the version the plugin already locks, for the
+# permission confirmation (S2b). The plugin maps a dismissed OkCancelCustom dialog (Escape, the
+# X button) to the second button's label, so the confirmation reads rfd's raw result itself.
+rfd = { version = "=0.18.0", default-features = false, features = ["common-controls-v6"] }
+# D2 (owner-approved 2026-12-09): SHA-256 for backup manifests, at the version already locked
+# (it was in Cargo.lock through Tauri's build tooling).
+sha2 = "=0.11.3"
+# S8b (owner-approved 2026-12-09, Apache-2.0 OR MIT): Tauri's official updater, called from Rust
+# only (the webview gets no `updater:*` permission). Default features off: no `zip` (Windows
+# updates are the NSIS installer itself) and Windows' own TLS (schannel, through native-tls)
+# instead of rustls and ring.
+tauri-plugin-updater = { version = "=2.10.1", default-features = false, features = ["native-tls"] }
+
+# S9, Linux only. Both are already in Cargo.lock at these versions (libc through Tauri, sysinfo
+# and rfd; gtk through tauri, tauri-runtime and tauri-runtime-wry, with the same `v3_24`
+# feature), so no new package. libc: the handle-based file reads (`O_NOFOLLOW`, `O_PATH`),
+# `statvfs` and the current user's id (`win_fs.rs`, `local_ai/trust.rs`). gtk: the permission
+# confirmation (`permissions/confirm.rs`), built on GTK's main thread with Cancel first and as
+# the default, because rfd's GTK message dialog maps custom buttons to OK and Cancel.
+# S12a, Windows only: already in Cargo.lock at this version (through Tauri and observatory-core),
+# so no new package. The main window's own title bar: a small child window over the page's
+# maximise button answers Windows' hit test with HTMAXBUTTON, so Snap Layouts work
+# (`window_frame.rs`; the owner chose our own code over a plugin).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "=0.2.191"
+gtk = { version = "=0.19.0", features = ["v3_24"] }
+
+[dev-dependencies]
+# Tests only: simulated disk-full, refused and crashed writes (observatory_chats::fault).
+observatory-chats = { path = "../../crates/observatory-chats", features = ["fault-injection"] }
+# S8b, tests only: Tauri's mock runtime (`tauri::test`; the feature adds no packages), so the
+# update tests drive the real updater plugin against a local stand-in for GitHub.
+tauri = { version = "=2.13.0", features = ["test"] }
+
+[build-dependencies]
+tauri-build = { version = "=2.8.0", features = [] }

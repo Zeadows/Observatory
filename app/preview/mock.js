@@ -1,0 +1,1868 @@
+// Preview-only stand-in for the Tauri bridge (see bundle.py).
+// MODE: 'live' | 'empty' | 'nogpu', optionally with flags joined by '+':
+//   '15'    open the Monitor on the 15-minute window (the mock session is 10 min old)
+//   'fit'   zoom the CPU and Memory charts to their readings
+//   'hover' put the pointer on the CPU chart and focus nothing (shows the shared crosshair)
+// Keep the shapes identical to SampleDto / HistoryDto in app/src-tauri/src/telemetry/bridge.rs.
+//
+// Chat (route "chat"; shapes from docs/architecture/2026-12-09-phase2c-chat-contract.md).
+// Any mode shows sample chats spread over Today / Yesterday / Previous 7 and 30 days / older,
+// except these modes:
+//   'chatempty'  no chats at all (empty list and empty state)
+//   'offline'    Ollama unreachable (chat_models reachable: false)
+//   'nomodels'   Ollama running with nothing installed
+// and these flags:
+//   'open'     open the newest chat (finished replies with reasoning, Markdown and stats)
+//   'send'     send a question in a new chat and play the whole scripted stream
+//   'mid'      as 'send', but the stream halts mid-answer (a mid-stream screenshot)
+//   'think'    as 'send', but the stream halts while the model is still reasoning
+//   'error'    as 'send', but the reply ends with an error
+//   'stop'     as 'mid', then press Stop (the partial reply is kept as stopped)
+//   'reject'   as 'send', but chat_send refuses (the question goes back into the box)
+//   'edit'     with 'open': open the editor on the last question
+//   'search'   type "rust" into the chat search
+//   'rename'   open the rename dialog for the newest chat
+//   'delete'   open the delete confirmation for the newest chat
+//   'scroll'   with 'open': scroll up (shows "Latest")
+//   'palette'  open the Ctrl+K palette and type "chat" (any route; with 'palrust' it types "rust",
+//              with 'palempty' nothing)
+//   'longtitle'  the newest chat has a very long title (the chat header at its fullest)
+//   'meter'    the newest chat's last reply used 82 % of its context (amber meter, 75 % banner)
+//   'busy'     the newest chat has a reply still being written elsewhere (with 'open')
+//   'reasoning'  Settings has "Show reasoning" on (off by default, as in LOCAL)
+//   'thinkon'  thinking is switched on for qwen3:8b
+//   'linkmenu' with 'open': right-click the first link in a reply
+//   'maths'    S11: the newest chat's reply has inline and display maths, a Rust and a Python
+//              block, a broken formula and prices (use with 'open'); 'nomaths' / 'nocolour'
+//              switch "Render maths" / "Colour code" off
+//
+// Attachments (2d-2; shapes from the 2d-2 section of the contract):
+//   'files'    the newest chat has a question with an image, a PDF and a text file attached
+//              (use with 'open'; click a chip for the preview)
+//   'attach'   drop four files on the chat: an image, a PDF (read by the page's real extraction
+//              code against a stand-in for pdf.js), a Rust file and a .zip (refused)
+//   'pdfhalt'  with 'attach': the PDF stops at page 10 of 24 (the "reading PDF" state)
+//   'drop'     a file is being dragged over the chat (the drop zone)
+//   'preview'  with 'files' + 'open': open the PDF chip's preview
+//
+// Settings (route "settings"; shapes from the 2d-1 section of the contract):
+//   'light' / 'dark'   the saved theme (default: system)
+//   'smodel' / 'sgen' / 'sui'   open the Model, Generation or Interface tab (default: General)
+//   'prompt'   custom instructions already saved
+//   'changed'  qwen3:8b has temperature 0.5 and num_ctx 16384 saved (changed dots, context warning)
+//
+// 2d-5 (side chat, HTML preview, Usage, Data):
+//   'side'      the side chat panel is open (with 'open': it can see the main chat)
+//   'sideask'   with 'side': ask a side question and play the reply ('sidemid' halts mid-reply)
+//   'htmlprev'  the newest chat's reply has an HTML block; with 'open', press its Preview button
+//   'susage' / 'sdata'   open the Usage or Data tab
+//   'nochats'   with 'susage': nothing saved yet (empty states)
+//   'dryrun'    with 'sdata': press "Check first"
+//   'imported'  with 'sdata': check, then import (the confirmation is accepted)
+// Skills and Developer mode (2d-3/4; shapes from the 2d-3/4 section of the contract):
+//   'sskills' / 'sdev'  open the Skills or Developer tab
+//   'dev'      Developer mode on with two allowed folders (the bar above the message box)
+//   'tools'    the newest chat's last reply loaded a skill and made three lookups (use with 'open')
+//   'sent'     with 'tools' + 'open': open that reply's "What was sent"
+//   'browse'   with 'dev': open "Attach from folders" inside the first folder
+//   'skilloff' a skill and a group are switched off (the reset button is live)
+//   'skilledit'  with 'sskills': open the editor on the first skill
+// Final-review features (pin, export, find, Interface, ask before each lookup, fit check):
+//   'pinned'   two chats are pinned (the "Pinned" group at the top of the list)
+//   'export'   with 'open': open "Export chat…"; 'exported' also presses Export (Markdown)
+//   'findbar'  with 'open': press Ctrl+F and type "own" (matches highlighted, "1 of N")
+//   'ask'      as 'send' in Developer mode: the model wants to read a file and the reply pauses
+//   'askchange' with 'ask': H2: the model wants to edit a file instead (the card shows the diff;
+//              Ask once per task, so it offers "Allow changes for this reply")
+//              on the Allow / Deny card ('allow' then presses Allow)
+//   'askwait'  with 'busy' + 'open': the waiting reply (after a reload) is asking (chat_get asking)
+//   'sentcopy' with 'tools' + 'open' + 'sent': press the first "Copy request (JSON)"
+//   'askon'    Settings has "Ask before each lookup" on
+//   'large' / 'compact' / 'ctrlenter' / 'nohint'   Interface: text size large, compact density,
+//              Ctrl+Enter sends, the key hint is off
+//   'deleteall'  with 'sdata': open "Delete all chats" and type DELETE ALL
+// S3 (backup, restore, trash, smart import; shapes from the "Stage S3" section of the contract):
+//   'backedup'    with 'sdata': press "Back up now…" (the folder dialog answers at once)
+//   'restorechk'  with 'sdata': press "Restore from backup…" (the report of what would change)
+//   'restorebad'  with 'restorechk': the backup is refused (a checksum does not match)
+//   'pending'     a restore is staged for the next start (the banner and Cancel restore)
+//   'trashempty'  the trash is empty (by default it holds two chats, one with 2 days left)
+//   'cancelled'   with 'imported': the import report of a cancelled run
+//   'shortcuts'  open the palette, pick "Keyboard shortcuts"
+//   'unload'   on the Monitor: press Unload on the first loaded model (the confirmation)
+// S10 (Monitor while chatting, model facts on Generation):
+//   'strip'    the Monitor strip is on (route chat; with 'send' it shows the reply's speed)
+//   'popout'   render the pop-out Monitor window's page instead of the app ('ontop': kept on top)
+//   Settings › Generation always shows the model's facts under the context control; with
+//   'changed' the 16,384-token context is past what fits on the mock's 10 GiB card.
+// S1a (storage integrity):
+//   'readonly' with 'open': the newest chat was saved by a newer version (banner, composer off)
+//   'setfile'  Settings: settings.json was damaged and a copy was set aside (with 'sdata': the
+//              notes under "Files that need attention", which always lists one damaged chat)
+// S5 (context and inference reliability; shapes from the "Stage S5" section of the contract):
+//   'retry'      as 'send', but Ollama is busy at first: one visible retry, then the reply
+//   'retrywait'  as 'retry', but the stream halts on "Ollama is busy, retrying (2 of 3)…" (Cancel)
+//   'overflow'   as 'send', but Ollama refuses: the chat is too long (the overflow box and its actions)
+//   'over'       with 'open': the estimate is over 100% (the banner, Send held back, "Send anyway")
+//   'summarised' the newest chat's first turn is summarised (the line above it, View and Undo)
+//   'summarise'  with 'open': open "Summarise older messages…" and write the summary for review
+//   The Monitor's "Recent events" card always shows a few sample events.
+// Start-up faults (S1b; shapes from lifecycle/startup.rs `StartupStatus`):
+//   'startfatal'  the core could not open its data (the chats folder is a file): error page only
+//   'startinuse'  another Observatory holds the data folder: error page only
+//   'startwarn'   the app runs with two notices (log moved to the temporary folder, settings
+//                 file unreadable)
+// S2b (permissions; shapes from permissions/service.rs `state_json`):
+//   'rules'    two saved "Always for this folder" rules (Settings › Developer › Saved permissions)
+//   'picker'   open the chat's profile picker
+//   'noconfirm'  native confirmation unavailable (the production stub until S3): raises refused
+// S8a (setup and Local AI; shapes from the "Stage S8a" section of the contract):
+//   'firstrun'   a first run: the setup opens at Welcome ('setupat=<step>' opens it at a step,
+//                e.g. 'setupat=model', 'setupat=system', 'setupat=find', 'setupat=prefs')
+//   'setupnote'  an existing user who never ran the setup: the "Quick setup available" notice
+//   'aioff'      Local AI is off (Ollama installed, not running); 'ainone' Ollama not installed;
+//                'aiout' running, started outside Observatory; 'aifail' the last start failed
+//   'pulling'    with 'setupat=model': press Download for the recommended model (progress halts
+//                at 40% until Cancel); add 'pullbar' to close the setup then (the top bar shows it)
+//                and 'reopen' to open it again (it shows the same download, with Cancel)
+//   'paste'      with 'setupat=find': paste a Hugging Face link (shows the Ollama name)
+//   'tour'       with 'setupat=tour': press Start the tour (the first coach mark)
+//   'backupdue'  the weekly backup reminder is due (last backup 9 days ago)
+// S8b (installing Ollama, updates; shapes from the "Stage S8b" section of the contract):
+//   'aicaninstall'  with 'ainone': the Ollama step offers "Install Ollama for me" (the mock
+//                download stops at 60% until Cancel with 'installhalt'; 'installbad' ends with
+//                the signature refusal; with 'setupat=ollama', 'install' presses the button)
+//   'updnew'     updates not yet disclosed: the one-time notice at the top
+//   'updoff'     updates are off
+//   'updavail'   a check found Observatory 0.4.0 (the notice and Settings show it);
+//                'updready' it is downloaded; 'updnotes' opens the release notes dialog
+// S12a (the shell):
+//   'folded'     the sidebar starts folded to icons
+//   'chippanel'  the status chip's Local AI panel is open
+//   'linux'      no window buttons in the top bar (as on Linux, which keeps its own title bar)
+//   'wide' / 'fullwidth'  the Chat width setting
+// S12b (personalisation):
+//   'sappearance' / 'sprofiles'  open Settings on the Appearance / Profiles tab (route "settings")
+//   'midnight' / 'warm' / 'hc'   the theme presets; 'aptokens' a custom accent colour
+//   'apthemes'   one saved theme and one saved profile
+//   'customcss'  custom CSS on; 'safemode' as that, started in safe mode (the banner shows)
+//   'sideright'  the sidebar on the right
+//   'profdiff'   with 'sprofiles': preview the Writer profile (the diff)
+//   'editpanel'  with 'sappearance': start "Edit appearance" and open the Message box panel
+(() => {
+  const [MODE, ...FLAGS] = (window.__MOCK_MODE__ || 'live').split('+');
+  const has = (f) => FLAGS.includes(f);
+  const HOUR = 3600e3, DAY = 24 * HOUR;
+  const now = Date.now();
+  const iso = (ms) => new Date(ms).toISOString();
+  let seq = 0;
+  let pullDone = null; // S8a: ends the running mock download as cancelled
+  let installDone = null; // S8b: ends the running mock installer download as cancelled
+  // Zero-padded: padding with 'a' (itself a hex digit) made 0x5 and 0xa5 the same id above ~160 items.
+  const hex = (n) => seq.toString(16).padStart(n, '0');
+  const chatId = () => { seq += 1; return hex(24); };
+  const msgId = () => { seq += 1; return hex(16); };
+  const MODELS = [
+    { name: 'qwen3:8b', size_bytes: 5.2e9, family: 'qwen3', parameter_size: '8.2B', quantization: 'Q4_K_M' },
+    { name: 'llama3.2:3b', size_bytes: 2.0e9, family: 'llama', parameter_size: '3.2B', quantization: 'Q4_K_M' },
+    { name: 'gemma3:12b', size_bytes: 8.1e9, family: 'gemma3', parameter_size: '12.2B', quantization: 'Q4_K_M' },
+  ];
+  const ANSWER = [
+    '## Ownership in one picture\n\n',
+    'Every value in Rust has **one owner**. When the owner goes out of scope, the value is *dropped* and its memory is freed.\n\n',
+    '- Moving a value hands ownership over\n',
+    '- Borrowing with `&` lends it without giving it away\n',
+    '- `&mut` lends it for changing, one borrower at a time\n\n',
+    '```rust\nfn main() {\n    let s = String::from("hi");\n    let t = s;          // moved: s can no longer be used\n    println!("{t}");\n}\n```\n\n',
+    '| Kind | Who can read | Who can change |\n|---|---|---|\n| Owner | the owner | the owner |\n| `&T` | many borrowers | nobody |\n| `&mut T` | one borrower | that borrower |\n\n',
+    'More in [the Rust book](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html). ',
+    'A link like <javascript:alert(1)> or [this](javascript:alert(1)) stays plain text.',
+  ].join('');
+  const HTML_PAGE = [
+    '<!doctype html>', '<html lang="en">', '<head>', '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    '<title>Crumb & Co.</title>', '<link rel="stylesheet" href="https://fonts.example.com/bakery.css">', '<style>',
+    ':root{--ink:#3b2a1a;--cream:#fff8ee;--crust:#b8661f}',
+    'body{margin:0;font-family:Georgia,serif;color:var(--ink);background:var(--cream)}',
+    '.hero{padding:72px 24px;text-align:center;background:linear-gradient(160deg,#f6d9b0,#f1b979)}',
+    '.hero h1{font-size:3rem;margin:0 0 8px}.hero p{font-size:1.2rem;margin:0 0 24px}',
+    '.btn{display:inline-block;padding:12px 22px;border-radius:999px;background:var(--crust);color:#fff;text-decoration:none}',
+    '.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px;max-width:900px;margin:40px auto;padding:0 24px}',
+    '.card{background:#fff;border-radius:12px;padding:20px;box-shadow:0 2px 10px rgb(0 0 0/.08)}', '</style>', '</head>', '<body>',
+    '<header class="hero"><h1>Crumb &amp; Co.</h1><p>Sourdough, baked before sunrise.</p><a class="btn" href="#menu">See the menu</a></header>',
+    '<main id="menu" class="grid">', '<section class="card"><h2>Country loaf</h2><p>Slow-fermented for 36 hours.</p></section>',
+    '<section class="card"><h2>Cardamom buns</h2><p>Every Saturday, while they last.</p></section>',
+    '<section class="card"><h2>Rye</h2><p>Dark, dense and seeded.</p></section>', '</main>',
+    '<script>document.querySelector(".btn").onclick = () => alert("hi")</script>', '</body>', '</html>',
+  ].join('\n');
+  const THINKING = 'The user wants ownership explained simply. Start with the one-owner rule, then moves, '
+    + 'then borrowing. A short code sample shows a move; a table compares owner, shared and mutable borrows. '
+    + 'Keep it short and link the book for the details.';
+  const STATS = (out, ms) => ({ doneReason: 'stop', promptTokens: 412, outputTokens: out, totalMs: ms, evalMs: Math.round(ms * 0.82),
+    loadMs: 210, promptEvalMs: 95, contextLimit: 8192 });
+  const user = (content, at) => ({ id: msgId(), role: 'user', content, createdAt: iso(at) });
+  const reply = (content, at, extra = {}) => ({ id: msgId(), role: 'assistant', content, thinking: '', model: 'qwen3:8b', think: true,
+    createdAt: iso(at), stopped: false, error: null, stats: STATS(Math.round(content.length / 4), 4200), ...extra });
+  // A reply that loaded a skill and made three lookups, with its "What was sent" record.
+  const TOOLS_EXTRA = () => {
+    const ROOT = 'C:\\Users\\alex\\projects\\observatory';
+    const lookups = [
+      { id: 'lk1', tool: 'list_folder', args: { path: '.' }, ok: true, path: ROOT, summary: 'observatory (6 items)',
+        output: 'app/\ncrates/\ndocs/\nCargo.toml (1.8 KiB)\nREADME.md (6.1 KiB)\ndesign notes.pdf (277 KiB)', status: 'done' },
+      { id: 'lk2', tool: 'read_file', args: { path: 'crates/core/src/own.rs' }, ok: true, path: `${ROOT}\\crates\\core\\src\\own.rs`, summary: 'own.rs (3 lines)',
+        output: 'pub fn take(s: String) -> usize {\n    s.len()\n}\n', status: 'done' },
+      { id: 'lk3', tool: 'read_file', args: { path: '.env' }, ok: false, path: '.env', summary: 'Refused: .env looks like a private file (keys or passwords), so it is never read.',
+        output: 'Refused: .env looks like a private file (keys or passwords), so it is never read.', status: 'done' },
+      // H2: a change, with its diff and checkpoint (`task` is set to the reply's id below).
+      { id: 'lk4', tool: 'edit_file', args: { path: 'crates/core/src/own.rs', old_text: 's.len()', new_text: 's.chars().count()' }, ok: true,
+        path: `${ROOT}\\crates\\core\\src\\own.rs`, summary: 'Edited own.rs (+1 −1)', output: 'Edited crates/core/src/own.rs (+1 −1).', status: 'done',
+        change: { kind: 'modify', path: `${ROOT}\\crates\\core\\src\\own.rs`, to: null, overwrite: false, newFolders: [], note: null,
+          diff: { text: '@@ -1,3 +1,3 @@\n pub fn take(s: String) -> usize {\n-    s.len()\n+    s.chars().count()\n }', added: 1, removed: 1, truncated: false, firstLine: 2 },
+          task: 'TASK', steps: [1], applied: true, undone: false } },
+      { id: 'lk5', tool: 'write_file', args: { path: 'crates/core/tests/own_test.rs', content: '…' }, ok: true,
+        path: `${ROOT}\\crates\\core\\tests\\own_test.rs`, summary: 'Created own_test.rs (+4 −0)', output: 'Created crates/core/tests/own_test.rs (4 lines).', status: 'done',
+        change: { kind: 'create', path: `${ROOT}\\crates\\core\\tests\\own_test.rs`, to: null, overwrite: false, newFolders: [`${ROOT}\\crates\\core\\tests`], note: null,
+          diff: { text: '@@ -0,0 +1,4 @@\n+#[test]\n+fn counts_chars() {\n+    assert_eq!(take("é".into()), 1);\n+}', added: 4, removed: 0, truncated: false, firstLine: 1 },
+          task: 'TASK', steps: [2, 3], applied: true, undone: false } },
+    ];
+    const skill = { name: 'code-review', group: 'coding', via: 'tool', status: 'loaded', tokens: 34,
+      text: '# Code review\n\n1. Read the whole change first.\n2. Look for bugs before style.\n3. Say what you did not check.' };
+    const system = 'Answer in British English.\n\n# CORE\n\nWork carefully and say what you did not check.\n\n## Skill list\n- code-review: Use when reviewing a diff\n- debugging: Use when something fails\n\n## Developer mode\nYou may read these folders (read-only):\n- C:\\Users\\alex\\projects\\observatory';
+    return {
+      mode: 'developer', lookups, skills: [skill],
+      skillCost: { core: 40, index: 52, loaded: 34, total: 126, budget: 2867, contextLimit: 8192 },
+      request: {
+        version: 1, startedAt: iso(now - 20 * 60e3), model: 'qwen3:8b', mode: 'developer', think: false,
+        options: { temperature: 0.6, num_ctx: 8192 }, contextLimit: 8192,
+        system: { text: system, chars: system.length, parts: [{ label: 'Custom instructions', chars: 26 }, { label: 'CORE.md', chars: 58 },
+          { label: 'Skill list', chars: 92 }, { label: 'Developer mode', chars: 96 }], note: null },
+        messages: [
+          { id: 'm1', role: 'user', chars: 51, same: true },
+          { id: 'm2', role: 'assistant', chars: 900, same: true, note: 'its reasoning is not sent again' },
+          { id: 'm3', role: 'user', chars: 39, same: true },
+        ],
+        rounds: [
+          { toolsOffered: ['load_skill', 'list_folder', 'read_file', 'search_text', 'find_files'], extraMessages: 0,
+            toolCalls: [{ name: 'load_skill', args: { name: 'code-review' } }, { name: 'list_folder', args: { path: '.' } }],
+            results: [{ tool: 'load_skill', skill: 'code-review', status: 'loaded', chars: 112, head: skill.text },
+              { tool: 'list_folder', lookupId: 'lk1', status: 'done', chars: 74, head: lookups[0].output }],
+            ms: 1450, firstTokenMs: 380, loadMs: 0, promptTokens: 1210, outputTokens: 38, finish: 'completed' },
+          { toolsOffered: ['load_skill', 'list_folder', 'read_file', 'search_text', 'find_files'], extraMessages: 4,
+            toolCalls: [{ name: 'read_file', args: { path: 'crates/core/src/own.rs' } }, { name: 'read_file', args: { path: '.env' } }],
+            results: [{ tool: 'read_file', lookupId: 'lk2', status: 'done', chars: 44, head: lookups[1].output },
+              { tool: 'read_file', lookupId: 'lk3', status: 'refused', chars: 79, head: lookups[2].output }],
+            ms: 980, firstTokenMs: 310, promptTokens: 1390, outputTokens: 41, finish: 'completed' },
+          { toolsOffered: [], extraMessages: 8, toolCalls: [], results: [], ms: 1890, firstTokenMs: 290, promptTokens: 1544, outputTokens: 61,
+            finish: 'completed' },
+        ],
+        totalMs: 4320,
+      },
+    };
+  };
+  const chat = (title, ago, messages) => ({ id: chatId(), title, titleSetByUser: false, model: 'qwen3:8b',
+    createdAt: iso(now - ago - 600e3), updatedAt: iso(now - ago), messages });
+
+  // ---- settings (settings_get / settings_save / settings_save_model) ----
+  try {
+    const tab = has('smodel') ? 'model' : has('sgen') ? 'generation' : has('sui') ? 'interface'
+      : has('susage') ? 'usage' : has('sdata') ? 'data'
+      : has('sskills') ? 'skills' : has('sdev') ? 'developer'
+      : has('sappearance') ? 'appearance' : has('sprofiles') ? 'profiles' : 'general'; // S12b
+    sessionStorage.setItem('observatory.side.open', has('side') ? '1' : '0'); // S12a: per window session
+    localStorage.setItem('observatory.side.seeMain', has('side') ? '1' : '0');
+    localStorage.setItem('observatory.sidebar.folded', has('folded') ? '1' : '0'); // S12a
+    localStorage.removeItem('observatory.usage.modelsDir');
+    localStorage.removeItem('observatory.import.path');
+    localStorage.setItem('settings.tab', tab);
+    localStorage.removeItem('observatory.theme');
+    localStorage.removeItem('observatory.interface');
+  } catch { /* preview only */ }
+  // The preview's clipboard may refuse; the app's never asks for permission.
+  try { if (navigator.clipboard) navigator.clipboard.writeText = async () => {}; } catch { /* preview only */ }
+  const settings = {
+    theme: has('light') ? 'light' : has('dark') ? 'dark' : has('midnight') ? 'midnight'
+      : has('warm') ? 'warm' : has('hc') ? 'high-contrast' : 'system',
+    systemPrompt: has('prompt') ? 'Answer in British English. Keep replies short unless I ask for detail.' : '',
+    showReasoning: has('reasoning'),
+    model: 'qwen3:8b',
+    mode: has('dev') || has('ask') ? 'developer' : 'chat',
+    askBeforeLookup: has('askon') || has('ask'),
+    interface: {
+      textSize: has('large') ? 'large' : 'default',
+      density: has('compact') ? 'compact' : 'comfortable',
+      sendKey: has('ctrlenter') ? 'ctrl-enter' : 'enter',
+      composerHint: !has('nohint'),
+      sideChat: has('side') ? 'open' : 'closed', // S12a: closed by default
+      chatWidth: has('wide') ? 'wide' : has('fullwidth') ? 'full' : 'comfortable', // S12a
+      monitorStrip: has('strip'), // S10
+      renderMaths: !has('nomaths'), // S11
+      colourCode: !has('nocolour'),
+      // S12b
+      fontFamily: 'default', lineSpacing: 'default', sidebarSide: has('sideright') ? 'right' : 'left',
+      sidebarStart: 'remember', statusChip: 'right', stripPlace: 'top', motion: 'system',
+      chipAttach: true, chipThinking: true, chipContext: true, chipModel: true, chipSideChat: true,
+    },
+    // S12b: Settings › Appearance (the contract's "Stage S12b").
+    appearance: {
+      tokens: has('aptokens') ? { '--accent': '#7c5cff' } : {},
+      themeName: '',
+      customCss: has('customcss') || has('safemode') ? '.chat-title { letter-spacing: 0.02em; }' : '',
+      customCssOn: has('customcss') || has('safemode'),
+      themes: has('apthemes') ? [{ name: 'Lavender night', base: 'midnight', tokens: { '--accent': '#b69cff' } }] : [],
+      profiles: has('apthemes') ? [{ name: 'Evening reading', description: '', settings: { theme: 'warm', interface: { textSize: 'large' } } }] : [],
+    },
+    // S8a
+    localAi: { startOnOpen: false, stopOnClose: true, allowUnsigned: false },
+    // S8b
+    updates: { mode: has('updoff') ? 'off' : 'ask', disclosed: !has('updnew') },
+    setup: has('firstrun') || FLAGS.some((f) => f.startsWith('setupat=')) ? null : has('setupnote') ? null : { state: 'done', step: 'done', path: 'recommended', noticeDismissed: false },
+    backupReminder: has('backupdue') ? 'weekly' : 'off',
+    lastBackupAt: has('backupdue') ? new Date(Date.now() - 9 * 24 * 3600e3).toISOString() : null,
+    // S1b: folder settings kept in settings.json ('' = the default folder).
+    modelsFolder: '',
+    localDataFolder: '',
+    allowedFolders: has('dev') || has('sdev') || has('ask') ? ['C:\\Users\\alex\\projects\\observatory', 'D:\\notes\\recipes'] : [],
+    maxLookups: has('sdev') ? 6 : 10,
+    commandLimits: { seconds: 120, outputBytes: 8192, perReply: 20 },
+    effort: 'medium', chatEffort: {}, transcriptDetail: 'normal',
+    defaultPermissionMode: 'manual', trustedTestProjects: [],
+    commandRules: [],
+    skills: { enabled: true, off: has('skilloff') ? ['sql'] : [], offGroups: has('skilloff') ? ['writing'] : [] },
+    perModel: {
+      ...(has('thinkon') || has('changed') ? { 'qwen3:8b': {
+        ...(has('changed') ? { options: { temperature: 0.5, num_ctx: 16384 } } : {}),
+        think: has('thinkon') } } : {}),
+    },
+  };
+  const DETAILS = {
+    'qwen3:8b': { name: 'qwen3:8b', family: 'qwen3', parameterSize: '8.2B', quantization: 'Q4_K_M', format: 'gguf', maxContext: 40960,
+      configuredContext: 8192, parameters: { temperature: 0.6, top_p: 0.95, top_k: 20, repeat_penalty: 1 },
+      capabilities: ['completion', 'tools', 'thinking'], vision: false, tools: true, thinking: true, knownSha256: null,
+      contextBudget: 12288, cardDefaults: null, note: null,
+      shape: { layers: 36, heads: 32, kvHeads: 8, embedding: 4096, keyLength: 128, valueLength: 128 } },
+    'llama3.2:3b': { name: 'llama3.2:3b', family: 'llama', parameterSize: '3.2B', quantization: 'Q4_K_M', format: 'gguf', maxContext: 131072,
+      configuredContext: null, parameters: {}, capabilities: ['completion', 'tools'], vision: false, tools: true, thinking: false,
+      knownSha256: null, contextBudget: null, cardDefaults: null, note: null },
+    'gemma3:12b': { name: 'gemma3:12b', family: 'gemma3', parameterSize: '12.2B', quantization: 'Q4_K_M', format: 'gguf', maxContext: 131072,
+      configuredContext: null, parameters: {}, capabilities: ['completion', 'vision'], vision: true, tools: false, thinking: false,
+      knownSha256: null, contextBudget: null, cardDefaults: { temperature: 1, top_p: 0.95, top_k: 64 },
+      note: 'Gemma models follow the system prompt loosely; put key rules in your message too.',
+      shape: { layers: 48, heads: 16, kvHeads: 8, embedding: 3840, keyLength: 256, valueLength: 256 } },
+  };
+  // llama3.2:3b has no shape here, so its fit check uses the rough rule.
+  DETAILS['llama3.2:3b'].shape = { layers: null, heads: null, kvHeads: null, embedding: null, keyLength: null, valueLength: null };
+  let loadedModels = MODE === 'offline' ? [] : [
+    { name: 'qwen3:8b', size: 6.1e9, sizeVram: 6.1e9, contextLength: 8192, expiresAt: iso(now + 4 * 60e3) },
+    { name: 'llama3.2:3b', size: 2.9e9, sizeVram: 2.2e9, contextLength: 4096, expiresAt: iso(now + 2 * 60e3 + 25e3) },
+  ];
+  // S10: the pop-out Monitor's status (monitor_window_*); 'ontop' keeps it on top.
+  const popout = { open: has('popout'), alwaysOnTop: has('ontop'), remembered: has('ontop') };
+  // ---- skills and Developer mode (skills_* / dev_*) ----
+  const CORE_TEXT = '# CORE\n\nWork carefully and say what you did not check.\nAnswer in plain words. Ask when a request is unclear.\nNever invent file contents: read them first.';
+  const skillFiles = [
+    { name: 'code-review', group: 'coding', description: 'Use when reviewing a diff or a pull request for bugs and clarity.',
+      text: '# Code review\n\n1. Read the whole change first.\n2. Look for bugs before style.\n3. Say what you did not check.' },
+    { name: 'debugging', group: 'coding', description: 'Use when something fails and the cause is unknown.',
+      text: '# Debugging\n\nReproduce first. Change one thing at a time. Keep notes of what you ruled out.' },
+    { name: 'sql', group: 'coding', description: 'Use when writing or fixing SQL queries.',
+      text: '# SQL\n\nName every column. Prefer joins to sub-queries. Check NULL handling.' },
+    { name: 'plain-english', group: 'writing', description: 'Use when rewriting text so anyone can follow it.',
+      text: '# Plain English\n\nShort sentences. Common words. One idea per paragraph.' },
+  ];
+  let coreText = CORE_TEXT;
+  const tok = (t) => Math.ceil(t.length / 3.5);
+  const auditLog = [
+    { at: iso(now - 5 * 60e3), kind: 'load', skill: 'code-review', status: 'loaded', via: 'tool', where: 'main', mode: 'developer' },
+    { at: iso(now - 40 * 60e3), kind: 'load', skill: 'sql', status: 'refused', reason: 'switched off', via: 'slash', where: 'main', mode: 'chat' },
+    { at: iso(now - 2 * HOUR), kind: 'change', action: 'skill added', skill: 'plain-english' },
+  ];
+  function skillsList() {
+    const p = settings.skills;
+    const on = (s) => p.enabled && !p.off.includes(s.name) && !p.offGroups.includes(s.group);
+    const listed = skillFiles.filter(on);
+    const index = listed.length ? `## Skill list\n${listed.map((s) => `- ${s.name}: ${s.description}`).join('\n')}` : '';
+    const core = p.enabled ? tok(coreText) : 0;
+    return {
+      enabled: p.enabled, prefs: structuredClone(p),
+      core: coreText ? { text: coreText, tokens: tok(coreText), words: coreText.split(/\s+/).filter(Boolean).length } : null,
+      skills: skillFiles.map((s) => ({ ...s, tokens: tok(s.text), on: on(s) })),
+      problems: [],
+      perMessage: { core, index: p.enabled ? tok(index) : 0, total: core + (p.enabled ? tok(index) : 0), indexText: index },
+      limits: { contextLimit: 8192, budget: 2867, share: 0.35, headroom: 0.8, maxLoadsPerReply: 3, loadSkillTool: true,
+        estimate: 'about 3.5 characters per token' },
+      defaults: { core: CORE_TEXT },
+      folder: 'C:\\Users\\alex\\AppData\\Roaming\\Observatory\\skills',
+    };
+  }
+  function skillsSwitch(c) {
+    const p = settings.skills;
+    if (c.reset) Object.assign(p, { enabled: true, off: [], offGroups: [] });
+    else if ('enabled' in c) p.enabled = c.enabled;
+    else {
+      const [list, item] = c.skill ? [p.off, c.skill] : [p.offGroups, c.group];
+      const i = list.indexOf(item.name);
+      if (i >= 0) list.splice(i, 1);
+      if (!item.on) list.push(item.name);
+    }
+    auditLog.unshift({ at: iso(Date.now()), kind: 'change', action: c.reset ? 'skill switches reset' : 'switch changed' });
+    return { settings: clone() };
+  }
+  const BROWSE = {
+    'C:\\Users\\alex\\projects\\observatory': [['app', 'folder'], ['crates', 'folder'], ['docs', 'folder'], ['Cargo.toml', 'file', 1840],
+      ['README.md', 'file', 6210], ['design notes.pdf', 'file', 284000]],
+  };
+  function browse(path) {
+    if (!path) return { path: null, parent: null, entries: settings.allowedFolders.map((f) => ({ name: f, path: f, type: 'folder' })) };
+    const list = BROWSE[path] ?? [['notes.md', 'file', 920]];
+    const root = settings.allowedFolders.find((f) => path.toLowerCase().startsWith(f.toLowerCase()));
+    return { path, parent: root && root.toLowerCase() !== path.toLowerCase() ? path.split('\\').slice(0, -1).join('\\') : null,
+      entries: list.map(([name, type, size]) => ({ name, path: `${path}\\${name}`, type, ...(size ? { size } : {}) })), more: false };
+  }
+  // As settings_get: the stored settings plus the core's `developer` answer
+  // (dev/policy.rs developer_state; the mock refuses no folder).
+  const clone = () => {
+    const dev = settings.mode === 'developer';
+    const usable = dev ? [...settings.allowedFolders] : [];
+    return {
+      ...structuredClone(settings),
+      developer: {
+        requested: dev, active: dev && usable.length > 0, reason: !dev ? 'chat' : usable.length ? 'on' : 'noFolders',
+        usableFolders: usable, refusedCount: 0,
+      },
+    };
+  };
+  const DATA = 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory';
+  function startupStatus() {
+    const logs = `${DATA}\\logs`;
+    if (has('startfatal')) {
+      return { fatal: { kind: 'chats', title: 'The chats folder is a file',
+        detail: 'Observatory keeps one file per chat in this folder and can’t open your chats. Move or rename the file, then restart Observatory. Nothing was deleted or changed.',
+        path: `${DATA}\\chats` }, warnings: [], log_dir: logs };
+    }
+    if (has('startinuse')) {
+      return { fatal: { kind: 'in_use', title: 'Observatory is already using this data folder',
+        detail: 'Another Observatory (perhaps in another Windows session) has this folder open, and two copies writing the same chats would lose changes. Close the other one, then start Observatory again. Nothing was deleted or changed.',
+        path: DATA }, warnings: [], log_dir: 'C:\\Users\\you\\AppData\\Local\\Temp\\Observatory\\logs' };
+    }
+    const warnings = has('startwarn') ? [
+      { kind: 'log', title: 'The log folder can’t be used',
+        detail: 'Windows said: a file is in the way. Observatory writes its log to C:\\Users\\you\\AppData\\Local\\Temp\\Observatory\\logs for now. Nothing was deleted or changed.',
+        path: logs },
+      { kind: 'settings', title: 'Your settings file can’t be read',
+        detail: 'It isn’t a settings file Observatory understands (it may be damaged or edited by hand). Observatory is using the default settings for now. Nothing was deleted or changed.',
+        path: `${DATA}\\settings.json` },
+    ] : [];
+    return { fatal: null, warnings, log_dir: logs, first_run: has('firstrun') || FLAGS.some((f) => f.startsWith('setupat=')),
+      safe_mode: has('safemode') }; // S12b
+  }
+  // ---- S12b: profiles (appearance_profiles / _preview / _apply) ----
+  // As appearance.rs: the built-ins, and plan() (what changes, what to save, what undoes it).
+  const PROFILE_LABELS = { theme: 'Theme', showReasoning: 'Show the model’s reasoning', tokens: 'Custom colours and sizes',
+    textSize: 'Text size', density: 'Density', composerHint: 'Key hint under the message box', sendKey: 'Send key',
+    chipThinking: 'Thinking chip', chipContext: 'Context chip', monitorStrip: 'Monitor strip', sidebarStart: 'Sidebar at start-up',
+    lineSpacing: 'Line spacing', chatWidth: 'Chat width', colourCode: 'Colour code', renderMaths: 'Render maths',
+    stripPlace: 'Monitor strip place', fontFamily: 'Font', motion: 'Motion' };
+  const APP_PROFILES = [
+    { id: 'standard', name: 'Standard', description: 'Observatory as it comes: every appearance and interface choice back to its default.', tip: '',
+      settings: { theme: 'system', showReasoning: false, interface: { textSize: 'default', density: 'comfortable', chatWidth: 'comfortable', fontFamily: 'default', lineSpacing: 'default', motion: 'system', monitorStrip: false }, appearance: { tokens: {} } } },
+    { id: 'beginner', name: 'Beginner', description: 'Larger text, roomy spacing, the key hint shown and fewer controls in the message box.', tip: '',
+      settings: { showReasoning: false, interface: { textSize: 'large', density: 'comfortable', composerHint: true, sendKey: 'enter', chipThinking: false, chipContext: false, monitorStrip: false, sidebarStart: 'open', lineSpacing: 'relaxed' } } },
+    { id: 'coder', name: 'Coder', description: 'Dark, compact and wide, Ctrl+Enter sends (so Enter starts a new line), reasoning shown and the Monitor strip on.', tip: '',
+      settings: { theme: 'dark', showReasoning: true, interface: { density: 'compact', chatWidth: 'wide', sendKey: 'ctrl-enter', colourCode: true, renderMaths: true, monitorStrip: true, stripPlace: 'top', chipContext: true, chipThinking: true } } },
+    { id: 'writer', name: 'Writer', description: 'The warm theme, a serif font, relaxed lines at a comfortable width, and a quiet message box.', tip: '',
+      settings: { theme: 'warm', showReasoning: false, interface: { fontFamily: 'georgia', lineSpacing: 'relaxed', textSize: 'large', chatWidth: 'comfortable', monitorStrip: false, chipContext: false, sidebarStart: 'folded' } } },
+    { id: 'low-power', name: 'Low power', description: 'Less work for the PC: no animations, the Monitor strip off, and no maths drawing or code colouring.',
+      tip: 'Use a small model (about 1 to 4 billion parameters) in the model picker: it needs less memory and power.',
+      settings: { interface: { motion: 'reduced', monitorStrip: false, renderMaths: false, colourCode: false } } },
+  ];
+  const profileOf = (p) => (p?.builtIn ? APP_PROFILES.find((b) => b.id === p.builtIn) : p);
+  function profilePlan(want) {
+    const plan = { changes: [], apply: {}, undo: {} };
+    const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+    const change = (key, from, to) => plan.changes.push({ key, label: PROFILE_LABELS[key] ?? key, from, to });
+    for (const key of ['theme', 'showReasoning']) {
+      if (key in want && !same(settings[key], want[key])) {
+        change(key, settings[key] ?? null, want[key]); plan.apply[key] = want[key]; plan.undo[key] = settings[key] ?? null;
+      }
+    }
+    const apply = {}, undo = {};
+    for (const [k, to] of Object.entries(want.interface ?? {})) {
+      const from = settings.interface[k] ?? null;
+      if (!same(from, to)) { change(k, from, to); apply[k] = to; undo[k] = from; }
+    }
+    if (Object.keys(apply).length) { plan.apply.interface = apply; plan.undo.interface = undo; }
+    const tokens = want.appearance?.tokens;
+    if (tokens && !same(settings.appearance.tokens, tokens)) {
+      change('tokens', settings.appearance.tokens, tokens);
+      plan.apply.appearance = { tokens }; plan.undo.appearance = { tokens: settings.appearance.tokens };
+    }
+    return plan;
+  }
+  function saveSettings(changes) {
+    for (const [k, v] of Object.entries(changes ?? {})) {
+      if (!['theme', 'systemPrompt', 'showReasoning', 'transcriptDetail', 'effort', 'model', 'mode', 'maxLookups', 'commandLimits', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates', 'appearance'].includes(k)) return reject(`Unknown field: ${k}`);
+      if (k === 'localAi' && v?.allowUnsigned === true) return reject('Allowing an unsigned Ollama lets Observatory start a program it can’t confirm is Ollama’s, so it needs your confirmation: use the switch in Settings › General › Local AI.');
+      if ((k === 'modelsFolder' || k === 'localDataFolder') && typeof v === 'string' && v.trim() && !/^[A-Za-z]:\\/.test(v.trim())) {
+        return reject(k === 'modelsFolder' ? 'Use a full folder path, such as D:\\Ollama\\models' : 'Use a full folder path, such as C:\\Users\\me\\LOCAL\\data');
+      }
+      if (k === 'interface') settings.interface = { ...settings.interface, ...v };
+      else if (k === 'localAi') settings.localAi = { ...settings.localAi, ...v };
+      else if (k === 'updates') settings.updates = { ...settings.updates, ...v };
+      else if (k === 'appearance') { // S12b: merged; clearing the CSS turns it off
+        settings.appearance = { ...settings.appearance, ...v };
+        if (!settings.appearance.customCss) settings.appearance.customCssOn = false;
+      }
+      else settings[k] = v;
+    }
+    return clone();
+  }
+  function saveModel({ model, think, options, reset, effortPatch }) {
+    const prefs = { ...(settings.perModel[model] ?? {}) };
+    if (reset) delete prefs.options;
+    if (options) {
+      const o = { ...(prefs.options ?? {}) };
+      for (const [k, v] of Object.entries(options)) { if (v === null) delete o[k]; else o[k] = v; }
+      prefs.options = o;
+      if (!Object.keys(o).length) delete prefs.options;
+    }
+    if (typeof think === 'boolean') prefs.think = think;
+    else if (think === null) delete prefs.think;
+    if (effortPatch) {
+      const levels = { ...prefs.effort };
+      for (const [level, fields] of Object.entries(effortPatch)) {
+        if (fields === null) delete levels[level];
+        else levels[level] = { ...levels[level], ...fields };
+      }
+      if (Object.keys(levels).length) prefs.effort = levels;
+      else delete prefs.effort;
+    }
+    settings.perModel[model] = prefs;
+    return clone();
+  }
+
+  // ---- attachments (upload_add / upload_text / upload_image / upload_delete) ----
+  const uploads = new Map(); // id → { meta, text, bytes }
+  const uploadId = () => { seq += 1; return seq.toString(16).padStart(24, 'c'); };
+  const PDF_PAGE = (n) => [{ str: `Q3 report, page ${n}`, hasEOL: true },
+    { str: 'Revenue grew 12% on the quarter; ', hasEOL: false }, { str: 'costs stayed flat.', hasEOL: true }];
+  // A stand-in for pdf.js (bundle.py points the page's import at it): 24 pages, read slowly.
+  window.__MOCK_PDFJS__ = {
+    GlobalWorkerOptions: {},
+    PDFWorker: class { destroy() {} },
+    worker: () => ({ addEventListener() {}, terminate() {} }),
+    getDocument() {
+      const doc = {
+        numPages: 24,
+        getPage: (n) => new Promise((resolve) => {
+          if (has('pdfhalt') && n === 10) return; // stays "reading" for the screenshot
+          setTimeout(() => resolve({ getTextContent: async () => ({ items: PDF_PAGE(n) }), cleanup() {} }), 4);
+        }),
+      };
+      return { promise: Promise.resolve(doc), destroy: async () => {} };
+    },
+  };
+  /** A whiteboard photo, drawn here: PNG bytes. */
+  async function sampleImage(w = 960, h = 640) {
+    const c = new OffscreenCanvas(w, h);
+    const g = c.getContext('2d');
+    const bg = g.createLinearGradient(0, 0, w, h);
+    bg.addColorStop(0, '#f4f1ea'); bg.addColorStop(1, '#dcd6ca');
+    g.fillStyle = bg; g.fillRect(0, 0, w, h);
+    const notes = [['#ffd84d', 90, 120], ['#ff9ec4', 330, 90], ['#8fd6ff', 580, 150], ['#a8e6a1', 200, 360], ['#ffd84d', 520, 380]];
+    for (const [col, x, y] of notes) {
+      g.fillStyle = 'rgb(0 0 0 / .12)'; g.fillRect(x + 6, y + 8, 170, 150);
+      g.fillStyle = col; g.fillRect(x, y, 170, 150);
+      g.fillStyle = 'rgb(40 40 60 / .55)';
+      for (let i = 0; i < 4; i++) g.fillRect(x + 18, y + 30 + i * 26, 110 - i * 14, 7);
+    }
+    g.strokeStyle = '#2b5fd9'; g.lineWidth = 6; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(260, 200); g.lineTo(330, 170); g.moveTo(500, 170); g.lineTo(580, 220); g.stroke();
+    const blob = await c.convertToBlob({ type: 'image/png' });
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+  const b64bytes = (data) => Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0));
+  const sniff = (b) => {
+    const head = String.fromCharCode(...b.slice(0, 1029));
+    if (head.indexOf('%PDF-') !== -1 && head.indexOf('%PDF-') < 1024) return 'pdf';
+    if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'png';
+    if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpeg';
+    return null;
+  };
+  function keepUpload({ name, bytes, kind, mime, text = '', truncated = false, pages = null, width = null, height = null }) {
+    const id = uploadId();
+    const meta = { id, name, kind, mime, size: bytes.length, pages, chars: text.length, truncated, width, height };
+    uploads.set(id, { meta, text, bytes, sent: false });
+    return meta;
+  }
+  async function addUpload({ name, data, pdf }) {
+    const bytes = b64bytes(data);
+    if (!bytes.length) return reject('That file is empty.');
+    const fmt = sniff(bytes);
+    if (fmt === 'pdf') {
+      if (!pdf) return reject('This PDF could not be read.');
+      if (!pdf.text.trim()) return reject('This PDF has no text to read. It is probably scanned pages (pictures of text). Try a screenshot of the page instead.');
+      return { attachment: keepUpload({ name, bytes, kind: 'pdf', mime: 'application/pdf', text: pdf.text, truncated: pdf.truncated, pages: pdf.pages }) };
+    }
+    if (fmt) {
+      const dv = new DataView(bytes.buffer);
+      const size = fmt === 'png' && bytes.length > 24 ? [dv.getUint32(16), dv.getUint32(20)] : [null, null];
+      return { attachment: keepUpload({ name, bytes, kind: 'image', mime: `image/${fmt}`, width: size[0], height: size[1] }) };
+    }
+    let text;
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { text = null; }
+    if (text === null || text.includes('\0')) return reject("This kind of file can't be read here. PDFs, images, and text or code files work.");
+    if (!text.trim()) return reject('That file has no text in it.');
+    return { attachment: keepUpload({ name, bytes, kind: 'text', mime: 'text/plain', text: text.replace(/\r\n?/g, '\n') }) };
+  }
+  const sampleFiles = has('files') ? (async () => {
+    const img = keepUpload({ name: 'whiteboard.png', bytes: await sampleImage(), kind: 'image', mime: 'image/png', width: 960, height: 640 });
+    const pdfText = Array.from({ length: 24 }, (_, i) => `--- Page ${i + 1} ---\nQ3 report, page ${i + 1}\nRevenue grew 12% on the quarter; costs stayed flat.`).join('\n\n');
+    const pdf = keepUpload({ name: 'Q3 report (final).pdf', bytes: new Uint8Array(842000), kind: 'pdf', mime: 'application/pdf', text: pdfText, pages: 24 });
+    const code = 'fn main() {\n    let total: u32 = [12, 30].iter().sum();\n    println!("{total}");\n}\n';
+    const txt = keepUpload({ name: 'totals.rs', bytes: new TextEncoder().encode(code), kind: 'text', mime: 'text/plain', text: code });
+    for (const m of [img, pdf, txt]) uploads.get(m.id).sent = true;
+    return [img, pdf, txt];
+  })() : null;
+
+  const store = new Map();
+  // H2: a sample change's checkpoint belongs to the reply that made it.
+  const add = (c) => {
+    for (const m of c.messages) for (const l of m.lookups ?? []) if (l.change?.task === 'TASK') l.change.task = m.id;
+    store.set(c.id, c);
+  };
+  if (MODE !== 'chatempty') {
+    const t = now - 20 * 60e3;
+    const last = has('meter') ? { ...STATS(310, 4100), promptTokens: 6410 } : STATS(61, 1890);
+    add(chat(has('longtitle') ? 'Explain Rust ownership simply, with a tiny example, and then compare it with garbage collection in Go and Java' : 'Rust ownership, explained simply', 20 * 60e3, [
+      user('Explain Rust ownership simply, with a tiny example.', t - 60e3),
+      reply(ANSWER, t - 50e3, { thinking: THINKING, stats: { ...STATS(268, 6340), timeToFirstTokenMs: 380 } }),
+      user('And what happens when I clone instead?', t - 30e3),
+      reply('Then you get a **second, independent copy**. Both `s` and its clone stay usable, at the cost of copying the data:\n\n'
+        + '```rust\nlet s = String::from("hi");\nlet t = s.clone();\nprintln!("{s} {t}");\n```', t - 20e3, { stats: last, ...(has('tools') ? TOOLS_EXTRA() : {}) }),
+      ...(has('busy') ? [user('Now show me a borrow that fails to compile.', t - 5e3)] : []),
+    ]));
+    add(chat('Short friendly email to the landlord', 3 * HOUR, [
+      user('Help me write a short, friendly email asking when the boiler will be fixed.', now - 3 * HOUR - 60e3),
+      reply('Hi Sam,\n\nHope you are well. Could you let me know when the boiler repair is planned?', now - 3 * HOUR, { stopped: true, stats: null }),
+    ]));
+    add(chat('Weekend project ideas', DAY + 2 * HOUR, [user('Give me three ideas for a weekend project', now - DAY - 2 * HOUR)]));
+    add(chat('Why the sky is blue', 3 * DAY, [
+      user('Why is the sky blue?', now - 3 * DAY),
+      reply('', now - 3 * DAY + 2000, { error: "Ollama stopped responding. Check that it's running, then try again.", stats: null }),
+    ]));
+    add(chat('Sourdough starter schedule', 5 * DAY, [user('Plan a sourdough starter schedule', now - 5 * DAY)]));
+    add(chat('Rust lifetimes and the borrow checker, with a very long title that has to be cut', 12 * DAY, [user('Lifetimes?', now - 12 * DAY)]));
+    if (has('maths')) {
+      add(chat('Maths and code', 60e3, [
+        user('Summarise the attack chain, then show the maths and two snippets.', now - 2 * 60e3),
+        reply(String.raw`Console leak $\rightarrow$ Decompilation $\rightarrow$ Key recovery. The inline form \(e^{i\pi} + 1 = 0\) sits in the text; prices such as $5 and $10 stay as they are, and so does ` + '`$HOME`' + String.raw` in code.
+
+The quadratic formula:
+
+$$
+x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}
+$$
+
+A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
+
+` + '```rust\n/// Sums the squares.\nfn main() {\n    let total: u32 = (1..=3).map(|x| x * x).sum();\n    println!("{total}"); // 14\n}\n```\n\n'
+          + '```python\ndef mean(xs: list[float]) -> float:\n    """The average."""\n    return sum(xs) / len(xs) if xs else 0.0\n\nprint(mean([1, 2, 3]))  # 2.0\n```',
+        now - 60e3, { stats: STATS(120, 2400) }),
+      ]));
+    }
+    if (has('htmlprev')) {
+      add(chat('A landing page for the bakery', 5 * 60e3, [
+        user('Make a simple landing page for a bakery called Crumb & Co.', now - 6 * 60e3),
+        reply(`Here is a single-file page:\n\n\`\`\`html\n${HTML_PAGE}\n\`\`\`\n\nOpen **Preview** to see it.`, now - 5 * 60e3),
+      ]));
+    }
+    add(chat('Trip packing list', 45 * DAY, [user('Packing list for 4 days in Lisbon', now - 45 * DAY)]));
+    add(chat('Budget spreadsheet formulas', 80 * DAY, [user('SUMIFS help', now - 80 * DAY)]));
+  }
+  const filesChat = has('files') ? sampleFiles.then((metas) => {
+    const t = now - 2 * 60e3;
+    const c = chat('Whiteboard photo and the Q3 report', 2 * 60e3, [
+      { ...user('What does the whiteboard say, and does it match the Q3 report?', t - 30e3), attachments: metas },
+      reply('The whiteboard lists **five goals**. Two match the report: revenue up 12 % and flat costs. '
+        + 'The other three (hiring, the new office, the launch date) are not in it.', t - 20e3, { model: 'gemma3:12b' }),
+    ]);
+    add(c);
+    return c;
+  }) : Promise.resolve(null);
+
+  const summary = (c, snippet = null) => ({ id: c.id, title: c.title, model: c.model, updated_at: c.updatedAt, created_at: c.createdAt,
+    message_count: c.messages.length, snippet, pinned: c.pinned === true, ...(c.id === readOnlyId() ? { read_only: true } : {}) });
+  if (has('pinned')) {
+    for (const c of store.values()) if (['Sourdough starter schedule', 'Budget spreadsheet formulas'].includes(c.title)) c.pinned = true;
+  }
+  let askWaiting = null; // the paused lookup ('ask'): { chatId, id, answer(allow) }
+  // S1a: chat files the list left out (chats_damaged / chat_move_aside).
+  const mockDamaged = [
+    { file: '5f1e0c2a9b3d4e6f70819a2b.json', reason: 'not valid JSON (EOF while parsing an object at line 212 column 0)', bytes: 18432, modified: '2026-12-08T21:14:05.000Z' },
+  ];
+  const sorted = () => [...store.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  // 'readonly': the newest chat is from a newer version (chat_get readOnly, summary read_only).
+  const READ_ONLY = 'This chat was saved by a newer version of Observatory (format 2; this version reads format 1), so it is open read-only and nothing in it is changed.';
+  const readOnlyId = () => (has('readonly') ? sorted()[0]?.id ?? null : null);
+  const running = new Map(); // chat id → { cancel() }
+
+  // S8b: the update state the mock reports (flags 'updavail', 'updready').
+  const RELEASE = { version: '0.4.0', notes: 'What’s new in 0.4.0\n\n- Updates: Observatory can check GitHub for a new version and asks before installing it.\n- Setup: “Install Ollama for me” downloads Ollama’s installer and checks its signature first.\n- Fixes: the context meter no longer flickers on long replies.', date: '2026-12-09T10:00:00Z' };
+  const update = {
+    state: has('updready') ? 'ready' : has('updavail') ? 'available' : 'idle',
+    release: has('updready') || has('updavail') ? RELEASE : null,
+    received: 0, total: null, reason: null, checkedAt: has('updready') || has('updavail') ? new Date().toISOString() : null,
+  };
+  const updateStatus = () => ({ ...update, mode: settings.updates.mode, disclosed: settings.updates.disclosed, current: '0.3.0', host: 'github.com' });
+  let updateCancel = null;
+
+  // S8a: the Local AI state the mock reports (flags 'aioff', 'ainone', 'aiout', 'aifail').
+  const localAi = has('ainone') ? { state: 'not-installed', owner: null, version: null, reason: null, note: null, unloaded: 0 }
+    : has('aioff') ? { state: 'off', owner: null, version: null, reason: null, note: null, unloaded: 0 }
+      : has('aifail') ? { state: 'failed', owner: null, version: null, reason: 'Ollama did not answer within 30 seconds, so it was stopped again. Another program may be using its port (11434); the log file has Ollama’s messages.', note: null, unloaded: 0 }
+        : { state: 'on', owner: has('aiout') ? 'outside' : 'observatory', version: '0.12.3', reason: null, note: null, unloaded: 0 };
+
+  class Channel {
+    constructor() { this.onmessage = null; }
+  }
+
+  // Plays the scripted stream on `ch`: start, reasoning, Markdown text, turn_finished, saved.
+  function play(c, ch, { userMessage, replacedId }) {
+    const assistantId = msgId();
+    const events = [{ type: 'start', chat: summary(c), userMessage, replacedId, assistantId, versions: versionsOf(c) }, { type: 'turn_started' }];
+    if (has('retry') || has('retrywait')) {
+      events.push({ type: 'retry', attempt: 1, max_attempts: 3, wait_ms: 1000, message: 'Ollama is busy, retrying (2 of 3)…' });
+      if (has('retrywait')) events.push({ type: 'halt-retry' });
+    }
+    const overflow = has('overflow') ? { needed: 9412, available: 8192 } : null;
+    if (has('ask')) {
+      const args = { path: 'crates/core/src/own.rs' };
+      events.push({ type: 'lookup', lookup: has('askchange')
+        ? { id: 'lkask0000000001', tool: 'edit_file', args: { ...args, old_text: 's.len()', new_text: 's.chars().count()' }, status: 'asking',
+          askedAt: iso(Date.now() - 12e3), timeoutSecs: 300,
+          scope: { profile: 'coding', capability: 'write', folders: ['C:\\Users\\alex\\projects\\observatory'], canAlways: false, canChat: false,
+            canTask: true, kind: 'change', rule: 'askOnce' },
+          change: { kind: 'modify', path: 'C:\\Users\\alex\\projects\\observatory\\crates\\core\\src\\own.rs', to: null, overwrite: false,
+            newFolders: [], note: null, diff: { text: '@@ -1,3 +1,4 @@\n pub fn take(s: String) -> usize {\n-    s.len()\n+    // Characters, not bytes.\n+    s.chars().count()\n }',
+              added: 2, removed: 1, truncated: false, firstLine: 2 } } }
+        : { id: 'lkask0000000001', tool: 'read_file', args, status: 'asking', askedAt: iso(Date.now() - 12e3), timeoutSecs: 300,
+          scope: { profile: 'coding', capability: 'read', folders: ['C:\\Users\\alex\\projects\\observatory'], canAlways: true, rule: 'askFirst' } } });
+      events.push({ type: 'halt-ask', args });
+    }
+    if (!overflow) {
+      for (const part of THINKING.match(/.{1,24}/gs)) events.push({ type: 'reasoning_delta', text: part });
+    }
+    const halt = has('think') ? events.length : null;
+    const chunks = overflow ? [] : ANSWER.match(/[\s\S]{1,18}/g);
+    chunks.forEach((text, i) => {
+      events.push({ type: 'text_delta', text });
+      if (i === Math.floor(chunks.length * 0.62)) events.push({ type: 'halt-mid' });
+    });
+    let i = 0;
+    let content = '';
+    let thinking = '';
+    let cancelled = false;
+    let timer = 0;
+    const finish = (reason, error = null) => {
+      running.delete(c.id);
+      const stats = { done_reason: reason === 'cancelled' ? null : 'stop', prompt_tokens: 412, output_tokens: Math.round(content.length / 4),
+        total_ms: 6340, load_ms: 210, prompt_eval_ms: 95, eval_ms: 5200, time_to_first_token_ms: 380,
+        decode_tokens_per_sec: content.length / 4 / 5.2 };
+      if (error) ch.onmessage({ type: 'error', message: error, retryable: false, ...(overflow ? { overflow } : {}) });
+      ch.onmessage({ type: 'turn_finished', reason, stats });
+      const message = { id: assistantId, role: 'assistant', content, thinking, model: c.model, think: true, createdAt: iso(Date.now()),
+        stopped: reason === 'cancelled', error, stats: reason === 'cancelled' || overflow ? null : { doneReason: 'stop', promptTokens: 412,
+          outputTokens: stats.output_tokens, totalMs: 6340, evalMs: 5200, contextLimit: 8192 },
+        ...(overflow ? { errorKind: 'context_overflow', errorDetail: overflow } : {}) };
+      c.messages.push(message);
+      c.updatedAt = iso(Date.now());
+      setTimeout(() => ch.onmessage({ type: 'saved', message, chat: summary(c), versions: versionsOf(c) }), 20);
+    };
+    // Several events per tick, so a screenshot taken soon after load already shows the state;
+    // streams that do not halt are delivered in one go.
+    const BURST = ['mid', 'think', 'stop'].some(has) ? 6 : 10000;
+    const step = (burst = BURST) => {
+      if (cancelled) return finish('cancelled');
+      if (i >= events.length && overflow) {
+        return finish('failed', 'This chat no longer fits the model\'s memory. It needs about 9,412 tokens and the model has room for 8,192. '
+          + 'Nothing was cut or lost: Ollama refused the request instead. Summarise older messages, start a new chat with a summary, '
+          + 'or give the model more context in Settings › Model.');
+      }
+      if (i >= events.length) return finish(has('error') ? 'failed' : 'completed', has('error')
+        ? 'The model ran out of memory (CUDA error: out of memory). Close other GPU programs or pick a smaller model.' : null);
+      if (i === halt) return;
+      const ev = events[i++];
+      if (ev.type === 'halt-ask') {
+        // Waits for chat_lookup_answer, as the core does.
+        askWaiting = { chatId: c.id, id: 'lkask0000000001', answer(allow) {
+          askWaiting = null;
+          const base = { id: 'lkask0000000001', tool: 'read_file', args: ev.args, status: 'done' };
+          ch.onmessage({ type: 'lookup', lookup: allow
+            ? { ...base, ok: true, path: 'C:\\Users\\alex\\projects\\observatory\\crates\\core\\src\\own.rs', summary: 'own.rs (3 lines)', output: 'pub fn take(s: String) -> usize {\n    s.len()\n}\n' }
+            : { ...base, ok: false, path: null, summary: 'Not run: you chose Deny', output: 'Refused: the user did not allow this lookup, so it was not run. Answer with what you have, or ask the user.' } });
+          step();
+        } };
+        return;
+      }
+      if (ev.type === 'halt-retry') return; // hangs on the retry notice until stopped
+      if (ev.type === 'halt-mid') {
+        if (has('mid') || has('stop')) {
+          if (has('stop')) setTimeout(() => document.querySelector('#chat-send')?.click(), 0);
+          return; // hangs here until stopped
+        }
+        return step(burst);
+      }
+      if (ev.type === 'text_delta') content += ev.text;
+      if (ev.type === 'reasoning_delta') thinking += ev.text;
+      ch.onmessage(ev);
+      if (burst > 1) return step(burst - 1);
+      timer = setTimeout(step, 1);
+    };
+    running.set(c.id, { cancel() { cancelled = true; clearTimeout(timer); step(); } });
+    setTimeout(step, 1);
+  }
+
+  const reject = (msg) => Promise.reject(msg);
+
+  // ---- S6a: versions of a message (a small copy of observatory-chats/src/branches.rs) ----------
+  // The conversation shown is `messages`; earlier versions are kept as `branches`.
+  function forkAt(c, i) {
+    const moved = c.messages.splice(i);
+    let parent = c.messages[i - 1]?.id ?? null;
+    c.branches = c.branches ?? [];
+    for (const m of moved) {
+      c.branches.push({ parent, message: m });
+      parent = m.id;
+    }
+    if (!c.branches.length) delete c.branches;
+  }
+  function versionsOf(c) {
+    const out = {};
+    const list = c.branches ?? [];
+    const shown = new Set(c.messages.map((m) => m.id));
+    let parent = null;
+    for (const m of c.messages) {
+      const others = list.filter((b) => b.parent === parent && !shown.has(b.message.id)).map((b) => b.message);
+      if (others.length) {
+        const all = [...others, m].sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.id.localeCompare(b.id));
+        out[m.id] = { index: all.indexOf(m) + 1, count: all.length, ids: all.map((x) => x.id) };
+      }
+      parent = m.id;
+    }
+    return out;
+  }
+  function switchVersion(c, id) {
+    if (c.messages.some((m) => m.id === id)) return null;
+    const entry = (c.branches ?? []).find((b) => b.message.id === id);
+    if (!entry) return 'That version is no longer in this chat';
+    const at = entry.parent === null ? 0 : c.messages.findIndex((m) => m.id === entry.parent) + 1;
+    if (entry.parent !== null && at === 0) return "That version belongs to a part of the chat that isn't shown";
+    forkAt(c, at);
+    let next = entry;
+    while (next) {
+      c.branches.splice(c.branches.indexOf(next), 1);
+      c.messages.push(next.message);
+      const kids = c.branches.filter((b) => b.parent === next.message.id);
+      next = kids[kids.length - 1] ?? null;
+    }
+    if (!c.branches.length) delete c.branches;
+    return null;
+  }
+  function chatReply(c, busy = false, asking = null) {
+    const chat = c ? structuredClone(c) : null;
+    if (chat) delete chat.branches;
+    return { chat, busy, asking, versions: c ? versionsOf(c) : {} };
+  }
+
+  // ---- S5 -----------------------------------------------------------------------------------
+  const SUMMARY_TEXT = 'The user asked how Rust ownership works. The assistant explained that each value has one owner, '
+    + 'that assigning a String moves it (the old name can no longer be used), and that borrowing with & lends it without moving.';
+  const SUMMARY_INSTRUCTIONS = 'Summarise the conversation below for the same assistant to continue it later. Keep facts, decisions, '
+    + 'names, numbers, code identifiers and open questions. Write plain prose. Do not add anything new.';
+  const EVENTS = [
+    { seq: 1, at: iso(now - 9 * 60e3), kind: 'model_load', text: 'qwen3:8b was loaded for a reply (3.4 s)' },
+    { seq: 2, at: iso(now - 6 * 60e3), kind: 'retry', text: 'Ollama busy: a request to qwen3:8b was sent again (attempt 2 of 3)' },
+    { seq: 3, at: iso(now - 5 * 60e3), kind: 'context_overflow', text: 'A request to qwen3:8b did not fit (needs 9,412 tokens, room for 8,192)' },
+    { seq: 4, at: iso(now - 4 * 60e3), kind: 'compaction', text: 'Saved a summary of messages 1–2: they are no longer sent; the originals are kept' },
+    { seq: 5, at: iso(now - 2 * 60e3), kind: 'cancellation', text: 'A reply from qwen3:8b was stopped' },
+    { seq: 6, at: iso(now - 60e3), kind: 'model_unload', text: 'llama3.2:3b was unloaded' },
+  ];
+  /** chat_estimate: characters ÷ 4 against 8,192 (summarised messages count as their summary). */
+  function estimate({ chatId, draft = '' }) {
+    const c = chatId ? store.get(chatId) : null;
+    const msgs = c?.messages ?? [];
+    const sums = c?.summaries ?? [];
+    const covered = new Set(sums.flatMap((x) => x.ids));
+    const history = msgs.filter((m) => !covered.has(m.id)).reduce((n, m) => n + (m.content ?? '').length, 0);
+    const summaryChars = sums.reduce((n, x) => n + x.text.length + 90, 0);
+    const parts = { system: 2380, tools: 0, history, attachments: 0, summaries: summaryChars, draft: draft.length, messages: msgs.length + 1, images: 0 };
+    const chars = parts.system + history + summaryChars + draft.length;
+    const tokens = has('over') ? 7910 : Math.ceil(chars / 4) + 4 * (msgs.length + 2);
+    const effective = 8192;
+    const reserve = 1024;
+    const need = tokens + reserve;
+    const level = need > effective ? 'over' : need * 100 >= effective * 85 ? 'warn' : 'ok';
+    const active = sums.map((x) => {
+      const first = msgs.findIndex((m) => m.id === x.ids[0]);
+      return { id: x.id, firstIndex: first, lastIndex: first + x.ids.length - 1, firstId: x.firstId, lastId: x.lastId, count: x.ids.length,
+        model: x.model, createdAt: x.createdAt, chars: x.text.length, text: x.text };
+    });
+    const calibrated = msgs.some((m) => m.stats);
+    return { model: 'qwen3:8b', estimate: { tokens, chars, fixedTokens: 0, parts, method: calibrated ? 'calibrated' : 'chars',
+      charsPerToken: calibrated ? 3.6 : 4, reserve, effective, source: 'option', trained: 40960, level },
+    summaries: active, excluded: covered.size, messages: msgs.length, lastReply: null, warnPct: 85 };
+  }
+
+  // ---- permissions (S2b): as permissions/service.rs; the mock "confirms" every raise unless
+  // 'noconfirm' (then it refuses, like the production stub until the native dialog lands) ----
+  const CONFIRM_PENDING = 'Giving the model more access needs a confirmation window, which isn’t available in this build yet. Nothing was changed.';
+  const PROFILES = [
+    { id: 'chatOnly', label: 'Chat Only', summary: 'The model only sees what you type and attach. No tools.', grants: [], available: true, reason: null },
+    { id: 'chatWeb', label: 'Chat + Web', summary: 'Chat, plus looking things up on the web.', grants: ['network'], available: false, reason: 'Web access isn’t built yet: Observatory has no web backend.' },
+    { id: 'coding', label: 'Coding', summary: 'The model may read files in your workspace folders, and change them as your edit approval allows (by default it asks before each change, and every change can be undone). It can’t run programs or go online.', grants: ['read', 'write'], available: true, reason: null },
+    { id: 'codingWeb', label: 'Coding + Web', summary: 'Coding, plus looking things up on the web.', grants: ['read', 'write', 'network'], available: false, reason: 'Web access isn’t built yet: Observatory has no web backend.' },
+  ];
+  const perm = {
+    chats: new Map(),
+    approvals: [],
+    rules: has('rules') ? [
+      { effect: 'allow', capability: 'read', tool: 'read_file', scopeKind: 'folder', scope: 'C:\\Users\\alex\\projects\\observatory', addedAt: '2026-12-08T10:15:00Z' },
+      { effect: 'allow', capability: 'read', tool: 'search_text', scopeKind: 'folder', scope: 'C:\\Users\\alex\\notes', addedAt: '2026-12-09T08:02:00Z' },
+    ] : [],
+  };
+  const defaultProfile = () => (settings.mode === 'developer' ? 'coding' : 'chatOnly');
+  const chatProfileOf = (id) => perm.chats.get(id ?? '') ?? defaultProfile();
+  const EDIT_APPROVALS = [
+    { id: 'askEach', label: 'Ask before each edit', summary: 'Every change waits for you, with its diff.' },
+    { id: 'oncePerTask', label: 'Ask once per task', summary: 'The first change of a reply waits; allowing it for the reply lets the rest of that reply’s changes in the same folder go ahead.' },
+    { id: 'allowInFolder', label: 'Allow in the workspace folders', summary: 'Changes in your workspace folders go ahead without asking.' },
+  ];
+  const chatModes = new Map();
+  const permissionModes = [
+    ['manual', 'Manual', 'Ask before changes and commands.'],
+    ['accept-edits', 'Accept edits', 'Apply undoable changes and ask before commands.'],
+    ['plan', 'Plan', 'Inspect the project and propose a plan.'],
+    ['auto', 'Auto', 'Use permission rules for commands.'],
+    ['bypass', 'Bypass permissions', 'Skip approval prompts for this chat.'],
+  ].map(([id, label, summary], i) => ({ id, label, summary, key: i + 1 }));
+  function permState(chatId) {
+    return {
+      editApproval: EDIT_APPROVALS.some((x) => x.id === settings.editApproval) ? settings.editApproval : 'askEach',
+      editApprovals: structuredClone(EDIT_APPROVALS),
+      permissionModes: structuredClone(permissionModes),
+      defaultPermissionMode: settings.defaultPermissionMode,
+      profiles: structuredClone(PROFILES),
+      defaultProfile: defaultProfile(),
+      chat: { id: chatId, profile: chatProfileOf(chatId), permissionMode: chatModes.get(chatId) ?? settings.defaultPermissionMode, permissionModeOverridden: chatModes.has(chatId), source: perm.chats.has(chatId ?? '') ? 'chat' : 'default',
+        approvals: perm.approvals.filter((x) => x.chat === chatId).map(({ capability, tool, scope }) => ({ capability, tool, scope })) },
+      workspace: [...settings.allowedFolders],
+      askFirst: settings.askBeforeLookup === true,
+      rules: structuredClone(perm.rules),
+      confirm: { available: !has('noconfirm'), note: has('noconfirm') ? CONFIRM_PENDING : null },
+      settings: clone(),
+    };
+  }
+
+  async function invoke(cmd, a = {}) {
+    switch (cmd) {
+      case 'chat_models':
+        if (MODE === 'offline') return { reachable: false, version: null, models: [], error: 'Connection refused at http://127.0.0.1:11434' };
+        return { reachable: true, version: '0.12.3', models: MODE === 'nomodels' ? [] : MODELS, error: null };
+      case 'chats_list': {
+        await filesChat;
+        const q = (a.query ?? '').trim().toLowerCase();
+        if (!q) return sorted().map((c) => summary(c));
+        return sorted().flatMap((c) => {
+          const m = c.messages.find((x) => x.content.toLowerCase().includes(q));
+          if (!c.title.toLowerCase().includes(q) && !m) return [];
+          const at = m ? m.content.toLowerCase().indexOf(q) : -1;
+          return [summary(c, m ? m.content.slice(Math.max(0, at - 40), at + q.length + 40) : null)];
+        });
+      }
+      case 'chat_get': {
+        const c = store.get(a.id);
+        if (c && has('summarised') && c === sorted()[0] && !c.summaries && c.messages.length >= 4) {
+          const [q, r] = c.messages;
+          c.summaries = [{ id: msgId(), firstId: q.id, lastId: r.id, ids: [q.id, r.id], model: 'qwen3:8b', createdAt: iso(Date.now() - 5 * 60e3),
+            text: SUMMARY_TEXT, chars: SUMMARY_TEXT.length }];
+        }
+        // 'busy': the newest chat stays busy (a reply started before a reload); the page polls.
+        const busy = Boolean(c) && (running.has(c.id) || (has('busy') && c === sorted()[0]));
+        const asking = busy && has('askwait') ? { id: 'lkwait000000001', tool: 'search_text', args: { path: 'crates', query: 'fn borrow' },
+          status: 'asking', askedAt: iso(Date.now() - 95e3), timeoutSecs: 300 }
+          : askWaiting && c && askWaiting.chatId === c.id ? { id: askWaiting.id, tool: 'read_file', args: { path: 'crates/core/src/own.rs' }, status: 'asking', askedAt: iso(Date.now() - 12e3), timeoutSecs: 300 }
+            : null;
+        const reply = chatReply(c, busy, asking);
+        if (c && c.id === readOnlyId()) reply.readOnly = READ_ONLY;
+        return reply;
+      }
+      case 'chat_pin': {
+        const c = store.get(a.id);
+        if (!c) return reject('That chat no longer exists.');
+        if (a.pinned) c.pinned = true; else delete c.pinned;
+        return summary(c);
+      }
+      case 'chat_export': {
+        const c = store.get(a.id);
+        if (!c) return reject('That chat no longer exists.');
+        const slug = c.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'chat';
+        const ext = a.format === 'json' ? 'json' : 'md';
+        const name = `${slug}-2026-12-09-143205.${ext}`;
+        const folder = a.choose ? 'D:\\Documents\\Chats' : 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\exports';
+        const text = a.format === 'json' ? JSON.stringify(c, null, 2) : a.text;
+        return { path: `${folder}\\${name}`, folder, name, bytes: new TextEncoder().encode(text).length, text: a.format === 'json' ? text : null };
+      }
+      case 'chats_delete_all': {
+        if (a.confirm !== 'DELETE ALL') return reject('Confirmation text missing');
+        const n = store.size;
+        for (const c of store.values()) toTrash(c);
+        store.clear();
+        return { deleted: n, trashed: true };
+      }
+      case 'chat_request_body': {
+        const c = store.get(a.chatId);
+        const m = c?.messages.find((x) => x.id === a.messageId);
+        if (!m?.request) return reject('This reply was written before Observatory kept a record of what was sent, so its request can\'t be rebuilt.');
+        const rounds = m.request.rounds.map((r, i) => {
+          const body = { model: m.request.model, messages: [{ role: 'system', content: m.request.system.text }, { role: 'user', content: 'Explain Rust ownership simply, with a tiny example.' },
+            { role: 'user', content: 'And what happens when I clone instead?', images: ['<image: whiteboard.png, 412 KiB>'] }],
+          stream: true, think: m.request.think, options: m.request.options, ...(r.toolsOffered.length ? { tools: r.toolsOffered.map((name) => ({ type: 'function', function: { name } })) } : {}) };
+          const json = JSON.stringify(body, null, 2);
+          return { round: i + 1, chars: json.length, json };
+        });
+        return { messageId: m.id, exact: true, notes: [], imagesHidden: 1, rounds,
+          stored: ['the model, system prompt, options and thinking switch', 'the tools offered in each request', 'the tool calls and results sent back between requests'],
+          rebuilt: ['the conversation, from this chat and its attached files'] };
+      }
+      // S1a: damaged chat files (Settings › Data). One synthetic damaged file to show the card.
+      case 'chats_damaged':
+        return {
+          folder: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\chats',
+          damagedFolder: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\chats\\damaged',
+          files: mockDamaged.map((f) => ({ ...f })),
+        };
+      case 'chat_move_aside': {
+        const i = mockDamaged.findIndex((f) => f.file === a.file);
+        if (i < 0) return reject('Could not move aside: the file is no longer there');
+        mockDamaged.splice(i, 1);
+        return { path: `C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\chats\\damaged\\${a.file}`, folder: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\chats\\damaged' };
+      }
+      case 'chat_lookup_answer': {
+        if (!askWaiting || askWaiting.id !== a.lookupId) return false;
+        if (a.allow && a.scope === 'always') {
+          if (has('noconfirm')) return reject(CONFIRM_PENDING);
+          perm.rules.push({ effect: 'allow', capability: 'read', tool: 'read_file', scopeKind: 'folder',
+            scope: settings.allowedFolders[0] ?? 'C:\\Users\\alex\\projects\\observatory', addedAt: iso(Date.now()) });
+        }
+        if (a.allow && a.scope === 'chat') perm.approvals.push({ chat: askWaiting.chatId, capability: 'read', tool: 'read_file', scope: settings.allowedFolders[0] ?? '' });
+        askWaiting.answer(a.allow);
+        return true;
+      }
+      case 'permission_set_mode':
+        if (a.default) settings.defaultPermissionMode = a.mode === 'default' ? 'manual' : a.mode;
+        else if (a.mode === 'default') chatModes.delete(a.chatId ?? null);
+        else chatModes.set(a.chatId ?? null, a.mode);
+        return permState(a.chatId ?? null);
+      case 'permission_revoke_test_trust':
+        settings.trustedTestProjects = settings.trustedTestProjects.filter((p) => p !== a.project);
+        return permState(null);
+      case 'chat_set_effort':
+        if (a.effort === 'default') delete settings.chatEffort[a.chatId ?? 'next'];
+        else settings.chatEffort[a.chatId ?? 'next'] = a.effort;
+        return clone();
+      case 'permissions_get': return permState(a.chatId ?? null);
+      case 'permission_command_rules': {
+        settings.commandRules = structuredClone(a.rules);
+        return structuredClone(settings);
+      }
+      case 'permission_set_edit_approval': {
+        const order = EDIT_APPROVALS.map((x) => x.id);
+        if (!order.includes(a.approval)) return reject(`Unknown edit approval: ${a.approval}`);
+        const now = order.includes(settings.editApproval) ? settings.editApproval : 'askEach';
+        if (order.indexOf(a.approval) > order.indexOf(now) && has('noconfirm')) return reject(CONFIRM_PENDING);
+        settings.editApproval = a.approval;
+        return permState(a.chatId ?? null);
+      }
+      case 'chat_undo': {
+        // H2: marks the reply's changes undone (the real core puts the files back first).
+        const c = store.get(a.chatId);
+        const m = c?.messages.find((x) => x.id === a.messageId);
+        if (!m) return reject('That reply is gone.');
+        const undone = [];
+        for (const l of m.lookups ?? []) {
+          if (!l.change?.applied || l.change.undone) continue;
+          if (a.step !== null && a.step !== undefined && !l.change.steps.includes(a.step)) continue;
+          undone.push(...l.change.steps);
+          l.change.undone = true;
+          l.change.undoneSteps = [...l.change.steps];
+        }
+        if (!undone.length) return reject('Every change of this reply was already undone.');
+        return { undone: undone.sort((x, y) => y - x), refused: [], steps: [], message: structuredClone(m) };
+      }
+      case 'permission_set_profile': {
+        const to = PROFILES.find((p) => p.id === a.profile);
+        if (!to) return reject(`Unknown profile: ${a.profile}`);
+        if (!to.available) return reject(`${to.label} can’t be chosen yet. ${to.reason}`);
+        const from = a.target === 'default' ? defaultProfile() : chatProfileOf(a.chatId ?? null);
+        const raise = to.grants.some((g) => !PROFILES.find((p) => p.id === from).grants.includes(g));
+        if (raise && has('noconfirm')) return reject(CONFIRM_PENDING);
+        if (a.target === 'default') settings.mode = a.profile === 'coding' ? 'developer' : 'chat';
+        else perm.chats.set(a.chatId ?? '', a.profile);
+        return permState(a.chatId ?? null);
+      }
+      case 'permission_set_ask': {
+        if (settings.askBeforeLookup && !a.ask && has('noconfirm')) return reject(CONFIRM_PENDING);
+        settings.askBeforeLookup = Boolean(a.ask);
+        return permState(a.chatId ?? null);
+      }
+      case 'permission_rule_remove': {
+        const n = perm.rules.length;
+        perm.rules = perm.rules.filter((r) => !(r.scope === a.rule?.scope && r.tool === a.rule?.tool && r.effect === a.rule?.effect));
+        if (perm.rules.length === n) return reject('That saved permission was already gone.');
+        return permState(a.chatId ?? null);
+      }
+      case 'permission_rules_reset':
+        perm.rules = [];
+        return permState(a.chatId ?? null);
+      case 'settings_get': {
+        const s = clone();
+        // 'setfile': settings.json could not be read; a copy was kept before the defaults.
+        if (has('setfile')) {
+          s.fileState = { readOnly: false, problem: 'settings.json could not be read (not valid JSON), so the defaults are in use.',
+            setAside: ['settings.damaged-20261209T101500-000Z.json'], folder: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory' };
+        }
+        return s;
+      }
+      case 'settings_save': return saveSettings(a.changes);
+      case 'settings_save_model': return saveModel(a.prefs ?? {});
+      case 'models_details':
+        if (MODE === 'offline') return reject("Couldn't reach Ollama. Start Ollama, then try again.");
+        return DETAILS[a.name] ? structuredClone(DETAILS[a.name]) : reject(`Model not found: ${a.name}`);
+      case 'models_loaded':
+        if (MODE === 'offline') return reject("Couldn't reach Ollama. Start Ollama, then try again.");
+        return structuredClone(loadedModels);
+      case 'models_unload':
+        loadedModels = loadedModels.filter((m) => m.name !== a.name);
+        return true;
+      case 'open_external': return null;
+      // ---- S10: the pop-out Monitor window ----
+      case 'monitor_window_status': return { ...popout };
+      case 'monitor_window_open': popout.open = true; return { ...popout };
+      case 'monitor_window_set_on_top': popout.alwaysOnTop = Boolean(a.on); return { ...popout };
+      case 'monitor_window_reset': popout.alwaysOnTop = false; popout.remembered = false; return { ...popout };
+      case 'open_folder': return null; // the core opens Explorer; nothing to show in the preview
+      case 'selftest_mode': return { enabled: false, chat: false, prompt: null, model: null };
+      case 'startup_status': return startupStatus();
+      // S12b (shapes from the contract's "Stage S12b")
+      case 'appearance_profiles': return { builtIn: APP_PROFILES.map((p) => ({ ...p, builtIn: true })) };
+      case 'appearance_profile_preview': { const p = profileOf(a.profile); if (!p) return reject('There is no built-in profile by that name'); const pl = profilePlan(p.settings); return { name: p.name, tip: p.tip ?? '', changes: pl.changes, undo: pl.undo }; }
+      case 'appearance_profile_apply': { const p = profileOf(a.profile); if (!p) return reject('There is no built-in profile by that name'); const pl = profilePlan(p.settings); const saved = saveSettings(pl.apply); return { settings: saved, changes: pl.changes, undo: pl.undo }; }
+      case 'appearance_export': return { path: `C:\\Users\\you\\Documents\\observatory-${a.kind}.json`, folder: 'C:\\Users\\you\\Documents', name: `observatory-${a.kind}.json` };
+      case 'appearance_import': return a.kind === 'theme'
+        ? { kind: 'theme', item: { name: 'Sea glass', base: 'dark', tokens: { '--accent': '#4fd1c5', '--bg': '#0f1a1c' } }, warnings: [] }
+        : { kind: 'profile', item: { name: 'Shared desk', description: 'From a colleague', settings: { theme: 'light', interface: { density: 'compact' } } }, warnings: [] };
+      // ---- S8a: Local AI and the setup ----
+      case 'local_ai_status': return { ...localAi };
+      case 'local_ai_start':
+        if (has('ainone')) return { ...localAi, state: 'not-installed', reason: 'Ollama isn’t installed (or Observatory can’t find it), so Local AI can’t start.' };
+        Object.assign(localAi, { state: 'on', owner: localAi.owner ?? 'observatory', version: '0.12.3', reason: null, note: null });
+        return { ...localAi };
+      case 'local_ai_stop':
+        if (localAi.owner === 'outside') return { ...localAi, note: 'Models were unloaded to free memory. Ollama was started outside Observatory, so it keeps running: to quit it, right-click the Ollama icon in the notification area (beside the clock) and choose Quit Ollama.', unloaded: 1 };
+        Object.assign(localAi, { state: 'off', owner: null, version: null, note: 'Local AI is off: models were unloaded and the Ollama that Observatory started was stopped.' });
+        return { ...localAi };
+      case 'setup_check': return {
+        ollama: { installed: !has('ainone'), path: has('ainone') ? null : 'C:\\Users\\you\\AppData\\Local\\Programs\\Ollama\\ollama.exe', foundBy: has('ainone') ? null : 'install-folder',
+          running: localAi.state === 'on', version: localAi.version, owner: localAi.owner },
+        models: { folder: 'C:\\Users\\you\\.ollama\\models', source: 'default', drive: 'C:', freeBytes: 182e9 },
+        otherApps: ['LM Studio'], canInstallOllama: has('aicaninstall'), installingOllama: Boolean(installDone),
+      };
+      // ---- S8b: installing Ollama, signature checks, updates ----
+      case 'ollama_install': {
+        const ch = a.onProgress;
+        const total = 1.12e9;
+        return new Promise((resolve, rejectInstall) => {
+          installDone = () => resolve({ outcome: 'cancelled', exitCode: null, check: null });
+          let pct = 0;
+          const tick = () => {
+            if (!installDone) return;
+            if (pct <= 100 && !(has('installhalt') && pct >= 60)) {
+              ch?.onmessage?.({ phase: 'downloading', received: total * pct / 100, total });
+              pct += 10;
+              setTimeout(tick, 150);
+              return;
+            }
+            if (has('installhalt')) return;
+            installDone = null;
+            ch?.onmessage?.({ phase: 'checking', received: total, total });
+            if (has('installbad')) {
+              rejectInstall('The downloaded Ollama installer was not run because it is signed by Example Corp, not by Ollama Inc. It was deleted. Try again later, or download Ollama yourself from ollama.com.');
+              return;
+            }
+            ch?.onmessage?.({ phase: 'installing' });
+            setTimeout(() => resolve({ outcome: 'installed', exitCode: 0, check: null }), 600);
+          };
+          tick();
+        });
+      }
+      case 'ollama_install_cancel': {
+        const done = installDone;
+        installDone = null;
+        done?.();
+        return Boolean(done);
+      }
+      case 'local_ai_allow_unsigned':
+        if (a.allow && has('noconfirm')) return reject('Windows couldn’t show the confirmation, so nothing changed.');
+        settings.localAi = { ...settings.localAi, allowUnsigned: Boolean(a.allow) };
+        return clone();
+      case 'updates_status': return updateStatus();
+      case 'updates_check':
+        Object.assign(update, has('updavail') || has('updready') ? {} : { state: 'none' }, { checkedAt: new Date().toISOString() });
+        return updateStatus();
+      case 'updates_download': {
+        if (!update.release) return reject('There is no update to download. Check for updates first.');
+        const ch = a.onProgress;
+        const total = 9.8e6;
+        update.state = 'downloading';
+        return new Promise((resolve) => {
+          let got = 0;
+          updateCancel = () => { Object.assign(update, { state: 'available', received: 0, total: null }); resolve(updateStatus()); };
+          const tick = () => {
+            if (!updateCancel) return;
+            got = Math.min(total, got + total / 8);
+            Object.assign(update, { received: got, total });
+            ch?.onmessage?.({ received: got, total });
+            if (got < total) { setTimeout(tick, 150); return; }
+            updateCancel = null;
+            update.state = 'ready';
+            resolve(updateStatus());
+          };
+          tick();
+        });
+      }
+      case 'updates_cancel': {
+        const done = updateCancel;
+        updateCancel = null;
+        done?.();
+        return Boolean(done);
+      }
+      case 'updates_install':
+        if (update.state !== 'ready') return reject('The update isn’t downloaded yet. Download it first, then restart.');
+        update.state = 'installing';
+        return updateStatus();
+      case 'models_pull': {
+        const total = a.expectedBytes || 5.2e9;
+        const ch = a.onProgress;
+        const steps = [{ status: 'pulling manifest' }, ...[10, 25, 40].map((p) => ({ status: 'pulling abc', completed: total * p / 100, total }))];
+        if (!has('pulling')) steps.push({ status: 'pulling abc', completed: total, total }, { status: 'success' });
+        return new Promise((resolve) => {
+          pullDone = () => resolve({ outcome: 'cancelled', name: a.name });
+          let i = 0;
+          const tick = () => {
+            if (i < steps.length) { ch?.onmessage?.(steps[i]); i += 1; setTimeout(tick, 120); return; }
+            if (!has('pulling')) { pullDone = null; resolve({ outcome: 'completed', name: a.name }); }
+          };
+          tick();
+        });
+      }
+      case 'models_pull_cancel': {
+        const done = pullDone;
+        pullDone = null;
+        done?.();
+        return Boolean(done);
+      }
+      case 'app_info': return { version: '0.2.0', log_dir: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\logs' };
+      case 'log_ui_error': return null;
+      case 'upload_add': return addUpload(a);
+      case 'upload_text': {
+        const u = uploads.get(a.id);
+        return u ? { attachment: u.meta, text: u.text } : reject('Attachment not found');
+      }
+      case 'upload_image': {
+        const u = uploads.get(a.id);
+        if (!u) return reject('Attachment not found');
+        return u.meta.kind === 'image' ? u.bytes.slice().buffer : reject('Only images can be shown');
+      }
+      case 'upload_delete': {
+        const u = uploads.get(a.id);
+        if (!u) return reject('Attachment not found');
+        if (u.sent) return reject('This file is part of a sent message. Delete the chat to remove it.');
+        return uploads.delete(a.id);
+      }
+      case 'chat_rename': {
+        const c = store.get(a.id);
+        if (!c) return reject('That chat no longer exists.');
+        c.title = a.title; c.titleSetByUser = true;
+        return summary(c);
+      }
+      case 'chat_delete': {
+        running.get(a.id)?.cancel();
+        const c = store.get(a.id);
+        if (c) toTrash(c);
+        return store.delete(a.id);
+      }
+      case 'chat_stop': { const r = running.get(a.chatId); r?.cancel(); return Boolean(r); }
+      case 'chat_version_switch': {
+        const c = store.get(a.chatId);
+        if (!c) return reject('That chat no longer exists.');
+        if (running.has(c.id)) return reject('A reply is already being written in this chat');
+        if (c.id === readOnlyId()) return reject(READ_ONLY);
+        const problem = switchVersion(c, a.messageId);
+        if (problem) return reject(problem);
+        return chatReply(c);
+      }
+      case 'chat_send': case 'chat_edit': case 'chat_regenerate': {
+        if (has('reject')) return reject('No such model: qwen3:8b. Pick another model or install it with "ollama pull qwen3:8b".');
+        let c = a.chatId ? store.get(a.chatId) : null;
+        if (a.chatId && !c) return reject('That chat no longer exists.');
+        if (c && running.has(c.id)) return reject('A reply is already being written in this chat.');
+        if (c && c.id === readOnlyId()) return reject(READ_ONLY);
+        if (!c) {
+          const title = a.content.replace(/\s+/g, ' ').trim();
+          c = chat(title.length > 60 ? `${title.slice(0, 57)}...` : title, 0, []);
+          add(c);
+        }
+        c.model = a.model;
+        let userMessage = null;
+        let replacedId = null;
+        if (cmd === 'chat_edit') {
+          // S6a: any of your messages; it and what followed are kept as a version.
+          const i = c.messages.findIndex((m) => m.id === a.messageId);
+          if (i < 0) return reject('That message is no longer in this chat');
+          if (c.messages[i].role !== 'user') return reject('Only your own messages can be edited');
+          replacedId = a.messageId;
+          forkAt(c, i);
+        }
+        if (cmd === 'chat_regenerate') {
+          if (c.messages.at(-1)?.role === 'assistant') {
+            replacedId = c.messages.at(-1).id;
+            forkAt(c, c.messages.length - 1);
+          }
+        } else {
+          userMessage = user(a.content, Date.now());
+          const files = (a.attachments ?? []).map((id) => uploads.get(id)).filter(Boolean);
+          if (files.length) userMessage.attachments = files.map((u) => { u.sent = true; return u.meta; });
+          c.messages.push(userMessage);
+        }
+        c.updatedAt = iso(Date.now());
+        play(c, a.onEvent, { userMessage, replacedId });
+        return null;
+      }
+      // ---- S5: the estimate, compaction and the event log ----
+      case 'chat_estimate': return estimate(a);
+      case 'chat_summarise': {
+        const c = store.get(a.chatId);
+        if (!c) return reject('That chat no longer exists.');
+        const first = c.messages.findIndex((m) => m.id === a.firstId);
+        const last = c.messages.findIndex((m) => m.id === a.lastId);
+        await new Promise((r) => setTimeout(r, has('summarise') ? 30 : 600));
+        return { text: SUMMARY_TEXT, firstId: a.firstId, lastId: a.lastId, firstIndex: first, lastIndex: last, count: last - first + 1,
+          model: a.model, instructions: SUMMARY_INSTRUCTIONS, promptTokens: 912, outputTokens: 96, truncatedReply: false, effective: 8192 };
+      }
+      case 'chat_summary_save': {
+        const c = store.get(a.chatId);
+        if (!c) return reject('That chat no longer exists.');
+        const first = c.messages.findIndex((m) => m.id === a.firstId);
+        const last = c.messages.findIndex((m) => m.id === a.lastId);
+        const ids = c.messages.slice(first, last + 1).map((m) => m.id);
+        c.summaries = [...(c.summaries ?? []), { id: msgId(), firstId: a.firstId, lastId: a.lastId, ids, text: a.text, model: a.model,
+          createdAt: iso(Date.now()), chars: a.text.length }];
+        return { summaries: structuredClone(c.summaries), active: [] };
+      }
+      case 'chat_summary_remove': {
+        const c = store.get(a.chatId);
+        if (!c) return reject('That chat no longer exists.');
+        c.summaries = (c.summaries ?? []).filter((x) => x.id !== a.summaryId);
+        if (!c.summaries.length) delete c.summaries;
+        return { summaries: structuredClone(c.summaries ?? []), active: [] };
+      }
+      case 'diag_events': return { events: EVENTS.filter((e) => !a.since || e.seq > a.since), dropped: 0, capacity: 500 };
+      case 'skills_list': return skillsList();
+      case 'skills_audit': return { entries: structuredClone(auditLog) };
+      case 'skills_switch': return skillsSwitch(a.change ?? {});
+      case 'skills_save': {
+        const k = a.skill;
+        const i = skillFiles.findIndex((s) => s.name === (k.originalName ?? k.name));
+        if (!k.originalName && i >= 0) return reject(`A skill named ${k.name} already exists`);
+        const next = { name: k.name, group: k.group, description: k.description, text: k.body.trim() };
+        if (i >= 0) skillFiles[i] = next; else skillFiles.push(next);
+        auditLog.unshift({ at: iso(Date.now()), kind: 'change', action: i >= 0 ? 'skill edited' : 'skill added', skill: k.name });
+        return { skill: { ...next, tokens: tok(next.text) } };
+      }
+      case 'skills_delete': {
+        const i = skillFiles.findIndex((s) => s.name === a.request?.name);
+        if (i < 0 || a.request.confirm !== a.request.name) return reject('No such skill');
+        skillFiles.splice(i, 1);
+        return { deleted: a.request.name };
+      }
+      case 'skills_core':
+        coreText = a.core?.text ?? '';
+        return { core: coreText ? { text: coreText, tokens: tok(coreText), words: coreText.split(/\s+/).length } : null };
+      case 'dev_folder_add': {
+        const f = (a.folder?.path ?? '').trim().replace(/[\\/]+$/, '');
+        if (!/^[A-Za-z]:\\./.test(f)) return reject('Use a full folder path, like C:\\Users\\you\\projects\\app.');
+        if (!settings.allowedFolders.some((x) => x.toLowerCase() === f.toLowerCase())) settings.allowedFolders.push(f);
+        return { settings: clone(), added: f };
+      }
+      case 'dev_folder_remove':
+        settings.allowedFolders = settings.allowedFolders.filter((x) => x.toLowerCase() !== (a.folder?.path ?? '').toLowerCase());
+        return { settings: clone() };
+      case 'dev_browse': return browse(a.path ?? null);
+      case 'dev_attach': {
+        const name = a.file.path.split('\\').pop();
+        const text = `# ${name}\n\nAttached from an allowed folder.`;
+        return { attachment: keepUpload({ name, bytes: new TextEncoder().encode(text), kind: 'text', mime: 'text/plain', text }) };
+      }
+      case 'dev_pdf_bytes': return new TextEncoder().encode('%PDF-1.7\n').buffer;
+      default: return tools(cmd, a);
+    }
+  }
+
+  // ---- 2d-5: side chat, preview, usage, import --------------------------------------------
+  const SIDE_ANSWER = 'A **borrow** lends a value without moving it: `&s` reads, `&mut s` changes. '
+    + 'In your main chat, `t = s` *moved* the string, so `s` was gone; `t = &s` would have kept both usable.';
+  let sideRun = null;
+  const usageData = () => {
+    const none = has('nochats');
+    const m = (model, replies, chats, pt, ot, ev, tot) => ({ model, replies, counted: replies - (model === 'qwen3:8b' ? 2 : 0),
+      stopped: model === 'qwen3:8b' ? 1 : 0, failed: model === 'qwen3:8b' ? 1 : 0, chats, prompt_tokens: pt, output_tokens: ot, eval_ms: ev,
+      total_ms: tot, load_ms: 1200, prompt_eval_ms: 900, tokens_per_sec: Math.round((ot / (ev / 1000)) * 10) / 10,
+      first_at: iso(now - 40 * DAY), last_at: iso(now - 20 * 60e3) });
+    const models = none ? [] : [m('qwen3:8b', 48, 17, 182_400, 41_230, 1_012_000, 1_388_000), m('llama3.2:3b', 12, 5, 21_300, 6_120, 74_000, 98_000)];
+    const sum = (k) => models.reduce((n, x) => n + x[k], 0);
+    const base = 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory';
+    const isModels = (path) => path.endsWith('models');
+    const f = (path, bytes, files) => ({ path, exists: !none || isModels(path), bytes: none && !isModels(path) ? 0 : bytes, files: none && !isModels(path) ? 0 : files });
+    return {
+      folders: { chats: f(`${base}\\chats`, 3_480_000, 22), uploads: f(`${base}\\uploads`, 41_200_000, 36),
+        logs: f(`${base}\\logs`, 182_000, 3), models: f(settings.modelsFolder || 'C:\\Users\\you\\.ollama\\models', 15_300_000_000, 41) },
+      models_dir_source: settings.modelsFolder ? 'chosen' : 'default', models_dir_default: 'C:\\Users\\you\\.ollama\\models',
+      settings_file: { path: `${base}\\settings.json`, exists: true, bytes: 1_204 },
+      replies: { folder: `${base}\\chats`, chat_files: none ? 0 : 22, damaged_files: none ? 0 : 1, models,
+        totals: { model: '', replies: sum('replies'), counted: sum('counted'), stopped: sum('stopped'), failed: sum('failed'), chats: 22,
+          prompt_tokens: sum('prompt_tokens'), output_tokens: sum('output_tokens'), eval_ms: sum('eval_ms'), total_ms: sum('total_ms'),
+          tokens_per_sec: 43.3 } },
+      measured_at: iso(Date.now() - 18e3), from_cache: true, age_seconds: 18, cache_seconds: 60,
+      side: { since: iso(now - 2 * HOUR), models: none ? [] : [{ model: 'qwen3:8b', replies: 3, prompt_tokens: 5_210, output_tokens: 402, eval_ms: 9_300 }] },
+    };
+  };
+  // ---- S3: the trash, backups and restore ------------------------------------------------
+  const trash = has('trashempty') ? [] : [
+    { id: '0a0a0a0a0a0a0a0a0a0a0a0a', chatId: 'f6f6f6f6f6f6f6f6f6f6f6f6', title: 'Trip to Lisbon: packing list', deletedAt: iso(now - 3 * DAY),
+      daysLeft: 27, messages: 8, uploads: 1, bytes: 48_211 },
+    { id: '0b0b0b0b0b0b0b0b0b0b0b0b', chatId: 'e7e7e7e7e7e7e7e7e7e7e7e7', title: 'Old regex question', deletedAt: iso(now - 28 * DAY),
+      daysLeft: 2, messages: 2, uploads: 0, bytes: 3_904 },
+  ];
+  const BACKUPS = 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\backups';
+  let pendingRestore = has('pending') ? { source: 'D:\\Backups\\Observatory-backup-20261201-090000', createdAt: '2026-12-01T09:00:00.000Z',
+    stagedAt: iso(now - HOUR), files: 64, bytes: 3_210_000 } : null;
+  const counts = { chats: 22, uploads: 9, skills: 4, trash: 2, files: 64, bytes: 3_210_000 };
+  const toTrash = (c) => trash.unshift({ id: chatId(), chatId: c.id, title: c.title, deletedAt: iso(Date.now()), daysLeft: 30,
+    messages: c.messages.length, uploads: 0, bytes: JSON.stringify(c).length });
+  async function safety(cmd, a) {
+    switch (cmd) {
+      case 'backup_status': return { automaticBackups: BACKUPS, pendingRestore, trashDays: 30, emptyConfirm: 'EMPTY TRASH' };
+      case 'backup_create': return { folder: 'D:\\Backups\\Observatory-backup-20261209-143205', name: 'Observatory-backup-20261209-143205',
+        counts, excluded: ['logs', 'exports', 'observatory.lock'], skipped: [], verified: true };
+      case 'restore_check':
+        if (has('restorebad')) return reject('settings.json does not match its checksum: the backup is damaged or was changed after it was made, so it is not used.');
+        return { folder: 'D:\\Backups\\Observatory-backup-20261201-090000', name: 'Observatory-backup-20261201-090000', createdAt: '2026-12-01T09:00:00.000Z',
+          appVersion: '0.2.0', kind: 'manual', counts,
+          stores: [
+            { store: 'chats', backup: 22, here: 24, same: 19, replaced: 2, added: 1, removed: 3 },
+            { store: 'manifest', backup: 1, here: 1, same: 1, replaced: 0, added: 0, removed: 0 },
+            { store: 'settings', backup: 1, here: 1, same: 0, replaced: 1, added: 0, removed: 0 },
+            { store: 'skills', backup: 6, here: 6, same: 6, replaced: 0, added: 0, removed: 0 },
+            { store: 'trash', backup: 4, here: 4, same: 4, replaced: 0, added: 0, removed: 0 },
+            { store: 'uploads', backup: 18, here: 18, same: 18, replaced: 0, added: 0, removed: 0 },
+          ],
+          chats: {
+            replaced: { total: 2, items: [{ id: '3f2a9c1d0b7e4a5f6c8d9e01', title: 'Rust ownership, simply' }, { id: '5b8e7d6c4a3f2e1d0c9b8a72', title: 'Weekly plan' }] },
+            added: { total: 1, items: [{ id: '8c1d2e3f4a5b6c7d8e9f0a13', title: 'Garden layout ideas' }] },
+            removed: { total: 3, items: [{ id: 'a1', title: 'Today’s notes' }, { id: 'a2', title: 'GPU drivers' }, { id: 'a3', title: 'Recipe scaling' }] },
+          },
+          excludedHere: ['logs', 'exports', 'observatory.lock'], keptAside: { total: 2, items: ['chats/my notes.txt', 'uploads/readme.md'] }, manifestSha256: '9f2c'.repeat(16),
+          permissions: { raises: ['Profile for new chats: Chat Only → Coding', 'Workspace folder added: D:\\old\\project'], lowers: ['Ask before each lookup: off → on'] } };
+      case 'restore_stage':
+        if (a?.manifest !== '9f2c'.repeat(16)) return reject('The report shown is not from the last check. Choose Restore from backup… again.');
+        pendingRestore = { source: 'D:\\Backups\\Observatory-backup-20261201-090000', createdAt: '2026-12-01T09:00:00.000Z', stagedAt: iso(Date.now()), files: 64, bytes: 3_210_000 };
+        return pendingRestore;
+      case 'restore_cancel': { const had = Boolean(pendingRestore); pendingRestore = null; return { cancelled: had }; }
+      case 'trash_list': return { items: structuredClone(trash), days: 30, folder: 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory\\trash' };
+      case 'trash_restore': {
+        const i = trash.findIndex((t) => t.id === a.id);
+        if (i < 0) return reject('That chat is no longer in the trash');
+        const [t] = trash.splice(i, 1);
+        return { chatId: t.chatId };
+      }
+      case 'trash_delete': {
+        const i = trash.findIndex((t) => t.id === a.id);
+        if (i < 0) return reject('That chat is no longer in the trash');
+        trash.splice(i, 1);
+        return { deleted: true };
+      }
+      case 'trash_restore_all': { const n = trash.length; trash.length = 0; return { restored: n, refused: [] }; }
+      case 'trash_empty': {
+        if (a.confirm !== 'EMPTY TRASH') return reject('Confirmation text missing');
+        const n = trash.length; trash.length = 0; return { deleted: n };
+      }
+      case 'import_cancel': return false;
+      default: return undefined;
+    }
+  }
+
+  const importReport = (dry) => {
+    const ids = ['3f2a9c1d0b7e4a5f6c8d9e01', '5b8e7d6c4a3f2e1d0c9b8a72', '8c1d2e3f4a5b6c7d8e9f0a13', 'a1b2c3d4e5f6a7b8c9d0e1f2', 'c9d8e7f6a5b4c3d2e1f0a9b8'];
+    const up = ['7e3a1c9b2d4f6e8a0b1c3d5e', '9a8b7c6d5e4f3a2b1c0d9e8f'];
+    const S = 'C:\\Users\\me\\LOCAL\\data';
+    const settings = [
+      { key: 'systemPrompt', label: 'Custom instructions', action: 'import', detail: 'LOCAL: 214 characters · here: none' },
+      { key: 'theme', label: 'Theme', action: 'keep', detail: 'LOCAL: dark · here: light' },
+      { key: 'model', label: 'Default model', action: 'same', detail: 'LOCAL: qwen3:8b · here: qwen3:8b' },
+      { key: 'showReasoning', label: 'Show reasoning', action: 'import', detail: 'LOCAL: on · here: off' },
+      { key: 'perModel', label: 'Settings for qwen3:8b', action: 'import', detail: 'LOCAL: thinking on, 2 options · here: not set' },
+      { key: 'perModel', label: 'Settings for gemma3:12b', action: 'skip', detail: 'LOCAL: num_ctx 900000 is not a value this app accepts' },
+    ];
+    const cancelled = !dry && has('cancelled');
+    const f = (i) => `${ids[i]}.json`;
+    const chats = {
+      folder: `${S}\\chats`, found: true, error: null,
+      new: [{ file: f(0), title: 'Rust ownership, simply' }, { file: f(1), title: 'Weekly plan' }],
+      identical: [{ file: f(4), title: 'GPU drivers', reason: 'Already here: the same messages' }],
+      appended: cancelled ? [] : [{ file: f(2), title: 'Garden layout ideas', messages: 3, into: ids[2], copy: false }],
+      copies: cancelled ? [] : [{ file: f(3), title: 'Recipe scaling', as: 'Recipe scaling (from LOCAL)', id: dry ? null : 'd0d0d0d0d0d0d0d0d0d0d0d0' }],
+      damaged: [{ file: 'b0b0b0b0b0b0b0b0b0b0b0b0.json', reason: 'not valid JSON (line 1, column 1)' }], ignored: ['notes.txt'],
+      notDone: cancelled ? 2 : 0,
+    };
+    chats.imported = [...chats.new, ...chats.appended, ...chats.copies].map((c) => c.file);
+    chats.existing = chats.identical.map((c) => c.file);
+    return {
+      source: S, dry_run: dry, winner: 'observatory', cancelled, backup: dry ? null : 'pre-import-20261209-143205',
+      chats,
+      uploads: { folder: `${S}\\uploads`, found: true, error: null, imported: up, existing: [], copies: cancelled ? [] : [{ id: up[1], as: 'e1e1e1e1e1e1e1e1e1e1e1e1' }],
+        unsent: ['1c2d3e4f5a6b7c8d9e0f1a2b'], damaged: [], ignored: [], bytes: 2_840_000 },
+      settings: cancelled
+        ? { file: `${S}\\settings.json`, found: true, error: null, changes: settings, written: false, skipped: 'The import was cancelled before the settings.' }
+        : { file: `${S}\\settings.json`, found: true, error: null, changes: settings, written: !dry },
+      totals: { imported: chats.imported.length + up.length + (cancelled ? 0 : 1) + (cancelled ? 0 : 3), existing: 1, damaged: 1 },
+    };
+  };
+  async function tools(cmd, a) {
+    switch (cmd) {
+      case 'side_chat_send': {
+        const ch = a.onEvent;
+        const saw = a.mainChatId ? { included: 4, total: 4 } : null;
+        const start = { type: 'start', model: 'qwen3:8b', sawMainChat: saw };
+        let content = '';
+        let stopped = false;
+        const chunks = SIDE_ANSWER.match(/[\s\S]{1,14}/g);
+        let i = 0;
+        const done = () => {
+          sideRun = null;
+          ch.onmessage({ type: 'done', message: { role: 'assistant', content, thinking: '', model: 'qwen3:8b', stopped, error: null,
+            sawMainChat: saw, stats: stopped ? null : { promptTokens: 1210, outputTokens: 62, evalMs: 1400, totalMs: 1900 } } });
+        };
+        const step = () => {
+          if (stopped || i >= chunks.length) return done();
+          if (has('sidemid') && i === Math.floor(chunks.length * 0.55)) return;
+          content += chunks[i];
+          ch.onmessage({ type: 'text_delta', text: chunks[i++] });
+          setTimeout(step, 1);
+        };
+        sideRun = { stop() { stopped = true; step(); } };
+        setTimeout(() => { ch.onmessage(start); step(); }, 1);
+        return start;
+      }
+      case 'side_chat_stop': { const r = sideRun; r?.stop(); return Boolean(r); }
+      case 'preview_create':
+        // Stand-in for the core's http://preview.localhost/<id>: the same sanitised page.
+        return { id: 'f'.repeat(32), url: `data:text/html;charset=utf-8,${encodeURIComponent(a.html)}` };
+      case 'usage_get': return usageData();
+      case 'import_pick_folder': return 'C:\\Apps\\LOCAL\\data';
+      case 'import_preview': return importReport(true);
+      case 'import_run': {
+        const total = 9;
+        a.onEvent?.onmessage?.({ type: 'progress', phase: 'backup', done: 0, total: 1 });
+        for (let i = 1; i <= 6; i += 1) a.onEvent?.onmessage?.({ type: 'progress', phase: 'chats', done: i, total });
+        return importReport(false);
+      }
+      default: {
+        const s = await safety(cmd, a);
+        return s === undefined ? null : s;
+      }
+    }
+  }
+
+
+  // Drives the page like a person would, after it has started.
+  function autoplay() {
+    const later = (ms, fn) => setTimeout(fn, ms);
+    // S8a: open the setup at a step ('setupat=model'), then press or type what the flags ask.
+    const setupAt = FLAGS.find((f) => f.startsWith('setupat='))?.slice('setupat='.length);
+    if (setupAt) later(200, () => window.dispatchEvent(new CustomEvent('observatory:open-setup', { detail: { step: setupAt } })));
+    if (setupAt === 'model' && has('pulling')) later(600, () => document.querySelector('.setup-pull .btn-primary')?.click());
+    if (setupAt === 'model' && has('pullbar')) later(1400, () => document.querySelector('.setup-dialog .setup-head .btn')?.click());
+    if (setupAt === 'model' && has('reopen')) later(2200, () => window.dispatchEvent(new CustomEvent('observatory:open-setup', { detail: { step: 'model' } })));
+    if (setupAt === 'find' && has('paste')) later(600, () => { const i = document.querySelector('.setup-input');
+      if (!i) return;
+      i.value = 'https://huggingface.co/example-org/Qwen_Qwen3-8B-GGUF/blob/main/Qwen_Qwen3-8B-Q5_K_M.gguf';
+      i.dispatchEvent(new Event('input', { bubbles: true })); });
+    // S8b: press Install Ollama for me; open the release notes from the update notice.
+    if (setupAt === 'ollama' && has('aicaninstall') && (has('installhalt') || has('installbad') || has('install'))) later(600, () => document.querySelector('.setup-install .btn-primary')?.click());
+    if (has('updnotes')) later(500, () => document.querySelector('#update-notice .btn-primary')?.click());
+    if (setupAt === 'tour' && has('tour')) later(600, () => [...document.querySelectorAll('.setup-dialog .btn-primary')].find((b) => b.textContent === 'Start the tour')?.click());
+    const first = () => document.querySelector('.chat-item .chat-open');
+    // The list may wait for the sample files ('files'): click once it is there.
+    const openFirst = (tries = 40) => (first() ? first().click() : tries > 0 && later(10, () => openFirst(tries - 1)));
+    if (has('open')) later(40, () => openFirst());
+    if (has('open') && has('over')) later(160, () => { const i = document.querySelector('#chat-input'); i.value = 'And how do lifetimes fit in?';
+      i.dispatchEvent(new Event('input', { bubbles: true })); });
+    if (has('open') && has('summarise')) {
+      later(420, () => document.querySelector('#chat-meter')?.click());
+      later(440, () => [...document.querySelectorAll('.context-dialog .btn')].find((b) => b.textContent.startsWith('Summarise'))?.click());
+      later(460, () => [...document.querySelectorAll('.compact-dialog .btn-primary')].find((b) => !b.hidden)?.click());
+    }
+    if (has('open') && has('edit')) later(120, () => [...document.querySelectorAll('.msg-user .icon-btn[aria-label="Edit"]')].find((b) => !b.hidden)?.click());
+    if (has('open') && has('scroll')) later(160, () => { document.querySelector('#chat-scroll').scrollTop = 0; });
+    if (has('search')) later(40, () => { const s = document.querySelector('#chat-search'); s.value = 'rust';
+      s.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    // S12b: 'profdiff' previews Writer in Settings › Profiles ('sprofiles'); 'editpanel' starts
+    // "Edit appearance" from Settings › Appearance ('sappearance') and opens the Message box panel.
+    if (has('profdiff')) later(300, () => document.querySelector('[aria-label="Preview and apply the profile Writer"]')?.click());
+    if (has('editpanel')) {
+      later(300, () => [...document.querySelectorAll('.btn')].find((b) => b.textContent === 'Edit appearance…')?.click());
+      later(500, () => [...document.querySelectorAll('.ae-area-btn')].find((b) => b.textContent === 'Message box')?.click());
+    }
+    if (has('palette')) {
+      later(40, () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+        const input = document.querySelector('#palette-input');
+        input.value = has('palrust') ? 'rust' : has('palempty') ? '' : 'chat';
+        input.dispatchEvent(new Event('input'));
+      });
+    }
+    if (has('open') && has('linkmenu')) {
+      later(140, () => {
+        const link = document.querySelector('.chat-scroll a.md-link');
+        if (!link) return;
+        const r = link.getBoundingClientRect();
+        link.dispatchEvent(new MouseEvent('contextmenu', { clientX: r.left + 10, clientY: r.bottom + 2, bubbles: true, cancelable: true }));
+      });
+    }
+    const pdfChip = () => document.querySelector('.msg-attachments .att-chip[data-kind="pdf"]');
+    const openPreview = (tries = 60) => (pdfChip() ? pdfChip().click() : tries > 0 && later(5, () => openPreview(tries - 1)));
+    if (has('open') && has('preview')) later(40, () => openPreview());
+    const dropFiles = (type, files) => {
+      const dt = new DataTransfer();
+      for (const f of files) dt.items.add(f);
+      document.querySelector('.chat-main').dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
+    };
+    if (has('drop')) later(60, () => dropFiles('dragenter', [new File(['x'], 'notes.txt', { type: 'text/plain' })]));
+    if (has('attach')) {
+      const png = sampleImage(1280, 860); // drawn while the page starts
+      later(30, async () => {
+        dropFiles('drop', [
+          new File([await png], 'whiteboard.png', { type: 'image/png' }),
+          new File(['%PDF-1.7\n% stand-in bytes\n'], 'Q3 report (final).pdf', { type: 'application/pdf' }),
+          new File(['fn main() {\n    println!("hello");\n}\n'], 'main.rs', { type: '' }),
+          new File([new Uint8Array([0x50, 0x4b, 3, 4, 0, 0, 0xff, 0xfe])], 'holiday photos.zip', { type: 'application/zip' }),
+        ]);
+      });
+    }
+    if (has('side') && has('sideask')) {
+      later(70, () => {
+        const input = document.querySelector('#side-input');
+        input.value = 'What is a borrow, in one line?';
+        input.dispatchEvent(new Event('input'));
+        document.querySelector('#side-send').click();
+      });
+    }
+    if (has('open') && has('htmlprev')) {
+      const btn = () => document.querySelector('.chat-scroll .md-preview');
+      const press = (tries = 60) => (btn() ? btn().click() : tries > 0 && later(10, () => press(tries - 1)));
+      later(60, () => press());
+    }
+    if (has('sdata') && (has('dryrun') || has('imported'))) {
+      const go = (tries = 60) => {
+        const b = [...document.querySelectorAll('#settings-panel-data .btn')].find((x) => x.textContent.startsWith('Check'));
+        if (!b || b.disabled) return tries > 0 && later(10, () => go(tries - 1));
+        b.click();
+        if (has('imported')) {
+          later(10, () => {
+            document.querySelector('#settings-panel-data .btn-primary')?.click();
+            later(10, () => {
+              document.querySelector('dialog[open] .btn-primary')?.click();
+              later(15, () => { const d = document.querySelector('#settings-panel-data .import-files'); if (d) d.open = true; });
+            });
+          });
+        }
+        return true;
+      };
+      later(30, () => go());
+    }
+    if (has('open') && has('tools') && has('sent')) {
+      const eye = () => document.querySelector('.msg-assistant .icon-btn[aria-label="What was sent"]');
+      const openSent = (tries = 60) => (eye() ? eye().click() : tries > 0 && later(5, () => openSent(tries - 1)));
+      later(60, () => openSent());
+    }
+    if (has('picker')) later(80, () => document.querySelector('.perm-chip')?.click());
+    if (has('dev') && has('browse')) {
+      later(60, () => {
+        [...document.querySelectorAll('.dev-bar button')].find((b) => b.textContent === 'Attach from folders')?.click();
+        later(40, () => document.querySelector('.browse-item')?.click());
+      });
+    }
+    if (has('sskills') && has('skilledit')) {
+      const edit = () => [...document.querySelectorAll('.skill-row button')].find((b) => b.textContent === 'Edit');
+      const openEdit = (tries = 60) => (edit() ? edit().click() : tries > 0 && later(5, () => openEdit(tries - 1)));
+      later(60, () => openEdit());
+    }
+    const until = (find, act, tries = 80) => {
+      const t = find();
+      if (t) act(t);
+      else if (tries > 0) later(10, () => until(find, act, tries - 1));
+    };
+    if (has('open') && has('export')) {
+      later(120, () => {
+        const id = document.querySelector('.chat-item.active')?.dataset.id;
+        const b = document.querySelector(`.chat-item[data-id="${id}"] .icon-btn[aria-label^="Export"]`);
+        b?.click();
+        if (has('exported')) later(30, () => document.querySelector('.export-dialog .btn-primary')?.click());
+      });
+    }
+    if (has('open') && has('findbar')) {
+      later(150, () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }));
+        const input = document.querySelector('.find-input');
+        input.value = 'own';
+        input.dispatchEvent(new Event('input'));
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      });
+    }
+    if (has('ask')) {
+      later(25, () => {
+        const input = document.querySelector('#chat-input');
+        input.value = 'What does take() in own.rs do?';
+        input.dispatchEvent(new Event('input'));
+        document.querySelector('#chat-send').click();
+        if (has('allow')) until(() => document.querySelector('.ask-card .btn-primary'), (b) => b.click());
+      });
+    }
+    if (has('open') && has('tools') && has('sent') && has('sentcopy')) {
+      until(() => document.querySelector('.sent-copy .btn'), (b) => b.click());
+    }
+    if (has('sdata') && has('backedup')) {
+      until(() => [...document.querySelectorAll('#settings-panel-data .btn')].find((b) => b.textContent === 'Back up now…'), (b) => b.click());
+    }
+    if (has('sdata') && has('restorechk')) {
+      until(() => [...document.querySelectorAll('#settings-panel-data .btn')].find((b) => b.textContent === 'Restore from backup…'), (b) => b.click());
+    }
+    if (has('sdata') && has('deleteall')) {
+      until(() => [...document.querySelectorAll('#settings-panel-data .btn-danger')].find((b) => b.textContent.startsWith('Delete all')), (b) => {
+        b.click();
+        later(20, () => {
+          const input = document.querySelector('dialog[open] input');
+          input.value = 'DELETE ALL';
+          input.dispatchEvent(new Event('input'));
+        });
+      });
+    }
+    if (has('shortcuts')) {
+      later(60, () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+        const input = document.querySelector('#palette-input');
+        input.value = 'keyboard shortcuts';
+        input.dispatchEvent(new Event('input'));
+        later(10, () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+      });
+    }
+    if (has('unload')) until(() => document.querySelector('#loaded-models .loaded-row .btn'), (b) => b.click());
+    if (has('rename')) later(60, () => document.querySelector('.chat-item .icon-btn[aria-label^="Rename"]')?.click());
+    if (has('delete')) later(60, () => document.querySelector('.chat-item .icon-btn.danger')?.click());
+    if (['send', 'mid', 'think', 'error', 'stop', 'reject'].some(has)) {
+      later(25, () => {
+        const input = document.querySelector('#chat-input');
+        input.value = 'Explain Rust ownership simply, with a tiny example.';
+        input.dispatchEvent(new Event('input'));
+        document.querySelector('#chat-send').click();
+      });
+    }
+  }
+
+  window.__CHAT_MOCK__ = { invoke, Channel, autoplay };
+})();
+
+(() => {
+  const [MODE, ...FLAGS] = (window.__MOCK_MODE__ || 'live').split('+');
+  const GIB = 1024 ** 3, MIB = 1024 ** 2;
+  const SESSION_SECS = 600;
+  try {
+    localStorage.setItem('monitor.windowSecs', FLAGS.includes('15') ? '900' : '300');
+    localStorage.setItem('monitor.fitCharts', JSON.stringify(FLAGS.includes('fit') ? ['chart-cpu', 'chart-ram'] : []));
+  } catch { /* preview only */ }
+  // Deterministic jitter so renders are repeatable.
+  const noise = (a) => Math.sin(a * 12.9898) * 43758.5453 % 1;
+  const pts = (windowSecs, f) => {
+    if (MODE === 'empty') return [];
+    const n = Math.min(windowSecs, SESSION_SECS) * 2;
+    return Array.from({ length: n }, (_, i) => {
+      const age = (n - 1 - i) * 0.5 + 0.2;
+      return [age, (age > 150 && age < 160) ? null : Math.max(0, Math.min(100, f(age)))];
+    });
+  };
+  const gpu = MODE === 'nogpu'
+    ? { state: 'unavailable', reason: 'nvidia-smi was not found. GPU telemetry needs an NVIDIA driver.', name: null, count: 0, source: 'nvidia-smi · NVML query loop (1 s)' }
+    : { state: 'running', reason: null, name: 'Example graphics card', count: 1, utilization_percent: 64, memory_used_bytes: 7420 * MIB,
+        memory_total_bytes: 10240 * MIB, temperature_c: 66.2, power_watts: 241.7, source: 'nvidia-smi · NVML query loop (1 s)' };
+  const sample = () => ({ cpu_percent: 23.4, memory_used_bytes: 16.2 * GIB, memory_total_bytes: 31.9 * GIB, age_ms: 120,
+    cpu_source: 'sysinfo 0.37 · Windows PDH (100 − % Idle Time)', memory_source: 'sysinfo 0.37 · GlobalMemoryStatusEx (total − available)', gpu });
+  const history = (w) => ({ window_secs: w,
+    cpu: pts(w, (a) => 18 + 8 * Math.sin(a / 40) + 10 * noise(a) + (a > 300 && a < 306 ? 55 : 0)),
+    ram: pts(w, (a) => 50.5 + 0.8 * Math.sin(a / 80) + 0.15 * noise(a)),
+    gpu: MODE === 'nogpu' ? [] : pts(w, (a) => a < 90 ? 55 + 30 * Math.abs(Math.sin(a / 5)) + 8 * noise(a) : 3 + 2 * noise(a)),
+    vram: MODE === 'nogpu' ? [] : pts(w, (a) => a < 95 ? 72.5 : 17.6) });
+  window.__TAURI__ = {
+    core: {
+      invoke: async (cmd, args) => cmd === 'telemetry_snapshot' ? sample()
+        : cmd === 'telemetry_history' ? history(args?.windowSecs ?? 300)
+        : window.__CHAT_MOCK__.invoke(cmd, args),
+      Channel: window.__CHAT_MOCK__.Channel,
+    },
+    event: {
+      // S10: the pop-out gets the last reply's speed from the main window ('monitor-speed').
+      listen: async (name, fn) => {
+        if (name === 'monitor-speed' && FLAGS.includes('popout')) {
+          setTimeout(() => fn({ payload: { model: 'qwen3:8b', tokensPerSec: 41.7, live: false, exact: true, at: Date.now() - 90e3 } }), 10);
+        }
+        return () => {};
+      },
+      emitTo: async () => {},
+    },
+    // S12a: the window buttons in the top bar (Windows only; 'linux' hides them as on Linux).
+    window: FLAGS.includes('linux') ? undefined : {
+      getCurrentWindow: () => ({
+        minimize: async () => {}, toggleMaximize: async () => {}, close: async () => {},
+        isMaximized: async () => false, onResized: async () => () => {},
+      }),
+    },
+  };
+  // S10: 'popout' renders the pop-out Monitor window's page (index.html?view=monitor).
+  if (FLAGS.includes('popout')) window.__MOCK_SEARCH__ = '?view=monitor';
+  window.__CHAT_MOCK__.autoplay();
+  // S12a: 'chippanel' opens the Local AI panel from the status chip once it is shown.
+  if (FLAGS.includes('chippanel')) {
+    const open = () => {
+      const chip = document.querySelector('#status-chip');
+      if (chip && !chip.hidden && chip.dataset.state) chip.click(); else setTimeout(open, 50);
+    };
+    setTimeout(open, 50);
+  }
+  if (FLAGS.includes('hover')) {
+    // After the first history render, point at ~38 % across the CPU chart.
+    setTimeout(() => {
+      const svg = document.querySelector('#chart-cpu svg');
+      if (!svg) return;
+      const r = svg.getBoundingClientRect();
+      svg.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + r.width * 0.38, clientY: r.top + 40, bubbles: true }));
+    }, 30);
+  }
+})();

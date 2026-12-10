@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-skills-switch"
+description = "Enables the skills_switch command without any pre-configured scope."
+commands.allow = ["skills_switch"]
+
+[[permission]]
+identifier = "deny-skills-switch"
+description = "Denies the skills_switch command without any pre-configured scope."
+commands.deny = ["skills_switch"]

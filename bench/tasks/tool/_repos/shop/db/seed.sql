@@ -1,0 +1,1 @@
+INSERT INTO orders VALUES ('ORD-1');

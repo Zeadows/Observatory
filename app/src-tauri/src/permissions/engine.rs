@@ -1,0 +1,962 @@
+//! The decision for every tool call ([`evaluate`], pure) and the session state behind it
+//! ([`PermissionEngine`]: each chat's profile, "Allow for this chat" approvals, raise tokens).
+//!
+//! **Evaluation order** (first match wins; the default is deny):
+//! 1. the call's own limits: a known tool not offered in this request, the per-reply lookup
+//!    limit, an unknown tool name → deny;
+//! 2. `load_skill` → allow (text only, allowed in every profile) when it was offered;
+//! 3. a capability with nothing behind it yet (write, execute, network) → deny;
+//! 4. the profile does not grant the capability → deny;
+//! 5. the call reaches outside the workspace folders → deny;
+//! 6. saved rules, strictest first: a matching **deny** rule → deny; a matching **ask** rule →
+//!    ask;
+//! 7. an approval that covers the call: an "Allow for this chat" session approval or a saved
+//!    "always" allow rule → allow;
+//! 8. the profile's own answer for what it grants: **ask** when "Ask before each lookup" is on,
+//!    else **allow**.
+//!
+//! **H2, changes (the Write capability).** Steps 1 to 6 apply as above (the limit is the
+//! reply's change limit). Then: moving, deleting and replacing a whole existing file always
+//! **ask** (rule `alwaysConfirm`), whatever else says; chat approvals and saved allow rules
+//! never cover a change; and the edit approval decides the rest ([`EditApproval`]): "Ask before
+//! each edit" **asks**, "Ask once per task" **allows** in the folders the owner allowed for this
+//! reply and **asks** otherwise, "Allow in the workspace folders" **allows**.
+//!
+//! So deny > ask > allow among rules, an approval can never override a deny or an explicit
+//! ask rule, and nothing outside the profile and the workspace is ever allowed. "Ask before
+//! each lookup" is the profile's fallback (step 8), not a rule, which is why an approval the
+//! owner gave (step 7) answers it.
+//!
+//! **Where the state comes from.** [`PermissionEngine::state_for`] builds a [`PolicyState`]
+//! from the settings read **now** (the profile default, the workspace folders re-checked
+//! against the folder rules, "Ask before each lookup", saved rules) and this session's
+//! choices. The turn calls it right before each tool runs, so a revocation takes effect at the
+//! next call, mid-reply.
+//!
+//! **Profiles are session state** (each chat's choice lives in memory, keyed by chat id; a chat
+//! with no choice uses the default). They are deliberately **not** stored in the chat file: a
+//! chat file can come from an import, a restored backup or a hand edit, and none of those may
+//! ever carry authority. Approvals last for the session too (D17). The default profile is
+//! persisted, as `mode` in `settings.json` (see [`default_profile`]).
+
+use super::confirm::{Confirmation, Confirmer, RaiseAction};
+use super::mode::Mode;
+use super::model::{Capability, Decision, EditApproval, ProfileId, Scope, ToolClass, classify};
+use super::rules::{SavedRule, saved_rules};
+use crate::dev::policy::{Place, resolve_allowed, resolve_place, usable_folders};
+use observatory_chats::Settings;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+/// How long one tool call may run before it is stopped (the searches also stop themselves
+/// after 8 s; a read is bounded by size).
+pub const TOOL_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The settings' persisted default profile (D17 mapping, see the contract doc "Stage S2b"):
+/// LOCAL's `mode` key holds it, `developer` = Coding and anything else = Chat Only (the
+/// default). Read at every use, nothing is rewritten: idempotent by construction.
+pub fn default_profile(settings: &Settings) -> ProfileId {
+    if settings.mode() == "developer" {
+        ProfileId::Coding
+    } else {
+        ProfileId::ChatOnly
+    }
+}
+
+/// `mode` for a default profile. Only available profiles can be stored.
+pub fn mode_for(profile: ProfileId) -> Option<&'static str> {
+    match profile {
+        ProfileId::ChatOnly => Some("chat"),
+        ProfileId::Coding => Some("developer"),
+        ProfileId::ChatWeb | ProfileId::CodingWeb => None,
+    }
+}
+
+/// An "Allow for this chat" approval: bound to the chat, the capability, the scope and the tool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Approval {
+    pub chat: String,
+    pub capability: Capability,
+    pub scope: Scope,
+    pub tool: String,
+}
+
+/// Everything a decision depends on, read fresh for one call.
+#[derive(Clone, Debug, Default)]
+pub struct PolicyState {
+    pub profile: Option<ProfileId>,
+    /// The workspace folders that pass the folder rules right now.
+    pub workspace: Vec<String>,
+    /// "Ask before each lookup".
+    pub ask_first: bool,
+    pub rules: Vec<SavedRule>,
+    /// This chat's session approvals.
+    pub approvals: Vec<Approval>,
+    /// H2: how changes are approved.
+    pub edit_approval: EditApproval,
+    pub mode: Mode,
+}
+
+impl PolicyState {
+    pub fn profile(&self) -> ProfileId {
+        self.profile.unwrap_or(ProfileId::ChatOnly)
+    }
+}
+
+/// Where one call reaches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallScope {
+    /// No scope (`load_skill`).
+    None,
+    /// These workspace folders (one when a path was given, all for a search without one).
+    Folders(Vec<String>),
+    FolderDeletion(Vec<String>),
+    /// Outside every workspace folder, or refused by the folder rules: the reason.
+    Outside(String),
+}
+
+impl CallScope {
+    pub fn folders(&self) -> &[String] {
+        match self {
+            Self::Folders(f) | Self::FolderDeletion(f) => f,
+            _ => &[],
+        }
+    }
+}
+
+/// The scope of a call to `tool` with `args`, against the workspace. Resolved with the same
+/// rule the tools use ([`resolve_allowed`]); the tools check again when they open anything.
+pub fn call_scope(workspace: &[String], tool: &str, args: &Value) -> CallScope {
+    if classify(tool) == Some(ToolClass::Needs(Capability::Write)) {
+        return change_scope(workspace, tool, args);
+    }
+    if tool == crate::dev::commands::NAME {
+        return match crate::dev::commands::working_folder(workspace, args) {
+            Ok(place) => CallScope::Folders(vec![place.root.display().to_string()]),
+            Err(e) => CallScope::Outside(e),
+        };
+    }
+    if classify(tool) != Some(ToolClass::Needs(Capability::Read)) {
+        return CallScope::None;
+    }
+    let path = match args.get("path") {
+        Some(Value::String(s)) => Some(s.trim()),
+        _ => None,
+    };
+    match path {
+        Some(p) if !p.is_empty() && p != "." => match resolve_allowed(workspace, p) {
+            Ok(place) => CallScope::Folders(vec![place.root.display().to_string()]),
+            Err(r) => CallScope::Outside(r.0),
+        },
+        // No path (or "."): the tools use every workspace folder (".": the only one).
+        _ if workspace.is_empty() => CallScope::Outside(
+            "No folders are allowed. The owner can add some in Developer mode.".to_owned(),
+        ),
+        _ => CallScope::Folders(workspace.to_vec()),
+    }
+}
+
+/// H2: the scope of a change: the workspace folder of every path it names (`path`, or `from`
+/// and `to`), resolved with the rule the write tools use (a path may not exist yet). A change
+/// with no path, or any path refused by the folder rules, is outside.
+fn change_scope(workspace: &[String], tool: &str, args: &Value) -> CallScope {
+    let paths: Vec<&str> = ["path", "from", "to"]
+        .iter()
+        .filter_map(|k| args.get(*k).and_then(Value::as_str))
+        .collect();
+    if paths.is_empty() {
+        return CallScope::Outside("No path was given.".to_owned());
+    }
+    let mut roots: Vec<String> = Vec::new();
+    let mut folder_delete = false;
+    for p in paths {
+        let root = match resolve_place(workspace, p) {
+            Ok(Place::Existing(a)) => {
+                folder_delete |= tool == "delete"
+                    && crate::dev::policy::open_allowed(&a).is_ok_and(|item| item.dir);
+                a.root
+            }
+            Ok(Place::New(n)) => n.root,
+            Err(r) => return CallScope::Outside(r.0.replace("never read", "never changed")),
+        };
+        let root = root.display().to_string();
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    if folder_delete {
+        CallScope::FolderDeletion(roots)
+    } else {
+        CallScope::Folders(roots)
+    }
+}
+
+/// The facts of one call that are not policy.
+#[derive(Clone, Debug)]
+pub struct CallFacts<'a> {
+    pub tool: &'a str,
+    /// Offered in the request the model answered.
+    pub offered: bool,
+    pub scope: &'a CallScope,
+    /// Calls of this kind used so far in the reply, and the most allowed: lookups for reads,
+    /// changes for writes (H2).
+    pub lookups_used: usize,
+    pub max_lookups: usize,
+    /// H2: a `write_file` that would replace a whole existing file (always asked about).
+    pub overwrite: bool,
+    /// H2: the folders the owner allowed changes in for the rest of this reply ("Ask once per
+    /// task").
+    pub task_folders: &'a [String],
+}
+
+/// Why a call got its decision: a stable id for the record and plain words for the owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    pub decision: Decision,
+    pub rule: &'static str,
+    pub reason: String,
+    pub capability: Option<Capability>,
+    pub profile: ProfileId,
+    pub scope: Vec<String>,
+}
+
+fn rule_covers(rule: &SavedRule, cap: Capability, tool: &str, folders: &[String]) -> bool {
+    rule.capability == cap
+        && rule.tool == tool
+        && !folders.is_empty()
+        && folders
+            .iter()
+            .all(|f| rule.scope.covers(&Scope::folder(f.as_str())))
+}
+
+/// The decision for one call (see the module docs for the order). Pure: no disk, no clock.
+pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
+    let profile = state.profile();
+    let class = classify(call.tool);
+    let folders = call.scope.folders().to_vec();
+    let verdict = |decision, rule, reason: String, capability| Verdict {
+        decision,
+        rule,
+        reason,
+        capability,
+        profile,
+        scope: folders.clone(),
+    };
+    let capability = match class {
+        Some(ToolClass::Needs(c)) => Some(c),
+        _ => None,
+    };
+    // 1. The call's own limits (security review 2026-12-09), checked before anything else.
+    if class.is_some() && !call.offered {
+        return verdict(
+            Decision::Deny,
+            "notOffered",
+            "not offered in this request".to_owned(),
+            capability,
+        );
+    }
+    if class != Some(ToolClass::Skill) && call.lookups_used >= call.max_lookups {
+        let what = match capability {
+            Some(Capability::Write) => "changes",
+            Some(Capability::Execute) => "commands",
+            _ => "lookups",
+        };
+        return verdict(
+            Decision::Deny,
+            "limit",
+            format!(
+                "the limit of {} {what} per reply was reached",
+                call.max_lookups
+            ),
+            capability,
+        );
+    }
+    let Some(class) = class else {
+        return verdict(
+            Decision::Deny,
+            "unknownTool",
+            "Observatory has no tool with this name".to_owned(),
+            None,
+        );
+    };
+    // 2. Skills are text.
+    let ToolClass::Needs(cap) = class else {
+        return verdict(
+            Decision::Allow,
+            "skill",
+            "load_skill returns a turned-on skill's text; every profile allows it".to_owned(),
+            None,
+        );
+    };
+    // 3. Nothing behind it yet.
+    if let Err(why) = cap.available() {
+        return verdict(Decision::Deny, "unavailable", why.to_owned(), Some(cap));
+    }
+    // 4. The profile.
+    if !profile.grants_capability(cap) {
+        return verdict(
+            Decision::Deny,
+            "profile",
+            format!("{} does not let the model {}", profile.label(), cap.label()),
+            Some(cap),
+        );
+    }
+    // 5. The workspace.
+    if let CallScope::Outside(why) = call.scope {
+        return verdict(Decision::Deny, "outsideWorkspace", why.clone(), Some(cap));
+    }
+    if folders.is_empty() {
+        return verdict(
+            Decision::Deny,
+            "outsideWorkspace",
+            "no workspace folder applies".to_owned(),
+            Some(cap),
+        );
+    }
+    // 6. Saved deny, then ask rules. A deny rule touching any folder of the call wins.
+    let touches = |r: &SavedRule| {
+        r.capability == cap
+            && r.tool == call.tool
+            && folders.iter().any(|f| {
+                let s = Scope::folder(f.as_str());
+                r.scope.covers(&s) || s.covers(&r.scope)
+            })
+    };
+    if let Some(r) = state
+        .rules
+        .iter()
+        .find(|r| r.effect == Decision::Deny && touches(r))
+    {
+        return verdict(
+            Decision::Deny,
+            "savedDeny",
+            format!("a saved rule denies {} in {}", r.tool, r.scope.text()),
+            Some(cap),
+        );
+    }
+    if state.mode == Mode::Plan && cap == Capability::Write {
+        return verdict(
+            Decision::Deny,
+            "planReadOnly",
+            "Plan mode does not change files.".into(),
+            Some(cap),
+        );
+    }
+    if let Some(r) = state
+        .rules
+        .iter()
+        .find(|r| r.effect == Decision::Ask && touches(r))
+    {
+        return verdict(
+            Decision::Ask,
+            "savedAsk",
+            format!("a saved rule asks before {} in {}", r.tool, r.scope.text()),
+            Some(cap),
+        );
+    }
+    // H2: changes are decided by the edit approval alone (after the deny and ask rules).
+    if cap == Capability::Write {
+        return change_verdict(state, call, &folders, verdict);
+    }
+    if cap == Capability::Execute {
+        return verdict(
+            Decision::Ask,
+            "askCommand",
+            "Commands require approval.".into(),
+            Some(cap),
+        );
+    }
+    // 7. Approvals.
+    let approved = state.approvals.iter().find(|a| {
+        a.capability == cap
+            && a.tool == call.tool
+            && folders
+                .iter()
+                .all(|f| a.scope.covers(&Scope::folder(f.as_str())))
+    });
+    if approved.is_some() {
+        return verdict(
+            Decision::Allow,
+            "chatApproval",
+            format!("you allowed {} for this chat", call.tool),
+            Some(cap),
+        );
+    }
+    if let Some(r) = state
+        .rules
+        .iter()
+        .find(|r| r.effect == Decision::Allow && rule_covers(r, cap, call.tool, &folders))
+    {
+        return verdict(
+            Decision::Allow,
+            "savedAllow",
+            format!("you always allow {} in {}", r.tool, r.scope.text()),
+            Some(cap),
+        );
+    }
+    // 8. The profile's own answer.
+    if state.ask_first {
+        return verdict(
+            Decision::Ask,
+            "askFirst",
+            "Ask before each lookup is on".to_owned(),
+            Some(cap),
+        );
+    }
+    verdict(
+        Decision::Allow,
+        "profile",
+        format!(
+            "{} lets the model {} in the workspace",
+            profile.label(),
+            cap.label()
+        ),
+        Some(cap),
+    )
+}
+
+/// Apply command-specific rules after resolving the launcher and checking the floor.
+pub fn command_verdict(
+    mut verdict: Verdict,
+    plan: &crate::dev::commands::Plan,
+    settings: &Settings,
+    mode: Mode,
+) -> Verdict {
+    if verdict.decision == Decision::Deny {
+        return verdict;
+    }
+    let (decision, rule, reason) = if mode == Mode::Plan {
+        if verdict.rule != "savedAsk" && plan.readonly_git() {
+            (
+                Decision::Allow,
+                "safeGit",
+                "Plan allows this restricted read-only Git command.",
+            )
+        } else {
+            (
+                Decision::Deny,
+                "planReadOnly",
+                "Plan allows structured reads and restricted Git commands in checked repositories with plain, single-link files.",
+            )
+        }
+    } else if verdict.rule == "savedAsk" {
+        return verdict;
+    } else if mode == Mode::Bypass {
+        (
+            Decision::Allow,
+            "bypass",
+            "Bypass allows this command after safety checks.",
+        )
+    } else if plan.requires_approval() {
+        (
+            Decision::Ask,
+            "inlineApproval",
+            "Inline code or a shell needs approval for this call.",
+        )
+    } else if mode == Mode::Auto && plan.auto_ask() {
+        (
+            Decision::Ask,
+            "autoAsk",
+            "Auto asks before installs, transfers, and potentially broad changes.",
+        )
+    } else if mode == Mode::Auto && plan.readonly_git() {
+        (
+            Decision::Allow,
+            "safeGit",
+            "Auto allows this restricted read-only Git command.",
+        )
+    } else if mode == Mode::Auto
+        && let Some((runner, project)) = plan.project_check()
+    {
+        if super::mode::project_is_trusted(settings, runner, &project) {
+            (
+                Decision::Allow,
+                "trustedProject",
+                "Auto allows this test or build in a project you trust.",
+            )
+        } else {
+            (
+                Decision::Ask,
+                "trustProject",
+                "Trust this project to run its tests and builds?",
+            )
+        }
+    } else if crate::dev::commands::rules(settings)
+        .iter()
+        .any(|r| r.matches(plan))
+    {
+        (
+            Decision::Allow,
+            "commandAllowList",
+            "The project command allow-list covers this program and argument prefix.",
+        )
+    } else if mode == Mode::Auto {
+        (
+            Decision::Ask,
+            "autoAsk",
+            "Auto asks because no automatic rule covers this command.",
+        )
+    } else {
+        return verdict;
+    };
+    verdict.decision = decision;
+    verdict.rule = rule;
+    verdict.reason = reason.into();
+    verdict
+}
+
+/// Apply the Auto file-count threshold once the move planner has checked the subtree.
+pub fn planned_change_verdict(mut verdict: Verdict, mode: Mode, broad_move: bool) -> Verdict {
+    if verdict.decision == Decision::Allow && mode == Mode::Auto && broad_move {
+        verdict.decision = Decision::Ask;
+        verdict.rule = "autoBroadMove";
+        verdict.reason =
+            "Auto asks before moving more than 20 files or a folder with an uncertain file count."
+                .into();
+    }
+    verdict
+}
+
+/// H2: the decision for a change, after steps 1 to 6.
+fn change_verdict(
+    state: &PolicyState,
+    call: &CallFacts,
+    folders: &[String],
+    verdict: impl Fn(Decision, &'static str, String, Option<Capability>) -> Verdict,
+) -> Verdict {
+    let cap = Some(Capability::Write);
+    if state.mode == Mode::Auto && matches!(call.scope, CallScope::FolderDeletion(_)) {
+        return verdict(
+            Decision::Ask,
+            "autoFolderDelete",
+            "Auto asks before deleting a folder.".into(),
+            cap,
+        );
+    }
+    if matches!(state.mode, Mode::AcceptEdits | Mode::Auto | Mode::Bypass) {
+        return verdict(
+            Decision::Allow,
+            "modeEdit",
+            format!(
+                "{} allows a checkpointed change within the workspace.",
+                state.mode.label()
+            ),
+            cap,
+        );
+    }
+    if crate::dev::edits::always_confirmed(call.tool) || call.overwrite {
+        return verdict(
+            Decision::Ask,
+            "alwaysConfirm",
+            if call.overwrite {
+                "replacing a whole existing file is always confirmed".to_owned()
+            } else {
+                format!("{} is always confirmed", call.tool)
+            },
+            cap,
+        );
+    }
+    match state.edit_approval {
+        EditApproval::AllowInFolder => verdict(
+            Decision::Allow,
+            "editsAllowed",
+            "Allow in the workspace folders is on".to_owned(),
+            cap,
+        ),
+        EditApproval::OncePerTask
+            if folders.iter().all(|f| {
+                call.task_folders
+                    .iter()
+                    .any(|t| Scope::folder(t.as_str()).covers(&Scope::folder(f.as_str())))
+            }) =>
+        {
+            verdict(
+                Decision::Allow,
+                "taskApproval",
+                "you allowed changes for this reply".to_owned(),
+                cap,
+            )
+        }
+        EditApproval::OncePerTask => verdict(
+            Decision::Ask,
+            "askOnce",
+            "Ask once per task: the first change of this reply in this folder".to_owned(),
+            cap,
+        ),
+        EditApproval::AskEach => verdict(
+            Decision::Ask,
+            "askEachEdit",
+            "Ask before each edit is on".to_owned(),
+            cap,
+        ),
+    }
+}
+
+/// The engine's session state.
+#[derive(Default)]
+struct Session {
+    /// Each chat's own profile (chat id → profile). Chats not listed use the default.
+    chats: HashMap<String, ProfileId>,
+    /// The profile chosen for the next new chat (before it has an id).
+    next_chat: Option<ProfileId>,
+    next_mode: Option<Mode>,
+    bypass: std::collections::HashSet<String>,
+    approvals: Vec<Approval>,
+    /// Issued raise tokens: id → the action binding they were issued for.
+    tokens: HashMap<u64, String>,
+}
+
+/// A confirmation that the owner approved exactly one [`RaiseAction`]. Made only by
+/// [`PermissionEngine::request_raise`] after the native dialog said yes; consumed by
+/// [`PermissionEngine::redeem`]. Not `Clone`, no public fields.
+#[derive(Debug)]
+pub struct RaiseToken {
+    id: u64,
+    binding: String,
+}
+
+#[cfg(test)]
+impl RaiseToken {
+    /// The same id and binding again, as someone replaying a captured token would hold.
+    pub fn copy_for_tests(&self) -> Self {
+        Self {
+            id: self.id,
+            binding: self.binding.clone(),
+        }
+    }
+}
+
+/// The single authority for tool permissions. One per app, shared by the chat service and the
+/// permission commands.
+pub struct PermissionEngine {
+    session: Mutex<Session>,
+    confirmer: Arc<dyn Confirmer>,
+    next_token: AtomicU64,
+    /// Held while a confirmation is open: one dialog at a time, others refused, never queued.
+    dialog: Mutex<()>,
+}
+
+/// What the page is told when a raise was not confirmed.
+pub const NOT_CONFIRMED: &str = "Not changed: you did not confirm it.";
+
+/// What the page is told when a confirmation is already open.
+pub const DIALOG_BUSY: &str =
+    "Another confirmation window is already open. Answer it first; nothing was changed.";
+
+impl PermissionEngine {
+    pub fn new(confirmer: Arc<dyn Confirmer>) -> Self {
+        Self {
+            session: Mutex::default(),
+            confirmer,
+            next_token: AtomicU64::new(1),
+            dialog: Mutex::new(()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Session> {
+        self.session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    // ---- profiles -------------------------------------------------------------------------
+
+    /// The profile a chat uses (`None` = the next new chat) and where it comes from.
+    pub fn profile_for(
+        &self,
+        chat: Option<&str>,
+        settings: &Settings,
+    ) -> (ProfileId, &'static str) {
+        let s = self.lock();
+        let own = match chat {
+            Some(id) => s.chats.get(id).copied(),
+            None => s.next_chat,
+        };
+        match own {
+            Some(p) => (p, "chat"),
+            None => (default_profile(settings), "default"),
+        }
+    }
+
+    pub fn mode_for(&self, chat: Option<&str>, settings: &Settings) -> Mode {
+        let session = self.lock();
+        match chat {
+            Some(id) if session.bypass.contains(id) => Mode::Bypass,
+            Some(id) => Mode::for_chat(settings, id),
+            None => session
+                .next_mode
+                .unwrap_or_else(|| Mode::default_for(settings)),
+        }
+    }
+
+    pub(super) fn mode_is_overridden(&self, chat: Option<&str>, settings: &Settings) -> bool {
+        let session = self.lock();
+        match chat {
+            Some(id) => session.bypass.contains(id) || Mode::chat_override(settings, id).is_some(),
+            None => session.next_mode.is_some(),
+        }
+    }
+
+    pub(super) fn apply_mode(&self, chat: Option<&str>, mode: Option<Mode>) {
+        let mut session = self.lock();
+        match chat {
+            Some(id) if mode == Some(Mode::Bypass) => {
+                session.bypass.insert(id.to_owned());
+            }
+            Some(id) => {
+                session.bypass.remove(id);
+            }
+            None => session.next_mode = mode,
+        }
+    }
+
+    pub fn take_next_mode(&self) -> Option<Mode> {
+        self.lock().next_mode.take()
+    }
+
+    pub fn adopt_mode(
+        &self,
+        store: &observatory_chats::SettingsStore,
+        id: &str,
+    ) -> Result<(), String> {
+        if let Some(mode) = self.take_next_mode() {
+            store
+                .update(|s| mode.save_chat(s, id))
+                .map_err(|e| e.to_string())?;
+            self.apply_mode(Some(id), Some(mode));
+        }
+        Ok(())
+    }
+
+    /// The state a decision for `chat` uses, from `settings` as read now. Without settings
+    /// (the file could not be read) everything is denied.
+    pub fn state_for(&self, chat: Option<&str>, settings: Option<&Settings>) -> PolicyState {
+        let Some(settings) = settings else {
+            return PolicyState::default();
+        };
+        let (profile, _) = self.profile_for(chat, settings);
+        let stored: Vec<String> = settings
+            .allowed_folders()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let approvals = match chat {
+            Some(id) => self
+                .lock()
+                .approvals
+                .iter()
+                .filter(|a| a.chat == id)
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        };
+        PolicyState {
+            profile: Some(profile),
+            workspace: usable_folders(&stored),
+            ask_first: settings.ask_before_lookup(),
+            rules: saved_rules(settings),
+            approvals,
+            mode: self.mode_for(chat, settings),
+            edit_approval: match EditApproval::from_settings(settings) {
+                EditApproval::OncePerTask => EditApproval::OncePerTask,
+                _ => EditApproval::AskEach,
+            },
+        }
+    }
+
+    /// Sets a chat's own profile (`None` = the next new chat). The caller has checked that it
+    /// is a lowering, or redeemed a raise token for it.
+    fn set_profile(&self, chat: Option<&str>, profile: ProfileId) {
+        let mut s = self.lock();
+        match chat {
+            Some(id) => {
+                s.chats.insert(id.to_owned(), profile);
+            }
+            None => s.next_chat = Some(profile),
+        }
+    }
+
+    /// Sets a profile that grants nothing more than the current one. Err for a raise.
+    pub fn lower_profile(
+        &self,
+        chat: Option<&str>,
+        to: ProfileId,
+        settings: &Settings,
+    ) -> Result<(), String> {
+        let (now, _) = self.profile_for(chat, settings);
+        if now.is_raise_to(to) {
+            return Err(format!(
+                "{} grants more than {}, so it needs your confirmation.",
+                to.label(),
+                now.label()
+            ));
+        }
+        self.set_profile(chat, to);
+        Ok(())
+    }
+
+    /// Applies a raised profile after its token was redeemed.
+    pub fn apply_raised_profile(&self, chat: Option<&str>, to: ProfileId) {
+        self.set_profile(chat, to);
+    }
+
+    /// The new chat `id` takes the profile chosen for "the next new chat", if any.
+    pub fn adopt_next_chat(&self, id: &str) {
+        let mut s = self.lock();
+        if let Some(p) = s.next_chat.take() {
+            s.chats.insert(id.to_owned(), p);
+        }
+    }
+
+    /// A deleted chat's profile and approvals go with it.
+    pub fn forget_chat(&self, id: &str) {
+        let mut s = self.lock();
+        s.chats.remove(id);
+        s.bypass.remove(id);
+        s.approvals.retain(|a| a.chat != id);
+    }
+
+    /// Every chat was deleted.
+    pub fn forget_all_chats(&self) {
+        let mut s = self.lock();
+        s.chats.clear();
+        s.bypass.clear();
+        s.approvals.clear();
+    }
+
+    // ---- approvals ------------------------------------------------------------------------
+
+    /// "Allow for this chat": the ask card's answer, for this session. One approval per
+    /// folder, so it never covers a folder the call did not touch.
+    pub fn approve_for_chat(
+        &self,
+        chat: &str,
+        capability: Capability,
+        tool: &str,
+        folders: &[String],
+    ) {
+        let mut s = self.lock();
+        for f in folders {
+            let a = Approval {
+                chat: chat.to_owned(),
+                capability,
+                scope: Scope::folder(f.as_str()),
+                tool: tool.to_owned(),
+            };
+            if !s.approvals.contains(&a) {
+                s.approvals.push(a);
+            }
+        }
+    }
+
+    /// Removes this chat's session approvals (the page's "Forget for this chat").
+    pub fn clear_approvals(&self, chat: &str) -> usize {
+        let mut s = self.lock();
+        let before = s.approvals.len();
+        s.approvals.retain(|a| a.chat != chat);
+        before - s.approvals.len()
+    }
+
+    pub fn approvals_for(&self, chat: &str) -> Vec<Approval> {
+        self.lock()
+            .approvals
+            .iter()
+            .filter(|a| a.chat == chat)
+            .cloned()
+            .collect()
+    }
+
+    // ---- raising --------------------------------------------------------------------------
+
+    /// Why raising is impossible right now (no native dialog), or `None`.
+    pub fn confirm_note(&self) -> Option<&'static str> {
+        self.confirmer.unavailable()
+    }
+
+    /// Shows the native confirmation for `action`; on yes, issues a one-time token bound to it.
+    pub fn request_raise(&self, action: &RaiseAction) -> Result<RaiseToken, String> {
+        // One confirmation at a time. A second request while one is open is refused at once
+        // (never queued, so no dialog appears later for a request the owner has forgotten).
+        let _open = match self.dialog.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return Err(DIALOG_BUSY.to_owned()),
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        };
+        match self.confirmer.confirm(&action.prompt()) {
+            Confirmation::Confirmed => {
+                let id = self.next_token.fetch_add(1, Ordering::SeqCst);
+                let binding = action.binding();
+                self.lock().tokens.insert(id, binding.clone());
+                Ok(RaiseToken { id, binding })
+            }
+            Confirmation::Declined => Err(NOT_CONFIRMED.to_owned()),
+            Confirmation::Unavailable(why) => Err(why),
+        }
+    }
+
+    /// Consumes `token` for `action`. Err when it was issued for another action or was used.
+    pub fn redeem(&self, token: RaiseToken, action: &RaiseAction) -> Result<(), String> {
+        let issued = self.lock().tokens.remove(&token.id);
+        match issued {
+            Some(binding) if binding == token.binding && binding == action.binding() => Ok(()),
+            Some(_) => Err(
+                "That confirmation was for a different change, so nothing was changed.".to_owned(),
+            ),
+            None => Err("That confirmation was already used, so nothing was changed.".to_owned()),
+        }
+    }
+
+    /// The whole raise: confirm natively, redeem the token for the same action, then apply.
+    pub fn raise<T>(
+        &self,
+        action: &RaiseAction,
+        apply: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let token = self.request_raise(action)?;
+        self.redeem(token, action)?;
+        apply()
+    }
+}
+
+/// The profiles for the page: each with its words, what it grants and whether it can be
+/// chosen (with the reason when not).
+pub fn profiles_json() -> Value {
+    Value::Array(
+        super::model::ALL_PROFILES
+            .into_iter()
+            .map(|p| {
+                let available = p.available();
+                json!({
+                    "id": p.id(),
+                    "label": p.label(),
+                    "summary": p.summary(),
+                    "grants": p.grants().iter().map(|c| c.id()).collect::<Vec<_>>(),
+                    "available": available.is_ok(),
+                    "reason": available.err(),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// One decision as stored in the request record (no file contents: the tool, the rule, the
+/// scope folders and the limits).
+pub fn verdict_json(v: &Verdict, extra: &[(&str, Value)]) -> Value {
+    let mut o = serde_json::Map::new();
+    o.insert("decision".into(), Value::from(v.decision.id()));
+    o.insert("rule".into(), Value::from(v.rule));
+    o.insert("reason".into(), Value::from(v.reason.clone()));
+    o.insert("profile".into(), Value::from(v.profile.id()));
+    o.insert(
+        "capability".into(),
+        v.capability.map_or(Value::Null, |c| Value::from(c.id())),
+    );
+    o.insert("scope".into(), json!(v.scope));
+    for (k, val) in extra {
+        o.insert((*k).into(), val.clone());
+    }
+    Value::Object(o)
+}

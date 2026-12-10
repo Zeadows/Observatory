@@ -1,0 +1,15 @@
+# A virtual workspace: the repository root is not a crate. The original egui app that used to
+# be the root crate was retired on 2026-12-09 (docs/architecture/2026-12-09-egui-retirement.md);
+# it is kept on the branches `master` and `telemetry-stages-0-3` and at the tag
+# `rollback/pre-egui-removal`. Build the app with `-p observatory-app`.
+[workspace]
+members = ["crates/observatory-core", "crates/observatory-ollama", "crates/observatory-chats", "app/src-tauri"]
+resolver = "3"
+
+# The one place the version is written (D7). Every crate inherits it, and tauri.conf.json has
+# no version, so the installer uses observatory-app's. A test in the app crate checks that.
+[workspace.package]
+version = "0.3.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["zead"]

@@ -1,0 +1,44 @@
+Prism for Observatory (S11): colouring code blocks in replies (app/ui/js/chat/prismworker.js).
+
+Package   prismjs 1.30.0 (MIT, Lea Verou and contributors; LICENSE here)
+Source    https://registry.npmjs.org/prismjs/-/prismjs-1.30.0.tgz
+Integrity sha512-DEvV2ZF2r2/63V+tK8hQvrR2ZGn10srHbXviTlcv7Kpzw8jWiNTqbVgjO3IY8RxrrOUF8VPMQQFysYYYv0YZxw==
+          (the registry's dist.integrity; the downloaded tarball matched it on 2026-12-10)
+Advisories GitHub advisories for prismjs checked 2026-12-10: the newest, GHSA-x7hr-w5r2-h6wg
+          (CVE-2024-53382, DOM clobbering in prism-autoloader), is fixed in 1.30.0; all older ones
+          (GHSA-3949-f494-cm99, GHSA-hqhp-5p83-hx96, GHSA-gj77-59wh-66hg, GHSA-h4hr-7fg3-h35w,
+          GHSA-wvhm-4hhf-97x9) are fixed earlier. None is open for 1.30.0. 1.30.0 is the latest
+          release (2025-03-10).
+
+Taken from the package, unchanged: components/prism-core.min.js and the grammar files below
+(markup-templating is needed by php); LICENSE. No plugins (no autoloader), no themes.
+
+SHA-256 of every shipped file (app/ui/tests/richtext.test.js checks them, and that nothing else
+is in this folder):
+2b947f0901a7ffcf08a89957da9783c0e9c6e72cb6ce8e959f501ab5409e4d2b  LICENSE
+6260814110e5182f2956e3bd257429548d9dbf2a9b66a63719b26cf9fac966a7  prism-bash.min.js
+9e05cf21207bff46afbf80cb8f43bb58bc4a4a87b68f28bc0470342f69345209  prism-c.min.js
+c76ba4e240932bdc75546be30e550f5ba5e13815ff71511c76e9e27ac3072444  prism-clike.min.js
+6caad316dd991f24f8004e0b9c19c055cb5829ff65e973fbee406f96d81b8e7e  prism-core.min.js
+12077d9ea67882c149066e94843a6ede9036994b3724bfc45b31d97619328e14  prism-cpp.min.js
+f4eca14394e584a4a3a747fe6dc0a93ddbc657880f7dbac3f8d119ccb206107e  prism-csharp.min.js
+8c9760dba7f26ea842016919544dd9b73a78a36d5b07a1e9842c333ed18ab6ae  prism-css.min.js
+f16816fb2242a84c6ff6715a48c6d0a3e469e3250912cb9f1b755ca537d02f48  prism-diff.min.js
+1225b4afb593126d4082da5fd2b131aede39831c2b2a62d6b07ea025acd2bf3f  prism-go.min.js
+cf1b61f4a67f0101005c5133e22113e2f3a74f1c7917034e084df688f1735381  prism-ini.min.js
+4c2dc81dfc9efa51e38a7573938065288c63c64850f01a32f8a7b20a3e24c5a7  prism-java.min.js
+0345ea83e12b7b974e953c79a64dea35a40308309449db70b82020fb688ac321  prism-javascript.min.js
+956d86baa5ae7ec4106758f354ac2d140bdcd7fc103dece02f73ed12b8d663e4  prism-json.min.js
+f6ca280a77564667cc1006e59e31e338b01eee0ef840ae02a9bd5a0fc5ea4553  prism-lua.min.js
+9f1166a087d9a9ffb3a833f2bccbe00920b55b41ade02a0b3054b7ab5fbc70ea  prism-markdown.min.js
+f30f032fbe9ae45fcc0fe93e7e930906ee70c3eebeb7e35a5e96ed09caf1b730  prism-markup-templating.min.js
+879fc9d256c352d980e053857fa707330853b8bfb67ce284ea661a24dec5756e  prism-markup.min.js
+9ec5c5a78996db36f16d000b81e3f1cd27ac4edb3e1fc0ff6fe5aba9f9c7b377  prism-php.min.js
+1ed401e08fc42847849774f9c9e171545ead0e0495958ea050aa9188db6c9849  prism-powershell.min.js
+ed4385685bcf2d4935c8dbbab4bde16603da1329e092d2bf36c3dadd67e9a85c  prism-python.min.js
+2511dcef4c4c79f8be63fcdcd56af9be91406a5ed192065da3713ab45bdb97b2  prism-ruby.min.js
+8ca261bb964333c717703059de8ff81e80a75d52c637913ef6f982da1ee82acb  prism-rust.min.js
+3fc5f8ce69950ec73adc972f061df42aaea78faa4864709134ea2adc083f3a33  prism-sql.min.js
+bc71428fec2670d59cda5ad3359615c91892f914f526cf6bfe316fc2ad55aff2  prism-toml.min.js
+852f5513bb9ca9db247f86ecfce74acc91c541749d34929157240518fef8152a  prism-typescript.min.js
+719c8e8b8c344dc9de510c729f65ba840b1502a0a8e7e25e2ad19ee715f65c02  prism-yaml.min.js

@@ -1,0 +1,175 @@
+{
+  "version": 1,
+  "id": "5a4db0c05a4db0c05a4db0c0",
+  "title": "Sandbox test chat (synthetic)",
+  "titleSetByUser": false,
+  "model": "qwen3:8b",
+  "createdAt": "2026-12-01T09:00:00.000Z",
+  "updatedAt": "2026-12-01T09:01:00.000Z",
+  "messages": [
+    {
+      "id": "1000000000000001",
+      "role": "user",
+      "content": "What is Rust?",
+      "createdAt": "2026-12-01T09:00:00.000Z"
+    },
+    {
+      "id": "1000000000000002",
+      "role": "assistant",
+      "content": "A systems programming language.",
+      "thinking": "",
+      "model": "qwen3:8b",
+      "think": false,
+      "createdAt": "2026-12-01T09:00:01.000Z",
+      "stopped": false,
+      "error": null,
+      "stats": {
+        "promptTokens": 30,
+        "outputTokens": 9,
+        "totalMs": 300,
+        "contextLimit": 8192
+      },
+      "request": {
+        "contextLimit": 8192,
+        "extra": [],
+        "messages": [
+          {
+            "chars": 13,
+            "id": "1000000000000001",
+            "role": "user",
+            "same": true
+          }
+        ],
+        "mode": "chat",
+        "model": "qwen3:8b",
+        "options": {
+          "num_ctx": 8192
+        },
+        "rounds": [
+          {
+            "doneReason": "stop",
+            "evalMs": 120,
+            "extraMessages": 0,
+            "finish": "completed",
+            "firstTokenMs": 80,
+            "loadMs": 10,
+            "ms": 300,
+            "ollamaTotalMs": 290,
+            "outputTokens": 9,
+            "promptEvalMs": 40,
+            "promptTokens": 30,
+            "results": [],
+            "toolCalls": [],
+            "toolsOffered": []
+          }
+        ],
+        "slash": null,
+        "startedAt": "2026-12-01T09:00:00.100Z",
+        "system": {
+          "chars": 16,
+          "note": null,
+          "parts": [
+            {
+              "chars": 16,
+              "label": "Custom instructions"
+            }
+          ],
+          "text": "You are concise."
+        },
+        "think": null,
+        "toolDefs": [],
+        "totalMs": 300,
+        "version": 1,
+        "vision": false
+      }
+    },
+    {
+      "id": "1000000000000003",
+      "role": "user",
+      "content": "And Go?",
+      "createdAt": "2026-12-01T09:00:30.000Z"
+    },
+    {
+      "id": "1000000000000004",
+      "role": "assistant",
+      "content": "A language from Google.",
+      "thinking": "",
+      "model": "qwen3:8b",
+      "think": false,
+      "createdAt": "2026-12-01T09:00:31.000Z",
+      "stopped": false,
+      "error": null,
+      "stats": {
+        "promptTokens": 52,
+        "outputTokens": 7,
+        "totalMs": 280,
+        "contextLimit": 8192
+      },
+      "request": {
+        "contextLimit": 8192,
+        "extra": [],
+        "messages": [
+          {
+            "chars": 13,
+            "id": "1000000000000001",
+            "role": "user",
+            "same": true
+          },
+          {
+            "chars": 31,
+            "id": "1000000000000002",
+            "role": "assistant",
+            "same": true
+          },
+          {
+            "chars": 7,
+            "id": "1000000000000003",
+            "role": "user",
+            "same": true
+          }
+        ],
+        "mode": "chat",
+        "model": "qwen3:8b",
+        "options": {
+          "num_ctx": 8192
+        },
+        "rounds": [
+          {
+            "doneReason": "stop",
+            "evalMs": 110,
+            "extraMessages": 0,
+            "finish": "completed",
+            "firstTokenMs": 70,
+            "loadMs": 0,
+            "ms": 280,
+            "ollamaTotalMs": 270,
+            "outputTokens": 7,
+            "promptEvalMs": 45,
+            "promptTokens": 52,
+            "results": [],
+            "toolCalls": [],
+            "toolsOffered": []
+          }
+        ],
+        "slash": null,
+        "startedAt": "2026-12-01T09:00:30.100Z",
+        "system": {
+          "chars": 16,
+          "note": null,
+          "parts": [
+            {
+              "chars": 16,
+              "label": "Custom instructions"
+            }
+          ],
+          "text": "You are concise."
+        },
+        "think": null,
+        "toolDefs": [],
+        "totalMs": 280,
+        "version": 1,
+        "vision": false
+      }
+    }
+  ]
+}

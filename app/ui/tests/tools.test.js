@@ -1,0 +1,266 @@
+// Run: node --test "app/ui/tests/*.test.js"  (Node built-ins only)
+// 2d-3/4: skills, Developer mode and "What was sent" — the DOM-free parts, and the stream's
+// skill and lookup events.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import {
+  lookupChipText, lookupRefused, lookupTitle, skillChipText, skillHow, costText, auditLine, groupSkills, skillsNotes,
+  switchesChanged, checkSkillForm, skillCountText, coreCountText, devState, lookupsValue, baseName, sizeText,
+  estimateTokens, DEFAULT_MAX_LOOKUPS,
+} from '../js/chat/toolfmt.js';
+import { sentView, messageView, roundView, summaryRows, optionsLines, msText, charsText } from '../js/chat/sentfmt.js';
+import { newTurn, applyEvent, liveMessage } from '../js/chat/stream.js';
+import { commandFacts, commandPath } from '../js/chat/commandsteps.js';
+
+test('lookup chips: running, done and refused', () => {
+  assert.equal(lookupChipText({ tool: 'read_file', status: 'running', args: { path: 'src/app.js' } }), 'Read file: app.js…');
+  const done = { tool: 'read_file', status: 'done', ok: true, path: 'C:\\p\\src\\app.js', summary: 'app.js (1 KB)' };
+  assert.ok(lookupChipText(done).length > 0);
+  assert.equal(lookupTitle(done), 'Read file');
+  assert.equal(lookupTitle({ ...done, ok: false }), 'Read file (refused)');
+});
+
+test('a command that exits nonzero shows its exit code', () => {
+  const l = {
+    tool: 'run_command', status: 'done', ok: false,
+    command: { program: 'cargo', args: ['test'], status: 'exited', launched: true, exitCode: 101 },
+  };
+  assert.equal(lookupChipText(l), 'cargo test: exit 101');
+  assert.equal(lookupTitle(l), 'cargo test');
+  assert.equal(lookupRefused(l), false);
+  const refused = { ...l, status: 'refused', command: { status: 'refused' } };
+  assert.match(lookupChipText(refused), /^Refused /);
+  assert.equal(lookupRefused(refused), true);
+});
+
+test('command facts show ordinary Windows paths', () => {
+  const executable = '\\\\?\\C:\\bin\\cargo.exe';
+  const facts = Object.fromEntries(commandFacts({
+    executable, target: 'C:\\bin\\cargo.exe', cwd: '\\\\?\\C:\\project',
+  }));
+  assert.equal(facts.Executable, 'C:\\bin\\cargo.exe');
+  assert.equal(facts['Working folder'], 'C:\\project');
+  assert.equal(facts['Executable target'], undefined);
+  assert.equal(commandPath('\\\\?\\UNC\\server\\share'), '\\\\server\\share');
+  assert.equal(commandPath('/usr/bin/cargo'), '/usr/bin/cargo');
+});
+
+test('skill chips say how a skill came and whether it loaded', () => {
+  assert.equal(skillChipText({ name: 'python', status: 'loaded' }), 'Skill: python');
+  assert.equal(skillChipText({ name: 'python', status: 'refused' }), 'Skill: python (not loaded)');
+  assert.match(skillHow({ name: 'python', status: 'loaded', via: 'slash', tokens: 120 }), /You typed \/python\. About 120 tokens/);
+  assert.match(skillHow({ name: 'python', status: 'refused', via: 'tool' }), /load_skill/);
+  const cost = { core: 50, index: 80, loaded: 300, budget: 2867, contextLimit: 8192 };
+  assert.match(costText(cost), /2,867 of the model's 8,192-token memory/);
+});
+
+test('audit lines for loads, refusals and changes', () => {
+  const at = '2026-12-09T10:00:00.000Z';
+  assert.match(auditLine({ at, kind: 'change', action: 'skill added', skill: 'python' }), /skill added: python$/);
+  assert.match(auditLine({ at, skill: 'python', status: 'loaded', via: 'slash', where: 'main', mode: 'chat' }), /loaded python · \/python · chat$/);
+  assert.match(auditLine({ at, skill: 'x', status: 'refused', reason: 'over budget', via: 'tool', mode: 'developer' }), /refused x \(over budget\) · model asked · Developer mode$/);
+});
+
+test('skills grouped and the switch defaults', () => {
+  const skills = [{ name: 'b', group: 'zeta', tokens: 10 }, { name: 'a', group: 'alpha', tokens: 5 }, { name: 'c', group: 'zeta', tokens: 7 }];
+  const g = groupSkills(skills, { offGroups: ['zeta'] });
+  assert.deepEqual(g.map((x) => [x.group, x.skills.length, x.tokens, x.on]), [['alpha', 1, 5, true], ['zeta', 2, 17, false]]);
+  assert.equal(switchesChanged({ enabled: true, off: [], offGroups: [] }), false);
+  assert.equal(switchesChanged({ enabled: false, off: [], offGroups: [] }), true);
+  assert.equal(switchesChanged({ enabled: true, off: ['a'], offGroups: [] }), true);
+  const notes = skillsNotes({ enabled: true, perMessage: { core: 1, index: 2, total: 3 }, limits: { budget: 9, contextLimit: 30, loadSkillTool: false } }, 'm');
+  assert.match(notes.cost, /about 3 tokens/);
+  assert.match(notes.how, /m can't use tools/);
+  assert.match(skillsNotes({ enabled: false }, 'm').cost, /Skills are off/);
+});
+
+test('the skill editor checks what the core checks', () => {
+  const ok = { name: 'my-skill', group: 'mine', description: 'Use when writing tests', body: 'Do this.' };
+  assert.equal(checkSkillForm(ok), null);
+  assert.equal(checkSkillForm({ ...ok, name: 'My Skill' }).field, 'name');
+  assert.equal(checkSkillForm({ ...ok, name: '../x' }).field, 'name');
+  assert.equal(checkSkillForm({ ...ok, group: '' }).field, 'group');
+  assert.equal(checkSkillForm({ ...ok, description: 'Writing tests' }).field, 'description');
+  assert.equal(checkSkillForm({ ...ok, body: '   ' }).field, 'body');
+  assert.equal(checkSkillForm({ ...ok, body: 'x'.repeat(16001) }).field, 'body');
+  assert.equal(skillCountText('x'.repeat(35)).warn, false);
+  assert.equal(skillCountText('x'.repeat(6000)).warn, true);
+  assert.match(coreCountText('one two three').text, /^3 words/);
+  assert.equal(estimateTokens('abcdefg'), 2);
+});
+
+/** Settings as the core returns them, with its `developer` answer (dev/policy.rs developer_state). */
+function coreSettings(mode, usable, refused = []) {
+  const requested = mode === 'developer';
+  return {
+    mode,
+    allowedFolders: [...refused, ...usable],
+    ...(refused.length ? { refusedFolders: refused.map((path) => ({ path, reason: 'a whole drive' })) } : {}),
+    developer: {
+      requested,
+      active: requested && usable.length > 0,
+      reason: !requested ? 'chat' : usable.length ? 'on' : refused.length ? 'refusedFolders' : 'noFolders',
+      usableFolders: usable,
+      refusedCount: refused.length,
+    },
+  };
+}
+
+test('Developer mode state, folders and the lookup limit', () => {
+  assert.equal(devState(coreSettings('chat', ['C:\\p']), null).developer, false);
+  const none = devState(coreSettings('developer', []), { tools: true });
+  assert.match(none.note, /Until you add a folder/);
+  const noTools = devState(coreSettings('developer', ['C:\\p']), { name: 'gemma', tools: false });
+  assert.equal(noTools.kind, 'warn');
+  assert.match(noTools.note, /gemma can’t use tools/);
+  assert.equal(noTools.active, false);
+  const on = devState(coreSettings('developer', ['C:\\p']), { tools: true });
+  assert.equal(on.note, null);
+  assert.equal(on.active, true);
+  assert.equal(lookupsValue('10'), 10);
+  assert.equal(lookupsValue(' 50 '), 50);
+  for (const bad of ['0', '51', '2.5', '', 'ten']) assert.equal(lookupsValue(bad), null, bad);
+  assert.equal(DEFAULT_MAX_LOOKUPS, 20);
+  assert.equal(baseName('C:\\Users\\me\\proj\\'), 'proj');
+  assert.equal(sizeText(2048), '2 KiB');
+  assert.equal(sizeText(undefined), '');
+});
+
+test('Developer mode comes only from the core: refused folders are never chips or starters (03 F7, 07 G10)', () => {
+  // Every stored folder refused: the bar says off and why, with nothing to show as a chip.
+  const allRefused = devState(coreSettings('developer', [], ['C:\\', 'C:\\Windows']), { tools: true });
+  assert.equal(allRefused.developer, true, 'the switch is still on Developer, so the bar shows');
+  assert.equal(allRefused.active, false);
+  assert.deepEqual(allRefused.folders, []);
+  assert.equal(allRefused.refused, 2);
+  assert.equal(allRefused.kind, 'warn');
+  assert.match(allRefused.note, /^Developer mode is off: no usable folders \(2 refused\)/);
+  // A mix: only the usable folder is a chip.
+  const mixed = devState(coreSettings('developer', ['D:\\proj'], ['C:\\']), { tools: true });
+  assert.deepEqual(mixed.folders, ['D:\\proj']);
+  assert.equal(mixed.active, true);
+  // The stored list is never trusted on its own: without the core's answer, nothing is on.
+  const storedOnly = devState({ mode: 'developer', allowedFolders: ['C:\\'] }, { tools: true });
+  assert.equal(storedOnly.developer, false);
+  assert.deepEqual(storedOnly.folders, []);
+  // The core lists usable folders only in Developer mode.
+  assert.deepEqual(devState(coreSettings('chat', ['D:\\proj']), null).folders, []);
+  // Every place that shows Developer mode goes through devState, never the stored list.
+  const read = (p) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
+  for (const file of ['../js/chat/emptystate.js', '../js/chat/devbar.js']) {
+    const src = read(file);
+    assert.match(src, /devState\(/, file);
+    assert.doesNotMatch(src, /allowedFolders/, `${file} must not read the stored folder list`);
+    assert.doesNotMatch(src, /mode === 'developer'/, `${file} must not decide the mode itself`);
+  }
+  const empty = read('../js/chat/emptystate.js');
+  assert.match(empty, /const dev = st\.developer && !st\.noTools && \(st\.folders\.length > 0 \|\| st\.refused === 0\)/);
+  assert.match(empty, /devSuggestions\(folders\)/);
+});
+
+test('stream: skill and lookup events become chips, a lookup is replaced in place', () => {
+  const t = newTurn(0);
+  assert.ok(applyEvent(t, { type: 'skill', skill: { name: 'python', status: 'loaded', via: 'slash' } }).has('tools'));
+  applyEvent(t, { type: 'lookup', lookup: { id: 'a', tool: 'read_file', status: 'running' } });
+  applyEvent(t, { type: 'lookup', lookup: { id: 'b', tool: 'list_folder', status: 'running' } });
+  applyEvent(t, { type: 'lookup', lookup: { id: 'a', tool: 'read_file', status: 'done', ok: true, output: 'x' } });
+  assert.deepEqual(t.lookups.map((l) => [l.id, l.status]), [['a', 'done'], ['b', 'running']]);
+  assert.equal(applyEvent(t, { type: 'lookup' }).size, 0);
+  assert.equal(applyEvent(t, { type: 'skill', skill: null }).size, 0);
+  const m = liveMessage(t);
+  assert.equal(m.skills.length, 1);
+  assert.deepEqual(m.lookups.map((l) => l.id), ['a']); // a lookup still running is not kept
+  assert.equal('skills' in liveMessage(newTurn(0)), false);
+});
+
+const record = {
+  version: 1,
+  model: 'qwen3:8b',
+  mode: 'developer',
+  think: false,
+  options: { temperature: 0.7, num_ctx: 8192 },
+  contextLimit: 8192,
+  system: { text: 'CORE\n\n## Skill list', chars: 19, parts: [{ label: 'CORE.md', chars: 4 }], note: null },
+  messages: [
+    { id: 'u1', role: 'user', chars: 12, same: true },
+    { id: 'a1', role: 'assistant', skipped: 'it has no text' },
+    { id: 'u2', role: 'user', chars: 340, same: false, ownChars: 20, sentHead: 'Attached file a.txt', attachments: [
+      { id: 'f', name: 'a.txt', kind: 'text', chars: 320, head: 'hello', truncated: false },
+      { id: 'i', name: 'p.png', kind: 'image', sent: 'the image itself' },
+    ], images: 1 },
+  ],
+  rounds: [
+    { toolsOffered: ['load_skill', 'read_file'], extraMessages: 0, toolCalls: [{ name: 'read_file', args: { path: 'a.js' } }],
+      results: [{ tool: 'read_file', lookupId: 'L1', status: 'done', chars: 100, head: 'const' }], ms: 850, firstTokenMs: 300, finish: 'completed' },
+    { toolsOffered: [], extraMessages: 2, toolCalls: [], results: [], ms: 2400, finish: 'completed' },
+  ],
+  totalMs: 3300,
+};
+
+test('"What was sent": summary, messages, rounds', () => {
+  const v = sentView(record);
+  assert.deepEqual(v.summary[0], ['Model', 'qwen3:8b']);
+  assert.match(summaryRows(record).find(([k]) => k === 'Requests')[1], /^2 /);
+  assert.deepEqual(optionsLines(record.options), ['temperature 0.7', 'context 8,192']);
+  assert.equal(v.system.parts[0], 'CORE.md: 4 characters');
+  assert.equal(v.messages[0].line, 'Sent as written · 12 characters');
+  assert.equal(v.messages[1].sent, false);
+  assert.match(v.messages[2].line, /Sent with changes · 340 characters \(your text: 20 characters\)/);
+  assert.equal(v.messages[2].files.length, 2);
+  assert.equal(v.messages[2].files[0].head, 'hello');
+  assert.equal(v.rounds[0].title, 'Request 1 of 2');
+  assert.match(v.rounds[0].lines[0], /load_skill, read_file/);
+  assert.equal(v.rounds[0].calls[0].args, '{"path":"a.js"}');
+  assert.equal(v.rounds[0].results[0].lookupId, 'L1');
+  assert.match(v.rounds[1].lines[0], /No tools offered/);
+  assert.match(v.rounds[1].lines[1], /2 messages/);
+  assert.equal(v.trimmed, null);
+  assert.equal(sentView(undefined), null);
+  assert.equal(msText(850), '850 ms');
+  assert.equal(msText(2400), '2.4 s');
+  assert.equal(charsText(1), '1 character');
+});
+
+test('"What was sent": trimmed records and refusals', () => {
+  const v = sentView({ ...record, trimmed: 'Trimmed to fit: file starts left out.', messagesLeftOut: 3, system: { ...record.system, textTrimmed: true } });
+  assert.match(v.trimmed, /Trimmed/);
+  assert.equal(v.messagesLeftOut, 3);
+  assert.equal(v.system.partial, true);
+  const r = roundView({ toolsOffered: ['read_file'], toolCalls: [], results: [
+    { tool: 'read_file', limit: 'not run', status: 'not run', chars: 10 },
+    { tool: 'load_skill', skill: 'x', status: 'refused', chars: 5 },
+  ] }, 0, 1);
+  assert.equal(r.title, 'The request');
+  assert.match(r.results[0].line, /not run \(limit\)/);
+  assert.match(r.results[1].line, /^Skill x: refused/);
+  assert.equal(messageView({ role: 'user', chars: 1, same: true, note: 'its reasoning is not sent again' }, 0).details[0], 'Its reasoning is not sent again.');
+});
+
+test('the new page modules never build HTML from text', () => {
+  const dir = fileURLToPath(new URL('../js/', import.meta.url));
+  const files = ['dom.js', 'chat/toolchips.js', 'chat/sentview.js', 'chat/devbar.js', 'settings/ui.js', 'settings/skillstab.js', 'settings/devtab.js'];
+  for (const f of files) {
+    const src = readFileSync(`${dir}${f}`, 'utf8');
+    for (const bad of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'createContextualFragment', "setAttribute('style'", '.style.']) {
+      assert.equal(src.includes(bad), false, `${f} uses ${bad}`);
+    }
+  }
+});
+
+test('the request inspector links harness verification to its command record', () => {
+  const command = { id: 'check-1', program: 'cargo', args: ['test', '--offline'], exitCode: 1 };
+  const records = [
+    { kind: 'test', project: 'project', lookupId: 'check-1', result: { head: 'One test failed.' } },
+    { kind: 'test', project: 'other', summary: 'No supported project test entry point was found.' },
+    { kind: 'review', summary: 'Review the checkpointed diff.' },
+  ];
+  const view = sentView({ rounds: [{}], commands: [command], agent: { verification: records } });
+  assert.deepEqual(view.verification, [
+    { title: 'Project test · project', lookupId: 'check-1', summary: 'One test failed.', command },
+    { title: 'Project test · other', lookupId: null, summary: records[1].summary, command: null },
+    { title: 'Diff review', lookupId: null, summary: records[2].summary, command: null },
+  ]);
+  assert.deepEqual(sentView({ rounds: [{}] }).verification, []);
+});

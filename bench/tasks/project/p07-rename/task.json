@@ -1,0 +1,24 @@
+{
+  "id": "p07-rename",
+  "suite": "project",
+  "prompt": "Rename the function calc_total to compute_total everywhere in the billing package (its definition and every use). Change the files in this project folder to do it. Do not change the tests. Run the tests with: python -m pytest -q",
+  "timeout_secs": 420,
+  "writes": true,
+  "check": {
+    "command": [
+      "python",
+      "-m",
+      "pytest",
+      "-q",
+      "-p",
+      "no:cacheprovider"
+    ],
+    "protected": [
+      "tests/test_billing.py"
+    ],
+    "files_none": {
+      "glob": "billing/*.py",
+      "text": "calc_total"
+    }
+  }
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-version-switch"
+description = "Enables the chat_version_switch command without any pre-configured scope."
+commands.allow = ["chat_version_switch"]
+
+[[permission]]
+identifier = "deny-chat-version-switch"
+description = "Denies the chat_version_switch command without any pre-configured scope."
+commands.deny = ["chat_version_switch"]

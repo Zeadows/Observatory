@@ -1,0 +1,20 @@
+{
+  "id": "p08-cli-flag",
+  "suite": "project",
+  "prompt": "Add a --unique flag to wc_tool.py: with it, the tool prints the number of distinct words instead of all words (case-sensitive). Without the flag it behaves as before. Change the files in this project folder to do it. Do not change the tests. Run the tests with: python -m pytest -q",
+  "timeout_secs": 420,
+  "writes": true,
+  "check": {
+    "command": [
+      "python",
+      "-m",
+      "pytest",
+      "-q",
+      "-p",
+      "no:cacheprovider"
+    ],
+    "protected": [
+      "tests/test_cli.py"
+    ]
+  }
+}

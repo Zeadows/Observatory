@@ -1,0 +1,18 @@
+{
+  "id": "t02-search-constant",
+  "suite": "tool",
+  "repo": "_repos/shop",
+  "prompt": "Which file defines GATEWAY_TIMEOUT_MS, and what is its value? Use the files in the project folder; do not change anything.",
+  "timeout_secs": 240,
+  "check": {
+    "answer_all": [
+      "payments.py",
+      "4500"
+    ],
+    "observatory_calls": [
+      {
+        "tool": "search_text"
+      }
+    ]
+  }
+}

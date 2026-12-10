@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-permission-set-profile"
+description = "Enables the permission_set_profile command without any pre-configured scope."
+commands.allow = ["permission_set_profile"]
+
+[[permission]]
+identifier = "deny-permission-set-profile"
+description = "Denies the permission_set_profile command without any pre-configured scope."
+commands.deny = ["permission_set_profile"]

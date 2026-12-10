@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-side-chat-send"
+description = "Enables the side_chat_send command without any pre-configured scope."
+commands.allow = ["side_chat_send"]
+
+[[permission]]
+identifier = "deny-side-chat-send"
+description = "Denies the side_chat_send command without any pre-configured scope."
+commands.deny = ["side_chat_send"]

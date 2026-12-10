@@ -1,0 +1,16 @@
+{
+  "about": "The pilot subset of the Aider polyglot benchmark (pinned in bench/fetch_polyglot.py): 4 Python, 3 JavaScript, 3 Rust.",
+  "timeout_secs": 480,
+  "exercises": [
+    ["python", "wordy"],
+    ["python", "phone-number"],
+    ["python", "pig-latin"],
+    ["python", "grade-school"],
+    ["javascript", "pig-latin"],
+    ["javascript", "wordy"],
+    ["javascript", "say"],
+    ["rust", "acronym"],
+    ["rust", "say"],
+    ["rust", "wordy"]
+  ]
+}

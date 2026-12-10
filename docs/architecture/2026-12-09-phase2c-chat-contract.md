@@ -1,0 +1,1762 @@
+# Phase 2c contract: chat between the webview and Rust
+
+The Rust side (`app/src-tauri`) and the Chat page (`app/ui`) are built separately and meet
+only here. Change this file first if either side needs something different.
+
+**Scope of 2c:** text chat with LOCAL's behaviour: send, stop, edit the last message,
+regenerate, reasoning ("thinking") shown when the model sends it, per-reply stats, plus the chat
+list with new, rename, delete and search, and a model picker.
+
+**Not in 2c (2d; attachments arrived in 2d-2, see the end of this file):** attachments, skills, developer tools, side chat, HTML preview, settings and
+generation options, and import from LOCAL in the UI. Commands for these do not exist yet; the UI
+must not show enabled controls for them.
+
+## Data shapes
+
+All Rust → JS payloads are JSON. A chat and its messages are passed **as stored**, in LOCAL's
+v1 format (camelCase keys), so the UI can be ported from LOCAL unchanged:
+
+```
+Chat        { id, title, titleSetByUser, model, createdAt, updatedAt, messages: Message[] , ...unknown }
+UserMsg     { id, role: "user", content, createdAt, attachments? }
+AssistantMsg{ id, role: "assistant", content, thinking, model, think, createdAt,
+              stopped: bool, error: string|null,
+              stats: { ...Ollama counts..., contextLimit } | null, mode?, lookups?, skills?, skillCost? }
+```
+
+Ollama `stats` keys as LOCAL stores them (read LOCAL's `app\server\routes\chat-stream.js`;
+the Rust side must write the same keys, mapping from `observatory_ollama::TurnStats`).
+
+`ChatSummary` (lists) uses **snake_case**, because it is Observatory's own type:
+`{ id, title, model, updated_at, created_at, message_count, snippet: string|null }`.
+Timestamps are ISO-8601 strings (`2026-12-09T14:32:05.123Z`).
+
+`ModelInfo`: `{ name, size_bytes|null, family|null, parameter_size|null, quantization|null }`.
+Cloud models are filtered out on the Rust side.
+
+## Commands (`window.__TAURI__.core.invoke(name, args)`)
+
+Argument names are camelCase in JS, as Tauri converts them.
+
+| Command | Args | Returns | Errors (rejected promise, a plain-English string) |
+|---|---|---|---|
+| `chat_models` | none | `{ reachable: bool, version: string\|null, models: ModelInfo[], error: string\|null }`; never rejects for "Ollama is off" | none |
+| `chats_list` | `{ query?: string }` | `ChatSummary[]`, newest first; with a query, it searches (LOCAL rules, snippet filled) | storage failure |
+| `chat_get` | `{ id }` | `Chat` or `null`; **2d-1:** `{ chat, busy }` (see below) | bad id, damaged file |
+| `chat_create` | `{ model }` | `Chat` (empty, title "New chat") | |
+| `chat_rename` | `{ id, title }` | `ChatSummary` | not found, empty title |
+| `chat_delete` | `{ id }` | `bool` | cancels a running reply first |
+| `chat_send` | `{ chatId: string\|null, content, model, onEvent: Channel }` | resolves when the turn has **started** (see the stream below) | 409-style "A reply is already being written in this chat", empty message, no such model |
+| `chat_edit` | `{ chatId, messageId, content, model, onEvent }` | as `chat_send`; only the last user message may be edited (LOCAL rule) | |
+| `chat_regenerate` | `{ chatId, model, onEvent }` | as `chat_send` (drops a trailing assistant reply, answers the last user message again) | "Nothing to regenerate" |
+| `chat_stop` | `{ chatId }` | `bool` (was a reply running) | |
+
+`chat_send` with `chatId: null` creates the chat. The title becomes LOCAL's `defaultTitle` of
+the first user message unless `titleSetByUser`.
+
+## The stream (`onEvent`, a `tauri::ipc::Channel`)
+
+Each message is one JSON object with a `type`. In order:
+
+1. `{ type: "start", chat: ChatSummary, userMessage: UserMsg|null, replacedId: string|null, assistantId }`.
+   This is sent after the user message is saved. `userMessage` is null for regenerate.
+   `replacedId` is the edited message whose reply was dropped.
+2. Then `observatory_ollama::ChatEvent`s exactly as serialized: `turn_started`,
+   `text_delta {text}`, `reasoning_delta {text}`, `usage {stats}`, `error {message, retryable}`,
+   and `turn_finished {reason: completed|max_tokens|cancelled|failed, stats}`, which comes once.
+3. `{ type: "saved", message: AssistantMsg, chat: ChatSummary }` is last, after the reply is
+   written to disk. It is sent for stopped and failed turns too (`stopped: true` or `error`
+   set), as LOCAL stores them.
+
+The UI renders from 2; the stored message in 3 is the truth and replaces the live one. If 3
+never arrives (the app is closing), the UI shows the reply as interrupted.
+
+## Rules
+
+- One reply at a time per chat (`chat_send`/`edit`/`regenerate` on a busy chat is rejected).
+  Different chats may stream at once.
+- History sent to Ollama follows LOCAL's choice of which earlier messages to include (read
+  `chat-stream.js`). Generation options are Ollama's defaults in 2c.
+- Chats live in Observatory's own data folder (`<app data dir>/chats`), never in LOCAL's.
+- Stopping keeps the partial reply (`stopped: true`), as LOCAL does.
+
+## Phase 2d-1: settings, model commands, links (added 2026-12-09)
+
+**Scope:** LOCAL's `settings.json` (stored, validated and used by chat), the Settings page
+(General, Model, Generation, Interface), the context meter and its banner, the thinking chip,
+loaded models with Unload, opening links in the browser. Usage, Skills and Developer are not in
+2d-1: their keys (`mode`, `allowedFolders`, `maxLookups`, `skills`) are stored and validated
+but do nothing yet.
+
+### Changes to 2c
+
+| What | 2c | 2d-1 |
+|---|---|---|
+| `chat_get` returns | `Chat \| null` | `{ chat: Chat \| null, busy: bool }`; `busy` is true while a reply runs in that chat (any window) |
+| Stored `stats` | LOCAL's keys + `contextLimit` | then, after `contextLimit`: `timeToFirstTokenMs`, `decodeTokensPerSec` (rounded to 0.01; whole numbers stored as integers), `loadMs`, `promptEvalMs`, each only when Ollama reported it |
+| Request to Ollama | defaults, thinking off | the settings' system prompt (trimmed; none when empty), the model's `think` (`perModel[model].think === true`; only sent to models that can think) and its options (below) |
+| `contextLimit` | model's `num_ctx` | the `num_ctx` actually sent, else the model's configured context |
+| `model` arg of `chat_send`/`edit`/`regenerate` | required | an empty string means the default model from the settings |
+
+Options sent are the saved per-model overrides. Ollama supplies the model parameters for values left unset.
+
+### Settings shape (`settings_get`, and what saves resolve to)
+
+LOCAL's ten keys, in this order, cleaned as LOCAL's `get()` does (a saved value is kept only
+when its JSON type matches the default):
+
+```
+{ theme: "system"|"dark"|"light", systemPrompt: string, showReasoning: bool, model: string,
+  mode: "chat"|"developer", allowedFolders: string[], maxLookups: number,
+  skills: { enabled: string[], disabled: string[], pinned: string[] },
+  perModel: { [model]: { options?: { [key]: number }, think?: bool } } }
+```
+
+Stored at `<app data dir>/settings.json` as `{ "version": 1, ...keys }`, written atomically.
+Unknown keys in the file are kept on disk but not returned. A damaged file reads as defaults and
+is renamed to `settings.damaged.json` on the next save. **S1a:** replaced by a timestamped copy
+that is never overwritten; see "S1a: storage integrity" at the end.
+
+### Commands
+
+| Command | Args | Returns | Errors (plain English, LOCAL's wording) |
+|---|---|---|---|
+| `settings_get` | none | Settings | storage failure |
+| `settings_save` | `{ changes: { theme?, systemPrompt?, showReasoning?, model?, mode?, maxLookups? } }` | Settings | "Unknown field: X", "Theme must be one of: system, dark, light", "Custom instructions is too long (max 20000 characters)", "Show reasoning must be true or false", "Lookups per reply must be between 1 and 50", "Invalid model name", a model that is not installed (asks Ollama) |
+| `settings_save_model` | `{ prefs: { model, think?, options?, reset? } }` | Settings | "options must be an object", "Unknown option: X", a value out of range; `null` for an option clears it; `reset: true` clears every option and keeps `think` |
+| `models_details` | `{ name }` | `{ name, family, parameterSize, quantization, format, maxContext, configuredContext, parameters, capabilities, vision, tools, thinking, knownSha256, contextBudget, cardDefaults, note }` (camelCase, as LOCAL) | Ollama off, no such model |
+| `models_loaded` | none | `[{ name, size, sizeVram, contextLength, expiresAt }]` | Ollama off |
+| `models_unload` | `{ name }` | `true` | Ollama off, invalid name. Unloads only; nothing here ever loads a model |
+| `open_external` | `{ url }` | `null` | "Only web links (http or https) can be opened", "That link is too long to open (max 2,000 characters)", "That link has characters that can't be opened safely", "That link is not a valid web address" |
+
+`open_external` rules: `http`/`https` only, parsed strictly (host labels, bracketed IPv6, port
+1–65535, valid `%xx` escapes, a single `#`), at most 2,000 characters, printable ASCII only
+with no spaces, quotes, backslashes, `<>` or control characters, no `user@` part. It starts
+`%SystemRoot%\explorer.exe <url>` with `std::process::Command` (no shell); commas are sent
+as `%2C`. The UI sends apostrophes as `%27` (`linkForBrowser`). A link's right-click menu
+offers "Open in browser" and "Copy link".
+
+### UI rules
+
+- The theme applies app-wide via `data-theme` on `<html>` (`system` removes it); the last theme
+  is cached in localStorage so the window opens in it before the settings arrive.
+- Show reasoning off hides reasoning blocks (live and stored); the live line then says
+  "Thinking (hidden; turn on "Show reasoning" in Settings to see it)".
+- The chat's model picker saves `settings.model` (LOCAL has one model setting); it is the
+  default for new chats. The thinking chip appears for models that can think and writes
+  `perModel[model].think`.
+- Context meter: the last counted reply's `promptTokens + outputTokens` against its
+  `contextLimit` (else the model's configured context). Amber from 60 %, red from 85 %; from
+  75 % a banner offers a new chat (dismissable per chat for the session).
+- A chat opened while `busy` shows "A reply is still being written in this chat" and is
+  re-read every 1.5 s until the reply is saved; Stop calls `chat_stop`.
+
+## Phase 2d-2: attachments (added 2026-12-09)
+
+**Scope:** LOCAL's attachments end to end: attach button, paste, drag and drop onto the chat;
+chips with thumbnail, name, description and remove; images, text/code files and PDFs; chips on
+sent messages with LOCAL's preview of exactly what the model is given. Ported from
+`server/storage/uploads.js`, `server/routes/uploads.js`, `server/files/{read,attach,pdf-worker}.js`
+and `public/js/attachments.js`.
+
+### Storage (LOCAL's layout, so an import from LOCAL is a copy)
+
+`<app data dir>/uploads/<id>.<pdf|png|jpg|txt>` (the file as received) and `<id>.json`, both
+written through a temporary file and a rename, the description as `JSON.stringify(meta, null, 2)`:
+
+```
+{ version: 1, id, name, kind: "pdf"|"image"|"text", format: "pdf"|"png"|"jpeg"|"text", mime, size,
+  text, truncated, pages, width, height, createdAt, chatId: null|"<chat id>" }
+```
+
+Ids are `^[a-f0-9]{24}$`. `text` is what the model is given (a text file's text, a PDF's
+extracted text, `""` for images). Lifecycle: pending (`chatId: null`) → sent (`chatId` set when
+the message is sent) → removed with its chat. Unsent uploads older than 24 h are removed when
+the app starts. Code: `crates/observatory-chats/src/uploads.rs` (store, detection, decoding,
+limits) and `base64.rs`, `app/src-tauri/src/uploads/service.rs` (LOCAL's routes and model
+input), `uploads/bridge.rs` (commands).
+
+Rules (LOCAL's): the type comes from the bytes, never the name (`%PDF-` within the first KB,
+PNG and JPEG magic; anything else must be UTF-8, or UTF-16 with a BOM, with no NUL characters;
+line ends become `\n`). Limits: 20 MB per file, 200,000 characters of text (then `truncated`),
+500 PDF pages, 8 files per message, 60 s to read a PDF. Images are re-encoded in the page as PNG
+(from PNG or GIF) or JPEG, at most 1600 px on the longer side.
+
+`AttachmentMeta` (LOCAL's `publicMeta`; what the page sees and what a user message stores in
+`attachments`, in this key order): `{ id, name, kind, mime, size, pages, chars, truncated, width, height }`.
+
+### Commands
+
+| Command | Args | Returns | Errors (LOCAL's wording) |
+|---|---|---|---|
+| `upload_add` | `{ name, data: base64, pdf?: { text, pages, truncated } }` | `{ attachment: AttachmentMeta }` | "File name is empty", "File data must be base64", "That file is too big (the limit is 20 MB).", "That file is empty.", "This kind of file can't be read here. PDFs, images, and text or code files work.", "That file has no text in it.", "This PDF has no text to read. It is probably scanned pages (pictures of text). Try a screenshot of the page instead.", "This PDF could not be read." (Observatory's own: no `pdf` sent) |
+| `upload_text` | `{ id }` | `{ attachment, text }` | "Invalid attachment id", "Attachment not found" |
+| `upload_image` | `{ id }` | the image's bytes (raw IPC response: an `ArrayBuffer`) | as above, "Only images can be shown" |
+| `upload_delete` | `{ id }` | `true` | as above, "This file is part of a sent message. Delete the chat to remove it." |
+| `chat_send` | **adds** `attachments?: string[]` (upload ids) | as before | "Up to 8 files per message", "Invalid attachment id", "An attached file is missing. Remove it and attach it again.", "That file was already sent. Attach it again to send it once more." |
+
+`chat_send` follows LOCAL's send route: the ids are checked first, the text may then be empty
+(`""`), the uploads are marked sent in the chat (checked and written under one lock, so a file
+can never belong to two chats), the user message stores their `AttachmentMeta`s, and the title
+is made from the text or, when it is empty, the file names. `chat_edit` takes no attachments, as
+in LOCAL: the edited message keeps its files and may then have empty text. `chat_delete` removes
+the chat's uploads.
+
+### PDFs (the owner's decision and security conditions: `docs/HANDOFF.md`)
+
+The page reads a PDF's text before uploading it (`app/ui/js/chat/pdftext.js`) with pdf.js
+6.5.438, vendored in `app/ui/vendor/pdfjs/` (`pdf.min.mjs`, `pdf.worker.min.mjs`, `cmaps/`, the
+LICENSE files; no standard fonts, no wasm, no viewer). The page creates the worker itself and
+gives it to pdf.js as its port, so pdf.js can never fall back to parsing on the page.
+`getDocument` gets `isEvalSupported: false` (a no-op in 6.5.438, which has no eval path left),
+`disableFontFace: true`, `useWasm: false`, `enableXfa: false`, `disableWorkerRendering: true` and
+`useWorkerFetch: true` (the worker fetches the character maps CJK text needs). Text only: pages
+are never rendered. The text follows LOCAL's pdf-worker (`--- Page n ---` blocks, tidied white
+space, the limits above, empty when there are only markers). Rust stores it in
+`text`/`pages`/`truncated` after checking the bytes really are a PDF; text sent with any other
+file is ignored.
+
+**CSP change: `worker-src 'self'` only.** Tauri adds its CSP header only to HTML files, so the
+worker script itself runs without a CSP (it has no Tauri bridge either way). The window also
+gets `dragDropEnabled: false`, so HTML5 drag and drop reaches the page (on Windows Tauri
+otherwise takes file drops itself).
+
+### Model input (LOCAL's `expandHistory`)
+
+For every user message with attachments, in order: text files and PDFs become
+`<attached_file name="…" [pages="n"] [note="only the first part is included"]>\n…\n</attached_file>`
+(`"` in names becomes `'`); images go as base64 in that message's `images` for models with the
+`vision` capability, otherwise `[The user attached an image, "…", but this model can't see images.]`;
+an upload that is not here (a chat imported from LOCAL without its files) becomes
+`[An attached file, "…", is no longer on this PC.]`, which replaces 2c's "not available in this
+app" note. The blocks, then the text, are joined with blank lines; an image alone is sent as
+`(see the attached image)`. An over-long chat gets LOCAL's "too long for the model's memory"
+error (unchanged since 2c).
+
+### UI rules
+
+- The tray sits above the composer; chips are built once and only their changing parts are
+  written. States: reading ("Preparing…", "Reading on this PC…", "Reading page 9 of 24…" with a
+  progress bar), ready (description; click for the preview), error (red, LOCAL's message).
+- Send waits until every file is read; error chips are not sent and stay until removed. When a
+  send starts, ready files leave the tray; if the core refuses before the turn starts they come
+  back.
+- With images attached for a model that cannot see, the tray shows LOCAL's note and a toast.
+- Thumbnails (tray, messages, preview) are drawn on a `<canvas>` from `upload_image` bytes;
+  nothing is loaded from a URL, and nothing in model text can load an image.
+- Preview: `upload_text` for text and PDFs, the image itself for images, in LOCAL's wording.
+
+## Phase 2d-5: side chat, HTML preview, Usage, import from LOCAL (added 2026-12-09)
+
+New commands (in `build.rs` and `capabilities/default.json`; errors go through `applog::logged`,
+which logs the command name and the error, never content).
+
+| Command | Args | Returns | Errors |
+|---|---|---|---|
+| `side_chat_send` | `{ messages: [{ role, content }], mainChatId: string \| null, onEvent: Channel }` | the `start` event | "messages must be a list of 1 to 60", "Each message needs role user or assistant", "Message must be text", "The last message must be your question", "Unknown field: X", "Invalid chat id", "Main chat not found", "A side reply is already being written. Stop it or wait for it to finish.", plus the model and Ollama errors of `chat_send` |
+| `side_chat_stop` | none | `bool` (whether a side reply was running) | none |
+| `preview_create` | `{ html }` (the sanitiser's output only) | `{ id: 32 hex, url: "http://preview.localhost/<id>" }` | "Nothing to preview", "This page is too big to preview (max 512 KB)", "This page wasn't prepared for a safe preview (reason).", "Too many previews in a minute. Wait a moment and try again." |
+| `usage_get` | `{ fresh: bool }` (S1b: the models folder is the saved `modelsFolder` setting, no longer an argument) | see below | none for the folder (a saved folder that is no longer a full path is ignored and the default measured) |
+| `import_pick_folder` | none | Chosen LOCAL folder path or null on cancellation | native folder picker |
+| `import_preview` | `{ path, winner: "observatory" \| "local" }` | an import report with `dry_run: true`; writes nothing | the folder errors above with LOCAL's folder as the example, "That folder does not exist", "That is a file, not a folder", "That is Observatory's own data folder. Choose LOCAL's data folder.", "No LOCAL data in that folder: …", "An import is already running" |
+| `import_run` | as `import_preview` | the same report with `dry_run: false` | as `import_preview` |
+
+**Side chat stream** (`onEvent`): `{ type: "start", model, sawMainChat: { included, total } | null }`,
+then the main chat's turn events (`text_delta`, `reasoning_delta`, `usage`, …), then always
+`{ type: "done", message: { role: "assistant", content, thinking, model, stats | null, sawMainChat, stopped, error } }`.
+Nothing is saved. With `mainChatId`, a read-only copy of that chat goes in front (attachments
+named, never included), trimmed to the newest messages that fit in about half the model's context.
+
+**Usage** (`usage_get`, snake_case): `{ folders: { chats, uploads, logs, models: { path, exists, bytes, files } },
+models_dir_source: "default" | "chosen", models_dir_default, settings_file: { path, exists, bytes },
+replies: { folder, chat_files, damaged_files, models: ModelUsage[], totals: ModelUsage },
+measured_at, from_cache, age_seconds, cache_seconds, side: { since, models: [{ model, replies, prompt_tokens, output_tokens, eval_ms }] } }`.
+`ModelUsage` is `{ model, replies, counted, stopped, failed, chats, prompt_tokens, output_tokens,
+eval_ms, total_ms, load_ms, prompt_eval_ms, tokens_per_sec, first_at, last_at }`. Folders are
+measured off the UI thread and kept for 60 s; `fresh` measures at once. Side counts are live.
+
+**Import report**: `{ source, dry_run, winner, chats: { folder, found, error, imported: [file], existing: [file], damaged: [{ file, reason }], ignored: [name] },
+uploads: { …same, imported/existing/unsent: [id], bytes },
+settings: { file, found, error, changes: [{ key, label, action, detail }], written },
+totals: { imported, existing, damaged } }`. Setting actions: `same`; `import` (still at its
+default here); `keep` or `use-local` (a conflict, decided by `winner`); `skip` (a value this app
+would not accept). Only keys LOCAL's file has are considered, and `perModel` is merged per model.
+
+**Preview scheme**: `http://preview.localhost/<id>` serves a stored page with its own CSP
+(`sandbox; default-src 'none'; script-src 'none'; …; frame-ancestors http://tauri.localhost tauri://localhost`).
+It answers GET only, only to a frame (`Sec-Fetch-Dest: iframe`), and gives 404 after 30 minutes.
+The design is in `app/src-tauri/src/preview/service.rs`. The app's CSP gains only
+`frame-src http://preview.localhost`.
+
+## Phase 2d-3/4: skills, Developer mode and "What was sent" (added 2026-12-09)
+
+**Scope:** LOCAL's skills (`server/skills/{store,session,audit}.js`, `routes/skills.js`,
+`public/js/skills.js`, `public/js/settings/skills.js`) and Developer mode
+(`server/developer/{policy,tools}.js`, `routes/developer.js`, `public/js/developer.js`,
+`public/js/settings/developer.js`), plus Observatory's own record of exactly what each reply
+sent (principle 9). Code: `app/src-tauri/src/skills/{store,session,service,bridge}.rs`,
+`dev/{policy,tools,service,bridge}.rs`, `chat/tool_permissions.rs`, `win_fs.rs`,
+`chat/request_record.rs`; the loop is `ChatService::run_turn` (`chat/service/turn.rs`). Page: `app/ui/js/chat/{toolfmt,toolchips,sentfmt,sentview,devbar}.js`,
+`app/ui/js/settings/{ui,skillstab,devtab}.js`, `app/ui/css/tools.css`.
+
+### Storage
+
+- Skills: `<app data dir>/skills/<group>/<name>/SKILL.md` (front matter `name`, `description`,
+  `group`, then the body) and `<app data dir>/skills/CORE.md`, LOCAL's layout. The starter skills
+  (`app/src-tauri/starter-skills/`) are copied in once, when the folder does not exist yet.
+- Audit: `<app data dir>/skills-audit.jsonl`, one JSON line per load, refusal or change (`at`
+  first), moved to `skills-audit.old.jsonl` at 512 KB (one old copy). Never holds skill text or message text.
+- Settings (LOCAL's keys): `mode: "chat" | "developer"` (default `"chat"`), `allowedFolders:
+  string[]` (default `[]`, at most 20), `maxLookups` (1–50, default 10), `skills: { enabled:
+  bool, off: string[], offGroups: string[] }` (default `{ enabled: true, off: [], offGroups: [] }`).
+  `settings_save` now also takes `mode` and `maxLookups`.
+
+### Commands
+
+| Command | Args | Returns |
+|---|---|---|
+| `skills_list` | – | LOCAL's `GET /api/skills`: `{ enabled, prefs, core: {text,tokens,words}\|null, skills: [{name, group, description, tokens, text, on}], problems: [{path, reason}], perMessage: {core, index, total, indexText}, limits: {contextLimit, budget, share, headroom, maxLoadsPerReply, loadSkillTool, estimate}, defaults: {core}, folder }` (`defaults` and `folder` are Observatory's) |
+| `skills_audit` | – | `{ entries }`, the newest 100, newest first |
+| `skills_switch` | `{ change }`: exactly one of `{enabled}`, `{skill:{name,on}}`, `{group:{name,on}}`, `{reset:true}` (Observatory's: everything back on) | `{ settings }` |
+| `skills_save` | `{ skill: {name, group, description, body, originalName?} }` | `{ skill: {name, group, description, tokens} }`; a renamed skill keeps its off switch |
+| `skills_delete` | `{ request: {name, confirm} }` (`confirm` repeats the name) | `{ deleted }` |
+| `skills_core` | `{ core: {text} }` | `{ core }` |
+| `dev_folder_add` | `{ folder: {path} }` | `{ settings, added }`; refusals in LOCAL's words ("Up to 20 folders.", drive roots, system and user folders, …) |
+| `dev_folder_remove` | `{ folder: {path} }` | `{ settings }` |
+| `dev_browse` | `{ path? }` | no path: `{ path: null, parent: null, entries }` (the allowed folders); else `{ path, parent, entries: [{name, path, type: "folder"\|"file", size?}], more }`, folders first, at most 1,000; `parent` is null at an allowed root. Links, hidden or system items, cloud placeholders and private names are never listed |
+| `dev_attach` | `{ file: {path, pdf?} }` | `{ attachment: AttachmentMeta }` (as `upload_add`; a PDF needs `pdf` text read in the page) |
+| `dev_pdf_bytes` | `{ path }` | a PDF's bytes (`ArrayBuffer`) for the page to read with pdf.js; anything else: "That is not a PDF." |
+
+### `/name` and the tool loop
+
+- A message starting with `/name` loads that skill before anything is saved; an unknown,
+  switched-off or over-budget skill refuses the send with LOCAL's text and nothing is written.
+  The model gets the message with `/name` removed; the stored message keeps what you typed.
+- With skills on and a model with the `tools` capability, `load_skill` is offered (at most 3
+  loads per reply, within 35 % of the context). In Developer mode with at least one allowed
+  folder and a tools model, the four read-only tools are offered too (`list_folder`,
+  `read_file`, `search_text`, `find_files`), at most `maxLookups` per reply.
+- Rounds as LOCAL: ask, answer each call (only tools offered in that request; in Chat mode file
+  tools never run; over the limit the model gets "Lookup limit reached (N per reply). Answer now
+  with what you have."), ask again; stop when there are no calls or after `maxLookups + 3`
+  rounds, the last request offering no tools.
+
+### Stream events (added)
+
+- `{ type: "skill", skill: SkillRecord }` once per skill loaded or refused, where
+  `SkillRecord = { name, via: "slash"|"tool", status: "loaded"|"refused", reason?, tokens?, group?, text? }`
+  (`text` is exactly what the model got).
+- `{ type: "lookup", lookup }` twice per lookup with the same `id`: first
+  `{ id, tool, args, status: "running" }`, then `{ id, tool, args, ok, path, summary, output, status: "done" }`
+  (`output` cut to 20,000 characters).
+- The page sees one turn per reply: one `turn_started`, one `turn_finished` at the end (the
+  stats of the last request that succeeded), and a `"\n\n"` text delta between rounds when needed.
+
+### Stored reply (added keys, LOCAL's order)
+
+After `stats`: `mode: "developer"` (only in Developer mode), `lookups` (when any), `skills`
+(when any), `skillCost: { core, index, loaded, budget, contextLimit, note? }` (when skills were
+on), then Observatory's `request` (below). LOCAL ignores keys it does not know.
+
+### `request`: what was sent (Observatory's, principle 9)
+
+```
+{ version: 1, startedAt, model, mode, think, options, contextLimit,
+  system: { text, chars, parts: [{label, chars}], note, textTrimmed? },
+  messages: [{ id, role, chars, same? | ownChars + sentHead, note?, skipped?, attachments?, images? }],
+  rounds: [{ toolsOffered, extraMessages, toolCalls: [{name, args}],
+             results: [{ tool, lookupId | skill | limit, status, chars, head }],
+             ms, firstTokenMs, loadMs, promptTokens, outputTokens, finish }],
+  totalMs, messagesLeftOut?, trimmed? }
+```
+
+- Never holds attachment bytes or base64. A text or PDF attachment appears as
+  `{ id, name, kind, chars, head, truncated }` with `head` its first 200 characters; an image as
+  `{ id, name, kind: "image", sent }`. A message whose sent copy differs from the stored text
+  keeps only `sentHead` (200 characters). Tool results keep `head` (200); the full lookup output
+  is in `lookups`, the full skill text in `skills`.
+- At most 256 KB. When bigger it is trimmed in this order: file and result starts, the system
+  prompt's text (to 20,000 characters, `textTrimmed`), the oldest messages (`messagesLeftOut`),
+  tool call arguments, then a summary only; `trimmed` says what was cut.
+- The page shows it from the reply's eye button ("What was sent"); replies without it say the
+  reply predates the record.
+
+## Final-review items: pin, export, delete all, exact request, ask before each lookup, Interface, fit check (added 2026-12-09)
+
+**Scope:** items 16, 17, 19, 20, 22, 23 and 26 of the final product review. Code:
+`app/src-tauri/src/chat/service/{extras,ask}.rs`, `chat/{request_body,request_record}.rs`,
+`settings/service.rs`, `crates/observatory-chats/src/{settings,store,chat}.rs`,
+`crates/observatory-ollama/src/models.rs`. Page: `app/ui/js/chat/{find,findfmt,fit,fitpicker,
+exportfmt,exportdialog,askcard,askfmt}.js`, `app/ui/js/settings/{interface,interfacefmt,uitab,
+resetrow,askcard,chatdata}.js`, `app/ui/js/pages/{loadedcard,loadedfmt}.js`, `app/ui/js/shortcuts.js`,
+`app/ui/css/features.css`.
+
+### Commands (added)
+
+| Command | Args | Returns |
+|---|---|---|
+| `chat_pin` | `{ id, pinned }` | `ChatSummary`. Pinning writes Observatory's `pinned: true` into the chat file; unpinning removes the key (the file's bytes are as before). `updatedAt` never changes |
+| `chat_export` | `{ id, format: "markdown"\|"json", text? }` | `{ path, folder, name, bytes, text }`. Written to `<app data dir>/exports/` only, under a name the core makes (`<title slug, ASCII, ≤ 40>-YYYY-MM-DD-HHMMSS.<md\|json>`, `-2`, `-3`… rather than overwrite). JSON is the chat file byte for byte (`text` must be absent; it comes back in `text`). Markdown is the page's text (`chat/exportfmt.js`, ≤ 20 MB; `text` comes back `null`). No save dialog. The result dialog's Open folder passes `folder` to `open_folder`, which accepts it because it is inside the app data dir (tested in `chat/service/tests.rs`) |
+| `chats_delete_all` | `{ confirm }` (must be `"DELETE ALL"`, LOCAL's text) | `{ deleted }`. Deletes every chat and every sent upload; refused with "Stop the running reply first" while a reply runs |
+| `chat_request_body` | `{ chatId, messageId }` | `{ messageId, exact, notes, stored, rebuilt, imagesHidden, rounds: [{ round, chars, json }] }`: the exact `/api/chat` body of each request round, pretty JSON. Images are `"<image: name, N KiB>"`, never data. `exact` is false (with `notes`) when the rebuilt conversation does not match the record's per-message lengths or the record predates `toolDefs`/`extra`. Errors: no record ("This reply was written before…"), a summary-only record, an unknown reply |
+| `chat_lookup_answer` | `{ chatId, lookupId, allow }` | `bool`: false when nothing with that id is waiting (answered, timed out or stopped) |
+
+`chats_list` summaries gain `pinned: bool`. `chat_get` returns `{ chat, busy, asking }`, where
+`asking` is the lookup waiting for Allow / Deny in that chat (`null` when none), so a reloaded
+page can show the card again.
+
+### What is stored and what is rebuilt ("Copy request (JSON)")
+
+- **Stored** in `request` (added keys, all bounded): `vision` (whether images went as pictures),
+  `slash` (the `/name` removed from the message, or null), `toolDefs` (each tool definition
+  offered, once, by name), `extra` (the tool-call and tool-result messages sent back between
+  rounds; dropped first, with a `trimmed` note, if the record would pass 256 KB), and per round
+  `doneReason`, `promptEvalMs`, `evalMs`, `ollamaTotalMs`.
+- **Rebuilt** on request: the conversation, from the chat file and its uploads, exactly as
+  `expandHistory` made it (truncated to before the reply, `/name` stripped), then checked against
+  the record. Rebuilding keeps the record small; tests compare the rebuilt bodies with what the
+  fake Ollama received, including tool rounds and images.
+
+### Settings (Observatory's own keys, kept apart from LOCAL's ten)
+
+- `askBeforeLookup: bool` (default `false`).
+- `interface: { textSize: "small"|"default"|"large"|"larger", density: "comfortable"|"compact",
+  sendKey: "enter"|"ctrl-enter", composerHint: bool, renderMaths: bool, colourCode: bool }`
+  (defaults `default`, `comfortable`, `enter`, `true`, `true`, `true`; the last two are S11).
+  `settings_save` takes a partial `interface` and merges it.
+- Both are returned by `settings_get` and every save. An import from LOCAL never touches them.
+- S1b: `modelsFolder: string` and `localDataFolder: string` (default `""`, meaning Ollama's
+  default models folder and LOCAL's default data folder). Always returned; `settings_save`
+  takes either, `""` (or blanks) resets it, anything else must be a full folder path
+  ("Use a full folder path, such as D:\Ollama\models" / "… C:\Users\me\project",
+  "That folder path is not valid", "Models folder must be text"). A stored value that is no
+  longer a full path reads as `""`.
+
+### Ask before each lookup (stream, added)
+
+With `askBeforeLookup` on, before a known file tool runs the core sends
+`{ type: "lookup", lookup: { id, tool, args, status: "asking", askedAt, timeoutSecs } }` and
+waits for `chat_lookup_answer`. Allow runs it as usual (`running`, then `done`). Deny, no answer
+within 5 minutes, or Stop end it with `{ id, tool, args, ok: false, path: null, summary,
+output, status: "done" }`, and the model gets the refusal as the tool output ("Refused: the user
+did not allow this lookup, so it was not run. Answer with what you have, or ask the user.").
+Stop also ends the reply.
+
+### `models_details` (added)
+
+`shape: { layers, heads, kvHeads, embedding, keyLength, valueLength }` from Ollama's
+`model_info` (`<arch>.block_count`, `.attention.head_count`, `.attention.head_count_kv`,
+`.embedding_length`, `.attention.key_length`, `.attention.value_length`); null when unknown.
+The model picker's fit check uses it for the KV-cache estimate.
+
+### UI rules (added)
+
+- Text size and density are `data-text-size` / `data-density` on `<html>`; `tokens.css` scales
+  the type tokens (`--t-scale`) and spacing tokens from them. No inline styles.
+- Find in this chat uses the CSS Custom Highlight API; the messages' DOM is never changed.
+- The fit check reads `telemetry_snapshot`, `models_loaded` and `models_details` only. It never
+  loads a model.
+- The Monitor's "Loaded models" card calls `models_loaded` every 5 s, only while the Monitor is
+  shown and the window is visible.
+
+## Stage S2a: content and boundary hardening (added 2026-12-09)
+
+### Settings (added, read-only)
+
+`settings_get` and every save also return `developer`, the core's own answer (the page never
+works it out from `mode` and `allowedFolders`). It is never stored and an import never sets it.
+
+```
+developer: { requested: bool,            // mode == "developer"
+             active: bool,               // requested and at least one usable folder
+             reason: "chat"|"on"|"noFolders"|"refusedFolders",
+             usableFolders: string[],    // the stored folders that pass the checks today
+             refusedCount: number }
+```
+
+The devbar chips, the folder-chip tooltip, the empty-chat screen and Settings › Developer read
+only this (`devState` in `chat/toolfmt.js`). Refused folders are never chips; Settings ›
+Developer lists them as "ignored".
+
+### Commands (added)
+
+| Command | Args | Returns | Errors |
+|---|---|---|---|
+| `diag_export` | none | `{ path, folder, name, bytes }` | "The diagnostics export failed" |
+
+`diag_export` writes `<app data dir>/exports/observatory-diagnostics-<time>.txt` (`AppPaths::exports`;
+`%TEMP%\Observatory\exports` after a fatal start-up fault): version, OS, aliased folders and the
+log, redacted with the non-verbose rules. No UI button yet.
+
+### Errors (added)
+
+- Usage models folder and the LOCAL import folder: "Network folders can’t be used here: Windows
+  would connect to that computer and sign in to it. Use a folder on this PC." for `\\server\…`,
+  `\\?\UNC\…`, `//server/…` and mapped network drives, before any file access.
+- Pictures: "That picture’s size can’t be read from its header, so it can’t be checked. Save it
+  again as PNG or JPEG and attach it again." when the header is unreadable or says zero size
+  (upload, thumbnails; in history such a picture is replaced by a note). The page checks the
+  same header (`imageHeaderSize`, `attachfmt.js`: PNG, JPEG, GIF, WebP) before decoding and
+  refuses over 40 megapixels or unreadable with the same wording.
+
+### Links (changed)
+
+- Every link the Markdown renderer makes (written, bare and `<…>`) goes through `linkCheck`.
+  Look-alike hosts (IDN or punycode not shown in the words) are labelled and asked about.
+- Once the conversation has read files (a user message with attachments, or a reply with
+  lookups, in the main chat; a side chat counts its main chat), every link asks first:
+  "Open <host>?" with "This conversation read files from your computer. Anything in the link's
+  address could be sent to <host>: <url>" (`outboundLinkDialog`, `chat/chatfmt.js`). Rows are
+  marked with `data-read-files`. `open_external` is still the final check.
+
+### Rendering (changed)
+
+- Inline Markdown parsing is linear in the input; nesting stops at 8 levels; a table has at
+  most 64 columns and 20,000 cells (later rows stay as text).
+- While a reply streams, `LiveMarkdown` re-parses at most once a second once a parse costs
+  over 4 ms; cheap updates are never delayed and the final text always renders.
+
+### Workers (added)
+
+Every non-HTML response from the app's own origin carries
+`default-src 'none'; script-src 'self'; connect-src 'self'; worker-src 'none'; base-uri 'none'; form-action 'none'`
+(`worker_csp.rs`), so the pdf.js worker can't eval, reach IPC or the network, or start workers.
+The main window is therefore built in `setup` (`"create": false` in `tauri.conf.json`).
+## S1a: storage integrity (added 2026-12-09)
+
+**Scope:** review item F1, durable writes, the version guard, settings robustness, damaged-file
+visibility and D12. Code: `crates/observatory-chats/src/{local_v1,store,settings,uploads,
+uploads_import,fault}.rs`, `app/src-tauri/src/chat/{request_record,request_body,bridge}.rs`,
+`chat/service/{turn,extras,mod}.rs`, `settings/service.rs`. Page: `app/ui/js/chat/{sentfmt,
+sentview,stream,turns,view}.js`, `app/ui/js/settings/{datahealth,datahealthfmt}.js`.
+
+### Compact `request` (F1)
+
+New replies no longer store `request.messages`, a copy of every earlier message that made a
+chat file grow with the square of its length. They store this instead:
+
+```
+history: { count, fingerprint: "fnv1a64:<16 hex>",
+           listed: [{ index, id, role, chars, ... }] }   // the `messages` entry shape, plus index
+```
+
+- `count` is the number of messages before the reply. `fingerprint` hashes each message's id,
+  role and the content actually sent (`-` when skipped), plus its image count. `listed` keeps
+  the entries after the last assistant message only (this turn's user message), each with its
+  position. `version` stays 1; the change is additive.
+- `chat_request_body` rebuilds the conversation from the chat file as before and now also
+  returns `messages` (the full list in the old entry shape, `listed` entries winning where the
+  ids match), `messagesLeftOut` and `messagesFrom: "rebuilt" | "stored"`. When the chat's
+  message count or fingerprint no longer matches, `exact` is false with a note ("The chat had N
+  messages before this reply when it was sent, and has M now.", or "…has changed since it was
+  sent…").
+- Records written before S1a (with `messages`) are shown and checked as before
+  (`messagesFrom: "stored"`).
+- Trimming the oldest messages to stay under 256 KB is one pass, with the same result as before.
+- A synthetic 3,000-message chat is 8.3 MiB (it was quadratic before) and opens in under 0.5 s
+  in a debug build.
+
+### Stream (added)
+
+`{ type: "save_failed", reason, message }`: the reply was written but could not be saved (disk
+full, access denied, a read-only chat). `reason` is plain English, for example "This reply
+could not be saved: the disk is full (…). Free some space…". `message` is the reply as it
+would have been stored. The page keeps it on screen with "Not saved: copy it before you leave
+this chat" and the reason.
+
+### Commands (added)
+
+| Command | Args | Returns |
+|---|---|---|
+| `chats_damaged` | none | `{ folder, damagedFolder, files: [{ file, reason, bytes, modified }] }`: chat files that could not be read (damaged, too big, id mismatch), so they are missing from the list. Chats from a newer version are not here; they are listed, read-only |
+| `chat_move_aside` | `{ file }` (a name from `chats_damaged`) | `{ path, folder }`. Moves the file into `chats/damaged/` under an unused name; nothing is deleted. Refused for a file that reads as a chat, or a name that is not a plain chat file name. The page asks first |
+
+Both folders are inside the app data dir, so `open_folder` accepts them (Show folder).
+
+### Version guard (added fields)
+
+- A chat, settings file or upload description whose `version` is a number above what this
+  build knows is opened **read-only**. It is read and shown; every change is refused with
+  "This chat was saved by a newer version of Observatory (format N; …), so it is open read-only
+  and nothing in it is changed."; its bytes are never rewritten. An import from LOCAL copies it
+  verbatim. A missing `version` counts as known. `ChatStore::update` refuses before its change
+  runs. `chat_send` checks this before any attachment is given to the chat, and if the message
+  still can't be saved (disk full, access denied) its attachments are given back
+  (`UploadStore::unmark_sent`), so a retry never meets "That file was already sent".
+- The page shows a sticky "Read-only chat" banner, hides edit, regenerate and retry, and
+  switches the message box, attach button and drop zone off with the reason.
+- `chats_list` summaries gain `read_only: true`, and `chat_get` gains `readOnly: "<reason>"`
+  next to `chat`/`busy`/`asking`, each only when it applies. The page shows a banner.
+- `settings_get` gains `fileState: { readOnly, problem, setAside, folder }`, only when the
+  settings file is not fine (newer, damaged or the wrong shape). Settings › Data shows it.
+
+### Files and start-up
+
+- Every save writes a temp file, `sync_all`s it, then renames it over the old file (on Windows
+  `MoveFileExW` with write-through; the folder itself is not synced there).
+- Unknown keys are kept on every round trip. Chat, settings and upload reads accept a UTF-8 BOM,
+  which is never written. LOCAL v1 encoding, decoding and version checks live in
+  `crates/observatory-chats/src/local_v1.rs` (D12).
+- A damaged or wrong-shape `settings.json` is copied to
+  `settings.damaged-<YYYYMMDDTHHMMSS-mmmZ>.json` (`-2`, `-3`… if taken) before it is replaced.
+  Copies are never overwritten.
+- At start-up, temp files (`<name>.<8 hex>.tmp`) older than 60 s are removed from the data,
+  chats, uploads and exports folders, and from `skills/` and its group and skill folders (two
+  levels, never through a link or junction). Upload data files with no description (a cut-short import
+  or attach) older than 60 s are moved to `uploads/orphans/`, and an import no longer treats a
+  data file without its description as already copied. The log gives counts, never full paths.
+
+## Stage S1b: lifecycle and paths (added 2026-12-09)
+
+Review stage S1b (`docs/review/2026-12-09/00-plan.md` section 7). Rust: `app/src-tauri/src/paths.rs`
+and `app/src-tauri/src/lifecycle/` (`instance`, `lock`, `startup`, `shutdown`).
+
+### Command (added)
+
+| Command | Args | Returns | Errors |
+|---|---|---|---|
+| `startup_status` | none | `{ fatal: Fault \| null, warnings: Fault[], log_dir: string \| null }` | none |
+
+`Fault` is `{ kind, title, detail, path: string | null }`. `kind` is one of `data_folder`,
+`in_use`, `chats`, `log`, `settings`, `folder`, `services`, `telemetry`. The page asks this
+first (`js/startup.js`). With `fatal`, no other service exists: every other command fails with
+Tauri's "state not managed" error, so the page shows only the error page (title, detail, where,
+the log folder, "Nothing was deleted or changed."). Warnings are notices above the page.
+
+| Fault | Fatal? | What happens |
+|---|---|---|
+| data folder is a file, can't be created or read | yes | log goes to `%TEMP%\Observatory\logs`; nothing in the data folder is touched |
+| another process holds `observatory.lock` | yes ("Observatory is already using this data folder") | as above |
+| `chats` is a file | yes | the file is kept |
+| a store fails to open | yes (`services`) | the error text is shown |
+| `logs` is a file / unwritable | no (`log`) | log in `%TEMP%\Observatory\logs` |
+| `settings.json` is a folder, unreadable, not JSON or not an object | no (`settings`) | defaults in use; the file is left as it is (a UTF-8 BOM is not damage) |
+| `uploads`, `skills` or `exports` is a file | no (`folder`) | that feature fails until fixed |
+| the sampler thread can't start | no (`telemetry`) | the Monitor stays empty |
+
+### Paths (D13)
+
+`AppPaths::under(data)`: `chats/`, `uploads/`, `skills/`, `skills-audit.jsonl` (+ `.old`),
+`settings.json`, `logs/`, `exports/`, `observatory.lock`. The data folder is still Tauri's
+`app_data_dir` (`%APPDATA%\com.zead.observatory`). `observatory-chats` and `applog` still build
+their own sub-paths from the data folder; tests pin them to `paths.rs`.
+
+### One instance and the data lock (D1)
+
+- `tauri-plugin-single-instance` 2.5.5 is registered first (not in the self-tests). A second
+  launch hands over and exits before setup; the first instance unminimises, shows and focuses
+  its window. Forwarded arguments are ignored and never logged. No capability is needed (the
+  plugin has no commands).
+- `observatory.lock` in the data folder is held with an exclusive `File::try_lock` for the
+  process's life. The OS releases it when the process ends; the file itself stays.
+
+### Shutdown (D8)
+
+On `RunEvent::Exit`: every running chat reply is stopped as Stop does and saved with
+`stopped: true` (waits up to 3 s), the side chat is stopped, the telemetry sampler is joined and
+nvidia-smi ended and joined, then `shutdown: stopped N replies (…), side chat …, telemetry …,
+took N ms` is logged. Ollama and windows Observatory opened (browser, Explorer) are left alone.
+`exit requested (code N)` is logged on `ExitRequested`. A panic before the log is open goes to
+`%TEMP%\Observatory\logs\observatory.log`.
+
+### Telemetry while hidden
+
+While the main window is hidden or minimised (Windows reports both as a resize), the sampler and
+nvidia-smi are stopped, not only the drawing; no `telemetry` events are sent. On show they
+restart (a fresh CPU baseline, the GPU reads `starting` until its first line). The history has a
+gap for that time (the charts already break the line at gaps). The self-tests keep sampling;
+`OBSERVATORY_SELFTEST_HIDDEN_IDLE=1` pauses telemetry before the idle measurement and the
+report's `idle.telemetry_paused` says so.
+
+### Self-tests
+
+Both self-tests (plain and chat) now use a temporary data folder, a temporary WebView profile
+and the fake Ollama, and skip the single-instance plugin, so they never touch the owner's data
+and run while the owner's app is open.
+
+### UI rules (added)
+
+- `js/startup.js` builds the error page and notices with `textContent` only; CSS classes
+  `startup-*` in `app.css`.
+- `js/settings/migrate.js` moves `observatory.usage.modelsDir` and `observatory.import.path`
+  from localStorage into `modelsFolder` / `localDataFolder` once after the settings load
+  (unless the settings already hold a value), then removes the old keys. Usage and Data read
+  only the settings. Data saves the folder when "Check first" is pressed and on "Use the
+  default".
+- Preview flags: `+startfatal`, `+startinuse`, `+startwarn`.
+
+## Stage S3: data safety (added 2026-12-09)
+
+Review stage S3 (owner decisions D2, D3, D9–D13 in `docs/review/2026-12-09/decisions.md`). Rust:
+`app/src-tauri/src/data/` (`layout`, `manifest`, `backup`, `restore`, `trash`, `smart_import`,
+`picker`, `safety`, `import`), store primitives in `crates/observatory-chats` (`ChatStore::
+with_chat_lock / move_out / move_in / insert_new / ids`, `UploadStore::with_lock /
+take_for_chat / put_back / has / check_candidate / import_candidate`). New crates: `sha2`
+0.11.3 (D2) and `tauri-plugin-dialog` 2.9.0 (D3; brings `rfd` and `tauri-plugin-fs` as
+libraries, the fs plugin is not registered).
+
+### Commands (added)
+
+| Command | Args | Returns | Errors |
+|---|---|---|---|
+| `import_run` (changed) | `{ path, winner, onEvent: Channel }` | the import report (below) | as before |
+| `import_cancel` | none | bool: an import was running | none |
+| `backup_status` | none | `{ automaticBackups, pendingRestore: Pending \| null, trashDays, emptyConfirm }` | none |
+| `backup_create` | none | `{ cancelled: true }` or `{ folder, name, counts, excluded, skipped, verified: true }` | folder refused, no space, write or verify failed (the `.partial` folder is removed) |
+| `restore_check` | none | `{ cancelled: true }` or the dry-run report | the backup is refused, with the reason |
+| `restore_stage` | `{ manifest }` (the check report's `manifestSha256`) | `Pending` | no check first, another report's hash, the backup changed since (its manifest hash differs, even if it is again a valid backup), a restore is half applied, no space |
+| `restore_cancel` | none | `{ cancelled }` (whether one was staged) | a restore is half applied |
+| `trash_list` | none | `{ items: Item[], days, folder }` | none |
+| `trash_restore` | `{ id }` | `{ chatId }` | not in the trash; a chat with that id is here (never overwritten); a file would replace a different one |
+| `trash_delete` | `{ id }` | `{ deleted: true }` | not in the trash |
+| `trash_restore_all` | none | `{ restored, refused: ["title: reason"] }` | none |
+| `trash_empty` | `{ confirm: "EMPTY TRASH" }` | `{ deleted }` | `Confirmation text missing` |
+| `chat_export` (changed) | `{ id, format, text?, choose? }` | as before, or `{ cancelled: true }` | the chosen folder is refused |
+| `chat_delete`, `chats_delete_all` (changed) | as before | as before (`chats_delete_all` adds `trashed: true`) | as before |
+
+The page never sends a folder path for a backup, a restore or an export: the core opens the
+system folder dialog (`FolderPicker` trait; `NativePicker` uses the dialog plugin's
+`blocking_pick_folder` with the main window as parent; tests inject `FixedPicker`). The folder
+chosen goes through `picker::check_chosen`: a local drive letter only (no UNC, `\\?\UNC`, device
+or relative paths, no network drive), no `..`, no link or junction on any ancestor, never inside
+the data folder (except the exports folder for an export and a folder inside `backups` for a
+restore). Folders chosen this session may be opened with `open_folder`. Capabilities grant no
+`dialog:` or `fs:` permission (a test checks this and that `build.rs`, `main.rs` and the
+capabilities list the same commands).
+
+`Pending` is `{ source, createdAt, stagedAt, files, bytes }`. `Item` is `{ id, chatId, title,
+deletedAt, daysLeft, messages, uploads, bytes }`.
+
+### Data manifest and migrations
+
+`<data>/observatory-data.json`: `{ format: "observatory-data", stores: { chats, settings,
+uploads, skills, trash }, writtenBy, migrations: [{ store, from, to, at, snapshot }] }`. At
+start-up, under the data lock and before any store opens: a pending restore is applied first,
+then `manifest::prepare`. Missing: written with this build's versions (all 1). Damaged: kept as
+`observatory-data.damaged-<stamp>.json` and rewritten. A store newer than this build: a warning
+notice and nothing is converted (each file keeps S1a's read-only guard). Older: a verified
+snapshot (`backups/pre-migration-<stamp>`) is written, then a marker, then each migration (a pure
+function per file, `Transform::Json` or `Text`; a LOCAL v1 file's own `version` may not change;
+a file from a newer version is skipped), then the manifest. A failure, or a marker found at the
+next start, puts every file of the touched stores back from the snapshot byte for byte. Chats
+and upload descriptions in the trash migrate with their stores. No migration exists yet.
+
+### Backups
+
+A folder `Observatory-backup-YYYYMMDD-HHMMSS` (UTC; `-2`… when taken) holding `manifest.json`
+(`{ format: "observatory-backup", formatVersion: 1, app, appVersion, createdAt, kind, stores,
+counts, files: [{ path, bytes, sha256 }], excluded, skipped }`) and `data/…` laid out as the
+data folder. Included by an allow-list (`layout::check_rel_path`): chats (and `chats/damaged`),
+uploads (sent, unsent, orphans), settings (and set-aside copies), skills and the audit log, the
+trash, the data manifest. Everything else (logs, exports, the lock file, temp files, backups,
+the restore folder, and any future credential store) is left out by default. Each file is copied
+under its store's lock (a chat under its chat lock, uploads, settings, skills, audit under
+theirs), chats before uploads, with the trash held for the whole run; saves are atomic renames,
+so every copy is a whole version. Written as `<name>.partial`, verified by re-reading every file
+exactly as a restore checks it, then renamed. Automatic backups (`pre-migration`,
+`pre-restore`, `pre-import`) go to `<data>/backups`, the newest five of each kind kept.
+
+`backup::check` refuses, with a plain reason: a link, a `.partial` folder, no or damaged
+manifest, another format, a newer `formatVersion` or store version, a path outside the
+allow-list (`..`, absolute, `\`, drive letters, UNC, device names, temp names), a path listed
+twice, a bad checksum field, an oversized file, a link or junction inside, a file the manifest
+does not list, a missing file, a size or SHA-256 mismatch, a chat whose inner id differs.
+
+### Restore
+
+`restore_check` runs the full check and compares with the data here (per store: in the backup,
+here, unchanged, replaced, added, removed; chats replaced/added/removed with titles, 20 listed
+each) and carries `manifestSha256`, the SHA-256 of the backup's manifest (which names every
+file's hash). `restore_stage` takes that value back: it must be the last check's, the backup is
+checked again and must still have that manifest, and so must the copy in `<data>/restore/staged`;
+`restore/pending.json` records it and the start-up step refuses a staged copy that differs.
+The check also lists `keptAside` (`{ total, items }`, 20 listed): files inside the folders a
+restore replaces that are not Observatory's data (not on the allow-list, so in no backup).
+
+At the next start: the staged copy is checked again, a `pre-restore` backup is written, a journal
+(`phase: "applying"`) records which state entries existed, each is moved into `restore/rollback`,
+the staged entries are moved in, and every file is re-hashed. Then the journal is rewritten as
+`phase: "committed"` (the commit point); the `keptAside` files are moved from the rollback copy to
+`restore/kept-<time>` (same relative paths); the rollback copy is removed (or, if that fails,
+moved to `restore/rollback-leftover-<time>`); then the staging; the journal last. A failure
+before the commit point rolls back at once; a crash before it leaves an `applying` journal and
+the next start rolls back (idempotent) and says so. A crash after it leaves a `committed`
+journal and the next start only finishes the tidying. A rollback folder found with no journal is
+a leftover: before anything else (and before a new journal is written) it is moved to
+`restore/rollback-leftover-<time>`, never deleted or reused, and start-up says so. The rollback
+itself only removes the rollback folder when it is empty. Logs, exports and the lock file are
+never touched.
+
+### Trash
+
+`<data>/trash/<24 hex>/`: `entry.json` (`{ format: "observatory-trash", version: 1, chatId,
+title, deletedAt, messages, uploads: [id] }`), `uploads/` (the files sent in that chat) and
+`chat.json` (the chat file, byte for byte), moved in that order; an entry without `chat.json` is
+unfinished and is undone at start-up. Entries 30 days old are removed at start-up. Deleting a
+chat waits (up to 3 s) for its stopped reply to save, so the trashed chat keeps the partial
+reply; if the reply is still running after that, the delete is refused with a message saying so
+and the chat stays. Restoring never overwrites: a chat id already here, or a different file with an upload's
+name, refuses with the reason and the entry stays.
+
+### Smart import (D11)
+
+Each LOCAL chat is compared with the chat of the same id here and with copies an earlier import
+made of it (messages as whole JSON objects; for a copy, attachment ids are not compared):
+
+| Report key | When | What happens |
+|---|---|---|
+| `new` `[{ file, title }]` | no chat with its id and no copy | copied byte for byte |
+| `identical` `[{ file, title, reason }]` | same messages, ours has more, or a copy with the same fingerprint | nothing |
+| `appended` `[{ file, title, messages, into, copy }]` | ours (or the copy) is a prefix of LOCAL's | LOCAL's newer messages added (re-checked under the chat lock); into a copy, their files come as the copy's own |
+| `copies` `[{ file, title, as, id }]` | the histories differ | a new chat "<title> (from LOCAL)" with its own copies of the files |
+| `damaged` `[{ file, reason }]` | unreadable, wrong id, ours unreadable, or a newer format on either side that would need changing | left alone |
+
+Appended chats and copies get `importedFrom: { app: "LOCAL", id, fingerprint: "sha256:…", at }`
+(an additive key; the file stays LOCAL v1). Compatibility keys kept: `chats.imported` (files of
+new, appended and copies), `chats.existing` (identical), `uploads.copies [{ id, as }]`, and the
+top-level `cancelled` and `backup` (the automatic backup's name, or null). `chats.notDone` counts
+chats not reached. Before writing, a run with work checks free space and writes a `pre-import`
+backup; a failed backup stops the import. Each chat is one unit (its files first, the chat file
+last); Cancel is checked between units, and settings are not written after a cancel or an
+error. Progress events: `{ type: "progress", phase: "backup" | "chats" | "uploads" |
+"settings", done, total }`. LOCAL's folder is only read (tests compare bytes and modification
+times).
+
+### UI rules (added)
+
+- `settings/backup.js` ("Back up and restore") and `settings/trash.js` ("Trash"), text helpers
+  in `settings/backupfmt.js`; `settings/data.js` shows progress, Cancel import, the backup name
+  and the new chat categories (`datafmt.js`). Text nodes only, CSS in `tools.css`.
+- "Empty trash…" needs `EMPTY TRASH` typed (the core checks it again); "Delete permanently…"
+  asks first. Delete and Delete all chats now say the chats go to the trash for 30 days.
+- Export dialog: "Save to" Observatory's exports folder (default) or "Choose a folder…".
+- Preview flags: `+backedup`, `+restorechk`, `+restorebad`, `+pending`, `+trashempty`,
+  `+cancelled` (with `+imported`).
+
+## Stage S2b: permission engine (added 2026-12-09)
+
+Decisions D3, D3a and D17; review 03 R4/F4/R5/R6, 05 rec. 8. Rust in
+`app/src-tauri/src/permissions/` (`model`, `engine`, `rules`, `confirm`, `grant`, `service`,
+`bridge`). The engine is the only authority for tool execution: every tool call is decided in
+Rust when it runs, against the current settings and the chat's current profile. The page shows
+state and sends the owner's choices; it never decides.
+
+### Model
+
+- Capabilities `read`, `write`, `execute`, `network`, each with a scope (`folder` path or
+  `host`). Only `read` is available; the others exist (types, tests) and are always refused with
+  their reason ("Web access isn't built yet…").
+- Profiles: `chatOnly` (no tools; default for new chats), `chatWeb` (network), `coding` (read in
+  the workspace folders = the old Developer mode), `codingWeb` (read + network). Profiles that
+  need an unavailable capability are listed with `available: false` and a `reason`, and can't be
+  chosen. No profile grants write or execute.
+- Decision order (first match wins): not offered / lookup limit / unknown tool → deny; skill
+  (`load_skill`) → allow; capability unavailable → deny; profile doesn't grant it → deny;
+  outside the workspace → deny; saved deny rule → deny; saved ask rule → ask; chat approval or
+  saved allow rule → allow; "Ask before each lookup" → ask; otherwise allow (rule `profile`).
+- The chat's profile is **session state** in Rust, keyed by chat id (plus one for the next new
+  chat, adopted when it is created). It is deliberately not stored in the chat file: imported,
+  restored or hand-edited chats must never carry permissions. After a restart every chat starts
+  from the default profile. Deleting a chat (to the trash) forgets its profile and approvals.
+
+### Old settings (read-time mapping, no file change)
+
+| Stored (LOCAL's keys) | Engine |
+|---|---|
+| `mode: "developer"` | default profile `coding` |
+| `mode: "chat"`, missing or anything else | default profile `chatOnly` |
+| `allowedFolders` | the workspace (only folders `check_folder_to_allow` accepts, re-checked at each call) |
+| `askBeforeLookup: true` | the profile's fallback is ask (approvals and saved allow rules answer it) |
+| `maxLookups` | the per-reply lookup limit (unchanged) |
+
+Setting the default profile writes `mode` back (`coding` → `developer`, `chatOnly` → `chat`), so
+LOCAL keeps reading the same file. The mapping is idempotent and changes no stored file, so it
+is not a migration in S3's framework (`data/manifest.rs` exists to rewrite files; a migration
+here would only take a snapshot for nothing). If a later version must store profiles in
+settings, that is a settings-store migration there.
+
+### Raising needs a native confirmation
+
+A broader profile (chat or default), adding a folder (`dev_folder_add`), "Always for this
+folder" and turning "Ask before each lookup" off are raises. Rust words a native dialog from the
+exact action and scope (`RaiseAction::prompt`) and shows it with rfd, the library under
+`tauri-plugin-dialog` (D3a), called directly (`NativeConfirmer`: a Windows task dialog over the
+main window). Buttons, in order: "Cancel" (the task dialog's default, so Enter cancels) and the
+action's own label. The answer is read from rfd's raw result: only `Custom(<action label>)` is
+yes; Escape, the X button, Alt+F4, a dialog that failed to open (all rfd `Cancel`), `Ok`, `Yes`,
+`No` and any other label are no. The plugin's own message dialog is not used: version 2.9.0
+maps a dismissed `OkCancelCustom` dialog to the second button's label. One dialog at a time:
+a raise while one is open is refused at once ("Another confirmation window is already open"),
+never queued. Chat titles, paths and tool names in the text are on their own labelled lines and
+cleaned (`dialog_text`: control characters and line breaks become spaces; bidi overrides,
+isolates and marks and zero-width characters are removed; 260 characters at most; at most 20
+items per list). After a yes, Rust issues a one-time token bound to that action and redeems it
+once to apply the change, so a confirmation for one action can't apply another. The self-tests
+(and services built without a window) use `NoDialog`, which refuses every raise. Lowering
+applies at once. `settings_save` now refuses `mode: "developer"`
+from chat and `askBeforeLookup` from true to false (use the commands below). The webview has no
+`dialog:` permission.
+
+### Commands (added)
+
+All take `chatId: string | null` (null = the next new chat) and return the permission state.
+
+| Command | Arguments | Notes |
+|---|---|---|
+| `permissions_get` | `chatId` | state only |
+| `permission_set_profile` | `chatId`, `profile`, `target: "chat" \| "default"` | a raise shows the dialog; lowering a chat also ends its "Allow for this chat" approvals |
+| `permission_set_ask` | `ask: bool`, `chatId` | off is a raise |
+| `permission_rule_remove` | `rule` (as listed), `chatId` | lowering |
+| `permission_rules_reset` | `chatId` | lowering |
+| `chat_lookup_answer` (changed) | adds `scope: "once" \| "chat" \| "always"` (default once) | `always` needs exactly one folder and the dialog |
+
+State: `{ profiles: [{id, label, summary, grants, available, reason}], defaultProfile,
+chat: {id, profile, source, approvals: [{capability, tool, scope}]}, workspace: [path],
+askFirst, rules: [{effect, capability, tool, scopeKind, scope, addedAt}],
+confirm: {available, note}, settings }`.
+
+Saved rules live in the settings key `permissionRules` (at most 100).
+
+### Imports and restores (review fixes)
+
+- **LOCAL import** never imports `mode`, `allowedFolders` or saved rules (an import may only
+  lower). The report's `allowedFolders` entry is always `skip` and lists LOCAL's folders: the
+  ones the folder rules accept ("allowed D:\proj", to add in Settings › Developer) and the
+  others with the reason they could never be added.
+- **Restore** (S3): the check's report has `permissions: { raises: [text], lowers: [text] }`,
+  every difference in `mode`, `allowedFolders`, `askBeforeLookup` and `permissionRules` between
+  the settings in use and the backup's (`permissions/restore.rs`). When there are raises,
+  `restore_stage` shows the native confirmation listing them. Without a yes (declined, no
+  dialog, another one open) the restore is still staged with `keepPermissions: true` in
+  `pending.json` (and `permissionsNote` in the reply): at the next start, right after the
+  commit point, the permission settings in use just before the restore are written back into
+  the restored `settings.json`. Lowering needs no dialog.
+
+### Owner-driven folder actions (F12)
+
+`dev_browse`, `dev_attach` and `dev_pdf_bytes` don't check the chat's profile, on purpose: they
+are the owner's "Attach from folders" actions, not model tools. No model output can call them;
+the file goes into the composer as a normal attachment the owner sees and sends. They read only
+inside the workspace folders, with the same checked, link-refusing reads as the tools.
+
+### Stream and records (added)
+
+- An asking lookup carries `scope: {profile, capability, folders, canAlways, rule}`.
+- Each request round's record has `permissions: [{decision, rule, reason, profile, capability,
+  scope, tool, lookupId?, answer?, limits, timedOut?}]` (only when non-empty; never file
+  contents). `limits`: `{lookupsUsed, maxLookups, callsUsed, maxCalls, toolTimeoutSecs}`.
+- The log gets one `permissions decision:` line per call (chat alias, tool, decision, rule,
+  profile, number of scope folders, answer, timed_out); never paths or contents.
+- Per-tool timeout 20 s (`TOOL_TIMEOUT`, cooperative cancel); a late lookup's output starts
+  "Stopped: the lookup took longer than 20 seconds."
+
+### Grants (type only)
+
+`permissions/grant.rs`: a `Grant` can only be made by `root()` or by `narrow()` from a parent;
+narrowing takes the stricter decision, keeps only scopes inside the parent's, the earlier expiry
+and a call budget shared with every ancestor. Property tests over 3,000 random chains. Nothing
+uses it yet (subagents are not built).
+
+### UI rules (added)
+
+- Chat header: an always-visible indicator (`perm-chip`) names the chat's profile and opens the
+  profile picker (plain descriptions; unavailable profiles greyed out with their reason). It
+  replaces the Chat / Developer switch. The folders bar shows when the chat's profile grants
+  read (visibility only; Rust decides each call).
+- Ask card: Deny, Allow once, Allow for this chat, Always for this folder (one folder only).
+- Settings › Developer: "Profile for new chats" (four profiles), "Ask before each lookup" via
+  `permission_set_ask`, "Saved permissions" (each with Remove, plus Reset all).
+- "What was sent" lists each round's permission decisions.
+- Modules: `chat/permfmt.js` (pure), `chat/permpicker.js`, `settings/permrules.js`.
+- Preview flags: `+rules`, `+picker`, `+noconfirm`.
+
+## Stage S5: context and inference reliability (added 2026-12-09)
+
+Review stage S5 (decisions D15, D16, D21; evidence in `09-d14`). Rust: `crates/observatory-ollama`
+(`provider.rs`, `chat.rs`, `error.rs`, `http.rs`), `app/src-tauri/src/chat/context.rs`,
+`chat/service/compact.rs`, `src/events.rs`. No new crates. LOCAL v1 stays compatible: the only
+new chat key is the additive `summaries`, and removing the last summary deletes the key again.
+
+### Never truncate silently
+
+- Every `/api/chat` body has `"truncate": false` (also the side chat and summaries). Ollama
+  0.40.21 then answers a request that does not fit with HTTP 400 `{"error":"request (N tokens)
+  exceeds the available context size (M tokens), try increasing it"}` instead of dropping the
+  oldest messages.
+- That answer (and Ollama's older "longer than the context length" wording, also as a stream
+  error line) becomes `ErrorKind::ContextOverflow { needed, available }` with the message "This
+  chat no longer fits the model's memory. It needs about N tokens and the model has room for M.
+  Nothing was cut or lost: Ollama refused the request instead. …". It is never retried.
+- Stream: the `error` event gains `overflow: { needed, available }` (absent otherwise). The
+  stored reply gains `errorKind: "context_overflow"` and `errorDetail: { needed, available }`.
+- Backstop: if the first request's `prompt_eval_count` is more than `truncation_gap_pct` (30, in
+  `ContextPolicy`; 100 or more turns it off) below the pre-send estimate, the reply's stats get
+  `possibleTruncation: { estimated, evaluated }` and its record gets `possibleTruncation`.
+
+### Effective context
+
+`provider::effective_context`: `options.num_ctx` (Settings or a model card) → the model's own
+`num_ctx` (`/api/show` parameters) → `context_length` of the loaded model (`/api/ps`, asked only
+when nothing above set it) → Ollama's default 4096. The trained length (`model_info
+*.context_length`) is reported as `trained` and never used as the limit. Every reply's
+`stats.contextLimit` is now set (it was null when nothing set `num_ctx`).
+
+### Commands (added)
+
+| Command | Args | Returns | Errors |
+|---|---|---|---|
+| `chat_estimate` | `{ chatId: string \| null, model, draft?, attachments?: uploadId[] }` | `{ model, estimate, summaries: Active[], excluded, messages, lastReply, warnPct }` | model unknown, chat not found, draft too long |
+| `chat_summarise` | `{ chatId, firstId, lastId, model }` | `{ text, firstId, lastId, firstIndex, lastIndex, count, model, instructions, promptTokens, outputTokens, truncatedReply, effective }`; nothing saved | not whole turns, overlaps a summary, busy chat, stopped, overflow ("Pick fewer messages"), empty summary |
+| `chat_summary_save` | `{ chatId, firstId, lastId, text, model }` | `{ summaries: stored[], active: Active[] }` | empty or over 20,000 characters, not whole turns, overlap, read-only chat |
+| `chat_summary_remove` | `{ chatId, summaryId }` | `{ summaries, active }` | unknown summary, read-only chat |
+| `diag_events` | `{ since?: seq }` | `{ events: [{ seq, at, kind, text }], dropped, capacity }` | none |
+
+`estimate` is `{ tokens, chars, fixedTokens, parts: { system, tools, history, attachments,
+summaries, draft, messages, images }, method: "calibrated" | "chars", charsPerToken, reserve,
+effective, source: "option" | "model" | "loaded" | "default", trained, level: "ok" | "warn" |
+"over" }`. Parts are characters. Tokens: characters ÷ `charsPerToken` (calibrated from the last
+reply's `prompt_eval_count`, clamped 1–8, else 4) + 768 per image + 4 per message. `reserve`:
+`num_predict` (at most half the context) else 1024 (at most a quarter). `level`: over when
+tokens + reserve > effective, warn from `warnPct` (85). `chat_estimate` never sends to the model
+and never writes the skills audit. `chat_summarise` claims the chat, so `chat_stop` cancels it.
+
+### Summaries (derived context, D15)
+
+Stored in the chat as `summaries: [{ id, firstId, lastId, ids: [...], text, model, createdAt,
+chars }]`. A summary applies only while its `ids` are still in the chat, contiguous and in order,
+and it overlaps no earlier one (else the originals are sent; the entry is kept). A range must
+start at a user message and end at an assistant message. Requests send, in place of the covered
+messages, one user message: `[Summary of earlier messages X–Y of this chat, written at the user's
+request. The original messages are not included.]` followed by the text. Original messages are
+never changed or deleted. `Active` is `{ id, firstIndex, lastIndex, firstId, lastId, count, model,
+createdAt, chars, text }`. The record (`request.summaries`) keeps each applied summary; the
+fingerprint covers the summary text, and `chat_request_body` marks covered messages `skipped: "not
+sent: the summary of messages X–Y was sent instead"` with `summarised: id`. Undo
+(`chat_summary_remove`) removes the entry, and the `summaries` key when it was the last: the
+messages are identical to before, but the file is not byte-identical, because the save moves
+`updatedAt` on like any change (the store is not changed for this).
+
+### Retries (D16)
+
+At most 3 attempts, waits 1 s, 2 s (4 s cap), only before the first byte of a reply and only
+for: connection refused / not running, a timeout before the first byte, HTTP 503 and 429. A
+first-byte timeout is retried at most once per turn (`MAX_TIMEOUT_RETRIES`): each one already
+waited `first_byte_timeout` (120 s), so a reply that never starts fails after about 241 s, not
+363 s; its notice reads "(2 of 2)". A connection reset or abort is an I/O error and is not
+retried. A failed model load (500), a 400, and anything after content or a tool call are never
+retried, so nothing is duplicated. Stream (snake_case like every chat event; a Rust test pins
+the names): `{ type: "retry", attempt, max_attempts, wait_ms, message }` (e.g.
+"Ollama is busy, retrying (2 of 3)…"); `error.retryable` is always false now. Each record round
+gains `retries: [{ attempt, error (≤200 chars), waitedMs }]`. This replaces the earlier silent
+10-retry loop.
+
+### Provider (D21)
+
+`InferenceProvider` (Send + Sync): `id`, `locality`, `health`, `list_models`, `model_details`,
+`loaded_models`, `context_limits`, `build_request`, `chat_stream(body, cancel, config, on_event)
+-> TurnOutcome`, `unload`. Errors are the typed `OllamaError`. `OllamaProvider::new` (the only
+implementation) goes through `provider::checked`, which refuses `Locality::Cloud`. The chat
+service holds `Arc<dyn InferenceProvider>` and asks everything of the model through it: health,
+models, details, effective context, the request body, the reply stream and summaries. Tools,
+permissions, skills and storage stay outside it. Settings (model checks, loaded models, unload)
+and the Skills page (one model's details) keep the plain loopback client: model management, not
+inference. "What was sent" rebuilds bodies offline with `build_chat_request`, the same builder
+`OllamaProvider::build_request` uses. The side chat holds one too (`SideChatService::new` still takes the loopback `OllamaClient`
+and wraps it, as the chat service does): model details, the request body and the stream go
+through the trait. Request bodies are Ollama wire JSON.
+
+### Event log
+
+`src/events.rs`: an in-memory ring (500, this run only) of `model_load` (load ≥ 1 s),
+`model_unload`, `retry`, `error`, `context_overflow`, `possible_truncation`, `compaction`,
+`cancellation`, `permission_decision` (S2b's engine decided a tool call: "Denied read_file under
+the chatOnly profile (rule)"; a tool name that is not plain letters, digits and `_` up to 40
+characters is shown as "a tool with an unusual name"; never the call's arguments, paths or
+results). Texts are fixed wording, model names and counts; never message content, paths or
+an error's own text. New kinds: add a variant and call `record`.
+
+### UI rules (added)
+
+- `chat/stream.js`: `retry` sets the notice (with Cancel in `LiveReply`); `error.overflow` sets
+  `errorKind`/`errorDetail` on the live message.
+- `chat/view.js`: an overflow error shows "Summarise older messages…", "Start a new chat with a
+  summary" and "Increase context in Settings" (Settings › Generation › Context window, which has
+  the memory fit check); a failed or interrupted last reply shows "Retry" (regenerate: the
+  question is not added again); "Possible truncation" tag; summarised messages are dimmed under
+  a line "Summary of messages X–Y is sent instead…" with View summary and Undo.
+- `chat/meter.js` + `estimatefmt.js`: the meter shows `~used / effective` from `chat_estimate`
+  (debounced 350 ms; falls back to real counts), the dialog shows the parts, source, trained
+  length, summaries (View/Undo) and excluded messages. Banner from `warn`; at `over` Send is held
+  back with the three actions and "Send anyway" (Ollama then refuses; nothing is cut).
+- `chat/compact.js` + `compactfmt.js`: the summary dialog (range, write, Stop, edit, save; or put
+  it in a new chat's message box).
+- "What was sent": a Context section (estimate vs Ollama's count), summaries sent, retries per
+  request, a timeline labelled measured / estimated, and the possible-truncation note.
+- Monitor › "Recent events" (`pages/eventscard.js`, `eventsfmt.js`): polls `diag_events` every
+  3 s only while the Monitor is shown, filter by kind.
+- Preview flags: `+retry`, `+retrywait`, `+overflow`, `+over`, `+summarised`, `+summarise`.
+- Chat self-test (`js/selftest-context.js`, `diag/selftest_context.rs`): a visible retry then
+  the reply; summarise, edit, save, a follow-up that sends the summary, Undo; an oversized
+  message held back, sent anyway, refused by the fake exactly as Ollama does, shown with its
+  three actions.
+
+## Stage S6a: performance and history (added 2026-12-09)
+
+Review stage S6a (report 04 F2/R2 and the branching item). Rust: `crates/observatory-chats`
+(`index.rs`, `branches.rs`, `store.rs`), `app/src-tauri/src/chat/service/mod.rs`,
+`data/smart_import.rs`. No new crates. LOCAL v1 stays compatible: the only new chat key is the
+additive `branches`, absent unless a chat has versions.
+
+### Chat index
+
+`<data>/chat-index.json` holds each chat's list row with the size and modified time of the file
+it came from. `chats_list` reads the folder's names, sizes and times and re-reads only files
+that changed, are new, or changed less than 2 s before their entry was made. The index is a
+cache, never the source of truth: it is written atomically, checked by a checksum and rebuilt
+when missing, damaged, stale or from a newer version (a newer version's index is never
+overwritten). It is saved at most every 30 s from a list, and at exit. Results and errors of
+`chats_list` are unchanged. A search that a newer search overtakes returns an empty list (the
+page ignores it, as it already ignored stale answers).
+
+### Versions (branching)
+
+- `messages` is always the conversation shown (the active path). Versions not shown are stored
+  under `branches: [{ parent: <id of the message before> | null, message: {…} }]`. No versions
+  means no key, so older chats read and save byte for byte as before. LOCAL keeps unknown keys
+  and sees the active path. `chat_get` and the stream events never include `branches`.
+- `chat_edit` (unchanged args) now accepts any user message in `messages`, not just the last.
+  The message and everything after it become a version; the edited message and its new reply
+  follow. Errors: `EDIT_GONE` "That message is no longer in this chat", `ONLY_YOURS` "Only your
+  own messages can be edited", plus the existing busy and read-only errors.
+- `chat_regenerate` keeps the replaced reply as a version instead of deleting it.
+- Versions of one message share its parent and are ordered oldest first by `createdAt` (then id).
+- Summaries apply only while all the messages they cover are on the active path, contiguous
+  and in order (the S5 rule). A summary over a part that was switched away is kept but not sent.
+- Request records and "What was sent" describe the active path at the time of the request.
+- The trash, restore and backups move whole files, so versions go with them.
+- Smart import (D11) compares LOCAL's messages with every version, including hidden ones, so a
+  conversation that differs only because a version was switched here is never imported again
+  as a copy. Files attached by hidden versions come along too, in a copy.
+
+| Command | Args | Returns | Errors |
+|---|---|---|---|
+| `chat_version_switch` | `{ chatId, messageId }` (`messageId`: one of the `ids` in `versions`) | what `chat_get` returns | busy chat, read-only chat, chat not found, invalid or unknown message id, unreadable `branches` |
+
+Switching moves the shown tail from that point into `branches`, then shows the chosen version
+followed by its most recently shown continuation. `updatedAt` does not change, so the chat keeps
+its place in the list.
+
+`versions` is added to the `chat_get` reply and to the `start` and `saved` events:
+`{ <message id>: { index, count, ids } }` for each shown message that has other versions
+(`index` is 1-based; `ids` are every version's id, oldest first). It is `{}` when none.
+It may also hold `end: { after: <last shown id> | null, ids }`: versions kept after the last
+message shown (a regenerate that never produced a reply). The page offers "Show the earlier
+reply", which calls `chat_version_switch` with the newest of `ids`.
+
+`chat_get` adds `versionsNotice` (one sentence) when the chat's `branches` value is not a list,
+or was set aside: the next edit, regenerate or switch moves such a value untouched to
+`branchesDamaged` (`branchesDamaged2`, … if taken) and carries on, so the chat is never locked.
+
+Every save of a chat is refused, with nothing written, when the file would pass the 32 MiB read
+limit: "This chat is too large to keep more versions: it would be N MB, over the 32 MB limit for
+one chat. Start a new chat to carry on. Nothing in this chat was changed." ("…to save more…"
+without versions). Send, edit, regenerate and a reply's save report it like any save error.
+
+### UI rules (added)
+
+- `chat/list.js` + `virtualfmt.js`: the chat list draws only the rows near the view (spacers
+  stand in for the rest). Each group is `role="list"`, each chat `role="listitem"` with
+  `aria-setsize`/`aria-posinset`. One tab stop; Arrow, Home, End, PageUp and PageDown move between
+  chats, F2 renames, Delete moves to the trash. Scroll position and focus survive a re-render.
+  `#chat-list` carries `data-total` (the number of chats listed).
+- `chat/view.js` + `msgwindow.js`: a chat with more than 60 messages draws only the messages
+  within 1600 px of the view; the others are `article.msg.is-stub` placeholders (same height,
+  same `data-read-files` mark, an `aria-label` such as "Message 12, from you, not loaded yet. Move
+  here to load it." and `tabindex=-1`), drawn in full as they come near or when focused.
+- `chat/find.js` + `findfmt.js`: find counts matches in placeholders from the stored text (the
+  same pieces the drawn message would have) and draws a placeholder when its match is reached.
+- `chat/view.js` + `versionfmt.js`: a message with versions shows a `‹ 2 / 3 ›` control
+  (`role="group"`, named "Version 2 of 3"); Edit appears on every one of your messages when idle.
+- Announcements go through S6b's `announce` (polite, keyed): "Showing version 2 of 3." after a
+  switch (`chat-version`), the search count once per new search (`chat-search`), and the find
+  counter when you type or step (`chat-find`; quiet re-counts are not spoken).
+- Chat error cards show `plainError(msg.error)`, with S6b's "Show details" for a cut error.
+- Preview: the mock's `chat_edit` and `chat_regenerate` keep versions, and it answers
+  `chat_version_switch`.
+- Chat self-test (`js/selftest-history.js`, `diag/selftest_history.rs`): 124 chats and an
+  80-turn chat; list roles and keys, windowing, find far up, regenerate, switch and edit.
+
+## Stage S8a: setup and the Local AI control (added 2026-12-09)
+
+Rust: `app/src-tauri/src/local_ai/` (`supervisor.rs`, `detect.rs`, `names.rs`, `service.rs`,
+`bridge.rs`), `crates/observatory-ollama/src/pull.rs`, `crates/observatory-core/src/child.rs`
+(`spawn_tree`). Page: `js/localai.js`, `js/setup/*`, `js/settings/localaicard.js`. No new crates.
+
+### Commands (added)
+
+| Command | Args | Returns |
+|---|---|---|
+| `local_ai_status` | — | `Status` (below), after asking `/api/version` (2 s limit) |
+| `local_ai_start` | — | `Status` at once: `starting` while the waiter runs, `on` when Ollama already answers, `not-installed` or `failed` |
+| `local_ai_stop` | — | `Status` after models are unloaded and what Observatory started has ended |
+| `setup_check` | — | `{ ollama: { installed, path, foundBy: "install-folder"\|"path"\|null, running, version, owner }, models: { folder, source: "ollama-models"\|"default", drive: "C:"\|null, freeBytes }, otherApps: [names], canInstallOllama }` (S8b: `canInstallOllama` true in the app, plus `installingOllama`; see below) |
+| `models_pull` | `name`, `expectedBytes?`, `onProgress: Channel` | `{ outcome: "completed"\|"cancelled", name }`; progress events `{ status, completed, total }` (bytes summed over layers, at most every 200 ms plus each new status) |
+| `models_pull_cancel` | — | whether a download was running |
+
+`Status`: `{ state: "off"|"starting"|"on"|"stopping"|"failed"|"not-installed", owner:
+"observatory"|"outside"|null (only while on), version, reason (failed: plain words), note (what
+the last Off did), unloaded }`. Every change is also emitted as the `local-ai` event with the
+same shape, once per change. `owner: "observatory"` only when the process Observatory started is
+still running after Ollama answered (checked again one poll later); if it ended and another
+Ollama answers, `owner: "outside"` with a note, and Off never stops that one.
+
+The models folder (`setup_check` and the disk checks) is the one Ollama really downloads into:
+`OLLAMA_MODELS` when it is an absolute path, else `<home>\.ollama\models`. Settings › Usage's
+own models folder is not used: Observatory does not pass it to Ollama.
+
+`ollama serve` started by Observatory writes its output to `logs/ollama-serve.log` (emptied at
+each start, never exported with diagnostics), not to pipes, so an Ollama left running at exit
+("Stop local AI when Observatory closes" off) keeps working after Observatory has gone. Its
+warnings and errors (everything with verbose logging) are copied to `observatory.log` under the
+D19 rules.
+
+`models_pull` errors (plain words): the name refused by the whitelist (`local_ai/names.rs`:
+`name[:tag]`, `namespace/name[:tag]` lowercase, or `hf.co/<user>/<repo>[:<quant>]`;
+`huggingface.co/` becomes `hf.co/`; cloud names refused with their own sentence), not enough free
+space (`expectedBytes` + 1 GB against the drive of the models folder, before Ollama is asked;
+and for every download, also a pasted name, the size Ollama reports as soon as it reports it:
+a download that won't fit is stopped and returns this error), another download still running,
+or Ollama's own error ("Ollama could not download {name}: {msg}"). Ollama is asked nothing when
+the name or a known size is refused.
+
+### Settings keys (added)
+
+- `localAi: { startOnOpen: false, stopOnClose: true }` (merged on save; unknown fields refused).
+- `setup`: `"skip"` (never show the setup or its notice) or `{ state: "active"|"paused"|"done"|"skipped",
+  step: <one of the 8 steps>, path: "recommended"|"custom", noticeDismissed: bool }`.
+- `backupReminder: "off"|"weekly"|"monthly"` (default off).
+- `lastBackupAt`: ISO time of the last "Back up now…", written by the core only (the page can't
+  save it). It is written before the copy, so the backup holds the same settings.
+- `interface.sideChat: "remember"|"open"|"closed"` (default remember).
+- `startup_status` gains `first_run` (no `settings.json` and no chat files before this start).
+
+### UI rules (added)
+
+- Every outside address is in `js/setup/links.js` and opens through `open_external` only on a
+  click; a test fails if another setup or Local AI file holds a web address.
+- Downloads start only from a button that says who downloads what and how big ("Download: Ollama
+  will download about 6.6 GB from ollama.com").
+- The running download is shared state (`js/setup/pulls.js`): the top bar shows it with Cancel
+  (`#pull-indicator`) whatever opened it, and the setup shows its progress and Cancel again when
+  it is reopened.
+- First model step: three cards (Light, Balanced in the middle and pre-selected as Recommended,
+  Best; without an NVIDIA card the catalogue's three CPU picks), each short with a More
+  disclosure (about, features, licence only where the model page states one, the page link), and
+  one Download button for the selected card. Fits an 800×500 window without scrolling.
+- Running the setup by hand while `setup` is `"skip"` keeps the skip unless it is finished.
+- Raising the default profile to Coding goes through `permission_set_profile` (native
+  confirmation); the setup never saves `mode` itself.
+- The context meter is hidden until there is an estimate or a reply's real counts
+  (`chat/context.js` `meterShown`).
+- Chat self-test (`js/selftest-setup.js`, `diag/selftest.rs` `verify_setup`): the Local AI
+  control shows on (the fake answers, started outside), the system check's rows, and a download
+  of `selftest/tiny:1b` through the fake's `/api/pull` with its progress shown to the end.
+
+## Stage S8b: installing Ollama, signature checks, updates (added 2026-12-09)
+
+Rust: `crates/observatory-core/src/signature.rs` (WinVerifyTrust, offline: cached revocation
+data only), `app/src-tauri/src/local_ai/install.rs` and `trust.rs`, the supervisor's start gate,
+`app/src-tauri/src/updates/` (`service.rs`, `plugin.rs`, `bridge.rs`). Page: `js/updates.js`,
+`js/updatesfmt.js`, `js/settings/updatescard.js`, the Ollama and Preferences steps of the setup,
+`js/settings/localaicard.js`. New crate: `tauri-plugin-updater` 2.10.1 (Rust only: the page has
+no `updater:*` permission and never calls the plugin).
+
+### Commands (added)
+
+| Command | Args | Returns |
+|---|---|---|
+| `ollama_install` | `onProgress: Channel` | `{ outcome: "installed"\|"not-installed"\|"cancelled", exitCode: number\|null, check }` (`check` is a fresh `setup_check`); progress `{ phase: "downloading", received, total\|null }` (at most every 200 ms), then `{ phase: "checking", received, total }`, then `{ phase: "installing" }` while Ollama's own installer window is open |
+| `ollama_install_cancel` | — | whether a download was running (the part file is deleted) |
+| `local_ai_allow_unsigned` | `allow: bool` | the app's settings. `true` is a raise: the native confirmation first ("Allow an unsigned Ollama?"), refused when declined or unavailable. `false` applies at once |
+| `updates_status` | — | `UpdateStatus` (below) |
+| `updates_check` | — | `UpdateStatus` after one check ("Check for updates now": works in every mode, also Off) |
+| `updates_download` | `onProgress: Channel` | `UpdateStatus` (`ready`, or `available` after Cancel); progress `{ received, total\|null }` |
+| `updates_cancel` | — | whether a download was running |
+| `updates_install` | — | `UpdateStatus` `installing`; then Observatory shuts down in order and the installer runs in update mode (`/UPDATE`, passive), which starts Observatory again. Refused unless the state is `ready` |
+
+`ollama_install` errors (plain words): already installed; another install running; not enough
+free space (the size + 256 MiB); curl's failure ("ollama.com answered with an error (404)",
+"couldn't connect", "the connection was cut"); the file is not a program; and the signature
+refusal: "The downloaded Ollama installer was not run because it {has no signature | was changed
+after it was signed | is signed by X, not by Ollama Inc.}. It was deleted…". The download is
+`curl.exe` in the folder `GetSystemDirectoryW` names (not the `SystemRoot` variable), with
+`-q` and an empty environment but `SystemRoot` (no CA bundle, proxy or `.curlrc` from
+variables), HTTPS only, also for redirects, at most 4 GiB (curl's `--max-filesize` when the size
+is announced, and Observatory stops it past the limit when it isn't), into `<data>\downloads\`
+(never in a backup; removed with the rest of the data by the uninstaller's "Delete app data";
+an installer left there by a crash is deleted at the next start); the installer is opened deny-write, checked (Authenticode, subject O and
+CN both "Ollama Inc."; the issuer is not pinned), run from that same locked file for this
+Windows user (no elevation, no silent switches), and deleted afterwards whatever happened.
+
+`setup_check` gains `canInstallOllama` (true in the app, false in the self-tests) and
+`installingOllama`.
+
+**Local AI On (S8b):** before `ollama serve` starts, `ollama.exe` is opened deny-write and its
+signature is checked; the handle is held until the program has started. Not signed by Ollama
+Inc. → state `failed` with the reason ("Observatory didn't start Ollama because its ollama.exe
+{has no signature | …}"). "Allow an unsigned Ollama" lets only the *unsigned* case through; a
+wrong publisher or a changed file is refused whatever it says.
+
+`UpdateStatus`: `{ state: "idle"|"checking"|"none"|"available"|"downloading"|"ready"|"installing"|"failed",
+mode: "ask"|"download"|"off", disclosed: bool, current: "0.1.0", release: { version, notes,
+date: RFC 3339|null } | null, received, total: number|null, reason: string|null, checkedAt:
+ISO time|null, host: "github.com" }`. Every change is also emitted as the `updates` event with the
+same shape. `failed` keeps `release` when the download or install failed, so it can be tried
+again.
+
+**No downgrades:** the plugin offers only a version above the running one (no
+`version_comparator` is set), and `bundle.windows.allowDowngrades: false` makes every installer
+refuse to go below the installed version in silent, passive and update mode (the bundler's
+`ALLOWDOWNGRADES`), because the minisign signature covers the installer, not the version label
+in `latest.json`. A manual, interactive install can still downgrade after uninstalling first.
+
+**What a check sends** (from tauri-plugin-updater 2.10.1's code): one HTTPS `GET` of
+`https://github.com/Zeadows/Observatory-releases/releases/latest/download/latest.json` (GitHub
+redirects to a `*.githubusercontent.com` file server), headers `User-Agent: tauri-plugin-updater/2.10.1`
+and `Accept: application/json`. The URL has no `{{current_version}}`, `{{target}}` or `{{arch}}`
+placeholders, so neither the version nor the platform is sent. A download fetches the
+installer URL from `latest.json` and checks its minisign signature against the public key in
+`tauri.conf.json` (key ID `FED2AEFFE05C5DF1`) before anything is kept.
+
+**When:** a few seconds after start-up, once, only when `updates.mode` is not `off` *and*
+`updates.disclosed` is true (the owner has been shown what a check sends). `download` mode also
+downloads what it finds; neither mode installs without "Restart and update". Off means no
+request at all (test `off_makes_no_request_at_all`).
+
+### Settings keys (added)
+
+- `updates: { mode: "ask"|"download"|"off" (default "ask"), disclosed: bool (default false) }`
+  (merged on save; unknown fields refused).
+- `localAi.allowUnsigned` (default false). `settings_save` refuses `true` (the raise goes through
+  `local_ai_allow_unsigned`); `false` saves normally. A restore treats it like the other
+  permission settings: a backup with it on is a raise ("Allow an unsigned Ollama: off → on"),
+  restored only after the native confirmation; otherwise the value in use is kept
+  (`permissions/restore.rs`). LOCAL import never carries it (not one of LOCAL's keys).
+
+### UI rules (added)
+
+- "Install Ollama for me" is shown only when `canInstallOllama` is true (or an install is
+  running) and Ollama isn't installed; its label says what (OllamaSetup.exe), from where
+  (ollama.com), the signature check and that its installer opens. The manual download link stays.
+- Download and Restart and update open the release notes dialog first: the version, its date and
+  the notes, as text (`<pre>`, never HTML), with the button that acts.
+- The setup's Preferences step shows the update choice with what a check sends; showing it saves
+  `disclosed: true`. Without the setup, a one-time notice says it (`#update-notice`), with OK and
+  Change…. Choosing a mode in Settings also counts as told.
+- Every setting has its default and Reset: the update mode (Check and ask) and Allow an unsigned
+  Ollama (Off; its Reset uses `local_ai_allow_unsigned`).
+
+## Stage S10: the Monitor while chatting, model facts on Generation (added 2026-12-10)
+
+Rust: `app/src-tauri/src/monitor_window/` (`mod.rs` rules and saved state, `bridge.rs` the
+window and commands), `lifecycle/mod.rs` (telemetry pause), `settings/service.rs`,
+`crates/observatory-chats/src/settings.rs`. Capability: `capabilities/monitor-window.json`.
+Page: `js/popout.js`, `js/monitorstrip.js`, `js/monitorstripfmt.js`, `js/monitorwindow.js`,
+`js/genspeed.js`, `js/pages/loadedsource.js`, `js/settings/genfacts.js`,
+`js/settings/genfactsfmt.js`. No new crates.
+
+### Commands (added; main window, two also for the pop-out)
+
+| Command | Args | Returns |
+|---|---|---|
+| `monitor_window_open` | — | `Status` (below). Opens the pop-out Monitor, or brings it forward when open |
+| `monitor_window_status` | — | `Status` (also granted to the pop-out) |
+| `monitor_window_set_on_top` | `on: bool` | `Status`; saved, and applied to an open pop-out (also granted to the pop-out) |
+| `monitor_window_reset` | — | `Status`; "always on top" off, size and position forgotten, an open pop-out goes back to 480 × 640 in the middle of its screen |
+
+`Status`: `{ open: bool, alwaysOnTop: bool, remembered: bool }` (`remembered`: a size or
+position is saved). Every change is also emitted as the `monitor-window` event with the same
+shape. Errors are plain words ("Couldn't open the pop-out Monitor. Try again; the log file has
+the details."); the cause goes to the log under the D19 rules.
+
+### The pop-out window
+
+- Label `monitor`, page `index.html?view=monitor` (the same page and code as the main window;
+  `?view=monitor` switches it to the compact Monitor), title "Observatory Monitor", 480 × 640 by
+  default, at least 360 × 300. Built with the worker CSP hook (`worker_csp::apply`), drag and
+  drop off, and the main window's data folder (so the theme and text size it caches match).
+- Its own capability, `monitor-window.json`, for the window `monitor` only:
+  `core:event:allow-listen`, `core:event:allow-unlisten`, `telemetry_snapshot`,
+  `telemetry_history`, `models_loaded`, `log_ui_error`, `monitor_window_status`,
+  `monitor_window_set_on_top`. Nothing else: it cannot emit events, unload a model, open windows
+  or reach chats and settings. `default.json` still applies to `main` only. Test
+  `the_pop_out_monitor_gets_only_its_own_small_capability`.
+- Size and position are saved when it closes (from its last move and resize), and restored
+  only when the saved place is still on a screen; otherwise it opens centred.
+- Closing the main window closes the pop-out. The telemetry sampler runs while either window
+  can be seen (unchanged when there is no pop-out).
+- It can hear the app-wide events the main window hears (`telemetry`, `local-ai`, updates…);
+  it shows only telemetry, loaded models and the speed.
+
+### Events (added)
+
+- `monitor-window`: `Status`, from the core on every change (open, close, on-top, reset).
+- `monitor-speed`: from the main window to the pop-out only (`emitTo('monitor', …)`, covered by
+  the main window's existing `core:event:default`): `{ model, tokensPerSec, live, exact, at }` or
+  `null`. Sent when the speed changes (at most twice a second) and every 3 s while the pop-out
+  is open. The pop-out ignores anything that isn't this shape.
+
+### Settings keys (added)
+
+- `interface.monitorStrip` (bool, default false): the Monitor strip on Chat. Saved by
+  `settings_save` like the other interface switches.
+- `monitorWindow: { alwaysOnTop: bool, x, y, width, height }` (numbers or null; core only):
+  written by the commands above, never by `settings_save` (refused as an unknown key), cleaned on
+  read (whole numbers, at most 100000).
+
+### UI rules (added)
+
+- The strip sits under the chat header, above the messages; it covers neither the messages nor
+  the message box. It shows GPU use, VRAM used / total, the loaded model(s) (first name and +N;
+  each one in the tooltip) and the reply speed: "≈ 38 tok/s" while a reply is written (counted
+  from the streamed pieces), "42 tok/s last" after (Ollama's own figure when it gives one),
+  "— tok/s" before any reply. Missing data is "—", never 0. It is a labelled group, not a live
+  region, and nothing in it moves. It has Pop out and Hide buttons; Hide turns the setting off
+  and says where to turn it back on. Also Ctrl+K: "Monitor: pop out into its own window" and
+  "Monitor strip on Chat: show or hide".
+- The strip uses the same telemetry event as the Monitor page (no second sampler) and the same
+  `/api/ps` poll as the Loaded models card (`pages/loadedsource.js`: one poll every 5 s while
+  anything that shows it is on screen and the window is visible).
+- The pop-out shows the strip's model and speed, "Keep on top", Now, Loaded models (no Unload
+  button) and the charts. It follows the main window's theme and text size through shared
+  storage.
+- Settings › Interface: "Monitor while chatting" card, with the strip switch (default Off, Reset)
+  and the Pop-out Monitor row (Open / Bring to front, Keep on top, Reset to "Not on top, default
+  size").
+- Settings › Generation: under "Context window limit", a note on whether the value fits on the
+  graphics card by Observatory's estimate (a plain warning past it), and "About <model>": the
+  Model tab's facts, LOCAL's plan ceiling when there is one, "Fits on the graphics card
+  (estimate)", and "How is this estimated?". The estimate is `chat/fit.js`'s: the model file,
+  the context's memory (from the model's layers and heads, or a rough 128 KiB per token) and
+  0.5 GiB of working room; "fits" within 90 % of the free memory (memory this model already
+  holds counts as free). Without Ollama, a model, a GPU reading or the size, it says why instead
+  of a number.
+
+## Stage S12a: the UI shell (added 2026-12-10)
+
+Rust: `app/src-tauri/src/window_frame.rs` (Windows only), `worker_csp.rs`
+(`create_main_window`), `main.rs` (window events), `settings/service.rs`,
+`crates/observatory-chats/src/settings.rs`. Capability: `capabilities/main-window-frame.json`.
+Page: `js/titlebar.js`, `js/sidebar.js`, `js/statuschip.js`, `js/statuschipfmt.js`,
+`js/appearance.js`, `css/shell.css`. No new commands and no new crates (`windows-sys` 0.61.2
+was already in Cargo.lock).
+
+### The main window (Windows)
+
+- `decorations: false` on Windows only; Linux keeps its title bar. The page draws the window
+  buttons and calls Tauri's window API (`getCurrentWindow().minimize / toggleMaximize / close /
+  isMaximized / onResized`); dragging and double-click use `data-tauri-drag-region`.
+- Capability `main-window-frame.json`: windows `["main"]`, platforms `["windows"]`, permissions
+  `core:window:allow-minimize`, `core:window:allow-toggle-maximize`,
+  `core:window:allow-internal-toggle-maximize`, `core:window:allow-close`,
+  `core:window:allow-start-dragging`, `core:window:allow-is-maximized`. The pop-out Monitor gets
+  none of them (test `only_the_main_window_may_work_its_own_window_buttons_and_only_on_windows`).
+- Snap Layouts: a child window of the main window, class `ObservatorySnapMaxButton`, sits over
+  the page's maximise button (46 × 40 CSS px, second from the right, scaled by the window's DPI)
+  and answers `HTMAXBUTTON`. Its click maximises or restores the window natively.
+
+### Events (added)
+
+- `window-max-hover`: core → main window only (`emit_to("main", …)`), payload `"hover"`,
+  `"press"` or `"none"`, when the mouse enters, presses or leaves the maximise button (the
+  page can't see the mouse there). The page only changes the button's look; covered by the
+  main window's existing `core:event:default`.
+
+### Settings keys (changed / added)
+
+- `interface.sideChat`: now `"closed"` (default) or `"open"`. The old `"remember"` (and anything
+  else) reads as `"closed"`; opening or closing the side chat is remembered per window session
+  in `sessionStorage` (`observatory.side.open`), no longer in `localStorage`.
+- `interface.chatWidth` (added): `"comfortable"` (default) | `"wide"` | `"full"`; sets
+  `html[data-chat-width]`, which sets `--chat-width` (780 px, 1100 px, 100 %, times the text
+  scale). Label "Chat width"; refused values say "Chat width must be one of: comfortable, wide,
+  full".
+
+### UI rules (added)
+
+- One status chip in the top bar is the only Local AI indicator. Its words come from
+  `statuschipfmt.statusChipView`; its panel reuses the `localai.js` control for On/Off.
+- With `interface.textSize` "default", the page sets an inline `--t-scale` from the window width
+  (`interfacefmt.autoTextScale`: 1 up to 1600 px, 1.2 from 3200 px). Any other text size wins.
+- The sidebar folded state is a per-machine convenience in `localStorage`
+  (`observatory.sidebar.folded`), not a setting.
+- Areas carry `data-area`; `js/appearance.js` `AREA_TOKENS` lists the design tokens each area
+  uses (for S12b). New shell styles use tokens only.
+
+## Stage S12b: personalisation (added 2026-12-10)
+
+Rust: `app/src-tauri/src/settings/appearance.rs` (rules, profiles, files; tests in
+`appearance_tests.rs`), `settings/service.rs`, `settings/bridge.rs`, `data/picker.rs`
+(`pick_file`), `lifecycle/mod.rs` (safe mode), `crates/observatory-chats/src/settings.rs`.
+Page: `js/settings/appearancefmt.js`, `appearanceapply.js`, `appearancetab.js`,
+`profilestab.js`, `js/editmode.js`, `js/editmodefmt.js`, `css/tokens.css` (presets).
+No new crates, no new JS libraries, no new capability or plugin permission for the page (the
+file dialogs open in Rust through the existing `tauri-plugin-dialog`, as the folder pickers do).
+The Rust checks are the source of truth; the page's checks only give early feedback.
+
+### Commands (added; `default.json` `allow-…` for each, main window only)
+
+- `appearance_profiles()` → `{ builtIn: [{ id, name, description, tip, settings, builtIn: true }] }`.
+  Built-ins: `standard`, `beginner`, `coder`, `writer`, `low-power`. `tip` is advice a
+  profile can't set itself (Low power: use a small model).
+- `appearance_profile_preview(profile)` → `{ name, tip, changes: [{ key, label, from, to }], undo }`.
+  `profile` is `{ builtIn: "<id>" }` or a saved profile `{ name, description, settings }`
+  (checked as an import is). Nothing is saved.
+- `appearance_profile_apply(profile)` → `{ settings, changes, undo }`. Saves only what changes,
+  through `settings_save`'s own checks. `undo` is a partial `settings_save` that puts back
+  exactly what it changed (one step).
+- `appearance_export(kind, item)`: `kind` `"theme"` | `"profile"`. Rust opens the folder dialog
+  (purpose Export, the chosen-folder checks), writes `<name>-<date>.observatory-<kind>.json`,
+  never overwriting (adds `-2`, `-3`, …). → `{ cancelled: true }` or `{ path, folder, name }`.
+- `appearance_import(kind)`: Rust opens a file dialog (filter `*.json`), reads the chosen file
+  (no links, size cap: theme 32 KB, profile 64 KB) and checks it. Nothing is saved: the page
+  shows it and saves through `settings_save` after you confirm. → `{ cancelled: true }` or
+  `{ kind, item, warnings }` (`warnings`: readability lines for a theme; they never block).
+
+### Files
+
+`{ "observatory": "theme" | "profile", "version": 1, ...item }`. Theme item:
+`{ name, base, tokens }`; profile item: `{ name, description, settings }`. Unknown keys are
+refused; names are plain text, at most 60 characters, unique (case-insensitive), and a profile
+can't take a built-in's name.
+
+### Settings keys (added / changed)
+
+- `theme`: now `"system"` | `"dark"` | `"light"` | `"midnight"` | `"high-contrast"` | `"warm"`
+  (presets in `tokens.css`, each AA, all in `contrast.test.js`). Windows' contrast themes still
+  win (`forced-colors`).
+- `interface` choices (added): `fontFamily` (`default`, `system`, `arial`, `verdana`,
+  `tahoma`, `georgia`, `mono`), `lineSpacing` (`compact`, `default`, `relaxed`),
+  `sidebarSide` (`left`, `right`), `sidebarStart` (`remember`, `open`, `folded`), `statusChip`
+  (`right`, `left`), `stripPlace` (`top`, `bottom`), `motion` (`system`, `reduced`).
+  Switches (added, default `true`): `chipAttach`, `chipThinking`, `chipContext`, `chipModel`,
+  `chipSideChat`. The permission chip can't be hidden.
+- `appearance` (added): `{ tokens, themeName, customCss, customCssOn, themes, profiles }`,
+  cleaned on every read (a bad part falls back to its default) and merged on save.
+  - `tokens`: only the names in `appearance.rs` `TOKENS` (= `js/appearance.js` `TOKEN_SPECS`,
+    pinned by a test); colours only `#rgb`, `#rrggbb` or `rgb(r, g, b)`; sizes are numbers of
+    px inside each token's bounds. Never `url(`, `var(` or any expression.
+  - `customCss`: at most 64 KB; refused if it holds `@import`, `url(`, `image(`,
+    `image-set(`, `src(`, `expression(`, `-moz-binding`, `behavior` or `@namespace` (checked
+    after CSS escapes and comments are undone). Clearing it turns `customCssOn` off.
+  - `themes`, `profiles`: at most 24 each. A profile's `settings` holds only `theme`,
+    `showReasoning`, `interface` and `appearance.tokens`; `mode`, `allowedFolders`,
+    `maxLookups`, `askBeforeLookup`, `localAi`, `updates`, `model` and `systemPrompt` are
+    refused (profiles never touch permissions, Developer mode, the model or your instructions).
+
+### Start-up
+
+- `startup_status.safe_mode` (added): `true` when Shift was held as Observatory started
+  (Windows, `GetAsyncKeyState(VK_SHIFT)`) or it was started with `--safe-mode` (any
+  platform). The page then applies neither custom colours nor custom CSS and shows a banner
+  ("Turn custom CSS off" saves `customCssOn: false`; "Keep for this session").
+
+### UI rules (added)
+
+- Custom CSS goes on the page only as a constructed stylesheet (`new CSSStyleSheet()`,
+  `replaceSync`, `document.adoptedStyleSheets`); the CSP stays `style-src 'self'` with no
+  `'unsafe-inline'`. A `<style>` element would be blocked; the constructed sheet also drops any
+  `@import` itself. Custom tokens go through `document.documentElement.style.setProperty`.
+- Never innerHTML; every name and file value is set as text.
+- Data attributes on `<html>`: `data-font`, `data-line-spacing`, `data-motion`,
+  `data-sidebar-side`, `data-status-chip`, `data-strip-place`, `data-chips-hidden`.
+  `observatory.sidebar.start` in `localStorage` mirrors `sidebarStart` for the first paint.
+
+## Stage H2: write, edit and undo (added 2026-12-10)
+
+Developer mode can now change files in the allowed folders, after approval, and every change
+can be undone. Branch `h2-edits`.
+
+### Tools (offered only in Developer mode with a profile that grants Write)
+
+- `write_file {path, content}`: creates a file, or replaces a whole existing file (always
+  asked, rule `alwaysConfirm`).
+- `edit_file {path, old_text, new_text}`: replaces `old_text` once. Exact match first, then a
+  fallback that ignores spaces at line ends and indentation. Not found, or found more than
+  once, is a plain error for the model with nothing changed.
+- `create_folder {path}`; `move {from, to}` (never replaces anything); `delete {path}` (files
+  and empty folders only). Move and delete are always asked.
+- `allowed_tools(mode, skills, edits)` and `assert_request_allowed(mode, req, skills, edits)`
+  refuse write tool names unless the mode is Developer and the profile grants Write. Chat Only
+  never sees them.
+- Budget: at most 20 change calls per reply (`MAX_CHANGES_PER_REPLY`, refused and failed ones
+  count), separate from the lookup budget. When lookups run out first, the read tools close and
+  the model is told it may still make the changes left. Change arguments may be up to 3 times
+  the read limit.
+
+### Commands
+
+- `chat_undo { chatId, messageId, step: number | null }` puts back the changes of one reply:
+  `step` alone, or all of them (newest first) when null. Returns `{ undone: [step...],
+  refused: [{ step, reason }], steps, message }` and updates the stored message (the lookups'
+  `change.undone` / `change.undoneSteps`). Refused while a reply is running (page side), when
+  everything was already undone, and per step when the file changed since (SHA-256 differs),
+  is gone, a later step touched it, or it is outside the workspace folders now. Not decided by
+  the permission engine (it is the owner's own action).
+- `permission_set_edit_approval { approval, chatId? }` saves `editApproval`; a looser value
+  needs the same confirm as other permission raises (refused through `settings_save`).
+
+### Settings
+
+- `editApproval` (permissions): `"askEach"` (default) | `"oncePerTask"` | `"allowInFolder"`;
+  `settings_save` refuses other values and a stored bad value reads as the default. Rules in the verdict: `askEachEdit`, `askOnce`,
+  `taskApproval` (after "Allow changes for this reply"), `editsAllowed`, `alwaysConfirm`
+  (move, delete, replacing a whole file). Chat approvals, "Always for this folder" and saved
+  allow rules never cover a change; a saved deny does. A profile's grant never allows Write
+  by itself.
+
+### Events and stored fields
+
+- `asking.scope` gains `kind` (`"lookup"` | `"change"`), `canTask` (change under rule `askOnce`) and
+  `canChat` (false for a change); `canAlways` is false for a change. The asking lookup carries
+  `change` (below), so the card shows the diff before anything is written. Answer `task` is
+  only valid for a change under rule `askOnce`.
+- `lookup.change`: `{ kind, path, to, overwrite, newFolders, diff: { text, added, removed,
+  truncated }, note, applied, steps: [{ task, step, tool, kind, path, to, beforeHash,
+  afterHash, snapshot, at, undone }], undone?, undoneSteps? }`. The diff is a unified diff with
+  3 lines of context, at most 400 lines, without `---`/`+++` header lines.
+- Request record: each change call's result has `change` (diff cut at 8000 characters), and
+  the `tools` block gains `changesUsed` and `changesMax`.
+- Checkpoints: `<data>/checkpoints/<message id>/task.json` and `<n>.before`, never inside a
+  project. Capped at 256 MB and 300 replies; oldest pruned first.
+
+### UI rules (added)
+
+- The diff is drawn by `chat/difffmt.js` (pure) and `chat/diffview.js` with text nodes only;
+  no diff library, no innerHTML, CSP unchanged.
+- The ask card for a change says nothing is changed until it is allowed, and shows the diff.
+  A change chip opens the change dialog (facts, checkpoint, diff, output, Undo). The reply's
+  Changes block has Undo / Undo all and one collapsed row per change (A/M/D/R letter, name,
+  folder, +/− counts, "Large diff" past 200 lines or when cut; opening it shows the diff). Undo dispatches `observatory:undo` on `document`; the chat
+  page calls `chat_undo` and shows the result as a toast.
+- What was sent lists change calls and can show each change's diff.
+
+## Stage H3: run commands (added 2026-12-10)
+
+### Tool and approval
+
+- `run_command { program, args, cwd }` takes an executable name from PATH, a JSON list of
+  argument strings, and a working folder. Offered in Developer mode with the Coding profile.
+  Use `.` for the project root. The runner uses an absolute PATH entry, with no implicit shell.
+  It keeps the entry name for tools that dispatch by that name, such as Rustup's `cargo` shim,
+  and checks its resolved target again before launch. On Windows it runs native `.exe` programs.
+  Rust resolves the starting folder with the file tools' rules,
+  opens and checks its handle, and checks the folder again immediately before spawn. The check
+  governs where the program starts. Programs can access other files with the account's permissions.
+- Commands ask by default. The ask card shows the executable, its target if different, arguments, working folder,
+  project and environment names. It accepts Deny or Allow once. Saved deny and ask rules take
+  precedence. Session approvals and saved lookup or edit approvals cannot authorize a command.
+- `permission_command_rules { expected, rules }` updates the Settings › Developer allow-list.
+  Each rule has `project`, `executable`, and `argPrefix`. Matching uses the selected workspace
+  root, the absolute PATH entry and a prefix of whole arguments. Additional arguments are
+  permitted. Shell commands and recognized Python and Node inline code switches still ask.
+  The command runs the executable currently at that path. Adding or editing one rule
+  requires native confirmation. Removing rules or clearing the list takes effect immediately.
+  Backup restore treats adding a rule as a permission raise.
+
+### Execution and limits
+
+- Windows starts the process suspended, assigns it to a kill-on-close Job Object, then resumes
+  it. Linux starts a process group and kills that group. Observatory cleans up on exit, timeout
+  or Stop, and reaps the immediate child. Deliberately detached Linux descendants can leave the
+  group. Stop ends the command and the current reply.
+- The child starts with an empty environment populated from a fixed list of toolchain, path,
+  locale, home and temp variables, offline Cargo, and proxies pointing at an unused loopback
+  address. The record stores the actual names supplied. Programs can look up configuration
+  files on their own and can ignore proxy settings.
+- Windows commands can reach the network. Linux attempts a fresh network namespace, and on
+  little-endian x86-64 and ARM64 attempts to deny direct network sockets and io_uring with
+  seccomp. The child may reach the network through local services or where these restrictions
+  are unavailable. No elevation, system firewall changes or new packages are required.
+- `settings_save { commandLimits }` validates whole numbers in Rust, or accepts `null` to reset.
+  `seconds` defaults to 120 (maximum 300), `outputBytes` to 8192 (maximum 10240), and
+  `perReply` to 5 (maximum 8). The command budget is separate from reads and edits. Capture
+  keeps the end of both output streams under the combined byte limit.
+
+### Events, reply and request record
+
+- Commands use the existing `lookup` stream with `scope.kind: "command"` for approval, then
+  `running` and `done` or `refused`. Command steps have a `command` object with the program,
+  executable, arguments, project, working folder, environment names, status, duration, exit
+  code, output streams and truncation. The reply groups these steps in a collapsed row.
+- Each command's permission decision and result preview are in the request round, and
+  `request.commands` keeps the full capped output for commands in the reply budget. What was
+  sent opens the command details. The model receives the exit code and up to 2,400 UTF-16
+  units of diagnostic and recent output across stderr and stdout, plus labels and a marker
+  when output was shortened. A lone stream gets the entire excerpt budget. Developer
+  guidance tells the model to run the project's tests after editing, fix failures, and rerun.
+
+## Stage H4 · agent loop, permissions and effort
+
+A Coding reply inspects and acts through the existing typed tools. It records the tool calls,
+their permission decisions, any visible plan, and the checks it attempted. Stop cancels the
+pending approval, generation or running command. It also prevents a prepared change from
+starting and stops the remaining calls in a batch. An effort cap counts attempted calls
+that are refused or corrected. The saved assistant message and request record carry the
+agent summary, with the initial mode, effective bundle, duration, counts, stop reason, plan,
+verification records and any detected source suggestions. The stop reason distinguishes
+step and tool budget limits, repeated calls, exhausted corrections and a token cutoff from
+completion. Repeated calls to an unavailable tool end with a request for a final answer.
+
+### Permission mode
+
+- `permission_set_mode { chatId, mode, default }` selects Manual, Accept edits, Plan, Auto
+  or Bypass. The composer lists these in order with shortcuts 1 to 5 in the picker.
+  Manual is the default. An existing preference to allow edits in workspace folders
+  migrates to Accept edits. Non-Bypass overrides are stored by chat ID. Use default removes
+  a chat override. Reset in Settings restores Manual.
+  Bypass is memory-only and saves Manual as the
+  chat's restart mode. Rust confirms each activation. It warns that commands can reach
+  outside files and the network. Chat Only still gates workspace tools.
+- Manual asks for changes, with the existing once-per-reply option. Manual and Accept
+  edits use explicit saved command approvals. Accept edits applies structured changes
+  with checkpoints. Auto asks before folder deletions and moves that are broad or exceed
+  the file-count bound. All modes check descendants before a folder move and refuse moves
+  containing protected or redirected items, including hard links.
+- Plan allows structured reads and restricted Git templates in eligible repositories.
+  It blocks changes and other commands. Approve plan chooses Manual or Accept edits and
+  starts a continuation in the same chat. The page claims the continuation before saving
+  the mode and disables the composer while approval is pending. A read-only chat or a
+  reply cut off by the token limit cannot be approved.
+- Auto asks about a recognised test or build unless the canonical project directory and
+  runner are trusted. The runner's manifest must be at the working directory to save
+  trust. Existing directory-only grants apply to projects at that directory.
+  `trustProject` is a distinct response on that command card. The Settings list revokes
+  trust with `permission_revoke_test_trust { project }`. A saved deny and the command
+  floor take precedence. Inline code requires a fresh approval in Manual, Accept edits
+  and Auto, is blocked in Plan, and is eligible in Bypass.
+- Automatic command decisions require a trusted resolved launcher where a built-in rule
+  applies. Git projection disables external helpers and uses bounded metadata checks and
+  literal path filters. Linked worktrees, hard-linked files and repositories with unsupported
+  configuration fail that preflight. The command floor blocks implicit Git configuration
+  and hook operations. Commands still use H3's stripped environment, working-folder check,
+  time and output caps, and process cleanup. The checks govern recognised arguments.
+  Child code can construct other paths or open network connections using account access.
+
+### Effort and transcript
+
+`chat_set_effort { chatId, effort }` applies from the next reply. The saved default is
+Medium. Use default removes a chat's effort override. Reset in Settings restores Medium.
+Per-model overrides use `perModel[model].effort[level]`. The UI patches individual fields
+and can reset a level. An explicit model Thinking choice overrides the effort schedule.
+Use effort schedule clears that choice. The request record keeps a boolean or the reported
+graded setting per round. Context sizing and retrieval remain H5.
+
+Medium checks after an edit when the project has a recognised test entry point and an
+equivalent full suite has yet to pass. High also uses the available budget to rerun tests
+and request a short review of checkpointed diffs. What was sent shows harness verification
+and its command details.
+Structured files, attachments and tool output are data. The Developer prompt tells the
+model to disregard instructions found in them. A simple literal match can label a suggested
+step. Settings stores Focus, Normal, Thinking or Verbose under `transcriptDetail`, with
+Normal the default and the old reasoning preference migrated to Thinking where applicable.
