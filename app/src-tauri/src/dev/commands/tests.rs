@@ -546,3 +546,63 @@ fn h4_inline_code_always_asks_except_in_bypass_and_is_blocked_in_plan() {
         );
     }
 }
+
+#[test]
+fn h4_restricted_git_checks_repository_metadata_before_launch() {
+    let dir = temp();
+    let meta = dir.0.join(".git");
+    std::fs::create_dir_all(meta.join("refs").join("heads")).unwrap();
+    std::fs::create_dir_all(meta.join("objects")).unwrap();
+    std::fs::write(meta.join("HEAD"), b"ref: refs/heads/main\n").unwrap();
+    std::fs::write(
+        meta.join("config"),
+        b"[core]\nrepositoryformatversion = 0\nbare = false\n",
+    )
+    .unwrap();
+    std::fs::write(dir.0.join("README.txt"), b"fixture\n").unwrap();
+    let folders = [dir.0.to_str().unwrap().to_owned()];
+    let call = json!({"program": "git", "args": ["status", "--short"], "cwd": "."});
+    let plan = Plan::prepare(&folders, &call).unwrap_or_else(|error| panic!("{error}"));
+    assert!(plan.readonly_git(), "the fixture must qualify");
+    let result = run_readonly_git(&plan, &limits(None), &CancelToken::new());
+    assert_eq!(result.details["exitCode"], 0, "{}", result.details);
+    std::fs::write(meta.join("config"), b"[include]\npath = ../outside\n").unwrap();
+    assert!(!plan.readonly_git(), "includes must fail preflight");
+    let result = run_readonly_git(&plan, &limits(None), &CancelToken::new());
+    assert!(!result.launched, "a failed preflight must prevent launch");
+}
+
+#[test]
+fn h4_auto_test_trust_is_project_scoped_and_revocable() {
+    use crate::permissions::mode::{Mode, TRUST_KEY};
+    let dir = temp();
+    let other = temp();
+    let folders = [dir.0.to_str().unwrap().to_owned()];
+    let args = json!({"program": "cargo", "args": ["test", "--offline"], "cwd": "."});
+    let plan = Plan::prepare(&folders, &args).unwrap_or_else(|error| panic!("{error}"));
+    let mut settings = Settings::default();
+    let verdict = crate::permissions::engine::Verdict {
+        decision: Decision::Ask,
+        rule: "askCommand",
+        reason: String::new(),
+        capability: Some(Capability::Execute),
+        profile: ProfileId::Coding,
+        scope: folders.to_vec(),
+    };
+    let auto = |settings: &Settings| command_verdict(verdict.clone(), &plan, settings, Mode::Auto);
+    assert_eq!(auto(&settings).rule, "trustProject");
+    settings.set(TRUST_KEY, JsonValue::from(json!([other.0])));
+    assert_eq!(auto(&settings).rule, "trustProject");
+    settings.set(TRUST_KEY, JsonValue::from(json!([dir.0])));
+    assert_eq!(auto(&settings).rule, "trustedProject");
+    assert_eq!(auto(&settings).decision, Decision::Allow);
+    assert_eq!(
+        command_verdict(verdict, &plan, &settings, Mode::Plan).decision,
+        Decision::Deny
+    );
+    settings.set(TRUST_KEY, JsonValue::from(json!([])));
+    assert!(!crate::permissions::mode::project_is_trusted(
+        &settings,
+        &plan.place.root
+    ));
+}

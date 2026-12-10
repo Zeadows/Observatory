@@ -1800,7 +1800,23 @@ def run_probe(harness_names, model, out_dir):
 def draft_probe(models: list[str], out_dir: pathlib.Path) -> None:
     """Observe the local build and model metadata; leave models and server options alone."""
     version = ollama("/api/version").get("version")
-    report = {"version": version, "models": []}
+    installed = ollama("/api/tags").get("models", [])
+    names = [entry.get("name", "") for entry in installed]
+    report = {
+        "version": version,
+        "draft_tagged_models": [name for name in names if any(
+            term in name.lower() for term in ("draft", "mtp", "speculat"))],
+        "models": [],
+    }
+    cli = shutil.which("ollama")
+    if cli:
+        cli_env = {key: os.environ[key] for key in ("PATH", "SystemRoot", "WINDIR") if key in os.environ}
+        for action in ("create", "run"):
+            result = subprocess.run([cli, action, "--help"], capture_output=True, text=True,
+                                    env=cli_env, check=False, timeout=10,
+                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+            report[f"{action}_draft_flags"] = sorted(set(re.findall(
+                r"--[a-z-]*(?:draft|mtp|speculative)[a-z-]*", result.stdout)))
     out_dir.mkdir(parents=True, exist_ok=True)
     prompt = "List numbers 1 through 200 in ascending order, separated by commas. Output the list only."
     for model in models:
