@@ -575,7 +575,7 @@ fn verify_richtext(report: Option<&Value>, problems: &mut Vec<String>) {
         problems.push(format!("the maths was not drawn as expected: {states:?}"));
     }
     let checks = [
-        ("annotation", r["annotation"] == "\rightarrow"),
+        ("annotation", r["annotation"] == "\\rightarrow"),
         ("MathML", r["mathml"] == true),
         ("display block", r["displayBlock"] == true),
         (
@@ -693,6 +693,32 @@ pub fn remove_root(root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S11: the maths step's checks accept a good report (as the real WebView sent it) and
+    /// name what is wrong in a bad one.
+    #[test]
+    fn the_richtext_check_accepts_a_good_report_and_rejects_a_bad_one() {
+        let good = serde_json::json!({
+            "annotation": "\\rightarrow", "cspViolations": [], "displayBlock": true,
+            "errorTitle": "This maths could not be drawn.", "fixedStyle": false,
+            "htmlColoured": "yes", "htmlElements": 0, "htmlText": true, "katexFont": true,
+            "mathStates": ["drawn", "drawn", "drawn", "error", "drawn"], "mathml": true,
+            "pricesText": true, "prismOnPage": false, "rustColoured": "yes",
+            "rustKeyword": "fn", "rustText": true, "untrusted": 0
+        });
+        let mut problems = Vec::new();
+        verify_richtext(Some(&good), &mut problems);
+        assert!(problems.is_empty(), "{problems:?}");
+
+        let mut bad = good.clone();
+        bad["untrusted"] = 1.into();
+        bad["cspViolations"] = serde_json::json!(["font-src https://example.com"]);
+        verify_richtext(Some(&bad), &mut problems);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        problems.clear();
+        verify_richtext(None, &mut problems);
+        assert_eq!(problems.len(), 1);
+    }
 
     /// Self-test mode never touches the owner's data: the data folder and the WebView profile
     /// are new folders under the system temp folder, and the Ollama it talks to is the fake.
