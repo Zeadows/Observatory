@@ -191,9 +191,11 @@ The mode is set per chat; the default is in Settings.
 | **H5** (context engine) | Per-level context sizes, retrieval with embeddings, compaction, the context meter, and KV cache compression for an Ollama that Observatory started itself. |
 | **H6** (models working together) | Helper models where the bench shows a win, Auto's optional helper-model check, routing, and draft-model use. |
 
-## Open questions for the owner
+## Owner approval (2026-12-10)
 
-1. Is **Manual** the right default? (Claude Code recommends Auto, but our Auto is new and
-   unproven.)
-2. Are the **Bypass guardrails** above acceptable: confirm on each switch, it ends on restart,
-   never-allowed list?
+- The owner approved this design as written.
+- **Manual is the default mode.**
+- **The Bypass guardrails are accepted:** confirm on each switch, it ends on restart, the
+  never-allowed list applies.
+- **Workflows tab approved for later:** big multi-step jobs ("Ultracode"-style), built and saved
+  as connected boxes like ComfyUI, after H4 and sub-agents.
