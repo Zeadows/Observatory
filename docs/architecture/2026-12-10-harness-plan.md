@@ -143,6 +143,39 @@ Each stage is a normal review stage: worktree agent, review, gate, merge, ledger
   "Writer", "Low power"), switchable in one click, savable and exportable, each with reset.
   Part of the settings and UI work.
 
+## Owner reference screenshots (2026-12-10)
+
+The owner shared screenshots of another desktop agent app as inspiration. They are patterns to
+learn from, built in Observatory's own look and words, not copied. Where each one fits:
+
+- **Changes list (H2):**
+  - one collapsed row per changed file, with a status letter and +/- line counts
+  - expand a row to see its diff
+  - a "large diff" badge
+  - Sent to the H2 agent.
+- **Grouped tool steps (H2–H4):**
+  - "Ran 3 commands" as one collapsible line
+  - each step gets a plain one-line summary, expanding to the exact call and output
+- **Run summary (H4):** a line at the end of an agent run with what it did and how long it took.
+- **Context meter (H5):**
+  - a bar showing how full the context window is, broken down by part (messages, system
+    prompt, tool definitions, skills, memory files, free space, the reserve kept for
+    compaction)
+  - how much is left before automatic compaction, the threshold it compacts at, and a
+    "compact now" button
+  - This is the transparency principle applied to context.
+- **Side panel (H4–H5):**
+  - a toggleable right panel that opens Changes, Files, Terminal, background tasks or a side
+    chat
+  - a list of files the agent produced
+  - a workspace section showing the project folders in use
+- **Footer status:** the model, the reasoning effort, the permission mode and a busy indicator,
+  together in one place next to the message box.
+- **Limit or error card:** a card in the chat that says plainly what stopped and offers
+  "Try again".
+- **Threads under projects:** the sidebar groups chats by project and shows sub-tasks nested
+  under their parent (useful once H4 agents spawn sub-tasks).
+
 ## Order
 
 1. S10 (Monitor, Generation facts) and S11 (maths, code colouring): in progress.
