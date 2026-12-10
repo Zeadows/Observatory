@@ -71,7 +71,10 @@ impl Ws {
 fn write_file_creates_and_undo_removes() {
     let w = ws();
     let out = w
-        .run("write_file", json!({ "path": "notes.txt", "content": "one\ntwo\n" }))
+        .run(
+            "write_file",
+            json!({ "path": "notes.txt", "content": "one\ntwo\n" }),
+        )
         .unwrap();
     assert!(out.starts_with("Created "), "{out}");
     assert_eq!(w.read("notes.txt"), "one\ntwo\n");
@@ -127,7 +130,10 @@ fn edit_file_says_what_to_do_when_the_block_is_not_unique_or_not_found() {
             json!({ "path": "src/app.py", "old_text": "return", "new_text": "yield" }),
         )
         .unwrap_err();
-    assert!(e.contains("matches 2 places") && e.contains("lines 2, 6"), "{e}");
+    assert!(
+        e.contains("matches 2 places") && e.contains("lines 2, 6"),
+        "{e}"
+    );
     assert!(e.contains("replace_all"), "{e}");
     let e = w
         .run(
@@ -230,7 +236,8 @@ fn move_never_replaces_and_undo_moves_back() {
     w.run("move", json!({ "from": "src/app.py", "to": "main.py" }))
         .unwrap();
     assert!(w.proj.join("main.py").exists() && !w.proj.join("src/app.py").exists());
-    w.run("move", json!({ "from": "src", "to": "lib" })).unwrap();
+    w.run("move", json!({ "from": "src", "to": "lib" }))
+        .unwrap();
     assert!(w.proj.join("lib").is_dir());
     let e = w
         .run("move", json!({ "from": "lib", "to": "lib/inner" }))
@@ -257,11 +264,20 @@ fn nothing_outside_the_folders_or_secret_or_odd_is_ever_changed() {
     let outside = w.outside.join("new.txt").display().to_string();
     for (tool, args) in [
         ("write_file", json!({ "path": outside, "content": "x" })),
-        ("write_file", json!({ "path": "../outside/new.txt", "content": "x" })),
+        (
+            "write_file",
+            json!({ "path": "../outside/new.txt", "content": "x" }),
+        ),
         ("write_file", json!({ "path": ".env", "content": "KEY=1" })),
         ("write_file", json!({ "path": "id_rsa", "content": "k" })),
-        ("write_file", json!({ "path": "secrets/a.txt", "content": "k" })),
-        ("write_file", json!({ "path": "server.pem", "content": "k" })),
+        (
+            "write_file",
+            json!({ "path": "secrets/a.txt", "content": "k" }),
+        ),
+        (
+            "write_file",
+            json!({ "path": "server.pem", "content": "k" }),
+        ),
         ("create_folder", json!({ "path": ".ssh" })),
         ("delete", json!({ "path": "." })),
         ("delete", json!({ "path": w.proj.display().to_string() })),
@@ -269,13 +285,22 @@ fn nothing_outside_the_folders_or_secret_or_odd_is_ever_changed() {
             "move",
             json!({ "from": "src/app.py", "to": w.outside.join("app.py").display().to_string() }),
         ),
-        ("write_file", json!({ "path": "\\\\server\\share\\x.txt", "content": "x" })),
+        (
+            "write_file",
+            json!({ "path": "\\\\server\\share\\x.txt", "content": "x" }),
+        ),
     ] {
         let r = plan(&w.folders(), tool, &args);
         assert!(r.is_err(), "{tool} {args} was planned");
     }
     if cfg!(windows) {
-        for p in ["CON", "nul.txt", "a.txt:stream", "trail.", "PROGRA~1\\x.txt"] {
+        for p in [
+            "CON",
+            "nul.txt",
+            "a.txt:stream",
+            "trail.",
+            "PROGRA~1\\x.txt",
+        ] {
             let r = plan(
                 &w.folders(),
                 "write_file",
@@ -352,7 +377,11 @@ fn undo_refuses_and_says_why_when_the_file_changed_since() {
     fs::write(w.proj.join("src/app.py"), "later work\n").unwrap();
     let r = w.undo_all();
     assert!(r.undone.is_empty());
-    assert!(r.refused[0].1.contains("was changed after this step"), "{:?}", r);
+    assert!(
+        r.refused[0].1.contains("was changed after this step"),
+        "{:?}",
+        r
+    );
     assert_eq!(w.read("src/app.py"), "later work\n");
     // Something new where a deleted file was: not overwritten either.
     fs::write(w.proj.join("gone.txt"), "x\n").unwrap();
@@ -393,7 +422,16 @@ fn undo_only_works_inside_the_workspace_and_for_its_own_chat() {
     let r = undo(&w.store, &[], CHAT, TASK, None).unwrap();
     assert!(r.undone.is_empty() && !r.refused.is_empty());
     assert!(w.proj.join("n.txt").exists());
-    assert!(undo(&w.store, &w.folders(), "bbbbbbbbbbbbbbbbbbbbbbbb", TASK, None).is_err());
+    assert!(
+        undo(
+            &w.store,
+            &w.folders(),
+            "bbbbbbbbbbbbbbbbbbbbbbbb",
+            TASK,
+            None
+        )
+        .is_err()
+    );
 }
 
 #[test]

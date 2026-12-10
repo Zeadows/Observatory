@@ -484,6 +484,15 @@ fn has_tool_message(body: &Value) -> bool {
         .is_some_and(|m| m.iter().any(|m| m["role"] == "tool"))
 }
 
+/// Whether a request offers the read tools (H2: the write tools have their own budget).
+pub(super) fn offers_reads(body: &Value) -> bool {
+    body["tools"].as_array().is_some_and(|t| {
+        t.iter().any(|d| {
+            crate::dev::tools::TOOL_NAMES.contains(&d["function"]["name"].as_str().unwrap_or(""))
+        })
+    })
+}
+
 fn developer_mode(svc: &ChatService, p: &Project, max_lookups: u64) {
     let settings = svc.settings_store();
     folder_add(&settings, &json!({ "path": text(&p.proj) })).unwrap();
@@ -570,9 +579,20 @@ fn developer_mode_offers_tools_runs_a_lookup_and_the_reply_keeps_what_was_read()
         .iter()
         .map(|t| t["function"]["name"].as_str().unwrap())
         .collect();
+    // H2: Coding grants Write, so the write tools come after the four read tools.
     assert_eq!(
         names,
-        ["list_folder", "read_file", "search_text", "find_files"]
+        [
+            "list_folder",
+            "read_file",
+            "search_text",
+            "find_files",
+            "write_file",
+            "edit_file",
+            "create_folder",
+            "move",
+            "delete"
+        ]
     );
     let system = bodies[0]["messages"][0]["content"].as_str().unwrap();
     assert!(system.contains("Developer mode"));
@@ -604,7 +624,7 @@ fn developer_mode_offers_tools_runs_a_lookup_and_the_reply_keeps_what_was_read()
 fn lookups_per_reply_are_limited_then_it_must_answer_without_tools() {
     let p = project();
     let fake = tool_model(|body, s| {
-        if body.get("tools").is_some() {
+        if offers_reads(body) {
             // A different lookup each time (H1 never runs the very same call twice).
             let n = body["messages"].as_array().map_or(0, Vec::len);
             stream_lines(
@@ -629,7 +649,8 @@ fn lookups_per_reply_are_limited_then_it_must_answer_without_tools() {
     assert_eq!(message["lookups"].as_array().unwrap().len(), 2);
     let bodies = fake.chat_bodies();
     assert_eq!(bodies.len(), 3);
-    assert!(bodies[2].get("tools").is_none());
+    // H2: reading is closed; only the write tools stay (changes have their own budget).
+    assert!(!offers_reads(&bodies[2]));
     assert_eq!(message["content"], "Here is what I saw.");
 }
 
@@ -657,7 +678,7 @@ fn a_tool_call_after_the_limit_is_told_to_answer_and_never_run() {
     let bodies = fake.chat_bodies();
     assert_eq!(bodies.len(), 1 + 1 + 3 + 1);
     for b in &bodies[1..] {
-        assert!(b.get("tools").is_none());
+        assert!(!offers_reads(b));
     }
 }
 

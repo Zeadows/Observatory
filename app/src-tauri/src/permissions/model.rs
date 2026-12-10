@@ -10,7 +10,8 @@ use std::path::Path;
 pub enum Capability {
     /// Read files inside a workspace folder (today's four lookups).
     Read,
-    /// Create or change files inside a workspace folder. No tool does this yet.
+    /// Create or change files inside a workspace folder (H2: the write tools, each decided by
+    /// the edit approval, see [`EditApproval`]).
     Write,
     /// Run a program. No tool does this yet; when one does it is never described as limited
     /// to a folder unless real OS-level isolation exists (D17).
@@ -54,8 +55,7 @@ impl Capability {
     /// unavailable capability can't be chosen.
     pub fn available(self) -> Result<(), &'static str> {
         match self {
-            Self::Read => Ok(()),
-            Self::Write => Err("No tool can change files yet."),
+            Self::Read | Self::Write => Ok(()),
             Self::Execute => Err("No tool can run programs yet."),
             Self::Network => Err("Web access isn't built yet: Observatory has no web backend."),
         }
@@ -172,19 +172,20 @@ impl ProfileId {
                 "Chat Only, plus web search and pages. Anything sent to the web leaves this PC."
             }
             Self::Coding => {
-                "The model may read files in your workspace folders (read-only). It can't change files, run programs or go online."
+                "The model may read files in your workspace folders, and change them as your edit approval allows (by default it asks before each change, and every change can be undone). It can't run programs or go online."
             }
             Self::CodingWeb => "Coding, plus web search and pages.",
         }
     }
 
-    /// What the profile grants. Write and Execute are granted by no profile yet.
+    /// What the profile grants. H2: Coding grants Write too; each change is then decided by the
+    /// edit approval (asking before each one by default). Execute is granted by no profile yet.
     pub fn grants(self) -> &'static [Capability] {
         match self {
             Self::ChatOnly => &[],
             Self::ChatWeb => &[Capability::Network],
-            Self::Coding => &[Capability::Read],
-            Self::CodingWeb => &[Capability::Read, Capability::Network],
+            Self::Coding => &[Capability::Read, Capability::Write],
+            Self::CodingWeb => &[Capability::Read, Capability::Write, Capability::Network],
         }
     }
 
@@ -222,5 +223,84 @@ pub fn classify(tool: &str) -> Option<ToolClass> {
     if crate::dev::tools::TOOL_NAMES.contains(&tool) {
         return Some(ToolClass::Needs(Capability::Read));
     }
+    if crate::dev::edits::is_write_tool(tool) {
+        return Some(ToolClass::Needs(Capability::Write));
+    }
     None
+}
+
+/// H2: how changes to files are approved, in chats whose profile grants Write. Stored as
+/// Observatory's own `editApproval` key; checked in Rust ([`EditApproval::parse`]), default
+/// [`EditApproval::AskEach`]. Moving, deleting and replacing a whole existing file are asked
+/// about whatever this says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum EditApproval {
+    /// Every change waits for the owner, who sees its diff first (the default).
+    #[default]
+    AskEach,
+    /// The first change of a reply (task) waits; allowing it for the reply lets the rest of
+    /// that reply's changes in the same folder go ahead, each shown with its diff and undo.
+    OncePerTask,
+    /// Changes in the workspace folders go ahead without asking, each shown with its diff and
+    /// an undo.
+    AllowInFolder,
+}
+
+/// The settings key.
+pub const EDIT_APPROVAL_KEY: &str = "editApproval";
+
+pub const ALL_EDIT_APPROVALS: [EditApproval; 3] = [
+    EditApproval::AskEach,
+    EditApproval::OncePerTask,
+    EditApproval::AllowInFolder,
+];
+
+impl EditApproval {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::AskEach => "askEach",
+            Self::OncePerTask => "oncePerTask",
+            Self::AllowInFolder => "allowInFolder",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        ALL_EDIT_APPROVALS.into_iter().find(|a| a.id() == id)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AskEach => "Ask before each edit",
+            Self::OncePerTask => "Ask once per task",
+            Self::AllowInFolder => "Allow in the workspace folders",
+        }
+    }
+
+    pub fn summary(self) -> &'static str {
+        match self {
+            Self::AskEach => {
+                "Every change waits for you: you see what will change, then Allow or Deny."
+            }
+            Self::OncePerTask => {
+                "The first change of each reply waits for you; if you allow changes for that reply, the rest go ahead and are shown afterwards with an undo."
+            }
+            Self::AllowInFolder => {
+                "Changes inside your workspace folders go ahead without asking; each one is shown afterwards with an undo."
+            }
+        }
+    }
+
+    /// The setting as stored (missing or unknown = the default, the strictest).
+    pub fn from_settings(settings: &observatory_chats::Settings) -> Self {
+        settings
+            .get(EDIT_APPROVAL_KEY)
+            .and_then(observatory_chats::JsonValue::as_str)
+            .and_then(Self::parse)
+            .unwrap_or(Self::AskEach)
+    }
+
+    /// Whether moving from `self` to `to` asks less (a raise, confirmed natively).
+    pub fn is_raise_to(self, to: Self) -> bool {
+        to > self
+    }
 }

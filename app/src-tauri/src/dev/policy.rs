@@ -785,11 +785,6 @@ pub fn open_allowed(place: &Allowed) -> Result<win_fs::Opened, OpenFail> {
 
 // ---------- H2: paths for changes ----------
 
-/// Whether two paths name the same item by their text (case ignored on Windows).
-pub fn same_path(a: &Path, b: &Path) -> bool {
-    key(a) == key(b)
-}
-
 /// H2: the checks [`open_allowed`] makes, on a handle someone else opened (the write tools open
 /// their own handles, for writing or creating): not a link or cloud placeholder, exactly
 /// `logical`, inside `root`, and no secret, hidden or linked part on the way.

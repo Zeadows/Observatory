@@ -8,7 +8,7 @@
 
 use super::confirm::RaiseAction;
 use super::engine::{PermissionEngine, default_profile, mode_for, profiles_json};
-use super::model::{Capability, ProfileId, Scope};
+use super::model::{Capability, EDIT_APPROVAL_KEY, EditApproval, ProfileId, Scope};
 use super::rules::{self, SavedRule, rules_json};
 use crate::chat::service::ChatService;
 use crate::dev::policy::check_folder_to_allow;
@@ -65,6 +65,12 @@ pub fn state_json(engine: &PermissionEngine, chat: Option<&str>, settings: &Sett
         },
         "workspace": workspace(settings),
         "askFirst": settings.ask_before_lookup(),
+        // H2: how changes are approved, and the choices with their words.
+        "editApproval": EditApproval::from_settings(settings).id(),
+        "editApprovals": super::model::ALL_EDIT_APPROVALS
+            .iter()
+            .map(|a| json!({ "id": a.id(), "label": a.label(), "summary": a.summary() }))
+            .collect::<Vec<_>>(),
         "rules": rules_json(&rules::saved_rules(settings)),
         "confirm": {
             "available": engine.confirm_note().is_none(),
@@ -161,6 +167,37 @@ pub fn set_ask(svc: &ChatService, ask: bool, chat: Option<&str>) -> Result<Value
     if current && !ask {
         svc.permissions().raise(&RaiseAction::StopAsking, save)?;
     } else if current != ask {
+        save()?;
+    }
+    state(svc, chat)
+}
+
+/// H2: how changes are approved. Asking more applies at once; asking less is a raise (native
+/// confirmation). "Reset" sets the default, "Ask before each edit", which is never a raise.
+pub fn set_edit_approval(
+    svc: &ChatService,
+    approval: &str,
+    chat: Option<&str>,
+) -> Result<Value, String> {
+    check_chat(chat)?;
+    let to = EditApproval::parse(approval).ok_or_else(|| {
+        format!(
+            "Unknown edit approval: {}",
+            approval.chars().take(40).collect::<String>()
+        )
+    })?;
+    let store = svc.settings_store();
+    let now = EditApproval::from_settings(&store.get().map_err(store_error)?);
+    let save = || {
+        store
+            .update(|s| s.set(EDIT_APPROVAL_KEY, to.id()))
+            .map(|_| ())
+            .map_err(store_error)
+    };
+    if now.is_raise_to(to) {
+        svc.permissions()
+            .raise(&RaiseAction::EditApproval { to }, save)?;
+    } else if now != to {
         save()?;
     }
     state(svc, chat)
@@ -274,6 +311,15 @@ pub fn refuse_raise_in_settings(
     if body.get(ASK_BEFORE_LOOKUP) == Some(&Value::Bool(false)) && current.ask_before_lookup() {
         return Err(RAISE_ASK.to_owned());
     }
+    // H2: asking less before changes goes through the permission command too.
+    if let Some(v) = body.get(EDIT_APPROVAL_KEY) {
+        let to = v.as_str().and_then(EditApproval::parse).ok_or_else(|| {
+            "Edit approval must be askEach, oncePerTask or allowInFolder.".to_owned()
+        })?;
+        if EditApproval::from_settings(current).is_raise_to(to) {
+            return Err(RAISE_EDITS.to_owned());
+        }
+    }
     // S8b: starting an unsigned Ollama is a raise too.
     let unsigned = body
         .get(observatory_chats::LOCAL_AI)
@@ -323,4 +369,5 @@ pub fn set_allow_unsigned_ollama(
 
 pub const RAISE_MODE: &str = "Switching to Developer mode (Coding) gives the model more access, so it needs your confirmation: use the profile picker.";
 pub const RAISE_UNSIGNED: &str = "Allowing an unsigned Ollama lets Observatory start a program it can't confirm is Ollama's, so it needs your confirmation: use the switch in Settings › General › Local AI.";
+pub const RAISE_EDITS: &str = "Asking less before file changes gives the model more access, so it needs your confirmation: use Edit approval in Settings › Developer.";
 pub const RAISE_ASK: &str = "Turning off “Ask before each lookup” gives the model more access, so it needs your confirmation: use the switch in Settings › Developer.";

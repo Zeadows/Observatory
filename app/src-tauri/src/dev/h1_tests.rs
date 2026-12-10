@@ -15,7 +15,13 @@ fn scripted_model(calls: Vec<(&'static str, Value)>, caps: &'static [&'static st
         "/api/show" => json_reply(s, 200, &show_reply_with(caps)),
         "/api/chat" => {
             let i = n.fetch_add(1, Ordering::SeqCst);
-            match calls.get(i).filter(|_| req.body.get("tools").is_some()) {
+            // A read tool is called only while reading is open (H2: the write tools may
+            // still be offered after it closes).
+            let fits = |name: &str| {
+                req.body.get("tools").is_some()
+                    && (!crate::dev::tools::TOOL_NAMES.contains(&name) || offers_reads(&req.body))
+            };
+            match calls.get(i).filter(|(name, _)| fits(name)) {
                 Some((name, args)) => stream_lines(s, &[tool_call_line(name, args.clone())]),
                 None => stream_lines(
                     s,
@@ -39,11 +45,11 @@ fn content(body: &Value) -> String {
 }
 
 #[test]
-fn a_write_tool_gets_one_plain_correction_and_the_model_may_look_again() {
+fn a_tool_we_lack_gets_one_plain_correction_and_the_model_may_look_again() {
     let p = project();
     let fake = scripted_model(
         vec![
-            ("write_file", json!({"path": "README.md", "content": "x"})),
+            ("run_shell", json!({"command": "echo x > README.md"})),
             ("read_file", json!({"path": "README.md"})),
         ],
         TOOL_CAPS,
@@ -63,11 +69,9 @@ fn a_write_tool_gets_one_plain_correction_and_the_model_may_look_again() {
     // tools are offered again.
     let note = last_message(&bodies[1]);
     assert_eq!(note["role"], "user");
-    assert!(content(&bodies[1]).starts_with(
-        "[Observatory] No tool named write_file: in this mode you can only read files"
-    ));
+    assert!(content(&bodies[1]).starts_with("[Observatory] No tool named run_shell."));
     assert!(bodies[1].get("tools").is_some());
-    // The write never ran; the read did.
+    // Nothing ran but the read.
     assert!(
         fs::read_to_string(p.proj.join("README.md"))
             .unwrap()
@@ -78,7 +82,7 @@ fn a_write_tool_gets_one_plain_correction_and_the_model_may_look_again() {
     let tools = &message["request"]["tools"];
     assert_eq!(tools["profile"], "qwen35");
     assert_eq!(tools["corrections"][0]["kind"], "unknown_tool");
-    assert_eq!(tools["corrections"][0]["tool"], "write_file");
+    assert_eq!(tools["corrections"][0]["tool"], "run_shell");
     let round = &message["request"]["rounds"][0];
     assert_eq!(round["results"][0]["status"], "corrected");
     assert_eq!(round["permissions"][0]["decision"], "deny");
@@ -172,16 +176,23 @@ fn the_budget_warns_when_nearly_used_then_stops_with_a_reason() {
     assert_eq!(bodies.len(), 4);
     assert!(content(&bodies[1]).ends_with("[2 lookups left in this reply: plan to answer soon.]"));
     assert!(content(&bodies[2]).contains("1 lookup left"));
+    // H2: the lookups are used up but changes are left: reading closes, with a note, and only
+    // the write tools are offered.
     assert!(
-        content(&bodies[3])
-            .ends_with("Lookup limit reached (3 per reply). Answer now with what you have.")
+        content(&bodies[3]).ends_with(&crate::chat::service::toolcheck::reads_closed_text(
+            3,
+            crate::dev::edits::MAX_CHANGES_PER_REPLY as u64
+        ))
     );
-    assert_eq!(message["request"]["tools"]["stopped"], "budget");
+    assert!(!offers_reads(&bodies[3]));
+    assert!(bodies[3].get("tools").is_some());
+    assert_eq!(message["request"]["tools"]["stopped"], Value::Null);
+    assert_eq!(message["request"]["tools"]["changesUsed"], 0);
     assert!(
         message["request"]["system"]["text"]
             .as_str()
             .unwrap()
-            .contains("You have 3 lookups for this reply.")
+            .contains("You have 3 lookups and 20 changes for this reply.")
     );
 }
 

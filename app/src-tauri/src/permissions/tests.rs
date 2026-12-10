@@ -84,6 +84,8 @@ fn decide(st: &PolicyState, tool: &str, scope: &CallScope) -> Verdict {
             scope,
             lookups_used: 0,
             max_lookups: 10,
+            overwrite: false,
+            task_folders: &[],
         },
     )
 }
@@ -261,6 +263,8 @@ fn limits_and_offers_are_checked_first() {
         scope: &scope,
         lookups_used: 10,
         max_lookups: 10,
+        overwrite: false,
+        task_folders: &[],
     };
     assert_eq!(evaluate(&st, &base).rule, "limit");
     assert_eq!(
@@ -317,16 +321,22 @@ fn limits_and_offers_are_checked_first() {
 }
 
 #[test]
-fn write_execute_and_web_exist_as_types_but_nothing_grants_them_yet() {
+fn execute_and_web_exist_as_types_but_nothing_grants_them_yet_and_only_coding_writes() {
     for c in ALL_CAPABILITIES {
         assert_eq!(Capability::parse(c.id()), Some(c));
     }
     assert!(Capability::Read.available().is_ok());
-    for c in [Capability::Write, Capability::Execute, Capability::Network] {
+    // H2: Write exists, and only the Coding profiles grant it.
+    assert!(Capability::Write.available().is_ok());
+    for c in [Capability::Execute, Capability::Network] {
         assert!(c.available().is_err(), "{c:?}");
     }
     for p in ALL_PROFILES {
-        assert!(!p.grants_capability(Capability::Write), "{p:?}");
+        assert_eq!(
+            p.grants_capability(Capability::Write),
+            matches!(p, ProfileId::Coding | ProfileId::CodingWeb),
+            "{p:?}"
+        );
         assert!(!p.grants_capability(Capability::Execute), "{p:?}");
         assert_eq!(ProfileId::parse(p.id()), Some(p));
     }
@@ -498,7 +508,11 @@ fn a_confirmation_for_one_action_cannot_be_used_for_another_or_twice() {
     // The dialog named exactly what would be granted.
     let seen = scripted.seen.lock().unwrap();
     assert!(seen[0].message.contains("S:\\a"), "{:?}", seen[0]);
-    assert!(seen[0].message.contains("read (never change)"));
+    assert!(
+        seen[0]
+            .message
+            .contains("change them as your edit approval allows")
+    );
 }
 
 #[test]
@@ -992,9 +1006,14 @@ fn no_derivation_ever_widens_a_grant() {
                 g.allows(Capability::Read, &Scope::folder(w("D:\\elsewhere")), now),
                 Decision::Deny
             );
-            for c in [Capability::Write, Capability::Execute, Capability::Network] {
+            for c in [Capability::Execute, Capability::Network] {
                 assert_eq!(g.decision(c), Decision::Deny, "nothing grants {c:?} yet");
             }
+            assert_ne!(
+                g.decision(Capability::Write),
+                Decision::Allow,
+                "a grant never allows a change by itself"
+            );
         }
     }
 }
@@ -2128,3 +2147,6 @@ mod linux_confirmation {
         assert!(cancel < confirm);
     }
 }
+
+#[path = "h2_tests.rs"]
+mod h2;

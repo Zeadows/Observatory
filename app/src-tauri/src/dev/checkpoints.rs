@@ -21,7 +21,7 @@
 use observatory_chats::{is_valid_chat_id, is_valid_message_id, now_iso};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
 /// The most the store may hold (all tasks together).
@@ -159,7 +159,8 @@ impl CheckpointStore {
         self
     }
 
-    pub fn root(&self) -> &Path {
+    #[cfg(test)]
+    pub fn root(&self) -> &std::path::Path {
         &self.root
     }
 
@@ -200,8 +201,7 @@ impl CheckpointStore {
         // Written whole to a temporary name, then renamed over the old record.
         let tmp = dir.join("task.json.tmp");
         std::fs::write(&tmp, body).map_err(|e| io_text("write a checkpoint", &e))?;
-        std::fs::rename(&tmp, dir.join("task.json"))
-            .map_err(|e| io_text("write a checkpoint", &e))
+        std::fs::rename(&tmp, dir.join("task.json")).map_err(|e| io_text("write a checkpoint", &e))
     }
 
     /// Records a step before it is made, with the content it will replace (`before`), and
@@ -357,7 +357,8 @@ impl CheckpointStore {
         }
     }
 
-    /// The store's size and task count (Settings shows it).
+    /// The store's size and task count.
+    #[cfg(test)]
     pub fn usage(&self) -> (u64, usize) {
         let _g = self.guard();
         let tasks = self.tasks_by_age();
@@ -484,12 +485,7 @@ mod tests {
             .unwrap();
         assert!(
             store
-                .begin_step(
-                    "bbbbbbbbbbbbbbbbbbbbbbbb",
-                    &t,
-                    step(StepKind::Create),
-                    None
-                )
+                .begin_step("bbbbbbbbbbbbbbbbbbbbbbbb", &t, step(StepKind::Create), None)
                 .is_err()
         );
     }

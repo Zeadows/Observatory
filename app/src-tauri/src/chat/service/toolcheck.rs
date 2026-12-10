@@ -56,8 +56,21 @@ const CHANGE_WORDS: [&str; 22] = [
     "powershell",
 ];
 
-/// Common names for the tools we do have, and which of ours does that job.
-const ALIASES: [(&str, &str); 16] = [
+/// Common names for the tools we do have, and which of ours does that job (a write tool is only
+/// suggested when it was offered).
+const ALIASES: [(&str, &str); 28] = [
+    ("str_replace", "edit_file"),
+    ("replace", "edit_file"),
+    ("patch", "edit_file"),
+    ("apply_patch", "edit_file"),
+    ("edit", "edit_file"),
+    ("write", "write_file"),
+    ("create_file", "write_file"),
+    ("save", "write_file"),
+    ("mkdir", "create_folder"),
+    ("rename", "move"),
+    ("mv", "move"),
+    ("rm", "delete"),
     ("read", "read_file"),
     ("open", "read_file"),
     ("cat", "read_file"),
@@ -393,6 +406,16 @@ pub fn nearly_text(left: u64) -> Option<String> {
         2 => Some("[2 lookups left in this reply: plan to answer soon.]".to_owned()),
         _ => None,
     }
+}
+
+/// H2: the note when the lookups run out while changes are left: reading stops, changing may
+/// go on.
+pub fn reads_closed_text(max_lookups: u64, changes_left: u64) -> String {
+    format!(
+        "[All {max_lookups} lookups of this reply are used: reading is closed. If the task needs \
+         changes, you can still make up to {changes_left} with what you already know; otherwise \
+         answer now.]"
+    )
 }
 
 /// How long a correction may be (UTF-16 units); every correction here is far shorter.

@@ -71,3 +71,20 @@ pub async fn permission_rules_reset(
     })
     .await
 }
+
+/// H2: how file changes are approved (`askEach`, `oncePerTask`, `allowInFolder`). Asking less
+/// is confirmed natively first.
+#[tauri::command]
+pub async fn permission_set_edit_approval(
+    state: State<'_, ChatState>,
+    approval: String,
+    chat_id: Option<String>,
+) -> Result<Value, String> {
+    off_main(
+        state.service(),
+        "permission_set_edit_approval",
+        TASK,
+        move |s| service::set_edit_approval(&s, &approval, chat_id.as_deref()),
+    )
+    .await
+}

@@ -21,8 +21,8 @@ use crate::dev::checkpoints::{CheckpointStore, Step, StepKind, hash};
 use crate::dev::diff::{self, Diff};
 use crate::dev::fsops;
 use crate::dev::policy::{
-    Allowed, NewPlace, OpenFail, Place, Refused, check_handle, is_within, open_allowed,
-    open_exact, resolve_allowed, resolve_place,
+    Allowed, NewPlace, OpenFail, Place, Refused, check_handle, is_within, open_allowed, open_exact,
+    resolve_place,
 };
 use crate::dev::tools::{fmt_size, js_slice, read_capped};
 use crate::win_fs::{self, Opened};
@@ -40,6 +40,8 @@ pub const CHANGE_MAX_BYTES: u64 = 2 * 1024 * 1024;
 pub const MOVE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// The most folders one call creates on the way to a new file or folder.
 pub const MAX_NEW_FOLDERS: usize = 8;
+/// The most write-tool calls one reply may make (refused and failed ones included).
+pub const MAX_CHANGES_PER_REPLY: usize = 20;
 
 pub fn is_write_tool(name: &str) -> bool {
     WRITE_TOOLS.contains(&name)
@@ -169,24 +171,26 @@ impl Plan {
         })
     }
 
-    /// The workspace folder the change is in (and the one it moves to).
-    pub fn roots(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut add = |p: &Path| {
-            let s = p.display().to_string();
-            if !out.contains(&s) {
-                out.push(s);
-            }
+    /// The chip's short text: "Edited app.py (+2 −1)".
+    pub fn summary(&self) -> String {
+        let name = |p: &str| {
+            Path::new(p)
+                .file_name()
+                .map_or_else(|| p.to_owned(), |n| n.to_string_lossy().into_owned())
         };
-        match &self.action {
-            Action::Modify { place, .. } | Action::Delete { place, .. } => add(&place.root),
-            Action::Create { place, .. } | Action::Mkdir { place } => add(&place.root),
-            Action::Move { from, to, .. } => {
-                add(&from.root);
-                add(&to.root);
-            }
+        let counts = format!("(+{} −{})", self.diff.added, self.diff.removed);
+        match (self.tool.as_str(), self.kind) {
+            ("write_file", "create") => format!("Created {} {counts}", name(&self.path)),
+            ("write_file", _) => format!("Replaced {} {counts}", name(&self.path)),
+            ("edit_file", _) => format!("Edited {} {counts}", name(&self.path)),
+            ("create_folder", _) => format!("Created folder {}", name(&self.path)),
+            ("move", _) => format!(
+                "Moved {} to {}",
+                name(&self.path),
+                name(self.to.as_deref().unwrap_or_default())
+            ),
+            _ => format!("Deleted {}", name(&self.path)),
         }
-        out
     }
 }
 
@@ -240,10 +244,7 @@ fn line_count(text: &str) -> usize {
 fn read_for_change(place: &Allowed) -> Result<Vec<u8>, String> {
     let mut opened = open_allowed(place).map_err(open_fail)?;
     if opened.dir {
-        return Err(format!(
-            "{} is a folder, not a file.",
-            place.abs.display()
-        ));
+        return Err(format!("{} is a folder, not a file.", place.abs.display()));
     }
     check_one_name(&opened, &place.abs)?;
     if opened.size > CHANGE_MAX_BYTES {
@@ -524,9 +525,7 @@ fn find_edit(text: &str, old: &str, new: &str, all: bool, shown: &str) -> Result
                  the lines exactly, spaces included."
             );
             if let Some(first) = want.first().map(|l| l.trim()).filter(|l| !l.is_empty())
-                && let Some(n) = spans
-                    .iter()
-                    .position(|(a, b)| text[*a..*b].trim() == first)
+                && let Some(n) = spans.iter().position(|(a, b)| text[*a..*b].trim() == first)
             {
                 msg.push_str(&format!(
                     " Its first line is line {} of the file; a later line differs.",
@@ -669,8 +668,8 @@ fn plan_delete(folders: &[String], args: &Map<String, Value>) -> Result<Plan, St
     let opened = open_allowed(&place).map_err(open_fail)?;
     let path = place.abs.display().to_string();
     if opened.dir {
-        let entries = win_fs::list_dir(&opened)
-            .map_err(|e| format!("Could not look inside {path}: {e}"))?;
+        let entries =
+            win_fs::list_dir(&opened).map_err(|e| format!("Could not look inside {path}: {e}"))?;
         if !entries.is_empty() {
             return Err(format!(
                 "{path} is not empty ({} items). Only files and empty folders are deleted.",
@@ -754,10 +753,7 @@ fn plan_move(folders: &[String], args: &Map<String, Value>) -> Result<Plan, Stri
     } else {
         Some(hash_of(&from, MOVE_MAX_BYTES)?)
     };
-    let (path, dest) = (
-        from.abs.display().to_string(),
-        to.abs.display().to_string(),
-    );
+    let (path, dest) = (from.abs.display().to_string(), to.abs.display().to_string());
     Ok(Plan {
         tool: "move".into(),
         kind: "move",
@@ -821,21 +817,36 @@ pub fn apply(plan: &Plan, folders: &[String], ctx: &TaskCtx) -> Applied {
             before_hash,
             new,
         } => apply_modify(plan, folders, place, before_hash, new, ctx, &mut done),
-        Action::Create { place, new } => {
-            apply_new(plan, folders, place, Some(new), ctx, &mut done)
-        }
+        Action::Create { place, new } => apply_new(plan, folders, place, Some(new), ctx, &mut done),
         Action::Mkdir { place } => apply_new(plan, folders, place, None, ctx, &mut done),
         Action::Delete {
             place,
             dir,
             before_hash,
-        } => apply_delete(plan, folders, place, *dir, before_hash.as_ref(), ctx, &mut done),
+        } => apply_delete(
+            plan,
+            folders,
+            place,
+            *dir,
+            before_hash.as_ref(),
+            ctx,
+            &mut done,
+        ),
         Action::Move {
             from,
             to,
             dir,
             file_hash,
-        } => apply_move(plan, folders, from, to, *dir, file_hash.as_ref(), ctx, &mut done),
+        } => apply_move(
+            plan,
+            folders,
+            from,
+            to,
+            *dir,
+            file_hash.as_ref(),
+            ctx,
+            &mut done,
+        ),
     };
     if let Err(e) = result {
         done.error = Some(e);
@@ -1222,7 +1233,12 @@ fn check_step(
 }
 
 /// Undoes one step for real (after [`check_step`] passed), checking the disk again.
-fn undo_step(folders: &[String], store: &CheckpointStore, task: &str, s: &Step) -> Result<(), String> {
+fn undo_step(
+    folders: &[String],
+    store: &CheckpointStore,
+    task: &str,
+    s: &Step,
+) -> Result<(), String> {
     let after = s.after_hash.clone().unwrap_or_default();
     let existing = |p: &str| -> Result<Option<Allowed>, String> {
         match resolve_place(folders, p).map_err(refusal)? {
@@ -1258,7 +1274,8 @@ fn undo_step(folders: &[String], store: &CheckpointStore, task: &str, s: &Step) 
             if hash(&now) != after {
                 return Err(changed_since(&s.path));
             }
-            fsops::rewrite(&mut opened, &old).map_err(|e| format!("Could not write {}: {e}", s.path))
+            fsops::rewrite(&mut opened, &old)
+                .map_err(|e| format!("Could not write {}: {e}", s.path))
         }
         StepKind::Create | StepKind::Mkdir => {
             let Some(place) = existing(&s.path)? else {
@@ -1298,7 +1315,8 @@ fn undo_step(folders: &[String], store: &CheckpointStore, task: &str, s: &Step) 
             let mut opened = fsops::create_file_at(&parent, &place.base, name)
                 .map_err(|e| format!("Could not create {}: {e}", s.path))?;
             check_handle(&opened, &place.abs, &place.root).map_err(refusal)?;
-            fsops::rewrite(&mut opened, &old).map_err(|e| format!("Could not write {}: {e}", s.path))
+            fsops::rewrite(&mut opened, &old)
+                .map_err(|e| format!("Could not write {}: {e}", s.path))
         }
         StepKind::Move => {
             let to = s.to.clone().unwrap_or_default();
@@ -1336,48 +1354,51 @@ pub fn undo(
     step: Option<u32>,
 ) -> Result<UndoReport, String> {
     let Some(t) = store.task(task)? else {
-        return Err("There is nothing to undo for this reply (its checkpoints are gone).".to_owned());
+        return Err(
+            "There is nothing to undo for this reply (its checkpoints are gone).".to_owned(),
+        );
     };
     if t.chat != chat {
         return Err("That reply belongs to another chat.".to_owned());
     }
-    let mut targets: Vec<&Step> = match step {
-        Some(n) => {
-            let s = t
-                .steps
-                .iter()
-                .find(|s| s.step == n)
-                .ok_or_else(|| format!("This reply has no change number {n}."))?;
-            if s.undone {
-                return Err("That change was already undone.".to_owned());
+    let mut targets: Vec<&Step> =
+        match step {
+            Some(n) => {
+                let s = t
+                    .steps
+                    .iter()
+                    .find(|s| s.step == n)
+                    .ok_or_else(|| format!("This reply has no change number {n}."))?;
+                if s.undone {
+                    return Err("That change was already undone.".to_owned());
+                }
+                // A later step on the same path must be undone first (else this one would undo
+                // over it, or find nothing where it expects its own result).
+                let touches = |x: &Step, p: &str| {
+                    let k = crate::dev::policy::fold_case(p);
+                    crate::dev::policy::fold_case(&x.path) == k
+                        || x.to.as_deref().map(crate::dev::policy::fold_case) == Some(k)
+                };
+                let mine = [Some(s.path.as_str()), s.to.as_deref()];
+                if let Some(later) = t.steps.iter().find(|x| {
+                    x.step > n && !x.undone && mine.iter().flatten().any(|p| touches(x, p))
+                }) {
+                    return Ok(UndoReport {
+                        undone: Vec::new(),
+                        refused: vec![(
+                            n,
+                            format!(
+                                "Change {} of this reply also touched {}; undo that one first.",
+                                later.step, s.path
+                            ),
+                        )],
+                    });
+                }
+                vec![s]
             }
-            // A later step on the same path must be undone first (else this one would undo
-            // over it, or find nothing where it expects its own result).
-            let touches = |x: &Step, p: &str| {
-                let k = crate::dev::policy::fold_case(p);
-                crate::dev::policy::fold_case(&x.path) == k
-                    || x.to.as_deref().map(crate::dev::policy::fold_case) == Some(k)
-            };
-            let mine = [Some(s.path.as_str()), s.to.as_deref()];
-            if let Some(later) = t.steps.iter().find(|x| {
-                x.step > n && !x.undone && mine.iter().flatten().any(|p| touches(x, p))
-            }) {
-                return Ok(UndoReport {
-                    undone: Vec::new(),
-                    refused: vec![(
-                        n,
-                        format!(
-                            "Change {} of this reply also touched {}; undo that one first.",
-                            later.step, s.path
-                        ),
-                    )],
-                });
-            }
-            vec![s]
-        }
-        None => t.steps.iter().filter(|s| !s.undone).collect(),
-    };
-    targets.sort_by(|a, b| b.step.cmp(&a.step));
+            None => t.steps.iter().filter(|s| !s.undone).collect(),
+        };
+    targets.sort_by_key(|t| std::cmp::Reverse(t.step));
     if targets.is_empty() {
         return Err("Every change of this reply was already undone.".to_owned());
     }
@@ -1413,9 +1434,11 @@ pub fn stored_args(args: &Value) -> Value {
             o.iter()
                 .map(|(k, v)| {
                     let v = match v {
-                        Value::String(s) if js_len(s) > KEEP => {
-                            Value::from(format!("{}… ({} characters in all)", js_slice(s, KEEP), js_len(s)))
-                        }
+                        Value::String(s) if js_len(s) > KEEP => Value::from(format!(
+                            "{}… ({} characters in all)",
+                            js_slice(s, KEEP),
+                            js_len(s)
+                        )),
                         other => other.clone(),
                     };
                     (k.clone(), v)

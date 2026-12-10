@@ -14,7 +14,7 @@
 //! Lowering a permission (a narrower profile, removing a folder or a saved rule, asking again)
 //! never needs a dialog.
 
-use super::model::{Capability, ProfileId, Scope};
+use super::model::{Capability, EditApproval, ProfileId, Scope};
 
 /// One change that widens what the model may do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +41,8 @@ pub enum RaiseAction {
     },
     /// Turn "Ask before each lookup" off.
     StopAsking,
+    /// H2: ask less before the model changes files.
+    EditApproval { to: EditApproval },
     /// S8b: let Local AI On start an `ollama.exe` that has no signature (a build of one's own).
     AllowUnsignedOllama,
     /// Take permission settings from a backup being restored that are broader than the
@@ -396,7 +398,7 @@ impl RaiseAction {
             Self::AddFolder { folder } => (
                 "Add a workspace folder?".to_owned(),
                 format!(
-                    "In chats using Coding, the model will be able to read (never change) the files in this folder:\n{}\n\nPrivate files, hidden files and links inside it are still never read. {ONLY_IF_YOU}",
+                    "In chats using Coding, the model will be able to read the files in this folder, and change them as your edit approval allows (it asks before each change unless you chose otherwise):\n{}\n\nPrivate files, hidden files and links inside it are still never read or changed. {ONLY_IF_YOU}",
                     labelled("Folder", std::slice::from_ref(folder))
                 ),
                 "Add folder".to_owned(),
@@ -428,6 +430,15 @@ impl RaiseAction {
                     "In chats using Coding, the model will read files in your workspace folders without asking you first. Each lookup still shows on the reply. {ONLY_IF_YOU}"
                 ),
                 "Stop asking".to_owned(),
+            ),
+            Self::EditApproval { to } => (
+                format!("{}?", to.label()),
+                format!(
+                    "In chats using Coding, file changes will be approved like this:\n  {}: {}\n\nMoving, deleting and replacing a whole file are still asked about every time, and every change can be undone from the reply. It stays until you change it in Settings › Developer. {ONLY_IF_YOU}",
+                    to.label(),
+                    to.summary()
+                ),
+                "Ask less".to_owned(),
             ),
             Self::AllowUnsignedOllama => (
                 "Allow an unsigned Ollama?".to_owned(),

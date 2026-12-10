@@ -213,10 +213,7 @@ mod tests {
         let d = diff(old, new);
         assert_eq!((d.added, d.removed), (1, 1));
         assert_eq!(d.first_line, Some(5));
-        assert_eq!(
-            d.text,
-            "@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+FIVE\n 6\n 7\n 8"
-        );
+        assert_eq!(d.text, "@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+FIVE\n 6\n 7\n 8");
     }
 
     #[test]

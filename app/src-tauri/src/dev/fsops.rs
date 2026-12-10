@@ -127,10 +127,7 @@ pub fn rename_at(
     #[cfg(windows)]
     {
         let _ = (from_parent, to_parent);
-        windows::rename(
-            &from_parent_path.join(name),
-            &to_parent_path.join(to_name),
-        )
+        windows::rename(&from_parent_path.join(name), &to_parent_path.join(to_name))
     }
     #[cfg(target_os = "linux")]
     {
