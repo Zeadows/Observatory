@@ -9,10 +9,10 @@
 
 import { svgIcon } from '../icons.js';
 import {
-  lookupChipText, lookupChipDetail, lookupTitle, argsText, skillChipText, skillChipTitle, skillHow, costText,
+  lookupChipText, lookupChipDetail, lookupRefused, lookupTitle, argsText, skillChipText, skillChipTitle, skillHow, costText,
 } from './toolfmt.js';
 import { askCard } from './askcard.js';
-import { commandLine } from './commandsteps.js';
+import { commandLine, commandStep } from './commandsteps.js';
 import {
   changeKindText, changeCountsText, diffCutText, changeState, changeChipText, undoableSteps, replyChanges,
   changeFileRows,
@@ -168,6 +168,14 @@ export function lookupDialog(l) {
     return;
   }
   const { dlg, body, close } = previewShell(lookupTitle(l), `Asked for: ${argsText(l.args)}`);
+  if (l.command) {
+    const command = commandStep(l.command, l.summary);
+    command.open = true;
+    body.append(command, el('p', 'preview-note', 'The model was told:'), textBlock(l.output || ''));
+    dlg.showModal();
+    close.focus();
+    return;
+  }
   body.append(
     el('p', 'preview-note', l.ok ? 'This is exactly what the model was given (read-only):' : 'Nothing was read. The model was told:'),
     textBlock(l.output || ''),
@@ -201,7 +209,7 @@ export function lookupChip(l) {
   b.type = 'button';
   const running = l.status === 'running';
   b.classList.toggle('is-running', running);
-  b.classList.toggle('is-refused', !running && !l.ok);
+  b.classList.toggle('is-refused', !running && (l.command || l.tool === 'run_command' ? lookupRefused(l) : !l.ok));
   if (l.change) {
     const state = changeState(l);
     b.classList.add('change-chip');

@@ -8,17 +8,26 @@ export function commandLine(command) {
   return [program, ...args].join(' ');
 }
 
+export function commandPath(path) {
+  if (typeof path !== 'string') return '';
+  if (path.startsWith('\\\\?\\UNC\\')) return '\\\\' + path.slice(8);
+  if (/^\\\\\?\\[a-z]:\\/i.test(path)) return path.slice(4);
+  return path;
+}
+
 export function commandFacts(command) {
+  const executable = commandPath(command?.executable);
+  const target = commandPath(command?.target);
   const rows = [
     ['Program', command?.program || '—'],
-    ['Executable', command?.executable || '—'],
+    ['Executable', executable || '—'],
     ['Arguments', JSON.stringify(command?.args ?? [])],
-    ['Working folder', command?.cwd || '—'],
-    ['Project', command?.project || '—'],
+    ['Working folder', commandPath(command?.cwd) || '—'],
+    ['Project', commandPath(command?.project) || '—'],
     ['Environment names', (Array.isArray(command?.environment) ? command.environment.join(', ') : '') || '—'],
   ];
-  if (command?.target && command.target !== command.executable) {
-    rows.splice(2, 0, ['Executable target', command.target]);
+  if (target && target !== executable) {
+    rows.splice(2, 0, ['Executable target', target]);
   }
   if (command?.status) rows.push(['Status', command.status]);
   if (command?.durationMs != null) {

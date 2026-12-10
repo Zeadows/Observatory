@@ -388,6 +388,7 @@ impl ChatService {
             }
             let known_count = known.len();
             let skill_offered = offered.iter().any(|n| n == LOAD_SKILL);
+            let changes_were_open = changes_used < max_changes;
             for (index, (name, args)) in calls.iter().enumerate() {
                 let limits = limits_json(
                     lookups.len() - changes_used - command_steps,
@@ -454,7 +455,7 @@ impl ChatService {
                         &run.chat_id,
                         name,
                         args,
-                        offered.contains(name),
+                        offered.contains(name) || max_commands > 0 && commands_used >= max_commands,
                         commands_used,
                         max_commands,
                         false,
@@ -465,7 +466,7 @@ impl ChatService {
                         &run.chat_id,
                         name,
                         args,
-                        offered.contains(name),
+                        offered.contains(name) || max_changes > 0 && changes_used >= max_changes,
                         changes_used,
                         max_changes,
                         false,
@@ -496,6 +497,36 @@ impl ChatService {
                         &limits,
                         false,
                     );
+                    continue;
+                }
+                if verdict.rule == "limit" && (name == commands::NAME || is_change) {
+                    let text = if name == commands::NAME {
+                        toolcheck::budget_closed_text("commands", max_commands)
+                    } else {
+                        toolcheck::budget_closed_text("changes", max_changes)
+                    };
+                    self.note_decision(
+                        &mut round,
+                        &run.chat_id,
+                        name,
+                        None,
+                        &verdict,
+                        None,
+                        &limits,
+                        false,
+                    );
+                    round.results.push(request_record::result_value(
+                        name,
+                        ("limit", "not run"),
+                        "not run",
+                        &text,
+                    ));
+                    if offered.contains(name) {
+                        extra.push(json!({ "role": "tool", "tool_name": name, "content": text }));
+                        last_tool_message = Some(extra.len() - 1);
+                    } else {
+                        notes.push(text);
+                    }
                     continue;
                 }
                 // H1: a call that doesn't fit (or repeats one already made) is not run and gets
@@ -830,12 +861,11 @@ impl ChatService {
             // H1: whether the model still wants to look (it called a tool it was offered, or it
             // was corrected), and if lookups stop now, why; else a reminder when few are left.
             let wants_more = known_count > 0 || !notes.is_empty() || checks.over_cap;
-            let mut note: Option<String> = None;
+            let mut budget_notes = Vec::new();
             if run.setup.developer && wants_more && !stopped && checks.stopped.is_none() {
                 let reads_left = lookups.len() - changes_used - command_steps < max_lookups;
                 let changes_left = changes_used < max_changes;
                 let commands_left = commands_used < max_commands;
-                run.commands_open = commands_left;
                 let budget_used = !reads_left
                     && !changes_left
                     && !commands_left
@@ -853,24 +883,38 @@ impl ChatService {
                 } else {
                     None
                 };
-                note = match checks.stopped {
-                    Some(reason) => Some(toolcheck::stop_text(reason, run.setup.max_lookups)),
-                    None if run.reads_open && !reads_left => {
-                        // H2: the lookups ran out but changes are left: reading stops here.
-                        run.reads_open = false;
-                        Some(toolcheck::reads_closed_text(
-                            run.setup.max_lookups,
-                            (max_changes - changes_used) as u64,
-                        ))
+                if checks.stopped != Some(StopReason::Budget) {
+                    if run.reads_open && !reads_left {
+                        budget_notes.push(toolcheck::reads_closed_text(max_lookups));
                     }
-                    None if run.reads_open => toolcheck::nearly_text(
-                        (max_lookups.saturating_sub(lookups.len() - changes_used - command_steps))
-                            as u64,
-                    ),
-                    None => None,
-                };
+                    if changes_were_open && !changes_left {
+                        budget_notes.push(toolcheck::budget_closed_text("changes", max_changes));
+                    }
+                    if max_commands > 0 && run.commands_open && !commands_left {
+                        budget_notes.push(toolcheck::budget_closed_text("commands", max_commands));
+                    }
+                }
+                run.reads_open = reads_left;
+                run.commands_open = commands_left;
+                if let Some(reason) = checks.stopped {
+                    budget_notes.push(toolcheck::stop_text(
+                        reason,
+                        &[
+                            ("lookups", max_lookups),
+                            ("changes", max_changes),
+                            ("commands", max_commands),
+                        ],
+                    ));
+                } else if reads_left
+                    && let Some(note) = toolcheck::nearly_text(
+                        (max_lookups - (lookups.len() - changes_used - command_steps)) as u64,
+                    )
+                {
+                    budget_notes.push(note);
+                }
             }
-            if let Some(note) = note {
+            if !budget_notes.is_empty() {
+                let note = budget_notes.join("\n");
                 match last_tool_message {
                     Some(i) => {
                         let before = extra[i]["content"].as_str().unwrap_or_default().to_owned();

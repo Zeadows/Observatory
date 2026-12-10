@@ -182,12 +182,7 @@ fn the_budget_warns_when_nearly_used_then_stops_with_a_reason() {
     assert!(content(&bodies[2]).contains("1 lookup left"));
     // H2: the lookups are used up but changes are left: reading closes, with a note, and only
     // the write tools are offered.
-    assert!(
-        content(&bodies[3]).ends_with(&crate::chat::service::toolcheck::reads_closed_text(
-            3,
-            crate::dev::edits::MAX_CHANGES_PER_REPLY as u64
-        ))
-    );
+    assert!(content(&bodies[3]).ends_with(&crate::chat::service::toolcheck::reads_closed_text(3)));
     assert!(!offers_reads(&bodies[3]));
     assert!(bodies[3].get("tools").is_some());
     assert_eq!(message["request"]["tools"]["stopped"], Value::Null);
@@ -198,6 +193,50 @@ fn the_budget_warns_when_nearly_used_then_stops_with_a_reason() {
             .unwrap()
             .contains("You have 3 lookups and 20 changes for this reply.")
     );
+}
+
+#[test]
+fn command_budget_closes_and_explains_another_command_call() {
+    let p = project();
+    let fake = scripted_model(
+        vec![
+            (
+                "run_command",
+                json!({"program": "missing-fixture-program", "args": [], "cwd": "."}),
+            ),
+            (
+                "run_command",
+                json!({"program": "cargo", "args": ["--version"], "cwd": "."}),
+            ),
+            ("read_file", json!({"path": "README.md"})),
+        ],
+        TOOL_CAPS,
+    );
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    svc.settings_store()
+        .update(|s| {
+            s.set("commandLimits", JsonValue::from(json!({"perReply": 1})));
+        })
+        .unwrap();
+    let events = send(&svc, "Try a command");
+    let bodies = fake.chat_bodies();
+    let notice = "You have used all your commands for this reply (limit of 1).";
+    assert!(content(&bodies[1]).contains(notice), "{}", bodies[1]);
+    assert!(offers_reads(&bodies[1]));
+    assert!(
+        !bodies[1]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["function"]["name"] == "run_command")
+    );
+    assert_eq!(content(&bodies[2]), format!("[Observatory] {notice}"));
+    let request = &events.last().unwrap()["message"]["request"];
+    assert_eq!(request["tools"]["commandsUsed"], 1);
+    assert_eq!(request["rounds"][1]["permissions"][0]["rule"], "limit");
+    assert_eq!(request["rounds"][1]["results"][0]["status"], "not run");
 }
 
 #[test]

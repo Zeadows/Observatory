@@ -1,6 +1,6 @@
 import { el, setHidden } from '../dom.js';
 import { errorText } from '../chat/chatfmt.js';
-import { COMMAND_ACCESS } from '../chat/commandsteps.js';
+import { COMMAND_ACCESS, commandPath } from '../chat/commandsteps.js';
 import { button, card, row, note, showNote, resetButton } from './ui.js';
 
 const LIMITS = [
@@ -34,7 +34,7 @@ export function buildCommandSettings(panel, settings, saveLimits) {
   limits.append(limitsReset.el);
 
   const approvals = card(panel, 'Command allow-list', COMMAND_ACCESS
-    + ' A rule applies to its project and permits extra arguments after the saved prefix. An empty prefix matches any arguments. Shell commands and recognized inline Python or Node code still ask.');
+    + ' A rule applies to its project and matches the first arguments. An empty prefix matches any arguments eligible for approval. Shells, inline code, package launchers, and arguments that can change the project or toolchain still ask.');
   const list = el('ul', 'folder-list');
   const empty = el('p', 'set-help', 'No command approvals. Commands ask each time.');
   const actions = el('div', 'set-bar');
@@ -77,12 +77,12 @@ export function buildCommandSettings(panel, settings, saveLimits) {
     expected = currentRules();
     const rule = expected[index];
     if (rule && !Array.from(project.options).some((o) => o.value === rule.project)) {
-      const option = el('option', null, rule.project);
+      const option = el('option', null, commandPath(rule.project));
       option.value = rule.project;
       project.append(option);
     }
     project.value = rule?.project ?? project.options[0]?.value ?? '';
-    executable.value = rule?.executable ?? '';
+    executable.value = commandPath(rule?.executable);
     prefix.value = rule ? JSON.stringify(rule.argPrefix) : '';
     form.hidden = false;
     showNote(feedback, null);
@@ -142,7 +142,7 @@ export function buildCommandSettings(panel, settings, saveLimits) {
       workspaceKey = folderSignature;
       const selected = project.value;
       project.replaceChildren(...folders.map((folder) => {
-        const option = el('option', null, folder);
+        const option = el('option', null, commandPath(folder));
         option.value = folder;
         return option;
       }));
@@ -155,7 +155,7 @@ export function buildCommandSettings(panel, settings, saveLimits) {
       list.replaceChildren(...rules.map((rule, index) => {
         const item = el('li', 'folder-item');
         const label = el('div', 'set-path');
-        label.append(el('div', null, rule.executable + ' ' + JSON.stringify(rule.argPrefix)), el('div', 'set-help', rule.project));
+        label.append(el('div', null, commandPath(rule.executable) + ' ' + JSON.stringify(rule.argPrefix)), el('div', 'set-help', commandPath(rule.project)));
         const edit = button('Edit', 'btn btn-small');
         const remove = button('Remove', 'btn btn-small');
         edit.disabled = remove.disabled = disabled;

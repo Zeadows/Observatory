@@ -404,11 +404,19 @@ pub fn repeat_text(name: &str) -> String {
     )
 }
 
-/// The note when lookups stop for the reply, by reason.
-pub fn stop_text(reason: StopReason, budget: u64) -> String {
+/// The note when tool use stops for the reply.
+pub fn stop_text(reason: StopReason, budgets: &[(&str, usize)]) -> String {
     match reason {
         StopReason::Budget => {
-            format!("Lookup limit reached ({budget} per reply). Answer now with what you have.")
+            let caps = budgets
+                .iter()
+                .filter(|(_, max)| *max > 0)
+                .map(|(name, max)| format!("{max} {name}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "You have used all available tools for this reply (limits of {caps}). Answer now with what you have."
+            )
         }
         StopReason::Repeats => {
             "Lookups stopped: the same lookup was asked for again. Answer now with what you have."
@@ -451,14 +459,12 @@ pub fn nearly_text(left: u64) -> Option<String> {
     }
 }
 
-/// H2: the note when the lookups run out while changes are left: reading stops, changing may
-/// go on.
-pub fn reads_closed_text(max_lookups: u64, changes_left: u64) -> String {
-    format!(
-        "[All {max_lookups} lookups of this reply are used: reading is closed. If the task needs \
-         changes, you can still make up to {changes_left} with what you already know; otherwise \
-         answer now.]"
-    )
+pub fn budget_closed_text(kind: &str, limit: usize) -> String {
+    format!("You have used all your {kind} for this reply (limit of {limit}).")
+}
+
+pub fn reads_closed_text(max_lookups: usize) -> String {
+    budget_closed_text("lookups", max_lookups)
 }
 
 /// How long a correction may be (UTF-16 units); every correction here is far shorter.

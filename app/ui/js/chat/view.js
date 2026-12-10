@@ -159,7 +159,7 @@ export class LiveReply {
     const note = liveStatusText(turn, { stopping, showReasoning });
     if (this.note.textContent !== note) this.note.textContent = note;
     const runningCommand = turn.lookups?.some((step) => step.tool === 'run_command' && step.status === 'running');
-    setText(this.cancel, runningCommand ? (stopping ? 'Stopping…' : 'Stop command') : 'Cancel');
+    setText(this.cancel, runningCommand ? (stopping ? 'Stopping…' : 'Stop reply') : 'Cancel');
     if (this.cancel.disabled !== stopping) this.cancel.disabled = stopping;
     // The dots stay while anything can still arrive, so a pause never looks like the end.
     setHidden(this.dots, stopping);

@@ -159,8 +159,10 @@ impl ChatService {
             Some(code) => format!("Exited with code {code}"),
             None if status == "refused" => "Not run".into(),
             None if status == "exited" => "Terminated".into(),
+            None if status == "killed" || status == "timed out" => {
+                command["error"].as_str().unwrap_or(status).to_owned()
+            }
             None if status == "failed" => "Command failed".into(),
-            None if status == "timed out" => "Timed out".into(),
             None => "Stopped".into(),
         };
         lookup.insert("command", JsonValue::from(command));
