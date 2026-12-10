@@ -5,6 +5,11 @@ where it came from. Move an item out when a stage takes it on; delete it when it
 
 ## Waiting on the owner
 
+- **GitHub Actions stopped running jobs (2026-12-11):** "recent account payments have failed or your
+  spending limit needs to be increased" (Billing & plans). Until it's fixed, every push shows as
+  a failed run and Linux can't be checked. Notes-only pushes no longer start CI (ci.yml
+  paths-ignore).
+
 - **Real-window checks of the test builds:** Snap Layouts and the title bar (S12a), the
   Appearance editor, Shift-at-start-up safe mode and the theme import/export dialogs (S12b),
   the Tool use card (H1).
