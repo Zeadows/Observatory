@@ -1,4 +1,4 @@
-// The chat's permission indicator and profile picker (S2b), in the chat header. The indicator
+// The chat's permission indicator and profile picker (S2b), in the message box (S12a; it was in the chat header). The indicator
 // is always visible: it names what the chat on screen may do (Chat Only, Coding…) and opens
 // the picker, which lists every profile with a plain description; profiles that need something
 // Observatory doesn't have yet are greyed out with the reason.
@@ -37,7 +37,7 @@ export function startPermissions({ settings, headTools, busy, onChange }) {
   const icon = el('span', 'perm-icon');
   const label = el('span', 'perm-label');
   chip.append(icon, label);
-  headTools.prepend(chip);
+  headTools.append(chip); // S12a: after the attach button, in the message box
   chip.addEventListener('click', openPicker);
   let iconKey = null;
 

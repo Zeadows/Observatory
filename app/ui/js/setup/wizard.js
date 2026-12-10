@@ -640,7 +640,7 @@ export function createSetup({ api, settings, localAi, pulls, startTour, goChat }
       });
     form.append(prof.el);
     form.append(checkRow('Open the side chat when Chat opens', 'Default: as you left it. A side chat is for quick questions and is never saved.',
-      interfaceOf(s).sideChat === 'open', (on) => save({ interface: { sideChat: on ? 'open' : 'remember' } })).el);
+      interfaceOf(s).sideChat === 'open', (on) => save({ interface: { sideChat: on ? 'open' : 'closed' } })).el);
     form.append(selectRow('Backup reminder', 'Default: Off. A reminder line when it has been a while since your last backup.',
       REMINDERS, s?.backupReminder ?? 'off', (v) => save({ backupReminder: v })).el);
     form.append(checkRow('Start local AI when Observatory opens', 'Default: off (the Recommended setup turns it on).',

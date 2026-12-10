@@ -70,7 +70,7 @@ fn defaults_are_locals() {
     assert_eq!(s["localDataFolder"], "");
     assert_eq!(
         s["interface"],
-        json!({"textSize": "default", "density": "comfortable", "sendKey": "enter", "sideChat": "remember", "composerHint": true, "monitorStrip": false, "renderMaths": true, "colourCode": true})
+        json!({"textSize": "default", "density": "comfortable", "sendKey": "enter", "sideChat": "closed", "chatWidth": "comfortable", "composerHint": true, "monitorStrip": false, "renderMaths": true, "colourCode": true})
     );
     assert_eq!(
         switches(&s["localAi"]),
@@ -136,6 +136,15 @@ fn s8a_setup_local_ai_and_reminder_are_checked_and_saved() {
     );
     assert_eq!(s["backupReminder"], "monthly");
     assert_eq!(s["interface"]["sideChat"], "open");
+    // S12a: the chat width is saved like the other interface choices.
+    let s = svc
+        .save(&json!({"interface": {"chatWidth": "wide"}}))
+        .unwrap();
+    assert_eq!(s["interface"]["chatWidth"], "wide");
+    assert_eq!(
+        s["interface"]["sideChat"], "open",
+        "the other choices are kept"
+    );
     if cfg!(target_os = "linux") {
         // S9: fixed on Linux: refused with the reason, and nothing is stored.
         let e = err(svc.save(&json!({"localAi": {"stopOnClose": false}})));
@@ -192,7 +201,15 @@ fn s8a_setup_local_ai_and_reminder_are_checked_and_saved() {
         ),
         (
             json!({"interface": {"sideChat": "sometimes"}}),
-            "Side chat when Chat opens must be one of: remember, open, closed",
+            "Side chat when Chat opens must be one of: closed, open",
+        ),
+        (
+            json!({"interface": {"sideChat": "remember"}}),
+            "Side chat when Chat opens must be one of: closed, open",
+        ),
+        (
+            json!({"interface": {"chatWidth": "huge"}}),
+            "Chat width must be one of: comfortable, wide, full",
         ),
         (
             json!({"lastBackupAt": "2026-12-09T00:00:00.000Z"}),
@@ -225,7 +242,7 @@ fn interface_choices_and_ask_before_lookup_are_checked_and_merged() {
         .unwrap();
     assert_eq!(
         s["interface"],
-        json!({"textSize": "large", "density": "compact", "sendKey": "ctrl-enter", "sideChat": "remember", "composerHint": false, "monitorStrip": false, "renderMaths": false, "colourCode": true})
+        json!({"textSize": "large", "density": "compact", "sendKey": "ctrl-enter", "sideChat": "closed", "chatWidth": "comfortable", "composerHint": false, "monitorStrip": false, "renderMaths": false, "colourCode": true})
     );
     for (body, message) in [
         (

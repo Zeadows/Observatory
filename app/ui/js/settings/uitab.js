@@ -7,7 +7,7 @@ import { el, setText } from '../dom.js';
 import { button, card, row, toggle } from './ui.js';
 import { resetLine } from './resetrow.js';
 import { THEMES, themeOf } from './prefs.js';
-import { TEXT_SIZES, DENSITIES, SIDE_CHAT, interfaceOf, INTERFACE_DEFAULTS, choiceLabel } from './interfacefmt.js';
+import { TEXT_SIZES, DENSITIES, SIDE_CHAT, CHAT_WIDTHS, interfaceOf, INTERFACE_DEFAULTS, choiceLabel } from './interfacefmt.js';
 import { renderShortcuts } from '../shortcuts.js';
 import { toast } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
@@ -99,7 +99,7 @@ export function buildUiTab(panel, settings, { openTab, monitorWindow = null }) {
 
   const size = segmented('Text size', TEXT_SIZES, (v) => (interfaceOf(current()).textSize === v ? null : saveUi({ textSize: v })));
   settingRow(look, {
-    id: 'text-size', label: 'Text size', help: 'Makes all text in Observatory smaller or larger.', hint: 'Small, default, large or larger text',
+    id: 'text-size', label: 'Text size', help: 'Makes all text in Observatory smaller or larger. Default grows a little by itself on large windows.', hint: 'Small, default, large or larger text',
     defaultText: choiceLabel(TEXT_SIZES, INTERFACE_DEFAULTS.textSize), control: size.el,
     focus: () => size.buttons.find((b) => b.tabIndex === 0)?.focus(),
     isDefault: (s) => interfaceOf(s).textSize === INTERFACE_DEFAULTS.textSize,
@@ -119,6 +119,17 @@ export function buildUiTab(panel, settings, { openTab, monitorWindow = null }) {
 
   // ---- chatting ----------------------------------------------------------------------------
   const chatCard = card(panel, 'Chat');
+  // S12a: how wide the conversation may grow on a wide window.
+  const width = segmented('Chat width', CHAT_WIDTHS, (v) => (interfaceOf(current()).chatWidth === v ? null : saveUi({ chatWidth: v })));
+  settingRow(chatCard, {
+    id: 'chat-width', label: 'Chat width',
+    help: 'Comfortable keeps lines short enough to read easily. Wide uses more of a large window; Full uses all of it.',
+    hint: 'Comfortable, wide or full-width conversation', defaultText: choiceLabel(CHAT_WIDTHS, INTERFACE_DEFAULTS.chatWidth), control: width.el,
+    focus: () => width.buttons.find((b) => b.tabIndex === 0)?.focus(),
+    isDefault: (s) => interfaceOf(s).chatWidth === INTERFACE_DEFAULTS.chatWidth,
+    reset: () => saveUi({ chatWidth: INTERFACE_DEFAULTS.chatWidth }),
+    sync: (s) => width.sync(interfaceOf(s).chatWidth, !s),
+  });
   const sendKey = segmented('Send key', SEND_CHOICES, (v) => (interfaceOf(current()).sendKey === v ? null : saveUi({ sendKey: v })));
   const sendRow = settingRow(chatCard, {
     id: 'send-key', label: 'Send key', help: '', hint: 'Enter or Ctrl+Enter sends a message',
@@ -152,7 +163,7 @@ export function buildUiTab(panel, settings, { openTab, monitorWindow = null }) {
   const side = segmented('Side chat when Chat opens', SIDE_CHAT, (v) => (interfaceOf(current()).sideChat === v ? null : saveUi({ sideChat: v })));
   settingRow(chatCard, {
     id: 'side-chat', label: 'Side chat when Chat opens',
-    help: 'Open or closed each time Observatory starts, or as you left it last time.',
+    help: 'Closed or open each time Observatory starts. While Observatory stays open, it stays as you left it.',
     hint: 'Whether the side chat starts open', defaultText: choiceLabel(SIDE_CHAT, INTERFACE_DEFAULTS.sideChat), control: side.el,
     focus: () => side.buttons.find((b) => b.tabIndex === 0)?.focus(),
     isDefault: (s) => interfaceOf(s).sideChat === INTERFACE_DEFAULTS.sideChat,

@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-window-frame",
+  "description": "S12a, Windows only: the main window draws its own title bar (it has no system one there), so its page may minimise, maximise or restore, close and drag its own window, and ask whether it is maximised (to show Maximise or Restore). Double-clicking the drag area uses Tauri's internal toggle. Nothing else: no size, position, focus, always-on-top, title or webview commands, and never for the pop-out Monitor window (monitor-window.json grants it no window command). Linux keeps its native title bar and gets none of these.",
+  "windows": ["main"],
+  "platforms": ["windows"],
+  "permissions": [
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
+    "core:window:allow-is-maximized"
+  ]
+}

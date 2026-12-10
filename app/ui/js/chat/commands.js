@@ -23,7 +23,7 @@ export function chatCommands(ctx) {
       route: 'chat', run: () => ctx.side.setOpen(true),
     },
     {
-      id: 'chat:list', label: 'Chat: show or hide the chat list', hint: 'Fold the list of chats away, or bring it back', keys: 'Ctrl+B',
+      id: 'chat:list', label: 'Fold or show the sidebar', hint: 'Fold the sidebar to icons, or bring the chat list back', keys: 'Ctrl+B',
       route: 'chat', run: () => ctx.toggleList(),
     },
     {

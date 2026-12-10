@@ -29,7 +29,7 @@ export async function runHistorySelftest({ mode, waitFor, open }) {
     // an import, in case its last refresh came before the last of them).
     window.dispatchEvent(new Event('observatory:chats-changed'));
     await waitFor('the whole chat list', () => Number(list.dataset.total) === h.chats);
-    const toggle = $('#chat-list-toggle');
+    const toggle = $('#sidebar-toggle');
     if (toggle.getAttribute('aria-expanded') !== 'true') toggle.click();
     // Reached after several page changes: the page must still be laid out (shell.js once hid
     // the whole content area after the first change).

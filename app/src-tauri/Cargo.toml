@@ -40,6 +40,20 @@ tauri-plugin-updater = { version = "=2.10.1", default-features = false, features
 # `statvfs` and the current user's id (`win_fs.rs`, `local_ai/trust.rs`). gtk: the permission
 # confirmation (`permissions/confirm.rs`), built on GTK's main thread with Cancel first and as
 # the default, because rfd's GTK message dialog maps custom buttons to OK and Cancel.
+# S12a, Windows only: already in Cargo.lock at this version (through Tauri and observatory-core),
+# so no new package. The main window's own title bar: a small child window over the page's
+# maximise button answers Windows' hit test with HTMAXBUTTON, so Snap Layouts work
+# (`window_frame.rs`; the owner chose our own code over a plugin).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "=0.2.191"
 gtk = { version = "=0.19.0", features = ["v3_24"] }

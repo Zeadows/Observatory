@@ -6,9 +6,6 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 ## Unreleased
 
 **In progress**
-- S12a: UI shell: one top bar with the window buttons (Snap Layouts kept), one sidebar,
-  controls in the message box, one status chip, chat width, side chat closed by default, a
-  centred new-chat screen, a quieter look.
 - H0: Observatory Bench, which scores the agent harness against OpenCode, Codex and Claude
   Code running the same local models (`docs/architecture/2026-12-10-harness-plan.md`).
 
@@ -19,6 +16,10 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   loop, context engine, model routing, project memory, web search and MCP.
 
 **Done since 0.2.0**
+- S12a (2026-12-10): one top bar with the app's own window buttons and Windows 11 Snap Layouts
+  (Linux keeps its own title bar), one sidebar that folds to icons, the chat controls in the
+  message box, one Local AI status chip, a Chat width setting and larger text on big windows,
+  side chat closed by default, a centred start screen for a new chat, and a quieter look.
 - S11 (2026-12-10): maths in replies drawn with KaTeX 0.19.1 and code blocks coloured with
   Prism 1.30.0 (both MIT, vendored, safe by design: no model text becomes HTML), each with an
   on/off setting; Ctrl+F finds text across coloured code.

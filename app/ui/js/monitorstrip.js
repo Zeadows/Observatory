@@ -39,6 +39,7 @@ export function createMonitorStrip({
   tauri, source, speed, parts = ['gpu', 'vram', 'models', 'speed'], onHide = null, onPopOut = null, sourceKey = 'strip',
 }) {
   const root = el('div', 'monitor-strip');
+  root.dataset.area = 'monitor-strip'; // S12a: its design tokens are listed in appearance.js
   root.setAttribute('role', 'group');
   root.setAttribute('aria-label', STRIP_LABEL);
   const items = new Map();

@@ -9,36 +9,68 @@
 <link rel="stylesheet" href="css/tools.css">
 <link rel="stylesheet" href="css/features.css">
 <link rel="stylesheet" href="css/virtual.css">
+<link rel="stylesheet" href="css/shell.css">
 <script type="module" src="js/main.js"></script>
 </head>
 <body>
-<div class="shell">
-  <nav class="rail" aria-label="Areas">
-    <div class="logo" aria-hidden="true">O</div>
-    <div class="rail-group" id="rail-areas"></div>
-    <div class="spacer"></div>
-    <div class="rail-group" id="rail-bottom"></div>
-  </nav>
+<div class="shell" id="shell">
+  <!-- S12a: one top row. On Windows the window has no system title bar, so this row is the title
+       bar: it drags the window (data-tauri-drag-region), a double-click maximises, and the window
+       buttons sit at its right (js/titlebar.js). Linux keeps its own title bar above it. -->
+  <header class="titlebar" data-area="topbar" data-tauri-drag-region>
+    <div class="app-mark" aria-hidden="true" data-tauri-drag-region>O</div>
+    <button class="icon-btn titlebar-btn" id="sidebar-toggle" type="button" aria-controls="sidebar" aria-keyshortcuts="Control+B"></button>
+    <h1 id="page-title" data-tauri-drag-region>Monitor</h1>
+    <span class="badge" id="page-badge" hidden></span>
+    <div class="titlebar-fill" data-tauri-drag-region></div>
+    <!-- S8a: the running model download, with Cancel (js/setup/pulls.js); hidden when none -->
+    <span id="pull-indicator" hidden></span>
+    <!-- S12a: the one status chip: Local AI's state and what is loaded; it opens the Local AI
+         panel (js/statuschip.js). Hidden until the state is known. -->
+    <button class="status-chip" id="status-chip" type="button" data-area="status-chip" aria-haspopup="dialog" aria-expanded="false" aria-controls="status-panel" hidden>
+      <span class="dot" aria-hidden="true"></span><span class="status-chip-name">Local AI</span><span class="status-chip-state"></span><span class="status-chip-hint"></span>
+    </button>
+    <button class="palette-trigger" id="palette-open" type="button" aria-keyshortcuts="Control+K" title="Command palette (Ctrl+K)">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 1 1 0 13a6.5 6.5 0 1 1 0-13zM15.5 15.5L20 20"/></svg>
+      <span>Search</span><kbd>Ctrl K</kbd>
+    </button>
+    <div class="window-controls" id="window-controls" role="group" aria-label="Window" hidden>
+      <button class="win-btn" id="win-min" type="button" aria-label="Minimise" title="Minimise">
+        <svg class="win-icon" viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5.5h10"/></svg>
+      </button>
+      <button class="win-btn" id="win-max" type="button" aria-label="Maximise" title="Maximise">
+        <svg class="win-icon win-icon-max" viewBox="0 0 10 10" aria-hidden="true"><path d="M.5.5h9v9h-9z"/></svg>
+        <svg class="win-icon win-icon-restore" viewBox="0 0 10 10" aria-hidden="true"><path d="M.5 2.5h7v7h-7z"/><path d="M2.5 2.5V.5h7v7h-2"/></svg>
+      </button>
+      <button class="win-btn win-close" id="win-close" type="button" aria-label="Close" title="Close">
+        <svg class="win-icon" viewBox="0 0 10 10" aria-hidden="true"><path d="M.5.5l9 9M9.5.5l-9 9"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- S12a: one sidebar instead of the icon rail and the chat list: New chat, Search, the pages,
+       the chats (S6a's virtual list), and Settings at the bottom. It folds to icons (Ctrl+B). -->
+  <aside class="sidebar" id="sidebar" aria-label="Sidebar" data-area="sidebar">
+    <div class="sidebar-top">
+      <button class="side-item chat-new" id="chat-new" type="button" title="New chat (Ctrl+Shift+O)" aria-label="New chat" aria-keyshortcuts="Control+Shift+O">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        <span class="side-item-text">New chat</span>
+      </button>
+      <button class="side-item search-open" id="sidebar-search" type="button" title="Search chats" aria-label="Search chats">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z"/><path d="M20 20l-4-4"/></svg>
+        <span class="side-item-text">Search</span>
+      </button>
+      <div class="chat-search">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z"/><path d="M20 20l-4-4"/></svg>
+        <input id="chat-search" type="search" placeholder="Search chats" autocomplete="off" spellcheck="false" aria-label="Search chats">
+      </div>
+      <nav class="side-nav" id="rail-areas" aria-label="Pages"></nav>
+    </div>
+    <nav class="chat-list" id="chat-list" aria-label="Chat history"></nav>
+    <nav class="side-nav sidebar-bottom" id="rail-bottom" aria-label="More pages"></nav>
+  </aside>
 
   <main class="main">
-    <header class="topbar">
-      <h1 id="page-title">Monitor</h1>
-      <span class="badge implemented" id="page-badge">Implemented</span>
-      <span class="status" id="status" data-state="none">
-        <span class="dot" aria-hidden="true"></span><span id="status-text">Waiting for the first measurement</span>
-      </span>
-      <!-- S8a: the Local AI On/Off control (js/localai.js); hidden until its state is known -->
-      <button class="local-ai" id="local-ai" type="button" hidden>
-        <span class="dot" aria-hidden="true"></span><span class="local-ai-text">Local AI</span>
-      </button>
-      <!-- S8a: the running model download, with Cancel (js/setup/pulls.js); hidden when none -->
-      <span id="pull-indicator" hidden></span>
-      <button class="palette-trigger" id="palette-open" type="button" aria-keyshortcuts="Control+K" title="Command palette (Ctrl+K)">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 1 1 0 13a6.5 6.5 0 1 1 0-13zM15.5 15.5L20 20"/></svg>
-        <span>Search</span><kbd>Ctrl K</kbd>
-      </button>
-    </header>
-
     <div class="content">
       <div class="error-banner" id="error" hidden></div>
       <!-- S8a: "Quick setup available" and the backup reminder (js/setup/notices.js) -->
@@ -54,7 +86,13 @@
              they form a column beside Now and the charts (css/app.css, "Monitor layout"). -->
         <div class="monitor-layout">
         <section class="monitor-now" aria-labelledby="now-title">
-          <h2 class="section-title" id="now-title">Now</h2>
+          <div class="section-head monitor-now-head">
+            <h2 class="section-title" id="now-title">Now</h2>
+            <!-- How fresh the readings are (shell.setStatus; S12a moved it here from the top bar) -->
+            <span class="status" id="status" data-state="none">
+              <span class="dot" aria-hidden="true"></span><span id="status-text">Waiting for the first measurement</span>
+            </span>
+          </div>
           <div class="cards">
             <article class="card" id="card-cpu">
               <div class="card-head"><span>CPU</span></div>
@@ -127,40 +165,12 @@
 
       <!-- Chat -->
       <div class="page chat-page" data-page="chat" hidden>
-        <aside class="chat-side" aria-label="Chats">
-          <button class="btn chat-new" id="chat-new" type="button" title="New chat (Ctrl+Shift+O)">
-            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-            <span>New chat</span>
-          </button>
-          <div class="chat-search">
-            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z"/><path d="M20 20l-4-4"/></svg>
-            <input id="chat-search" type="search" placeholder="Search chats" autocomplete="off" spellcheck="false" aria-label="Search chats">
-          </div>
-          <nav class="chat-list" id="chat-list" aria-label="Chat history"></nav>
-        </aside>
-        <section class="chat-main" aria-label="Conversation">
-          <header class="chat-head">
-            <button class="icon-btn small list-toggle" id="chat-list-toggle" type="button" aria-controls="chat-list" aria-keyshortcuts="Control+B"></button>
+        <section class="chat-main" aria-label="Conversation" data-area="messages">
+          <header class="chat-head" data-area="chat-head">
             <h2 class="chat-title" id="chat-title">New chat</h2>
             <button class="icon-btn small" id="chat-rename" type="button" title="Rename" aria-label="Rename this chat" hidden>
               <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg>
             </button>
-            <div class="chat-head-tools">
-              <button class="context-meter" id="chat-meter" type="button" hidden>
-                <span class="meter-bar" aria-hidden="true"><span class="meter-fill" id="chat-meter-fill"></span></span>
-                <span class="meter-text num" id="chat-meter-text"></span>
-              </button>
-              <button class="think-chip" id="chat-think" type="button" aria-pressed="false" hidden>
-                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v4"/><path d="M12 17v4"/><path d="M3 12h4"/><path d="M17 12h4"/><path d="M6 6l2.5 2.5"/><path d="M15.5 15.5 18 18"/><path d="M18 6l-2.5 2.5"/><path d="M8.5 15.5 6 18"/></svg>
-                <span id="chat-think-text">Thinking off</span>
-              </button>
-              <label class="model-picker">
-                <span class="visually-hidden">Model</span>
-                <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h8v8H8Z"/><path d="M10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3"/></svg>
-                <select id="chat-model"></select>
-              </label>
-              <button class="icon-btn small side-toggle" id="side-toggle" type="button" title="Side chat (Ctrl+Shift+S)" aria-label="Side chat" aria-expanded="false" aria-controls="side-panel" aria-keyshortcuts="Control+Shift+S"></button>
-            </div>
           </header>
           <div class="chat-banner" id="chat-banner" role="status" hidden></div>
           <div class="chat-scroll" id="chat-scroll"></div>
@@ -172,20 +182,45 @@
               <span>PDFs, images, text and code files. Read on this PC.</span>
             </div>
           </div>
-          <form class="composer" id="chat-composer" autocomplete="off">
+          <form class="composer" id="chat-composer" autocomplete="off" data-area="composer">
             <div class="chat-banner context-banner" id="chat-context-banner" role="status" hidden></div>
             <div class="attach-tray" id="chat-tray" aria-label="Attached files" hidden></div>
             <div class="composer-box">
-              <button class="icon-btn attach-btn" id="chat-attach" type="button" title="Attach files (or paste, or drag them here)" aria-label="Attach files"></button>
               <input class="visually-hidden" id="chat-file" type="file" multiple tabindex="-1" aria-hidden="true">
               <textarea id="chat-input" rows="1" placeholder="Message your local AI" aria-label="Message" spellcheck="true"></textarea>
-              <button class="send-btn" id="chat-send" type="submit" aria-label="Send" disabled></button>
+              <!-- S12a: the chat's controls live in the message box: attach and the permission
+                   profile on the left (chat/permpicker.js adds its chip to .composer-tools), then
+                   thinking, the context meter, the model, the side chat and Send on the right. -->
+              <div class="composer-chips" role="group" aria-label="Message options">
+                <div class="composer-tools chat-head-tools">
+                  <button class="icon-btn attach-btn" id="chat-attach" type="button" title="Attach files (or paste, or drag them here)" aria-label="Attach files"></button>
+                </div>
+                <div class="composer-tools-end">
+                  <button class="think-chip" id="chat-think" type="button" aria-pressed="false" hidden>
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v4"/><path d="M12 17v4"/><path d="M3 12h4"/><path d="M17 12h4"/><path d="M6 6l2.5 2.5"/><path d="M15.5 15.5 18 18"/><path d="M18 6l-2.5 2.5"/><path d="M8.5 15.5 6 18"/></svg>
+                    <span id="chat-think-text">Thinking off</span>
+                  </button>
+                  <button class="context-meter" id="chat-meter" type="button" hidden>
+                    <span class="meter-bar" aria-hidden="true"><span class="meter-fill" id="chat-meter-fill"></span></span>
+                    <span class="meter-text num" id="chat-meter-text"></span>
+                  </button>
+                  <label class="model-picker">
+                    <span class="visually-hidden">Model</span>
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h8v8H8Z"/><path d="M10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3"/></svg>
+                    <select id="chat-model"></select>
+                  </label>
+                  <button class="icon-btn small side-toggle" id="side-toggle" type="button" title="Side chat (Ctrl+Shift+S)" aria-label="Side chat" aria-expanded="false" aria-controls="side-panel" aria-keyshortcuts="Control+Shift+S"></button>
+                  <button class="send-btn" id="chat-send" type="submit" aria-label="Send" disabled></button>
+                </div>
+              </div>
             </div>
             <p class="composer-note">Runs on this PC only. It can be confidently wrong, so check anything important.<span class="composer-keys"> <kbd>Enter</kbd> sends, <kbd>Shift</kbd>+<kbd>Enter</kbd> adds a line.</span></p>
           </form>
+          <!-- S12a: starter suggestions under the message box on a new chat (chat/emptystate.js) -->
+          <div class="chat-starters" id="chat-starters" role="group" aria-label="Starter suggestions" hidden></div>
         </section>
         <!-- Side chat (2d-5): quick questions, never saved -->
-        <aside class="side-panel" id="side-panel" aria-label="Side chat" hidden>
+        <aside class="side-panel" id="side-panel" aria-label="Side chat" data-area="side-chat" hidden>
           <header class="side-head">
             <h2 class="side-title">Side chat</h2>
             <label class="side-see" id="side-see-label">
@@ -222,7 +257,7 @@
           <h2 class="section-title" id="planned-title">Planned</h2>
           <div class="roadmap-list" id="roadmap-planned"></div>
         </section>
-        <p class="footnote">Planned areas get a button in the side rail when they work. Nothing here is clickable until then.</p>
+        <p class="footnote">Planned areas get a link in the sidebar when they work. Nothing here is clickable until then.</p>
       </div>
     </div>
   </main>
@@ -236,6 +271,8 @@
     <div class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span></div>
   </div>
 </dialog>
+<!-- S12a: the Local AI panel the status chip opens (js/statuschip.js) -->
+<div class="status-panel" id="status-panel" role="dialog" aria-modal="false" aria-labelledby="status-panel-title" data-area="status-chip" hidden></div>
 <div class="toasts" id="toasts"></div>
 </body>
 </html>

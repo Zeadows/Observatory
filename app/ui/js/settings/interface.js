@@ -1,10 +1,12 @@
 // Applies Settings › Interface to the page: text size and density become `data-*` attributes
 // on <html> (tokens.css scales the type and spacing tokens from them), the send key is read by
 // the composer, and the key hint under the composer follows the send key. S11: "Render maths"
-// and "Colour code" go to chat/richtext.js. The last choice is cached so the next start looks
-// right before the settings arrive from Rust.
+// and "Colour code" go to chat/richtext.js. S12a: the chat width becomes `data-chat-width`, and
+// with the default text size the text grows a little on large windows (autoTextScale, written as
+// `--t-scale` on <html>; a text size the user picked is left alone). The last choice is cached so
+// the next start looks right before the settings arrive from Rust.
 
-import { interfaceOf, composerHint, INTERFACE_DEFAULTS } from './interfacefmt.js';
+import { interfaceOf, composerHint, INTERFACE_DEFAULTS, autoTextScale } from './interfacefmt.js';
 import { setRichText } from '../chat/richtext.js';
 
 const CACHE_KEY = 'observatory.interface';
@@ -33,9 +35,37 @@ function renderHint(mode) {
   host.replaceChildren(...parts);
 }
 
+// ---- S12a: larger text on large windows, only with the default text size ----
+let autoText = false;
+let autoFrame = 0;
+function scaleText() {
+  autoFrame = 0;
+  const root = document.documentElement;
+  if (!autoText) {
+    root.style.removeProperty('--t-scale');
+    return;
+  }
+  const scale = autoTextScale(window.innerWidth);
+  // 1 needs no inline value: tokens.css's own --t-scale is 1.
+  if (scale === 1) root.style.removeProperty('--t-scale');
+  else if (root.style.getPropertyValue('--t-scale') !== String(scale)) root.style.setProperty('--t-scale', String(scale));
+}
+let watching = false;
+function watchWidth() {
+  if (watching) return;
+  watching = true;
+  window.addEventListener('resize', () => {
+    if (!autoFrame) autoFrame = requestAnimationFrame(scaleText);
+  });
+}
+
 function apply(ui) {
   const root = document.documentElement;
   setData(root, 'textSize', ui.textSize, INTERFACE_DEFAULTS.textSize);
+  setData(root, 'chatWidth', ui.chatWidth, INTERFACE_DEFAULTS.chatWidth);
+  autoText = ui.textSize === INTERFACE_DEFAULTS.textSize;
+  watchWidth();
+  scaleText();
   setData(root, 'density', ui.density, INTERFACE_DEFAULTS.density);
   setData(root, 'sendKey', ui.sendKey, INTERFACE_DEFAULTS.sendKey);
   setData(root, 'composerHint', ui.composerHint ? 'on' : 'off', 'on');

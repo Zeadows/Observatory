@@ -388,7 +388,7 @@ test('the tour has four marks, each with a page, a target and words', () => {
     assert.ok(m.target && m.fallback && m.title && m.text.length > 20);
   }
   assert.match(read('js/setup/tour.js'), /announce\(/);
-  assert.match(read('index.html'), /id="local-ai"/);
+  assert.match(read('index.html'), /id="status-chip"/);
 });
 
 test('S8b: "Install Ollama for me" shows only when the core offers it, says what and where, and keeps the manual way', () => {

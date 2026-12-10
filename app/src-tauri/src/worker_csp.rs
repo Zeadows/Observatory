@@ -56,7 +56,8 @@ pub fn apply(_request: Request<Vec<u8>>, response: &mut Response<Cow<'static, [u
 /// Builds the main window from its `tauri.conf.json` entry (`"create": false` there), with the
 /// worker policy hook. Call once, first thing in `setup`.
 pub fn create_main_window(app: &tauri::App) -> tauri::Result<()> {
-    let config = app
+    #[allow(unused_mut)]
+    let mut config = app
         .config()
         .app
         .windows
@@ -64,9 +65,18 @@ pub fn create_main_window(app: &tauri::App) -> tauri::Result<()> {
         .find(|w| w.label == "main")
         .cloned()
         .ok_or_else(|| tauri::Error::WindowNotFound)?;
-    tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+    // S12a: on Windows the page draws the title bar and its window buttons (one top row);
+    // Linux keeps its native title bar. The shadow, resize edges and snapping stay
+    // (`window_frame.rs`).
+    #[cfg(windows)]
+    {
+        config.decorations = false;
+    }
+    let _window = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
         .on_web_resource_request(apply)
         .build()?;
+    #[cfg(windows)]
+    crate::window_frame::install(&_window);
     Ok(())
 }
 

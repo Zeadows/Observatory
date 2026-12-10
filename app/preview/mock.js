@@ -134,6 +134,11 @@
 //   'updoff'     updates are off
 //   'updavail'   a check found Observatory 0.2.0 (the notice and Settings show it);
 //                'updready' it is downloaded; 'updnotes' opens the release notes dialog
+// S12a (the shell):
+//   'folded'     the sidebar starts folded to icons
+//   'chippanel'  the status chip's Local AI panel is open
+//   'linux'      no window buttons in the top bar (as on Linux, which keeps its own title bar)
+//   'wide' / 'fullwidth'  the Chat width setting
 (() => {
   const [MODE, ...FLAGS] = (window.__MOCK_MODE__ || 'live').split('+');
   const has = (f) => FLAGS.includes(f);
@@ -240,8 +245,9 @@
     const tab = has('smodel') ? 'model' : has('sgen') ? 'generation' : has('sui') ? 'interface'
       : has('susage') ? 'usage' : has('sdata') ? 'data'
       : has('sskills') ? 'skills' : has('sdev') ? 'developer' : 'general';
-    localStorage.setItem('observatory.side.open', has('side') ? '1' : '0');
+    sessionStorage.setItem('observatory.side.open', has('side') ? '1' : '0'); // S12a: per window session
     localStorage.setItem('observatory.side.seeMain', has('side') ? '1' : '0');
+    localStorage.setItem('observatory.sidebar.folded', has('folded') ? '1' : '0'); // S12a
     localStorage.removeItem('observatory.usage.modelsDir');
     localStorage.removeItem('observatory.import.path');
     localStorage.setItem('settings.tab', tab);
@@ -262,7 +268,8 @@
       density: has('compact') ? 'compact' : 'comfortable',
       sendKey: has('ctrlenter') ? 'ctrl-enter' : 'enter',
       composerHint: !has('nohint'),
-      sideChat: 'remember',
+      sideChat: has('side') ? 'open' : 'closed', // S12a: closed by default
+      chatWidth: has('wide') ? 'wide' : has('fullwidth') ? 'full' : 'comfortable', // S12a
       monitorStrip: has('strip'), // S10
       renderMaths: !has('nomaths'), // S11
       colourCode: !has('nocolour'),
@@ -1648,10 +1655,25 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       },
       emitTo: async () => {},
     },
+    // S12a: the window buttons in the top bar (Windows only; 'linux' hides them as on Linux).
+    window: FLAGS.includes('linux') ? undefined : {
+      getCurrentWindow: () => ({
+        minimize: async () => {}, toggleMaximize: async () => {}, close: async () => {},
+        isMaximized: async () => false, onResized: async () => () => {},
+      }),
+    },
   };
   // S10: 'popout' renders the pop-out Monitor window's page (index.html?view=monitor).
   if (FLAGS.includes('popout')) window.__MOCK_SEARCH__ = '?view=monitor';
   window.__CHAT_MOCK__.autoplay();
+  // S12a: 'chippanel' opens the Local AI panel from the status chip once it is shown.
+  if (FLAGS.includes('chippanel')) {
+    const open = () => {
+      const chip = document.querySelector('#status-chip');
+      if (chip && !chip.hidden && chip.dataset.state) chip.click(); else setTimeout(open, 50);
+    };
+    setTimeout(open, 50);
+  }
   if (FLAGS.includes('hover')) {
     // After the first history render, point at ~38 % across the CPU chart.
     setTimeout(() => {

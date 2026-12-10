@@ -26,7 +26,7 @@
 
 /* ---- Compact density: a little tighter where hand-set sizes are used ---- */
 :root[data-density="compact"] .chat-open { padding-top: 4px; padding-bottom: 4px; }
-:root[data-density="compact"] .chat-head { height: 42px; }
+:root[data-density="compact"] .chat-head { min-height: 36px; }
 :root[data-density="compact"] .card { min-height: 112px; }
 
 /* ---- Find in this chat (chat/find.js) ---- */
@@ -183,19 +183,7 @@
     mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); }
 }
 
-/* ---- S8a: the Local AI control in the top bar --------------------------------------------- */
-.local-ai { display: inline-flex; align-items: center; gap: var(--s2); font: inherit; font-size: var(--t-sm); color: var(--text-2);
-  background: none; border: 1px solid var(--border-strong); border-radius: 999px; padding: 2px 10px; cursor: pointer; }
-.local-ai:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
-.local-ai:focus-visible { outline: none; box-shadow: var(--focus); }
-.local-ai:disabled { cursor: progress; }
-.local-ai[hidden] { display: none; }
-.local-ai[data-dot="on"] .dot { background: var(--ok); }
-.local-ai[data-dot="busy"] .dot { background: var(--warn); }
-.local-ai[data-dot="error"] .dot { background: var(--bad); }
-.local-ai[data-dot="error"] { color: var(--bad); }
-.status[hidden] + .local-ai { margin-left: auto; }
-.status[hidden] + .local-ai[hidden] + .palette-trigger { margin-left: auto; }
+/* (S8a's Local AI button in the top bar became S12a's status chip: css/shell.css.) */
 
 /* ---- S8a: notices at the top of the window ------------------------------------------------ */
 .content > .setup-notice { max-width: 1120px; margin: 0 auto var(--s4); display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap;
@@ -339,12 +327,14 @@
 .chat-main.is-tight .monitor-strip-item[data-part="vram"] { display: none; }
 
 /* The Monitor's "Now" title with "Pop out" beside it. */
-.monitor-now-head { margin-bottom: var(--s3); }
+.monitor-now-head { margin-bottom: var(--s3); justify-content: flex-start; }
+.monitor-now-head .monitor-popout-btn { margin-left: auto; } /* S12a: freshness next to "Now", Pop out at the end */
 .set-inline-switch, .popout-ontop { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--t-sm); color: var(--text-2); cursor: pointer; white-space: nowrap; }
 
 /* ---- S10: the pop-out Monitor (js/popout.js): the same page, Monitor only, compact ---------- */
-html[data-view="monitor"] .shell { grid-template-columns: 1fr; }
-html[data-view="monitor"] .rail, html[data-view="monitor"] .topbar, html[data-view="monitor"] .setup-notice,
+html[data-view="monitor"] .shell { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr); }
+/* S12a: the sidebar and the top bar (with the main window's buttons) are the main window's. */
+html[data-view="monitor"] .sidebar, html[data-view="monitor"] .titlebar, html[data-view="monitor"] .setup-notice,
 html[data-view="monitor"] .page:not([data-page="monitor"]), html[data-view="monitor"] .monitor-popout-btn,
 html[data-view="monitor"] .sources, html[data-view="monitor"] .monitor-trend .footnote { display: none; }
 html[data-view="monitor"] .content { padding: var(--s3); }

@@ -1291,7 +1291,7 @@ fn commands_match_everywhere_and_the_page_gets_no_dialog_or_fs_permission() {
 /// to events (never emits), reads telemetry and what Ollama has loaded, logs page errors, and
 /// reads or switches its own "always on top". Every command it is granted is a declared one,
 /// it applies to that window alone, and the main window's capability doesn't name it. There are
-/// exactly these two capability files.
+/// exactly these three capability files (S12a added the main window's title bar buttons).
 #[test]
 fn the_pop_out_monitor_gets_only_its_own_small_capability() {
     let build = include_str!("../build.rs");
@@ -1341,7 +1341,14 @@ fn the_pop_out_monitor_gets_only_its_own_small_capability() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     files.sort();
-    assert_eq!(files, ["default.json", "monitor-window.json"]);
+    assert_eq!(
+        files,
+        [
+            "default.json",
+            "main-window-frame.json",
+            "monitor-window.json"
+        ]
+    );
     // The window is built in Rust with the worker policy and the app's own page.
     let bridge = include_str!("monitor_window/bridge.rs");
     assert!(bridge.contains(".on_web_resource_request(crate::worker_csp::apply)"));
@@ -1509,4 +1516,60 @@ fn self_test_listeners_and_probes_start_only_from_the_self_test_gate() {
         }
     }
     assert_eq!(users, ["selftest-preview.js"]);
+}
+
+/// S12a: on Windows the main window draws its own title bar, so its page may minimise,
+/// maximise or restore, close and drag that window and ask whether it is maximised: exactly
+/// these window permissions, for the main window only and on Windows only. The pop-out Monitor
+/// and the main capability get no window permission at all.
+#[test]
+fn only_the_main_window_may_work_its_own_window_buttons_and_only_on_windows() {
+    let frame: Value =
+        serde_json::from_str(include_str!("../capabilities/main-window-frame.json")).unwrap();
+    assert_eq!(frame["windows"], serde_json::json!(["main"]));
+    assert_eq!(frame["platforms"], serde_json::json!(["windows"]));
+    assert!(frame.get("webviews").is_none() && frame.get("remote").is_none());
+    let mut granted: Vec<&str> = frame["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().expect("plain permission names, no scopes"))
+        .collect();
+    granted.sort_unstable();
+    assert_eq!(
+        granted,
+        [
+            "core:window:allow-close",
+            "core:window:allow-internal-toggle-maximize",
+            "core:window:allow-is-maximized",
+            "core:window:allow-minimize",
+            "core:window:allow-start-dragging",
+            "core:window:allow-toggle-maximize",
+        ]
+    );
+    for (name, text) in [
+        ("default.json", include_str!("../capabilities/default.json")),
+        (
+            "monitor-window.json",
+            include_str!("../capabilities/monitor-window.json"),
+        ),
+    ] {
+        let caps: Value = serde_json::from_str(text).unwrap();
+        for p in caps["permissions"].as_array().unwrap() {
+            let p = p.as_str().unwrap();
+            assert!(
+                !p.starts_with("core:window") && !p.starts_with("core:webview"),
+                "{name} grants {p}"
+            );
+        }
+    }
+    // The window has no system title bar on Windows only, and the Snap Layouts overlay is
+    // installed for it there.
+    let csp = include_str!("worker_csp.rs");
+    assert!(csp.contains(
+        "#[cfg(windows)]
+    {
+        config.decorations = false;"
+    ));
+    assert!(csp.contains("crate::window_frame::install(&_window)"));
 }

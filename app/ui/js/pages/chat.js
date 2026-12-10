@@ -9,10 +9,10 @@
 // This file is the coordinator. It owns the page's shared state and the open conversation, and
 // starts the parts, which talk to each other through one `ctx` object (each part adds its
 // functions to it):
-//   chat/list.js          the chat list, search, pin, rename, delete, and its fold (Ctrl+B)
+//   chat/list.js          the chat list (in the sidebar since S12a), search, pin, rename, delete
 //   chat/models.js        the model picker, the Ollama banner, the thinking switch
 //   chat/meter.js         the context meter, its banner and details dialog
-//   chat/emptystate.js    the empty state with starter questions
+//   chat/emptystate.js    the start screen of a new chat, with starter suggestions
 //   chat/turns.js         running a reply, its stream, stop, replies started before a reload
 //   chat/compact.js       S5: summarise older messages, a new chat with a summary, undo
 //   chat/composer.js      the message box, Send/Stop and attaching files
@@ -28,7 +28,7 @@ import { errorText } from '../chat/chatfmt.js';
 import { ChatView, chatIcon } from '../chat/view.js';
 import { AttachmentTray, sentChip, previewAttachment } from '../chat/attachments.js';
 import { toast } from '../chat/dialog.js';
-import { navigate } from '../shell.js';
+import { navigate, sidebarControl } from '../shell.js';
 import { startSideChat } from '../chat/side.js';
 import { startDevBar } from '../chat/devbar.js';
 import { startFind } from '../chat/find.js';
@@ -47,12 +47,12 @@ import { interfaceOf } from '../settings/interfacefmt.js';
 import { refreshRichText } from '../chat/richtext.js';
 
 const MAX_CACHED_VIEWS = 12;
-// The conversation's own width (not the window's: the chat list and the side chat take room):
-// below COMPACT_BELOW the header drops labels and the model picker shows names only; below
-// NARROW_BELOW the context meter hides its numbers too.
+// The conversation's own width (not the window's: the sidebar and the side chat take room):
+// below COMPACT_BELOW the message box's chips drop their labels and the model picker shows names
+// only; below NARROW_BELOW the context meter hides its numbers too; below TIGHT_BELOW the model
+// picker narrows further (S12a: the controls moved from the header into the message box).
 const COMPACT_BELOW = 780;
 const NARROW_BELOW = 620;
-// below TIGHT_BELOW the header controls move to a second row under the title.
 const TIGHT_BELOW = 520;
 
 /**
@@ -107,6 +107,7 @@ export function startChat(tauri, settings) {
     attachBtn: $('#chat-attach'),
     fileInput: $('#chat-file'),
     dropEl: $('#chat-drop'),
+    startersEl: $('#chat-starters'),
   };
   const { page, titleEl, renameBtn, scrollEl, jumpEl, inputEl, mainEl } = dom;
 
@@ -123,7 +124,7 @@ export function startChat(tauri, settings) {
   let openToken = 0;
 
   // The parts call each other through ctx (filled in below, before anything can call them).
-  const ctx = { api, settings, dom, state, views, turns, waiting, details, side: null, find: null };
+  const ctx = { api, settings, dom, state, views, turns, waiting, details, side: null, find: null, sidebar: sidebarControl };
 
   /** Whether the model picked now can see images (null until its details are known). */
   const modelVision = () => {
@@ -144,7 +145,7 @@ export function startChat(tauri, settings) {
   ctx.devBar = startDevBar({
     settings,
     formEl: dom.formEl,
-    headTools: $('.chat-head-tools'),
+    headTools: $('.composer-tools'), // S12a: the permission chip sits in the message box
     tray: ctx.tray,
     details: () => (state.selectedModel ? details.get(state.selectedModel) ?? null : null),
     busy: () => turns.size > 0,
@@ -177,6 +178,10 @@ export function startChat(tauri, settings) {
       if (!empty) refreshRichText(want);
     }
     scrollEl.classList.toggle('is-empty', empty);
+    // S12a: a new chat is a centred start screen: the message box in the middle, starter
+    // suggestions under it. The first message brings the normal layout back.
+    mainEl.classList.toggle('is-start', empty);
+    if (dom.startersEl.hidden !== !empty) dom.startersEl.hidden = !empty;
   }
 
   function renderHead() {
@@ -264,6 +269,12 @@ export function startChat(tauri, settings) {
     }
   }
 
+  /** S12a: a chat picked in the sidebar, from any page: Chat opens first. */
+  function openFromList(id) {
+    if (state.active) openChat(id);
+    else navigate('chat', () => openChat(id));
+  }
+
   async function openChat(id) {
     if (state.current?.chat.id === id) {
       inputEl.focus();
@@ -304,16 +315,16 @@ export function startChat(tauri, settings) {
     if (jumpEl.hidden !== hide) jumpEl.hidden = hide;
   }
 
+  // S12a: the chat search is in the sidebar, so it works from any page; it unfolds first.
   const searchAll = () => {
-    navigate('chat', () => {
-      dom.searchEl.focus();
-      dom.searchEl.select();
-    });
+    sidebarControl()?.reveal();
+    dom.searchEl.focus();
+    dom.searchEl.select();
   };
 
   Object.assign(ctx, {
     visible, shown, nearBottom, scrollToBottom, showReasoning, renderStage, renderHead, makeView, rowOffset, keepRowAt,
-    show, newChat, openChat, updateJump, searchAll,
+    show, newChat, openChat, openFromList, updateJump, searchAll,
   });
 
   // ---- the parts (started in this order, so their listeners run in the same order) ---------
@@ -353,7 +364,8 @@ export function startChat(tauri, settings) {
     }
   });
 
-  $('#chat-new').addEventListener('click', newChat);
+  // S12a: New chat is in the sidebar, so it opens Chat from any page.
+  $('#chat-new').addEventListener('click', () => (state.active ? newChat() : navigate('chat', newChat)));
   renameBtn.addEventListener('click', () => {
     if (state.current?.chat.id) ctx.renameChat(state.current.chat.id, state.current.chat.title);
   });
@@ -410,8 +422,6 @@ export function startChat(tauri, settings) {
     scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: still ? 'auto' : 'smooth' });
   });
 
-  ctx.wireListFold();
-
   // ---- a narrow conversation: fewer labels in the header and under the message box ----------
   new ResizeObserver(() => {
     const width = mainEl.clientWidth;
@@ -434,13 +444,15 @@ export function startChat(tauri, settings) {
   }
   settings.onChange(applySettings);
   // S8a: "Side chat when Chat opens" (Settings › Interface), applied once when the settings
-  // first arrive; "As I left it" keeps what side.js remembered.
+  // first arrive. S12a: closed by default; a window session that already opened or closed it
+  // (a reload) keeps that instead.
   let sideApplied = false;
   settings.onChange((s) => {
     if (sideApplied || !s) return;
     sideApplied = true;
-    const want = interfaceOf(s).sideChat;
-    if (want !== 'remember' && ctx.side.isOpen() !== (want === 'open')) ctx.side.setOpen(want === 'open');
+    if (ctx.side.sessionChose()) return;
+    const want = interfaceOf(s).sideChat === 'open';
+    if (ctx.side.isOpen() !== want) ctx.side.setOpen(want);
   });
 
   function catchUp() {

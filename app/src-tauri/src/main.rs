@@ -60,6 +60,8 @@ mod test_support;
 mod updates;
 mod uploads;
 mod win_fs;
+/// S12a: the main window's own title bar on Windows (Snap Layouts over its maximise button).
+mod window_frame;
 mod worker_csp;
 
 use observatory_ollama::OllamaClient;
@@ -276,6 +278,16 @@ fn main() {
             // S10: the pop-out Monitor (its size and position, and it closes with the main
             // window); telemetry pauses again once it is gone and the main window can't be seen.
             monitor_window::bridge::on_window_event(window, event);
+            // S12a: the Snap Layouts overlay follows the main window's maximise button.
+            #[cfg(windows)]
+            if window.label() == "main"
+                && matches!(
+                    event,
+                    WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+                )
+            {
+                window_frame::reposition();
+            }
             if matches!(event, WindowEvent::Destroyed) && window.label() == monitor_window::LABEL {
                 lifecycle::window_visibility_changed(window, true);
             }

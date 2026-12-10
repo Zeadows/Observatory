@@ -1,5 +1,5 @@
-// S8a: the Local AI On/Off control's shared state and its button in the top bar. The same
-// state shows in Settings › General and in the setup. The core sends every change as the
+// S8a: the Local AI On/Off control's shared state. The same state shows in the top bar's status
+// chip and its panel (S12a, statuschip.js), in Settings › General and in the setup. The core sends every change as the
 // `local-ai` event (local_ai/bridge.rs); the page also asks now and then, because Ollama can be
 // started or quit outside Observatory.
 
@@ -7,7 +7,6 @@ import { localAiView, localAiAnnouncement } from './setup/setupfmt.js';
 import { announce } from './announce.js';
 import { toast } from './chat/dialog.js';
 import { errorText } from './chat/chatfmt.js';
-import { setText, setHidden } from './dom.js';
 
 /** How often the state is asked for while the window is visible (Ollama may change outside). */
 export const POLL_MS = 10_000;
@@ -91,25 +90,4 @@ export function createLocalAi(api, { listen = null, openSetup = () => {} } = {})
       return () => listeners.delete(fn);
     },
   };
-}
-
-/** The top bar's button: "● Local AI: on". Clicking does what its title says. */
-export function mountLocalAiButton(button, localAi) {
-  const text = button.querySelector('.local-ai-text');
-  function render(s) {
-    const v = localAiView(s);
-    setHidden(button, !s);
-    setText(text, v.label);
-    button.dataset.state = s?.state ?? 'off';
-    button.dataset.dot = v.dot;
-    button.disabled = v.busy;
-    button.setAttribute('aria-busy', String(v.busy));
-    const name = v.action ? `${v.label}. ${v.actionLabel}` : v.label;
-    if (button.getAttribute('aria-label') !== name) button.setAttribute('aria-label', name);
-    const title = v.action ? `${v.title}\nClick: ${v.actionLabel.toLowerCase()}.` : v.title;
-    if (button.title !== title) button.title = title;
-  }
-  button.addEventListener('click', () => localAi.act());
-  localAi.onChange(render);
-  render(localAi.status);
 }

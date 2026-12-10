@@ -12,7 +12,7 @@ import base64, re, sys
 ui, mock, out, mode = sys.argv[1:5]
 route = sys.argv[5] if len(sys.argv) > 5 else ''
 ORDER = ['js/diag.js', 'js/platform.js', 'js/dom.js', 'js/errorfmt.js', 'js/errorview.js', 'js/announce.js', 'js/announcefmt.js', 'js/startup.js', 'js/format.js', 'js/chartmath.js', 'js/chart.js', 'js/areas.js', 'js/icons.js', 'js/pages/roadmap.js',
-         'js/shell.js', 'js/pages/monitor.js',
+         'js/sidebar.js', 'js/shell.js', 'js/pages/monitor.js',
          'js/chat/markdown.js', 'js/chat/codefmt.js', 'js/chat/richtext.js', 'js/chat/chatfmt.js', 'js/genspeed.js', 'js/chat/context.js', 'js/settings/prefs.js', 'js/settings/store.js', 'js/settings/interfacefmt.js', 'js/settings/interface.js', 'js/shortcuts.js', 'js/chat/stream.js', 'js/chat/api.js', 'js/chat/render.js',
          'js/chat/dialog.js', 'js/chat/toolfmt.js', 'js/chat/permfmt.js', 'js/chat/askfmt.js', 'js/chat/askcard.js', 'js/chat/sentfmt.js', 'js/chat/toolchips.js', 'js/chat/sentview.js',
          'js/chat/estimatefmt.js', 'js/chat/compactfmt.js', 'js/chat/msgwindow.js', 'js/chat/versionfmt.js', 'js/chat/view.js', 'js/chat/attachfmt.js', 'js/chat/pdftext.js', 'js/chat/attachments.js', 'js/chat/permpicker.js', 'js/chat/devbar.js',
@@ -24,7 +24,7 @@ ORDER = ['js/diag.js', 'js/platform.js', 'js/dom.js', 'js/errorfmt.js', 'js/erro
          'js/pages/chat.js', 'js/settings/skillstab.js', 'js/settings/devtab.js',
          'js/settings/resetrow.js', 'js/settings/uitab.js', 'js/settings/askcard.js', 'js/settings/permrules.js', 'js/settings/chatdata.js', 'js/settings/datahealthfmt.js', 'js/settings/datahealth.js',
          'js/settings/backupfmt.js', 'js/settings/backup.js', 'js/settings/trash.js', 'js/settings/searchfmt.js', 'js/settings/search.js',
-         'js/setup/links.js', 'js/setup/catalog.js', 'js/setup/modelref.js', 'js/setup/setupfmt.js', 'js/setup/pulls.js', 'js/localai.js', 'js/setup/tour.js', 'js/updatesfmt.js', 'js/setup/wizard.js', 'js/setup/notices.js', 'js/settings/localaicard.js',
+         'js/setup/links.js', 'js/setup/catalog.js', 'js/setup/modelref.js', 'js/setup/setupfmt.js', 'js/setup/pulls.js', 'js/localai.js', 'js/statuschipfmt.js', 'js/statuschip.js', 'js/titlebar.js', 'js/appearance.js', 'js/setup/tour.js', 'js/updatesfmt.js', 'js/setup/wizard.js', 'js/setup/notices.js', 'js/settings/localaicard.js',
          'js/updates.js', 'js/settings/updatescard.js',
          'js/settings/genfactsfmt.js', 'js/settings/genfacts.js', 'js/pages/settings.js',
          'js/pages/loadedfmt.js', 'js/pages/loadedsource.js', 'js/pages/loadedcard.js', 'js/pages/eventsfmt.js', 'js/pages/eventscard.js',

@@ -1,7 +1,7 @@
 // The app's areas and routing rules. Pure data and functions, tested with `node --test`.
 //
 // Design rule (architecture review §6): planned areas are NOT shown as navigation. Only
-// working areas get a rail button; everything planned is listed once, on the Roadmap page.
+// working areas get a sidebar link (S12a; it was a rail button); everything planned is listed once, on the Roadmap page.
 
 /** Badge text for each status word. */
 export const STATUS_LABEL = {
@@ -64,9 +64,18 @@ export const DEFAULT_ROUTE = 'monitor';
 
 const navigable = (a) => a.status === 'implemented' || a.status === 'experimental';
 
-/** Areas that get a rail button, in rail order. */
+/** Areas that get a sidebar link, in sidebar order (the name is from the old icon rail). */
 export function railAreas() {
   return AREAS.filter(navigable);
+}
+
+/**
+ * S12a: whether the top bar shows a page's status badge. Only a page still marked experimental
+ * carries one (an "Implemented" badge says nothing), and not Chat, whose badge the owner dropped
+ * in the quieter redesign; the Roadmap still lists every area's status.
+ */
+export function badgeShown(page) {
+  return page?.status === 'experimental' && page.id !== 'chat';
 }
 
 /** Areas not built yet, in the order they are planned. */

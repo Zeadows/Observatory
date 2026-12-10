@@ -58,7 +58,7 @@ also logs every error with the command's name.
 
 ## The webview and the bridge
 
-- The page is `app/ui`: `index.html`, `css/`, `js/main.js` → `shell.js` (rail, routes, Ctrl+K)
+- The page is `app/ui`: `index.html`, `css/`, `js/main.js` → `shell.js` (sidebar, routes, Ctrl+K; S12a top bar in `titlebar.js`, status chip in `statuschip.js`)
   → `js/pages/*.js`, with `js/chat/*` and `js/settings/*` for their parts. No framework, no
   bundler. `build.rs` copies `app/ui` (without `tests/`) into `app/src-tauri/gen/ui`, which
   is what the exe embeds.
