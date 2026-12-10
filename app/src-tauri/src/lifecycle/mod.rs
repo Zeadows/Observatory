@@ -12,6 +12,31 @@ use crate::telemetry::bridge::{SelfTest, TelemetryBridge};
 use startup::StartupStatus;
 use tauri::{Manager, Runtime, State, Window};
 
+/// S12b: the argument that starts Observatory in safe mode (on every system; on Linux it is the
+/// way, since the Shift key can't be read before the window exists).
+pub const SAFE_MODE_ARG: &str = "--safe-mode";
+
+/// S12b: safe mode: Shift held down while Observatory starts (Windows), or `--safe-mode`.
+/// The page then leaves custom CSS and the custom theme off and says so (a banner with "Turn
+/// custom CSS off" and "Keep for this session").
+pub fn safe_mode_requested(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
+    args.into_iter().skip(1).any(|a| a == SAFE_MODE_ARG) || shift_held()
+}
+
+/// Whether either Shift key is down now (read once, at start).
+#[cfg(windows)]
+fn shift_held() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
+    // SAFETY: GetAsyncKeyState only reads the key's state; any virtual-key code is accepted.
+    // The high bit (a negative result) means the key is down.
+    unsafe { GetAsyncKeyState(i32::from(VK_SHIFT)) < 0 }
+}
+
+#[cfg(not(windows))]
+fn shift_held() -> bool {
+    false
+}
+
 /// Installed first in `main()`: a panic before the log is open (or while it can't be) is
 /// written to the fallback log, `%TEMP%\Observatory\logs`. Once `applog::install_panic_hook`
 /// runs in setup it logs to the real log and then calls this hook, which only passes the panic

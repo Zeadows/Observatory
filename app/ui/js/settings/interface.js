@@ -6,8 +6,9 @@
 // `--t-scale` on <html>; a text size the user picked is left alone). The last choice is cached so
 // the next start looks right before the settings arrive from Rust.
 
-import { interfaceOf, composerHint, INTERFACE_DEFAULTS, autoTextScale } from './interfacefmt.js';
+import { interfaceOf, composerHint, INTERFACE_DEFAULTS, autoTextScale, hiddenChips } from './interfacefmt.js';
 import { setRichText } from '../chat/richtext.js';
+import { SIDEBAR_START_KEY } from '../sidebar.js';
 
 const CACHE_KEY = 'observatory.interface';
 
@@ -69,6 +70,16 @@ function apply(ui) {
   setData(root, 'density', ui.density, INTERFACE_DEFAULTS.density);
   setData(root, 'sendKey', ui.sendKey, INTERFACE_DEFAULTS.sendKey);
   setData(root, 'composerHint', ui.composerHint ? 'on' : 'off', 'on');
+  // S12b: font, line spacing, motion and the bounded layout choices (tokens.css, shell.css).
+  setData(root, 'font', ui.fontFamily, INTERFACE_DEFAULTS.fontFamily);
+  setData(root, 'lineSpacing', ui.lineSpacing, INTERFACE_DEFAULTS.lineSpacing);
+  setData(root, 'motion', ui.motion, INTERFACE_DEFAULTS.motion);
+  setData(root, 'sidebarSide', ui.sidebarSide, INTERFACE_DEFAULTS.sidebarSide);
+  setData(root, 'statusChip', ui.statusChip, INTERFACE_DEFAULTS.statusChip);
+  setData(root, 'stripPlace', ui.stripPlace, INTERFACE_DEFAULTS.stripPlace);
+  setData(root, 'chipsHidden', hiddenChips(ui), '');
+  // How the sidebar starts next time (sidebar.js reads it before the settings arrive).
+  try { localStorage.setItem(SIDEBAR_START_KEY, ui.sidebarStart); } catch { /* preference only */ }
   renderHint(ui.sendKey);
   setRichText({ math: ui.renderMaths, code: ui.colourCode });
 }

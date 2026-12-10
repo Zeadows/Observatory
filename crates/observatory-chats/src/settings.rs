@@ -213,7 +213,8 @@ impl Settings {
             .unwrap_or_default()
     }
 
-    /// `system`, `dark` or `light` when set through the app; a hand-edited file may hold any
+    /// `system`, `dark` or `light` when set through the app (S12b adds the presets `midnight`,
+    /// `high-contrast` and `warm`; LOCAL reads those as `system`); a hand-edited file may hold any
     /// text (LOCAL keeps it too), which the page treats as `system`.
     pub fn theme(&self) -> &str {
         self.text("theme")
@@ -309,6 +310,16 @@ impl Settings {
             }
         }
         JsonValue::Object(o)
+    }
+
+    /// S12b: the stored `appearance` object as saved (an empty object when missing or not an
+    /// object). Not checked here: the app's settings service cleans it before anyone sees it.
+    pub fn appearance_raw(&self) -> JsonObject {
+        self.fields
+            .get(APPEARANCE)
+            .and_then(JsonValue::as_object)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Observatory's own switch (not LOCAL's): pause before each Developer-mode lookup and ask.
@@ -559,7 +570,7 @@ pub const ASK_BEFORE_LOOKUP: &str = "askBeforeLookup";
 pub const INTERFACE: &str = "interface";
 /// The Interface tab's text choices: `(key, allowed values, default)`. Its other keys are the
 /// switches in [`INTERFACE_SWITCHES`].
-pub const INTERFACE_CHOICES: [(&str, &[&str], &str); 5] = [
+pub const INTERFACE_CHOICES: [(&str, &[&str], &str); 12] = [
     (
         "textSize",
         &["small", "default", "large", "larger"],
@@ -574,16 +585,44 @@ pub const INTERFACE_CHOICES: [(&str, &[&str], &str); 5] = [
     // S12a: how wide the conversation may grow: a comfortable reading width, wide, or the
     // whole window.
     ("chatWidth", &["comfortable", "wide", "full"], "comfortable"),
+    // S12b (Settings › Appearance): the font ("default" is the app's own system font), the line
+    // spacing, and the bounded layout choices: the sidebar's side and how it starts, where the
+    // status chip sits, the Monitor strip's place (on or off is `monitorStrip`) and motion
+    // ("reduced" stops animations as Windows' own setting does).
+    (
+        "fontFamily",
+        &[
+            "default", "system", "arial", "verdana", "tahoma", "georgia", "mono",
+        ],
+        "default",
+    ),
+    ("lineSpacing", &["compact", "default", "relaxed"], "default"),
+    ("sidebarSide", &["left", "right"], "left"),
+    ("sidebarStart", &["remember", "open", "folded"], "remember"),
+    ("statusChip", &["right", "left"], "right"),
+    ("stripPlace", &["top", "bottom"], "top"),
+    ("motion", &["system", "reduced"], "system"),
 ];
 /// The Interface tab's on/off switches: `(key, default)`. The key hint under the message box,
 /// (S10) the Monitor strip on the Chat page, and (S11) drawing LaTeX maths and colouring code
 /// blocks in replies.
-pub const INTERFACE_SWITCHES: [(&str, bool); 4] = [
+/// S12b: which chips the message box shows (`chip…`, all on by default). The permission chip is
+/// not one of them: it always shows, so Developer mode can never be hidden.
+pub const INTERFACE_SWITCHES: [(&str, bool); 9] = [
     ("composerHint", true),
     ("monitorStrip", false),
     ("renderMaths", true),
     ("colourCode", true),
+    ("chipAttach", true),
+    ("chipThinking", true),
+    ("chipContext", true),
+    ("chipModel", true),
+    ("chipSideChat", true),
 ];
+/// S12b: Observatory's own top-level key: the custom theme (token overrides), custom CSS, and
+/// the saved themes and profiles. Stored as the app's settings service checked it; the service
+/// checks it again on every read (a hand-edited file), so this crate only keeps an object.
+pub const APPEARANCE: &str = "appearance";
 
 /// `<data>/settings.json`. Safe to share between threads; updates never overlap.
 #[derive(Debug)]

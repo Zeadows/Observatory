@@ -15,7 +15,7 @@ import { createLoadedSource } from './pages/loadedsource.js';
 import { createMonitorStrip } from './monitorstrip.js';
 import { createMonitorWindow } from './monitorwindow.js';
 import { createSpeedTracker } from './genspeed.js';
-import { applyCachedTheme } from './settings/store.js';
+import { applyCachedTheme, setThemeAttribute } from './settings/store.js';
 import { applyCachedInterface } from './settings/interface.js';
 import { startAnnouncer, announce } from './announce.js';
 import { toggle } from './settings/ui.js';
@@ -48,9 +48,7 @@ export async function startMonitorWindow(tauri) {
   // The theme follows the main window's choice when it changes there (same storage).
   window.addEventListener('storage', (e) => {
     if (e.key === 'observatory.theme') {
-      const root = document.documentElement;
-      if (e.newValue === 'dark' || e.newValue === 'light') root.dataset.theme = e.newValue;
-      else delete root.dataset.theme;
+      setThemeAttribute(e.newValue); // S12b: the presets too
     } else if (e.key === 'observatory.interface') {
       applyCachedInterface();
     }

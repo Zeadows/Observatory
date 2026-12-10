@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-appearance-profile-preview"
+description = "Enables the appearance_profile_preview command without any pre-configured scope."
+commands.allow = ["appearance_profile_preview"]
+
+[[permission]]
+identifier = "deny-appearance-profile-preview"
+description = "Denies the appearance_profile_preview command without any pre-configured scope."
+commands.deny = ["appearance_profile_preview"]

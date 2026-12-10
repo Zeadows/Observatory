@@ -60,17 +60,22 @@ fn defaults_are_locals() {
     assert_eq!(s["theme"], "system");
     assert_eq!(s["showReasoning"], false);
     assert_eq!(s["perModel"], json!({}));
-    // LOCAL's ten keys, then Observatory's nine (S1b added the two folder settings, S8a
-    // `localAi`, `setup`, `backupReminder` and `lastBackupAt`, S8b `updates`), plus the core's
-    // `developer` answer (S2a; sent with every reply, never stored): 10 + 9 + 1.
-    assert_eq!(s.as_object().unwrap().len(), 20);
+    // LOCAL's ten keys, then Observatory's ten (S1b added the two folder settings, S8a
+    // `localAi`, `setup`, `backupReminder` and `lastBackupAt`, S8b `updates`, S12b
+    // `appearance`), plus the core's `developer` answer (S2a; sent with every reply, never
+    // stored): 10 + 10 + 1.
+    assert_eq!(s.as_object().unwrap().len(), 21);
     assert_eq!(s["developer"]["requested"], false);
     assert_eq!(s["askBeforeLookup"], false);
     assert_eq!(s["modelsFolder"], "");
     assert_eq!(s["localDataFolder"], "");
     assert_eq!(
         s["interface"],
-        json!({"textSize": "default", "density": "comfortable", "sendKey": "enter", "sideChat": "closed", "chatWidth": "comfortable", "composerHint": true, "monitorStrip": false, "renderMaths": true, "colourCode": true})
+        json!({"textSize": "default", "density": "comfortable", "sendKey": "enter", "sideChat": "closed", "chatWidth": "comfortable", "composerHint": true, "monitorStrip": false, "renderMaths": true, "colourCode": true,
+            // S12b
+            "fontFamily": "default", "lineSpacing": "default", "sidebarSide": "left", "sidebarStart": "remember",
+            "statusChip": "right", "stripPlace": "top", "motion": "system", "chipAttach": true, "chipThinking": true,
+            "chipContext": true, "chipModel": true, "chipSideChat": true})
     );
     assert_eq!(
         switches(&s["localAi"]),
@@ -242,7 +247,11 @@ fn interface_choices_and_ask_before_lookup_are_checked_and_merged() {
         .unwrap();
     assert_eq!(
         s["interface"],
-        json!({"textSize": "large", "density": "compact", "sendKey": "ctrl-enter", "sideChat": "closed", "chatWidth": "comfortable", "composerHint": false, "monitorStrip": false, "renderMaths": false, "colourCode": true})
+        json!({"textSize": "large", "density": "compact", "sendKey": "ctrl-enter", "sideChat": "closed", "chatWidth": "comfortable", "composerHint": false, "monitorStrip": false, "renderMaths": false, "colourCode": true,
+            // S12b
+            "fontFamily": "default", "lineSpacing": "default", "sidebarSide": "left", "sidebarStart": "remember",
+            "statusChip": "right", "stripPlace": "top", "motion": "system", "chipAttach": true, "chipThinking": true,
+            "chipContext": true, "chipModel": true, "chipSideChat": true})
     );
     for (body, message) in [
         (
@@ -366,7 +375,7 @@ fn settings_values_are_checked() {
     let svc = service(fake.addr, &dir);
     assert_eq!(
         err(svc.save(&json!({"theme": "neon"}))),
-        "Theme must be one of: system, dark, light"
+        "Theme must be one of: system, dark, light, midnight, high-contrast, warm"
     );
     assert_eq!(
         err(svc.save(&json!({"showReasoning": "yes"}))),

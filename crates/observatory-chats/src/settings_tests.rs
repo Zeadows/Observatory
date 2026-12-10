@@ -404,10 +404,22 @@ fn observatory_keys_are_cleaned_and_kept_out_of_locals_shape() {
             ("sendKey", "\"enter\"".to_owned()),
             ("sideChat", "\"closed\"".to_owned()),
             ("chatWidth", "\"comfortable\"".to_owned()),
+            ("fontFamily", "\"default\"".to_owned()),
+            ("lineSpacing", "\"default\"".to_owned()),
+            ("sidebarSide", "\"left\"".to_owned()),
+            ("sidebarStart", "\"remember\"".to_owned()),
+            ("statusChip", "\"right\"".to_owned()),
+            ("stripPlace", "\"top\"".to_owned()),
+            ("motion", "\"system\"".to_owned()),
             ("composerHint", "true".to_owned()),
             ("monitorStrip", "false".to_owned()),
             ("renderMaths", "true".to_owned()),
             ("colourCode", "true".to_owned()),
+            ("chipAttach", "true".to_owned()),
+            ("chipThinking", "true".to_owned()),
+            ("chipContext", "true".to_owned()),
+            ("chipModel", "true".to_owned()),
+            ("chipSideChat", "true".to_owned()),
         ]
     );
     // Bad values fall back one by one; good ones are kept; unknown inner keys are dropped.

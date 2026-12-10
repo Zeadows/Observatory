@@ -124,7 +124,7 @@ html[data-maximized] .win-icon-restore { display: block; }
   transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
 .composer-box:focus-within { border-color: var(--accent); box-shadow: var(--focus); }
 .composer textarea { width: 100%; min-height: calc(var(--msg-size) * 1.6); max-height: var(--composer-max-h); padding: var(--s1) var(--s1) 0;
-  border: 0; outline: none; background: transparent; resize: none; font: inherit; font-size: var(--msg-size); color: var(--text); line-height: 1.5; }
+  border: 0; outline: none; background: transparent; resize: none; font: inherit; font-size: var(--msg-size); color: var(--text); line-height: var(--lh); }
 .composer textarea::placeholder { color: var(--muted); }
 .composer textarea:focus-visible { outline: none; box-shadow: none; border-radius: 0; }
 
@@ -173,6 +173,24 @@ html[data-maximized] .win-icon-restore { display: block; }
 .chat-starters .suggestion { border-radius: var(--r-chip); padding: var(--s2) var(--s4); background: transparent; }
 .chat-empty h2 { font-size: var(--t-2xl); }
 .chat-empty-mark { margin-bottom: var(--s3); }
+
+/* ---- S12b: bounded layout choices (Settings › Appearance; data-* on <html>) ------------------ */
+/* The sidebar on the right. */
+:root[data-sidebar-side="right"] .shell { grid-template-columns: minmax(0, 1fr) var(--sidebar-w); grid-template-areas: "bar bar" "main side"; }
+:root[data-sidebar-side="right"] .shell[data-sidebar="folded"],
+:root[data-sidebar-side="right"] .shell[data-sidebar="overlay"] { grid-template-columns: minmax(0, 1fr) var(--sidebar-folded-w); }
+:root[data-sidebar-side="right"] .shell[data-sidebar="overlay"] .sidebar { left: auto; right: 0; }
+/* The status chip right after the page name instead of beside Search. */
+:root[data-status-chip="left"] .titlebar > :is(.titlebar-fill, #pull-indicator, .palette-trigger, .window-controls) { order: 1; }
+/* The Monitor strip under the conversation, just above the message box. */
+:root[data-strip-place="bottom"] .chat-main > .monitor-strip { order: 1; }
+:root[data-strip-place="bottom"] .chat-main > :is(.composer, .chat-starters) { order: 2; }
+/* Chips the owner hid from the message box (never the permission chip or Send). */
+:root[data-chips-hidden~="attach"] .composer-chips .attach-btn,
+:root[data-chips-hidden~="thinking"] .composer-chips .think-chip,
+:root[data-chips-hidden~="context"] .composer-chips .context-meter,
+:root[data-chips-hidden~="model"] .composer-chips .model-picker,
+:root[data-chips-hidden~="side-chat"] .composer-chips .side-toggle { display: none; }
 
 /* ---- Windows contrast themes -------------------------------------------------------------- */
 @media (forced-colors: active) {

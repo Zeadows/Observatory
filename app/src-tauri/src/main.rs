@@ -113,6 +113,8 @@ fn orderly_shutdown<R: tauri::Runtime>(app: &AppHandle<R>) {
 
 fn main() {
     lifecycle::install_early_panic_hook();
+    // S12b: read first, while the Shift key that started us is most likely still down.
+    let safe_mode = lifecycle::safe_mode_requested(std::env::args_os());
     let selftest_out = std::env::var_os("OBSERVATORY_SELFTEST_OUT");
     let chat_mode = selftest_out.is_some()
         && std::env::var("OBSERVATORY_SELFTEST_CHAT").is_ok_and(|v| v == "1");
@@ -204,6 +206,12 @@ fn main() {
             settings::bridge::models_loaded,
             settings::bridge::models_unload,
             settings::bridge::open_external,
+            // S12b: profiles, and theme and profile files
+            settings::bridge::appearance_profiles,
+            settings::bridge::appearance_profile_preview,
+            settings::bridge::appearance_profile_apply,
+            settings::bridge::appearance_export,
+            settings::bridge::appearance_import,
             uploads::bridge::upload_add,
             uploads::bridge::upload_text,
             uploads::bridge::upload_image,
@@ -364,6 +372,11 @@ fn main() {
             }
             for warning in &started_up.status.warnings {
                 warning.log_to(&logger, applog::Level::Warn);
+            }
+            // S12b: safe mode (Shift held at start, or `--safe-mode`); never in a self-test.
+            started_up.status.safe_mode = safe_mode && setup_env.is_none();
+            if started_up.status.safe_mode {
+                applog::info("start-up: safe mode, custom CSS and the custom theme stay off");
             }
             // The diagnostics export goes to the data folder's `exports` (from `AppPaths`), or
             // beside the fallback log when the data folder is unknown or must not be touched.

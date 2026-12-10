@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-appearance-export"
+description = "Enables the appearance_export command without any pre-configured scope."
+commands.allow = ["appearance_export"]
+
+[[permission]]
+identifier = "deny-appearance-export"
+description = "Denies the appearance_export command without any pre-configured scope."
+commands.deny = ["appearance_export"]

@@ -139,6 +139,14 @@
 //   'chippanel'  the status chip's Local AI panel is open
 //   'linux'      no window buttons in the top bar (as on Linux, which keeps its own title bar)
 //   'wide' / 'fullwidth'  the Chat width setting
+// S12b (personalisation):
+//   'sappearance' / 'sprofiles'  open Settings on the Appearance / Profiles tab (route "settings")
+//   'midnight' / 'warm' / 'hc'   the theme presets; 'aptokens' a custom accent colour
+//   'apthemes'   one saved theme and one saved profile
+//   'customcss'  custom CSS on; 'safemode' as that, started in safe mode (the banner shows)
+//   'sideright'  the sidebar on the right
+//   'profdiff'   with 'sprofiles': preview the Writer profile (the diff)
+//   'editpanel'  with 'sappearance': start "Edit appearance" and open the Message box panel
 (() => {
   const [MODE, ...FLAGS] = (window.__MOCK_MODE__ || 'live').split('+');
   const has = (f) => FLAGS.includes(f);
@@ -244,7 +252,8 @@
   try {
     const tab = has('smodel') ? 'model' : has('sgen') ? 'generation' : has('sui') ? 'interface'
       : has('susage') ? 'usage' : has('sdata') ? 'data'
-      : has('sskills') ? 'skills' : has('sdev') ? 'developer' : 'general';
+      : has('sskills') ? 'skills' : has('sdev') ? 'developer'
+      : has('sappearance') ? 'appearance' : has('sprofiles') ? 'profiles' : 'general'; // S12b
     sessionStorage.setItem('observatory.side.open', has('side') ? '1' : '0'); // S12a: per window session
     localStorage.setItem('observatory.side.seeMain', has('side') ? '1' : '0');
     localStorage.setItem('observatory.sidebar.folded', has('folded') ? '1' : '0'); // S12a
@@ -257,7 +266,8 @@
   // The preview's clipboard may refuse; the app's never asks for permission.
   try { if (navigator.clipboard) navigator.clipboard.writeText = async () => {}; } catch { /* preview only */ }
   const settings = {
-    theme: has('light') ? 'light' : has('dark') ? 'dark' : 'system',
+    theme: has('light') ? 'light' : has('dark') ? 'dark' : has('midnight') ? 'midnight'
+      : has('warm') ? 'warm' : has('hc') ? 'high-contrast' : 'system',
     systemPrompt: has('prompt') ? 'Answer in British English. Keep replies short unless I ask for detail.' : '',
     showReasoning: has('reasoning'),
     model: 'qwen3:8b',
@@ -273,6 +283,19 @@
       monitorStrip: has('strip'), // S10
       renderMaths: !has('nomaths'), // S11
       colourCode: !has('nocolour'),
+      // S12b
+      fontFamily: 'default', lineSpacing: 'default', sidebarSide: has('sideright') ? 'right' : 'left',
+      sidebarStart: 'remember', statusChip: 'right', stripPlace: 'top', motion: 'system',
+      chipAttach: true, chipThinking: true, chipContext: true, chipModel: true, chipSideChat: true,
+    },
+    // S12b: Settings › Appearance (the contract's "Stage S12b").
+    appearance: {
+      tokens: has('aptokens') ? { '--accent': '#7c5cff' } : {},
+      themeName: '',
+      customCss: has('customcss') || has('safemode') ? '.chat-title { letter-spacing: 0.02em; }' : '',
+      customCssOn: has('customcss') || has('safemode'),
+      themes: has('apthemes') ? [{ name: 'Lavender night', base: 'midnight', tokens: { '--accent': '#b69cff' } }] : [],
+      profiles: has('apthemes') ? [{ name: 'Evening reading', description: '', settings: { theme: 'warm', interface: { textSize: 'large' } } }] : [],
     },
     // S8a
     localAi: { startOnOpen: false, stopOnClose: true, allowUnsigned: false },
@@ -411,11 +434,55 @@
         detail: 'It isn’t a settings file Observatory understands (it may be damaged or edited by hand). Observatory is using the default settings for now. Nothing was deleted or changed.',
         path: `${DATA}\\settings.json` },
     ] : [];
-    return { fatal: null, warnings, log_dir: logs, first_run: has('firstrun') || FLAGS.some((f) => f.startsWith('setupat=')) };
+    return { fatal: null, warnings, log_dir: logs, first_run: has('firstrun') || FLAGS.some((f) => f.startsWith('setupat=')),
+      safe_mode: has('safemode') }; // S12b
+  }
+  // ---- S12b: profiles (appearance_profiles / _preview / _apply) ----
+  // As appearance.rs: the built-ins, and plan() (what changes, what to save, what undoes it).
+  const PROFILE_LABELS = { theme: 'Theme', showReasoning: 'Show the model’s reasoning', tokens: 'Custom colours and sizes',
+    textSize: 'Text size', density: 'Density', composerHint: 'Key hint under the message box', sendKey: 'Send key',
+    chipThinking: 'Thinking chip', chipContext: 'Context chip', monitorStrip: 'Monitor strip', sidebarStart: 'Sidebar at start-up',
+    lineSpacing: 'Line spacing', chatWidth: 'Chat width', colourCode: 'Colour code', renderMaths: 'Render maths',
+    stripPlace: 'Monitor strip place', fontFamily: 'Font', motion: 'Motion' };
+  const APP_PROFILES = [
+    { id: 'standard', name: 'Standard', description: 'Observatory as it comes: every appearance and interface choice back to its default.', tip: '',
+      settings: { theme: 'system', showReasoning: false, interface: { textSize: 'default', density: 'comfortable', chatWidth: 'comfortable', fontFamily: 'default', lineSpacing: 'default', motion: 'system', monitorStrip: false }, appearance: { tokens: {} } } },
+    { id: 'beginner', name: 'Beginner', description: 'Larger text, roomy spacing, the key hint shown and fewer controls in the message box.', tip: '',
+      settings: { showReasoning: false, interface: { textSize: 'large', density: 'comfortable', composerHint: true, sendKey: 'enter', chipThinking: false, chipContext: false, monitorStrip: false, sidebarStart: 'open', lineSpacing: 'relaxed' } } },
+    { id: 'coder', name: 'Coder', description: 'Dark, compact and wide, Ctrl+Enter sends (so Enter starts a new line), reasoning shown and the Monitor strip on.', tip: '',
+      settings: { theme: 'dark', showReasoning: true, interface: { density: 'compact', chatWidth: 'wide', sendKey: 'ctrl-enter', colourCode: true, renderMaths: true, monitorStrip: true, stripPlace: 'top', chipContext: true, chipThinking: true } } },
+    { id: 'writer', name: 'Writer', description: 'The warm theme, a serif font, relaxed lines at a comfortable width, and a quiet message box.', tip: '',
+      settings: { theme: 'warm', showReasoning: false, interface: { fontFamily: 'georgia', lineSpacing: 'relaxed', textSize: 'large', chatWidth: 'comfortable', monitorStrip: false, chipContext: false, sidebarStart: 'folded' } } },
+    { id: 'low-power', name: 'Low power', description: 'Less work for the PC: no animations, the Monitor strip off, and no maths drawing or code colouring.',
+      tip: 'Use a small model (about 1 to 4 billion parameters) in the model picker: it needs less memory and power.',
+      settings: { interface: { motion: 'reduced', monitorStrip: false, renderMaths: false, colourCode: false } } },
+  ];
+  const profileOf = (p) => (p?.builtIn ? APP_PROFILES.find((b) => b.id === p.builtIn) : p);
+  function profilePlan(want) {
+    const plan = { changes: [], apply: {}, undo: {} };
+    const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+    const change = (key, from, to) => plan.changes.push({ key, label: PROFILE_LABELS[key] ?? key, from, to });
+    for (const key of ['theme', 'showReasoning']) {
+      if (key in want && !same(settings[key], want[key])) {
+        change(key, settings[key] ?? null, want[key]); plan.apply[key] = want[key]; plan.undo[key] = settings[key] ?? null;
+      }
+    }
+    const apply = {}, undo = {};
+    for (const [k, to] of Object.entries(want.interface ?? {})) {
+      const from = settings.interface[k] ?? null;
+      if (!same(from, to)) { change(k, from, to); apply[k] = to; undo[k] = from; }
+    }
+    if (Object.keys(apply).length) { plan.apply.interface = apply; plan.undo.interface = undo; }
+    const tokens = want.appearance?.tokens;
+    if (tokens && !same(settings.appearance.tokens, tokens)) {
+      change('tokens', settings.appearance.tokens, tokens);
+      plan.apply.appearance = { tokens }; plan.undo.appearance = { tokens: settings.appearance.tokens };
+    }
+    return plan;
   }
   function saveSettings(changes) {
     for (const [k, v] of Object.entries(changes ?? {})) {
-      if (!['theme', 'systemPrompt', 'showReasoning', 'model', 'mode', 'maxLookups', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates'].includes(k)) return reject(`Unknown field: ${k}`);
+      if (!['theme', 'systemPrompt', 'showReasoning', 'model', 'mode', 'maxLookups', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates', 'appearance'].includes(k)) return reject(`Unknown field: ${k}`);
       if (k === 'localAi' && v?.allowUnsigned === true) return reject('Allowing an unsigned Ollama lets Observatory start a program it can’t confirm is Ollama’s, so it needs your confirmation: use the switch in Settings › General › Local AI.');
       if ((k === 'modelsFolder' || k === 'localDataFolder') && typeof v === 'string' && v.trim() && !/^[A-Za-z]:\\/.test(v.trim())) {
         return reject(k === 'modelsFolder' ? 'Use a full folder path, such as D:\\Ollama\\models' : 'Use a full folder path, such as S:\\AI\\LOCAL\\app\\data');
@@ -423,6 +490,10 @@
       if (k === 'interface') settings.interface = { ...settings.interface, ...v };
       else if (k === 'localAi') settings.localAi = { ...settings.localAi, ...v };
       else if (k === 'updates') settings.updates = { ...settings.updates, ...v };
+      else if (k === 'appearance') { // S12b: merged; clearing the CSS turns it off
+        settings.appearance = { ...settings.appearance, ...v };
+        if (!settings.appearance.customCss) settings.appearance.customCssOn = false;
+      }
       else settings[k] = v;
     }
     return clone();
@@ -985,6 +1056,14 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       case 'open_folder': return null; // the core opens Explorer; nothing to show in the preview
       case 'selftest_mode': return { enabled: false, chat: false, prompt: null, model: null };
       case 'startup_status': return startupStatus();
+      // S12b (shapes from the contract's "Stage S12b")
+      case 'appearance_profiles': return { builtIn: APP_PROFILES.map((p) => ({ ...p, builtIn: true })) };
+      case 'appearance_profile_preview': { const p = profileOf(a.profile); if (!p) return reject('There is no built-in profile by that name'); const pl = profilePlan(p.settings); return { name: p.name, tip: p.tip ?? '', changes: pl.changes, undo: pl.undo }; }
+      case 'appearance_profile_apply': { const p = profileOf(a.profile); if (!p) return reject('There is no built-in profile by that name'); const pl = profilePlan(p.settings); const saved = saveSettings(pl.apply); return { settings: saved, changes: pl.changes, undo: pl.undo }; }
+      case 'appearance_export': return { path: `C:\\Users\\you\\Documents\\observatory-${a.kind}.json`, folder: 'C:\\Users\\you\\Documents', name: `observatory-${a.kind}.json` };
+      case 'appearance_import': return a.kind === 'theme'
+        ? { kind: 'theme', item: { name: 'Sea glass', base: 'dark', tokens: { '--accent': '#4fd1c5', '--bg': '#0f1a1c' } }, warnings: [] }
+        : { kind: 'profile', item: { name: 'Shared desk', description: 'From a colleague', settings: { theme: 'light', interface: { density: 'compact' } } }, warnings: [] };
       // ---- S8a: Local AI and the setup ----
       case 'local_ai_status': return { ...localAi };
       case 'local_ai_start':
@@ -1450,6 +1529,13 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     if (has('open') && has('scroll')) later(160, () => { document.querySelector('#chat-scroll').scrollTop = 0; });
     if (has('search')) later(40, () => { const s = document.querySelector('#chat-search'); s.value = 'rust';
       s.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    // S12b: 'profdiff' previews Writer in Settings › Profiles ('sprofiles'); 'editpanel' starts
+    // "Edit appearance" from Settings › Appearance ('sappearance') and opens the Message box panel.
+    if (has('profdiff')) later(300, () => document.querySelector('[aria-label="Preview and apply the profile Writer"]')?.click());
+    if (has('editpanel')) {
+      later(300, () => [...document.querySelectorAll('.btn')].find((b) => b.textContent === 'Edit appearance…')?.click());
+      later(500, () => [...document.querySelectorAll('.ae-area-btn')].find((b) => b.textContent === 'Message box')?.click());
+    }
     if (has('palette')) {
       later(40, () => {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
