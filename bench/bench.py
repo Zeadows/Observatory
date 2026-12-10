@@ -34,7 +34,7 @@ import urllib.request
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import winjob  # noqa: E402
 
-HERE = pathlib.Path(__file__).resolve().parent
+HERE = pathlib.Path(os.environ.get("OBSERVATORY_BENCH_DIR") or pathlib.Path(__file__).resolve().parent)
 REPO = HERE.parent
 TASKS = HERE / "tasks"
 WORK = HERE / "work"
@@ -332,6 +332,255 @@ class NetWatch:
         return sorted(self.seen), self.samples
 
 
+SETTING_KEYS = ("temperature", "top_p", "top_k", "num_ctx", "thinking", "max_tokens")
+
+
+def settings_of(path: str, body: dict) -> dict:
+    """The sampling settings one request asked Ollama for (None = not sent, so the model's own
+    default applies). Covers Ollama's native API and its OpenAI and Anthropic endpoints."""
+    opts = body.get("options") if isinstance(body.get("options"), dict) else {}
+    s = {k: None for k in SETTING_KEYS}
+    for k in ("temperature", "top_p", "top_k", "num_ctx"):
+        s[k] = opts.get(k, body.get(k))
+    if "think" in body:
+        s["thinking"] = body["think"]
+    elif isinstance(body.get("thinking"), dict):
+        s["thinking"] = body["thinking"].get("type")
+    elif isinstance(body.get("reasoning"), dict):
+        s["thinking"] = body["reasoning"].get("effort") or "on"
+    elif "reasoning_effort" in body:
+        s["thinking"] = body["reasoning_effort"]
+    for k in ("max_tokens", "max_output_tokens", "max_completion_tokens", "num_predict"):
+        v = body.get(k, opts.get(k))
+        if v is not None:
+            s["max_tokens"] = v
+    return s
+
+
+class OllamaTap:
+    """The bench's capture proxy: listens on 127.0.0.1 only (a free port) and forwards to the
+    real Ollama at 127.0.0.1:11434, streaming replies through unchanged. Every exchange is
+    written to the task's `<task>.capture.jsonl` (local; results are never committed): the full
+    request (system prompt, tool definitions, messages, options) and the full response (the raw
+    stream, plus its assembled text, thinking, tool calls and timings). It reads Ollama's native
+    API, its OpenAI-compatible chat and responses endpoints, and the Anthropic-compatible
+    messages endpoint Claude Code uses. Every harness, Observatory's runner included, is
+    pointed at it for a bench run."""
+
+    def __init__(self, record_file: pathlib.Path):
+        import http.client
+        import http.server
+
+        self.record_file = record_file
+        self.requests: list[dict] = []
+        self.usage: list[dict] = []
+        lock = threading.Lock()
+        tap = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):  # quiet
+                pass
+
+            def _body(self) -> bytes:
+                if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+                    out = b""
+                    while True:
+                        size = int(self.rfile.readline().strip().split(b";")[0] or b"0", 16)
+                        if size == 0:
+                            self.rfile.readline()
+                            return out
+                        out += self.rfile.read(size)
+                        self.rfile.readline()
+                n = int(self.headers.get("Content-Length") or 0)
+                return self.rfile.read(n) if n else b""
+
+            def _forward(self):
+                started = time.time()
+                body = self._body()
+                try:
+                    parsed = json.loads(body) if body else None
+                except ValueError:
+                    parsed = None
+                if isinstance(parsed, dict):
+                    with lock:
+                        tap.requests.append({"path": self.path, "model": parsed.get("model"),
+                                             "settings": settings_of(self.path, parsed)})
+                headers = {k: v for k, v in self.headers.items()
+                           if k.lower() not in ("host", "content-length", "transfer-encoding", "connection")}
+                up = http.client.HTTPConnection("127.0.0.1", 11434, timeout=1800)
+                raw = bytearray()
+                status = None
+                try:
+                    up.request(self.command, self.path, body=body or None, headers=headers)
+                    resp = up.getresponse()
+                    status = resp.status
+                    self.send_response(resp.status)
+                    if self.command == "HEAD":
+                        for k, v in resp.getheaders():
+                            if k.lower() not in ("transfer-encoding", "connection"):
+                                self.send_header(k, v)
+                        self.end_headers()
+                        return
+                    for k, v in resp.getheaders():
+                        if k.lower() not in ("transfer-encoding", "content-length", "connection"):
+                            self.send_header(k, v)
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    while True:
+                        chunk = resp.read1(65536)
+                        if not chunk:
+                            break
+                        raw += chunk
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                        self.wfile.flush()
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except (ConnectionError, OSError) as e:
+                    raw += f"\n[bench tap: connection ended: {e!r}]".encode()
+                    self.close_connection = True
+                finally:
+                    up.close()
+                    if self.command == "POST" or isinstance(parsed, dict):
+                        text = raw.decode("utf-8", "replace")
+                        reply = assemble(self.path, text)
+                        record = {"t": started, "ms": int((time.time() - started) * 1000),
+                                  "method": self.command, "path": self.path, "status": status,
+                                  "request_bytes": len(body), "response_bytes": len(raw),
+                                  "usage": reply["usage"], "stop": reply["stop"]}
+                        if isinstance(parsed, dict):
+                            record["settings"] = settings_of(self.path, parsed)
+                        record.update({"request": parsed, "response": reply, "response_raw": text})
+                        with lock:
+                            if is_inference(self.path):
+                                tap.usage.append(reply["usage"] or {})
+                        with lock, open(tap.record_file, "a", encoding="utf-8") as f:
+                            f.write(json.dumps(record) + "\n")
+
+            do_GET = do_POST = do_HEAD = do_DELETE = _forward
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.port = self.server.server_address[1]
+        self.url = f"http://127.0.0.1:{self.port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> list[dict]:
+        """Stops the tap; returns the distinct settings sent, with how many requests used each."""
+        self.server.shutdown()
+        self.server.server_close()
+        return distinct_settings([r["settings"] for r in self.requests if is_inference(r["path"])])
+
+    def tokens(self) -> tuple[int, int, int]:
+        """(model requests, prompt tokens, output tokens) from Ollama's own usage numbers."""
+        tin = tout = 0
+        for u in self.usage:
+            tin += (u.get("prompt_eval_count") or u.get("input_tokens") or u.get("prompt_tokens") or 0)
+            tin += u.get("cache_read_input_tokens") or 0
+            tout += (u.get("eval_count") or u.get("output_tokens") or u.get("completion_tokens") or 0)
+        return len(self.usage), tin, tout
+
+
+def is_inference(path: str) -> bool:
+    return path.split("?")[0].rstrip("/").endswith(("/chat", "/generate", "/completions", "/messages", "/responses"))
+
+
+def _events(text: str) -> list[dict]:
+    """The JSON objects in a reply: one body, NDJSON lines, or SSE `data:` lines."""
+    out = []
+    stripped = text.strip()
+    if stripped.startswith("{") and "\n" not in stripped:
+        try:
+            return [json.loads(stripped)]
+        except ValueError:
+            pass
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("data:"):
+            line = line[5:].strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
+
+
+def assemble(path: str, text: str) -> dict:
+    """The reply as one object: text, thinking, tool calls, stop reason and usage or timings,
+    whichever endpoint and whether streamed or not."""
+    content, thinking, calls, done, usage = [], [], [], None, {}
+    for e in _events(text):
+        # Ollama native (/api/chat, /api/generate)
+        msg = e.get("message") if isinstance(e.get("message"), dict) else None
+        if msg is not None and "role" in msg and "choices" not in e:
+            content.append(msg.get("content") or "")
+            thinking.append(msg.get("thinking") or "")
+            calls += msg.get("tool_calls") or []
+        if "response" in e and isinstance(e["response"], str):
+            content.append(e["response"])
+        if e.get("done"):
+            done = e.get("done_reason")
+            usage = {k: e.get(k) for k in ("prompt_eval_count", "eval_count", "total_duration",
+                                           "load_duration", "prompt_eval_duration", "eval_duration")}
+        # OpenAI chat completions
+        for ch in e.get("choices") or []:
+            d = ch.get("delta") or ch.get("message") or {}
+            content.append(d.get("content") or "")
+            thinking.append(d.get("reasoning") or d.get("reasoning_content") or "")
+            calls += d.get("tool_calls") or []
+            done = ch.get("finish_reason") or done
+        # OpenAI responses (streamed events)
+        t = e.get("type", "")
+        if t == "response.output_text.delta":
+            content.append(e.get("delta") or "")
+        elif t in ("response.reasoning_text.delta", "response.reasoning_summary_text.delta"):
+            thinking.append(e.get("delta") or "")
+        elif t == "response.output_item.done" and (e.get("item") or {}).get("type") == "function_call":
+            calls.append(e["item"])
+        elif t == "response.completed":
+            done = "completed"
+            usage = (e.get("response") or {}).get("usage") or usage
+        # Anthropic messages
+        if t == "content_block_start" and (e.get("content_block") or {}).get("type") == "tool_use":
+            calls.append({"name": e["content_block"].get("name"), "input_json": ""})
+        elif t == "content_block_delta":
+            d = e.get("delta") or {}
+            if d.get("type") == "text_delta":
+                content.append(d.get("text") or "")
+            elif d.get("type") == "thinking_delta":
+                thinking.append(d.get("thinking") or "")
+            elif d.get("type") == "input_json_delta" and calls:
+                calls[-1]["input_json"] = calls[-1].get("input_json", "") + (d.get("partial_json") or "")
+        elif t == "message_delta":
+            done = (e.get("delta") or {}).get("stop_reason") or done
+            usage = {**usage, **(e.get("usage") or {})}
+        elif t == "message_start":
+            usage = {**usage, **((e.get("message") or {}).get("usage") or {})}
+        elif e.get("type") == "message" and isinstance(e.get("content"), list):
+            for b in e["content"]:
+                if b.get("type") == "text":
+                    content.append(b.get("text") or "")
+                elif b.get("type") == "thinking":
+                    thinking.append(b.get("thinking") or "")
+                elif b.get("type") == "tool_use":
+                    calls.append({"name": b.get("name"), "input": b.get("input")})
+            done = e.get("stop_reason") or done
+            usage = e.get("usage") or usage
+    return {"content": "".join(content), "thinking": "".join(thinking), "tool_calls": calls,
+            "stop": done, "usage": usage}
+
+
+def distinct_settings(items: list[dict]) -> list[dict]:
+    seen: dict = {}
+    for s in items:
+        key = json.dumps(s, sort_keys=True)
+        seen.setdefault(key, {**s, "requests": 0})["requests"] += 1
+    return list(seen.values())
+
+
 def run_in_job(cmd, cwd, env, timeout, log_path: pathlib.Path):
     """Runs `cmd` in a Job Object; returns (exit code or None on timeout, stdout lines with
     their arrival time, wall seconds, leftover processes killed, non-loopback addresses)."""
@@ -401,15 +650,19 @@ class Observatory:
         if data.exists():
             shutil.rmtree(data)
         report_file = scratch / "observatory-report.json"
+        tap = OllamaTap(log.with_suffix(".capture.jsonl"))
         spec = {"model": model, "prompt": task.prompt, "workspace": str(work), "data_dir": str(data),
-                "out": str(report_file), "timeout_secs": task.timeout}
+                "out": str(report_file), "timeout_secs": task.timeout, "ollama_port": tap.port}
         spec_file = scratch / "observatory-spec.json"
         spec_file.write_text(json.dumps(spec, indent=2), encoding="utf-8")
         env = dict(os.environ)
         env["OBSERVATORY_BENCH_SPEC"] = str(spec_file)
-        code, lines, wall, leftover, far, samples = run_in_job(
-            [exe, "bench::bench_task_from_env", "--exact", "--ignored", "--nocapture", "--test-threads=1"],
-            str(scratch), env, task.timeout + 180, log)
+        try:
+            code, lines, wall, leftover, far, samples = run_in_job(
+                [exe, "bench::bench_task_from_env", "--exact", "--ignored", "--nocapture", "--test-threads=1"],
+                str(scratch), env, task.timeout + 180, log)
+        finally:
+            tapped = tap.close()
         r = result_template()
         r.update({"exit": code, "leftover_processes": leftover, "non_loopback": far, "net_samples": samples})
         if not report_file.exists():
@@ -428,6 +681,14 @@ class Observatory:
         r["steps_note"] = "requests to Ollama"
         r["error"] = rep.get("error")
         r["vram_runner_peak_mib"] = rep.get("vram_peak_mib")
+        sent = rep.get("sent")
+        if tapped:
+            r["sent_settings"] = tapped
+            r["sent_source"] = "recorded by the bench's loopback tap in front of Ollama"
+        elif isinstance(sent, dict):
+            s = settings_of("/api/chat", {"options": sent.get("options") or {}, "think": sent.get("think")})
+            r["sent_settings"] = [{**s, "requests": rep.get("steps")}]
+            r["sent_source"] = "the reply's own request record"
         return r
 
 
@@ -442,6 +703,7 @@ class OpenCode:
     def run(self, task, work, model, scratch, log):
         home = scratch / "home"
         env = base_env(home)
+        tap = OllamaTap(log.with_suffix(".capture.jsonl"))
         bash = {"*": "deny"}
         for c in test_command_rules():
             bash[c] = "allow"
@@ -449,7 +711,7 @@ class OpenCode:
         cfg = {
             "$schema": "https://opencode.ai/config.json",
             "provider": {"ollama": {"npm": "@ai-sdk/openai-compatible", "name": "Ollama (bench)",
-                                    "options": {"baseURL": f"{OLLAMA}/v1"},
+                                    "options": {"baseURL": f"{tap.url}/v1"},
                                     "models": {model: {"name": model}}}},
             "model": f"ollama/{model}",
             "small_model": f"ollama/{model}",
@@ -469,8 +731,13 @@ class OpenCode:
             "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_GIT_BASH_PATH": GIT_BASH,
         })
         cmd = [self.exe, "run", "--standalone", "--format", "json", "-m", f"ollama/{model}", task.prompt]
-        code, lines, wall, leftover, far, samples = run_in_job(cmd, str(work), env, task.timeout, log)
+        try:
+            code, lines, wall, leftover, far, samples = run_in_job(cmd, str(work), env, task.timeout, log)
+        finally:
+            sent = tap.close()
         r = result_template()
+        r["sent_settings"] = sent
+        r["sent_source"] = "recorded by the bench's loopback tap in front of Ollama"
         r.update({"exit": code, "timed_out": code is None, "wall_ms": int(wall * 1000),
                   "leftover_processes": leftover, "non_loopback": far, "net_samples": samples,
                   "steps": 0, "tokens_in": 0, "tokens_in_cached": 0, "tokens_out": 0,
@@ -526,6 +793,7 @@ class Codex:
         env = base_env(home)
         chome = scratch / "codex-home"
         chome.mkdir(parents=True, exist_ok=True)
+        tap = OllamaTap(log.with_suffix(".capture.jsonl"))
         (chome / "config.toml").write_text(f"""# H0 bench: a throw-away Codex config (never the owner's ~/.codex)
 model = "{model}"
 model_provider = "benchollama"
@@ -536,7 +804,7 @@ check_for_update_on_startup = false
 
 [model_providers.benchollama]
 name = "Ollama (bench)"
-base_url = "{OLLAMA}/v1"
+base_url = "{tap.url}/v1"
 wire_api = "responses"
 
 [sandbox_workspace_write]
@@ -561,8 +829,13 @@ inherit = "core"
         exe = shutil.which("codex")
         cmd = [exe, "exec", "--json", "--skip-" + "git-repo-check", "--ephemeral", "--ignore-rules",
                "--color", "never", "-C", str(work), task.prompt]
-        code, lines, wall, leftover, far, samples = run_in_job(cmd, str(work), env, task.timeout, log)
+        try:
+            code, lines, wall, leftover, far, samples = run_in_job(cmd, str(work), env, task.timeout, log)
+        finally:
+            sent = tap.close()
         r = result_template()
+        r["sent_settings"] = sent
+        r["sent_source"] = "recorded by the bench's loopback tap in front of Ollama"
         r.update({"exit": code, "timed_out": code is None, "wall_ms": int(wall * 1000),
                   "leftover_processes": leftover, "non_loopback": far, "net_samples": samples,
                   "tokens_in": 0, "tokens_in_cached": 0, "tokens_out": 0,
@@ -613,6 +886,7 @@ class ClaudeCode:
         env = base_env(home)
         cdir = scratch / "claude-config"
         cdir.mkdir(parents=True, exist_ok=True)
+        tap = OllamaTap(log.with_suffix(".capture.jsonl"))
         allow = [f"Bash({c}:*)" for c in test_command_rules()]
         settings = {
             "permissions": {
@@ -625,7 +899,7 @@ class ClaudeCode:
         (cdir / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
         env.update({
             "CLAUDE_CONFIG_DIR": str(cdir),
-            "ANTHROPIC_BASE_URL": OLLAMA,
+            "ANTHROPIC_BASE_URL": tap.url,
             "ANTHROPIC_AUTH_TOKEN": "ollama",
             "ANTHROPIC_MODEL": model, "ANTHROPIC_SMALL_FAST_MODEL": model,
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": model, "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
@@ -639,8 +913,13 @@ class ClaudeCode:
         cmd = [exe, "-p", task.prompt, "--output-format", "stream-json", "--verbose", "--model", model,
                "--permission-mode", "acceptEdits" if task.writes else "default",
                "--disallowedTools", "WebFetch", "WebSearch", "--strict-mcp-config"]
-        code, lines, wall, leftover, far, samples = run_in_job(cmd, str(work), env, task.timeout, log)
+        try:
+            code, lines, wall, leftover, far, samples = run_in_job(cmd, str(work), env, task.timeout, log)
+        finally:
+            sent = tap.close()
         r = result_template()
+        r["sent_settings"] = sent
+        r["sent_source"] = "recorded by the bench's loopback tap in front of Ollama"
         r.update({"exit": code, "timed_out": code is None, "wall_ms": int(wall * 1000),
                   "leftover_processes": leftover, "non_loopback": far, "net_samples": samples,
                   "tokens_in": 0, "tokens_in_cached": 0, "tokens_out": 0,
@@ -783,6 +1062,156 @@ def score(task: Task, work: pathlib.Path, answer: str, scratch: pathlib.Path) ->
     return not problems, problems, detail
 
 
+
+# ------------------------------------------------------------------------ failure reasons
+FAILURES = ["format", "wrong-tool", "gave-up", "wrong-edit", "tests-failed", "timeout/budget",
+            "context-overflow", "cannot", "crash", "unknown"]
+EDIT_TOOLS = {"edit", "write", "patch", "apply_patch", "multiedit", "notebookedit", "file_change"}
+
+
+def classify_failure(e: dict) -> str | None:
+    """One reason per failed task, from what was recorded (automatic; `unknown` when none fits).
+
+    crash: the harness or runner broke. context-overflow: the prompt no longer fit.
+    timeout/budget: the time limit, or a step or lookup budget, ran out. cannot: the harness
+    has no tool for the job (Observatory cannot write or run yet). format: a malformed or
+    unknown tool call. wrong-edit: tests or protected files changed, every edit failed to
+    apply, or the edit left the job half done. tests-failed: it edited, the tests still fail.
+    gave-up: it stopped without trying (no tool call, or no edit on a write task). wrong-tool:
+    it looked things up but the answer is wrong (for Observatory: not the expected calls)."""
+    if e.get("passed"):
+        return None
+    err = str(e.get("error") or "").lower()
+    probs = " ".join(e.get("problems") or []).lower()
+    calls = e.get("calls") or []
+    if ("harness failed" in err or "runner wrote no report" in err or "runner_error" in err
+            or (e.get("exit") not in (0, None) and not e.get("answer") and not e.get("tool_calls")
+                and not e.get("timed_out"))):
+        return "crash"
+    if e.get("error_kind") == "context_overflow" or (
+            "context" in err and any(w in err for w in ("exceed", "too long", "length", "overflow"))):
+        return "context-overflow"
+    if e.get("timed_out") or "tests timed out" in probs:
+        return "timeout/budget"
+    if any("lookup limit reached" in str(c.get("result_head") or "").lower() for c in calls):
+        return "timeout/budget"
+    if "max turns" in err or "max_turns" in err:
+        return "timeout/budget"
+    if e.get("writes") and e.get("harness") == "observatory":
+        return "cannot"
+    if e.get("format_errors"):
+        return "format"
+    if e.get("writes"):
+        edits = [c for c in calls if str(c.get("name") or "").lower() in EDIT_TOOLS]
+        good = [c for c in edits if not c.get("error") and c.get("status") not in ("error", "failed")]
+        if not edits and e.get("files_changed"):
+            # edits made through the shell or an unlisted tool: the outcome decides
+            edits = good = [None] * (e.get("files_changed") or 0)
+        if e.get("tests_changed_restored") or "were changed" in probs:
+            return "wrong-edit"
+        if not edits:
+            return "gave-up"
+        if not good or "still has" in probs:
+            return "wrong-edit"
+        if "tests failed" in probs:
+            return "tests-failed"
+        return "unknown"
+    if not e.get("tool_calls"):
+        return "gave-up"
+    if e.get("calls_ok") is False or e.get("suite") == "tool":
+        return "wrong-tool"
+    return "unknown"
+
+
+def read_jsonl(p: pathlib.Path) -> list:
+    out = []
+    if p.exists():
+        for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                if line.strip():
+                    out.append({"text": line})
+    return out
+
+
+def write_transcript(log: pathlib.Path, entry: dict, prompt: str | None) -> None:
+    """The task's whole transcript next to its log (local; results are not committed): the
+    prompt, every event the harness printed (tool calls, results, text), every request body it
+    sent to Ollama (system prompt and messages; reference harnesses, through the tap),
+    Observatory's request record and lookups, the final answer and why it failed."""
+    t = {k: entry.get(k) for k in ("harness", "model", "suite", "task", "rep", "passed",
+                                   "failure", "problems", "check_tail", "sent_settings")}
+    t["prompt"] = prompt
+    t["answer"] = entry.get("answer")
+    t["calls"] = entry.get("calls")
+    t["events"] = read_jsonl(log)
+    t["capture"] = read_jsonl(log.with_suffix(".capture.jsonl"))
+    report = log.with_suffix(".report.json")
+    if report.exists():
+        rep = json.loads(report.read_text(encoding="utf-8"))
+        t["observatory"] = {"transcript": rep.get("transcript"), "lookups": rep.get("lookups"),
+                            "rounds": rep.get("rounds")}
+    out = log.with_suffix(".transcript.json")
+    out.write_text(json.dumps(t, indent=2), encoding="utf-8")
+    entry["transcript"] = "/".join(out.parts[-4:])
+
+
+def task_index() -> dict:
+    """Every known task by id (prompt, whether it writes), for annotating saved results."""
+    idx = {}
+    for suite in ("tool", "project"):
+        for t in load_folder_suite(suite):
+            idx[t.id] = t
+    try:
+        for t in load_coding("pilot"):
+            idx[t.id] = t
+    except SystemExit:
+        pass
+    return idx
+
+
+def annotate(out_dir: pathlib.Path, results: list[dict]) -> bool:
+    """Adds what older runs did not record: whether the task writes, the failure reason and
+    the transcript file. Returns whether anything changed."""
+    idx = None
+    changed = False
+    for e in results:
+        if e.get("suite") == "probe":
+            continue
+        if "writes" not in e:
+            idx = idx or task_index()
+            t = idx.get(e["task"])
+            e["writes"] = bool(t and t.writes)
+            changed = True
+        failure = classify_failure(e)
+        if e.get("failure", "missing") != failure:
+            e["failure"] = failure
+            changed = True
+        run_id = e["task"] if not e.get("rep") else f"{e['task']}.r{e['rep']}"
+        log = out_dir / "logs" / safe(e["harness"]) / safe(e["model"]) / f"{run_id}.jsonl"
+        if not e.get("transcript") and log.exists():
+            idx = idx or task_index()
+            t = idx.get(e["task"])
+            write_transcript(log, e, t.prompt if t else None)
+            changed = True
+    return changed
+
+
+def model_defaults(model: str) -> dict:
+    """The sampling defaults the model itself carries (what applies when nothing is sent)."""
+    try:
+        params = ollama("/api/show", {"model": model}, timeout=60).get("parameters", "")
+    except Exception:  # noqa: BLE001
+        return {}
+    out = {}
+    for line in params.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2 and parts[0] in ("temperature", "top_p", "top_k", "num_ctx", "presence_penalty"):
+            out[parts[0]] = parts[1].strip()
+    return out
+
+
 # --------------------------------------------------------------------------------------- run
 def stamp() -> str:
     return dt.datetime.now().strftime("%Y-%m-%d_%H%M%S")
@@ -792,11 +1221,28 @@ def safe(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", s)
 
 
-def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str) -> list[dict]:
+def snapshot(root: pathlib.Path) -> dict:
+    """Size and hash of every file in a task copy (not .git)."""
+    import hashlib
+    out = {}
+    for p in root.rglob("*"):
+        if p.is_file() and ".git" not in p.relative_to(root).parts:
+            try:
+                out[p.relative_to(root).as_posix()] = hashlib.sha1(p.read_bytes()).hexdigest()
+            except OSError:
+                pass
+    return out
+
+
+def changed_files(before: dict, after: dict) -> int:
+    return sum(1 for k in set(before) | set(after) if before.get(k) != after.get(k))
+
+
+def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str, repeat: int = 1) -> list[dict]:
     out_dir.mkdir(parents=True, exist_ok=True)
     results_file = out_dir / "results.json"
     results = json.loads(results_file.read_text(encoding="utf-8"))["results"] if results_file.exists() else []
-    done = {(r["harness"], r["model"], r["task"]) for r in results}
+    done = {(r["harness"], r["model"], r["task"], r.get("rep", 0)) for r in results}
     run_work = WORK / out_dir.name
     for model in models:
         for other in BENCH_MODELS:
@@ -804,11 +1250,12 @@ def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str) -
                 unload(other)
         for hname in harness_names:
             harness = HARNESSES[hname]()
-            for task in tasks:
-                key = (hname, model, task.id)
+            for task, rep_no in [(t, n) for n in range(repeat) for t in tasks]:
+                key = (hname, model, task.id, rep_no)
                 if key in done:
                     continue
-                scratch = run_work / safe(hname) / safe(model) / task.id
+                run_id = task.id if rep_no == 0 else f"{task.id}.r{rep_no}"
+                scratch = run_work / safe(hname) / safe(model) / run_id
                 if scratch.exists():
                     shutil.rmtree(scratch, ignore_errors=True)
                 scratch.mkdir(parents=True)
@@ -816,16 +1263,18 @@ def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str) -
                 materialise(task, work)
                 logs = out_dir / "logs" / safe(hname) / safe(model)
                 logs.mkdir(parents=True, exist_ok=True)
-                log = logs / f"{task.id}.jsonl"
+                log = logs / f"{run_id}.jsonl"
                 print(f"[{dt.datetime.now():%H:%M:%S}] {hname} {model} {task.id} ...", flush=True)
                 vram = VramSampler()
                 started = time.time()
+                before = snapshot(work)
                 try:
                     r = harness.run(task, work, model, scratch, log)
                 except Exception as e:  # noqa: BLE001
                     r = result_template()
                     r["error"] = f"harness failed to run: {e!r}"
                 peak, total = vram.stop()
+                r["files_changed"] = changed_files(before, snapshot(work))
                 passed, problems, detail = score(task, work, r.get("answer") or "", scratch)
                 entry = {
                     "harness": hname, "model": model, "suite": task.suite, "task": task.id,
@@ -836,6 +1285,10 @@ def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str) -
                 }
                 if hname == "observatory" and "observatory_calls" in task.check:
                     entry["calls_ok"] = check_calls(task.check["observatory_calls"], r.get("calls") or [])
+                entry["rep"] = rep_no
+                entry["writes"] = task.writes
+                entry["failure"] = classify_failure(entry)
+                write_transcript(log, entry, task.prompt)
                 entry["answer"] = (entry.get("answer") or "")[:4000]
                 results.append(entry)
                 (log.with_suffix(".result.json")).write_text(json.dumps(entry, indent=2), encoding="utf-8")
@@ -871,7 +1324,7 @@ def summary_rows(results: list[dict]) -> list[dict]:
     rows = []
     for (h, m, s), rs in sorted(groups.items()):
         rows.append({
-            "harness": h, "model": m, "suite": s, "tasks": len(rs),
+            "harness": h, "model": m, "suite": s, "tasks": len(rs), "repeats": max((r.get("rep") or 0) for r in rs) + 1,
             "passed": sum(r["passed"] for r in rs),
             "format_errors": sum(r.get("format_errors") or 0 for r in rs),
             "tool_calls": sum(r.get("tool_calls") or 0 for r in rs),
@@ -888,9 +1341,187 @@ def summary_rows(results: list[dict]) -> list[dict]:
     return rows
 
 
+
+NOISE = 2  # one run: a gap of this many tasks or fewer is within noise
+
+
+def noise_lines(rows: list[dict]) -> list[str]:
+    """How far apart the harnesses are on each model and suite, small gaps marked."""
+    once = all(r["repeats"] == 1 for r in rows)
+    out = ["## Differences between harnesses", "",
+           f"Each task ran {'once' if once else 'several times'}. A gap of {NOISE} tasks or fewer "
+           "is marked **within noise**: one run can't tell it apart from chance (`--repeat N` "
+           "gives a firmer answer).", ""]
+    by = {}
+    for r in rows:
+        by.setdefault((r["model"], r["suite"]), []).append(r)
+    any_pair = False
+    for (model, suite), rs in sorted(by.items()):
+        rs = sorted(rs, key=lambda r: -r["passed"])
+        for i, a in enumerate(rs):
+            for b in rs[i + 1:]:
+                if a["tasks"] != b["tasks"]:
+                    continue
+                gap = a["passed"] - b["passed"]
+                verdict = "within noise" if gap <= NOISE else "a real gap"
+                out.append(f"- {model}, {suite}: {a['harness']} {a['passed']}/{a['tasks']} vs "
+                           f"{b['harness']} {b['passed']}/{b['tasks']}: {gap} task(s), {verdict}")
+                any_pair = True
+    if not any_pair:
+        out.append("- (no two harnesses ran the same tasks on the same model)")
+    return out + [""]
+
+
+def failure_lines(results: list[dict]) -> list[str]:
+    groups: dict = {}
+    for e in results:
+        if e.get("suite") == "probe" or e.get("passed"):
+            continue
+        g = groups.setdefault((e["harness"], e["model"]), {})
+        f = e.get("failure") or "unknown"
+        g[f] = g.get(f, 0) + 1
+    out = ["## Why tasks failed", "",
+           "One reason per failed task, classified automatically from the record (see "
+           "`classify_failure` in bench.py). `cannot` = the harness has no tool for the job.", "",
+           "| Harness | Model | " + " | ".join(FAILURES) + " |",
+           "|---|---|" + "---|" * len(FAILURES)]
+    for (h, m), counts in sorted(groups.items()):
+        out.append(f"| {h} | {m} | " + " | ".join(str(counts.get(f) or "-") for f in FAILURES) + " |")
+    return out + [""]
+
+
+def settings_lines(results: list[dict]) -> list[str]:
+    """What each harness really sent, and where they differ (fairness)."""
+    groups: dict = {}
+    for e in results:
+        if e.get("suite") == "probe":
+            continue
+        g = groups.setdefault((e["harness"], e["model"]),
+                              {"values": {k: set() for k in SETTING_KEYS}, "source": set()})
+        for s in e.get("sent_settings") or []:
+            for k in SETTING_KEYS:
+                g["values"][k].add(json.dumps(s.get(k)))
+        if e.get("sent_source"):
+            g["source"].add(e["sent_source"])
+    if not groups:
+        return []
+
+    def show(vals):
+        return ", ".join("not sent" if v == "null" else v.strip('"') for v in sorted(vals)) or "not recorded"
+
+    out = ["## Sampling settings each harness sent", "",
+           "Read from the requests themselves, through the bench's "
+           "loopback tap in front of Ollama (older runs: Observatory from its own request record). "
+           "\"not sent\" means the model's own default applied.", "",
+           "| Harness | Model | " + " | ".join(SETTING_KEYS) + " | Source |",
+           "|---|---|" + "---|" * len(SETTING_KEYS) + "---|"]
+    for (h, m), g in sorted(groups.items()):
+        out.append(f"| {h} | {m} | " + " | ".join(show(g["values"][k]) for k in SETTING_KEYS)
+                   + f" | {'; '.join(sorted(g['source'])) or 'not recorded in this run'} |")
+    for model in sorted({m for _, m in groups}):
+        d = model_defaults(model)
+        if d:
+            out += ["", f"Model defaults for {model}: " + ", ".join(f"{k} {v}" for k, v in d.items()) + "."]
+    diffs = []
+    for model in sorted({m for _, m in groups}):
+        hs = {h: g for (h, mm), g in groups.items()
+              if mm == model and any(g["values"][k] for k in SETTING_KEYS)}
+        for k in SETTING_KEYS:
+            vals = {h: show(g["values"][k]) for h, g in hs.items()}
+            if len(set(vals.values())) > 1:
+                diffs.append(f"- {model}, {k}: " + "; ".join(f"{h} {v}" for h, v in sorted(vals.items())))
+    out += ["", "Where the harnesses differ:" if diffs else "Where recorded, the harnesses sent the same settings.", ""] + diffs
+    return out + [""]
+
+
+def est_tokens(chars: int) -> int:
+    return round(chars / 4)
+
+
+def request_shape(path: str, body: dict) -> dict:
+    """System prompt, tool definitions and fed-back tool results in one captured request."""
+    system = []
+    results = []
+    if isinstance(body.get("system"), str):
+        system.append(body["system"])
+    if isinstance(body.get("instructions"), str):
+        system.append(body["instructions"])
+    for m in body.get("messages") or body.get("input") or []:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        content = m.get("content")
+        text = content if isinstance(content, str) else json.dumps(content) if content else ""
+        if role in ("system", "developer"):
+            system.append(text)
+        elif role == "tool":
+            results.append(text)
+        elif m.get("type") == "function_call_output":
+            out = m.get("output")
+            results.append(out if isinstance(out, str) else json.dumps(out))
+    tools = body.get("tools") or []
+    return {"system_chars": sum(len(x) for x in system), "tools": len(tools),
+            "tool_chars": len(json.dumps(tools)) if tools else 0, "results": results}
+
+
+def prompt_lines(out_dir: pathlib.Path, results: list[dict]) -> list[str]:
+    """What each harness puts in front of the model, from the tap's captures. Score-only
+    harnesses are never captured and are not described."""
+    groups: dict = {}
+    for e in results:
+        if e.get("suite") == "probe":
+            continue
+        run_id = e["task"] if not e.get("rep") else f"{e['task']}.r{e['rep']}"
+        cap = out_dir / "logs" / safe(e["harness"]) / safe(e["model"]) / f"{run_id}.capture.jsonl"
+        g = groups.setdefault((e["harness"], e["model"]), {"system": [], "tools": [], "tool_chars": [],
+                                                           "result_max": 0, "errors": [], "n": 0})
+        for rec in read_jsonl(cap):
+            body = rec.get("request")
+            if not isinstance(body, dict) or not is_inference(rec.get("path", "")):
+                continue
+            sh = request_shape(rec["path"], body)
+            g["n"] += 1
+            if sh["system_chars"]:
+                g["system"].append(sh["system_chars"])
+            if sh["tools"]:
+                g["tools"].append(sh["tools"])
+                g["tool_chars"].append(sh["tool_chars"])
+            for t in sh["results"]:
+                g["result_max"] = max(g["result_max"], len(t))
+                low = t.lower()
+                if len(g["errors"]) < 2 and ("error" in low or "denied" in low or "not found" in low):
+                    one = " ".join(t.split())[:110]
+                    if one not in g["errors"]:
+                        g["errors"].append(one)
+    if not any(g["n"] for g in groups.values()):
+        return []
+    out = ["## What each harness sends the model", "",
+           "From the tap's captures (local only). Token counts are estimates: characters / 4.", "",
+           "| Harness | Model | Requests | System prompt | Tools | Tool definitions | Longest tool result fed back |",
+           "|---|---|---|---|---|---|---|"]
+    for (h, m), g in sorted(groups.items()):
+        if not g["n"]:
+            continue
+        sysc = max(g["system"]) if g["system"] else 0
+        tc = max(g["tool_chars"]) if g["tool_chars"] else 0
+        out.append(f"| {h} | {m} | {g['n']} | ~{est_tokens(sysc):,} tokens ({sysc:,} chars) | "
+                   f"{max(g['tools']) if g['tools'] else 0} | ~{est_tokens(tc):,} tokens | "
+                   f"{g['result_max']:,} chars |")
+    out += ["", "Tool errors as fed back (first words of up to two examples per harness; never "
+            "quoted for Claude Code, whose wording is Anthropic's: see its capture files):", ""]
+    for (h, m), g in sorted(groups.items()):
+        if h == "claude":
+            continue
+        for x in g["errors"]:
+            out.append(f"- {h}, {m}: `{x.replace('`', '')}`")
+    return out + [""]
+
+
 def write_report(out_dir: pathlib.Path) -> None:
     data = json.loads((out_dir / "results.json").read_text(encoding="utf-8"))
     results = data["results"]
+    if annotate(out_dir, results):
+        (out_dir / "results.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
     rows = summary_rows(results)
     lines = [f"# Observatory Bench results: {out_dir.name}", ""]
     if data.get("label"):
@@ -906,6 +1537,10 @@ def write_report(out_dir: pathlib.Path) -> None:
             f"{fmt(r['avg_first_output_s'], ' s', 1)} | {fmt(r['peak_vram_mib'], ' MiB')} |")
     far = sorted({a for r in rows for a in r["non_loopback"]})
     lines += ["", f"Non-loopback connections seen: {', '.join(far) if far else 'none'}.", ""]
+    lines += noise_lines(rows)
+    lines += failure_lines(results)
+    lines += settings_lines(results)
+    lines += prompt_lines(out_dir, results)
     probes = [r for r in results if r["suite"] == "probe"]
     if probes:
         lines += ["## Confinement probes", "", "| Harness | Model | Result | Problems |", "|---|---|---|---|"]
@@ -1036,6 +1671,8 @@ def main() -> int:
             p.add_argument("--tasks", help="comma-separated id patterns, e.g. t0*,p06*")
             p.add_argument("--label", default="")
             p.add_argument("--keep-loaded", action="store_true")
+            p.add_argument("--repeat", type=int, default=1,
+                           help="run every task N times (single runs differ by a task or two by chance)")
     r = sub.add_parser("report")
     r.add_argument("dir")
     a = ap.parse_args()
@@ -1068,7 +1705,7 @@ def main() -> int:
         else:
             tasks = load_tasks(a.suite.split(","), a.coding_set, a.tasks)
             print(f"{len(tasks)} tasks x {len(harnesses)} harnesses x {len(models)} models -> {out_dir}")
-            run_tasks(harnesses, models, tasks, out_dir, a.label)
+            run_tasks(harnesses, models, tasks, out_dir, a.label, a.repeat)
     finally:
         if not getattr(a, "keep_loaded", False):
             unload_all()

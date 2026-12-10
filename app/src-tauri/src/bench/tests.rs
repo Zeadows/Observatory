@@ -49,6 +49,7 @@ fn task(prompt: &str, timeout: Duration) -> Task {
         out: data.0.join("report.json"),
         timeout,
         max_lookups: None,
+        ollama_port: None,
     };
     Task {
         _root: root,
@@ -83,6 +84,15 @@ fn a_task_runs_through_the_real_turn_loop_and_is_reported() {
     assert_eq!(report["tokens_in"], 24);
     assert_eq!(report["tokens_out"], 100);
     assert_eq!(report["timed_out"], false);
+    // What was sent and the transcript come from the reply's own record.
+    assert!(report["sent"]["options"].is_object());
+    assert!(
+        report["transcript"]["system"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Developer mode")
+    );
+    assert_eq!(report["transcript"]["rounds"].as_array().unwrap().len(), 2);
     assert!(report["first_output_ms"].as_u64().is_some());
     // The app's request: its four tools and load_skill (the starter skills were seeded).
     let bodies = fake.chat_bodies();
@@ -206,5 +216,16 @@ fn a_spec_is_read_from_json() {
     .unwrap();
     assert_eq!(s.timeout, Duration::from_secs(7));
     assert_eq!(s.max_lookups, None);
+    assert_eq!(s.ollama_addr(), SocketAddr::from(([127, 0, 0, 1], 11434)));
     assert!(Spec::from_json(&json!({"model": "m"})).is_err());
+    let base = json!({"model": "m", "prompt": "p", "workspace": "w", "data_dir": "d", "out": "o"});
+    let mut tapped = base.clone();
+    tapped["ollama_port"] = json!(50123);
+    let s = Spec::from_json(&tapped).unwrap();
+    assert_eq!(s.ollama_addr(), SocketAddr::from(([127, 0, 0, 1], 50123)));
+    for bad in [json!(0), json!(70000), json!("127.0.0.2:80")] {
+        let mut v = base.clone();
+        v["ollama_port"] = bad;
+        assert!(Spec::from_json(&v).is_err());
+    }
 }

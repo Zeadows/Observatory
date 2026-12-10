@@ -60,6 +60,10 @@ pub struct Spec {
     pub timeout: Duration,
     /// Lookups per reply; `None` keeps the app's default.
     pub max_lookups: Option<u64>,
+    /// The port of the bench's capture proxy on 127.0.0.1 (it forwards to the real Ollama);
+    /// `None` talks to Ollama directly. Only a loopback port can be named here, and this
+    /// is test-only code: the app itself still has no address override.
+    pub ollama_port: Option<u16>,
 }
 
 impl Spec {
@@ -80,7 +84,21 @@ impl Spec {
                 v.get("timeout_secs").and_then(Value::as_u64).unwrap_or(300),
             ),
             max_lookups: v.get("max_lookups").and_then(Value::as_u64),
+            ollama_port: match v.get("ollama_port") {
+                None | Some(Value::Null) => None,
+                Some(p) => Some(
+                    p.as_u64()
+                        .and_then(|n| u16::try_from(n).ok())
+                        .filter(|n| *n != 0)
+                        .ok_or("spec: `ollama_port` must be a port number")?,
+                ),
+            },
         })
+    }
+
+    /// Where the runner sends its Ollama requests: always 127.0.0.1.
+    pub fn ollama_addr(&self) -> SocketAddr {
+        SocketAddr::from((OLLAMA.0, self.ollama_port.unwrap_or(OLLAMA.1)))
     }
 }
 
@@ -316,6 +334,15 @@ pub fn report_of(message: &Value) -> Value {
         "load_ms": rounds.first().and_then(|r| r["loadMs"].as_u64()),
         "lookups": message.get("lookups"),
         "mode": message.pointer("/request/mode"),
+        // What was sent, as the app records it: the generation options and the thinking switch
+        // (null when the model cannot think), for the report's fairness section.
+        "sent": json!({
+            "options": message.pointer("/request/options"),
+            "think": message.pointer("/request/think"),
+        }),
+        // The whole transcript, for reading failures: the system prompt, every round's calls
+        // and result starts, the tool results sent back (`extra`) and the lookups' outputs.
+        "transcript": message.get("request"),
         "rounds": rounds,
     })
 }
@@ -439,7 +466,7 @@ fn bench_task_from_env() {
     let text = std::fs::read_to_string(&path).expect("the spec file");
     let value: Value = serde_json::from_str(&text).expect("the spec is JSON");
     let spec = Spec::from_json(&value).expect("a valid spec");
-    let report = match run(&spec, SocketAddr::from(OLLAMA), true) {
+    let report = match run(&spec, spec.ollama_addr(), true) {
         Ok(r) => r,
         Err(e) => json!({ "runner_error": e }),
     };

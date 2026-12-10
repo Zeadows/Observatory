@@ -3,7 +3,9 @@
     python -I bench/compare.py bench/results/<run A> bench/results/<run B>
 
 Prints, per harness, model and suite, the pass rate, format errors, average time and tokens of
-A and B with the change, then every task whose result flipped. Reads only results.json files.
+A and B with the change, then every task whose result flipped. Between single runs a change of
+NOISE (2) tasks or fewer is marked "within noise"; repeated runs (`--repeat N`) show the
+change in passing runs. Reads only results.json files.
 """
 
 import json
@@ -11,7 +13,7 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from bench import summary_rows  # noqa: E402
+from bench import NOISE, summary_rows  # noqa: E402
 
 
 def load(path: str) -> list[dict]:
@@ -28,6 +30,18 @@ def delta(a, b, nd=1):
     return f"{'+' if d >= 0 else ''}{d:,.{nd}f}"
 
 
+def change(x, y) -> str:
+    """The pass-count change, marked when one run can't tell it from chance."""
+    if not x or not y:
+        return "-"
+    if x["tasks"] != y["tasks"]:
+        return "different tasks"
+    d = y["passed"] - x["passed"]
+    if x.get("repeats", 1) > 1 or y.get("repeats", 1) > 1:
+        return f"{d:+d} passing runs"
+    return f"{d:+d}" + (" (within noise)" if abs(d) <= NOISE else "")
+
+
 def main() -> int:
     if len(sys.argv) != 3:
         print(__doc__)
@@ -36,8 +50,8 @@ def main() -> int:
     ra = {(r["harness"], r["model"], r["suite"]): r for r in summary_rows(a)}
     rb = {(r["harness"], r["model"], r["suite"]): r for r in summary_rows(b)}
     print(f"A = {sys.argv[1]}\nB = {sys.argv[2]}\n")
-    print("| Harness | Model | Suite | Passed A | Passed B | Format errors A -> B | Avg time A -> B (s) | Avg tokens out A -> B |")
-    print("|---|---|---|---|---|---|---|---|")
+    print("| Harness | Model | Suite | Passed A | Passed B | Change | Format errors A -> B | Avg time A -> B (s) | Avg tokens out A -> B |")
+    print("|---|---|---|---|---|---|---|---|---|")
     for key in sorted(set(ra) | set(rb)):
         x, y = ra.get(key), rb.get(key)
         pa = f"{x['passed']}/{x['tasks']}" if x else "-"
@@ -46,7 +60,7 @@ def main() -> int:
         t = (f"{x['avg_wall_s']:.1f} -> {y['avg_wall_s']:.1f} ({delta(x['avg_wall_s'], y['avg_wall_s'])})"
              if x and y else "-")
         tok = (f"{x['avg_tokens_out'] or 0:,.0f} -> {y['avg_tokens_out'] or 0:,.0f}" if x and y else "-")
-        print(f"| {key[0]} | {key[1]} | {key[2]} | {pa} | {pb} | {fe} | {t} | {tok} |")
+        print(f"| {key[0]} | {key[1]} | {key[2]} | {pa} | {pb} | {change(x, y)} | {fe} | {t} | {tok} |")
     ta = {(r["harness"], r["model"], r["task"]): r for r in a}
     tb = {(r["harness"], r["model"], r["task"]): r for r in b}
     flips = [(k, ta[k]["passed"], tb[k]["passed"]) for k in sorted(set(ta) & set(tb))
