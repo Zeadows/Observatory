@@ -314,6 +314,20 @@ export function rebuiltMessages(body) {
   };
 }
 
+function verificationRows(records, commands) {
+  const byId = new Map((Array.isArray(commands) ? commands : []).map((command) => [command.id, command]));
+  return (Array.isArray(records) ? records : []).filter((step) => step && typeof step === 'object').map((step) => {
+    const kind = step.kind === 'review' ? 'Diff review' : 'Project test';
+    const lookupId = step.lookupId ?? step.result?.lookupId ?? null;
+    return {
+      title: step.project ? kind + ' ? ' + step.project : kind,
+      summary: step.summary ?? step.result?.head ?? '',
+      lookupId,
+      command: lookupId ? byId.get(lookupId) ?? null : null,
+    };
+  });
+}
+
 /** Everything the view shows, in order. `null` when the reply has no record (older replies). */
 export function sentView(req) {
   if (!req || typeof req !== 'object') return null;
@@ -336,6 +350,7 @@ export function sentView(req) {
     messagesPending: !Array.isArray(req.messages) && Boolean(req.history) && typeof req.history === 'object',
     messageCount: typeof req.history?.count === 'number' ? req.history.count : null,
     rounds: rounds.map((r, i) => roundView(r, i, rounds.length)),
+    verification: verificationRows(req.agent?.verification, req.commands),
     trimmed: req.trimmed ?? null,
     // S5
     estimate: estimateRows(req.estimate, rounds[0]?.promptTokens ?? null),

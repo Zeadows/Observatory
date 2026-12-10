@@ -248,3 +248,19 @@ test('the new page modules never build HTML from text', () => {
     }
   }
 });
+
+test('the request inspector links harness verification to its command record', () => {
+  const command = { id: 'check-1', program: 'cargo', args: ['test', '--offline'], exitCode: 1 };
+  const records = [
+    { kind: 'test', project: 'project', lookupId: 'check-1', result: { head: 'One test failed.' } },
+    { kind: 'test', project: 'other', summary: 'No supported project test entry point was found.' },
+    { kind: 'review', summary: 'Review the checkpointed diff.' },
+  ];
+  const view = sentView({ rounds: [{}], commands: [command], agent: { verification: records } });
+  assert.deepEqual(view.verification, [
+    { title: 'Project test ? project', lookupId: 'check-1', summary: 'One test failed.', command },
+    { title: 'Project test ? other', lookupId: null, summary: records[1].summary, command: null },
+    { title: 'Diff review', lookupId: null, summary: records[2].summary, command: null },
+  ]);
+  assert.deepEqual(sentView({ rounds: [{}] }).verification, []);
+});
