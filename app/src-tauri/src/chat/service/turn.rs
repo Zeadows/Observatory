@@ -679,7 +679,9 @@ impl ChatService {
             let mut note: Option<String> = None;
             if run.setup.developer && wants_more && !stopped && checks.stopped.is_none() {
                 let budget_used = lookups.len() >= max_lookups
-                    && offered.iter().any(|o| dev_tools::TOOL_NAMES.contains(&o.as_str()));
+                    && offered
+                        .iter()
+                        .any(|o| dev_tools::TOOL_NAMES.contains(&o.as_str()));
                 checks.stopped = if checks.repeats >= toolcheck::MAX_REPEATS {
                     Some(StopReason::Repeats)
                 } else if checks.over_cap {
@@ -691,9 +693,9 @@ impl ChatService {
                 };
                 note = match checks.stopped {
                     Some(reason) => Some(toolcheck::stop_text(reason, run.setup.max_lookups)),
-                    None => toolcheck::nearly_text(
-                        (max_lookups.saturating_sub(lookups.len())) as u64,
-                    ),
+                    None => {
+                        toolcheck::nearly_text((max_lookups.saturating_sub(lookups.len())) as u64)
+                    }
                 };
             }
             if let Some(note) = note {

@@ -609,7 +609,10 @@ fn lookups_per_reply_are_limited_then_it_must_answer_without_tools() {
             let n = body["messages"].as_array().map_or(0, Vec::len);
             stream_lines(
                 s,
-                &[tool_call_line("find_files", json!({"pattern": format!("x{n}")}))],
+                &[tool_call_line(
+                    "find_files",
+                    json!({"pattern": format!("x{n}")}),
+                )],
             );
         } else {
             stream_lines(

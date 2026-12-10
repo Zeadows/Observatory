@@ -469,7 +469,10 @@ fn h1_tool_use_overrides_are_checked_kept_by_the_options_reset_and_reset_on_thei
     let s = svc
         .save_model(&json!({"model": m, "tools": {"thinking": "on", "budget": 4}}))
         .unwrap();
-    assert_eq!(s["perModel"][m]["tools"], json!({"thinking": "on", "budget": 4}));
+    assert_eq!(
+        s["perModel"][m]["tools"],
+        json!({"thinking": "on", "budget": 4})
+    );
     // One key back to the profile's default.
     let s = svc
         .save_model(&json!({"model": m, "tools": {"budget": null}}))
@@ -486,9 +489,18 @@ fn h1_tool_use_overrides_are_checked_kept_by_the_options_reset_and_reset_on_thei
     let s = svc.save_model(&json!({"model": m, "tools": null})).unwrap();
     assert!(s["perModel"][m].get("tools").is_none());
     for (tools, message) in [
-        (json!({"budget": 0}), "Lookup budget must be a whole number from 1 to 50"),
-        (json!({"thinking": "max"}), "Thinking during lookups must be off, plan or on"),
-        (json!({"calling": "text"}), "Tool calling must be native or off"),
+        (
+            json!({"budget": 0}),
+            "Lookup budget must be a whole number from 1 to 50",
+        ),
+        (
+            json!({"thinking": "max"}),
+            "Thinking during lookups must be off, plan or on",
+        ),
+        (
+            json!({"calling": "text"}),
+            "Tool calling must be native or off",
+        ),
         (json!({"colour": 1}), "Unknown tool setting: colour"),
         (json!([1]), "tools must be an object"),
     ] {

@@ -32,9 +32,28 @@ pub enum Check {
 
 /// Words in a tool name that mean the model wanted to change something or run something.
 const CHANGE_WORDS: [&str; 22] = [
-    "write", "edit", "create", "delete", "remove", "move", "rename", "patch", "apply", "replace",
-    "insert", "append", "save", "update", "mkdir", "run", "exec", "shell", "bash", "command",
-    "terminal", "powershell",
+    "write",
+    "edit",
+    "create",
+    "delete",
+    "remove",
+    "move",
+    "rename",
+    "patch",
+    "apply",
+    "replace",
+    "insert",
+    "append",
+    "save",
+    "update",
+    "mkdir",
+    "run",
+    "exec",
+    "shell",
+    "bash",
+    "command",
+    "terminal",
+    "powershell",
 ];
 
 /// Common names for the tools we do have, and which of ours does that job.
@@ -77,10 +96,7 @@ pub fn shape(def: &Value) -> String {
     let mut keys: Vec<(&String, &Value)> = props.into_iter().flatten().collect();
     keys.sort_by_key(|(k, _)| {
         (
-            required
-                .iter()
-                .position(|r| r == k)
-                .unwrap_or(usize::MAX),
+            required.iter().position(|r| r == k).unwrap_or(usize::MAX),
             (*k).clone(),
         )
     });
@@ -118,7 +134,10 @@ fn names_of(defs: &[Value]) -> Vec<&str> {
 
 /// A model-made name as it may be quoted back: short, one line.
 fn quoted(name: &str) -> String {
-    let one_line: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let one_line: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     js_slice(one_line.trim(), 40)
 }
 
@@ -219,10 +238,7 @@ pub fn check_arguments(name: &str, raw: &Value, defs: &[Value]) -> Check {
                         .join(", ")
                 )
             };
-            return fix(
-                "missing_argument",
-                format!("{name} needs \"{key}\".{sent}"),
-            );
+            return fix("missing_argument", format!("{name} needs \"{key}\".{sent}"));
         }
     }
     for (key, value) in &args {
@@ -280,9 +296,11 @@ fn has_property(def: &Value, key: &str) -> bool {
 /// `40`, `40.0` or `"40"` as 40; anything else `None`.
 fn whole_number(v: &Value) -> Option<i64> {
     match v {
-        Value::Number(n) => n
-            .as_i64()
-            .or_else(|| n.as_f64().filter(|f| f.fract() == 0.0 && f.abs() < 9e15).map(|f| f as i64)),
+        Value::Number(n) => n.as_i64().or_else(|| {
+            n.as_f64()
+                .filter(|f| f.fract() == 0.0 && f.abs() < 9e15)
+                .map(|f| f as i64)
+        }),
         Value::String(s) => s.trim().parse::<i64>().ok(),
         _ => None,
     }
@@ -333,9 +351,9 @@ pub fn repeat_text(name: &str) -> String {
 /// The note when lookups stop for the reply, by reason.
 pub fn stop_text(reason: StopReason, budget: u64) -> String {
     match reason {
-        StopReason::Budget => format!(
-            "Lookup limit reached ({budget} per reply). Answer now with what you have."
-        ),
+        StopReason::Budget => {
+            format!("Lookup limit reached ({budget} per reply). Answer now with what you have.")
+        }
         StopReason::Repeats => {
             "Lookups stopped: the same lookup was asked for again. Answer now with what you have."
                 .to_owned()

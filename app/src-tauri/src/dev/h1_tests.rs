@@ -54,7 +54,11 @@ fn a_write_tool_gets_one_plain_correction_and_the_model_may_look_again() {
     let events = send(&svc, "Fix the README");
     let message = &events.last().unwrap()["message"];
     let bodies = fake.chat_bodies();
-    assert_eq!(bodies.len(), 3, "correction, then a real lookup, then the answer");
+    assert_eq!(
+        bodies.len(),
+        3,
+        "correction, then a real lookup, then the answer"
+    );
     // The correction goes back as a note (a tool message may only name a real tool), and the
     // tools are offered again.
     let note = last_message(&bodies[1]);
@@ -64,7 +68,11 @@ fn a_write_tool_gets_one_plain_correction_and_the_model_may_look_again() {
     ));
     assert!(bodies[1].get("tools").is_some());
     // The write never ran; the read did.
-    assert!(fs::read_to_string(p.proj.join("README.md")).unwrap().contains("4217"));
+    assert!(
+        fs::read_to_string(p.proj.join("README.md"))
+            .unwrap()
+            .contains("4217")
+    );
     assert_eq!(message["lookups"].as_array().unwrap().len(), 1);
     // The record lists the correction and the decision that it was not run.
     let tools = &message["request"]["tools"];

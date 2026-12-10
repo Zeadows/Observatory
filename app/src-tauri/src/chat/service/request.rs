@@ -96,10 +96,7 @@ impl ChatService {
 
         let mut parts = Vec::new();
         if setup.developer {
-            parts.push((
-                "Developer mode".to_owned(),
-                js_len(&developer_lines(setup)),
-            ));
+            parts.push(("Developer mode".to_owned(), js_len(&developer_lines(setup))));
         }
         parts.extend(skills.block_parts());
         if !setup.system_prompt.is_empty() {

@@ -406,7 +406,10 @@ mod tests {
         // A hand-edited file: bad values are ignored, not trusted.
         let bad = JsonValue::from(json!({"thinking": "max", "budget": 999, "calling": 1}));
         let p = resolve(&d, Some(&bad), 50);
-        assert_eq!((p.thinking, p.budget, p.calling), (Thinking::Plan, 8, Calling::Native));
+        assert_eq!(
+            (p.thinking, p.budget, p.calling),
+            (Thinking::Plan, 8, Calling::Native)
+        );
         assert!(p.overridden.is_empty());
     }
 

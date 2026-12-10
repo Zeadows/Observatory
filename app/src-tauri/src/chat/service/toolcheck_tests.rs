@@ -21,7 +21,13 @@ fn a_write_tool_is_told_plainly_that_this_mode_only_reads() {
     assert!(text.starts_with("No tool named write_file: in this mode you can only read files"));
     assert!(text.contains("list_folder, read_file, search_text, find_files"));
     assert!(text.contains("say exactly what to change"));
-    for name in ["edit_file", "run_command", "bash", "apply_patch", "create_folder"] {
+    for name in [
+        "edit_file",
+        "run_command",
+        "bash",
+        "apply_patch",
+        "create_folder",
+    ] {
         assert!(
             unknown_tool(name, &defs(), true).contains("only read files"),
             "{name}"
@@ -60,11 +66,19 @@ fn good_arguments_run_and_whole_number_text_becomes_a_number() {
         Check::Run(json!({"path": "a.txt"}))
     );
     assert_eq!(
-        check_arguments("read_file", &json!({"path": "a.txt", "start_line": "40"}), &defs()),
+        check_arguments(
+            "read_file",
+            &json!({"path": "a.txt", "start_line": "40"}),
+            &defs()
+        ),
         Check::Run(json!({"path": "a.txt", "start_line": 40}))
     );
     assert_eq!(
-        check_arguments("read_file", &json!("{\"path\": \"a.txt\", \"start_line\": 7.0}"), &defs()),
+        check_arguments(
+            "read_file",
+            &json!("{\"path\": \"a.txt\", \"start_line\": 7.0}"),
+            &defs()
+        ),
         Check::Run(json!({"path": "a.txt", "start_line": 7}))
     );
     // A number searched for is text to the tool.
@@ -87,7 +101,11 @@ fn bad_arguments_get_one_precise_correction_with_the_shape() {
         "read_file needs \"path\". You sent file_path, which it doesn't take. Call it as \
          read_file {\"path\": \"<text>\", \"start_line\": <whole number, optional>}."
     );
-    let (kind, _) = correction(check_arguments("search_text", &json!({"query": "  "}), &defs()));
+    let (kind, _) = correction(check_arguments(
+        "search_text",
+        &json!({"query": "  "}),
+        &defs(),
+    ));
     assert_eq!(kind, "missing_argument");
     let (kind, text) = correction(check_arguments(
         "read_file",
@@ -96,7 +114,11 @@ fn bad_arguments_get_one_precise_correction_with_the_shape() {
     ));
     assert_eq!(kind, "wrong_type");
     assert!(text.starts_with("\"start_line\" for read_file must be a whole number."));
-    let (kind, _) = correction(check_arguments("find_files", &json!({"pattern": ["*.md"]}), &defs()));
+    let (kind, _) = correction(check_arguments(
+        "find_files",
+        &json!({"pattern": ["*.md"]}),
+        &defs(),
+    ));
     assert_eq!(kind, "wrong_type");
     let (kind, _) = correction(check_arguments("list_folder", &json!("not json"), &defs()));
     assert_eq!(kind, "bad_json");
@@ -113,7 +135,11 @@ fn bad_arguments_get_one_precise_correction_with_the_shape() {
 #[test]
 fn an_enum_argument_must_be_one_of_its_values() {
     let skill = crate::skills::session::load_skill_definition(&["debugging".to_owned()]);
-    let (kind, text) = correction(check_arguments("load_skill", &json!({"name": "debug"}), &[skill.clone()]));
+    let (kind, text) = correction(check_arguments(
+        "load_skill",
+        &json!({"name": "debug"}),
+        std::slice::from_ref(&skill),
+    ));
     assert_eq!(kind, "wrong_type");
     assert!(text.contains("one of: debugging"));
     assert!(matches!(

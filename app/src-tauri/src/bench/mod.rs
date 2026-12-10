@@ -341,7 +341,10 @@ pub fn report_of(message: &Value) -> Value {
     }
     let format_errors: u64 = kinds.values().filter_map(Value::as_u64).sum();
     // H1: the tool profile, the corrections sent and why lookups stopped (the record's `tools`).
-    let tools = message.pointer("/request/tools").cloned().unwrap_or(Value::Null);
+    let tools = message
+        .pointer("/request/tools")
+        .cloned()
+        .unwrap_or(Value::Null);
     let stopped = tools.get("stopped").and_then(Value::as_str);
     let budget_hit = stopped == Some("budget")
         || calls.iter().any(|c| {

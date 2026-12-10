@@ -11,6 +11,7 @@
 //! The webview contract is `docs/architecture/2026-12-09-phase2c-chat-contract.md` (2d-1).
 
 use crate::chat::service::check_model_name;
+use crate::dev::model_profiles::{self, Calling, ToolProfile};
 use crate::paths::{
     LOCAL_DEFAULT_DATA_DIR, LOCAL_FOLDER_KEY, MODELS_FOLDER_EXAMPLE, MODELS_FOLDER_KEY,
 };
@@ -19,7 +20,6 @@ use observatory_chats::{
     INTERFACE_SWITCHES, JsonObject, JsonValue, LOCAL_AI, LOCAL_AI_DEFAULTS, SETUP, SETUP_CHOICES,
     SETUP_SKIP, Settings, SettingsStore, UPDATE_MODES, UPDATES,
 };
-use crate::dev::model_profiles::{self, Calling, ToolProfile};
 use observatory_ollama::{ModelDetails, OPTION_LIMITS, OllamaClient, filter_options};
 
 /// H1: one model's tool-profile overrides, under `perModel[<model>]`.
