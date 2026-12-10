@@ -1,0 +1,8 @@
+[app]
+name = "shop"
+max_retries = 7
+cache_mb = 384
+region = "eu-north-3"
+
+[db]
+pool = 12

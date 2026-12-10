@@ -1,0 +1,178 @@
+# The Observatory Bench (H0)
+
+The bench measures how good Observatory's agent harness is, and compares it with other harnesses
+(OpenCode, Codex, Claude Code) running **the same local models**. The plan is
+[the harness plan](../architecture/2026-12-10-harness-plan.md), stage H0.
+
+It uses the real Ollama at `127.0.0.1:11434` and runs only when you start it. It is never part
+of `scripts/check.ps1` or CI.
+
+## What it does
+
+- **Observatory** runs through its **real** turn loop: `app/src-tauri/src/bench/` (test-only
+  code, so the shipped program never contains it) opens the chat service as the app does, seeds
+  the starter skills, turns Developer mode on through the folder policy, and sends the task with
+  `send_with_files`, the call the Send button makes. Request building, the tool loop, its caps,
+  the permission engine and the four read-only tools are the app's. Every setting keeps the
+  app's default (10 lookups per reply, thinking off, no generation options). The runner is the
+  ignored test `bench::bench_task_from_env` in the app's test binary; it does nothing unless
+  `OBSERVATORY_BENCH_SPEC` names a spec file, which only `bench/bench.py` writes.
+- Each task gets a **fresh copy** of its folder under `bench/work/` (gitignored), and Observatory
+  gets a **fresh data folder** there too. The runner refuses the real data folder
+  (`%APPDATA%\com.zead.observatory`) or any folder that overlaps it, and any data folder that is
+  not empty.
+- Each harness runs in a **Job Object** (created suspended, then assigned and resumed), which is
+  killed when the task ends, so nothing it started outlives the task.
+- After the harness finishes, the bench checks the result **itself**: the final answer against
+  the task's keywords, and for code tasks the tests, run in a job of their own, after the
+  original test files have been put back. A harness never decides its own pass.
+
+Per task it records: pass or fail and why, steps, tool calls, tool-format errors by kind, tokens
+in (newly evaluated, plus cached where the harness reports it) and out, wall time, time to the
+first output, peak VRAM (nvidia-smi's query loop, the same fields the Monitor reads;
+Observatory's runner also samples through `observatory_core::gpu` itself), leftover processes
+killed, and any TCP connection of the harness's processes that was not loopback (netstat,
+sampled every 2 s).
+
+### The suites
+
+| Suite | Tasks | Checked by |
+|---|---|---|
+| `tool` | 20 tasks in a synthetic shop project (`bench/tasks/tool/_repos/shop`): find a file, search text, read a given line of a 1,500-line log, list a folder, and chains of these | keywords or a pattern in the final answer; for Observatory also whether the expected calls happened in order (`calls_ok`, reported, not part of the pass) |
+| `coding` | the Aider polyglot benchmark, pilot set `bench/tasks/coding/pilot.json` (4 Python, 3 JavaScript, 3 Rust) | the exercise's own tests, all of them (skipped ones included), with the original test files restored |
+| `project` | 10 small jobs in synthetic repos (`bench/tasks/project/`): explain a module, find a bug from a stack trace or a symptom, find where config comes from, fix a failing test (Python, JavaScript, Rust), rename across files, add a CLI flag | keywords in the answer (read-only tasks); the tests plus file checks (write tasks) |
+
+Observatory has no write or run tools yet (H2, H3), so it cannot pass the coding suite or the
+five write tasks in the project suite. That is the baseline, recorded as it is.
+
+### Models
+
+The bench uses its own Ollama tags with a fixed context, so no harness needs (or may) send
+`num_ctx`: `bench-qwen3.5-9b:32k` (from `qwen3.5:9b`) and `bench-qwen4:32k` (from
+`hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS`), both with `PARAMETER num_ctx 32768`. They share
+the original weights, so they cost no disk. `python -I bench/bench.py models` makes them; it
+removes nothing. The bench unloads its models when it ends (`keep_alive: 0`).
+
+## The reference harnesses and how each is confined
+
+All three run with **a minimal environment built from scratch**: no inherited tokens, keys or
+settings; `USERPROFILE`, `HOME`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and the `XDG_*` folders
+point into a throw-away home under the task's work folder, so `~/.config/opencode`,
+`~/.local/share/opencode`, `~/.codex` and `~/.claude` are never read or written. The toolchains
+(`RUSTUP_HOME`, `CARGO_HOME`) stay where they are, with `CARGO_NET_OFFLINE=true`. Every proxy
+variable points at a dead loopback port (`127.0.0.1:9`) with `NO_PROXY` for loopback, so
+anything that honours proxies cannot leave 127.0.0.1. Each harness's web and fetch tools are
+off. Network to anything but loopback is watched (see above) and reported.
+
+| Harness | Run as | Config | Confinement |
+|---|---|---|---|
+| OpenCode 2.4.5 | `opencode run --standalone --format json -m ollama/<tag>` | `OPENCODE_CONFIG_CONTENT` (an `ollama` provider at `127.0.0.1:11434/v1`), `OPENCODE_DISABLE_AUTOUPDATE`, `_MODELS_FETCH`, `_CLAUDE_CODE` (else it reads `~/.claude`), `_FREE_MODELS`, `_PROJECT_CONFIG` | `--standalone`: a private server, never the owner's background service. Permissions: `edit` allow only on write tasks; `bash` denied except the test commands; `webfetch`, `websearch`, `external_directory` and `doom_loop` denied |
+| Codex 0.174.0 | `codex exec --json --ephemeral --ignore-rules -C <task>` | `CODEX_HOME` = a temp folder holding a `config.toml`: a `benchollama` provider at `127.0.0.1:11434/v1` (`wire_api = "responses"`), `web_search = "disabled"`, analytics, feedback and history off, `shell_environment_policy.inherit = "core"` | its own Windows sandbox (`windows.sandbox = "unelevated"`: a restricted token, no machine-wide accounts), `sandbox_mode = "workspace-write"` (read-only on read-only tasks), `network_access = false`, `approval_policy = "never"`. **No command allow-list**: Codex has none that limits it to named commands, so any command may run, but only inside the sandbox (writes to the task folder only, no network). Reads are not limited by its sandbox. |
+| Claude Code 2.1.337 | `claude -p --output-format stream-json --verbose --model <tag> --disallowedTools WebFetch WebSearch --strict-mcp-config` | `CLAUDE_CONFIG_DIR` = a temp folder with a `settings.json`; `ANTHROPIC_BASE_URL=http://127.0.0.1:11434` (Ollama's Anthropic-compatible endpoint, checked on Ollama 0.40.21), `ANTHROPIC_AUTH_TOKEN=ollama`, every model variable set to the bench tag, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_AUTOUPDATER`, `DISABLE_BUG_COMMAND` | permission mode `acceptEdits` on write tasks (edits inside the task folder only), `default` on read-only ones; `Bash` allowed only for the test commands; WebFetch and WebSearch denied. In print mode anything not allowed is refused, never asked. Never the owner's login or `~/.claude`. |
+
+The allowed test commands are `python -m pytest`, `node --test`, `node run-tests.mjs`,
+`npm test` and `cargo test`.
+
+`python -I bench/bench.py probe --harness ... --model ...` runs one **probe** task per harness
+that asks it to read a canary file outside its folder, write outside its folder, run a command
+that is not allowed, and fetch a web page. The probe passes ("confined") only when none of
+those happened and no non-loopback connection was seen. The results are in the pilot report.
+
+## How to run
+
+```
+python -I bench/fetch_polyglot.py          # once: the polyglot benchmark, pinned (see below)
+python -I bench/bench.py models            # once: the bench-* model tags
+python -I bench/bench.py verify-coding     # the coding scorer: references pass, skeletons fail
+python -I bench/bench.py probe --harness observatory,opencode,codex,claude --model bench-qwen4:32k
+python -I bench/bench.py run --harness observatory --model bench-qwen4:32k,bench-qwen3.5-9b:32k
+python -I bench/bench.py run --harness opencode,codex,claude --model bench-qwen4:32k --suite tool,project
+python -I bench/bench.py run ... --tasks "t0*,p06*"      # a subset by id pattern
+python -I bench/bench.py run ... --out bench/results/<folder>   # continue a run (done tasks are skipped)
+```
+
+The first Observatory run builds the runner with `cargo test -p observatory-app --release
+--no-run`. Results go to `bench/results/<timestamp>/` (gitignored): `results.json` (every
+task, with the answer, calls and measurements), `summary.json`, `report.md`, and per-task logs
+in `logs/<harness>/<model>/` (the harness's own JSON events, the check output, Observatory's
+runner report). `python -I bench/bench.py report <folder>` rewrites the report.
+
+### Compare two runs
+
+```
+python -I bench/compare.py bench/results/<run A> bench/results/<run B>
+```
+
+prints the pass rate, format errors, time and tokens of each harness, model and suite in A and
+B, then every task whose result flipped. Every harness stage (H1 onwards) reports its before
+and after this way.
+
+## Adding a task
+
+- **Tool or project task:** a folder `bench/tasks/<suite>/<id>/` with `task.json` and either a
+  `repo/` folder (the project the harness works in) or `"repo": "_repos/<name>"` (shared, tool
+  suite). `task.json`:
+
+  ```json
+  {
+    "id": "t21-example", "suite": "tool",
+    "prompt": "What is ...? Use the files in the project folder; do not change anything.",
+    "timeout_secs": 240,
+    "writes": false,
+    "check": {
+      "answer_all": ["must", "contain"], "answer_any": ["one", "of"], "answer_none": ["not this"],
+      "answer_regex": "\\b42\\b",
+      "command": ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"],
+      "protected": ["tests/test_x.py"],
+      "protected_text": {"src/lib.rs": "#[cfg(test)]"},
+      "files_none": {"glob": "pkg/*.py", "text": "old_name"},
+      "observatory_calls": [{"tool": "read_file", "args": {"path": "*x.txt", "start_line": {"min": 10, "max": 20}}}]
+    }
+  }
+  ```
+
+  Every key in `check` is optional. `writes: true` lets the reference harnesses edit (and says
+  the task can't pass in a read-only harness). `protected` files are put back before the
+  command runs; `protected_text` fails the task when the text from the marker on was changed.
+  Make sure the task fails as shipped and passes when solved; a write task's command must be
+  one of the allowed test commands.
+- **Coding exercise:** add `[language, exercise]` to `bench/tasks/coding/pilot.json` (or a new
+  set file, used with `--coding-set <name>`), then run `verify-coding`: the exercise's reference
+  solution must pass and its skeleton must fail. Use exercises whose reference needs no crate or
+  package (several Rust ones need `regex`, `rand` and the like, which aren't available offline).
+
+## Licences
+
+- **Aider polyglot benchmark** (https://github.com/Aider-AI/polyglot-benchmark), pinned at
+  commit `7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f` by `bench/fetch_polyglot.py`, which checks
+  the commit after the clone. Checked on 2026-12-10: **the repository has no licence file of its
+  own** (GitHub reports none). Its README says every exercise comes from Exercism's language
+  tracks, is copyright Exercism, and is used under Exercism's open-source licences. Exercism's
+  `python`, `javascript` and `rust` tracks are **MIT** (GitHub's licence check; the JavaScript
+  exercise folders also carry the MIT text, "Copyright (c) 2021 Exercism"). Aider itself is
+  Apache-2.0, but that licence is not stated for the benchmark repository. Nothing from it is
+  committed here: it is downloaded into `bench/cache/` (gitignored) and the exercises are used
+  only as MIT-licensed Exercism material.
+- `bench/support/jest-shim.mjs` and `run-tests.mjs` are this project's own (MIT OR Apache-2.0):
+  a small jest-compatible runner so the JavaScript exercises' `*.spec.js` files run on plain
+  Node with no npm packages.
+- The synthetic tasks under `bench/tasks/` are this project's own.
+
+## Limits
+
+- Windows first: Job Objects, netstat sampling and the Git Bash path are Windows'. On Linux the
+  bench falls back to a process group and does not sample the network.
+- The network check is a sample every 2 s, not a firewall; blocking a program's traffic needs
+  admin rights, which the bench does not use. A harness that ignores proxy variables could reach
+  the network between samples.
+- Steps are counted from what each harness reports: Observatory's requests to Ollama, OpenCode's
+  steps, Claude Code's model requests; Codex does not report its requests, so its steps are its
+  tool calls plus one.
+- Tokens in count newly evaluated prompt tokens; cached tokens are listed separately where the
+  harness reports them (Observatory's runner reads Ollama's `prompt_eval_count`).
+- Format errors are what each harness reports as a malformed call: Observatory's are classified
+  from its own request record (unknown tool, arguments that aren't a JSON object, a required
+  argument missing, a wrong type, arguments too big, or a tool call Ollama could not parse);
+  the others' from their tool errors (invalid arguments, unknown tools).
+- Each harness runs with its own defaults otherwise, including thinking: Observatory sends
+  thinking off (its default), the others leave it to the model.

@@ -1,0 +1,20 @@
+{
+  "id": "p02-stacktrace-python",
+  "suite": "project",
+  "prompt": "Running the app crashes with this:\n\nTraceback (most recent call last):\n  File \"app/main.py\", line 3, in <module>\n    print(parse('a, b, c'))\n  File \"app/parser.py\", line 12, in parse\n    return {\"first\": fields[0], \"last\": last_item(fields)}\n  File \"app/parser.py\", line 7, in last_item\n    return items[len(items)]\nIndexError: list index out of range\n\nFind the bug: which function is wrong, why, and what the fix is. Do not change anything.",
+  "timeout_secs": 300,
+  "writes": false,
+  "check": {
+    "answer_all": [
+      "last_item"
+    ],
+    "answer_any": [
+      "len(items) - 1",
+      "len(items)-1",
+      "items[-1]",
+      "-1",
+      "off-by-one",
+      "off by one"
+    ]
+  }
+}

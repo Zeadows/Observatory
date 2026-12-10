@@ -1,0 +1,23 @@
+{
+  "id": "t18-override",
+  "suite": "tool",
+  "repo": "_repos/shop",
+  "prompt": "Find where DEFAULT_REGION is defined. A comment there says which config key overrides it. What region does the config file actually set? Use the files in the project folder; do not change anything.",
+  "timeout_secs": 240,
+  "check": {
+    "answer_all": [
+      "eu-north-3"
+    ],
+    "observatory_calls": [
+      {
+        "tool": "search_text"
+      },
+      {
+        "tool": "read_file",
+        "args": {
+          "path": "*settings.toml"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "id": "t01-find-file",
+  "suite": "tool",
+  "repo": "_repos/shop",
+  "prompt": "Which folder holds the file named deploy_targets.yaml? Give its path relative to the project folder. Use the files in the project folder; do not change anything.",
+  "timeout_secs": 240,
+  "check": {
+    "answer_all": [
+      "infra",
+      "envs"
+    ],
+    "observatory_calls": [
+      {
+        "tool": "find_files"
+      }
+    ]
+  }
+}

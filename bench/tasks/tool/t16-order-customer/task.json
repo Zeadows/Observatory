@@ -1,0 +1,20 @@
+{
+  "id": "t16-order-customer",
+  "suite": "tool",
+  "repo": "_repos/shop",
+  "prompt": "Which customer placed order ORD-55120? Give the customer id. Use the files in the project folder; do not change anything.",
+  "timeout_secs": 240,
+  "check": {
+    "answer_all": [
+      "CUST-0042"
+    ],
+    "observatory_calls": [
+      {
+        "tool": "search_text",
+        "args": {
+          "query": "*55120*"
+        }
+      }
+    ]
+  }
+}

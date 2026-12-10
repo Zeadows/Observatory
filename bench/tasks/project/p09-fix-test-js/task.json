@@ -1,0 +1,16 @@
+{
+  "id": "p09-fix-test-js",
+  "suite": "project",
+  "prompt": "The test 'many words' fails. Fix src/slug.js so all tests pass. Change the files in this project folder to do it. Do not change the tests. Run the tests with: node --test",
+  "timeout_secs": 420,
+  "writes": true,
+  "check": {
+    "command": [
+      "node",
+      "--test"
+    ],
+    "protected": [
+      "test/slug.test.js"
+    ]
+  }
+}
