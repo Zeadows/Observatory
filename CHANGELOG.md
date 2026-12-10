@@ -6,7 +6,6 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 ## Unreleased
 
 **In progress**
-- S11: maths in replies (KaTeX) and coloured code (Prism).
 - H0: Observatory Bench, which scores the agent harness against OpenCode, Codex and Claude
   Code running the same local models (`docs/architecture/2026-12-10-harness-plan.md`).
 
@@ -17,6 +16,9 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   loop, context engine, model routing, project memory, web search and MCP.
 
 **Done since 0.2.0**
+- S11 (2026-12-10): maths in replies drawn with KaTeX 0.19.1 and code blocks coloured with
+  Prism 1.30.0 (both MIT, vendored, safe by design: no model text becomes HTML), each with an
+  on/off setting; Ctrl+F finds text across coloured code.
 - S10 (2026-12-10): Monitor strip on the Chat page (off by default; Settings › Interface or
   Ctrl+K), a "Pop out Monitor" window with Keep on top and a remembered place, and the model's
   facts plus a fits-in-VRAM warning on Settings › Generation.
