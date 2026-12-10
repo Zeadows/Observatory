@@ -16,6 +16,12 @@ name: CI
 on:
   push:
     branches: ['**']   # branch pushes only; tags point at commits already checked
+    # Notes-only pushes (changelog, handoff, plans) change nothing that is built or tested, so
+    # they don't spend Actions minutes. Anything else, including a mixed push, runs the gate.
+    paths-ignore:
+      - 'docs/**'
+      - 'CHANGELOG.md'
+      - 'README.md'
   pull_request:
   workflow_dispatch:
 
