@@ -181,6 +181,16 @@ impl LocalAiService {
         &self,
         input: &str,
         expected_bytes: Option<u64>,
+        progress: impl FnMut(Value),
+    ) -> Result<Value, String> {
+        self.pull_with_disk_check(input, expected_bytes, false, progress)
+    }
+
+    pub fn pull_with_disk_check(
+        &self,
+        input: &str,
+        expected_bytes: Option<u64>,
+        require_disk_check: bool,
         mut progress: impl FnMut(Value),
     ) -> Result<Value, String> {
         let name = names::pull_name(input)?;
@@ -188,6 +198,14 @@ impl LocalAiService {
         let free = self
             .models_folder()
             .and_then(|f| detect::free_bytes(&f.path));
+        if require_disk_check {
+            if free.is_none() {
+                return Err("Could not check free space on the Ollama models drive. Check the folder in Settings › Usage.".into());
+            }
+            if expected_bytes.is_none_or(|size| size == 0) {
+                return Err("The download size is unknown. Choose another model or tag.".into());
+            }
+        }
         if let Some(need) = expected_bytes.filter(|n| *n > 0)
             && let Some(reason) = free.and_then(|free| room_for(need, free))
         {

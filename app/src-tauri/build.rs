@@ -49,6 +49,12 @@ const COMMANDS: &[&str] = &[
     "models_details",
     "models_loaded",
     "models_unload",
+    // S13: the model library, local tests, and explicit public catalog search.
+    "models_installed",
+    "models_delete",
+    "models_test",
+    "models_test_cancel",
+    "models_discover",
     "open_external",
     // S12b: app profiles, and theme and profile files (the dialogs open from Rust)
     "appearance_profiles",

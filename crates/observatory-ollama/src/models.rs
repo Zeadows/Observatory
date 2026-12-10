@@ -3,6 +3,7 @@
 
 use crate::client::OllamaClient;
 use crate::error::{ErrorKind, OllamaError, Result};
+use crate::http::CancelToken;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::time::Duration;
@@ -60,6 +61,7 @@ pub fn parse_parameters(text: &str) -> Map<String, Value> {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ModelSummary {
     pub name: String,
+    pub digest: Option<String>,
     pub size: Option<u64>,
     pub modified_at: Option<String>,
     pub family: Option<String>,
@@ -174,6 +176,7 @@ impl OllamaClient {
                 }
                 let details = m.get("details").unwrap_or(&Value::Null);
                 Some(ModelSummary {
+                    digest: s(m, "digest"),
                     size: u(m, "size"),
                     modified_at: s(m, "modified_at"),
                     family: s(details, "family"),
@@ -267,6 +270,18 @@ impl OllamaClient {
             "/api/generate",
             &json!({ "model": name, "keep_alive": 0 }),
             self.timeout,
+        )
+        .map(|_| ())
+    }
+
+    /// Removes an installed model from the local model store.
+    pub fn delete_model(&self, name: &str) -> Result<()> {
+        self.call(
+            "DELETE",
+            "/api/delete",
+            Some(&json!({ "model": name })),
+            self.timeout,
+            &CancelToken::new(),
         )
         .map(|_| ())
     }

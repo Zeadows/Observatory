@@ -1,0 +1,321 @@
+use crate::chat::service::check_model_name;
+use observatory_chats::{now_iso, write_atomic};
+use observatory_ollama::{
+    CancelToken, ChatRequestInput, ErrorKind, HistoryMessage, ModelSummary, OllamaClient,
+    build_chat_request,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+const TEST_VERSION: u32 = 1;
+const TEST_TIME: Duration = Duration::from_secs(60);
+const MAX_STORE: usize = 1024 * 1024;
+const MAX_RESULTS: usize = 1024;
+const STORE_ERROR: &str = "Could not read the saved model tests. Check the app data folder.";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TestResult {
+    tested_at: String,
+    tokens_per_second: Option<f64>,
+    gpu_bytes: Option<u64>,
+    loaded_bytes: Option<u64>,
+    tool: ToolResult,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum ToolResult {
+    Passed,
+    Failed,
+    Unsupported,
+    Unavailable,
+}
+
+#[derive(Deserialize, Serialize)]
+struct TestStore {
+    version: u32,
+    results: BTreeMap<String, TestResult>,
+}
+
+pub struct ModelLibrary {
+    client: OllamaClient,
+    test_file: PathBuf,
+    // Delete and test use the same slot, so a model cannot be removed during its test.
+    operation: Mutex<Option<CancelToken>>,
+}
+
+impl ModelLibrary {
+    pub fn new(client: OllamaClient, test_file: PathBuf) -> Self {
+        Self {
+            client,
+            test_file,
+            operation: Mutex::new(None),
+        }
+    }
+
+    fn models(&self) -> Result<Vec<ModelSummary>, observatory_ollama::OllamaError> {
+        self.client.list_models()
+    }
+
+    fn installed_model(&self, name: &str) -> Result<ModelSummary, String> {
+        check_model_name(name)?;
+        self.models()
+            .map_err(|e| e.message)?
+            .into_iter()
+            .find(|model| model.name == name)
+            .ok_or_else(|| "That local model is no longer installed. Refresh the list.".into())
+    }
+
+    fn read_tests(&self) -> Result<TestStore, String> {
+        let file = match File::open(&self.test_file) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(TestStore {
+                    version: TEST_VERSION,
+                    results: BTreeMap::new(),
+                });
+            }
+            Err(_) => return Err(STORE_ERROR.into()),
+        };
+        let mut bytes = Vec::new();
+        file.take((MAX_STORE + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| STORE_ERROR)?;
+        if bytes.len() > MAX_STORE {
+            return Err(STORE_ERROR.into());
+        }
+        let store: TestStore = serde_json::from_slice(&bytes).map_err(|_| STORE_ERROR)?;
+        if store.version != TEST_VERSION {
+            return Err("These model tests were saved in a different format.".into());
+        }
+        Ok(store)
+    }
+
+    pub fn installed(&self) -> Result<Value, String> {
+        let models = match self.models() {
+            Ok(models) => models,
+            Err(e) if e.kind == ErrorKind::NotRunning => {
+                return Ok(json!({"reachable": false, "models": []}));
+            }
+            Err(e) => return Err(e.message),
+        };
+        let tests = self.read_tests();
+        let rows: Vec<_> = models
+            .iter()
+            .map(|model| {
+                let test = tests
+                    .as_ref()
+                    .ok()
+                    .and_then(|store| store.results.get(model_key(model)?));
+                json!({
+                    "name": model.name,
+                    "sizeBytes": model.size,
+                    "quantization": model.quantization,
+                    "test": test,
+                })
+            })
+            .collect();
+        Ok(json!({"reachable": true, "models": rows, "testError": tests.err()}))
+    }
+
+    pub fn delete(&self, name: &str) -> Result<(), String> {
+        let slot = self
+            .operation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if slot.is_some() {
+            return Err(
+                "A model test is running. Wait for it to finish or cancel it first.".into(),
+            );
+        }
+        self.installed_model(name)?;
+        self.client.delete_model(name).map_err(|e| e.message)
+    }
+
+    pub fn cancel_test(&self) -> bool {
+        let slot = self
+            .operation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(cancel) = slot.as_ref() {
+            cancel.cancel();
+        }
+        slot.is_some()
+    }
+
+    pub fn test(&self, name: &str, started: impl FnOnce()) -> Result<Value, String> {
+        let cancel = CancelToken::new();
+        {
+            let mut slot = self
+                .operation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if slot.is_some() {
+                return Err("A model test is already running.".into());
+            }
+            *slot = Some(cancel.clone());
+        }
+        started();
+        let result = self.measure(name, &cancel);
+        let mut slot = self
+            .operation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let result = if cancel.is_cancelled() {
+            Ok(json!({"outcome": "cancelled"}))
+        } else {
+            result.and_then(|(key, result)| {
+                let saved = key.is_some();
+                if let Some(key) = key {
+                    self.save_test(key, &result)?;
+                }
+                Ok(json!({"outcome": "completed", "result": result, "saved": saved}))
+            })
+        };
+        *slot = None;
+        result
+    }
+
+    fn save_test(&self, key: String, result: &TestResult) -> Result<(), String> {
+        let mut store = self.read_tests()?;
+        store.results.insert(key, result.clone());
+        if store.results.len() > MAX_RESULTS
+            && let Some(oldest) = store
+                .results
+                .iter()
+                .min_by(|(_, a), (_, b)| a.tested_at.cmp(&b.tested_at))
+                .map(|(key, _)| key.clone())
+        {
+            store.results.remove(&oldest);
+        }
+        let bytes =
+            serde_json::to_vec_pretty(&store).map_err(|_| "Could not format the model test.")?;
+        write_atomic(&self.test_file, &bytes)
+            .map_err(|_| "Could not save the model test in the app data folder.".into())
+    }
+
+    fn measure(
+        &self,
+        name: &str,
+        cancel: &CancelToken,
+    ) -> Result<(Option<String>, TestResult), String> {
+        let deadline = Instant::now() + TEST_TIME;
+        let client = self.client.clone().with_timeout(Duration::from_secs(4));
+        check_model_name(name)?;
+        let model = client
+            .list_models()
+            .map_err(|e| e.message)?
+            .into_iter()
+            .find(|m| m.name == name)
+            .ok_or("That local model is no longer installed. Refresh the list.")?;
+        if cancel.is_cancelled() {
+            return Err("Model test cancelled.".into());
+        }
+        let details = client.model_details(name).map_err(|e| e.message)?;
+        let request = |prompt: &str, limit, tools| {
+            let mut request = build_chat_request(&ChatRequestInput {
+                model: name.into(),
+                history: vec![HistoryMessage {
+                    role: "user".into(),
+                    content: prompt.into(),
+                    ..Default::default()
+                }],
+                options: json!({"num_ctx": 2048, "num_predict": limit, "temperature": 0})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                supports_thinking: details.thinking,
+                tools,
+                ..Default::default()
+            });
+            request["keep_alive"] = json!("2m");
+            request
+        };
+        let (_, speed) = client
+            .chat_once(
+                request(
+                    "Write a numbered list of 30 common garden plants, one per line.",
+                    64,
+                    vec![],
+                ),
+                time_left(deadline)?,
+                cancel,
+            )
+            .map_err(|e| e.message)?;
+        let loaded = if cancel.is_cancelled() {
+            None
+        } else {
+            client
+                .clone()
+                .with_timeout(time_left(deadline)?.min(Duration::from_secs(4)))
+                .loaded_models()
+                .ok()
+                .and_then(|models| models.into_iter().find(|m| m.name == name))
+        };
+        let tool = if details.tools {
+            let schema = json!({"type":"function","function":{
+                "name":"record_colour",
+                "description":"Records a colour in the synthetic model test.",
+                "parameters":{"type":"object","properties":{"colour":{"type":"string"}},
+                    "required":["colour"],"additionalProperties":false}
+            }});
+            match time_left(deadline).ok().and_then(|left| {
+                client.chat_once(
+                    request("Call record_colour with colour set to blue. Use the tool exactly once.", 96, vec![schema]),
+                    left, cancel,
+                ).ok()
+            }) {
+                Some((reply, _)) => score_tool(&reply),
+                None => ToolResult::Unavailable,
+            }
+        } else {
+            ToolResult::Unsupported
+        };
+        Ok((
+            model_key(&model).map(str::to_owned),
+            TestResult {
+                tested_at: now_iso(),
+                tokens_per_second: speed.decode_tokens_per_sec,
+                gpu_bytes: loaded.as_ref().and_then(|m| m.size_vram),
+                loaded_bytes: loaded.and_then(|m| m.size.filter(|n| *n > 0)),
+                tool,
+            },
+        ))
+    }
+}
+
+fn model_key(model: &ModelSummary) -> Option<&str> {
+    model.digest.as_deref().filter(|digest| {
+        let hash = digest.strip_prefix("sha256:").unwrap_or(digest);
+        hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+fn time_left(deadline: Instant) -> Result<Duration, String> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| "The model test ran out of time. Try again when Ollama is idle.".into())
+}
+
+fn score_tool(reply: &Value) -> ToolResult {
+    let passed = reply["message"]["tool_calls"]
+        .as_array()
+        .is_some_and(|calls| {
+            calls.len() == 1
+                && calls[0]["function"]["name"] == "record_colour"
+                && calls[0]["function"]["arguments"] == json!({"colour":"blue"})
+        });
+    if passed {
+        ToolResult::Passed
+    } else {
+        ToolResult::Failed
+    }
+}

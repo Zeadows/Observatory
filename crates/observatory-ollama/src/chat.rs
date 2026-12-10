@@ -196,9 +196,9 @@ pub struct TurnStats {
 }
 
 impl TurnStats {
-    fn from_final(line: &Value) -> Self {
+    pub(crate) fn from_final(line: &Value) -> Self {
         let ns = |k: &str| line.get(k).and_then(Value::as_u64).filter(|n| *n > 0);
-        let ms = |k: &str| ns(k).map(|n| (n + 500_000) / 1_000_000);
+        let ms = |k: &str| ns(k).map(|n| n.saturating_add(500_000) / 1_000_000);
         let output_tokens = line.get("eval_count").and_then(Value::as_u64);
         let decode_tokens_per_sec = match (output_tokens, ns("eval_duration")) {
             (Some(tokens), Some(eval_ns)) if tokens > 0 => {

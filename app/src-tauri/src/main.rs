@@ -45,6 +45,7 @@ mod events;
 mod external;
 mod lifecycle;
 mod local_ai;
+mod models;
 /// S10: the pop-out Monitor window.
 mod monitor_window;
 mod paths;
@@ -206,6 +207,11 @@ fn main() {
             settings::bridge::models_details,
             settings::bridge::models_loaded,
             settings::bridge::models_unload,
+            models::bridge::models_installed,
+            models::bridge::models_delete,
+            models::bridge::models_test,
+            models::bridge::models_test_cancel,
+            models::bridge::models_discover,
             settings::bridge::open_external,
             // S12b: profiles, and theme and profile files
             settings::bridge::appearance_profiles,
@@ -440,6 +446,12 @@ fn main() {
                     });
                 }
                 app.manage(local_ai::bridge::LocalAiState::new(local_ai));
+                if let Some(paths) = &started_up.paths {
+                    app.manage(Arc::new(models::service::ModelLibrary::new(
+                        client.clone(),
+                        paths.model_tests.clone(),
+                    )));
+                }
                 // S8b: updates. The self-tests never check (their source refuses).
                 let update_emitter = handle.clone();
                 let source: Arc<dyn updates::service::Source> = if setup_env.is_some() {

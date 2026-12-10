@@ -79,6 +79,8 @@ pub struct AppPaths {
     pub downloads: PathBuf,
     /// H2: checkpoints of the files the model changed, so each change can be undone.
     pub checkpoints: PathBuf,
+    /// S13: measurements from local model tests, keyed by model digest.
+    pub model_tests: PathBuf,
 }
 
 impl AppPaths {
@@ -101,6 +103,7 @@ impl AppPaths {
             restore: data.join("restore"),
             downloads: data.join("downloads"),
             checkpoints: data.join("checkpoints"),
+            model_tests: data.join("model-tests.json"),
             data,
         }
     }
@@ -153,6 +156,7 @@ mod tests {
             &p.backups,
             &p.restore,
             &p.downloads,
+            &p.model_tests,
         ] {
             assert_eq!(path.parent(), Some(p.data.as_path()), "{}", path.display());
         }
