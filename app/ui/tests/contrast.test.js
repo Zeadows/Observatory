@@ -24,10 +24,18 @@ function block(source, selector) {
 }
 
 const DARK = block(TOKENS, ':root {');
-const LIGHT_SYSTEM = block(TOKENS, ':root:not([data-theme="dark"])');
+// S12b: "System" sets no data-theme, so the system's light block never mixes with a preset.
+const LIGHT_SYSTEM = block(TOKENS, ':root:not([data-theme])');
 const LIGHT_CHOSEN = block(TOKENS, ':root[data-theme="light"]');
-// The light theme overrides only colours; everything else comes from the dark block.
-const THEMES = { dark: DARK, light: { ...DARK, ...LIGHT_CHOSEN } };
+// S12b: the presets of Settings › Appearance; each must pass AA like dark and light.
+const PRESETS = ['midnight', 'high-contrast', 'warm'];
+const PRESET_BLOCKS = Object.fromEntries(PRESETS.map((p) => [p, block(TOKENS, `:root[data-theme="${p}"]`)]));
+// Every theme overrides only colours; everything else comes from the dark block.
+const THEMES = {
+  dark: DARK,
+  light: { ...DARK, ...LIGHT_CHOSEN },
+  ...Object.fromEntries(PRESETS.map((p) => [p, { ...DARK, ...PRESET_BLOCKS[p] }])),
+};
 
 /** [r, g, b, a] from #rrggbb or rgb(r g b / a); resolves var(--x). */
 function colour(theme, value) {
@@ -119,6 +127,13 @@ test('the contrast formula matches known WCAG values', () => {
 
 test('the light theme is the same whether chosen in Settings or followed from Windows', () => {
   assert.deepEqual(LIGHT_SYSTEM, LIGHT_CHOSEN);
+});
+
+test('every preset sets every colour the light theme sets, so no other theme shows through', () => {
+  const colours = Object.keys(LIGHT_CHOSEN).sort();
+  for (const p of PRESETS) assert.deepEqual(Object.keys(PRESET_BLOCKS[p]).sort(), colours, p);
+  // The presets the Rust core accepts are exactly these (settings/appearance.rs THEMES).
+  for (const p of PRESETS) assert.match(TOKENS, new RegExp(`:root\\[data-theme="${p}"\\]`));
 });
 
 test('focus is a solid outline, and Windows contrast themes and reduced motion are handled', () => {

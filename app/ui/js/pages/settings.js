@@ -23,6 +23,8 @@ import { pathButtons, openFolder } from '../settings/paths.js';
 import { buildSkillsTab } from '../settings/skillstab.js';
 import { buildDevTab } from '../settings/devtab.js';
 import { buildUiTab } from '../settings/uitab.js';
+import { buildAppearanceTab } from '../settings/appearancetab.js';
+import { buildProfilesTab } from '../settings/profilestab.js';
 import { buildAskCard } from '../settings/askcard.js';
 import { buildPermRulesCard } from '../settings/permrules.js';
 import { buildChatData } from '../settings/chatdata.js';
@@ -41,6 +43,9 @@ const TABS = [
   { id: 'general', label: 'General', icon: ['M4 7h9', 'M17 7h3', 'M4 17h3', 'M11 17h9', 'M15 5a2 2 0 1 1 0 4a2 2 0 1 1 0-4z', 'M9 15a2 2 0 1 1 0 4a2 2 0 1 1 0-4z'] },
   { id: 'model', label: 'Model', icon: ['M8 8h8v8H8Z', 'M10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3'] },
   { id: 'generation', label: 'Generation', icon: ['M4 17a8 8 0 1 1 16 0', 'M12 17l4-5', 'M12 17h.01'] },
+  // S12b: Appearance (settings/appearancetab.js) and Profiles (settings/profilestab.js)
+  { id: 'appearance', label: 'Appearance', icon: ['M12 3a9 9 0 1 0 0 18c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3 0-1.1.9-2 2-2h2.4A4.6 4.6 0 0 0 22 9.8C22 5.9 17.5 3 12 3Z', 'M7.5 11.5h.01', 'M10 7.5h.01', 'M15 7.5h.01'] },
+  { id: 'profiles', label: 'Profiles', icon: ['M4 6h16', 'M4 12h16', 'M4 18h10', 'M18 16l2 2-2 2'] },
   { id: 'interface', label: 'Interface', icon: ['M3 5h18v12H3z', 'M8 21h8', 'M12 17v4'] },
   // 2d-3/4: settings/skillstab.js and settings/devtab.js
   { id: 'skills', label: 'Skills', icon: ['M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5Z', 'M4 20.5A2.5 2.5 0 0 1 6.5 18H20v3H6.5A2.5 2.5 0 0 1 4 20.5Z'] },
@@ -77,7 +82,9 @@ function fillSelect(select, names, { label = (n) => n, missing = null, empty = '
  * Starts the Settings page. `settings` is the shared store (settings/store.js). Returns
  * { setActive(bool), actions } for the shell.
  */
-export function startSettings(settings, { localAi = null, openSetup = () => {}, updates = null, monitorWindow = null } = {}) {
+export function startSettings(settings, {
+  localAi = null, openSetup = () => {}, updates = null, monitorWindow = null, appearance = null, openEditMode = () => {},
+} = {}) {
   const api = settings.api;
   // .page: the shell also writes data-page on .content, which comes first in the document.
   const page = $('.page[data-page="settings"]');
@@ -169,6 +176,11 @@ export function startSettings(settings, { localAi = null, openSetup = () => {}, 
     then?.();
   };
   const uiTab = buildUiTab(panels.get('interface'), settings, { openTab, monitorWindow });
+  // S12b: Appearance and Profiles (only when the appearance runtime started).
+  const appearanceTab = appearance
+    ? buildAppearanceTab(panels.get('appearance'), settings, { appearance, openEditMode, openTab })
+    : null;
+  const profilesTab = buildProfilesTab(panels.get('profiles'), settings, { openTab });
 
   // ---- General: custom instructions ------------------------------------------------------
   const general = panels.get('general');
@@ -771,6 +783,8 @@ export function startSettings(settings, { localAi = null, openSetup = () => {}, 
     promptEl.disabled = !s;
     syncPrompt();
     uiTab.sync();
+    appearanceTab?.sync();
+    profilesTab.sync();
     localAiCard?.sync();
     updatesCard?.sync();
     askCard.sync();
@@ -853,7 +867,13 @@ export function startSettings(settings, { localAi = null, openSetup = () => {}, 
       { id: 'theme:system', label: 'Theme: follow Windows', hint: 'Light or dark, as Windows is set', run: setTheme('system') },
       { id: 'theme:dark', label: 'Theme: dark', hint: 'Use the dark theme', run: setTheme('dark') },
       { id: 'theme:light', label: 'Theme: light', hint: 'Use the light theme', run: setTheme('light') },
+      // S12b: the presets
+      { id: 'theme:midnight', label: 'Theme: midnight', hint: 'A deep blue dark theme', run: setTheme('midnight') },
+      { id: 'theme:high-contrast', label: 'Theme: high contrast', hint: 'Black, white and yellow', run: setTheme('high-contrast') },
+      { id: 'theme:warm', label: 'Theme: warm', hint: 'A light, paper-coloured theme', run: setTheme('warm') },
       ...uiTab.actions,
+      ...(appearanceTab?.actions ?? []),
+      ...profilesTab.actions,
       ...(localAiCard?.rows ?? []).map((r) => ({
         id: `settings:${r.id}`, label: `Settings: ${r.label.charAt(0).toLowerCase()}${r.label.slice(1)}`, hint: r.hint,
         route: 'settings', run: go(r.id === 'backup-reminder' ? 'data' : 'general', r.focus),

@@ -1495,3 +1495,82 @@ was already in Cargo.lock).
   (`observatory.sidebar.folded`), not a setting.
 - Areas carry `data-area`; `js/appearance.js` `AREA_TOKENS` lists the design tokens each area
   uses (for S12b). New shell styles use tokens only.
+
+## Stage S12b: personalisation (added 2026-12-10)
+
+Rust: `app/src-tauri/src/settings/appearance.rs` (rules, profiles, files; tests in
+`appearance_tests.rs`), `settings/service.rs`, `settings/bridge.rs`, `data/picker.rs`
+(`pick_file`), `lifecycle/mod.rs` (safe mode), `crates/observatory-chats/src/settings.rs`.
+Page: `js/settings/appearancefmt.js`, `appearanceapply.js`, `appearancetab.js`,
+`profilestab.js`, `js/editmode.js`, `js/editmodefmt.js`, `css/tokens.css` (presets).
+No new crates, no new JS libraries, no new capability or plugin permission for the page (the
+file dialogs open in Rust through the existing `tauri-plugin-dialog`, as the folder pickers do).
+The Rust checks are the source of truth; the page's checks only give early feedback.
+
+### Commands (added; `default.json` `allow-…` for each, main window only)
+
+- `appearance_profiles()` → `{ builtIn: [{ id, name, description, tip, settings, builtIn: true }] }`.
+  Built-ins: `standard`, `beginner`, `coder`, `writer`, `low-power`. `tip` is advice a
+  profile can't set itself (Low power: use a small model).
+- `appearance_profile_preview(profile)` → `{ name, tip, changes: [{ key, label, from, to }], undo }`.
+  `profile` is `{ builtIn: "<id>" }` or a saved profile `{ name, description, settings }`
+  (checked as an import is). Nothing is saved.
+- `appearance_profile_apply(profile)` → `{ settings, changes, undo }`. Saves only what changes,
+  through `settings_save`'s own checks. `undo` is a partial `settings_save` that puts back
+  exactly what it changed (one step).
+- `appearance_export(kind, item)`: `kind` `"theme"` | `"profile"`. Rust opens the folder dialog
+  (purpose Export, the chosen-folder checks), writes `<name>-<date>.observatory-<kind>.json`,
+  never overwriting (adds `-2`, `-3`, …). → `{ cancelled: true }` or `{ path, folder, name }`.
+- `appearance_import(kind)`: Rust opens a file dialog (filter `*.json`), reads the chosen file
+  (no links, size cap: theme 32 KB, profile 64 KB) and checks it. Nothing is saved: the page
+  shows it and saves through `settings_save` after you confirm. → `{ cancelled: true }` or
+  `{ kind, item, warnings }` (`warnings`: readability lines for a theme; they never block).
+
+### Files
+
+`{ "observatory": "theme" | "profile", "version": 1, ...item }`. Theme item:
+`{ name, base, tokens }`; profile item: `{ name, description, settings }`. Unknown keys are
+refused; names are plain text, at most 60 characters, unique (case-insensitive), and a profile
+can't take a built-in's name.
+
+### Settings keys (added / changed)
+
+- `theme`: now `"system"` | `"dark"` | `"light"` | `"midnight"` | `"high-contrast"` | `"warm"`
+  (presets in `tokens.css`, each AA, all in `contrast.test.js`). Windows' contrast themes still
+  win (`forced-colors`).
+- `interface` choices (added): `fontFamily` (`default`, `system`, `arial`, `verdana`,
+  `tahoma`, `georgia`, `mono`), `lineSpacing` (`compact`, `default`, `relaxed`),
+  `sidebarSide` (`left`, `right`), `sidebarStart` (`remember`, `open`, `folded`), `statusChip`
+  (`right`, `left`), `stripPlace` (`top`, `bottom`), `motion` (`system`, `reduced`).
+  Switches (added, default `true`): `chipAttach`, `chipThinking`, `chipContext`, `chipModel`,
+  `chipSideChat`. The permission chip can't be hidden.
+- `appearance` (added): `{ tokens, themeName, customCss, customCssOn, themes, profiles }`,
+  cleaned on every read (a bad part falls back to its default) and merged on save.
+  - `tokens`: only the names in `appearance.rs` `TOKENS` (= `js/appearance.js` `TOKEN_SPECS`,
+    pinned by a test); colours only `#rgb`, `#rrggbb` or `rgb(r, g, b)`; sizes are numbers of
+    px inside each token's bounds. Never `url(`, `var(` or any expression.
+  - `customCss`: at most 64 KB; refused if it holds `@import`, `url(`, `image(`,
+    `image-set(`, `src(`, `expression(`, `-moz-binding`, `behavior` or `@namespace` (checked
+    after CSS escapes and comments are undone). Clearing it turns `customCssOn` off.
+  - `themes`, `profiles`: at most 24 each. A profile's `settings` holds only `theme`,
+    `showReasoning`, `interface` and `appearance.tokens`; `mode`, `allowedFolders`,
+    `maxLookups`, `askBeforeLookup`, `localAi`, `updates`, `model` and `systemPrompt` are
+    refused (profiles never touch permissions, Developer mode, the model or your instructions).
+
+### Start-up
+
+- `startup_status.safe_mode` (added): `true` when Shift was held as Observatory started
+  (Windows, `GetAsyncKeyState(VK_SHIFT)`) or it was started with `--safe-mode` (any
+  platform). The page then applies neither custom colours nor custom CSS and shows a banner
+  ("Turn custom CSS off" saves `customCssOn: false`; "Keep for this session").
+
+### UI rules (added)
+
+- Custom CSS goes on the page only as a constructed stylesheet (`new CSSStyleSheet()`,
+  `replaceSync`, `document.adoptedStyleSheets`); the CSP stays `style-src 'self'` with no
+  `'unsafe-inline'`. A `<style>` element would be blocked; the constructed sheet also drops any
+  `@import` itself. Custom tokens go through `document.documentElement.style.setProperty`.
+- Never innerHTML; every name and file value is set as text.
+- Data attributes on `<html>`: `data-font`, `data-line-spacing`, `data-motion`,
+  `data-sidebar-side`, `data-status-chip`, `data-strip-place`, `data-chips-hidden`.
+  `observatory.sidebar.start` in `localStorage` mirrors `sidebarStart` for the first paint.

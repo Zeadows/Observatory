@@ -120,6 +120,9 @@ pub struct StartupStatus {
     pub first_run: bool,
     /// S9: `windows`, `linux` or `macos` (`diag::bridge::PLATFORM`), filled in when the page asks.
     pub platform: &'static str,
+    /// S12b: Shift was held while Observatory started (or it was started with `--safe-mode`):
+    /// the page leaves custom CSS and the custom theme off for this session.
+    pub safe_mode: bool,
 }
 
 /// S8a: a first run has no settings file and no chat files yet. An unreadable chats folder
@@ -393,13 +396,24 @@ impl Services {
                     audit,
                     trash,
                 },
-                picker,
+                Arc::clone(&picker),
                 Arc::clone(&chosen),
             )
             .with_logger(Arc::clone(logger))
             .with_permissions(service.permissions()),
         );
-        let settings_state = SettingsState::new(Arc::clone(&settings), client.clone());
+        // S12b: theme and profile files use the same dialogs and folder rules as exports.
+        let settings_state = SettingsState::with_files(
+            Arc::clone(&settings),
+            client.clone(),
+            crate::settings::appearance::Files {
+                picker,
+                chosen: Arc::clone(&chosen),
+                data: paths.data.clone(),
+                exports: paths.exports.clone(),
+                backups: paths.backups.clone(),
+            },
+        );
         let side = SideChatState::open(
             &paths.data,
             Arc::clone(&settings),

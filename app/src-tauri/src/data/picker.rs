@@ -41,6 +41,18 @@ impl Purpose {
 /// Asks the owner for a folder. `None` when they cancelled.
 pub trait FolderPicker: Send + Sync {
     fn pick(&self, purpose: Purpose, title: &str, start: Option<&Path>) -> Option<PathBuf>;
+
+    /// S12b: asks for one file to open (a theme or profile to import), showing files with one
+    /// of `extensions`. `None` when cancelled; a picker that can't show one always cancels.
+    /// The caller checks the file (`settings::appearance::read_chosen_file`).
+    fn pick_file(
+        &self,
+        _title: &str,
+        _extensions: &[&str],
+        _start: Option<&Path>,
+    ) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// The system folder dialog (tauri-plugin-dialog, Rust side only), over the main window.
@@ -68,6 +80,24 @@ impl<R: tauri::Runtime> FolderPicker for NativePicker<R> {
         }
         // Commands run on a blocking thread (bridge_util), never the main one.
         dialog.blocking_pick_folder()?.into_path().ok()
+    }
+
+    fn pick_file(&self, title: &str, extensions: &[&str], start: Option<&Path>) -> Option<PathBuf> {
+        use tauri::Manager;
+        use tauri_plugin_dialog::DialogExt;
+        let mut dialog = self
+            .app
+            .dialog()
+            .file()
+            .set_title(title)
+            .add_filter("Observatory files", extensions);
+        if let Some(dir) = start.filter(|d| d.is_dir()) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(window) = self.app.get_webview_window("main") {
+            dialog = dialog.set_parent(&window);
+        }
+        dialog.blocking_pick_file()?.into_path().ok()
     }
 }
 
@@ -99,6 +129,15 @@ impl FolderPicker for FixedPicker {
             .unwrap_or_else(PoisonError::into_inner)
             .pop_front()
             .flatten()
+    }
+
+    fn pick_file(
+        &self,
+        _title: &str,
+        _extensions: &[&str],
+        _start: Option<&Path>,
+    ) -> Option<PathBuf> {
+        self.pick(Purpose::Restore, "", None)
     }
 }
 

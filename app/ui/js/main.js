@@ -34,6 +34,8 @@ import { createLoadedSource } from './pages/loadedsource.js';
 import { generationSpeed } from './genspeed.js';
 import { interfaceOf } from './settings/interfacefmt.js';
 import { toast } from './chat/dialog.js';
+import { createAppearance } from './settings/appearanceapply.js';
+import { createEditMode } from './editmode.js';
 
 /** The pop-out Monitor window's label (monitor_window::LABEL in Rust). */
 const POPOUT_LABEL = 'monitor';
@@ -176,6 +178,21 @@ async function start() {
   // down. Loading the settings never throws (a failure is shown on the Settings page).
   const settings = createSettings(settingsApi(tauri));
   settings.onChange((s) => { if (s) applyInterface(s); });
+  // S12b: the custom theme and custom CSS (settings/appearanceapply.js), and the "Edit
+  // appearance" mode. Safe mode (Shift held at start, or --safe-mode) keeps both off.
+  let appearance = null;
+  let editMode = null;
+  try {
+    appearance = createAppearance({ settings, safeMode: status?.safe_mode === true, toast });
+    editMode = createEditMode({ settings, appearance, navigate });
+    addActions([{
+      id: 'appearance:edit', label: 'Edit appearance', hint: 'Click any part of the window to change its colours and sizes',
+      icon: ['M12 3a9 9 0 1 0 0 18c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3 0-1.1.9-2 2-2h2.4A4.6 4.6 0 0 0 22 9.8C22 5.9 17.5 3 12 3Z'],
+      run: () => editMode.enter(),
+    }]);
+  } catch (err) {
+    showError(`Your custom appearance could not be applied, so Observatory uses its normal look. ${plainError(err)}`);
+  }
   const loaded = settings.load();
   // S8a: the Local AI control (top bar, Settings, setup) and the setup itself.
   let setup = null;
@@ -257,7 +274,9 @@ async function start() {
     showError(PAGE_FAILED('Chat', err), { reload: true });
   }
   try {
-    const page = startSettings(settings, { localAi, openSetup, updates, monitorWindow });
+    const page = startSettings(settings, {
+      localAi, openSetup, updates, monitorWindow, appearance, openEditMode: () => editMode?.enter(),
+    });
     registerPage('settings', page);
     addActions(page.actions);
   } catch (err) {

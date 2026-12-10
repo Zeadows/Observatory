@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-appearance-profiles"
+description = "Enables the appearance_profiles command without any pre-configured scope."
+commands.allow = ["appearance_profiles"]
+
+[[permission]]
+identifier = "deny-appearance-profiles"
+description = "Denies the appearance_profiles command without any pre-configured scope."
+commands.deny = ["appearance_profiles"]

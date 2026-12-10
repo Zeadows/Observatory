@@ -50,6 +50,12 @@ const COMMANDS: &[&str] = &[
     "models_loaded",
     "models_unload",
     "open_external",
+    // S12b: app profiles, and theme and profile files (the dialogs open from Rust)
+    "appearance_profiles",
+    "appearance_profile_preview",
+    "appearance_profile_apply",
+    "appearance_export",
+    "appearance_import",
     "upload_add",
     "upload_text",
     "upload_image",

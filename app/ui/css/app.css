@@ -3,7 +3,7 @@ html, body { height: 100%; margin: 0; }
 body {
   background: var(--bg);
   color: var(--text);
-  font: var(--t-md)/1.55 var(--font);
+  font: var(--t-md)/var(--lh) var(--font);
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
 }

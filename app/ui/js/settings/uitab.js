@@ -1,13 +1,13 @@
-// Settings › Interface: theme, text size, density, send key, the default mode, showing the
-// model's reasoning, the key hint under the message box, the Monitor strip and the pop-out
-// Monitor (S10), and the keyboard shortcuts. Every
+// Settings › Interface: the send key, the default mode, showing the model's reasoning, the key
+// hint under the message box, the Monitor strip and the pop-out Monitor (S10), and the keyboard
+// shortcuts. (S12b: the theme, text size, density and chat width are in Settings › Appearance,
+// settings/appearancetab.js.) Every
 // row says its default and has its own Reset. Built once; `sync()` only writes what changed.
 
 import { el, setText } from '../dom.js';
 import { button, card, row, toggle } from './ui.js';
 import { resetLine } from './resetrow.js';
-import { THEMES, themeOf } from './prefs.js';
-import { TEXT_SIZES, DENSITIES, SIDE_CHAT, CHAT_WIDTHS, interfaceOf, INTERFACE_DEFAULTS, choiceLabel } from './interfacefmt.js';
+import { SIDE_CHAT, interfaceOf, INTERFACE_DEFAULTS, choiceLabel } from './interfacefmt.js';
 import { renderShortcuts } from '../shortcuts.js';
 import { toast } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
@@ -16,7 +16,7 @@ const SEND_CHOICES = [['enter', 'Enter'], ['ctrl-enter', 'Ctrl+Enter']];
 const MODES = [['chat', 'Chat'], ['developer', 'Developer']];
 
 /** A radio group of buttons (arrow keys move and pick). Returns { el, buttons, sync(value, disabled) }. */
-function segmented(label, choices, onPick) {
+export function segmented(label, choices, onPick) {
   const group = el('div', 'segmented');
   group.setAttribute('role', 'radiogroup');
   group.setAttribute('aria-label', label);
@@ -87,49 +87,11 @@ export function buildUiTab(panel, settings, { openTab, monitorWindow = null }) {
     return r;
   }
 
-  // ---- appearance --------------------------------------------------------------------------
-  const look = card(panel, 'Appearance');
-  const theme = segmented('Theme', THEMES, (v) => (themeOf(current()) === v ? null : save({ theme: v })));
-  settingRow(look, {
-    id: 'theme', label: 'Theme', help: 'System follows your Windows light or dark setting.', hint: 'Light, dark, or as Windows is set',
-    defaultText: 'System', control: theme.el, focus: () => theme.buttons.find((b) => b.tabIndex === 0)?.focus(),
-    isDefault: (s) => themeOf(s) === 'system', reset: () => save({ theme: 'system' }),
-    sync: (s) => theme.sync(themeOf(s), !s),
-  });
-
-  const size = segmented('Text size', TEXT_SIZES, (v) => (interfaceOf(current()).textSize === v ? null : saveUi({ textSize: v })));
-  settingRow(look, {
-    id: 'text-size', label: 'Text size', help: 'Makes all text in Observatory smaller or larger. Default grows a little by itself on large windows.', hint: 'Small, default, large or larger text',
-    defaultText: choiceLabel(TEXT_SIZES, INTERFACE_DEFAULTS.textSize), control: size.el,
-    focus: () => size.buttons.find((b) => b.tabIndex === 0)?.focus(),
-    isDefault: (s) => interfaceOf(s).textSize === INTERFACE_DEFAULTS.textSize,
-    reset: () => saveUi({ textSize: INTERFACE_DEFAULTS.textSize }),
-    sync: (s) => size.sync(interfaceOf(s).textSize, !s),
-  });
-
-  const density = segmented('Density', DENSITIES, (v) => (interfaceOf(current()).density === v ? null : saveUi({ density: v })));
-  settingRow(look, {
-    id: 'density', label: 'Density', help: 'Compact uses less space between things, so more fits on screen.', hint: 'Comfortable or compact spacing',
-    defaultText: choiceLabel(DENSITIES, INTERFACE_DEFAULTS.density), control: density.el,
-    focus: () => density.buttons.find((b) => b.tabIndex === 0)?.focus(),
-    isDefault: (s) => interfaceOf(s).density === INTERFACE_DEFAULTS.density,
-    reset: () => saveUi({ density: INTERFACE_DEFAULTS.density }),
-    sync: (s) => density.sync(interfaceOf(s).density, !s),
-  });
+  // S12b: the theme, text size, density and chat width moved to Settings › Appearance
+  // (settings/appearancetab.js), with the other choices of how Observatory looks.
 
   // ---- chatting ----------------------------------------------------------------------------
   const chatCard = card(panel, 'Chat');
-  // S12a: how wide the conversation may grow on a wide window.
-  const width = segmented('Chat width', CHAT_WIDTHS, (v) => (interfaceOf(current()).chatWidth === v ? null : saveUi({ chatWidth: v })));
-  settingRow(chatCard, {
-    id: 'chat-width', label: 'Chat width',
-    help: 'Comfortable keeps lines short enough to read easily. Wide uses more of a large window; Full uses all of it.',
-    hint: 'Comfortable, wide or full-width conversation', defaultText: choiceLabel(CHAT_WIDTHS, INTERFACE_DEFAULTS.chatWidth), control: width.el,
-    focus: () => width.buttons.find((b) => b.tabIndex === 0)?.focus(),
-    isDefault: (s) => interfaceOf(s).chatWidth === INTERFACE_DEFAULTS.chatWidth,
-    reset: () => saveUi({ chatWidth: INTERFACE_DEFAULTS.chatWidth }),
-    sync: (s) => width.sync(interfaceOf(s).chatWidth, !s),
-  });
   const sendKey = segmented('Send key', SEND_CHOICES, (v) => (interfaceOf(current()).sendKey === v ? null : saveUi({ sendKey: v })));
   const sendRow = settingRow(chatCard, {
     id: 'send-key', label: 'Send key', help: '', hint: 'Enter or Ctrl+Enter sends a message',

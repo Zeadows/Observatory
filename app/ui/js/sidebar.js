@@ -11,6 +11,16 @@ import { svgIcon } from './icons.js';
 /** Below this window width the sidebar starts folded and opens over the page. Matches shell.css. */
 export const FOLD_MEDIA = '(max-width: 960px)';
 export const FOLD_KEY = 'observatory.sidebar.folded';
+/** S12b: Settings › Appearance › "Sidebar when Observatory starts" (remember | open | folded),
+ *  cached here by settings/interface.js so the first frame is right. */
+export const SIDEBAR_START_KEY = 'observatory.sidebar.start';
+
+/** S12b: whether the sidebar starts folded: the start choice, else the remembered fold. */
+export function startFolded(start, remembered) {
+  if (start === 'open') return false;
+  if (start === 'folded') return true;
+  return Boolean(remembered);
+}
 
 /**
  * What the sidebar looks like: `{ mode: 'open' | 'folded' | 'overlay', expanded }`, from the
@@ -28,7 +38,7 @@ export function toggleLabel(expanded) {
 }
 
 function recall(storage) {
-  try { return storage?.getItem(FOLD_KEY) === '1'; } catch { return false; }
+  try { return startFolded(storage?.getItem(SIDEBAR_START_KEY), storage?.getItem(FOLD_KEY) === '1'); } catch { return false; }
 }
 function remember(storage, folded) {
   try { storage?.setItem(FOLD_KEY, folded ? '1' : '0'); } catch { /* a convenience only */ }
