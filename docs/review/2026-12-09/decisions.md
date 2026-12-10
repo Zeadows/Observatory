@@ -196,3 +196,13 @@ apart.
     larger default text on wide screens, side chat closed by default, a centred new-chat
     screen, and a quieter look. A "Monitor keeps running when Observatory closes" tray mode
     comes later.
+  - Personalisation (owner, 2026-12-10): part of the UI stage. Settings › Appearance with live
+    preview: theme presets and per-colour editing with a readability (contrast) warning, theme
+    export/import, font, text size, spacing and density, bounded layout choices (sidebar side
+    and folding, chat width, composer chips, status chip place, Monitor strip place), and an
+    off-by-default custom CSS box with a Shift-at-start safe mode. Every item has a default and a
+    reset. No free drag-and-drop layout editor (fragile, hurts keyboard and screen-reader use).
+  - Dependencies (owner, 2026-12-10): **Prism 1.30.0** (MIT) for code colouring, added to S11,
+    used only through `Prism.tokenize` (no HTML output, no plugins). **Mermaid** not now: 12.4.1
+    is about 131 MB unpacked (the shipped bundle is several MB) and renders SVG markup, so it is
+    deferred until diagram replies are common.
