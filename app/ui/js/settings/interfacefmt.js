@@ -24,7 +24,12 @@ export const SIDE_CHAT = [
   ['closed', 'Closed'],
 ];
 
-export const INTERFACE_DEFAULTS = { textSize: 'default', density: 'comfortable', sendKey: 'enter', composerHint: true, sideChat: 'remember', monitorStrip: false };
+// S10: `monitorStrip` (the Monitor strip on the Chat page), off by default.
+// S11: `renderMaths` (KaTeX) and `colourCode` (Prism) in replies; both on by default.
+export const INTERFACE_DEFAULTS = {
+  textSize: 'default', density: 'comfortable', sendKey: 'enter', composerHint: true, sideChat: 'remember',
+  monitorStrip: false, renderMaths: true, colourCode: true,
+};
 
 const pick = (v, choices, fallback) => (choices.some(([k]) => k === v) ? v : fallback);
 
@@ -39,6 +44,8 @@ export function interfaceOf(settings) {
     sideChat: pick(i.sideChat, SIDE_CHAT, INTERFACE_DEFAULTS.sideChat),
     // S10: the Monitor strip on the Chat page (off unless saved as true).
     monitorStrip: i.monitorStrip === true,
+    renderMaths: typeof i.renderMaths === 'boolean' ? i.renderMaths : INTERFACE_DEFAULTS.renderMaths,
+    colourCode: typeof i.colourCode === 'boolean' ? i.colourCode : INTERFACE_DEFAULTS.colourCode,
   };
 }
 

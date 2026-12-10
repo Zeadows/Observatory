@@ -44,6 +44,7 @@ import { startReplyActions } from '../chat/replyactions.js';
 import { chatCommands } from '../chat/commands.js';
 import { $ } from '../dom.js';
 import { interfaceOf } from '../settings/interfacefmt.js';
+import { refreshRichText } from '../chat/richtext.js';
 
 const MAX_CACHED_VIEWS = 12;
 // The conversation's own width (not the window's: the chat list and the side chat take room):
@@ -170,7 +171,11 @@ export function startChat(tauri, settings) {
   function renderStage() {
     const empty = !state.current || state.current.isEmpty;
     const want = empty ? ctx.emptyState() : state.current.el;
-    if (scrollEl.firstElementChild !== want) scrollEl.replaceChildren(want);
+    if (scrollEl.firstElementChild !== want) {
+      scrollEl.replaceChildren(want);
+      // S11: a chat shown again catches up with a "Render maths" or "Colour code" change.
+      if (!empty) refreshRichText(want);
+    }
     scrollEl.classList.toggle('is-empty', empty);
   }
 

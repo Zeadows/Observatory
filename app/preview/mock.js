@@ -32,6 +32,9 @@
 //   'reasoning'  Settings has "Show reasoning" on (off by default, as in LOCAL)
 //   'thinkon'  thinking is switched on for qwen3:8b
 //   'linkmenu' with 'open': right-click the first link in a reply
+//   'maths'    S11: the newest chat's reply has inline and display maths, a Rust and a Python
+//              block, a broken formula and prices (use with 'open'); 'nomaths' / 'nocolour'
+//              switch "Render maths" / "Colour code" off
 //
 // Attachments (2d-2; shapes from the 2d-2 section of the contract):
 //   'files'    the newest chat has a question with an image, a PDF and a text file attached
@@ -261,6 +264,8 @@
       composerHint: !has('nohint'),
       sideChat: 'remember',
       monitorStrip: has('strip'), // S10
+      renderMaths: !has('nomaths'), // S11
+      colourCode: !has('nocolour'),
     },
     // S8a
     localAi: { startOnOpen: false, stopOnClose: true, allowUnsigned: false },
@@ -537,6 +542,24 @@
     ]));
     add(chat('Sourdough starter schedule', 5 * DAY, [user('Plan a sourdough starter schedule', now - 5 * DAY)]));
     add(chat('Rust lifetimes and the borrow checker, with a very long title that has to be cut', 12 * DAY, [user('Lifetimes?', now - 12 * DAY)]));
+    if (has('maths')) {
+      add(chat('Maths and code', 60e3, [
+        user('Summarise the attack chain, then show the maths and two snippets.', now - 2 * 60e3),
+        reply(String.raw`Console leak $\rightarrow$ Decompilation $\rightarrow$ Key recovery. The inline form \(e^{i\pi} + 1 = 0\) sits in the text; prices such as $5 and $10 stay as they are, and so does ` + '`$HOME`' + String.raw` in code.
+
+The quadratic formula:
+
+$$
+x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}
+$$
+
+A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
+
+` + '```rust\n/// Sums the squares.\nfn main() {\n    let total: u32 = (1..=3).map(|x| x * x).sum();\n    println!("{total}"); // 14\n}\n```\n\n'
+          + '```python\ndef mean(xs: list[float]) -> float:\n    """The average."""\n    return sum(xs) / len(xs) if xs else 0.0\n\nprint(mean([1, 2, 3]))  # 2.0\n```',
+        now - 60e3, { stats: STATS(120, 2400) }),
+      ]));
+    }
     if (has('htmlprev')) {
       add(chat('A landing page for the bakery', 5 * 60e3, [
         user('Make a simple landing page for a bakery called Crumb & Co.', now - 6 * 60e3),

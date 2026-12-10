@@ -126,10 +126,16 @@ test('the frame gets a fully empty sandbox before its address, and only the core
 
 test('no app code relaxes a sandbox, listens for frame messages or posts any (the self-test probe aside)', () => {
   const selftestOnly = new Set(['selftest-preview.js', 'selftest-worker.js']);
+  // S11: Prism's dedicated worker and the one place that talks to it (checked below).
+  const prismWorker = new Set(['prismworker.js', 'richtext.js']);
   for (const p of walk(join(ui, 'js'))) {
     const src = readFileSync(p, 'utf8');
     const name = p.split(/[\\/]/).pop();
     if (selftestOnly.has(name)) continue;
+    if (prismWorker.has(name)) {
+      assert.doesNotMatch(src, /allow-|addEventListener\(\s*['"]message['"]|iframe|window\.(parent|top|opener)/, p);
+      continue;
+    }
     assert.doesNotMatch(src, /allow-(scripts|same-origin|forms|popups|top-navigation|modals|downloads)/, p);
     assert.doesNotMatch(src, /addEventListener\(\s*['"]message['"]|onmessage\s*=(?!\s*onEvent;)/, p); // a Tauri Channel's handler is not a frame message
     assert.doesNotMatch(src, /postMessage\(/, p);
@@ -146,6 +152,18 @@ test('no app code relaxes a sandbox, listens for frame messages or posts any (th
   assert.match(wk, /^self\.onmessage = /m);
   assert.equal(wk.match(/postMessage\(/g)?.length, 1);
   assert.match(wk, /^ {2}self\.postMessage\(r\);$/m);
+  // S11: the page only posts to its own Prism worker (`w`, made by `new Worker(PRISM_WORKER)`)
+  // and hears only it; the worker says it is ready once and answers each block once.
+  const rt = read('js/chat/richtext.js');
+  assert.deepEqual(rt.match(/\w+(?:\?)?\.postMessage\(/g), ['w.postMessage(']);
+  assert.deepEqual(rt.match(/\w+\.onmessage\s*=/g), Array(4).fill('w.onmessage ='));
+  assert.deepEqual(rt.match(/new Worker\([^)]*\)/g), ['new Worker(PRISM_WORKER)']);
+  const pw = read('js/chat/prismworker.js');
+  assert.equal(pw.match(/onmessage\s*=/g)?.length, 1);
+  assert.match(pw, /^self\.onmessage = /m);
+  assert.equal(pw.match(/postMessage\(/g)?.length, 2);
+  assert.match(pw, /^self\.postMessage\(\{ ready: true \}\);$/m);
+  assert.match(pw, /^ {2}self\.postMessage\(\{ tokens \}\);$/m);
 });
 
 test('the sanitiser never puts the model\'s code into the live app page', () => {

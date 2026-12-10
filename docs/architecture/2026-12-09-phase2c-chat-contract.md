@@ -424,8 +424,9 @@ page can show the card again.
 
 - `askBeforeLookup: bool` (default `false`).
 - `interface: { textSize: "small"|"default"|"large"|"larger", density: "comfortable"|"compact",
-  sendKey: "enter"|"ctrl-enter", composerHint: bool }` (defaults `default`, `comfortable`,
-  `enter`, `true`). `settings_save` takes a partial `interface` and merges it.
+  sendKey: "enter"|"ctrl-enter", composerHint: bool, renderMaths: bool, colourCode: bool }`
+  (defaults `default`, `comfortable`, `enter`, `true`, `true`, `true`; the last two are S11).
+  `settings_save` takes a partial `interface` and merges it.
 - Both are returned by `settings_get` and every save. An import from LOCAL never touches them.
 - S1b: `modelsFolder: string` and `localDataFolder: string` (default `""`, meaning Ollama's
   default models folder and LOCAL's default data folder). Always returned; `settings_save`

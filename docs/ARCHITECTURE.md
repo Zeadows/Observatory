@@ -69,6 +69,9 @@ also logs every error with the command's name.
   app's own commands plus core events: no shell, filesystem, HTTP or dialog permission.
 - Links in replies open in the default browser only after `external.rs` checks them.
 - The preview of an HTML reply runs in a separate, locked-down frame (`preview/`).
+- Maths in replies is drawn by vendored KaTeX (`vendor/katex/`, loaded on first use) and fenced
+  code is coloured by vendored Prism running in a worker (`js/chat/prismworker.js`); the page
+  builds both as DOM nodes, never HTML strings (`js/chat/richtext.js`).
 - `app/preview/bundle.py` with `app/preview/mock.js` turns the page into one HTML file with a
   fake bridge, for looking at screens without the app.
 

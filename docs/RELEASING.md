@@ -113,16 +113,19 @@ with `(Get-FileHash .\Observatory_<version>_x64-setup.exe -Algorithm SHA256).Has
 powershell -ExecutionPolicy Bypass -File scripts\update-third-party.ps1
 ```
 
-regenerates `THIRD-PARTY-NOTICES.md` (crate, version, licence, source; plus pdf.js) and
+regenerates `THIRD-PARTY-NOTICES.md` (crate, version, licence, source; plus pdf.js, KaTeX and Prism) and
 `THIRD-PARTY-LICENSES.txt` (every distinct licence text once, the crates under it with their
-copyright lines, crates without a licence file, and pdf.js's two LICENSE files), offline, from
+copyright lines, crates without a licence file, pdf.js's two LICENSE files, and KaTeX's and Prism's), offline, from
 `cargo metadata --filter-platform x86_64-pc-windows-msvc` and the crate sources in the cargo
 registry. Both files ship in the installer. It writes the same two lists for Linux
 (`--filter-platform x86_64-unknown-linux-gnu`) as `THIRD-PARTY-NOTICES-linux.md` and
 `THIRD-PARTY-LICENSES-linux.txt`, which the Linux packages ship under the usual names
 (`tauri.linux.conf.json`). `-Target windows|linux` limits it to one. `-Check` only reports
 whether they are current; the gate and both CI jobs run it, so a dependency change without
-regenerated files fails.
+regenerated files fails. The vendored web libraries live in `app/ui/vendor/`; KaTeX's and
+Prism's `SOURCE.txt` record the tarball integrity, the advisories checked and each file's
+SHA-256 (a node test checks them). Updating one means re-vendoring, rewriting `SOURCE.txt`
+and running this script.
 
 The AppImage also carries system libraries (GTK, WebKitGTK and others, several LGPL).
 `THIRD-PARTY-SYSTEM-LIBRARIES-linux.md` lists their Ubuntu 22.04 source packages, licences and

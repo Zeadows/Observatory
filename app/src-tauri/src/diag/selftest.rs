@@ -335,6 +335,7 @@ impl ChatSelfTest {
         }
         verify_request_body(report.request_body.as_ref(), &mut problems);
         self.verify_setup(report, &mut problems);
+        verify_richtext(report.richtext.as_ref(), &mut problems);
         selftest_preview::verify(report, &self.canary, &mut problems);
         self.verify_store(report, &mut problems);
         let log_lines = self.verify_log(&mut problems);
@@ -553,6 +554,66 @@ impl ChatSelfTest {
     }
 }
 
+/// S11: the maths step (`js/selftest-richtext.js`): KaTeX drew the expressions from the app's
+/// own files, with its fonts, kept the source, showed an unknown command as an error, and made
+/// nothing that links, loads or moves out of the untrusted commands; Prism's worker coloured the
+/// Rust block, and a hostile HTML block stayed text. No CSP violation while it ran.
+fn verify_richtext(report: Option<&Value>, problems: &mut Vec<String>) {
+    let Some(r) = report else {
+        return problems.push("the page did not report the maths and code step".to_owned());
+    };
+    if let Some(error) = r.get("error").and_then(Value::as_str) {
+        problems.push(format!("the maths and code step failed: {error}"));
+    }
+    let states: Vec<&str> = r["mathStates"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if states.len() != 5 || states[..3] != ["drawn"; 3] || states[3] != "error" {
+        problems.push(format!("the maths was not drawn as expected: {states:?}"));
+    }
+    let checks = [
+        ("annotation", r["annotation"] == "\\rightarrow"),
+        ("MathML", r["mathml"] == true),
+        ("display block", r["displayBlock"] == true),
+        (
+            "error title",
+            r["errorTitle"].as_str().is_some_and(|t| !t.is_empty()),
+        ),
+        ("prices left as text", r["pricesText"] == true),
+        (
+            "untrusted commands inactive",
+            r["untrusted"] == 0 && r["fixedStyle"] == false,
+        ),
+        ("KaTeX font loaded", r["katexFont"] == true),
+        (
+            "Rust coloured",
+            r["rustColoured"] == "yes" && r["rustKeyword"] == "fn",
+        ),
+        ("Rust text kept", r["rustText"] == true),
+        (
+            "HTML block is text",
+            r["htmlText"] == true && r["htmlElements"] == 0,
+        ),
+        ("Prism not on the page", r["prismOnPage"] == false),
+    ];
+    for (name, ok) in checks {
+        if !ok {
+            problems.push(format!("maths and code step: {name} failed: {r}"));
+        }
+    }
+    if r["htmlColoured"] != "yes" && r["htmlColoured"] != "plain" {
+        problems.push(format!("the HTML block was not handled: {r}"));
+    }
+    match r["cspViolations"].as_array() {
+        Some(v) if v.is_empty() => {}
+        _ => problems.push(format!(
+            "CSP violations while drawing maths and code: {}",
+            r["cspViolations"]
+        )),
+    }
+}
+
 /// "What was sent" › Copy request (JSON): the rebuilt body must be the JSON that went to the
 /// fake Ollama (model and question) and must hold no long base64 run (images are placeholders).
 fn verify_request_body(answer: Option<&serde_json::Value>, problems: &mut Vec<String>) {
@@ -632,6 +693,32 @@ pub fn remove_root(root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S11: the maths step's checks accept a good report (as the real WebView sent it) and
+    /// name what is wrong in a bad one.
+    #[test]
+    fn the_richtext_check_accepts_a_good_report_and_rejects_a_bad_one() {
+        let good = serde_json::json!({
+            "annotation": "\\rightarrow", "cspViolations": [], "displayBlock": true,
+            "errorTitle": "This maths could not be drawn.", "fixedStyle": false,
+            "htmlColoured": "yes", "htmlElements": 0, "htmlText": true, "katexFont": true,
+            "mathStates": ["drawn", "drawn", "drawn", "error", "drawn"], "mathml": true,
+            "pricesText": true, "prismOnPage": false, "rustColoured": "yes",
+            "rustKeyword": "fn", "rustText": true, "untrusted": 0
+        });
+        let mut problems = Vec::new();
+        verify_richtext(Some(&good), &mut problems);
+        assert!(problems.is_empty(), "{problems:?}");
+
+        let mut bad = good.clone();
+        bad["untrusted"] = 1.into();
+        bad["cspViolations"] = serde_json::json!(["font-src https://example.com"]);
+        verify_richtext(Some(&bad), &mut problems);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        problems.clear();
+        verify_richtext(None, &mut problems);
+        assert_eq!(problems.len(), 1);
+    }
 
     /// Self-test mode never touches the owner's data: the data folder and the WebView profile
     /// are new folders under the system temp folder, and the Ollama it talks to is the fake.

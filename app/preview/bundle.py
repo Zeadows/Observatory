@@ -8,12 +8,12 @@
 # Each ES module runs in its own function scope; exports go through a shared object M, so add
 # new modules to ORDER in dependency order. CSS `vh` units become px because the previewer
 # rejects them. Not part of the app: nothing here is bundled into the exe.
-import re, sys
+import base64, re, sys
 ui, mock, out, mode = sys.argv[1:5]
 route = sys.argv[5] if len(sys.argv) > 5 else ''
 ORDER = ['js/diag.js', 'js/platform.js', 'js/dom.js', 'js/errorfmt.js', 'js/errorview.js', 'js/announce.js', 'js/announcefmt.js', 'js/startup.js', 'js/format.js', 'js/chartmath.js', 'js/chart.js', 'js/areas.js', 'js/icons.js', 'js/pages/roadmap.js',
          'js/shell.js', 'js/pages/monitor.js',
-         'js/chat/markdown.js', 'js/chat/chatfmt.js', 'js/genspeed.js', 'js/chat/context.js', 'js/settings/prefs.js', 'js/settings/store.js', 'js/settings/interfacefmt.js', 'js/settings/interface.js', 'js/shortcuts.js', 'js/chat/stream.js', 'js/chat/api.js', 'js/chat/render.js',
+         'js/chat/markdown.js', 'js/chat/codefmt.js', 'js/chat/richtext.js', 'js/chat/chatfmt.js', 'js/genspeed.js', 'js/chat/context.js', 'js/settings/prefs.js', 'js/settings/store.js', 'js/settings/interfacefmt.js', 'js/settings/interface.js', 'js/shortcuts.js', 'js/chat/stream.js', 'js/chat/api.js', 'js/chat/render.js',
          'js/chat/dialog.js', 'js/chat/toolfmt.js', 'js/chat/permfmt.js', 'js/chat/askfmt.js', 'js/chat/askcard.js', 'js/chat/sentfmt.js', 'js/chat/toolchips.js', 'js/chat/sentview.js',
          'js/chat/estimatefmt.js', 'js/chat/compactfmt.js', 'js/chat/msgwindow.js', 'js/chat/versionfmt.js', 'js/chat/view.js', 'js/chat/attachfmt.js', 'js/chat/pdftext.js', 'js/chat/attachments.js', 'js/chat/permpicker.js', 'js/chat/devbar.js',
          'js/chat/preview-allowlist.js', 'js/chat/preview-sanitize.js', 'js/chat/preview.js', 'js/chat/sidefmt.js', 'js/chat/side.js',
@@ -29,7 +29,7 @@ ORDER = ['js/diag.js', 'js/platform.js', 'js/dom.js', 'js/errorfmt.js', 'js/erro
          'js/settings/genfactsfmt.js', 'js/settings/genfacts.js', 'js/pages/settings.js',
          'js/pages/loadedfmt.js', 'js/pages/loadedsource.js', 'js/pages/loadedcard.js', 'js/pages/eventsfmt.js', 'js/pages/eventscard.js',
          'js/monitorstripfmt.js', 'js/monitorstrip.js', 'js/monitorwindow.js', 'js/popout.js',
-         'js/selftest-preview.js', 'js/selftest-context.js', 'js/selftest-history.js', 'js/selftest-setup.js', 'js/selftest.js', 'js/main.js']
+         'js/selftest-preview.js', 'js/selftest-context.js', 'js/selftest-history.js', 'js/selftest-setup.js', 'js/selftest-richtext.js', 'js/selftest.js', 'js/main.js']
 h = open(f'{ui}/index.html', encoding='utf-8').read()
 h = re.sub(r'<link rel="stylesheet" href="([^"]+)">',
            lambda m: '<style>' + open(f'{ui}/{m.group(1)}', encoding='utf-8').read().replace('100vh', '820px') + '</style>', h)
@@ -46,13 +46,33 @@ for f in ORDER:
     # page's own extraction code (page loop, limits, progress) runs against it.
     s = s.replace('import(PDFJS_SRC)', 'Promise.resolve(window.__MOCK_PDFJS__)')
     s = s.replace("new Worker(WORKER_SRC, { type: 'module' })", 'window.__MOCK_PDFJS__.worker()')
+    # S11: Prism's worker cannot start from a file; the preview tokenises on the page instead.
+    s = s.replace('new Worker(PRISM_WORKER)', 'window.__PREVIEW_PRISM_WORKER__()')
     parts.append(f'// {f}\n(() => {{\n{s}\nObject.assign(M, {{ {", ".join(names)} }});\n}})();')
 js = 'const M = {};\n' + '\n'.join(parts)
 h = h.replace('<script type="module" src="js/main.js"></script>', '')
+# S11: KaTeX and Prism load from the app's files at run time; here they are inlined up front
+# (KaTeX's fonts as data: addresses), so the page finds them already there.
+def vendored():
+    css = open(f'{ui}/vendor/katex/katex.min.css', encoding='utf-8').read()
+    def font(m):
+        data = base64.b64encode(open(f'{ui}/vendor/katex/{m.group(1)}', 'rb').read()).decode()
+        return f'url(data:font/woff2;base64,{data})'
+    css = re.sub(r'url\((fonts/[A-Za-z0-9_-]+\.woff2)\)', font, css)
+    out = f'<style data-katex>{css}</style>'
+    out += f'<script>{safe(open(f"{ui}/vendor/katex/katex.min.js", encoding="utf-8").read())}</script>'
+    files = re.search(r'PRISM_FILES = \[([^\]]*)\]', open(f'{ui}/js/chat/codefmt.js', encoding='utf-8').read()).group(1)
+    out += '<script>window.Prism={manual:true,disableWorkerMessageHandler:true};</script>'
+    for name in re.findall(r"'([a-z-]+)'", files):
+        out += f'<script>{safe(open(f"{ui}/vendor/prism/prism-{name}.min.js", encoding="utf-8").read())}</script>'
+    out += ('<script>window.__PREVIEW_PRISM_WORKER__=()=>{const w={terminate(){},postMessage(d){setTimeout(()=>'
+            'w.onmessage?.({data:{tokens:Prism.tokenize(d.text,Prism.languages[d.lang])}}))}};'
+            'setTimeout(()=>w.onmessage?.({data:{ready:true}}));return w};</script>')
+    return out
 pre = f'<script>window.__MOCK_MODE__={mode!r};' + (f'window.__MOCK_HASH__={route!r};' if route else '') + '</script>'
 # A "</script" inside a string (sample pages, the self-test's corpus) would end the inline script.
 def safe(code):
     return re.sub(r"</(script)", lambda m: r"<\/" + m.group(1), code, flags=re.I)
-h = h.replace('</body>', pre + f'<script>{safe(open(mock, encoding="utf-8").read())}</script><script>{safe(js)}</script></body>')
+h = h.replace('</body>', vendored() + pre + f'<script>{safe(open(mock, encoding="utf-8").read())}</script><script>{safe(js)}</script></body>')
 h = re.sub(r'(\d+(?:\.\d+)?)vh', lambda m: f'{round(float(m.group(1)) * 8.2)}px', h)  # preview tool rejects vh
 open(out, 'w', encoding='utf-8').write(h)

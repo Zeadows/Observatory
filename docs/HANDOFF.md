@@ -29,6 +29,73 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 ## Current status
 
+**S11 maths and coloured code (2026-12-10, branch `s11-math`, not merged).** Replies draw
+LaTeX maths with **KaTeX 0.19.1** and colour fenced code with **Prism 1.30.0**, both MIT and
+vendored like pdf.js under `app/ui/vendor/katex/` and `app/ui/vendor/prism/`. Each folder's
+`SOURCE.txt` records the npm tarball, its registry sha512 `dist.integrity` (both matched), the
+advisories checked, and the SHA-256 of every shipped file (a node test re-checks them).
+- **Advisories (checked 2026-12-10):** KaTeX has 6 published GitHub advisories, all fixed by
+  0.18.2 at the latest (GHSA-238p-pmpm-9mq7, a low prototype-pollution `trust` bypass, fixed in
+  0.18.2; the rest by 0.16.21); 0.19.1 is the latest release. Prism: CVE-2024-53382
+  (GHSA-x7hr-w5r2-h6wg, DOM clobbering in a plugin) is fixed in 1.30.0, the latest release;
+  nothing newer is open. Neither library uses `eval` or `new Function`.
+- **Shipped:** KaTeX's `katex.min.js`, `katex.min.css` (its `@font-face` cut to woff2 only) and
+  the 20 woff2 fonts: about 548 KB raw, about 322 KB LZMA-compressed (the fonts are already
+  compressed). Prism's core plus 25 languages (markup/html, css, clike, javascript, typescript,
+  json, bash, powershell, python, rust, c, cpp, csharp, java, go, sql, yaml, toml, markdown, diff,
+  ini, lua, php with markup-templating, ruby) and `js/chat/prismworker.js`: about 74 KB raw,
+  about 25 KB compressed. No Prism plugins (no autoloader) and no Prism theme. The sizes are
+  estimates from LZMA on the files; the installer was not rebuilt to measure the delta.
+- **Finding maths** (`js/chat/markdown.js`, pure, still linear; the growth tests include a
+  maths-heavy case): `$…$` and `\(…\)` inline, `$$…$$` and `\[…\]` display (a display block's
+  closer must end its line). Never inside code. Strict about prices: no space after the opening
+  `$` or before the closing one, no digit right after the closer, no newline inside; `\$` stays a
+  dollar. Over 4,000 characters per expression or 400 expressions per message, the raw text is
+  shown (muted, with a tooltip).
+- **Drawing maths** (`js/chat/richtext.js`): KaTeX loads on first use; expressions draw when
+  they come near the screen (IntersectionObserver), in 8 ms slices, into a fresh element (never
+  innerHTML), with `trust: false`, `strict: 'ignore'`, `maxSize: 10`, `maxExpand: 500`,
+  `output: 'htmlAndMathml'`. `throwOnError` is **true and caught**: KaTeX's own error span sets
+  an inline `style` attribute that the CSP blocks, so a bad expression shows as its muted source
+  with the error as a tooltip instead. A cache of 300 drawn expressions keeps streaming replies
+  from flickering; while streaming only complete pairs become maths. Copy, Preview, exports and
+  find use the source; copying a selection swaps drawn maths for its source.
+- **Colouring code:** the language comes only from the fence label (aliases normalised in
+  `js/chat/codefmt.js`; unknown labels stay plain, no guessing). Prism runs in a classic Web
+  Worker (`prismworker.js`, `Prism.manual`), one block at a time with a 1.5 s limit counted
+  from when the ready worker gets the block (a cold start has its own 10 s allowance; the worker
+  says `{ ready: true }` once Prism is loaded; it is replaced on timeout), because Prism is super-linear on some inputs (100 KB of Markdown took
+  41 s). Only `Prism.tokenize` is used; the page builds spans with `textContent` and classes
+  from a fixed allowlist. Blocks over 100 KB or 5,000 lines, and blocks still streaming, stay
+  plain. Colours are design tokens (`--code-*`) for the dark, light and contrast themes, checked
+  at 4.5:1 in `contrast.test.js`.
+- **Find (Ctrl+F):** a coloured block's token texts are searched as one piece
+  (`findfmt.joinPieces` / `pointIn`, ranges that span the spans), so a block counts the same
+  coloured or not; colouring or drawing that lands while find is open sends `richtext-changed`
+  and find searches again in place.
+- **Settings:** Interface › Chat › "Render maths" and "Colour code", both on by default with a
+  reset (`INTERFACE_SWITCHES` in `observatory-chats`). Off shows the source / plain code.
+- **Tests:** `app/ui/tests/richtext.test.js` (25: KaTeX and Prism in a sandbox; `\href`, `\url`,
+  `\includegraphics`, `\htmlClass`, `\htmlStyle` inactive; a hostile `<img onerror>` stays text;
+  aliases, caps, the worker's start-up and block limits, find across token spans, growth ratios, the vendor manifests), new cases in
+  `markdown.test.js` and `contrast.test.js`. The chat self-test gained step 9
+  (`js/selftest-richtext.js`, checked by `verify_richtext` in `diag/selftest.rs`): in the real
+  WebView, maths draws with its font loaded, untrusted commands make no links, the worker colours
+  a Rust block, an HTML block stays text, and no CSP violation happens.
+- **Screenshots** (browser preview, dark, light, and both switches off):
+  `docs/review/2026-12-09/s11-shots/`.
+- **Known limits:** maths is not found by Ctrl+F; jsx/tsx/vue and other unlisted labels stay plain; the browser preview fails to
+  load one KaTeX font (data-URI only, not the app). One heavy KaTeX expression (near the
+  4,000-character cap, worst case about 45 ms) is drawn on the page thread in one go: within the
+  caps it is a short delay, not a hang (left as is after the S11 review).
+- **NOT TESTED:** a person looking at it in the real app (only the self-test and the browser
+  preview saw it); WebKitGTK by eye (only CI's Linux self-test); copying a selection with drawn
+  maths in a real window; forced colours / Windows high contrast; a screen reader on the MathML;
+  the toggles' effect on a detached chat view (refreshed through `renderStage`, untested); find
+  highlights across coloured spans and their refresh after colouring in a real window (pure
+  helpers and the event are tested, the CSS Highlight drawing is not); the delay from one heavy
+  KaTeX expression on a slow machine; the installer size delta (estimated, not measured).
+
 **0.2.0 published (2026-12-10)** on https://github.com/Zeadows/Observatory-releases/releases/tag/v0.2.0 after the owner's go-ahead: Windows installer (sha256 `488af4da...`), `.deb` (sha256 `3b734196...`), both `.sig`, `latest.json` (windows-x86_64 and linux-x86_64) and `SHA256SUMS.txt`; the AppImage is not published (GPL question deferred). Source tag `v0.2.0` on `5c8b53c`. Notes `docs/releases/v0.2.0.md`. The key reached the CLI only through the two environment variables, from `request_secret` files; no agent opened the key file. Next: the owner's friend tests the `.deb` on Ubuntu (`docs/LINUX-TESTING.md`); the owner's own checks (Sandbox checklist, live Ollama, a real update to a later version) are still open. **0.2.0 ships the `.deb` only** (owner's
 decision: the AppImage's bundled GPL libraries libjbig0 and Dazzle-1.0 are a deferred question).
 `publish-release.ps1 -LinuxDir <folder> -NoAppImage` attaches and signs only the `.deb`, ignores

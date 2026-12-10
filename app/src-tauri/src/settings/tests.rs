@@ -70,7 +70,7 @@ fn defaults_are_locals() {
     assert_eq!(s["localDataFolder"], "");
     assert_eq!(
         s["interface"],
-        json!({"textSize": "default", "density": "comfortable", "sendKey": "enter", "sideChat": "remember", "composerHint": true, "monitorStrip": false})
+        json!({"textSize": "default", "density": "comfortable", "sendKey": "enter", "sideChat": "remember", "composerHint": true, "monitorStrip": false, "renderMaths": true, "colourCode": true})
     );
     assert_eq!(
         switches(&s["localAi"]),
@@ -221,11 +221,11 @@ fn interface_choices_and_ask_before_lookup_are_checked_and_merged() {
     );
     assert_eq!(s["askBeforeLookup"], true);
     let s = svc
-        .save(&json!({"interface": {"sendKey": "ctrl-enter", "composerHint": false, "density": "compact"}}))
+        .save(&json!({"interface": {"sendKey": "ctrl-enter", "composerHint": false, "density": "compact", "renderMaths": false}}))
         .unwrap();
     assert_eq!(
         s["interface"],
-        json!({"textSize": "large", "density": "compact", "sendKey": "ctrl-enter", "sideChat": "remember", "composerHint": false, "monitorStrip": false})
+        json!({"textSize": "large", "density": "compact", "sendKey": "ctrl-enter", "sideChat": "remember", "composerHint": false, "monitorStrip": false, "renderMaths": false, "colourCode": true})
     );
     for (body, message) in [
         (
@@ -239,6 +239,14 @@ fn interface_choices_and_ask_before_lookup_are_checked_and_merged() {
         (
             json!({"interface": {"composerHint": "no"}}),
             "Show the key hint must be true or false",
+        ),
+        (
+            json!({"interface": {"renderMaths": 1}}),
+            "Render maths must be true or false",
+        ),
+        (
+            json!({"interface": {"colourCode": "on"}}),
+            "Colour code must be true or false",
         ),
         (
             json!({"interface": {"zoom": 2}}),

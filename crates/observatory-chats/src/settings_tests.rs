@@ -405,11 +405,13 @@ fn observatory_keys_are_cleaned_and_kept_out_of_locals_shape() {
             ("sideChat", "\"remember\"".to_owned()),
             ("composerHint", "true".to_owned()),
             ("monitorStrip", "false".to_owned()),
+            ("renderMaths", "true".to_owned()),
+            ("colourCode", "true".to_owned()),
         ]
     );
     // Bad values fall back one by one; good ones are kept; unknown inner keys are dropped.
     let saved = JsonValue::parse(
-        r#"{"askBeforeLookup": true, "interface": {"textSize": "huge", "density": "compact", "sendKey": "ctrl-enter", "composerHint": false, "other": 1}}"#,
+        r#"{"askBeforeLookup": true, "interface": {"textSize": "huge", "density": "compact", "sendKey": "ctrl-enter", "composerHint": false, "renderMaths": false, "colourCode": "no", "other": 1}}"#,
     )
     .unwrap();
     let s = Settings::clean(&saved);
@@ -422,6 +424,15 @@ fn observatory_keys_are_cleaned_and_kept_out_of_locals_shape() {
     assert_eq!(
         ui.get("composerHint").and_then(JsonValue::as_bool),
         Some(false)
+    );
+    // S11: a saved switch is kept; a value that is not true or false falls back to on.
+    assert_eq!(
+        ui.get("renderMaths").and_then(JsonValue::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        ui.get("colourCode").and_then(JsonValue::as_bool),
+        Some(true)
     );
     assert!(ui.get("other").is_none());
     // LOCAL's shape leaves them out; the app's shape has them after LOCAL's keys.

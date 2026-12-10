@@ -468,6 +468,29 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .md-copy.copied { color: var(--accent); }
 .md-code pre { margin: 0; padding: 12px 14px; overflow-x: auto; font-family: var(--font-mono); font-size: 13px; line-height: 1.55; tab-size: 4; scrollbar-width: thin; }
 .md-code code { font-family: inherit; white-space: pre; }
+/* S11: coloured code (chat/richtext.js builds `.tok-*` spans from Prism's tokens; no Prism theme).
+   Comments are italic too, so they stay apart in contrast themes, where colours are the system's. */
+.tok-comment, .tok-prolog, .tok-doctype, .tok-cdata, .tok-shebang { color: var(--code-comment); font-style: italic; }
+.tok-keyword, .tok-boolean, .tok-important, .tok-atrule, .tok-rule { color: var(--code-keyword); }
+.tok-string, .tok-char, .tok-template-string, .tok-url, .tok-regex, .tok-attr-value, .tok-inserted { color: var(--code-string); }
+.tok-number, .tok-constant, .tok-symbol, .tok-unit, .tok-entity { color: var(--code-number); }
+.tok-function, .tok-function-name, .tok-method, .tok-macro, .tok-builtin, .tok-decorator, .tok-annotation { color: var(--code-function); }
+.tok-class-name, .tok-namespace, .tok-lifetime-annotation, .tok-attribute { color: var(--code-type); }
+.tok-tag, .tok-selector, .tok-deleted, .tok-title, .tok-section { color: var(--code-tag); }
+.tok-property, .tok-key, .tok-attr-name, .tok-parameter, .tok-variable, .tok-coord, .tok-table { color: var(--code-attr); }
+.tok-operator, .tok-punctuation, .tok-interpolation-punctuation { color: var(--code-punct); }
+.tok-bold, .tok-important { font-weight: 600; }
+.tok-italic { font-style: italic; }
+/* S11: maths. KaTeX's own styles load with it (vendor/katex/katex.min.css); its colour follows the
+   text. Display maths scrolls sideways rather than overflow the reply. The source shows, muted,
+   while KaTeX loads, when it can't parse the maths, or when maths is over a limit. */
+.md-math-display { display: block; margin: 0 0 .85em; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
+.md-math-display .katex-display { margin: .2em 0; }
+.md-math[data-math="source"], .md-math[data-math="error"], .md-math[data-math="over"], .md-math[data-math="off"] {
+  font-family: var(--font-mono); font-size: .9em; white-space: pre-wrap; overflow-wrap: anywhere; }
+.md-math[data-math="error"], .md-math[data-math="over"] { color: var(--muted); }
+.md-math[data-math="error"] { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
+.md-copy-box { position: fixed; left: -10000px; top: 0; width: 600px; white-space: normal; }
 .md-table-wrap { margin: 0 0 .85em; overflow-x: auto; }
 .md table { border-collapse: collapse; font-size: var(--t-sm); }
 .md th, .md td { padding: 6px 12px; border: 1px solid var(--border); text-align: left; vertical-align: top; }

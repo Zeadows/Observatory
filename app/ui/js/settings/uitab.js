@@ -174,6 +174,37 @@ export function buildUiTab(panel, settings, { openTab, monitorWindow = null }) {
     },
   });
 
+  // S11: maths and coloured code in replies.
+  const maths = toggle('Render maths', (v, input) => saveUi({ renderMaths: v }).then(() => {
+    if (interfaceOf(current()).renderMaths !== v) input.checked = !v;
+  }));
+  settingRow(chatCard, {
+    id: 'render-maths', label: 'Render maths',
+    help: 'Draws maths written in LaTeX, such as $x^2$ or \\[ … \\], as formulas. When off, replies show the LaTeX as written. Copy always copies the LaTeX.',
+    hint: 'Draw LaTeX maths in replies as formulas', defaultText: 'On', control: maths.el, focus: () => maths.input.focus(),
+    isDefault: (s) => interfaceOf(s).renderMaths === INTERFACE_DEFAULTS.renderMaths,
+    reset: () => saveUi({ renderMaths: INTERFACE_DEFAULTS.renderMaths }),
+    sync: (s) => {
+      maths.input.checked = interfaceOf(s).renderMaths;
+      maths.input.disabled = !s;
+    },
+  });
+
+  const colour = toggle('Colour code', (v, input) => saveUi({ colourCode: v }).then(() => {
+    if (interfaceOf(current()).colourCode !== v) input.checked = !v;
+  }));
+  settingRow(chatCard, {
+    id: 'colour-code', label: 'Colour code',
+    help: 'Colours code blocks by their language (the label after the opening ```), for common languages. Very large blocks stay plain.',
+    hint: 'Syntax colouring for code blocks in replies', defaultText: 'On', control: colour.el, focus: () => colour.input.focus(),
+    isDefault: (s) => interfaceOf(s).colourCode === INTERFACE_DEFAULTS.colourCode,
+    reset: () => saveUi({ colourCode: INTERFACE_DEFAULTS.colourCode }),
+    sync: (s) => {
+      colour.input.checked = interfaceOf(s).colourCode;
+      colour.input.disabled = !s;
+    },
+  });
+
   const modeBox = el('div', 'set-buttons');
   const mode = segmented('Mode', MODES, (v) => ((current()?.mode ?? 'chat') === v ? null : save({ mode: v })));
   const devLink = button('Folders and limits…', 'btn-link');

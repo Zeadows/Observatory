@@ -15,9 +15,9 @@ use crate::paths::{
     LOCAL_DEFAULT_DATA_DIR, LOCAL_FOLDER_KEY, MODELS_FOLDER_EXAMPLE, MODELS_FOLDER_KEY,
 };
 use observatory_chats::{
-    ASK_BEFORE_LOOKUP, BACKUP_REMINDER, BACKUP_REMINDERS, INTERFACE, INTERFACE_CHOICES, JsonObject,
-    JsonValue, LOCAL_AI, LOCAL_AI_DEFAULTS, SETUP, SETUP_CHOICES, SETUP_SKIP, Settings,
-    SettingsStore, UPDATE_MODES, UPDATES,
+    ASK_BEFORE_LOOKUP, BACKUP_REMINDER, BACKUP_REMINDERS, INTERFACE, INTERFACE_CHOICES,
+    INTERFACE_SWITCHES, JsonObject, JsonValue, LOCAL_AI, LOCAL_AI_DEFAULTS, SETUP, SETUP_CHOICES,
+    SETUP_SKIP, Settings, SettingsStore, UPDATE_MODES, UPDATES,
 };
 use observatory_ollama::{ModelDetails, OPTION_LIMITS, OllamaClient, filter_options};
 use serde_json::{Map, Number, Value, json};
@@ -225,6 +225,8 @@ fn interface_label(key: &str) -> &'static str {
         "sendKey" => "Send key",
         "sideChat" => "Side chat when Chat opens",
         "monitorStrip" => "Monitor strip on Chat",
+        "renderMaths" => "Render maths",
+        "colourCode" => "Colour code",
         _ => "Show the key hint",
     }
 }
@@ -237,7 +239,7 @@ fn interface_changes(value: &Value) -> Result<Vec<(String, JsonValue)>, String> 
     };
     let mut out = Vec::new();
     for (key, v) in o {
-        if key == "composerHint" || key == "monitorStrip" {
+        if INTERFACE_SWITCHES.iter().any(|(k, _)| k == key) {
             boolean(v, interface_label(key))?;
         } else if let Some((_, allowed, _)) = INTERFACE_CHOICES.iter().find(|(k, ..)| k == key) {
             one_of(v, allowed, interface_label(key))?;
