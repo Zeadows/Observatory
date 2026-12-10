@@ -197,5 +197,16 @@ The mode is set per chat; the default is in Settings.
 - **Manual is the default mode.**
 - **The Bypass guardrails are accepted:** confirm on each switch, it ends on restart, the
   never-allowed list applies.
+- **Tests and builds in Auto (decided after the command-safety research,
+  `2026-12-10-command-safety-lists.md`):** these commands run the project's own code.
+  - The first time in a project, Auto asks once: "Trust this project to run its tests and
+    builds?"
+  - After a yes, Auto runs them without asking in that project.
+  - The trust is per project, shown in Settings, and can be revoked.
+- **Inline code** (`python -c`, `powershell -Command`, `node -e`, `cmd /c`, `bash -c`):
+  - Plan blocks it.
+  - Manual, Accept edits and Auto always ask, and it can never be allow-listed.
+  - Bypass runs it, but the never-allowed list still applies to the program itself.
+  - This replaces the research doc's "block in every mode" proposal.
 - **Workflows tab approved for later:** big multi-step jobs ("Ultracode"-style), built and saved
   as connected boxes like ComfyUI, after H4 and sub-agents.
