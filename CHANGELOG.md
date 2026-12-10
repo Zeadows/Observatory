@@ -6,14 +6,18 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 ## Unreleased
 
 **In progress**
-- H1: reliable tool calls (checked calls, one-line corrections, per-model profiles, smarter
-  lookup budget), measured on the bench.
+- (nothing right now; H2 next)
 
 **Planned**
 - Harness stages H2–H8: write/edit/undo, running commands, the agent
   loop, context engine, model routing, project memory, web search and MCP.
 
 **Done since 0.2.0**
+- H1 (2026-12-10): reliable tool calls. Calls are checked, and the model gets a one-line
+  correction instead of a failure; repeated calls are stopped; each model has its own tool profile
+  (lookup budget, thinking); new Tool use card in Settings › Generation. Bench (9B): tool tasks
+  37 to 39 of 40, read-only project tasks 8 to 9 of 10, answers given without looking 8 to 0.
+  Results: `docs/bench/2026-12-10-h1.md`.
 - S12b (2026-12-10): personalisation. Settings › Appearance (five theme presets, your own colours
   with a contrast warning, saved themes you can export and import, font, spacing, density, motion,
   layout, custom CSS that can't load anything), a visual "Edit appearance" mode, app profiles
