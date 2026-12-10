@@ -185,14 +185,18 @@ test('an empty chat still exports', () => {
 // ---- interface settings --------------------------------------------------------------------
 
 test('interface settings fill defaults and ignore odd values', () => {
-  const on = { monitorStrip: false, renderMaths: true, colourCode: true }; // S10, S11
-  assert.deepEqual(interfaceOf({}), { textSize: 'default', density: 'comfortable', sendKey: 'enter', composerHint: true, sideChat: 'remember', ...on });
+  const on = { monitorStrip: false, renderMaths: true, colourCode: true, chatWidth: 'comfortable' }; // S10, S11, S12a
+  assert.deepEqual(interfaceOf({}), { textSize: 'default', density: 'comfortable', sendKey: 'enter', composerHint: true, sideChat: 'closed', ...on });
   assert.deepEqual(
-    interfaceOf({ interface: { textSize: 'large', density: 'huge', sendKey: 'ctrl-enter', composerHint: false, sideChat: 'open', monitorStrip: true, renderMaths: false, colourCode: 'no' } }),
-    { textSize: 'large', density: 'comfortable', sendKey: 'ctrl-enter', composerHint: false, sideChat: 'open', monitorStrip: true, renderMaths: false, colourCode: true },
+    interfaceOf({ interface: { textSize: 'large', density: 'huge', sendKey: 'ctrl-enter', composerHint: false, sideChat: 'open', monitorStrip: true, renderMaths: false, colourCode: 'no', chatWidth: 'wide' } }),
+    { textSize: 'large', density: 'comfortable', sendKey: 'ctrl-enter', composerHint: false, sideChat: 'open', monitorStrip: true, renderMaths: false, colourCode: true, chatWidth: 'wide' },
   );
-  // S8a: an unknown side-chat value falls back to "As I left it".
-  assert.equal(interfaceOf({ interface: { sideChat: 'sometimes' } }).sideChat, 'remember');
+  // S12a: the side chat is closed by default; an unknown value, and the old "remember", read as closed.
+  assert.equal(interfaceOf({ interface: { sideChat: 'sometimes' } }).sideChat, 'closed');
+  assert.equal(interfaceOf({ interface: { sideChat: 'remember' } }).sideChat, 'closed');
+  // S12a: the chat width is one of three.
+  assert.equal(interfaceOf({ interface: { chatWidth: 'full' } }).chatWidth, 'full');
+  assert.equal(interfaceOf({ interface: { chatWidth: 'huge' } }).chatWidth, 'comfortable');
   // S10: the Monitor strip is on only when saved as true.
   assert.equal(interfaceOf({ interface: { monitorStrip: 'yes' } }).monitorStrip, false);
 });

@@ -17,9 +17,9 @@ export const TOUR_MARKS = [
     text: 'Write your message and press Enter. Attach files with the paperclip, or drop them on the chat.',
   },
   {
-    page: 'chat', target: '#chat-meter:not([hidden])', fallback: '.chat-head-tools',
+    page: 'chat', target: '#chat-meter:not([hidden])', fallback: '.composer-chips',
     title: 'The context meter',
-    text: 'Once a chat has messages, a meter here shows how much of the model’s memory the chat uses. Near full, start a new chat or summarise.',
+    text: 'Once a chat has messages, a meter in the message box shows how much of the model’s context the chat uses. Near full, start a new chat or summarise.',
   },
   {
     page: 'chat', target: '.msg-versions', fallback: '#chat-scroll',
@@ -27,9 +27,9 @@ export const TOUR_MARKS = [
     text: 'Regenerate a reply or edit your message and each answer is kept. Arrows such as ‹ 1 / 2 › beside the reply switch between versions.',
   },
   {
-    page: 'chat', target: '#local-ai', fallback: '#rail-areas',
+    page: 'chat', target: '#status-chip:not([hidden])', fallback: '#rail-areas',
     title: 'Monitor and Local AI',
-    text: 'The Local AI button turns Ollama on and off and shows its state. The Monitor (in the side rail) shows the processor, memory and graphics card live.',
+    text: 'The status chip at the top shows whether local AI (Ollama) is running; click it to turn it on or off. The Monitor (in the sidebar) shows the processor, memory and graphics card live.',
   },
 ];
 

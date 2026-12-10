@@ -313,5 +313,6 @@ test('the strip and the pop-out are styled for both themes, contrast themes and 
   assert.match(css, /\.monitor-strip \{[^}]*background: transparent/);
   assert.match(css, /@media \(forced-colors: active\) \{\s*\.monitor-strip/);
   assert.doesNotMatch(css.slice(css.indexOf('S10: the Monitor strip')), /animation|transition/, 'nothing moves');
-  assert.match(css, /html\[data-view="monitor"\] \.rail/);
+  // S12a: the pop-out shows neither the sidebar nor the main window's top bar and buttons.
+  assert.match(css, /html\[data-view="monitor"\] \.sidebar, html\[data-view="monitor"\] \.titlebar/);
 });

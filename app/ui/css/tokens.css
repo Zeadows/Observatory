@@ -17,6 +17,35 @@
   --t-xs: calc(11px * var(--t-scale)); --t-sm: calc(12.5px * var(--t-scale)); --t-md: calc(14px * var(--t-scale));
   --t-lg: calc(16px * var(--t-scale)); --t-xl: calc(20px * var(--t-scale)); --t-2xl: calc(28px * var(--t-scale));
 
+  /* S12a: the shell (css/shell.css). Every colour, size, radius and spacing of the top bar,
+     sidebar, composer, status chip and messages comes from a token, so S12b's appearance editor
+     can change them; js/appearance.js lists which tokens each area uses. The window buttons'
+     size is shared with Rust (window_frame.rs: BUTTON_WIDTH and BAR_HEIGHT, checked by a test),
+     so it never scales with the text. */
+  --titlebar-h: 40px;
+  --winbtn-w: 46px;
+  --winbtn-icon: 10px;
+  --sidebar-w: 268px;
+  --sidebar-folded-w: 56px;
+  --sidebar-item-h: 34px;
+  --sidebar-pad: var(--s2);
+  --nav-icon: 18px;
+  --chip-h: 30px;
+  --chip-pad: 10px;
+  --r-chip: 999px;
+  --r-composer: 22px;
+  --composer-pad: var(--s3);
+  --composer-max-h: 320px;
+  --send-size: 34px;
+  /* Reading width (Settings › Interface › Chat width) and the message text, which grows with
+     the text size, and on large windows by itself (js/settings/interface.js, autoTextScale). */
+  --chat-width: calc(780px * var(--t-scale));
+  --msg-size: calc(15px * var(--t-scale));
+  --msg-gap: var(--s5);
+  --bubble-r: 18px;
+  --panel-w: 340px;
+  --panel-shadow: 0 16px 48px rgb(0 0 0 / .35);
+
   --ease: cubic-bezier(.2, .7, .2, 1);
   --dur: 160ms;
 
@@ -62,6 +91,16 @@
   --focus-ring: #5fd1bf;
   --border-field: #6b7482;
   --focus: 0 0 0 2px var(--focus-ring);
+  /* S12a: shell surfaces and states (themes inherit these through the base tokens above). */
+  --bg-titlebar: var(--bg-rail);
+  --bg-sidebar: var(--bg-rail);
+  --bg-hover: var(--surface-2);
+  --bg-selected: var(--surface-3);
+  --bg-composer: var(--surface);
+  --bg-chip-hover: var(--surface-3);
+  /* Windows' own close-button red, the same in both themes. */
+  --win-close-hover: #c42b1c;
+  --on-win-close: #ffffff;
   color-scheme: dark;
 }
 
@@ -158,4 +197,7 @@
 :root[data-text-size="small"] { --t-scale: 0.9; }
 :root[data-text-size="large"] { --t-scale: 1.12; }
 :root[data-text-size="larger"] { --t-scale: 1.25; }
-:root[data-density="compact"] { --s3: 8px; --s4: 12px; --s5: 16px; --s6: 24px; --s7: 32px; }
+:root[data-density="compact"] { --s3: 8px; --s4: 12px; --s5: 16px; --s6: 24px; --s7: 32px; --sidebar-item-h: 30px; --chip-h: 28px; }
+/* S12a: Settings › Interface › Chat width. Comfortable is the default above. */
+:root[data-chat-width="wide"] { --chat-width: calc(1100px * var(--t-scale)); }
+:root[data-chat-width="full"] { --chat-width: 100%; }

@@ -402,7 +402,8 @@ fn observatory_keys_are_cleaned_and_kept_out_of_locals_shape() {
             ("textSize", "\"default\"".to_owned()),
             ("density", "\"comfortable\"".to_owned()),
             ("sendKey", "\"enter\"".to_owned()),
-            ("sideChat", "\"remember\"".to_owned()),
+            ("sideChat", "\"closed\"".to_owned()),
+            ("chatWidth", "\"comfortable\"".to_owned()),
             ("composerHint", "true".to_owned()),
             ("monitorStrip", "false".to_owned()),
             ("renderMaths", "true".to_owned()),
@@ -463,6 +464,37 @@ fn observatory_keys_are_cleaned_and_kept_out_of_locals_shape() {
     // A non-boolean ask switch is off.
     let s = Settings::clean(&JsonValue::parse(r#"{"askBeforeLookup": "yes"}"#).unwrap());
     assert!(!s.ask_before_lookup());
+}
+
+/// S12a: the side chat is closed by default (a saved "remember" from before reads as closed),
+/// and the chat width is one of three, comfortable unless saved otherwise.
+#[test]
+fn s12a_side_chat_and_chat_width_are_cleaned() {
+    let ui = |text: &str, key: &str| {
+        Settings::clean(&JsonValue::parse(text).unwrap())
+            .interface()
+            .get(key)
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned)
+    };
+    assert_eq!(ui("{}", "sideChat").as_deref(), Some("closed"));
+    assert_eq!(
+        ui(r#"{"interface": {"sideChat": "remember"}}"#, "sideChat").as_deref(),
+        Some("closed")
+    );
+    assert_eq!(
+        ui(r#"{"interface": {"sideChat": "open"}}"#, "sideChat").as_deref(),
+        Some("open")
+    );
+    assert_eq!(ui("{}", "chatWidth").as_deref(), Some("comfortable"));
+    for w in ["comfortable", "wide", "full"] {
+        let text = format!(r#"{{"interface": {{"chatWidth": "{w}"}}}}"#);
+        assert_eq!(ui(&text, "chatWidth").as_deref(), Some(w));
+    }
+    assert_eq!(
+        ui(r#"{"interface": {"chatWidth": "huge"}}"#, "chatWidth").as_deref(),
+        Some("comfortable")
+    );
 }
 
 /// S10: the Monitor strip switch is off unless saved as true; the pop-out window's state is

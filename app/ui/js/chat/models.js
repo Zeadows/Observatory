@@ -24,7 +24,7 @@ export function startModelPicker(ctx) {
     if (modelsLoading && state.models.reachable === null) {
       options.push(new Option('Loading models…', ''));
     } else if (!state.models.reachable) {
-      options.push(new Option('Ollama is not running', ''));
+      options.push(new Option('No model available', ''));
     } else if (!list.length) {
       options.push(new Option('No models installed', ''));
     } else {

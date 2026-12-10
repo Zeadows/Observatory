@@ -45,7 +45,7 @@ export function showFatal(status) {
   page.append(el('p', 'startup-close', 'Close this window when you have read this.'));
   document.querySelector('.content')?.replaceChildren(page);
   document.querySelector('.shell')?.classList.add('is-startup-fault');
-  document.querySelector('.rail')?.setAttribute('inert', '');
+  document.querySelector('.sidebar')?.setAttribute('inert', '');
   const title = document.querySelector('#page-title');
   if (title) title.textContent = 'Observatory could not start';
 }

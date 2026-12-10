@@ -1445,3 +1445,53 @@ the details."); the cause goes to the log under the D19 rules.
   holds counts as free). Without Ollama, a model, a GPU reading or the size, it says why instead
   of a number.
 
+## Stage S12a: the UI shell (added 2026-12-10)
+
+Rust: `app/src-tauri/src/window_frame.rs` (Windows only), `worker_csp.rs`
+(`create_main_window`), `main.rs` (window events), `settings/service.rs`,
+`crates/observatory-chats/src/settings.rs`. Capability: `capabilities/main-window-frame.json`.
+Page: `js/titlebar.js`, `js/sidebar.js`, `js/statuschip.js`, `js/statuschipfmt.js`,
+`js/appearance.js`, `css/shell.css`. No new commands and no new crates (`windows-sys` 0.61.2
+was already in Cargo.lock).
+
+### The main window (Windows)
+
+- `decorations: false` on Windows only; Linux keeps its title bar. The page draws the window
+  buttons and calls Tauri's window API (`getCurrentWindow().minimize / toggleMaximize / close /
+  isMaximized / onResized`); dragging and double-click use `data-tauri-drag-region`.
+- Capability `main-window-frame.json`: windows `["main"]`, platforms `["windows"]`, permissions
+  `core:window:allow-minimize`, `core:window:allow-toggle-maximize`,
+  `core:window:allow-internal-toggle-maximize`, `core:window:allow-close`,
+  `core:window:allow-start-dragging`, `core:window:allow-is-maximized`. The pop-out Monitor gets
+  none of them (test `only_the_main_window_may_work_its_own_window_buttons_and_only_on_windows`).
+- Snap Layouts: a child window of the main window, class `ObservatorySnapMaxButton`, sits over
+  the page's maximise button (46 × 40 CSS px, second from the right, scaled by the window's DPI)
+  and answers `HTMAXBUTTON`. Its click maximises or restores the window natively.
+
+### Events (added)
+
+- `window-max-hover`: core → main window only (`emit_to("main", …)`), payload `"hover"`,
+  `"press"` or `"none"`, when the mouse enters, presses or leaves the maximise button (the
+  page can't see the mouse there). The page only changes the button's look; covered by the
+  main window's existing `core:event:default`.
+
+### Settings keys (changed / added)
+
+- `interface.sideChat`: now `"closed"` (default) or `"open"`. The old `"remember"` (and anything
+  else) reads as `"closed"`; opening or closing the side chat is remembered per window session
+  in `sessionStorage` (`observatory.side.open`), no longer in `localStorage`.
+- `interface.chatWidth` (added): `"comfortable"` (default) | `"wide"` | `"full"`; sets
+  `html[data-chat-width]`, which sets `--chat-width` (780 px, 1100 px, 100 %, times the text
+  scale). Label "Chat width"; refused values say "Chat width must be one of: comfortable, wide,
+  full".
+
+### UI rules (added)
+
+- One status chip in the top bar is the only Local AI indicator. Its words come from
+  `statuschipfmt.statusChipView`; its panel reuses the `localai.js` control for On/Off.
+- With `interface.textSize` "default", the page sets an inline `--t-scale` from the window width
+  (`interfacefmt.autoTextScale`: 1 up to 1600 px, 1.2 from 3200 px). Any other text size wins.
+- The sidebar folded state is a per-machine convenience in `localStorage`
+  (`observatory.sidebar.folded`), not a setting.
+- Areas carry `data-area`; `js/appearance.js` `AREA_TOKENS` lists the design tokens each area
+  uses (for S12b). New shell styles use tokens only.

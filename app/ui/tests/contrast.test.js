@@ -14,7 +14,9 @@ const TOKENS = css('tokens.css');
 function block(source, selector) {
   const at = source.indexOf(selector);
   assert.ok(at >= 0, `tokens.css has no block for ${selector}`);
-  const open = source.indexOf('{', at + selector.length);
+  // S12a: a selector that ends with its own '{' (':root {') starts there; before, the search
+  // skipped it and read the next block, so the "dark" theme was really the light one.
+  const open = source.indexOf('{', at + selector.length - (selector.endsWith('{') ? 1 : 0));
   const close = source.indexOf('}', open);
   const vars = {};
   for (const m of source.slice(open + 1, close).matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) vars[m[1]] = m[2].trim();
@@ -65,6 +67,7 @@ function contrast(themeName, fg, bg) {
 
 const SURFACES = ['var(--bg)', 'var(--bg-rail)', 'var(--surface)', 'var(--surface-2)', 'var(--surface-3)'];
 const MAIN_SURFACES = SURFACES.slice(0, 4); // where status words and links appear
+const SHELL_SURFACES = ['var(--bg-titlebar)', 'var(--bg-sidebar)', 'var(--bg-composer)', 'var(--bg-hover)', 'var(--bg-selected)', 'var(--bg-chip-hover)'];
 
 // [foreground, backgrounds, minimum, what it is]
 const PAIRS = [
@@ -89,6 +92,10 @@ const PAIRS = [
   // S11: coloured code, on the code block (surface) and wherever a block can sit.
   ...['keyword', 'string', 'comment', 'number', 'function', 'type', 'tag', 'attr', 'punct'].map((t) => (
     [`var(--code-${t})`, MAIN_SURFACES, 4.5, `code colouring: ${t}`])),
+  // S12a: the shell's own surfaces (top bar, sidebar, message box, hover and selected rows).
+  ...['var(--text)', 'var(--text-2)', 'var(--muted)'].map((fg) => [fg, SHELL_SURFACES, 4.5, 'text in the top bar, sidebar and message box']),
+  ['var(--accent)', ['var(--bg-sidebar)', 'var(--bg-composer)', 'var(--bg-titlebar)'], 4.5, 'accent words in the sidebar and message box'],
+  ['var(--on-win-close)', ['var(--win-close-hover)'], 4.5, 'the close button under the pointer'],
 ];
 
 for (const name of Object.keys(THEMES)) {

@@ -12,11 +12,12 @@ const PULL = 'selftest/tiny:1b';
 export async function runSetupSelftest({ waitFor }) {
   const out = { rows: {}, localAi: null, progressSeen: false, indicatorSeen: false, pulled: false };
   try {
-    const control = await waitFor('the Local AI control', () => {
-      const b = document.querySelector('#local-ai');
-      return b && !b.hidden && b.querySelector('.local-ai-text')?.textContent === 'Local AI: on' && b;
+    // S12a: the top bar's status chip (it replaced the Local AI button).
+    const control = await waitFor('the status chip', () => {
+      const b = document.querySelector('#status-chip');
+      return b && !b.hidden && b.dataset.state === 'running' && b;
     });
-    out.localAi = control.querySelector('.local-ai-text').textContent;
+    out.localAi = control.querySelector('.status-chip-state').textContent;
 
     window.dispatchEvent(new CustomEvent('observatory:open-setup', { detail: { step: 'system' } }));
     await waitFor('the system check', () => document.querySelector('.setup-dialog[open][data-step="system"] .setup-rows dd[data-row="running"]'));

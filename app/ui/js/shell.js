@@ -1,10 +1,12 @@
-// App shell: side rail, hash routing, topbar title/badge and the Ctrl+K command palette.
-// Pages register with `registerPage(id, { setActive })`; the shell shows one at a time.
+// App shell: the sidebar's page links (S12a; it was an icon rail), hash routing, the top bar's
+// title and badge, and the Ctrl+K command palette. Pages register with
+// `registerPage(id, { setActive })`; the shell shows one at a time.
 
-import { STATUS_LABEL, railAreas, ROADMAP, pageById, parseRoute, paletteItems } from './areas.js';
+import { STATUS_LABEL, railAreas, ROADMAP, pageById, parseRoute, paletteItems, badgeShown } from './areas.js';
 import { svgIcon } from './icons.js';
 import { highlight } from './pages/roadmap.js';
 import { announce } from './announce.js';
+import { startSidebar } from './sidebar.js';
 
 const handlers = new Map();
 let current = null;
@@ -26,9 +28,11 @@ export function setChatSource(fn) {
   chatSource = fn;
 }
 
-// ---- Topbar status: each page says what its own dot means ---------------------------------
+// ---- Page status: each page says what its own dot means ----------------------------------
 // Monitor shows telemetry freshness, Chat shows Ollama; Settings and the Roadmap have no live
-// source, so they show nothing rather than a green dot that would read as "connected".
+// source. S12a: the top bar shows only the one status chip (Local AI, js/statuschip.js), so the
+// Monitor's freshness is drawn beside its "Now" heading and Chat's Ollama status is not drawn
+// (the chip and its panel say it); both are still announced on a change, as before.
 const statuses = new Map(); // page id → { state, text, title? }
 
 /**
@@ -39,15 +43,28 @@ const statuses = new Map(); // page id → { state, text, title? }
 export function setStatus(pageId, status) {
   const before = statuses.get(pageId)?.state ?? null;
   statuses.set(pageId, status);
+  if (pageId === 'monitor') renderStatus();
+  for (const fn of statusListeners) fn(pageId, status);
   if (pageId === current) {
-    renderStatus();
     if (status && before && before !== 'none' && status.state !== before) announce(status.text, { key: `status:${pageId}` });
   }
 }
 
+const statusListeners = new Set();
+/** Calls `fn(pageId, status)` whenever a page sets its status. */
+export function onStatus(fn) {
+  statusListeners.add(fn);
+}
+
+/** The status a page set last (the status chip's panel reads Chat's). */
+export function statusOf(pageId) {
+  return statuses.get(pageId) ?? null;
+}
+
 function renderStatus() {
   const box = document.querySelector('#status');
-  const s = statuses.get(current) ?? null;
+  if (!box) return;
+  const s = statuses.get('monitor') ?? null;
   if (box.hidden !== !s) box.hidden = !s;
   if (!s) return;
   if (box.dataset.state !== s.state) box.dataset.state = s.state;
@@ -64,14 +81,19 @@ export function navigate(id, then) {
   else location.hash = hash;
 }
 
-function railButton(area) {
+/** A page link in the sidebar: its icon and name (the name hides when the sidebar is folded). */
+function sideLink(area) {
   const button = document.createElement('button');
   button.type = 'button';
-  button.className = 'rail-item';
+  button.className = 'side-item side-link';
   button.dataset.route = area.id;
   button.title = area.title;
-  button.setAttribute('aria-label', area.title);
+  button.setAttribute('aria-label', area.title); // the text is hidden when the sidebar is folded
   button.append(svgIcon(area.icon));
+  const text = document.createElement('span');
+  text.className = 'side-item-text';
+  text.textContent = area.title;
+  button.append(text);
   button.addEventListener('click', () => navigate(area.id));
   return button;
 }
@@ -83,7 +105,7 @@ function show(id) {
     current = page.id;
     // Only the pages: `.content` carries data-page too (below), and must never be hidden.
     for (const el of document.querySelectorAll('.page[data-page]')) el.hidden = el.dataset.page !== page.id;
-    for (const el of document.querySelectorAll('.rail-item')) {
+    for (const el of document.querySelectorAll('.side-link')) {
       if (el.dataset.route === page.id) el.setAttribute('aria-current', 'page');
       else el.removeAttribute('aria-current');
     }
@@ -91,9 +113,11 @@ function show(id) {
     const badge = document.querySelector('#page-badge');
     badge.className = `badge ${page.status}`;
     badge.textContent = STATUS_LABEL[page.status] ?? page.status;
-    // The Roadmap is a reference view, not a feature, so it carries no status badge.
-    badge.hidden = page.id === ROADMAP.id;
+    // S12a: a quieter top bar: only a page still marked experimental carries a badge, and not
+    // Chat (the Roadmap still lists Chat as experimental). See areas.js badgeShown.
+    badge.hidden = !badgeShown(page);
     document.title = `${page.title} · Observatory`;
+    document.querySelector('.shell')?.setAttribute('data-page', page.id);
     const content = document.querySelector('.content');
     content.dataset.page = page.id; // full-bleed layouts (Chat) key their CSS on this
     content.scrollTop = 0;
@@ -214,11 +238,26 @@ function setupPalette() {
   });
 }
 
+let sidebar = null;
+/** The sidebar's fold (sidebar.js), once the shell has started. */
+export function sidebarControl() {
+  return sidebar;
+}
+
 export function startShell() {
   // Until the Monitor starts, its status says so (the page starts after the settings load).
   if (!statuses.has('monitor')) statuses.set('monitor', { state: 'none', text: 'Waiting for the first measurement' });
-  document.querySelector('#rail-areas').replaceChildren(...railAreas().map(railButton));
-  document.querySelector('#rail-bottom').replaceChildren(railButton(ROADMAP));
+  // S12a: the pages at the top of the sidebar; the Roadmap and Settings at the bottom.
+  const areas = railAreas();
+  document.querySelector('#rail-areas').replaceChildren(...areas.filter((a) => a.id !== 'settings').map(sideLink));
+  document.querySelector('#rail-bottom').replaceChildren(sideLink(ROADMAP), ...areas.filter((a) => a.id === 'settings').map(sideLink));
+  sidebar = startSidebar({
+    onSearch: () => {
+      const input = document.querySelector('#chat-search');
+      input?.focus();
+      input?.select();
+    },
+  });
   setupPalette();
   window.addEventListener('hashchange', () => show(parseRoute(location.hash)));
   show(parseRoute(location.hash));

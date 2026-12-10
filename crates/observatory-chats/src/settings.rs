@@ -559,7 +559,7 @@ pub const ASK_BEFORE_LOOKUP: &str = "askBeforeLookup";
 pub const INTERFACE: &str = "interface";
 /// The Interface tab's text choices: `(key, allowed values, default)`. Its other keys are the
 /// switches in [`INTERFACE_SWITCHES`].
-pub const INTERFACE_CHOICES: [(&str, &[&str], &str); 4] = [
+pub const INTERFACE_CHOICES: [(&str, &[&str], &str); 5] = [
     (
         "textSize",
         &["small", "default", "large", "larger"],
@@ -567,8 +567,13 @@ pub const INTERFACE_CHOICES: [(&str, &[&str], &str); 4] = [
     ),
     ("density", &["comfortable", "compact"], "comfortable"),
     ("sendKey", &["enter", "ctrl-enter"], "enter"),
-    // S8a: the side chat when the Chat page opens: as it was left, open or closed.
-    ("sideChat", &["remember", "open", "closed"], "remember"),
+    // S8a: the side chat when the Chat page opens. S12a (owner): closed by default, and kept as
+    // left only for the rest of that window's session (the page's sessionStorage). The old
+    // "remember" value (across restarts) is gone: a saved one reads as the default.
+    ("sideChat", &["closed", "open"], "closed"),
+    // S12a: how wide the conversation may grow: a comfortable reading width, wide, or the
+    // whole window.
+    ("chatWidth", &["comfortable", "wide", "full"], "comfortable"),
 ];
 /// The Interface tab's on/off switches: `(key, default)`. The key hint under the message box,
 /// (S10) the Monitor strip on the Chat page, and (S11) drawing LaTeX maths and colouring code

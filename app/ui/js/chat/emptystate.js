@@ -1,6 +1,8 @@
 // The Chat page's empty state (pages/chat.js is the coordinator), built once. Chat mode and
 // Developer mode each have their own icon, words and starter questions (Developer's are named
 // after the allowed folders); the parts are rewritten only when the mode or the folders change.
+// S12a: a new chat is a centred start screen: the heading above the message box and the starter
+// suggestions (local text; a click only fills the message box) under it, in #chat-starters.
 
 import { devState, devSuggestions } from './toolfmt.js';
 import { toolIcon } from './toolchips.js';
@@ -15,7 +17,7 @@ const SUGGESTIONS = [
 ];
 
 export function startEmptyState(ctx) {
-  const { inputEl } = ctx.dom;
+  const { inputEl, startersEl } = ctx.dom;
   const { state, settings } = ctx;
 
   let emptyEl = null;
@@ -51,9 +53,9 @@ export function startEmptyState(ctx) {
       emptyParts.mark.className = 'chat-empty-mark';
       emptyParts.h = document.createElement('h2');
       emptyParts.p = document.createElement('p');
-      emptyParts.chips = document.createElement('div');
-      emptyParts.chips.className = 'suggestions';
-      emptyEl.append(emptyParts.mark, emptyParts.h, emptyParts.p, emptyParts.chips);
+      emptyParts.chips = startersEl;
+      emptyParts.chips.classList.add('suggestions');
+      emptyEl.append(emptyParts.mark, emptyParts.h, emptyParts.p);
     }
     syncEmpty();
     return emptyEl;

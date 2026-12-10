@@ -17,18 +17,28 @@ export const SEND_KEYS = [
   ['ctrl-enter', 'Ctrl+Enter sends, Enter starts a new line'],
 ];
 
-/** S8a: whether the side chat is open when Chat opens. */
+/**
+ * S8a: whether the side chat is open when Chat opens. S12a (owner): closed by default; within
+ * one window session it stays as you left it (chat/side.js). The old "As I left it" (across
+ * restarts) is gone; a saved "remember" reads as the default.
+ */
 export const SIDE_CHAT = [
-  ['remember', 'As I left it'],
-  ['open', 'Open'],
   ['closed', 'Closed'],
+  ['open', 'Open'],
+];
+
+/** S12a: how wide the conversation and the message box may grow. */
+export const CHAT_WIDTHS = [
+  ['comfortable', 'Comfortable'],
+  ['wide', 'Wide'],
+  ['full', 'Full'],
 ];
 
 // S10: `monitorStrip` (the Monitor strip on the Chat page), off by default.
 // S11: `renderMaths` (KaTeX) and `colourCode` (Prism) in replies; both on by default.
 export const INTERFACE_DEFAULTS = {
-  textSize: 'default', density: 'comfortable', sendKey: 'enter', composerHint: true, sideChat: 'remember',
-  monitorStrip: false, renderMaths: true, colourCode: true,
+  textSize: 'default', density: 'comfortable', sendKey: 'enter', composerHint: true, sideChat: 'closed',
+  monitorStrip: false, renderMaths: true, colourCode: true, chatWidth: 'comfortable',
 };
 
 const pick = (v, choices, fallback) => (choices.some(([k]) => k === v) ? v : fallback);
@@ -46,7 +56,27 @@ export function interfaceOf(settings) {
     monitorStrip: i.monitorStrip === true,
     renderMaths: typeof i.renderMaths === 'boolean' ? i.renderMaths : INTERFACE_DEFAULTS.renderMaths,
     colourCode: typeof i.colourCode === 'boolean' ? i.colourCode : INTERFACE_DEFAULTS.colourCode,
+    chatWidth: pick(i.chatWidth, CHAT_WIDTHS, INTERFACE_DEFAULTS.chatWidth),
   };
+}
+
+// S12a: with the default text size, text grows a little on large windows by itself: not below
+// AUTO_FROM px of window width, up to AUTO_MAX at AUTO_TO px and wider. A text size the user
+// picked is never changed.
+export const AUTO_FROM = 1600;
+export const AUTO_TO = 3200;
+export const AUTO_MAX = 1.2;
+
+/**
+ * The text scale for a window `width` CSS pixels wide when the text size is "Default": 1 up to
+ * AUTO_FROM, then growing evenly to AUTO_MAX at AUTO_TO (1.12 at 2560), rounded to 0.01.
+ * Odd widths count as 1.
+ */
+export function autoTextScale(width) {
+  const w = Number(width);
+  if (!Number.isFinite(w) || w <= AUTO_FROM) return 1;
+  const t = Math.min(1, (w - AUTO_FROM) / (AUTO_TO - AUTO_FROM));
+  return Math.round((1 + t * (AUTO_MAX - 1)) * 100) / 100;
 }
 
 /** Does this key press send the message? (Never while an input method is composing text.) */
@@ -77,6 +107,7 @@ export function shortcutList(sendKey = 'enter') {
       ['Ctrl+K', 'Open the command palette (every setting is there as “Settings: …”)'],
       ['Ctrl+Shift+O', 'New chat'],
       ['Ctrl+Shift+F', 'Search all chats'],
+      ['Ctrl+B', 'Fold or show the sidebar'],
       ['Esc', 'Close a dialog, the palette or the find bar'],
     ]],
     ['In a chat', [
@@ -85,7 +116,6 @@ export function shortcutList(sendKey = 'enter') {
       ['↑', 'Edit your last message (when the message box is empty)'],
       ['Ctrl+F', 'Find in this chat'],
       ['Enter / Shift+Enter', 'Next / previous match (in the find bar)'],
-      ['Ctrl+B', 'Show or hide the chat list'],
       ['Ctrl+Shift+S', 'Open or close the side chat'],
       ['Esc', 'Stop the reply being written'],
     ]],

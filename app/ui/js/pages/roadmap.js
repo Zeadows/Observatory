@@ -31,7 +31,7 @@ function row(area, detail) {
 
 export function renderRoadmap() {
   document.querySelector('#roadmap-built')
-    .replaceChildren(...railAreas().map((a) => row(a, 'In the side rail')));
+    .replaceChildren(...railAreas().map((a) => row(a, 'In the sidebar')));
   document.querySelector('#roadmap-planned')
     .replaceChildren(...plannedAreas().map((a) => row(a, `Phase ${a.phase}`)));
 }

@@ -357,8 +357,8 @@ impl ChatSelfTest {
             problems.push(format!("the system check's Ollama row says {running:?}"));
         }
         let control = setup["localAi"].as_str().unwrap_or_default();
-        if control != "Local AI: on" {
-            problems.push(format!("the Local AI control says {control:?}"));
+        if control != "Running" {
+            problems.push(format!("the status chip says {control:?}"));
         }
         if setup["progressSeen"] != true || setup["pulled"] != true {
             problems.push(format!("the download was not shown to the end: {setup}"));

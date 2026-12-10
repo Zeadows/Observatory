@@ -17,7 +17,9 @@ import { moveLocalStorageFolders } from './settings/migrate.js';
 import { announce, startAnnouncer } from './announce.js';
 import { plainError, failedTo } from './errorfmt.js';
 import { syncErrorDetails } from './errorview.js';
-import { createLocalAi, mountLocalAiButton } from './localai.js';
+import { createLocalAi } from './localai.js';
+import { mountStatusChip } from './statuschip.js';
+import { startTitlebar } from './titlebar.js';
 import { createSetup } from './setup/wizard.js';
 import { createPulls, mountPullIndicator } from './setup/pulls.js';
 import { runTour } from './setup/tour.js';
@@ -127,11 +129,9 @@ function startMonitorExtras(settings, monitorWindow, loadedSource) {
 
 /** S10: "Pop out" beside the Monitor's "Now" title. */
 function mountPopOutButton(monitorWindow) {
-  const title = document.querySelector('#now-title');
-  if (!title) return;
-  const head = document.createElement('div');
-  head.className = 'section-head monitor-now-head';
-  title.before(head);
+  // S12a: the heading row is in index.html (with the freshness status); the button joins it.
+  const head = document.querySelector('.monitor-now-head');
+  if (!head) return;
   const b = document.createElement('button');
   b.type = 'button';
   b.className = 'btn btn-small monitor-popout-btn';
@@ -142,7 +142,7 @@ function mountPopOutButton(monitorWindow) {
     const text = st.open ? 'Bring pop-out to front' : 'Pop out';
     if (b.textContent !== text) b.textContent = text;
   });
-  head.append(title, b);
+  head.append(b);
 }
 
 async function start() {
@@ -159,6 +159,8 @@ async function start() {
   // window explains why instead (lifecycle/startup.rs).
   const status = tauri?.core ? await startupStatus(tauri) : null;
   setPlatform(status?.platform); // S9: before any page words things for its system
+  // S12a: the window buttons first, so even a window that failed to start can be closed.
+  try { startTitlebar(tauri, status?.platform ?? null); } catch (err) { console.error(err); }
   if (status?.fatal) {
     showFatal(status);
     return;
@@ -182,7 +184,19 @@ async function start() {
     listen: (name, fn) => Promise.resolve(tauri.event?.listen?.(name, fn)).catch(() => null),
     openSetup,
   });
-  mountLocalAiButton(document.querySelector('#local-ai'), localAi);
+  // S12a: one status chip in the top bar (Local AI and what is loaded) and its panel. The
+  // loaded-models source is shared with the Monitor strip and the Monitor's card (S10).
+  const loadedSource = createLoadedSource(() => settings.api.loaded());
+  mountStatusChip(document.querySelector('#status-chip'), document.querySelector('#status-panel'), {
+    localAi,
+    loaded: loadedSource,
+    openSetup,
+    openSettings: () => navigate('settings', () => {
+      document.querySelector('#settings-tab-general')?.click();
+      document.querySelector('#local-ai-card')?.scrollIntoView({ block: 'start' });
+    }),
+    openMonitor: () => navigate('monitor'),
+  });
   localAi.refresh();
   // S8b: updates (the core checks at start-up, by the saved setting; the page only shows it).
   const updates = createUpdates(settings.api, {
@@ -221,7 +235,6 @@ async function start() {
   // strip and the Monitor's card).
   const monitorWindow = createMonitorWindow(tauri);
   monitorWindow.refresh().catch(() => {});
-  const loadedSource = createLoadedSource(() => settings.api.loaded());
   let extras = null;
   try {
     extras = startMonitorExtras(settings, monitorWindow, loadedSource);

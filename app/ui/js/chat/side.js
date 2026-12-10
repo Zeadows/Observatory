@@ -16,13 +16,18 @@ import { sideMeta, sideHistory, applySideEvent } from './sidefmt.js';
 import { $ } from '../dom.js';
 
 const SEE_KEY = 'observatory.side.seeMain';
+// S12a: whether the panel is open is kept for this window's session only (sessionStorage: a
+// reload keeps it, a restart doesn't); it starts closed unless Settings says "Open" (pages/chat.js).
 const OPEN_KEY = 'observatory.side.open';
 
+function store(key) {
+  try { return key === OPEN_KEY ? sessionStorage : localStorage; } catch { return null; }
+}
 function remember(key, value) {
-  try { localStorage.setItem(key, value); } catch { /* a convenience only */ }
+  try { store(key)?.setItem(key, value); } catch { /* a convenience only */ }
 }
 function recall(key) {
-  try { return localStorage.getItem(key); } catch { return null; }
+  try { return store(key)?.getItem(key) ?? null; } catch { return null; }
 }
 
 /**
@@ -310,6 +315,8 @@ export function startSideChat({ api, mainChatId, reachable, isVisible, onCopy, o
 
   sync();
   if (recall(OPEN_KEY) === '1') setOpen(true);
+  // Forget the old "remembered across restarts" value (S8a kept it in localStorage).
+  try { localStorage.removeItem(OPEN_KEY); } catch { /* nothing to forget */ }
 
   return {
     /** The main chat or Ollama's state changed. */
@@ -317,6 +324,8 @@ export function startSideChat({ api, mainChatId, reachable, isVisible, onCopy, o
     toggle: () => setOpen(panel.hidden),
     setOpen,
     isOpen: () => !panel.hidden,
+    /** Whether this window session already chose open or closed (then Settings doesn't). */
+    sessionChose: () => recall(OPEN_KEY) !== null,
     /** The Chat page or the window became visible: draw what was missed. */
     catchUp() {
       if (dirty || frame) schedule();

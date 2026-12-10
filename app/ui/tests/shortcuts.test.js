@@ -17,7 +17,8 @@ const HANDLERS = {
   'Ctrl+Shift+O': [['pages/chat.js', /ctrlKey && e\.shiftKey[^\n]*key\.toLowerCase\(\) === 'o'/]],
   'Ctrl+Shift+F': [['pages/chat.js', /key\.toLowerCase\(\) !== 'f'[\s\S]{0,120}if \(e\.shiftKey\)[\s\S]{0,60}searchAll\(\)/]],
   'Ctrl+F': [['pages/chat.js', /key\.toLowerCase\(\) !== 'f'[\s\S]{0,200}ctx\.find\.open\(\)/]],
-  'Ctrl+B': [['chat/list.js', /ctrlKey && !e\.shiftKey[^\n]*key\.toLowerCase\(\) === 'b'/]],
+  // S12a: Ctrl+B folds the whole sidebar (it was the chat list's).
+  'Ctrl+B': [['sidebar.js', /ctrlKey && !e\.shiftKey[^\n]*key\.toLowerCase\(\) === 'b'/]],
   'Ctrl+Shift+S': [['pages/chat.js', /ctrlKey && e\.shiftKey[^\n]*key\.toLowerCase\(\) === 's'/]],
   '↑': [['chat/composer.js', /key === 'ArrowUp'[^\n]*!inputEl\.value[^\n]*editLast\(\)/]],
   'Enter / Shift+Enter': [['chat/find.js', /key === 'Enter'/]],

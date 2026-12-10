@@ -1,6 +1,8 @@
 // The Chat page's chat list (pages/chat.js is the coordinator): grouped by day, search,
-// pin, export, rename and delete, and the fold behind its toggle (Ctrl+B). The list is rebuilt
-// only when its contents change; markList() updates the active and busy marks in place.
+// pin, export, rename and delete. S12a: the list lives in the one sidebar (index.html), which
+// folds with Ctrl+B (js/sidebar.js); it shows on every page, and picking a chat opens Chat. The
+// list is rebuilt only when its contents change; markList() updates the active and busy marks
+// in place.
 //
 // S6a: the list is virtualised. Only the rows in view (and a buffer) are in the page; spacers
 // stand in for the rest (the maths is in virtualfmt.js). Each group is a `role="list"` whose
@@ -13,19 +15,14 @@
 import { groupChats, resultsLabel, errorText } from './chatfmt.js';
 import { announce } from '../announce.js';
 import { iconButton } from './view.js';
-import { svgIcon } from '../icons.js';
 import { confirmDialog, promptDialog, toast } from './dialog.js';
 import { openExportDialog } from './exportdialog.js';
 import { listRows, estimateRow, offsetsOf, windowOf, rangesWith, anchorAt, scrollFor, moveIndex } from './virtualfmt.js';
-import { $ } from '../dom.js';
 
 const SEARCH_DEBOUNCE_MS = 180;
-// Below this window width the chat list folds away behind its toggle (Ctrl+B); matches app.css.
-const FOLD_LIST_MEDIA = '(max-width: 960px)';
-const LIST_KEY = 'chat.listCollapsed';
 
 export function startChatList(ctx) {
-  const { page, listEl, searchEl, inputEl, mainEl } = ctx.dom;
+  const { listEl, searchEl } = ctx.dom;
   const { api, state, views, turns } = ctx;
 
   let summaries = [];
@@ -75,7 +72,7 @@ export function startChatList(ctx) {
       snip.textContent = chat.snippet;
       open.append(snip);
     }
-    open.addEventListener('click', () => ctx.openChat(chat.id));
+    open.addEventListener('click', () => ctx.openFromList(chat.id));
     const actions = document.createElement('div');
     actions.className = 'chat-item-actions';
     const pinned = chat.pinned === true;
@@ -446,71 +443,14 @@ export function startChatList(ctx) {
     }
   }
 
-  // ---- the chat list: docked, or folded behind its toggle (Ctrl+B) ----------------------
-  // Wide windows: the toggle hides or shows the docked list (remembered). Narrow windows
-  // (FOLD_LIST_MEDIA): the list is folded away and the toggle shows it over the conversation;
-  // picking a chat, Esc or a click outside folds it again.
-  const listToggle = $('#chat-list-toggle');
-  const sideEl = $('.chat-side');
-  const narrowList = matchMedia(FOLD_LIST_MEDIA);
-  let listCollapsed = false;
-  try { listCollapsed = localStorage.getItem(LIST_KEY) === '1'; } catch { /* preference only */ }
-  let listOpen = false;
-  const listShown = () => (narrowList.matches ? listOpen : !listCollapsed);
-
-  function renderListFold() {
-    const narrow = narrowList.matches;
-    page.classList.toggle('list-collapsed', !narrow && listCollapsed);
-    page.classList.toggle('list-open', narrow && listOpen);
-    const shown = listShown();
-    listToggle.setAttribute('aria-expanded', String(shown));
-    const label = shown ? 'Hide the chat list' : 'Show the chat list';
-    listToggle.setAttribute('aria-label', label);
-    listToggle.title = `${label} (Ctrl+B)`;
-  }
-
-  function toggleList(show = !listShown()) {
-    if (narrowList.matches) {
-      listOpen = show;
-    } else {
-      listCollapsed = !show;
-      try { localStorage.setItem(LIST_KEY, listCollapsed ? '1' : '0'); } catch { /* preference only */ }
-    }
-    renderListFold();
-    if (show && narrowList.matches) searchEl.focus();
-  }
-
-  function foldListOverlay() {
-    if (!listOpen) return;
-    listOpen = false;
-    renderListFold();
-  }
-
-  /** Wires the toggle, Ctrl+B and closing the fold. The coordinator calls it after the other
-   * parts start, so its key handler runs after theirs. */
-  function wireListFold() {
-    listToggle.append(svgIcon(['M4 5h16v14H4Z', 'M10 5v14']));
-    listToggle.firstElementChild.classList.add('icon-sm');
-    listToggle.addEventListener('click', () => toggleList());
-    narrowList.addEventListener('change', () => { listOpen = false; renderListFold(); });
-    listEl.addEventListener('click', (e) => { if (e.target.closest('.chat-open')) foldListOverlay(); });
-    $('#chat-new').addEventListener('click', foldListOverlay);
-    mainEl.addEventListener('pointerdown', (e) => { if (listOpen && !sideEl.contains(e.target)) foldListOverlay(); });
-    document.addEventListener('keydown', (e) => {
-      if (!state.active || document.querySelector('dialog[open]')) return;
-      if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
-        e.preventDefault();
-        toggleList();
-      } else if (e.key === 'Escape' && listOpen && sideEl.contains(document.activeElement)) {
-        foldListOverlay();
-        inputEl.focus();
-      }
-    });
-    renderListFold();
-  }
+  // ---- the fold (S12a: the whole sidebar folds, js/sidebar.js) ---------------------------
+  const sidebar = () => ctx.sidebar?.() ?? null;
+  /** Shows (`show` true) or folds the sidebar with the chats; with no argument, switches it. */
+  const toggleList = (show) => sidebar()?.toggle(show);
+  const listShown = () => sidebar()?.expanded() ?? true;
 
   return {
-    renderList, markList, refreshList, renameChat, pinChat, toggleList, listShown, wireListFold,
+    renderList, markList, refreshList, renameChat, pinChat, toggleList, listShown,
     recentChats: () => recentChats,
     summaryFor: (id) => summaries.find((x) => x.id === id),
   };

@@ -9,19 +9,17 @@
 .btn-link { background: none; border-color: transparent; color: var(--accent); padding: 0 4px; }
 .btn-link:hover:not(:disabled) { background: none; text-decoration: underline; }
 
-/* ---- Side chat: a third column on the Chat page ---- */
-.chat-page.side-open { grid-template-columns: 264px minmax(0, 1fr) 360px; }
-@media (max-width: 1200px) { .chat-page.side-open { grid-template-columns: 228px minmax(0, 1fr) 320px; } }
-/* Narrow windows: the chat list makes room for the side chat (it comes back when the panel closes). */
-@media (max-width: 960px) { .chat-page.side-open { grid-template-columns: minmax(0, 1fr) 300px; } .chat-page.side-open .chat-side { display: none; } }
+/* ---- Side chat: a panel on the right of the Chat page (S12a: closed by default; the chat list
+   is in the sidebar now, so only two columns) ---- */
+.chat-page.side-open { grid-template-columns: minmax(0, 1fr) var(--panel-w); }
+@media (max-width: 960px) { .chat-page.side-open { grid-template-columns: minmax(0, 1fr) 300px; } }
 .side-toggle { flex: none; }
 .side-toggle.is-on { color: var(--accent); background: var(--accent-soft); }
-/* The conversation head is narrowed by the width classes on .chat-main (app.css); here it only clips. */
 .chat-page.side-open .chat-head { min-width: 0; overflow: hidden; }
 
 .side-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--border); background: var(--bg-rail); }
 .side-panel[hidden] { display: none; }
-.side-head { flex: none; display: flex; align-items: center; gap: var(--s1); height: 48px; padding: 0 var(--s2) 0 var(--s4); border-bottom: 1px solid var(--border); }
+.side-head { flex: none; display: flex; align-items: center; gap: var(--s1); min-height: 44px; padding: var(--s1) var(--s2) var(--s1) var(--s4); }
 .side-title { margin: 0 auto 0 0; font: 600 var(--t-md) var(--font); white-space: nowrap; }
 .side-see { display: inline-flex; align-items: center; gap: 6px; margin-right: var(--s1); padding: 3px 8px; border-radius: 999px;
   font-size: var(--t-xs); color: var(--text-2); cursor: pointer; white-space: nowrap; border: 1px solid var(--border); background: var(--surface); }
@@ -59,7 +57,8 @@
 .side-send { width: 30px; height: 30px; }
 .side-note { margin: 6px 0 0; color: var(--muted); font-size: var(--t-xs); text-align: center; }
 
-/* ---- Chat header: the permission indicator and profile picker (chat/permpicker.js) ---- */
+/* ---- Message box: the permission indicator and profile picker (chat/permpicker.js; S12a moved
+   it from the chat header into the message box, where css/shell.css makes it a quiet chip) ---- */
 .perm-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; font: inherit; font-size: var(--t-sm);
   color: var(--text-2); background: var(--bg); border: 1px solid var(--border-strong); border-radius: var(--r-sm); cursor: pointer; }
 .perm-chip:hover:not(:disabled) { color: var(--text); }
@@ -83,14 +82,11 @@
 @media (max-width: 1000px) {
   .perm-chip { padding: 3px 7px; }
   .perm-chip .perm-label { display: none; }
-  /* The switch needs room the chat title can give up (it already ends in "…"). */
-  .chat-head-tools:has(.perm-chip) { flex: none; max-width: none; }
-  .chat-head-tools:has(.perm-chip) .model-picker select { max-width: 124px; }
 }
 
-/* ---- Chat header: the model picker showing a status line instead of models ---- */
+/* ---- Message box: the model picker showing a status line instead of models ---- */
 /* "No models installed" and the like are read in full: no width cap from the rules above or app.css. */
-.chat-head .chat-head-tools .model-picker select.is-status { max-width: none; }
+.composer-chips .model-picker select.is-status { max-width: none; }
 
 /* ---- Replies: chips for skills loaded or refused and lookups made ---- */
 .tool-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: var(--s2); }

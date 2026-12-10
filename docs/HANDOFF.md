@@ -29,6 +29,92 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 ## Current status
 
+**S12a UI shell redesign (2026-12-10, branch `s12a-ui`, not merged).** One top bar, one
+sidebar, the chat controls in the message box, one Local AI status chip, a reading width and a
+centred start screen. No new crates and no new JS libraries. Screenshots (browser preview, dark
+and light, 1280 and 2560 wide): `docs/review/2026-12-09/s12a-shots/`.
+- **Top bar** (`index.html` `header.titlebar`, `css/shell.css`, `js/titlebar.js`): app mark,
+  sidebar toggle, page name, the status chip, Search (Ctrl+K) and, on Windows, the app's own
+  Minimise, Maximise/Restore and Close buttons (real `<button>`s with labels and tooltips, in the
+  tab order, Windows' close red on hover, outlined in contrast themes). The whole bar is a
+  `data-tauri-drag-region` (drag moves the window, Aero Snap included; double-click maximises).
+  Windows only: `decorations: false` in `worker_csp::create_main_window` under `cfg(windows)`;
+  Linux keeps its native title bar and the page shows no buttons (`drawsOwnButtons`).
+- **Window permissions:** `capabilities/main-window-frame.json`, window `main`, platform
+  `windows` only: `core:window:allow-minimize`, `allow-toggle-maximize`,
+  `allow-internal-toggle-maximize` (drag.js's double-click), `allow-close`,
+  `allow-start-dragging`, `allow-is-maximized`. Nothing for the pop-out Monitor.
+  `security_tests::only_the_main_window_may_work_its_own_window_buttons_and_only_on_windows`
+  pins the list and that `default.json` / `monitor-window.json` grant no `core:window` or
+  `core:webview` permission.
+- **Snap Layouts** (`app/src-tauri/src/window_frame.rs`, `windows-sys` 0.61.2, already in
+  Cargo.lock; the app crate now names it for Windows only): WebView2's windows belong to the
+  `msedgewebview2.exe` process, so the page can never answer Windows' `WM_NCHITTEST`. We create
+  one invisible child window of our own exactly over the page's maximise button, above the
+  WebView (the same trick Tauri uses for the resize edges, and that the `tauri-plugin-frame` and
+  `tauri-plugin-snap-layout` crates use for this). It answers `HTMAXBUTTON`, so Windows 11 offers
+  the snap flyout on hover; a click on it maximises or restores with `ShowWindow`; hover and press
+  go to the page as the `window-max-hover` event so the drawn button lights up. It follows every
+  resize and DPI change. Keyboard and screen readers use the page's own button.
+  Sources: Microsoft, "Support snap layouts for desktop apps on Windows 11"; the DEV post "Windows
+  11 Snap Layouts in a frameless Tauri app"; tauri-plugin-frame 1.1.8 `snap.rs`;
+  tauri-plugin-snap-layout 1.0.7 `snap.rs`.
+- **Sidebar** (`js/sidebar.js`, `js/shell.js`, `js/chat/list.js`): New chat, Search chats, the
+  pages (Chat, Monitor), the chats (the S6a virtual list, unchanged: grouped Today / Pinned /
+  Yesterday / …), then Roadmap and Settings at the bottom. Ctrl+B or the top-bar toggle folds it
+  to icons; the choice is remembered (`localStorage` `observatory.sidebar.folded`). Under 960 px
+  it is always icons and opens over the page (Esc, a click outside or picking an item closes
+  it). It replaced the icon rail and the chat list column.
+- **Message box** (`index.html` `.composer-box`, `css/shell.css`): the text box with a chip row
+  under it: attach, permission profile (S7a picker, Developer mode), thinking, context meter, the
+  model picker, the side-chat toggle and Send. Developer mode's folder bar stays above the box.
+  Same ids, behaviour, labels and shortcuts as before.
+- **Status chip** (`js/statuschip.js`, `js/statuschipfmt.js`): one chip for Local AI: Running /
+  Starting / Stopping / Off / Not installed (Off with "couldn't start" after a failure), plus the
+  loaded model ("qwen3:8b", "2 models loaded"). It replaced the "Ollama not running" top-bar
+  status, the "Local AI: on" button and the picker's "Ollama is not running" (now "No model
+  available"). Click: a small panel with the On/Off switch (the existing `localai.js` control),
+  the reason, what is loaded and installed, and links to Local AI settings, setup and the
+  Monitor. Esc or a click outside closes it. Announcements are unchanged (`announce.js`). The
+  Monitor's freshness ("Live", "Stale") moved next to its "Now" heading.
+- **Reading width and text size:** Settings › Interface › Chat › "Chat width": Comfortable
+  (780 px, default), Wide (1100 px), Full; reset row. With Text size on "Default", text grows on
+  wide windows: 1.0 up to 1600 px, then evenly to 1.2 at 3200 px (1.12 at 2560;
+  `autoTextScale`). A text size the user picked is never changed.
+- **Side chat:** closed when Chat opens (setting "Side chat when Chat opens": Closed (default) /
+  Open; the old "remember" value reads as Closed). Opening or closing it is remembered for the
+  window session only (`sessionStorage`).
+- **Start screen:** a new chat shows the heading, the message box in the middle and three local
+  starter suggestions under it (`#chat-starters`); clicking one fills the box (nothing is sent).
+  After the first message the normal layout returns.
+- **Quieter look:** fewer borders, more space, softer chips; Chat no longer shows "Experimental"
+  (Settings still does, as the roadmap says); message actions and stats show on hover or focus
+  (always on touch screens) and stay in the tab order and the accessibility tree.
+- **Tokens for S12b:** every colour and size in `css/shell.css` is a custom property from
+  `css/tokens.css` (only 1px/2px hairlines are literal; a test checks). Each area has a
+  `data-area` (`topbar`, `sidebar`, `chat-head`, `messages`, `composer`, `status-chip`,
+  `monitor-strip`, `side-chat`) and `js/appearance.js` (`AREA_TOKENS`) lists the tokens each one
+  draws with; a test checks every area has an entry and every token exists.
+- **Tests:** new `app/ui/tests/shell.test.js` (11); updated `setup`, `shortcuts`,
+  `monitorwhilechat`, `features` and `contrast` tests (new shell surfaces and the close button
+  are checked at 4.5:1). `contrast.test.js` had a bug: `block(':root {')` skipped the dark
+  block's `{` and read the light block, so the "dark" run tested light colours; fixed, and the
+  dark theme passes. Rust: `window_frame` geometry and token-agreement tests, the capability
+  test, the `chatWidth` / `sideChat` settings tests. The self-tests' selectors follow the new
+  layout (`#sidebar-toggle`, `#status-chip`).
+- **Decisions for the owner:** the chip says "Local AI · Running" (not "Ollama"); the model
+  picker is borderless in the chip row; the "remember" side-chat choice was dropped (session
+  memory instead); Developer mode's folder bar stays above the message box (not a chip); the
+  automatic text growth curve above; the snap overlay also maximises while a dialog is open
+  (Windows' own button would too); Settings keeps its "Experimental" badge.
+- **NOT TESTED:** Snap Layouts, the window buttons, dragging, double-click, edge resizing and
+  the shadow in a real window (no window may be opened by the agents; the Rust compiles, its
+  geometry is unit-tested, and the self-tests run the app hidden). Per-monitor DPI changes,
+  dragging between screens of different scale, and the overlay with a docked taskbar. Contrast
+  themes and a screen reader on the new top bar, chip panel and sidebar. Linux by eye (only CI).
+  The 20,000-chat list in the new sidebar was not timed again (the list code is unchanged; only
+  its container moved). A person looking at it in the real app.
+
 **S11 maths and coloured code (2026-12-10, branch `s11-math`, not merged).** Replies draw
 LaTeX maths with **KaTeX 0.19.1** and colour fenced code with **Prism 1.30.0**, both MIT and
 vendored like pdf.js under `app/ui/vendor/katex/` and `app/ui/vendor/prism/`. Each folder's
