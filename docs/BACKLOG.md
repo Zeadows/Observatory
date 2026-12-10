@@ -46,7 +46,7 @@ where it came from. Move an item out when a stage takes it on; delete it when it
   was never tried on real NFS or SMB mounts (HANDOFF, S9 not-tested list). A Windows
   network-drive gap was also noted during the S9 work; its details still need writing down here.
 - **Bench:** the gemma4 and llama tool profiles are unit-tested only; there is no Qwen4 coding run
-  with H1; the results path in `bench/bench.py` is specific to this PC.
+  with H1.
 
 ## Review lows (not fixed, low risk)
 

@@ -403,7 +403,7 @@ validation and is reported as an error to the model.
 
 ## Sources
 
-- **Goose** (Apache-2.0): `S:\AI\Downloads\goose-1.62.0` — `crates/goose/src/agents/state_machine/`, `crates/oi-kit-agent/src/operation.rs`, `crates/oi-kit-agent/src/compaction/`, `crates/goose/src/config/permission.rs`, `crates/goose/src/agents/active_run.rs`, `crates/goose/src/agents/large_response_handler.rs`, `crates/goose/src/session/session_manager.rs`.
+- **Goose** (Apache-2.0): a local copy of `goose-1.62.0` — `crates/goose/src/agents/state_machine/`, `crates/oi-kit-agent/src/operation.rs`, `crates/oi-kit-agent/src/compaction/`, `crates/goose/src/config/permission.rs`, `crates/goose/src/agents/active_run.rs`, `crates/goose/src/agents/large_response_handler.rs`, `crates/goose/src/session/session_manager.rs`.
 - **Codex** (Apache-2.0): `github.com/openai/codex` — Rust agent loop, `turn/interrupt`, `requestApproval`.
 - **OpenCode** (MIT): `github.com/opencode-ai/opencode` (Go, archived) — SQLite sessions, 95% context auto-compact, three-option permission dialog.
 - **ACP v1:** `agentclientprotocol.com/protocol/v1/`.

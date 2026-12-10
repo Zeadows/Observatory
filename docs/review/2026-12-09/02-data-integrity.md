@@ -3,7 +3,7 @@
 Discovery review, 2026-12-09, branch `phase0-tauri-spike` at `e840e44`. **Nothing here is
 implemented.** Line numbers refer to that commit. Experiments ran on synthetic data in
 temporary folders (scratch crate depending on `observatory-chats` by path). No real app data and
-nothing under `S:\AI\LOCAL` was touched. `cargo test -p observatory-chats --locked --offline`
+nothing in LOCAL's own folder was touched. `cargo test -p observatory-chats --locked --offline`
 gives 44 passed.
 
 ## Current state

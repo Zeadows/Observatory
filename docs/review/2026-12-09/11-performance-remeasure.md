@@ -9,9 +9,9 @@ afterwards. No app code was changed.*
 
 ## Method
 
-**Machine** (same as 04): AMD Ryzen 7 5800X3D (8 cores, 16 threads), 31.9 GiB RAM, RTX 3080,
-NVMe SSDs, Windows 11 Pro 10.0.26300, Node v24.19.0, Microsoft Edge (headless) for the UI.
-Scratch data on C:, Windows Defender on, as in normal use. Timings are **warm cache** (the files
+**Machine** (same as 04): a desktop with a 10 GB consumer GPU, NVMe SSDs, Windows 11 Pro,
+Node v24.19.0, Microsoft Edge (headless) for the UI. Scratch data on the system drive, Windows
+Defender on, as in normal use. Timings are **warm cache** (the files
 had just been written); a cold start after a reboot will be slower.
 
 **Store.** A scratch copy of S6a's bench (the 04 bench, updated) that depends on this

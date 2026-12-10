@@ -175,8 +175,8 @@ apart.
   to confirm (see HANDOFF, S8a).
 - **2026-12-09, owner confirmations.**
   - The S8a reads of `PATH` and `OLLAMA_MODELS` (in `local_ai/detect.rs`) are **approved**.
-  - Linux comes **last**, after S8b. First tester: the owner's friend, on a 2017 MacBook Pro
-    (Intel, so **x86_64**) freshly running Ubuntu, probably with Ollama already installed, no
+  - Linux comes **last**, after S8b. First tester: an outside tester on an older Intel laptop
+    (so **x86_64**) freshly running Ubuntu, probably with Ollama already installed, no
     NVIDIA GPU (CPU-only tiers). Target packages: `.deb` and `.AppImage` for
     `x86_64-unknown-linux-gnu`.
   - Release signing: the owner supplies the update key from their USB at release time (path and
@@ -184,10 +184,6 @@ apart.
 - **After 0.2.0 (2026-12-10), owner decisions:**
   - 0.2.0 ships the Linux `.deb` only; the AppImage (bundles GPL libjbig0 and Dazzle-1.0) is
     deferred.
-  - Model line-up: the owner approved removing duplicate context-size Ollama entries,
-    `llama3.1:8b` and `qwen2.5-coder:14b` (settings backed up in
-    `S:\AI\Observatory\ollama-modelfile-backup-2026-12-10`), and downloading and timing
-    Qwen4-35B-A3B.
   - Approved app work: S10 (Monitor strip on Chat, "Pop out Monitor" window, model facts on the
     Generation tab); S11 (maths rendering with **KaTeX**, a new vendored MIT dependency, like
     pdf.js); then a UI stage with an integrated title bar (own window buttons; Snap Layouts

@@ -260,7 +260,7 @@ cached file and build again.
 `HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}`,
 then the same key under HKCU. Only when both are empty does the stock section run the bootstrapper
 with `/silent /install`; a failure stops the installer with "Failed to install WebView2! The app
-can't run without it." Windows 11 always has the runtime, so on the owner's PC it never runs.
+can't run without it." Windows 11 always has the runtime, so there it never runs.
 Updates (`/UPDATE`) never install WebView2.
 
 **A broken runtime is repaired (hook).** The stock check counts any non-empty `pv` as installed,

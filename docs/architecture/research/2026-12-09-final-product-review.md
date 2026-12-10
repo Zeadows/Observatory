@@ -190,7 +190,7 @@ Cheap, high-impact polish comes first.
 
 ## Screens reviewed
 
-Rendered with `app/preview/bundle.py` and captured with html_preview. All files are in `C:\Users\samue\AppData\Local\Temp\claude\84d1db84f94f8e98\d4024add-0ff4-46b1-8ddc-c1b1d3661272\scratchpad\`:
+Rendered with `app/preview/bundle.py` and captured with html_preview. All files were in the reviewing agent's scratch folder (not in the repo):
 
 - `chat_open.html` (1280, dark)
 - `chat_empty.html` (1280, light)
