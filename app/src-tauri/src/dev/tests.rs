@@ -761,11 +761,12 @@ fn a_tool_call_after_the_limit_is_told_to_answer_and_never_run() {
         1,
         "only one lookup ran"
     );
-    // Medium caps all attempted calls at 20. The final request offers no reads either.
+    // The repeat limit ends the run early. Every attempt still counts toward the step cap.
     let bodies = fake.chat_bodies();
-    assert_eq!(bodies.len(), 21);
-    assert_eq!(message["agent"]["stepsUsed"], 20);
-    assert_eq!(message["agent"]["stop"], "stepLimit");
+    assert_eq!(bodies.len(), 5);
+    assert_eq!(message["agent"]["stepsUsed"], 5);
+    assert_eq!(message["agent"]["stop"], "repeats");
+    assert!(bodies.last().unwrap().get("tools").is_none());
     for b in &bodies[1..] {
         assert!(!offers_reads(b));
     }

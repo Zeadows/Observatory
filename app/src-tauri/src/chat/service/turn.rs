@@ -472,7 +472,11 @@ impl ChatService {
             }
             // H2: rounds spent on changes count as the changes made, so a reply that only
             // reads ends exactly as before.
-            if !with_tools || calls.is_empty() || round_no > max_calls + 3 {
+            if !with_tools
+                || calls.is_empty()
+                || (checks.stopped.is_some() && round.tools_offered.is_empty())
+                || round_no > max_calls + 3
+            {
                 // Calls that are never answered (no tools were offered, or the round limit) are
                 // still decided and recorded: the audit trail has one decision per call.
                 for (name, args) in &calls {
@@ -1136,7 +1140,8 @@ impl ChatService {
                     || changes_used < max_changes
                     || commands_used < max_commands)
                 && self.read_still_granted(&run.chat_id);
-            let skill_next = known_count > 0 && run.skills.can_offer_tool();
+            let skill_next =
+                checks.stopped.is_none() && known_count > 0 && run.skills.can_offer_tool();
             match self.make_request(&run, &extra, dev_next, skill_next, round_no + 1) {
                 Ok(mut next) => {
                     if run.setup.developer && run.setup.details.thinking {
@@ -1795,6 +1800,7 @@ pub(super) struct CallChecks {
     /// Corrections decided so far (capped at [`toolcheck::MAX_CORRECTIONS`]).
     sent: usize,
     seen: std::collections::HashSet<String>,
+    unavailable: std::collections::HashSet<String>,
     pub(super) repeats: usize,
     /// A call needed a correction after the cap was reached.
     pub(super) over_cap: bool,
@@ -1817,7 +1823,8 @@ impl CallChecks {
     }
 
     /// Checks one call. Only offered file tools are checked for shape and repeats; a name that
-    /// is not a tool at all is corrected; everything else (`load_skill`, a known tool that was
+    /// is not a tool at all is corrected; repeated unavailable tools count toward the repeat
+    /// limit when other developer tools are still offered. Everything else (`load_skill`, a known tool that was
     /// not offered in this request, any call once no file tools were offered) goes on as usual.
     pub(super) fn pre(
         &mut self,
@@ -1841,7 +1848,11 @@ impl CallChecks {
             || edits::is_write_tool(name)
             || name == commands::NAME
         {
-            return Pre::Normal(parse_arguments(raw.clone()));
+            let args = parse_arguments(raw.clone());
+            if !self.unavailable.insert(toolcheck::call_key(name, &args)) {
+                self.repeats += 1;
+            }
+            return Pre::Normal(args);
         } else {
             Check::Correct {
                 kind: "unknown_tool",
