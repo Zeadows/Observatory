@@ -1,8 +1,8 @@
 // Settings › Developer, ported from LOCAL's public/js/settings/developer.js: the default
 // profile for new chats (S2b; default Chat Only, stored as LOCAL's `mode`), the folders the
 // model may read (add by typed path, remove one or all), and how many
-// lookups one reply may make (default 10, with a reset). Read-only access: the model can list,
-// read, search and find files in these folders, never change them, run commands or go online.
+// lookups one reply may make (default 10, with a reset). The model can list, read, search and find files
+// in these folders and (since H2) change them after asking; it can't run commands or go online.
 //
 // Live-view rule: built once; `sync()` rewrites only what changed.
 
@@ -25,7 +25,7 @@ export function buildDevTab(panel, settings, { details }) {
   // What a new chat may do. Each chat can change its own in the chat header. A broader default
   // asks you to confirm in a window Rust shows; a narrower one applies at once.
   const modeCard = card(panel, 'Profile for new chats',
-    'Coding lets the model look things up in the folders below while it answers (read-only). Each lookup shows as a chip on the reply, and “What was sent” shows why it was allowed.');
+    'Coding lets the model look things up in the folders below while it answers, and change files there after asking you first. Each lookup and change shows on the reply, and “What was sent” shows why it was allowed.');
   const modeRow = row(modeCard, 'New chats start as', 'Default: Chat Only. Each chat can change its own in the chat header.');
   const seg = el('div', 'segmented');
   seg.setAttribute('role', 'radiogroup');
@@ -80,7 +80,7 @@ export function buildDevTab(panel, settings, { details }) {
 
   // ---- folders -----------------------------------------------------------------------------
   const folderCard = card(panel, 'Folders the model can read',
-    `Read-only. Up to ${MAX_FOLDERS} folders; never a whole drive, your user folder or a system folder. Private files (keys, .env, passwords), hidden files and links inside them are never read.`);
+    `The model reads here, and changes files only as the Approving changes setting allows. Up to ${MAX_FOLDERS} folders; never a whole drive, your user folder or a system folder. Private files (keys, .env, passwords), hidden files and links inside them are never read.`);
   const folderList = el('ul', 'folder-list');
   const folderEmpty = el('p', 'set-help', 'No folders yet. Until you add one, Developer mode answers like a normal chat.');
   const folderBar = el('div', 'set-bar');

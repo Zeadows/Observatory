@@ -177,7 +177,8 @@ fn a_change_is_scoped_by_every_path_it_names_and_refused_paths_are_outside() {
     for bad in [
         json!({"path": ".env", "content": "x"}),
         json!({"path": "../escape.txt", "content": "x"}),
-        json!({"path": "C:\\Windows\\x.txt", "content": "x"}),
+        // An absolute path outside the workspace, in the platform's own form.
+        json!({"path": if cfg!(windows) { "C:\\Windows\\x.txt" } else { "/etc/x.txt" }, "content": "x"}),
         json!({"content": "no path"}),
         json!({"path": p.dir.clone(), "content": "the root itself"}),
     ] {
