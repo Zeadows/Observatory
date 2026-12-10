@@ -320,7 +320,7 @@ function verificationRows(records, commands) {
     const kind = step.kind === 'review' ? 'Diff review' : 'Project test';
     const lookupId = step.lookupId ?? step.result?.lookupId ?? null;
     return {
-      title: step.project ? kind + ' ? ' + step.project : kind,
+      title: step.project ? kind + ' · ' + step.project : kind,
       summary: step.summary ?? step.result?.head ?? '',
       lookupId,
       command: lookupId ? byId.get(lookupId) ?? null : null,

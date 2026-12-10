@@ -26,7 +26,7 @@ export function startComposer(ctx) {
   function sendBlocker() {
     const readOnly = readOnlyNow();
     if (readOnly) return readOnly;
-    if (ctx.approvingPlan()) return 'Approving the plan?';
+    if (ctx.approvingPlan()) return 'Approving the plan…';
     if (state.current && waiting.has(state.current)) return 'A reply is still being written in this chat';
     if (!state.models.reachable) return state.models.reachable === null ? 'Checking Ollama…' : 'Ollama is not running';
     if (!state.selectedModel) return 'Install a model first';
@@ -63,7 +63,7 @@ export function startComposer(ctx) {
     const readOnly = Boolean(readOnlyNow());
     const approving = ctx.approvingPlan();
     inputEl.disabled = attachBtn.disabled = readOnly || approving;
-    attachBtn.title = readOnly ? READ_ONLY_SEND : approving ? 'Approving the plan?' : ATTACH_TITLE;
+    attachBtn.title = readOnly ? READ_ONLY_SEND : approving ? 'Approving the plan…' : ATTACH_TITLE;
     formEl.classList.toggle('is-readonly', readOnly);
     if (readOnly) {
       inputEl.placeholder = READ_ONLY_PLACEHOLDER;

@@ -258,8 +258,8 @@ test('the request inspector links harness verification to its command record', (
   ];
   const view = sentView({ rounds: [{}], commands: [command], agent: { verification: records } });
   assert.deepEqual(view.verification, [
-    { title: 'Project test ? project', lookupId: 'check-1', summary: 'One test failed.', command },
-    { title: 'Project test ? other', lookupId: null, summary: records[1].summary, command: null },
+    { title: 'Project test · project', lookupId: 'check-1', summary: 'One test failed.', command },
+    { title: 'Project test · other', lookupId: null, summary: records[1].summary, command: null },
     { title: 'Diff review', lookupId: null, summary: records[2].summary, command: null },
   ]);
   assert.deepEqual(sentView({ rounds: [{}] }).verification, []);
