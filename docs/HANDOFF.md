@@ -1334,8 +1334,14 @@ the review and addendum on `unified-architecture` were approved on 2026-12-09.
      other settings are tuned) shows none of it. Show them there too.
   3. **Personal model line-up:** the owner wants a curated set of models (by task, with
      abliterated/heretic/distilled and quant options) to replace the many context-size
-     variants in their Ollama. A research-backed proposal was given in chat on 2026-12-10;
-     nothing was pulled or removed.
+     variants in their Ollama. Done 2026-12-10 with the owner's approval: 19 entries removed
+     (duplicate context sizes, `llama3.1:8b`, `qwen2.5-coder:14b`; settings backed up in
+     `S:\AI\Observatory\ollama-modelfile-backup-2026-12-10`). Kept: `qwen3.5:9b`, the huihui
+     abliterated Qwen3.5 9B, `gemma4:12b`, `gemma-4-12b-heretic`, the huihui abliterated Gemma 4
+     E4B, `nomic-embed-text`. Added `hf.co/bartowski/Qwen4-35B-A3B-GGUF:IQ3_XXS` (28 GB; Unsloth's
+     repo is sharded, which Ollama can't pull). Timed (400 tokens, thinking off): 35.7 tok/s at
+     8k context, 27.7 tok/s at 32k, 7.7 of 28.1 GB on the GPU, about 20-30 s to load; `qwen3.5:9b`
+     for comparison: 93.9 tok/s, all on the GPU.
 - **Stage 6 done 2026-12-09:** MIT OR Apache-2.0, copyright "zead" (the owner wants all
   and only credits to "zead"; the repo stays private for now). `THIRD-PARTY-NOTICES.md` lists
   the shipped crates (generated from `cargo metadata --filter-platform x86_64-pc-windows-msvc`,
