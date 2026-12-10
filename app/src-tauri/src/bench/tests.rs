@@ -229,3 +229,17 @@ fn a_spec_is_read_from_json() {
         assert!(Spec::from_json(&v).is_err());
     }
 }
+
+#[test]
+fn a_reply_ollama_could_not_parse_counts_as_a_format_error() {
+    for error in [
+        "error parsing tool call: unexpected end",
+        "XML syntax error on line 24: element <function> closed by </parameter>",
+    ] {
+        let report = report_of(&json!({"error": error, "request": {"rounds": []}}));
+        assert_eq!(report["format_errors"], 1, "{error}");
+        assert_eq!(report["format_error_kinds"]["unparsed_tool_call"], 1);
+    }
+    let report = report_of(&json!({"error": "model not found", "request": {"rounds": []}}));
+    assert_eq!(report["format_errors"], 0);
+}

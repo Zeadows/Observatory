@@ -312,7 +312,12 @@ pub fn report_of(message: &Value) -> Value {
     let error = message["error"].as_str();
     if let Some(e) = error {
         let lower = e.to_ascii_lowercase();
-        if lower.contains("tool call") || lower.contains("tool_call") {
+        // Ollama's own words when it can't parse a call: "tool call", or (Qwen's XML-style
+        // calls) an "XML syntax error".
+        if lower.contains("tool call")
+            || lower.contains("tool_call")
+            || lower.contains("xml syntax error")
+        {
             bump(&mut kinds, "unparsed_tool_call");
         }
     }

@@ -481,13 +481,49 @@ class OllamaTap:
         return distinct_settings([r["settings"] for r in self.requests if is_inference(r["path"])])
 
     def tokens(self) -> tuple[int, int, int]:
-        """(model requests, prompt tokens, output tokens) from Ollama's own usage numbers."""
-        tin = tout = 0
-        for u in self.usage:
-            tin += (u.get("prompt_eval_count") or u.get("input_tokens") or u.get("prompt_tokens") or 0)
-            tin += u.get("cache_read_input_tokens") or 0
-            tout += (u.get("eval_count") or u.get("output_tokens") or u.get("completion_tokens") or 0)
-        return len(self.usage), tin, tout
+        """(model requests, prompt tokens, output tokens), Ollama's own numbers."""
+        sums = [usage_tokens(u) for u in self.usage]
+        return len(sums), sum(x[0] for x in sums), sum(x[2] for x in sums)
+
+
+def usage_tokens(u: dict) -> tuple[int, int | None, int]:
+    """(prompt tokens in total, of which reused from Ollama's cache or None when not reported,
+    output tokens) from one reply's usage, whichever endpoint. Checked on Ollama 0.40.21: the
+    native API's prompt_eval_count is the whole prompt (cached part included); the OpenAI
+    endpoints' prompt/input tokens include the cached ones; Anthropic's input_tokens exclude them."""
+    u = u or {}
+    if not u:
+        return 0, None, 0
+    if "prompt_eval_count" in u or "eval_count" in u:
+        return u.get("prompt_eval_count") or 0, None, u.get("eval_count") or 0
+    if "prompt_tokens" in u:
+        cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+        return u.get("prompt_tokens") or 0, cached, u.get("completion_tokens") or 0
+    details = u.get("input_tokens_details")
+    if isinstance(details, dict):
+        return u.get("input_tokens") or 0, details.get("cached_tokens") or 0, u.get("output_tokens") or 0
+    cached = u.get("cache_read_input_tokens") or 0
+    return (u.get("input_tokens") or 0) + cached, cached, u.get("output_tokens") or 0
+
+
+def tap_tokens(capture: pathlib.Path) -> dict | None:
+    """Totals over one task's capture: model requests, new / cached prompt tokens, output."""
+    if not capture.exists():
+        return None
+    out = {"requests": 0, "prompt": 0, "cached": None, "out": 0}
+    for rec in read_jsonl(capture):
+        if not is_inference(rec.get("path", "")):
+            continue
+        usage = rec.get("usage") or (rec.get("response") or {}).get("usage") or {}
+        if usage == {} and rec.get("response") is not None:
+            usage = assemble(rec["path"], rec.get("response_raw") or "")["usage"]
+        n, c, o = usage_tokens(usage)
+        out["requests"] += 1
+        out["prompt"] += n
+        if c is not None:
+            out["cached"] = (out["cached"] or 0) + c
+        out["out"] += o
+    return out
 
 
 def is_inference(path: str) -> bool:
@@ -533,7 +569,9 @@ def assemble(path: str, text: str) -> dict:
             done = e.get("done_reason")
             usage = {k: e.get(k) for k in ("prompt_eval_count", "eval_count", "total_duration",
                                            "load_duration", "prompt_eval_duration", "eval_duration")}
-        # OpenAI chat completions
+        # OpenAI chat completions (usage comes in a last chunk with no choices)
+        if "choices" in e and isinstance(e.get("usage"), dict):
+            usage = e["usage"]
         for ch in e.get("choices") or []:
             d = ch.get("delta") or ch.get("message") or {}
             content.append(d.get("content") or "")
@@ -1192,6 +1230,11 @@ def annotate(out_dir: pathlib.Path, results: list[dict]) -> bool:
             t = idx.get(e["task"])
             e["writes"] = bool(t and t.writes)
             changed = True
+        run_id = e["task"] if not e.get("rep") else f"{e['task']}.r{e['rep']}"
+        cap = out_dir / "logs" / safe(e["harness"]) / safe(e["model"]) / f"{run_id}.capture.jsonl"
+        if not e.get("tap_tokens") or "prompt" not in e["tap_tokens"]:
+            e["tap_tokens"] = tap_tokens(cap)
+            changed = changed or e["tap_tokens"] is not None
         failure = classify_failure(e)
         if e.get("failure", "missing") != failure:
             e["failure"] = failure
@@ -1341,6 +1384,10 @@ def summary_rows(results: list[dict]) -> list[dict]:
             "avg_steps": mean([r.get("steps") for r in rs]),
             "avg_tokens_in": mean([r.get("tokens_in") for r in rs]),
             "avg_tokens_out": mean([r.get("tokens_out") for r in rs]),
+            "avg_ollama_prompt": mean([(r.get("tap_tokens") or {}).get("prompt") for r in rs]),
+            "avg_ollama_cached": mean([(r.get("tap_tokens") or {}).get("cached") for r in rs]),
+            "avg_ollama_out": mean([(r.get("tap_tokens") or {}).get("out") for r in rs]),
+            "avg_requests": mean([(r.get("tap_tokens") or {}).get("requests") for r in rs]),
             "avg_first_output_s": (mean([r.get("first_output_ms") for r in rs]) or 0) / 1000 or None,
             "peak_vram_mib": max([r.get("vram_peak_mib") or 0 for r in rs]) or None,
             "calls_ok": (sum(bool(r.get("calls_ok")) for r in rs) if any("calls_ok" in r for r in rs) else None),
@@ -1542,14 +1589,21 @@ def write_report(out_dir: pathlib.Path) -> None:
     lines = [f"# Observatory Bench results: {out_dir.name}", ""]
     if data.get("label"):
         lines += [data["label"], ""]
-    lines += ["| Harness | Model | Suite | Passed | Format errors | Tool calls | Timeouts | Avg time | Avg steps | Avg tokens in (new) / out | Avg first output | Peak VRAM |",
+    lines += ["Tokens are Ollama's own counts from the capture, summed over a task's model requests "
+              "and averaged per task: the whole prompt of every request, the part of it Ollama "
+              "reused from its cache (\"-\" where the endpoint doesn't report it: Ollama's native "
+              "API, which Observatory uses), and output. Requests = model requests per task.", "",
+              "| Harness | Model | Suite | Passed | Format errors | Tool calls | Timeouts | Avg time | Avg requests | Avg tokens prompt (cached) / out | Avg first output | Peak VRAM |",
               "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         calls_ok = f" (right calls {r['calls_ok']}/{r['tasks']})" if r["calls_ok"] is not None else ""
         lines.append(
             f"| {r['harness']} | {r['model']} | {r['suite']} | {r['passed']}/{r['tasks']}{calls_ok} | "
             f"{r['format_errors']} | {r['tool_calls']} | {r['timeouts']} | {fmt(r['avg_wall_s'], ' s', 1)} | "
-            f"{fmt(r['avg_steps'], '', 1)} | {fmt(r['avg_tokens_in'])} / {fmt(r['avg_tokens_out'])} | "
+            f"{fmt(r['avg_requests'] if r['avg_requests'] is not None else r['avg_steps'], '', 1)} | "
+            f"{fmt(r['avg_ollama_prompt'] if r['avg_ollama_prompt'] is not None else r['avg_tokens_in'])} "
+            f"({fmt(r['avg_ollama_cached'])}) / "
+            f"{fmt(r['avg_ollama_out'] if r['avg_ollama_out'] is not None else r['avg_tokens_out'])} | "
             f"{fmt(r['avg_first_output_s'], ' s', 1)} | {fmt(r['peak_vram_mib'], ' MiB')} |")
     far = sorted({a for r in rows for a in r["non_loopback"]})
     lines += ["", f"Non-loopback connections seen: {', '.join(far) if far else 'none'}.", ""]

@@ -218,8 +218,10 @@ and after this way.
 - Steps are counted from what each harness reports: Observatory's requests to Ollama, OpenCode's
   steps, Claude Code's model requests; Codex does not report its requests, so its steps are its
   tool calls plus one.
-- Tokens in count newly evaluated prompt tokens; cached tokens are listed separately where the
-  harness reports them (Observatory's runner reads Ollama's `prompt_eval_count`).
+- The report's tokens are Ollama's own counts from the capture: the whole prompt of every
+  request (cache included) and the output, summed per task. The part reused from Ollama's
+  prompt cache is shown where the endpoint reports it; Ollama's native API, which Observatory
+  uses, doesn't.
 - Format errors are what each harness reports as a malformed call: Observatory's are classified
   from its own request record (unknown tool, arguments that aren't a JSON object, a required
   argument missing, a wrong type, arguments too big, or a tool call Ollama could not parse);
