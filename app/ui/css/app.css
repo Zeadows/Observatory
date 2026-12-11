@@ -584,6 +584,9 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .btn-reset { gap: 4px; color: var(--text-2); background: none; border-color: var(--border); }
 .btn-reset svg.icon { width: 13px; height: 13px; }
 .set-saved { color: var(--muted); }
+/* Polish C: text not yet saved, said in words beside Save and marked on the box. */
+.set-unsaved { font-size: var(--t-sm); font-weight: 600; color: var(--warn); }
+.set-textarea.is-unsaved { border-color: var(--warn); }
 .usage-extra:empty { display: none; }
 .set-note { margin: 0; font-size: var(--t-sm); color: var(--text-2); padding: var(--s2) var(--s3); border-radius: var(--r-sm); background: var(--surface-2); }
 .set-note-warn { color: var(--text); background: rgb(242 184 75 / .1); border: 1px solid rgb(242 184 75 / .35); }

@@ -2,6 +2,7 @@
 // `window.__TAURI__` commands and events allowed in capabilities/default.json.
 
 import './diag.js'; // first: listens for errors before any page code runs
+import { startCloseGuard } from './leaveguard.js';
 import { startShell, registerPage, addActions, setChatSource, navigate, setLabsVisible } from './shell.js';
 import { startMonitor } from './pages/monitor.js';
 import { startChat } from './pages/chat.js';
@@ -181,6 +182,11 @@ async function start() {
   // Settings and Chat first: they need no telemetry, so a Monitor failure must not take them
   // down. Loading the settings never throws (a failure is shown on the Settings page).
   const settings = createSettings(settingsApi(tauri));
+  // Polish C: a close of the window with unsaved text is held by the core and asked about here.
+  Promise.resolve(startCloseGuard({
+    api: settings.api,
+    listen: (name, fn) => tauri.event?.listen?.(name, fn),
+  })).catch(() => {});
   settings.onChange((s) => {
     if (s) applyInterface(s);
     setLabsVisible(interfaceOf(s).showLabs);

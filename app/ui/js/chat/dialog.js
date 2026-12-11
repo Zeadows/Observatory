@@ -53,6 +53,34 @@ export function confirmDialog({ title, message, confirmLabel = 'OK', danger = fa
   });
 }
 
+/**
+ * Polish C: unsaved text. Resolves 'save', 'discard' or null (keep editing: the safe default,
+ * focused, and what Esc and the backdrop do).
+ */
+export function unsavedDialog({ title, message }) {
+  return new Promise((resolve) => {
+    const { dlg, form, actions, cancel, ok } = buildDialog({ title, message });
+    cancel.textContent = 'Keep editing';
+    ok.textContent = 'Save';
+    const discard = document.createElement('button');
+    discard.type = 'button';
+    discard.className = 'btn';
+    discard.textContent = 'Discard';
+    actions.insertBefore(discard, ok);
+    form.append(actions);
+    let result = null;
+    cancel.addEventListener('click', () => dlg.close());
+    discard.addEventListener('click', () => { result = 'discard'; dlg.close(); });
+    form.addEventListener('submit', () => { result = 'save'; });
+    dlg.addEventListener('close', () => {
+      dlg.remove();
+      resolve(result);
+    });
+    dlg.showModal();
+    cancel.focus();
+  });
+}
+
 /** Resolves the trimmed text, or null when cancelled. Empty text cannot be saved. */
 export function promptDialog({ title, label, value = '', confirmLabel = 'Save', maxLength = 120 }) {
   return new Promise((resolve) => {

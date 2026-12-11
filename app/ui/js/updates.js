@@ -6,6 +6,7 @@
 
 import { el, setText, setHidden } from './dom.js';
 import { announce } from './announce.js';
+import { settleUnsaved } from './leaveguard.js';
 import { toast } from './chat/dialog.js';
 import { errorText } from './chat/chatfmt.js';
 import {
@@ -139,8 +140,12 @@ export function showReleaseNotes(updates) {
         return;
       }
       go.disabled = true;
-      if (updates.status?.state === 'ready') updates.install();
-      else updates.download();
+      if (updates.status?.state !== 'ready') {
+        updates.download();
+        return;
+      }
+      // Polish C: the restart closes Observatory, so unsaved text is asked about first.
+      settleUnsaved().then((ok) => (ok ? updates.install() : dlg.close()));
     });
     cancel.addEventListener('click', () => updates.cancel());
     close.addEventListener('click', () => dlg.close());

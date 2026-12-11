@@ -37,6 +37,10 @@ export function settingsApi(tauri) {
     /** A partial update ({ theme }, { systemPrompt }, ...); resolves the cleaned settings. */
     save: (changes) => invoke('settings_save', { changes }),
     saveRemoteOllama: (config) => invoke('remote_ollama_save', { config }),
+    /** Polish C: the page holds unsaved text, so a close of the window asks first. */
+    setCloseGuard: (unsaved) => invoke('close_guard_set', { unsaved }),
+    /** Closes the main window, once that text was saved or discarded. */
+    closeWindow: () => invoke('close_guard_close'),
     /** { model, think?, options?, reset? }; resolves the cleaned settings. */
     saveModel: (prefs) => invoke('settings_save_model', { prefs }),
     /** { reachable, version, models: ModelInfo[], error }. */

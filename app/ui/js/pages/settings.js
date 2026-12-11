@@ -7,7 +7,8 @@
 // Live-view rule: every tab is built once; loading a model's details or a new settings object
 // only rewrites the text, values and states that changed.
 
-import { toast, confirmDialog } from '../chat/dialog.js';
+import { toast, confirmDialog, unsavedDialog } from '../chat/dialog.js';
+import { setLeaveGuard, unsavedChanged } from '../leaveguard.js';
 import { svgIcon } from '../icons.js';
 import { startUsageTab } from '../settings/usage.js';
 import { errorText, modelLabel, modelDisplayName } from '../chat/chatfmt.js';
@@ -271,37 +272,78 @@ export function startSettings(settings, {
   const promptSave = button('Save', 'btn btn-primary');
   // Saved shows as plain text, not as a button that looks clickable.
   const promptSaved = el('span', 'set-help set-saved', 'Saved');
-  promptBar.append(promptCount, promptSaved, promptRevert, promptSave);
+  const promptUnsaved = el('span', 'set-unsaved', 'Unsaved changes');
+  promptUnsaved.id = 'prompt-unsaved';
+  promptBar.append(promptCount, promptSaved, promptUnsaved, promptRevert, promptSave);
   ci.append(promptEl, promptBar);
   let savedPrompt = '';
-  let promptSaving = false;
+  let promptSaving = null; // the save in progress
+  const promptDirty = () => promptEl.value !== savedPrompt;
 
   function syncPrompt() {
     const n = promptEl.value.length;
     setText(promptCount, `${n.toLocaleString('en-GB')} / ${MAX_PROMPT.toLocaleString('en-GB')} characters`);
-    const dirty = promptEl.value !== savedPrompt;
-    promptSave.disabled = !dirty || promptSaving || !current();
+    const dirty = promptDirty();
+    promptSave.disabled = !dirty || Boolean(promptSaving) || !current();
     setText(promptSave, promptSaving ? 'Saving…' : 'Save');
     setHidden(promptSave, !dirty && !promptSaving);
     setHidden(promptSaved, dirty || promptSaving || !current());
-    setHidden(promptRevert, !dirty || promptSaving);
+    setHidden(promptRevert, !dirty || Boolean(promptSaving));
+    setHidden(promptUnsaved, !dirty);
+    promptEl.classList.toggle('is-unsaved', dirty);
+    if (dirty) promptEl.setAttribute('aria-describedby', promptUnsaved.id);
+    else promptEl.removeAttribute('aria-describedby');
+    unsavedChanged();
   }
 
-  async function savePrompt() {
-    if (promptSave.disabled) return;
-    promptSaving = true;
-    syncPrompt();
+  /** Resolves true once the box's text is the saved text. */
+  function savePrompt() {
+    if (promptSaving) return promptSaving.then(() => !promptDirty());
+    if (!promptDirty() || !current()) return Promise.resolve(!promptDirty());
     const value = promptEl.value;
-    try {
-      await settings.save({ systemPrompt: value });
+    promptSaving = settings.save({ systemPrompt: value }).then(() => {
       savedPrompt = value;
       toast('Custom instructions saved. They apply from your next message.');
-    } catch (err) {
+      return true;
+    }, (err) => {
       toast(errorText(err), { kind: 'error' });
-    }
-    promptSaving = false;
+      return false;
+    }).finally(() => {
+      promptSaving = null;
+      syncPrompt();
+    });
+    syncPrompt();
+    return promptSaving;
+  }
+
+  function discardPrompt() {
+    promptEl.value = savedPrompt;
     syncPrompt();
   }
+
+  /** Back to the box, wherever on the page the owner was. */
+  function editPrompt() {
+    showTab('general');
+    promptEl.focus();
+  }
+
+  // Polish C: leaving Settings or closing the window with unsaved text asks first.
+  setLeaveGuard('settings', {
+    dirty: promptDirty,
+    async ask() {
+      const choice = await unsavedDialog({
+        title: 'Save your custom instructions?',
+        message: 'The text in Settings > General has unsaved changes.',
+      });
+      if (choice === 'discard') {
+        discardPrompt();
+        return true;
+      }
+      if (choice === 'save' && (await savePrompt())) return true;
+      editPrompt();
+      return false;
+    },
+  });
   promptEl.addEventListener('input', syncPrompt);
   promptEl.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -311,8 +353,7 @@ export function startSettings(settings, {
   });
   promptSave.addEventListener('click', savePrompt);
   promptRevert.addEventListener('click', () => {
-    promptEl.value = savedPrompt;
-    syncPrompt();
+    discardPrompt();
     promptEl.focus();
   });
 

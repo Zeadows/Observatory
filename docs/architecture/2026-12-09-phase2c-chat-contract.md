@@ -1946,3 +1946,14 @@ for the same tag and can reuse partial data, subject to Ollama and the free-spac
 | `chat_send` / edit / retry | An agent may emit `{type: "game_pause", paused: bool}`. The stored reply records `request.destination`, `request.requestAttempted` and `request.gpuEnergy` (`{wattHours, cost}`, null fields when unavailable or unset). What was sent shows “Would have gone to” if no request was attempted. Remote rounds record the connected peer IP when available, and show the earlier peer IP if an approved HTTP hostname connects to a different address. Old records still open. |
 | `chat_models`, `models_installed`, `models_details` | Selected server IDs work with existing commands. Remote model entries carry a display name and a machine, and partial failures are reported alongside the available entries. |
 | `side_chat_send`, `chat_summarise` | Side Chat's start event and the summary preview carry `destination` for transparency. |
+
+## Polish C: unsaved text and closing the window (added 2026-12-11)
+
+| Command | Arguments | Returns | Errors |
+|---|---|---|---|
+| `close_guard_set` | `{ unsaved }` | nothing; also answers a held close | — |
+| `close_guard_close` | — | nothing; closes the main window | the window could not be closed |
+
+While `unsaved` is true, a close of the main window is held back and the main window gets the
+`close-asked` event (no payload). If the page does not answer with `close_guard_set`, the next
+close goes through.

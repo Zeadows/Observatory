@@ -1225,6 +1225,8 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         return s;
       }
       case 'settings_save': return saveSettings(a.changes);
+      case 'close_guard_set': return null;
+      case 'close_guard_close': return null;
       case 'settings_save_model': return saveModel(a.prefs ?? {});
       case 'models_details': {
         const name = a.name.startsWith(REMOTE_MODEL) ? a.name.slice(REMOTE_MODEL.length) : a.name;

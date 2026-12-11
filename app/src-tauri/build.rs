@@ -133,6 +133,9 @@ const COMMANDS: &[&str] = &[
     "monitor_window_status",
     "monitor_window_set_on_top",
     "monitor_window_reset",
+    // Polish C: unsaved text holds a close of the main window.
+    "close_guard_set",
+    "close_guard_close",
 ];
 
 /// Copies the page (`app/ui`) into `gen/ui`, leaving out `app/ui/tests`, so the tests and their

@@ -7,6 +7,7 @@ import { svgIcon } from './icons.js';
 import { highlight } from './pages/roadmap.js';
 import { announce } from './announce.js';
 import { startSidebar } from './sidebar.js';
+import { holdsUnsaved, settleUnsaved } from './leaveguard.js';
 
 const handlers = new Map();
 let current = null;
@@ -118,8 +119,23 @@ function sideLink(area) {
   return button;
 }
 
+/**
+ * Polish C: stays on a page with unsaved text and asks. The switch happens only once the text
+ * is saved or discarded; the address goes back to the page that is still shown.
+ */
+function hold(target) {
+  const then = afterNavigate.get(target);
+  afterNavigate.delete(target);
+  history.replaceState(history.state, '', `#/${current}`);
+  settleUnsaved(current).then((leave) => { if (leave) navigate(target, then); });
+}
+
 function show(id) {
   const page = pageById(id);
+  if (current && current !== page.id && holdsUnsaved(current)) {
+    hold(page.id);
+    return;
+  }
   if (current !== page.id) {
     if (current) handlers.get(current)?.setActive?.(false);
     current = page.id;

@@ -37,6 +37,7 @@ mod applog;
 mod bench;
 mod bridge_util;
 mod chat;
+mod close_guard;
 mod data;
 mod dev;
 mod diag;
@@ -293,9 +294,14 @@ fn main() {
             monitor_window::bridge::monitor_window_status,
             monitor_window::bridge::monitor_window_set_on_top,
             monitor_window::bridge::monitor_window_reset,
+            // Polish C: unsaved text holds a close of the main window.
+            close_guard::close_guard_set,
+            close_guard::close_guard_close,
         ])
+        .manage(close_guard::CloseGuard::default())
         .register_uri_scheme_protocol(preview::bridge::scheme(), preview::bridge::protocol)
         .on_window_event(|window, event| {
+            close_guard::on_window_event(window, event);
             if matches!(
                 event,
                 WindowEvent::Resized(_) | WindowEvent::Focused(_) | WindowEvent::Moved(_)

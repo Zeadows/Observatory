@@ -114,6 +114,8 @@
     "allow-monitor-window-open",
     "allow-monitor-window-status",
     "allow-monitor-window-set-on-top",
-    "allow-monitor-window-reset"
+    "allow-monitor-window-reset",
+    "allow-close-guard-set",
+    "allow-close-guard-close"
   ]
 }
