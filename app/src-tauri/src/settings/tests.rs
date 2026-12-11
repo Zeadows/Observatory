@@ -134,9 +134,25 @@ fn workspace_context_and_fast_check_settings_save_validate_and_reset() {
         )
         .is_err()
     );
+    // H5: a cloud model would send workspace text off this PC.
+    for cloud in [
+        "example-embed:cloud",
+        "example-embed-cloud",
+        "EXAMPLE:CLOUD",
+    ] {
+        let refused = svc
+            .save(&json!({"workspaceEmbeddingModel": cloud}))
+            .unwrap_err();
+        assert!(refused.contains("Cloud models"), "{cloud}: {refused}");
+    }
     let saved = svc.get().unwrap();
     assert_eq!(saved["workspaceEmbeddingModel"], "example-embed:latest");
     assert_eq!(saved["workspaceCodeCheck"], custom);
+    // Off is accepted in any case and stored as "off".
+    let off = svc
+        .save(&json!({"workspaceEmbeddingModel": "Off"}))
+        .unwrap();
+    assert_eq!(off["workspaceEmbeddingModel"], "off");
     let reset = svc
         .save(&json!({"workspaceEmbeddingModel": "", "workspaceCodeCheck": null}))
         .unwrap();

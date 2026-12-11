@@ -701,6 +701,17 @@ impl SettingsService {
                     "Enter an Ollama model name, or leave it blank to use the default.".into(),
                 );
             }
+            if crate::local_ai::names::is_cloud(name) {
+                return Err(
+                    "Cloud models run on someone else's computer. Choose a local embedding model."
+                        .into(),
+                );
+            }
+            let name = if name.eq_ignore_ascii_case("off") {
+                "off"
+            } else {
+                name
+            };
             changes.push((embedding_key, JsonValue::from(name)));
         }
         for (key, label) in [

@@ -61,14 +61,19 @@ fn hf_repo(s: &str) -> bool {
         })
 }
 
+/// True for an Ollama cloud model name (`…:cloud`, `…-cloud`), which would run off this PC.
+pub fn is_cloud(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.ends_with("-cloud") || lower.ends_with(":cloud") || lower == "cloud"
+}
+
 /// Checks `input` and returns the name to pull (`huggingface.co/` shortened to `hf.co/`).
 pub fn pull_name(input: &str) -> Result<String, String> {
     let name = input.trim();
     if name.is_empty() || name.chars().count() > MAX_NAME_CHARS || !name.is_ascii() {
         return Err(REFUSED.to_owned());
     }
-    let lower = name.to_ascii_lowercase();
-    if lower.ends_with("-cloud") || lower.ends_with(":cloud") || lower == "cloud" {
+    if is_cloud(name) {
         return Err(CLOUD.to_owned());
     }
     let hf_rest = ["hf.co/", "huggingface.co/"]
