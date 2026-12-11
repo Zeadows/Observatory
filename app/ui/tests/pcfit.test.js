@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { contextFor, fitCheck, modelVerdict, suggestFit, suggestedLevel } from '../js/chat/fit.js';
-import { fitMeasurement, panelState, buildPcFit } from '../js/pages/pcfit.js';
+import { fitMeasurement, panelState, buildPcFit, serverState } from '../js/pages/pcfit.js';
 import { kvBytesPerToken } from '../js/chat/fit.js';
 
 const GiB = 1024 ** 3;
@@ -233,4 +234,14 @@ test('a larger context of the owner’s own, or no estimate, uses the shared fit
   const context = own(2048);
   assert.deepEqual(verdict({ context, memory, detail: null }), check({ context, shape: null }));
   assert.deepEqual(verdict({ context, memory, hardware: { gpu: { bytes: null }, ramBytes: 16 * GiB } }), check({ context }));
+});
+
+test('the server preset reads as a state in words, never as a switch', () => {
+  assert.deepEqual(serverState({ serverRunning: false, serverApplied: false }), ['suggested', 'Suggested']);
+  assert.deepEqual(serverState({ serverRunning: false, serverApplied: true }), ['inactive', 'Not active']);
+  assert.deepEqual(serverState({ serverRunning: true, serverApplied: true }), ['active', 'Active']);
+  const css = readFileSync(new URL('../css/models.css', import.meta.url), 'utf8');
+  const js = readFileSync(new URL('../js/pages/pcfit.js', import.meta.url), 'utf8');
+  assert.ok(!css.includes('fit-toggle') && !js.includes('fit-toggle'));
+  assert.ok(js.includes("el('span', 'fit-pill', label)"));
 });

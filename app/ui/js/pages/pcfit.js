@@ -45,6 +45,19 @@ const SERVER = [
 
 const REMOTE_ONLY = 'This setup uses only the other Ollama computer. Observatory cannot read that computer’s hardware, so it suggests no fit.';
 
+/** [data-state, words] for the server preset: running with it, saved but not in effect, or only suggested. */
+export function serverState({ serverRunning, serverApplied }) {
+  if (serverRunning) return ['active', 'Active'];
+  return serverApplied ? ['inactive', 'Not active'] : ['suggested', 'Suggested'];
+}
+
+function serverCaption({ serverRunning, serverApplied, owner }) {
+  if (serverRunning) return 'The running Observatory-managed server started with this preset.';
+  const outside = owner === 'outside' ? 'The running server was started outside Observatory.' : '';
+  if (serverApplied) return `Saved. It applies from the next Ollama start by Observatory. ${outside}`.trim();
+  return outside || 'The preset is inactive on the current server.';
+}
+
 /** What the panel has to say about its readings: one state at a time, never two at odds. */
 export function panelState({ snapshot, reading, error }) {
   if (reading || (snapshot === undefined && !error)) {
@@ -253,18 +266,17 @@ export function buildPcFit({ save, recheck, runTest, cancelTest }) {
 
   function renderServer(snapshot, disabled) {
     const fingerprint = snapshot.fingerprint;
-    const on = snapshot.serverRunning ? 'On' : snapshot.serverApplied ? 'Saved' : 'Suggested';
+    const [state, label] = serverState(snapshot);
     body.append(el('h3', 'fit-heading', 'Ollama server settings'));
     const list = el('ul', 'fit-server');
     for (const [title, short] of SERVER) {
       const item = el('li');
-      // Looks like a switch to show the state at a glance; the button below is what changes it.
-      const toggle = el('span', 'fit-toggle');
-      toggle.dataset.state = on.toLowerCase();
-      toggle.setAttribute('aria-hidden', 'true');
+      // A state in words, not a control: the one button below is what changes these.
+      const pill = el('span', 'fit-pill', label);
+      pill.dataset.state = state;
       const text = el('span', 'fit-server-text');
       text.append(el('strong', null, title), el('span', 'models-muted', short));
-      item.append(toggle, text, el('span', 'fit-tag', on === 'Suggested' ? 'Estimated · suggested' : on === 'On' ? 'On' : 'Saved · next start'));
+      item.append(text, pill);
       list.append(item);
     }
     body.append(list);
@@ -282,8 +294,7 @@ export function buildPcFit({ save, recheck, runTest, cancelTest }) {
       button(snapshot.serverChanged ? 'Apply updated server fit' : 'Apply server fit', 'apply-server',
         () => change({ action: 'applyServer', fingerprint }, 'Server fit saved for the next Observatory-managed start.'),
         disabled || !fingerprint || (snapshot.serverApplied && !snapshot.serverChanged)),
-      el('span', 'models-caps', snapshot.serverRunning ? 'The running Observatory-managed server started with this preset.'
-        : snapshot.owner === 'outside' ? 'The running server was started outside Observatory.' : 'The preset is inactive on the current server.'),
+      el('span', 'models-caps', serverCaption(snapshot)),
     );
     body.append(actions, disclosure('Details', 'server', explain,
       el('p', 'models-muted', 'Apply saves this preset for the next Ollama start by Observatory. For Ollama started separately, set the four variables in its launch environment and restart it yourself.')));
