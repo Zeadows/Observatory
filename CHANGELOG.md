@@ -5,6 +5,10 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+- Prepared the stage 5d harness check with native cache and first-token capture, task-level
+  reliability, a verified 30-exercise Polyglot sample, run manifests and interleaved
+  effort comparisons.
+
 **Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
 - S15, S16, then MCP plug-ins; harness stages for model routing, project memory, web search,
   sub-agents, browser use and computer use.

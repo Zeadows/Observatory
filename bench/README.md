@@ -23,6 +23,72 @@ tags. If omitted, they use the first entry in the file. If you use `--results`
 with those commands, set `OBSERVATORY_BENCH_MODELS` to share one config with
 `models` and `unload`.
 
+## Stage 5d harness check
+
+Run these from the checkout root in PowerShell. Replace the two placeholders with
+your configured 9B-class bench tag and a fresh results directory outside the
+checkout. The measured commands use that same tag, Manual mode and the native
+Ollama API throughout. Python 3.11 or later is required.
+
+```powershell
+$model = '<configured 9B bench tag>'
+$runRoot = '<absolute results directory outside the checkout>'
+$common = @('--model', $model, '--harness', 'observatory', '--suite', 'tool,project,agent,coding', '--mode', 'manual', '--coding-set', 'sample', '--seed', '5')
+
+python -I bench/fetch_polyglot.py
+python -I bench/bench.py verify-coding --coding-set sample --seed 5
+python -I bench/bench.py models
+
+# Timed calibration, one Medium repetition
+Measure-Command {
+    python -I bench/bench.py run @common --effort medium --repeat 1 --out (Join-Path $runRoot 'calibration') | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'Calibration failed' }
+}
+
+# Full run, three repetitions at each effort
+foreach ($effort in 'low', 'medium', 'high') {
+    python -I bench/bench.py run @common --effort $effort --repeat 3 --out (Join-Path $runRoot $effort)
+    if ($LASTEXITCODE -ne 0) { throw "Harness check failed at $effort effort" }
+}
+
+# Interleaved A/B, A = Medium and B = High
+$ab = Join-Path $runRoot 'ab-medium-high'
+python -I bench/bench.py run @common --effort medium --against-effort high --repeat 3 --out $ab
+if ($LASTEXITCODE -ne 0) { throw 'Interleaved run failed' }
+python -I bench/compare.py $ab
+```
+
+The calibration covers 68 attempts (38 repository fixtures and a 30-exercise
+subset). Its duration is unknown until measured and can include a cold runner
+build. The full run covers 612 attempts and the A/B run covers 408. Their
+durations are also unknown until calibration. Use the measured Medium task time
+as a planning baseline and allow for different Low and High task times, scorer
+checks, and model loads. Record the actual timings in the [report
+template](../docs/bench/harness-check-template.md).
+
+`--coding-set sample` selects ten verified exercises per language. It uses the seed
+to order candidates from the pinned cache, skips Rust exercises with dependencies,
+and accepts an exercise only when its reference passes and its stub fails the
+scorer. The run repeats this preflight and records the selected task IDs in
+`manifest.json`. Use the same options and output path to resume an interrupted run.
+The manifest also identifies the model digest, Ollama version, Observatory commit,
+options, seed and run timestamps.
+
+The headline is **pass^k**, the share of tasks that pass all k repetitions.
+Reports include Wilson 95% intervals for pass^k and for each repetition's pass
+rate. A/B alternates the arm that runs first on each task pair and reverses that
+order for each task in the next repetition. The comparison
+resamples pairs of tasks for a seeded 95% interval on the change in pass^k and
+uses exact McNemar for flips. For two separate runs with matching IDs, model
+digest, repetitions and protocol, use `python -I bench/compare.py <run A> <run B>`.
+
+The native API reports cache reuse in `prompt_eval_cached_count` when it is
+available. The tap preserves an explicit zero and reports a missing count as
+`unavailable`. Native time to first token uses the tap's elapsed time from request
+dispatch to the first streamed text, thinking or tool-call payload. That captures
+what the client waits for, including load and prompt evaluation. Ollama's final
+load, prompt-eval and eval durations describe whole phases and stay in the capture.
+
 ## H4 agent suite
 
 Eight small offline repos exercise the plan, act and verify loop. They use the existing

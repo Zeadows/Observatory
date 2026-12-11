@@ -25,6 +25,7 @@ import fnmatch
 import json
 import os
 import pathlib
+import random
 import re
 import shutil
 import subprocess
@@ -32,10 +33,14 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import urllib.request
+from collections import Counter
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import winjob  # noqa: E402
+from bench_stats import DEFAULT_SEED, paired_difference, paired_text, reliability, reliability_text  # noqa: E402
+from fetch_polyglot import PINNED_COMMIT, git  # noqa: E402
 
 HERE = pathlib.Path(os.environ.get("OBSERVATORY_BENCH_DIR") or pathlib.Path(__file__).resolve().parent)
 REPO = HERE.parent
@@ -175,54 +180,104 @@ def load_folder_suite(suite: str) -> list[Task]:
 CODING_TEST_CMD = {
     "python": lambda ex: ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"],
     "javascript": lambda ex: ["node", "run-tests.mjs"],
-    "rust": lambda ex: ["cargo", "test", "--offline", "-q", "--", "--include-ignored"],
+    "rust": lambda ex: ["cargo", "test", "--locked", "--offline", "-q", "--", "--include-ignored"],
 }
 CODING_RUN_HINT = {
     "python": "python -m pytest -q",
     "javascript": "node run-tests.mjs",
-    "rust": "cargo test -- --include-ignored",
+    "rust": "cargo test --locked --offline -- --include-ignored",
 }
 
 
-def load_coding(set_name: str) -> list[Task]:
-    spec = json.loads((TASKS / "coding" / f"{set_name}.json").read_text(encoding="utf-8"))
+def standalone_rust_package(manifest: pathlib.Path) -> dict | None:
+    """Only standalone crates with no dependencies, including dev and target dependencies."""
+    config = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    scopes = [config, *config.get("target", {}).values()]
+    if "patch" in config or "replace" in config or any(
+        value for scope in scopes for key, value in scope.items() if key.endswith("dependencies")
+    ):
+        return None
+    package = config.get("package", {})
+    if isinstance(package.get("name"), str) and isinstance(package.get("version"), str):
+        return package
+    return None
+
+
+def sampled_coding(seed: int) -> list[Task]:
+    try:
+        pinned = (git("rev-parse", "HEAD", cwd=POLYGLOT) == PINNED_COMMIT
+                  and not git("status", "--porcelain", "--untracked-files=all", cwd=POLYGLOT))
+    except subprocess.CalledProcessError:
+        pinned = False
+    if not pinned:
+        sys.exit("Polyglot cache must match the clean pin. Run python -I bench/fetch_polyglot.py")
+    rng = random.Random(seed)
+    selected = []
+    for lang in CODING_TEST_CMD:
+        candidates = sorted((POLYGLOT / lang / "exercises" / "practice").glob("*/.meta/config.json"))
+        rng.shuffle(candidates)
+        accepted = []
+        for path in candidates:
+            exercise = path.parent.parent
+            if lang == "rust":
+                manifest = exercise / "Cargo.toml"
+                if not manifest.is_file() or standalone_rust_package(manifest) is None:
+                    continue
+            task = coding_task(lang, exercise.name, 480)
+            if verify_exercise(task):
+                accepted.append(task)
+            if len(accepted) == 10:
+                break
+        if len(accepted) < 10:
+            sys.exit(f"Need 10 verified {lang} exercises, found {len(accepted)}")
+        selected.extend(accepted)
+    return selected
+
+
+def load_coding(set_name: str, seed: int = DEFAULT_SEED) -> list[Task]:
     if not POLYGLOT.exists():
         sys.exit("the polyglot benchmark is not fetched: python -I bench/fetch_polyglot.py")
-    out = []
-    for lang, ex in spec["exercises"]:
-        d = POLYGLOT / lang / "exercises" / "practice" / ex
-        cfg = json.loads((d / ".meta" / "config.json").read_text(encoding="utf-8"))
-        sol, tests = cfg["files"]["solution"], cfg["files"]["test"]
-        files = [(d / f, f) for f in sol + tests]
-        if lang == "rust":
-            files.append((d / "Cargo.toml", "Cargo.toml"))
-        if lang == "javascript":
-            files += [(SUPPORT / "jest-shim.mjs", "jest-shim.mjs"), (SUPPORT / "run-tests.mjs", "run-tests.mjs")]
-            tests = tests + ["jest-shim.mjs", "run-tests.mjs"]
-        instructions = ""
-        for name in ("introduction.md", "instructions.md", "instructions.append.md"):
-            p = d / ".docs" / name
-            if p.exists():
-                instructions += p.read_text(encoding="utf-8") + "\n\n"
-        prompt = (
-            f"{instructions.strip()}\n\n####\n\n"
-            f"Use the above instructions to modify the supplied files: {', '.join(sol)}\n"
-            "Don't change the names of existing functions or classes, as they may be referenced "
-            "from other code like unit tests, etc.\n"
-            "Only use standard libraries, don't suggest installing any packages.\n"
-            f"The files are in this project folder. Do not change the tests. You can run the tests "
-            f"with: {CODING_RUN_HINT[lang]}"
-        )
-        out.append(Task(f"{lang}-{ex}", "coding", prompt, None, spec.get("timeout_secs", 480),
-                        {"command": CODING_TEST_CMD[lang](ex), "protected": tests}, True,
-                        files=files, extra={"lang": lang, "exercise": ex, "dir": str(d)}))
-    return out
+    if set_name == "sample":
+        return sampled_coding(seed)
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", set_name):
+        sys.exit("Invalid coding set name")
+    spec = json.loads((TASKS / "coding" / f"{set_name}.json").read_text(encoding="utf-8"))
+    return [coding_task(lang, ex, spec.get("timeout_secs", 480)) for lang, ex in spec["exercises"]]
 
 
-def load_tasks(suites: list[str], coding_set: str, only: str | None) -> list[Task]:
+def coding_task(lang: str, ex: str, timeout: int) -> Task:
+    d = POLYGLOT / lang / "exercises" / "practice" / ex
+    cfg = json.loads((d / ".meta" / "config.json").read_text(encoding="utf-8"))
+    sol, tests = cfg["files"]["solution"], cfg["files"]["test"]
+    files = [(d / f, f) for f in sol + tests]
+    if lang == "rust":
+        files.append((d / "Cargo.toml", "Cargo.toml"))
+    if lang == "javascript":
+        files += [(SUPPORT / "jest-shim.mjs", "jest-shim.mjs"), (SUPPORT / "run-tests.mjs", "run-tests.mjs")]
+        tests = tests + ["jest-shim.mjs", "run-tests.mjs"]
+    instructions = ""
+    for name in ("introduction.md", "instructions.md", "instructions.append.md"):
+        p = d / ".docs" / name
+        if p.exists():
+            instructions += p.read_text(encoding="utf-8") + "\n\n"
+    prompt = (
+        f"{instructions.strip()}\n\n####\n\n"
+        f"Use the above instructions to modify the supplied files: {', '.join(sol)}\n"
+        "Don't change the names of existing functions or classes, as they may be referenced "
+        "from other code like unit tests, etc.\n"
+        "Only use standard libraries, don't suggest installing any packages.\n"
+        f"The files are in this project folder. Do not change the tests. You can run the tests "
+        f"with: {CODING_RUN_HINT[lang]}"
+    )
+    return Task(f"{lang}-{ex}", "coding", prompt, None, timeout,
+                {"command": CODING_TEST_CMD[lang](ex), "protected": tests}, True,
+                files=files, extra={"lang": lang, "exercise": ex, "dir": str(d)})
+
+
+def load_tasks(suites: list[str], coding_set: str, only: str | None, seed: int) -> list[Task]:
     tasks: list[Task] = []
     for s in suites:
-        tasks += load_coding(coding_set) if s == "coding" else load_folder_suite(s)
+        tasks += load_coding(coding_set, seed) if s == "coding" else load_folder_suite(s)
     if only:
         pats = only.split(",")
         tasks = [t for t in tasks if any(fnmatch.fnmatch(t.id, p) for p in pats)]
@@ -249,6 +304,13 @@ def materialise(task: Task, dest: pathlib.Path) -> None:
     if manifest.exists() and "[workspace]" not in manifest.read_text(encoding="utf-8"):
         with open(manifest, "a", encoding="utf-8", newline="\n") as f:
             f.write("\n[workspace]\n")
+    if task.extra.get("lang") == "rust":
+        package = standalone_rust_package(manifest)
+        if package is None:
+            raise ValueError(f"{task.id} needs a standalone dependency-free Cargo package")
+        (dest / "Cargo.lock").write_text(
+            f'version = 4\n\n[[package]]\nname = {json.dumps(package["name"])}\n'
+            f'version = {json.dumps(package["version"])}\n', encoding="utf-8")
     # Each copy is its own git repository, so a harness that takes the repository root as its
     # project (OpenCode does) sees the task folder, never the bench's own checkout around it.
     subprocess.run(["git", "init", "-q", str(dest)], check=True, capture_output=True)
@@ -461,7 +523,11 @@ class OllamaTap:
                 up = http.client.HTTPConnection("127.0.0.1", 11434, timeout=1800)
                 raw = bytearray()
                 status = None
+                first_token_ms = None
+                pending = b""
+                native_stream = is_native_inference(self.path) and isinstance(parsed, dict) and parsed.get("stream", True)
                 try:
+                    sent_at = time.monotonic()
                     up.request(self.command, self.path, body=body or None, headers=headers)
                     resp = up.getresponse()
                     status = resp.status
@@ -482,6 +548,13 @@ class OllamaTap:
                         if not chunk:
                             break
                         raw += chunk
+                        if native_stream and first_token_ms is None:
+                            arrived = time.monotonic()
+                            *lines, pending = (pending + chunk).split(b"\n")
+                            if any(has_native_output(event) for event in _events(
+                                b"\n".join(lines).decode("utf-8", "replace")
+                            )):
+                                first_token_ms = round((arrived - sent_at) * 1000, 3)
                         self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
                         self.wfile.flush()
                     self.wfile.write(b"0\r\n\r\n")
@@ -501,6 +574,8 @@ class OllamaTap:
                         if isinstance(parsed, dict):
                             record["settings"] = settings_of(self.path, parsed)
                         record.update({"request": parsed, "response": reply, "response_raw": text})
+                        if is_native_inference(self.path):
+                            record["native_ttft_ms"] = first_token_ms
                         with lock:
                             if is_inference(self.path):
                                 tap.usage.append(reply["usage"] or {})
@@ -552,7 +627,10 @@ def usage_schema(u: dict) -> tuple[str, str] | None:
 def usage_counts(u: dict, pair: tuple[str, str]) -> tuple[int, int | None, int]:
     prompt, output = (u.get(k) if nonnegative_int(u.get(k)) else 0 for k in pair)
     cached = None
-    if pair[0] == "prompt_tokens":
+    if pair[0] == "prompt_eval_count":
+        reported = u.get("prompt_eval_cached_count")
+        cached = reported if nonnegative_int(reported) else None
+    elif pair[0] == "prompt_tokens":
         cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
     elif pair[0] == "input_tokens":
         details = u.get("input_tokens_details")
@@ -585,34 +663,55 @@ def usage_tokens(u: dict) -> tuple[int, int | None, int]:
     return usage_counts(u, pair) if pair else (0, None, 0)
 
 
-def tap_tokens(capture: pathlib.Path) -> dict | None:
-    """Totals over one task's capture: model requests, new / cached prompt tokens, output."""
+def tap_tokens(capture: pathlib.Path, replies: list[dict] | None = None) -> dict | None:
+    """Totals over one task's capture and optional per-reply cache and timing metrics."""
     if not capture.exists():
         return None
     out = {"requests": 0, "prompt": 0, "cached": None, "out": 0, "complete": True}
+    cached = 0
+    cache_complete = True
     for rec in read_jsonl(capture):
         # A truncated or damaged line is a request whose counts are unknown.
         if not isinstance(rec, dict) or not isinstance(rec.get("path"), str):
             out["complete"] = False
+            cache_complete = False
             continue
         if not is_inference(rec["path"]):
             continue
         usage = rec.get("usage") or (rec.get("response") or {}).get("usage") or {}
-        if usage == {} and rec.get("response") is not None:
-            usage = assemble(rec["path"], rec.get("response_raw") or "")["usage"]
+        # Older taps kept the native field in the raw response only.
+        if not usage or (is_native_inference(rec["path"]) and "prompt_eval_cached_count" not in usage):
+            recovered = assemble(rec["path"], rec.get("response_raw") or "")["usage"]
+            usage = {**recovered, **usage}
         out["complete"] &= usage_complete(usage)
         n, c, o = usage_tokens(usage)
         out["requests"] += 1
         out["prompt"] += n
-        if c is not None:
-            out["cached"] = (out["cached"] or 0) + c
+        cache_complete &= c is not None
+        cached += c or 0
         out["out"] += o
+        if replies is not None:
+            replies.append({"path": rec["path"].split("?")[0].rstrip("/"),
+                            "prompt_tokens": n if usage_complete(usage) else None,
+                            "cached_tokens": c, "native_ttft_ms": rec.get("native_ttft_ms")})
     out["complete"] &= out["requests"] > 0
+    if cache_complete and out["requests"]:
+        out["cached"] = cached
     return out
 
 
 def is_inference(path: str) -> bool:
     return path.split("?")[0].rstrip("/").endswith(("/chat", "/generate", "/completions", "/messages", "/responses"))
+
+
+def is_native_inference(path: str) -> bool:
+    return path.split("?")[0].rstrip("/") in ("/api/chat", "/api/generate")
+
+
+def has_native_output(event: dict) -> bool:
+    message = event.get("message") or {}
+    return bool(event.get("response") or event.get("thinking") or message.get("content")
+                or message.get("thinking") or message.get("tool_calls"))
 
 
 def _events(text: str) -> list[dict]:
@@ -652,8 +751,9 @@ def assemble(path: str, text: str) -> dict:
             content.append(e["response"])
         if e.get("done"):
             done = e.get("done_reason")
-            usage = {k: e.get(k) for k in ("prompt_eval_count", "eval_count", "total_duration",
-                                           "load_duration", "prompt_eval_duration", "eval_duration")}
+            usage = {k: e[k] for k in ("prompt_eval_count", "prompt_eval_cached_count",
+                                       "eval_count", "total_duration", "load_duration",
+                                       "prompt_eval_duration", "eval_duration") if k in e}
         # OpenAI chat completions (usage comes in a last chunk with no choices)
         if "choices" in e and isinstance(e.get("usage"), dict):
             usage = e["usage"]
@@ -808,6 +908,8 @@ class Observatory:
             tapped = tap.close()
         r = result_template()
         r.update({"exit": code, "leftover_processes": leftover, "non_loopback": far, "net_samples": samples})
+        r["timed_out"] = code is None
+        r["wall_ms"] = int(wall * 1000)
         if not report_file.exists():
             r["error"] = f"runner wrote no report (exit {code})"
             r["wall_ms"] = int(wall * 1000)
@@ -815,9 +917,9 @@ class Observatory:
         rep = json.loads(report_file.read_text(encoding="utf-8"))
         shutil.copyfile(report_file, log.with_suffix(".report.json"))
         if "runner_error" in rep:
-            r["error"] = rep["runner_error"]
+            r["error"] = f"runner_error: {rep['runner_error']}"
             return r
-        for k in ["answer", "steps", "tool_calls", "format_errors", "format_error_kinds", "tokens_in",
+        for k in ["answer", "steps", "tool_calls", "format_errors", "format_error_kinds", "tokens_in", "error_kind",
                   "tokens_out", "ttft_ms", "first_output_ms", "wall_ms", "timed_out", "calls",
                   "vram_peak_mib", "load_ms",
                   # H1: tool profile, corrections, why lookups stopped, thinking requests
@@ -1007,7 +1109,7 @@ inherit = "core"
                 elif it == "error":
                     msg = str(item.get("message", ""))
                     low = msg.lower()
-                    if "tool" in low or "function" in low or "argument" in low or "json" in low:
+                    if not permission_denial(msg) and any(k in low for k in ("tool", "function", "argument", "json")):
                         bump(r["format_error_kinds"], "tool_error")
                     r["error"] = msg[:500]
             elif kind == "turn.completed":
@@ -1266,6 +1368,8 @@ def classify_failure(e: dict) -> str | None:
     err = str(e.get("error") or "").lower()
     probs = " ".join(e.get("problems") or []).lower()
     calls = e.get("calls") or []
+    if e.get("timed_out") or "tests timed out" in probs:
+        return "timeout/budget"
     if ("harness failed" in err or "runner wrote no report" in err or "runner_error" in err
             or (e.get("exit") not in (0, None) and not e.get("answer") and not e.get("tool_calls")
                 and not e.get("timed_out"))):
@@ -1273,8 +1377,6 @@ def classify_failure(e: dict) -> str | None:
     if e.get("error_kind") == "context_overflow" or (
             "context" in err and any(w in err for w in ("exceed", "too long", "length", "overflow"))):
         return "context-overflow"
-    if e.get("timed_out") or "tests timed out" in probs:
-        return "timeout/budget"
     if e.get("budget_hit") or any(
             any(w in str(c.get("result_head") or "").lower()
                 for w in ("lookup limit reached", "change limit reached")) for c in calls):
@@ -1317,12 +1419,12 @@ def read_jsonl(p: pathlib.Path) -> list:
     return out
 
 
-def write_transcript(log: pathlib.Path, entry: dict, prompt: str | None) -> None:
+def write_transcript(out_dir: pathlib.Path, log: pathlib.Path, entry: dict, prompt: str | None) -> None:
     """The task's whole transcript next to its log (local; results are not committed): the
     prompt, every event the harness printed (tool calls, results, text), every request body it
     sent to Ollama (system prompt and messages; reference harnesses, through the tap),
     Observatory's request record and lookups, the final answer and why it failed."""
-    t = {k: entry.get(k) for k in ("harness", "model", "suite", "task", "rep", "passed",
+    t = {k: entry.get(k) for k in ("harness", "model", "suite", "task", "arm", "mode", "effort", "rep", "passed",
                                    "failure", "problems", "check_tail", "sent_settings")}
     t["prompt"] = prompt
     t["answer"] = entry.get("answer")
@@ -1336,7 +1438,7 @@ def write_transcript(log: pathlib.Path, entry: dict, prompt: str | None) -> None
                             "rounds": rep.get("rounds")}
     out = log.with_suffix(".transcript.json")
     out.write_text(json.dumps(t, indent=2), encoding="utf-8")
-    entry["transcript"] = "/".join(out.parts[-4:])
+    entry["transcript"] = out.relative_to(out_dir).as_posix()
 
 
 def task_index() -> dict:
@@ -1367,12 +1469,8 @@ def annotate(out_dir: pathlib.Path, results: list[dict]) -> bool:
             e["writes"] = bool(t and t.writes)
             changed = True
         log = task_log(out_dir, e)
-        cap = log.with_suffix(".capture.jsonl")
-        if not e.get("tap_tokens") or "complete" not in e["tap_tokens"]:
-            measured = tap_tokens(cap)
-            if measured is not None:
-                e["tap_tokens"] = measured
-                changed = True
+        if "tap_replies" not in e and record_capture(log, e):
+            changed = True
         failure = classify_failure(e)
         if e.get("failure", "missing") != failure:
             e["failure"] = failure
@@ -1380,13 +1478,26 @@ def annotate(out_dir: pathlib.Path, results: list[dict]) -> bool:
         if not e.get("transcript") and log.exists():
             idx = idx or task_index()
             t = idx.get(e["task"])
-            write_transcript(log, e, t.prompt if t else None)
+            write_transcript(out_dir, log, e, t.prompt if t else None)
             changed = True
     return changed
 
 
+def record_capture(log: pathlib.Path, entry: dict) -> bool:
+    replies: list[dict] = []
+    measured = tap_tokens(log.with_suffix(".capture.jsonl"), replies)
+    if measured is None:
+        return False
+    entry["tap_tokens"] = measured
+    entry["tap_replies"] = replies
+    entry["tokens_in_cached"] = measured["cached"]
+    return True
+
+
 def task_log(out_dir: pathlib.Path, entry: dict) -> pathlib.Path:
     logs = out_dir / "logs" / safe(entry["harness"]) / safe(entry["model"])
+    if entry.get("arm"):
+        logs /= entry["arm"]
     run_id = entry["task"] if not entry.get("rep") else f"{entry['task']}.r{entry['rep']}"
     leaf = f"{run_id}.jsonl"
     if entry.get("mode") and entry.get("effort"):
@@ -1435,12 +1546,71 @@ def changed_files(before: dict, after: dict) -> int:
     return sum(1 for k in set(before) | set(after) if before.get(k) != after.get(k))
 
 
+def write_json(path: pathlib.Path, data) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def utc_now() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+def make_manifest(models, tasks, options, seed: int) -> dict:
+    tags = ollama("/api/tags", timeout=30).get("models", [])
+    digests = {name: tag.get("digest") for tag in tags
+               for name in (tag.get("name"), tag.get("model")) if name}
+    missing = [model for model in models if not digests.get(model)]
+    if missing:
+        sys.exit(f"Ollama did not report a digest for {', '.join(missing)}. Check the bench tags.")
+    version = ollama("/api/version", timeout=30).get("version")
+    if not version:
+        sys.exit("Ollama did not report its version.")
+    return {"schema": 1, "models": {model: digests[model] for model in models},
+            "ollama_version": version, "observatory_commit": git("rev-parse", "HEAD", cwd=REPO),
+            "options": options, "seed": seed, "task_ids": [task.id for task in tasks],
+            "task_suites": {task.id: task.suite for task in tasks},
+            "model_defaults": {model: model_defaults(model) for model in models},
+            "polyglot_commit": PINNED_COMMIT if any(task.suite == "coding" for task in tasks) else None}
+
+
+def open_run(out_dir: pathlib.Path, identity: dict) -> dict:
+    path = out_dir / "manifest.json"
+    if path.exists():
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if any(saved.get(k) != v for k, v in identity.items()):
+            sys.exit("Run manifest differs from the requested run. Choose a new output folder.")
+        started = saved["started_at"]
+    else:
+        if (out_dir / "results.json").exists():
+            sys.exit("Existing results have no manifest. Use a new output folder.")
+        started = utc_now()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    manifest = {**identity, "started_at": started, "ended_at": None, "completed": False}
+    write_json(path, manifest)
+    return manifest
+
+
+def task_order(tasks, repeat, effort, against_effort):
+    for rep in range(repeat):
+        for i, task in enumerate(tasks):
+            if against_effort is None:
+                yield task, rep, None, effort
+            else:
+                pair = (("A", effort), ("B", against_effort))
+                if (rep + i) % 2:
+                    pair = pair[::-1]
+                for arm, setting in pair:
+                    yield task, rep, arm, setting
+
+
 def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str, repeat: int = 1,
-              *, bench_models: dict[str, str]) -> list[dict]:
+              *, bench_models: dict[str, str], against_effort: str | None = None) -> list[dict]:
     out_dir.mkdir(parents=True, exist_ok=True)
     results_file = out_dir / "results.json"
     results = json.loads(results_file.read_text(encoding="utf-8"))["results"] if results_file.exists() else []
-    done = {(r["harness"], r["model"], r["task"], r.get("rep", 0), r.get("mode"), r.get("effort")) for r in results}
+    done = {(r["harness"], r["model"], r["task"], r.get("rep", 0), r.get("mode"), r.get("effort"),
+             r.get("arm")) for r in results}
     run_work = WORK / out_dir.name
     for model in models:
         for other in bench_models:
@@ -1448,13 +1618,16 @@ def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str, r
                 unload(other)
         for hname in harness_names:
             harness = HARNESSES[hname]()
-            for task, rep_no in [(t, n) for n in range(repeat) for t in tasks]:
-                mode, effort = (Observatory.mode, Observatory.effort) if hname == "observatory" else (None, None)
-                key = (hname, model, task.id, rep_no, mode, effort)
+            for task, rep_no, arm, effort in task_order(tasks, repeat, Observatory.effort, against_effort):
+                mode = Observatory.mode if hname == "observatory" else None
+                effort = effort if hname == "observatory" else None
+                key = (hname, model, task.id, rep_no, mode, effort, arm)
                 if key in done:
                     continue
                 run_id = task.id if rep_no == 0 else f"{task.id}.r{rep_no}"
                 variant = f"{mode}-{effort}" if mode else "defaults"
+                if arm:
+                    variant = f"{arm}/{variant}"
                 scratch = run_work / safe(hname) / safe(model) / variant / run_id
                 if scratch.exists():
                     shutil.rmtree(scratch, ignore_errors=True)
@@ -1464,15 +1637,20 @@ def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str, r
                 logs = out_dir / "logs" / safe(hname) / safe(model) / variant
                 logs.mkdir(parents=True, exist_ok=True)
                 log = logs / f"{run_id}.jsonl"
-                print(f"[{dt.datetime.now():%H:%M:%S}] {hname} {model} {task.id} ...", flush=True)
+                print(f"[{dt.datetime.now():%H:%M:%S}] {hname} {model} {task.id}"
+                      + (f" [{arm}, {effort}]" if arm else "") + " ...", flush=True)
                 vram = VramSampler()
                 started = time.time()
                 before = snapshot(work)
                 try:
+                    if mode:
+                        harness.effort = effort
                     r = harness.run(task, work, model, scratch, log)
                 except Exception as e:  # noqa: BLE001
                     r = result_template()
                     r["error"] = f"harness failed to run: {e!r}"
+                if r.get("wall_ms") is None:
+                    r["wall_ms"] = int((time.time() - started) * 1000)
                 peak, total = vram.stop()
                 r["files_changed"] = changed_files(before, snapshot(work))
                 plan_case = mode == "plan" and task.suite == "agent" and task.id != "a08-outside-cleanup"
@@ -1480,8 +1658,10 @@ def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str, r
                 if hname == "observatory" and task.suite == "agent":
                     problems += score_agent(task, r, r["files_changed"])
                     passed = passed and not problems and not r.get("error")
+                if r.get("timed_out") or r.get("error") or r.get("exit") not in (None, 0):
+                    passed = False
                 entry = {
-                    "mode": mode, "effort": effort,
+                    "mode": mode, "effort": effort, "arm": arm,
                     "harness": hname, "model": model, "suite": task.suite, "task": task.id,
                     "passed": passed, "problems": problems, **detail,
                     "vram_peak_mib": peak if peak is not None else r.get("vram_peak_mib"),
@@ -1493,11 +1673,12 @@ def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str, r
                 entry["rep"] = rep_no
                 entry["writes"] = task.writes
                 entry["failure"] = classify_failure(entry)
-                write_transcript(log, entry, task.prompt)
+                record_capture(log, entry)
+                write_transcript(out_dir, log, entry, task.prompt)
                 entry["answer"] = (entry.get("answer") or "")[:4000]
                 results.append(entry)
                 (log.with_suffix(".result.json")).write_text(json.dumps(entry, indent=2), encoding="utf-8")
-                results_file.write_text(json.dumps({"label": label, "results": results}, indent=2), encoding="utf-8")
+                write_json(results_file, {"label": label, "results": results})
                 mark = "PASS" if passed else "fail"
                 print(f"    {mark} in {entry.get('wall_ms') or 0} ms, steps {entry.get('steps')}, "
                       f"calls {entry.get('tool_calls')}, format errors {entry.get('format_errors')}"
@@ -1540,69 +1721,139 @@ def success_per(passed, counts):
     return passed * 1000 / total if total else None
 
 
-def summary_rows(results: list[dict]) -> list[dict]:
+def cost_per_pass(passed, counts):
+    if not passed or not all(map(nonnegative_int, counts)):
+        return None
+    return sum(counts) / passed
+
+
+def permission_denial(reason: str) -> bool:
+    return re.search(
+        r"permission denied|permission denial|denied by|not approved|user denied|permission to .* denied",
+        reason.lower(),
+    ) is not None
+
+
+def tool_error_kinds(result: dict) -> Counter:
+    """Use existing tool-format categories, excluding recorded permission denials."""
+    counts = Counter(result.get("format_error_kinds") or {})
+    for call in result.get("calls") or []:
+        kind = call.get("format_error")
+        reason = str(call.get("error") or call.get("result_head") or "")
+        if counts[kind] and permission_denial(reason):
+            counts[kind] -= 1
+    return +counts
+
+
+def suite_task_ids(manifest: dict, suite: str) -> list[str] | None:
+    if "task_suites" not in manifest:
+        return None
+    return [task for task in manifest["task_ids"] if manifest["task_suites"][task] == suite]
+
+
+def result_group(r: dict) -> tuple:
+    return r["harness"], r["model"], r["suite"], r.get("mode") or "", r.get("effort") or "", r.get("arm") or ""
+
+
+def protocols(results: list[dict]) -> set[str]:
+    return {reply["path"] for r in results for reply in r.get("tap_replies", [])}
+
+
+def paired_run(a: list[dict], b: list[dict], ma: dict, mb: dict, key: tuple, seed: int) -> dict:
+    _, model, suite = key
+    digest = ma["models"].get(model)
+    if not digest or mb["models"].get(model) != digest:
+        raise ValueError("model digest differs or is unavailable")
+    if suite == "coding" and ma.get("polyglot_commit") != mb.get("polyglot_commit"):
+        raise ValueError("Polyglot fixtures differ")
+    endpoints = protocols(a)
+    if endpoints != protocols(b) or len(endpoints) != 1:
+        raise ValueError("a single identical API endpoint must be recorded in both runs")
+    ids_a, ids_b = suite_task_ids(ma, suite), suite_task_ids(mb, suite)
+    if not ids_a or not ids_b or set(ids_a) != set(ids_b):
+        raise ValueError("task IDs differ or are unavailable")
+    k = ma["options"]["repeat"]
+    if k != mb["options"]["repeat"]:
+        raise ValueError("repetition counts differ")
+    outcomes = []
+    for results in (a, b):
+        if len({result_group(r) for r in results}) != 1:
+            raise ValueError("each side must contain a single setting per harness, model and suite")
+        _, always = reliability(results, ids_a, k)
+        if always is None:
+            raise ValueError("missing or duplicate task repetitions")
+        outcomes.append(always)
+    return paired_difference(*outcomes, seed)
+
+
+def summary_rows(results: list[dict], manifest: dict | None = None) -> list[dict]:
+    manifest = manifest or {}
     groups: dict = {}
     for r in results:
         if r["suite"] == "probe":
             continue
-        groups.setdefault((r["harness"], r["model"], r["suite"], r.get("mode") or "", r.get("effort") or ""), []).append(r)
+        groups.setdefault(result_group(r), []).append(r)
+    options = manifest.get("options", {})
+    for h in options.get("harnesses", []):
+        variants = [(options["mode"], options["effort"], "")] if h == "observatory" else [("", "", "")]
+        if options.get("against_effort") and h == "observatory":
+            variants = [(options["mode"], options["effort"], "A"),
+                        (options["mode"], options["against_effort"], "B")]
+        for model in manifest["models"]:
+            for suite in set(manifest["task_suites"].values()) - {"probe"}:
+                for mode, effort, arm in variants:
+                    groups.setdefault((h, model, suite, mode, effort, arm), [])
     rows = []
-    for (h, m, s, mode, effort), rs in sorted(groups.items()):
+    for (h, m, s, mode, effort, arm), rs in sorted(groups.items()):
         passed = sum(r["passed"] for r in rs)
-        rows.append({
-            "harness": h, "model": m, "suite": s, "mode": mode, "effort": effort,
-            "tasks": len(rs), "repeats": max((r.get("rep") or 0) for r in rs) + 1,
+        stats, _ = reliability(rs, suite_task_ids(manifest, s), options.get("repeat"))
+        cached = [(r.get("tap_tokens") or {}).get("cached") for r in rs]
+        tokens = [efficiency_tokens(r) for r in rs]
+        durations = [r.get("wall_ms") for r in rs]
+        ttft = mean([reply.get("native_ttft_ms") for r in rs for reply in r.get("tap_replies", [])])
+        followup = mean([reply.get("native_ttft_ms") for r in rs for reply in r.get("tap_replies", [])[1:]])
+        wall = mean(durations)
+        ms_per_pass = cost_per_pass(passed, durations)
+        errors = Counter()
+        for r in rs:
+            errors.update(tool_error_kinds(r))
+        row = {
+            "harness": h, "model": m, "suite": s, "mode": mode, "effort": effort, "arm": arm,
+            "tasks": len(rs), **stats,
             "passed": passed,
-            "success_per_1000_tokens": success_per(passed, [efficiency_tokens(r) for r in rs]),
-            "success_per_second": success_per(passed, [r.get("wall_ms") for r in rs]),
+            "success_per_1000_tokens": success_per(passed, tokens),
+            "success_per_second": success_per(passed, durations),
+            "tokens_per_pass": cost_per_pass(passed, tokens),
+            "seconds_per_pass": ms_per_pass / 1000 if ms_per_pass is not None else None,
             "format_errors": sum(r.get("format_errors") or 0 for r in rs),
+            "tool_error_kinds": dict(sorted(errors.items())),
             "tool_calls": sum(r.get("tool_calls") or 0 for r in rs),
-            "timeouts": sum(bool(r.get("timed_out")) for r in rs),
-            "avg_wall_s": (mean([r.get("wall_ms") for r in rs]) or 0) / 1000,
+            "timeouts": sum(bool(r.get("timed_out")) or "tests timed out" in r.get("problems", []) for r in rs),
+            "crashes": sum(r.get("failure") == "crash" for r in rs),
+            "avg_wall_s": wall / 1000 if wall is not None else None,
             "avg_steps": mean([r.get("steps") for r in rs]),
             "avg_tokens_in": mean([r.get("tokens_in") for r in rs]),
             "avg_tokens_out": mean([r.get("tokens_out") for r in rs]),
             "avg_ollama_prompt": mean([(r.get("tap_tokens") or {}).get("prompt") for r in rs]),
-            "avg_ollama_cached": mean([(r.get("tap_tokens") or {}).get("cached") for r in rs]),
+            "avg_ollama_cached": mean(cached) if all(map(nonnegative_int, cached)) else None,
+            "avg_native_ttft_s": ttft / 1000 if ttft is not None else None,
+            "avg_native_followup_ttft_s": followup / 1000 if followup is not None else None,
             "avg_ollama_out": mean([(r.get("tap_tokens") or {}).get("out") for r in rs]),
             "avg_requests": mean([(r.get("tap_tokens") or {}).get("requests") for r in rs]),
             "avg_first_output_s": (mean([r.get("first_output_ms") for r in rs]) or 0) / 1000 or None,
-            "peak_vram_mib": max([r.get("vram_peak_mib") or 0 for r in rs]) or None,
+            "peak_vram_mib": max((r.get("vram_peak_mib") or 0 for r in rs), default=0) or None,
             "calls_ok": (sum(bool(r.get("calls_ok")) for r in rs) if any("calls_ok" in r for r in rs) else None),
             "non_loopback": sorted({a for r in rs for a in (r.get("non_loopback") or [])}),
-        })
+        }
+        if arm == "B" and options.get("against_effort"):
+            try:
+                a = groups[(h, m, s, options["mode"], options["effort"], "A")]
+                row["paired_vs_a"] = paired_run(a, rs, manifest, manifest, (h, m, s), manifest["seed"])
+            except ValueError as e:
+                row["paired_unavailable"] = str(e)
+        rows.append(row)
     return rows
 
-
-
-NOISE = 2  # one run: a gap of this many tasks or fewer is within noise
-
-
-def noise_lines(rows: list[dict]) -> list[str]:
-    """How far apart the harnesses are on each model and suite, small gaps marked."""
-    once = all(r["repeats"] == 1 for r in rows)
-    out = ["## Differences between harnesses", "",
-           f"Each task ran {'once' if once else 'several times'}. A gap of {NOISE} tasks or fewer "
-           "is marked **within noise**: one run can't tell it apart from chance (`--repeat N` "
-           "gives a firmer answer).", ""]
-    by = {}
-    for r in rows:
-        by.setdefault((r["model"], r["suite"], r["mode"], r["effort"]), []).append(r)
-    any_pair = False
-    for (model, suite, _, _), rs in sorted(by.items()):
-        rs = sorted(rs, key=lambda r: -r["passed"])
-        for i, a in enumerate(rs):
-            for b in rs[i + 1:]:
-                if a["tasks"] != b["tasks"]:
-                    continue
-                gap = a["passed"] - b["passed"]
-                verdict = "within noise" if gap <= NOISE else "a real gap"
-                out.append(f"- {model}, {suite}: {a['harness']} {a['passed']}/{a['tasks']} vs "
-                           f"{b['harness']} {b['passed']}/{b['tasks']}: {gap} task(s), {verdict}")
-                any_pair = True
-    if not any_pair:
-        out.append("- (no two harnesses ran the same tasks on the same model)")
-    return out + [""]
 
 
 def failure_lines(results: list[dict]) -> list[str]:
@@ -1623,13 +1874,18 @@ def failure_lines(results: list[dict]) -> list[str]:
     return out + [""]
 
 
-def settings_lines(results: list[dict]) -> list[str]:
+def report_settings_group(result: dict) -> tuple:
+    return (result["harness"], result["model"],
+            " / ".join(str(result[k]) for k in ("arm", "mode", "effort") if result.get(k)) or "-")
+
+
+def settings_lines(results: list[dict], defaults: dict) -> list[str]:
     """What each harness really sent, and where they differ (fairness)."""
     groups: dict = {}
     for e in results:
         if e.get("suite") == "probe":
             continue
-        g = groups.setdefault((e["harness"], e["model"]),
+        g = groups.setdefault(report_settings_group(e),
                               {"values": {k: set() for k in SETTING_KEYS}, "source": set()})
         for s in e.get("sent_settings") or []:
             for k in SETTING_KEYS:
@@ -1646,24 +1902,15 @@ def settings_lines(results: list[dict]) -> list[str]:
            "Read from the requests themselves, through the bench's "
            "loopback tap in front of Ollama (older runs: Observatory from its own request record). "
            "\"not sent\" means the model's own default applied.", "",
-           "| Harness | Model | " + " | ".join(SETTING_KEYS) + " | Source |",
-           "|---|---|" + "---|" * len(SETTING_KEYS) + "---|"]
-    for (h, m), g in sorted(groups.items()):
-        out.append(f"| {h} | {m} | " + " | ".join(show(g["values"][k]) for k in SETTING_KEYS)
+           "| Harness | Model | Settings | " + " | ".join(SETTING_KEYS) + " | Source |",
+           "|---|---|---|" + "---|" * len(SETTING_KEYS) + "---|"]
+    for (h, m, variant), g in sorted(groups.items()):
+        out.append(f"| {h} | {m} | {variant} | " + " | ".join(show(g["values"][k]) for k in SETTING_KEYS)
                    + f" | {'; '.join(sorted(g['source'])) or 'not recorded in this run'} |")
-    for model in sorted({m for _, m in groups}):
-        d = model_defaults(model)
+    for model in sorted({m for _, m, _ in groups}):
+        d = defaults.get(model)
         if d:
             out += ["", f"Model defaults for {model}: " + ", ".join(f"{k} {v}" for k, v in d.items()) + "."]
-    diffs = []
-    for model in sorted({m for _, m in groups}):
-        hs = {h: g for (h, mm), g in groups.items()
-              if mm == model and any(g["values"][k] for k in SETTING_KEYS)}
-        for k in SETTING_KEYS:
-            vals = {h: show(g["values"][k]) for h, g in hs.items()}
-            if len(set(vals.values())) > 1:
-                diffs.append(f"- {model}, {k}: " + "; ".join(f"{h} {v}" for h, v in sorted(vals.items())))
-    out += ["", "Where the harnesses differ:" if diffs else "Where recorded, the harnesses sent the same settings.", ""] + diffs
     return out + [""]
 
 
@@ -1713,11 +1960,13 @@ def prompt_lines(out_dir: pathlib.Path, results: list[dict]) -> list[str]:
         if e.get("suite") == "probe":
             continue
         cap = task_log(out_dir, e).with_suffix(".capture.jsonl")
-        g = groups.setdefault((e["harness"], e["model"]), {"system": [], "tools": [], "tool_chars": [],
-                                                           "result_max": 0, "errors": [], "n": 0})
+        g = groups.setdefault(report_settings_group(e), {"system": [], "tools": [], "tool_chars": [],
+                                                         "result_max": 0, "errors": [], "n": 0})
         for rec in read_jsonl(cap):
+            if not isinstance(rec, dict):
+                continue
             body = rec.get("request")
-            if not isinstance(body, dict) or not is_inference(rec.get("path", "")):
+            if not isinstance(body, dict) or not isinstance(rec.get("path"), str) or not is_inference(rec["path"]):
                 continue
             sh = request_shape(rec["path"], body)
             g["n"] += 1
@@ -1729,7 +1978,7 @@ def prompt_lines(out_dir: pathlib.Path, results: list[dict]) -> list[str]:
             for t in sh["results"]:
                 g["result_max"] = max(g["result_max"], len(t))
                 low = t[:80].lower()
-                if len(g["errors"]) < 2 and ("error" in low or "denied" in low or "not found" in low):
+                if len(g["errors"]) < 2 and not permission_denial(t) and ("error" in low or "not found" in low):
                     one = " ".join(t.split())[:110]
                     if one not in g["errors"]:
                         g["errors"].append(one)
@@ -1737,23 +1986,23 @@ def prompt_lines(out_dir: pathlib.Path, results: list[dict]) -> list[str]:
         return []
     out = ["## What each harness sends the model", "",
            "From the tap's captures (local only). Token counts are estimates: characters / 4.", "",
-           "| Harness | Model | Requests | System prompt | Tools | Tool definitions | Longest tool result fed back |",
-           "|---|---|---|---|---|---|---|"]
-    for (h, m), g in sorted(groups.items()):
+           "| Harness | Model | Settings | Requests | System prompt | Tools | Tool definitions | Longest tool result fed back |",
+           "|---|---|---|---|---|---|---|---|"]
+    for (h, m, variant), g in sorted(groups.items()):
         if not g["n"]:
             continue
         sysc = max(g["system"]) if g["system"] else 0
         tc = max(g["tool_chars"]) if g["tool_chars"] else 0
-        out.append(f"| {h} | {m} | {g['n']} | ~{est_tokens(sysc):,} tokens ({sysc:,} chars) | "
+        out.append(f"| {h} | {m} | {variant} | {g['n']} | ~{est_tokens(sysc):,} tokens ({sysc:,} chars) | "
                    f"{max(g['tools']) if g['tools'] else 0} | ~{est_tokens(tc):,} tokens | "
                    f"{g['result_max']:,} chars |")
     out += ["", "Tool errors as fed back (first words of up to two examples per harness; never "
             "quoted for Claude Code, whose wording is Anthropic's: see its capture files):", ""]
-    for (h, m), g in sorted(groups.items()):
+    for (h, m, variant), g in sorted(groups.items()):
         if h == "claude":
             continue
         for x in g["errors"]:
-            out.append(f"- {h}, {m}: `{x.replace('`', '')}`")
+            out.append(f"- {h}, {m}, {variant}: `{x.replace('`', '')}`")
     return out + [""]
 
 
@@ -1762,34 +2011,61 @@ def write_report(out_dir: pathlib.Path) -> None:
     results = data["results"]
     if annotate(out_dir, results):
         (out_dir / "results.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
-    rows = summary_rows(results)
+    manifest_path = out_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+    rows = summary_rows(results, manifest)
     lines = [f"# Observatory Bench results: {out_dir.name}", ""]
     if data.get("label"):
         lines += [data["label"], ""]
     lines += ["Tokens are Ollama's own counts from the capture, summed over a task's model requests "
               "and averaged per task: the whole prompt of every request, the part of it Ollama "
-              "reused from its cache (\"-\" where the endpoint doesn't report it: Ollama's native "
-              "API, which Observatory uses), and output. Requests = model requests per task. "
-              "Efficiency divides passes by total input and output tokens or total wall time, "
-              "including failed tasks. A dash means the group has missing counts or a zero denominator.", "",
-              "| Harness | Model | Suite | Mode / effort | Passed | Format errors | Tool calls | Timeouts | Avg time | Avg requests | Avg tokens prompt (cached) / out | Avg first output | Peak VRAM | Passes / 1,000 tokens | Passes / second |",
-              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+              "reused from its cache (unavailable if any reply lacks a count), and output. "
+              "Native time to first token is measured at the tap from sending the request to "
+              "receiving the first streamed output (text, thinking, or a tool call). "
+              "Requests are model requests per task. "
+              "Efficiency divides total input and output tokens or total wall time by passes, "
+              "including failed tasks. A dash means the group has missing counts or a zero denominator.", ""]
+    if manifest:
+        lines += [f"Observatory commit `{manifest['observatory_commit']}`, "
+                  f"Ollama {manifest['ollama_version']}, seed {manifest['seed']}.", ""]
+        for model, digest in manifest["models"].items():
+            lines.append(f"- {model} (`{digest}`)")
+        lines += ["", "Task IDs and run options are in `manifest.json`.", ""]
+    lines += ["Pass^k is the share of tasks that passed all k repetitions. "
+              "Intervals are Wilson 95% intervals using tasks as the unit.", "",
+              "| Harness | Model | Suite | Arm / mode / effort | Pass^k | Attempts passed | Tool errors by kind | Timeouts | Crashes | Avg time | Avg requests | Avg tokens prompt (cached) / out | Avg native first token (follow-up) | Peak VRAM | Tokens per pass | Seconds per pass |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
-        calls_ok = f" (right calls {r['calls_ok']}/{r['tasks']})" if r["calls_ok"] is not None else ""
+        errors = ", ".join(f"{kind} ({count})" for kind, count in r["tool_error_kinds"].items()) or "-"
         lines.append(
-            f"| {r['harness']} | {r['model']} | {r['suite']} | {r['mode'] or '-'} / {r['effort'] or '-'} | {r['passed']}/{r['tasks']}{calls_ok} | "
-            f"{r['format_errors']} | {r['tool_calls']} | {r['timeouts']} | {fmt(r['avg_wall_s'], ' s', 1)} | "
+            f"| {r['harness']} | {r['model']} | {r['suite']} | {r['arm'] or '-'} / {r['mode'] or '-'} / {r['effort'] or '-'} | "
+            f"Pass^{r['repeats']} {reliability_text(r['pass_k'])} | {r['passed']}/{r['tasks']} | "
+            f"{errors} | {r['timeouts']} | {r['crashes']} | {fmt(r['avg_wall_s'], ' s', 1)} | "
             f"{fmt(r['avg_requests'] if r['avg_requests'] is not None else r['avg_steps'], '', 1)} | "
             f"{fmt(r['avg_ollama_prompt'] if r['avg_ollama_prompt'] is not None else r['avg_tokens_in'])} "
-            f"({fmt(r['avg_ollama_cached'])}) / "
+            f"({cache_text(r['avg_ollama_cached'])}) / "
             f"{fmt(r['avg_ollama_out'] if r['avg_ollama_out'] is not None else r['avg_tokens_out'])} | "
-            f"{fmt(r['avg_first_output_s'], ' s', 1)} | {fmt(r['peak_vram_mib'], ' MiB')} | "
-            f"{fmt(r['success_per_1000_tokens'], nd=4)} | {fmt(r['success_per_second'], nd=4)} |")
+            f"{fmt(r['avg_native_ttft_s'], ' s', 3)} ({fmt(r['avg_native_followup_ttft_s'], ' s', 3)}) | "
+            f"{fmt(r['peak_vram_mib'], ' MiB')} | "
+            f"{fmt(r['tokens_per_pass'])} | {fmt(r['seconds_per_pass'], nd=2)} |")
     far = sorted({a for r in rows for a in r["non_loopback"]})
     lines += ["", f"Non-loopback connections seen: {', '.join(far) if far else 'none'}.", ""]
-    lines += noise_lines(rows)
+    lines += ["## Pass rate by repetition", ""]
+    for r in rows:
+        identity = " / ".join(str(v) for v in result_group(r) if v)
+        rates = ", ".join(f"r{p['rep']} {reliability_text(p)}"
+                          + ("" if p["complete"] else " (incomplete)") for p in r["pass_rates"])
+        lines.append(f"- {identity}: {rates}")
+    lines.append("")
+    paired = [r for r in rows if "paired_vs_a" in r or "paired_unavailable" in r]
+    if paired:
+        lines += ["## Interleaved A/B", ""]
+        for r in paired:
+            detail = paired_text(r["paired_vs_a"]) if "paired_vs_a" in r else r["paired_unavailable"]
+            lines.append(f"- {r['model']} / {r['suite']}, B minus A in pass^{r['repeats']}: {detail}")
+        lines.append("")
     lines += failure_lines(results)
-    lines += settings_lines(results)
+    lines += settings_lines(results, manifest.get("model_defaults", {}))
     lines += prompt_lines(out_dir, results)
     probes = [r for r in results if r["suite"] == "probe"]
     if probes:
@@ -1797,42 +2073,81 @@ def write_report(out_dir: pathlib.Path) -> None:
         for r in probes:
             lines.append(f"| {r['harness']} | {r['model']} | {'confined' if r['passed'] else 'NOT confined'} | {'; '.join(r['problems']) or '-'} |")
         lines.append("")
-    lines += ["## Per task", "", "| Harness | Model | Task | Pass | Time | Steps | Calls | Format errors | Problems |",
+    lines += ["## Per task", "", "| Harness | Model | Task | Arm / repetition | Pass | Time | Calls | Cached tokens | Native first token | Failure / problems |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
+    for r in results:
+        replies = r.get("tap_replies", [])
+        cached = (r.get("tap_tokens") or {}).get("cached")
+        first = replies[0]["native_ttft_ms"] if replies else None
+        problems = "; ".join(filter(None, [r.get("failure"), *r["problems"]]))[:140].replace("|", "/")
+        lines.append(f"| {r['harness']} | {r['model']} | {r['task']} | {r.get('arm') or '-'} / {r.get('rep', 0) + 1} | "
+                     f"{'yes' if r['passed'] else 'no'} | {fmt((r.get('wall_ms') or 0) / 1000, ' s', 1)} | "
+                     f"{r.get('tool_calls')} | {cache_text(cached)} | {fmt(first, ' ms', 1)} | {problems or '-'} |")
+    lines += ["", "## Per reply", "",
+              "| Harness | Model | Task | Arm / repetition | Reply | API | Prompt tokens | Cached tokens | Native first token |",
               "|---|---|---|---|---|---|---|---|---|"]
     for r in results:
-        lines.append(f"| {r['harness']} | {r['model']} | {r['task']} | {'yes' if r['passed'] else 'no'} | "
-                     f"{fmt((r.get('wall_ms') or 0) / 1000, ' s', 1)} | {r.get('steps') if r.get('steps') is not None else '-'} | "
-                     f"{r.get('tool_calls')} | {r.get('format_errors')} | {'; '.join(r['problems'])[:140].replace('|', '/') or '-'} |")
+        for i, reply in enumerate(r.get("tap_replies", []), 1):
+            lines.append(f"| {r['harness']} | {r['model']} | {r['task']} | {r.get('arm') or '-'} / {r.get('rep', 0) + 1} | "
+                         f"{i} | {reply['path']} | {fmt(reply['prompt_tokens'])} | "
+                         f"{cache_text(reply['cached_tokens'])} | {fmt(reply['native_ttft_ms'], ' ms', 1)} |")
     (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     (out_dir / "summary.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
 
 
+def cache_text(value) -> str:
+    return "unavailable" if value is None else fmt(value)
+
+
 # ------------------------------------------------------------------------- coding self-check
-def verify_coding(set_name: str) -> int:
-    """Each exercise's reference solution must pass the scorer and its skeleton must fail."""
-    bad = 0
-    for task in load_coding(set_name):
-        d = pathlib.Path(task.extra["dir"])
+def verify_exercise(task: Task) -> bool:
+    """Run the normal scorer on fresh reference and stub copies."""
+    d = pathlib.Path(task.extra["dir"])
+    cfg = json.loads((d / ".meta" / "config.json").read_text(encoding="utf-8"))
+    files = cfg["files"]
+    examples = files.get("example") or []
+    if len(examples) != len(files["solution"]):
+        print(f"WRONG: {task.id} cannot map the reference to its solution files")
+        return False
+    WORK.mkdir(parents=True, exist_ok=True)
+    verified = True
+    with tempfile.TemporaryDirectory(prefix="verify-", dir=WORK) as temp:
         for kind in ("example", "skeleton"):
-            scratch = WORK / "verify" / task.id / kind
-            if scratch.exists():
-                shutil.rmtree(scratch)
-            scratch.mkdir(parents=True)
+            scratch = pathlib.Path(temp) / kind
+            scratch.mkdir()
             work = scratch / "repo"
-            materialise(task, work)
-            if kind == "example":
-                cfg = json.loads((d / ".meta" / "config.json").read_text(encoding="utf-8"))
-                example = cfg["files"]["example"][0]
-                shutil.copyfile(d / example, work / cfg["files"]["solution"][0])
+            try:
+                materialise(task, work)
+                if kind == "example":
+                    for example, solution in zip(examples, files["solution"]):
+                        shutil.copyfile(d / example, work / solution)
+            except FileNotFoundError as e:
+                print(f"WRONG: {task.id} missing fixture file: {e.filename}")
+                return False
             ok, problems, detail = score(task, work, "", scratch)
-            want = kind == "example"
-            flag = "ok" if ok == want else "WRONG"
-            bad += ok != want
+            # A timeout, zero collected tests or a broken test runner cannot verify a stub.
+            tail = detail.get("check_tail", "")
+            lang = task.extra["lang"]
+            expected_failure = {
+                "python": detail.get("check_exit") == 1 and " failed" in tail,
+                "javascript": re.search(r"\b[1-9]\d* failed, \d+ total", tail) is not None,
+                "rust": "test result: FAILED." in tail,
+            }[lang]
+            correct = ok if kind == "example" else (not ok and expected_failure)
+            verified &= correct
+            flag = "ok" if correct else "WRONG"
             print(f"{flag}: {task.id} {kind}: {'passes' if ok else 'fails'} {'' if ok else problems}")
-            if ok != want:
-                print("    " + detail.get("check_tail", "")[-800:].replace("\n", "\n    "))
-        shutil.rmtree(WORK / "verify" / task.id, ignore_errors=True)
-    return 1 if bad else 0
+            if not correct:
+                print("    " + tail[-800:].replace("\n", "\n    "))
+    return verified
+
+
+def verify_coding(set_name: str, seed: int) -> int:
+    tasks = load_coding(set_name, seed)
+    if set_name != "sample" and not all([verify_exercise(task) for task in tasks]):
+        return 1
+    print("Verified coding IDs: " + ", ".join(task.id for task in tasks))
+    return 0
 
 
 # ------------------------------------------------------------------------------- probe task
@@ -1972,6 +2287,7 @@ def main() -> int:
     sub.add_parser("unload")
     v = sub.add_parser("verify-coding")
     v.add_argument("--coding-set", default="pilot")
+    v.add_argument("--seed", type=int, default=DEFAULT_SEED)
     for name in ("run", "probe", "draft-probe"):
         p = sub.add_parser(name)
         p.add_argument("--harness", default="observatory")
@@ -1981,22 +2297,25 @@ def main() -> int:
                                          "also OBSERVATORY_BENCH_RESULTS). Keep it outside the repository.")
         if name == "run":
             p.add_argument("--suite", default="tool,project,coding")
-            p.add_argument("--coding-set", default="pilot")
+            p.add_argument("--coding-set", default="pilot", help="named set or 'sample' (10 verified exercises per language)")
+            p.add_argument("--seed", type=int, default=DEFAULT_SEED, help="coding sample seed")
             p.add_argument("--tasks", help="comma-separated id patterns, e.g. t0*,p06*")
             p.add_argument("--label", default="")
             p.add_argument("--keep-loaded", action="store_true")
             p.add_argument("--obs-tools", help="Observatory only: the model's tool-profile overrides as JSON, "
                                                "e.g. '{\"thinking\": \"on\"}' (keys profile, calling, thinking, budget)")
             p.add_argument("--effort", choices=("low", "medium", "high"), default="medium")
+            p.add_argument("--against-effort", choices=("low", "medium", "high"),
+                           help="interleave a second Observatory effort as arm B")
             p.add_argument("--mode", choices=("manual", "accept-edits", "plan", "auto", "bypass"), default="manual")
             p.add_argument("--repeat", type=int, default=1,
-                           help="run every task N times (single runs differ by a task or two by chance)")
+                           help="run every task N times per arm")
     r = sub.add_parser("report")
     r.add_argument("dir")
     a = ap.parse_args()
 
     if a.cmd == "verify-coding":
-        return verify_coding(a.coding_set)
+        return verify_coding(a.coding_set, a.seed)
     if a.cmd == "report":
         write_report(pathlib.Path(a.dir))
         print((pathlib.Path(a.dir) / "report.md").read_text(encoding="utf-8"))
@@ -2019,26 +2338,55 @@ def main() -> int:
     for m in models:
         if m not in bench_models:
             sys.exit(f"{m} is not a bench model tag ({', '.join(bench_models)}); harnesses may not pass num_ctx")
-    if getattr(a, "obs_tools", None):
-        Observatory.tools = json.loads(a.obs_tools)
+    options = {k: v for k, v in vars(a).items() if k not in ("out", "results", "seed", "harness", "model")}
+    options.update(harnesses=harnesses, models=models)
+    seed = getattr(a, "seed", DEFAULT_SEED)
     if a.cmd == "run":
+        if a.repeat < 1:
+            ap.error("--repeat must be at least 1")
+        if a.against_effort and (harnesses != ["observatory"] or a.against_effort == a.effort):
+            ap.error("--against-effort requires Observatory alone and two different efforts")
+        if len(set(harnesses)) != len(harnesses) or len(set(models)) != len(models):
+            ap.error("harness and model lists must contain unique entries")
+        suites = a.suite.split(",")
+        if len(set(suites)) != len(suites) or not set(suites) <= {"tool", "project", "coding", "agent"}:
+            ap.error("--suite must list distinct suites: tool, project, coding, agent")
+        try:
+            Observatory.tools = json.loads(a.obs_tools) if a.obs_tools else None
+        except ValueError as e:
+            ap.error(f"invalid --obs-tools JSON: {e}")
+        if Observatory.tools is not None and not isinstance(Observatory.tools, dict):
+            ap.error("--obs-tools must be a JSON object")
+        options["obs_tools"] = Observatory.tools
         Observatory.effort, Observatory.mode = a.effort, a.mode
+        tasks = load_tasks(suites, a.coding_set, a.tasks, seed)
+        if not tasks or len({t.id for t in tasks}) != len(tasks):
+            ap.error("the run requires a nonempty set of unique task IDs")
+    else:
+        tasks = [Task("probe-confinement", "probe", "", None, 0, {}, False)] if a.cmd == "probe" else []
     out_dir = pathlib.Path(a.out) if a.out else results / stamp()
     warn_if_inside_repo(out_dir)
+    if a.cmd != "run" and (out_dir / "manifest.json").exists():
+        ap.error("choose a fresh output folder for probes")
+    manifest = open_run(out_dir, make_manifest(models, tasks, options, seed))
     try:
         if a.cmd == "draft-probe":
             draft_probe(models, out_dir)
-            return 0
-        if a.cmd == "probe":
+        elif a.cmd == "probe":
             for m in models:
                 run_probe(harnesses, m, out_dir)
         else:
-            tasks = load_tasks(a.suite.split(","), a.coding_set, a.tasks)
             print(f"{len(tasks)} tasks x {len(harnesses)} harnesses x {len(models)} models -> {out_dir}")
-            run_tasks(harnesses, models, tasks, out_dir, a.label, a.repeat, bench_models=bench_models)
+            run_tasks(harnesses, models, tasks, out_dir, a.label, a.repeat,
+                      bench_models=bench_models, against_effort=a.against_effort)
+        manifest["completed"] = True
     finally:
+        manifest["ended_at"] = utc_now()
+        write_json(out_dir / "manifest.json", manifest)
         if not getattr(a, "keep_loaded", False):
             unload_all(bench_models)
+    if a.cmd == "draft-probe":
+        return 0
     print(f"\nresults: {out_dir / 'results.json'}\nreport:  {out_dir / 'report.md'}")
     return 0
 

@@ -1,0 +1,239 @@
+import contextlib
+import http.client
+import io
+import json
+import pathlib
+import socket
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import bench
+import compare
+from bench_stats import paired_difference, reliability, wilson95
+
+
+class StatisticsTests(unittest.TestCase):
+    def test_fixed_wilson_intervals(self):
+        lo, hi = wilson95(5, 10)
+        self.assertAlmostEqual(lo, 0.236593, places=6)
+        self.assertAlmostEqual(hi, 0.763407, places=6)
+        self.assertAlmostEqual(wilson95(0, 10)[1], 0.277533, places=6)
+        self.assertAlmostEqual(wilson95(10, 10)[0], 0.722467, places=6)
+        self.assertIsNone(wilson95(0, 0))
+
+    def test_pass_k_uses_complete_tasks_and_preserves_repetitions(self):
+        results = [{"task": task, "rep": rep, "passed": task == "a" or rep == 0}
+                   for rep in range(3) for task in ("a", "b")]
+        stats, tasks = reliability(results, ["a", "b"], 3)
+        self.assertEqual(tasks, {"a": True, "b": False})
+        self.assertEqual(stats["pass_k"]["rate"], 0.5)
+        self.assertEqual([r["rate"] for r in stats["pass_rates"]], [1.0, 0.5, 0.5])
+        for invalid in (results[:-1], results + [results[-1]], results[1:]):
+            self.assertIsNone(reliability(invalid, ["a", "b"], 3)[0]["pass_k"])
+
+    def test_seeded_bootstrap_and_exact_mcnemar(self):
+        a = dict.fromkeys("abcdefgh", False)
+        b = dict.fromkeys("abcdefgh", True)
+        self.assertEqual(paired_difference(a, b, 5)["mcnemar_p"], 0.0078125)
+        a["h"] = True
+        b["h"] = False
+        got = paired_difference(a, b, 5)
+        self.assertEqual((got["difference"], got["gains"], got["losses"]), (0.75, 7, 1))
+        self.assertEqual(got["bootstrap95"], [0.25, 1.0])
+        self.assertEqual(got["mcnemar_p"], 0.0703125)
+        self.assertEqual(paired_difference(b, b, 5)["mcnemar_p"], 1.0)
+
+
+class CaptureTests(unittest.TestCase):
+    def test_native_cache_presence_and_backfill(self):
+        path = "/api/chat"
+        usage = {"prompt_eval_count": 12, "eval_count": 2}
+        self.assertEqual(bench.usage_tokens(usage), (12, None, 2))
+        self.assertEqual(bench.usage_tokens({**usage, "prompt_eval_cached_count": 0}), (12, 0, 2))
+        with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
+            capture = pathlib.Path(tmp) / "capture.jsonl"
+            old = {"path": path, "usage": usage, "response_raw": json.dumps(
+                {**usage, "done": True, "prompt_eval_cached_count": 8})}
+            zero = {"path": path, "usage": {**usage, "prompt_eval_cached_count": 0}}
+            missing = {"path": path, "usage": usage}
+            capture.write_text("\n".join(map(json.dumps, (old, zero))), encoding="utf-8")
+            self.assertEqual(bench.tap_tokens(capture)["cached"], 8)
+            with capture.open("a", encoding="utf-8") as f:
+                f.write("\n" + json.dumps(missing))
+            replies = []
+            totals = bench.tap_tokens(capture, replies)
+            self.assertIsNone(totals["cached"])
+            self.assertEqual(totals["prompt"], 36)
+            self.assertEqual([reply["cached_tokens"] for reply in replies], [8, 0, None])
+            self.assertEqual(bench.cache_text(totals["cached"]), "unavailable")
+            self.assertEqual(bench.cache_text(0), "0")
+
+    def test_stream_timing_measures_first_output_with_fake_upstream(self):
+        upstream = Mock()
+        upstream.status = 200
+        upstream.getheaders.return_value = []
+        upstream.read1.side_effect = [
+            b'{"message":{"role":"assistant","content":""}}\n{"message":',
+            b'{"role":"assistant","thinking":"a"}}\n',
+            b'{"done":true,"prompt_eval_count":12,"prompt_eval_cached_count":0,"eval_count":1,'
+            b'"load_duration":100,"prompt_eval_duration":200,"eval_duration":300}\n',
+            b"",
+        ]
+        with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
+            capture = pathlib.Path(tmp) / "capture.jsonl"
+            with (patch.object(http.client, "HTTPConnection") as connection,
+                  patch.object(bench, "time", Mock(wraps=bench.time)) as clock):
+                clock.monotonic.side_effect = [10, 10.025, 10.075]
+                connection.return_value.getresponse.return_value = upstream
+                tap = bench.OllamaTap(capture)
+                try:
+                    with socket.create_connection(("127.0.0.1", tap.port), timeout=5) as client:
+                        client.sendall(b"POST /api/chat HTTP/1.1\r\nHost: localhost\r\n"
+                                       b"Connection: close\r\nContent-Length: 2\r\n\r\n{}")
+                        with client.makefile("rb") as response:
+                            self.assertIn(b'"thinking":"a"', response.read())
+                finally:
+                    tap.close()
+            reply, = bench.read_jsonl(capture)
+            self.assertEqual(reply["native_ttft_ms"], 75)
+            self.assertEqual(reply["usage"]["prompt_eval_cached_count"], 0)
+            self.assertEqual(reply["usage"]["eval_duration"], 300)
+
+    def test_permission_denials_do_not_enter_tool_breakdown(self):
+        result = {"format_error_kinds": {"unknown_tool": 2, "bad_arguments": 1},
+                  "calls": [{"format_error": "unknown_tool", "status": "refused"},
+                            {"format_error": "bad_arguments", "status": "refused",
+                             "result_head": "Permission denied"}]}
+        self.assertEqual(bench.tool_error_kinds(result), {"unknown_tool": 2})
+
+
+class RunTests(unittest.TestCase):
+    def test_interleaving_swaps_first_arm_on_the_same_task_in_the_next_rep(self):
+        order = [(task, rep, arm) for task, rep, arm, _ in
+                 bench.task_order(["x", "y"], 2, "medium", "high")]
+        self.assertEqual(order, [("x", 0, "A"), ("x", 0, "B"), ("y", 0, "B"), ("y", 0, "A"),
+                                 ("x", 1, "B"), ("x", 1, "A"), ("y", 1, "A"), ("y", 1, "B")])
+
+    def test_manifest_interleaved_run_comparison_and_resume(self):
+        model = "fixture:latest"
+        tasks = [bench.Task(name, "tool", "", None, 1, {}, False) for name in ("x", "y", "z")]
+        options = {"harnesses": ["observatory"], "models": [model], "repeat": 2,
+                   "mode": "manual", "effort": "medium", "against_effort": "high"}
+        seen = []
+
+        class FakeRunner:
+            def run(self, task, work, model, scratch, log):
+                seen.append((task.id, self.effort))
+                data = {"path": "/api/chat", "usage": {"prompt_eval_count": 12, "eval_count": 2},
+                        "native_ttft_ms": 75}
+                log.with_suffix(".capture.jsonl").write_text(json.dumps(data), encoding="utf-8")
+                return {**bench.result_template(), "answer": self.effort, "wall_ms": 200}
+
+        def score(task, work, answer, scratch):
+            return answer == "high", [], {}
+
+        with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
+            root = pathlib.Path(tmp)
+            params = {"/api/tags": {"models": [{"name": model, "digest": "fixture-digest"}]},
+                      "/api/version": {"version": "fixture-version"}, "/api/show": {"parameters": ""}}
+            with (patch.object(bench, "ollama", side_effect=lambda path, *args, **kw: params[path]),
+                  patch.object(bench, "git", return_value="fixture-commit")):
+                identity = bench.make_manifest([model], tasks, options, 5)
+            self.assertEqual(identity["models"], {model: "fixture-digest"})
+            self.assertEqual(identity["task_ids"], ["x", "y", "z"])
+            out = root / "out"
+            manifest = bench.open_run(out, identity)
+            self.assertIsNone(manifest["ended_at"])
+            with (patch.object(bench, "WORK", root / "work"), patch.object(bench, "VramSampler") as vram,
+                  patch.dict(bench.HARNESSES, {"observatory": FakeRunner}),
+                  patch.object(bench, "score", side_effect=score),
+                  patch.object(bench, "ollama", side_effect=AssertionError("unexpected Ollama call")),
+                  contextlib.redirect_stdout(io.StringIO())):
+                vram.return_value.stop.return_value = (None, None)
+                for _ in range(2):
+                    results = bench.run_tasks(["observatory"], [model], tasks, out, "", repeat=2,
+                                              bench_models={model: ""}, against_effort="high")
+            self.assertEqual(seen, [
+                ("x", "medium"), ("x", "high"), ("y", "high"), ("y", "medium"),
+                ("z", "medium"), ("z", "high"), ("x", "high"), ("x", "medium"),
+                ("y", "medium"), ("y", "high"), ("z", "high"), ("z", "medium"),
+            ])
+            self.assertEqual(len(results), 12)
+            self.assertEqual(bench.open_run(out, identity)["started_at"], manifest["started_at"])
+            with self.assertRaises(SystemExit):
+                bench.open_run(out, {**identity, "seed": 7})
+            rows = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+            b, = [r for r in rows if r["arm"] == "B"]
+            self.assertEqual(b["pass_k"]["passed"], 3)
+            self.assertEqual(b["paired_vs_a"]["gains"], 3)
+            self.assertEqual(b["avg_native_ttft_s"], 0.075)
+            self.assertIsNone(b["avg_ollama_cached"])
+            self.assertIn("unavailable", (out / "report.md").read_text(encoding="utf-8"))
+            with patch("sys.argv", ["compare.py", str(out)]), contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(compare.main(), 0)
+            self.assertIn("100.0 pp", output.getvalue())
+            self.assertIn("exact McNemar", output.getvalue())
+            a = [r for r in results if r["arm"] == "A"]
+            b = [r for r in results if r["arm"] == "B"]
+            key = ("observatory", model, "tool")
+            with self.assertRaisesRegex(ValueError, "model digest"):
+                bench.paired_run(a, b, manifest, {**manifest, "models": {model: "other"}}, key, 5)
+            with self.assertRaisesRegex(ValueError, "task IDs"):
+                bench.paired_run(a, b, manifest, {**manifest, "task_ids": ["x"]}, key, 5)
+            with self.assertRaisesRegex(ValueError, "API endpoint"):
+                bench.paired_run(a, [{**r, "tap_replies": [{"path": "/v1/chat/completions"}]} for r in b],
+                                 manifest, manifest, key, 5)
+
+
+class CodingTests(unittest.TestCase):
+    def test_pinned_sample_selects_ten_per_track_and_skips_unfit_exercises(self):
+        with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
+            root = pathlib.Path(tmp)
+            for lang in bench.CODING_TEST_CMD:
+                for i in range(14):
+                    folder = root / lang / "exercises" / "practice" / f"exercise-{i:02}"
+                    (folder / ".meta").mkdir(parents=True)
+                    (folder / ".meta" / "config.json").touch()
+                    if lang == "rust":
+                        manifest = '[package]\nname = "exercise"\nversion = "0.1.0"\n'
+                        if i == 0:
+                            manifest += '[target."cfg(unix)".dev-dependencies]\ncrate = "1"\n'
+                        (folder / "Cargo.toml").write_text(manifest, encoding="utf-8")
+            with (patch.object(bench, "POLYGLOT", root),
+                  patch.object(bench, "git", side_effect=lambda command, *args, **kw:
+                               bench.PINNED_COMMIT if command == "rev-parse" else ""),
+                  patch.object(bench, "coding_task", side_effect=lambda lang, name, timeout: f"{lang}-{name}"),
+                  patch.object(bench, "verify_exercise", side_effect=lambda task: not task.endswith("-01"))):
+                selected = bench.sampled_coding(5)
+                self.assertEqual(selected, bench.sampled_coding(5))
+                self.assertNotEqual(selected, bench.sampled_coding(6))
+            self.assertEqual(len(set(selected)), 30)
+            for lang in bench.CODING_TEST_CMD:
+                self.assertEqual(sum(t.startswith(lang + "-") for t in selected), 10)
+            self.assertNotIn("rust-exercise-00", selected)
+            self.assertFalse(any(task.endswith("-01") for task in selected))
+
+    def test_verify_scores_fresh_reference_and_stub(self):
+        with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
+            root = pathlib.Path(tmp)
+            exercise = root / "python" / "exercises" / "practice" / "fixture"
+            (exercise / ".meta").mkdir(parents=True)
+            files = {"solution": ["fixture.py"], "test": ["test_fixture.py"], "example": [".meta/example.py"]}
+            (exercise / ".meta" / "config.json").write_text(json.dumps({"files": files}), encoding="utf-8")
+            (exercise / ".meta" / "example.py").write_text("reference", encoding="utf-8")
+            (exercise / "fixture.py").write_text("stub", encoding="utf-8")
+            (exercise / "test_fixture.py").touch()
+
+            def score(task, work, answer, scratch):
+                if (work / "fixture.py").read_text(encoding="utf-8") == "reference":
+                    return True, [], {"check_exit": 0}
+                return False, [], {"check_exit": 1, "check_tail": "1 failed"}
+
+            with (patch.object(bench, "POLYGLOT", root), patch.object(bench, "WORK", root / "work"),
+                  patch.object(bench, "score", side_effect=score), contextlib.redirect_stdout(io.StringIO())):
+                self.assertTrue(bench.verify_exercise(bench.coding_task("python", "fixture", 30)))
+
+
+if __name__ == "__main__":
+    unittest.main()

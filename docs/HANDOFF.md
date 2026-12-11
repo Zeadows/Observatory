@@ -14,6 +14,18 @@ IDs (F1…F22) used below.
 `docs/architecture/2026-12-09-d20-mcp-design.md`; the review programme
 `docs/review/2026-12-09/` (plan, decisions, ledger); the harness plan `docs/architecture/2026-12-10-harness-plan.md`; effort and permission modes `docs/architecture/2026-12-10-effort-and-permissions.md`; command safety lists `docs/architecture/2026-12-10-command-safety-lists.md`; roadmap and where features live `docs/architecture/2026-12-10-roadmap-and-placement.md`; deferred items `docs/BACKLOG.md`; what changed `CHANGELOG.md`.
 
+## Harness check tooling
+
+Stage 5d is prepared on `bench-v2`. The runner records native prompt cache counts
+and time to first streamed output, writes a manifest, and reports pass^k and
+per-repetition Wilson intervals. The interleaved effort comparison matches tasks
+and model digests and reports a paired interval and exact McNemar test. The seeded
+Polyglot sample verifies dependency-free exercises before inference.
+
+Use the [bench commands](../bench/README.md#stage-5d-harness-check) and the
+[report template](bench/harness-check-template.md) for the GPU run. The tooling
+work used fixtures and fakes. Calibration and the live measurements are pending.
+
 ## Done (audit stages 0–3)
 
 | Stage | Commit subject | Fixes |

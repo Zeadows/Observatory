@@ -38,6 +38,11 @@ fn bench_approves_supported_test_args_only_in_the_task_root() {
     ask["args"]["cwd"] = json!(root);
     ask["args"]["args"] = json!(["-m", "pytest", "-p", "unapproved-plugin"]);
     assert!(!command_inside(&ask, root));
+    ask["args"]["program"] = json!("cargo");
+    ask["args"]["args"] = json!(["test", "--locked", "--offline", "--", "--include-ignored"]);
+    assert!(command_inside(&ask, root));
+    ask["args"]["cwd"] = json!(root.join("src"));
+    assert!(!command_inside(&ask, root));
 }
 
 struct Task {
