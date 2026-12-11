@@ -28,7 +28,7 @@ ORDER = ['js/diag.js', 'js/platform.js', 'js/dom.js', 'js/errorfmt.js', 'js/erro
          'js/updates.js', 'js/settings/updatescard.js',
          'js/settings/genfactsfmt.js', 'js/settings/genfacts.js', 'js/settings/toolprofilefmt.js', 'js/settings/toolprofile.js', 'js/settings/effortcard.js', 'js/pages/settings.js',
          'js/pages/loadedfmt.js', 'js/pages/loadedsource.js', 'js/pages/loadedcard.js', 'js/pages/eventsfmt.js', 'js/pages/eventscard.js',
-         'js/pages/modelslibraryfmt.js', 'js/pages/modelsdiscover.js', 'js/pages/models.js',
+         'js/pages/modelslibraryfmt.js', 'js/pages/modelsdiscover.js', 'js/pages/pcfit.js', 'js/pages/models.js',
          'js/monitorstripfmt.js', 'js/monitorstrip.js', 'js/monitorwindow.js', 'js/popout.js',
          'js/selftest-preview.js', 'js/selftest-context.js', 'js/selftest-history.js', 'js/selftest-setup.js', 'js/selftest-richtext.js', 'js/selftest.js', 'js/main.js']
 h = open(f'{ui}/index.html', encoding='utf-8').read()
@@ -36,7 +36,7 @@ h = re.sub(r'<link rel="stylesheet" href="([^"]+)">',
            lambda m: '<style>' + open(f'{ui}/{m.group(1)}', encoding='utf-8').read().replace('100vh', '820px') + '</style>', h)
 parts = []
 for f in ORDER:
-    s = open(f'{ui}/{f}', encoding='utf-8').read()
+    s = open(f'{ui}/{f}', encoding='utf-8-sig').read()  # a byte-order mark would hide an import
     s = re.sub(r'^import\s+[\'"][^\'"]+[\'"];.*$', '', s, flags=re.M)  # side-effect imports
     s = re.sub(r'^import\s*\{([\s\S]*?)\}\s*from\s*[\'"][^\'"]+[\'"];', lambda m: 'const {' + m.group(1) + '} = M;', s, flags=re.M)
     names = re.findall(r'^export\s+(?:async\s+)?(?:function|const|let|class)\s+([A-Za-z_$][\w$]*)', s, flags=re.M)

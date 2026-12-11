@@ -122,3 +122,15 @@ test('every estimate and reading in a row is labelled', (t) => {
   assert.match(text, /Measured · Graphics card: .*Read from/);
   assert.doesNotMatch(text, /Local replies queued during Game mode use/);
 });
+
+test('the preview bundles the panel before the page and mocks its reading and saving', async () => {
+  const { readFileSync } = await import('node:fs');
+  const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
+  const order = read('../../preview/bundle.py').match(/ORDER = \[([^\]]*)\]/s)[1];
+  const at = (m) => order.indexOf(`'js/${m}'`);
+  assert.ok(at('pages/pcfit.js') > 0 && at('pages/pcfit.js') < at('pages/models.js'));
+  assert.ok(at('chat/fit.js') < at('pages/pcfit.js') && at('pages/modelslibraryfmt.js') < at('pages/pcfit.js'));
+  const mock = read('../../preview/mock.js');
+  assert.match(mock, /fit: fitSnapshot\(\),/);
+  assert.match(mock, /case 'models_fit_save'/);
+});
