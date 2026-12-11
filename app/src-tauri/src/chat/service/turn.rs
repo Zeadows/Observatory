@@ -11,7 +11,7 @@ use crate::applog;
 use crate::chat::context::{self, Active};
 use crate::chat::request_record::{self, RequestRecord, Round};
 use crate::dev::tools::{self as dev_tools, js_slice};
-use crate::dev::{commands, edits};
+use crate::dev::{commands, context as workspace_context, edits};
 use crate::events::EventKind;
 use crate::permissions::engine::{
     CallFacts, TOOL_TIMEOUT, Verdict, call_scope, evaluate, verdict_json,
@@ -98,12 +98,44 @@ impl ChatService {
         let started_at = now_iso();
         let Prepared {
             history,
-            system_prompt,
-            base_chars,
-            parts,
+            mut system_prompt,
+            mut base_chars,
+            mut parts,
             active,
             spans,
         } = self.prepare(&chat, &setup, &mut skills, setup.details.vision);
+        let context_start = system_prompt.len();
+        let workspace_folders = if setup.developer && !setup.destination().remote {
+            self.context_folders(chat.id(), &setup.folders)
+        } else {
+            Vec::new()
+        };
+        if !workspace_folders.is_empty() {
+            let budget =
+                workspace_context::budget(setup.agent.level, setup.context_limit, base_chars);
+            let query = history
+                .iter()
+                .rev()
+                .find(|message| message.role == "user")
+                .map_or("", |message| message.content.as_str());
+            let map = workspace_context::map(
+                &self.workspace_context,
+                &workspace_folders,
+                query,
+                budget,
+                &guard.cancel,
+            );
+            if !map.is_empty() {
+                let block = format!(
+                    "\n\nRepository map (paths and declarations selected for this request). {}",
+                    agent::data(&map)
+                );
+                base_chars += js_len(&block);
+                parts.push(("Repository map".to_owned(), js_len(&block)));
+                system_prompt.push_str(&block);
+                skills.set_prompt_chars(base_chars);
+            }
+        }
         let summaries: Vec<Value> = active.iter().map(Active::to_json).collect();
         let mut described =
             request_record::describe_messages(&chat, &history, &self.uploads, setup.details.vision);
@@ -152,6 +184,8 @@ impl ChatService {
             estimated_tokens: None,
             reads_open: true,
             commands_open: true,
+            context_start,
+            workspace_folders,
         };
         // Built up front so a refused request fails before streaming.
         run.request = self.make_request(&run, &[], dev, skill_tool, 0)?;
@@ -302,6 +336,17 @@ impl ChatService {
             sink(json!({"type": "agent_phase", "phase": "plan"}));
         }
         for round_no in 0usize.. {
+            if run.system_prompt.len() > run.context_start
+                && self.context_folders(&run.chat_id, &run.workspace_folders)
+                    != run.workspace_folders
+            {
+                run.system_prompt.truncate(run.context_start);
+                if let Some(message) = current["messages"].get_mut(0)
+                    && message["role"] == "system"
+                {
+                    message["content"] = json!(run.system_prompt);
+                }
+            }
             let inference = loop {
                 if !energy.wait(&self.game, &cancel, &mut sink) {
                     break None;
@@ -895,6 +940,11 @@ impl ChatService {
                         false,
                     );
                     if outcome.changed {
+                        let paths = ["path", "to"]
+                            .into_iter()
+                            .filter_map(|key| outcome.result["change"][key].as_str())
+                            .collect::<Vec<_>>();
+                        self.workspace_context.invalidate(&paths);
                         last_change = lookups.len() + 1;
                         for root in &outcome.verdict.scope {
                             changed_projects.insert(root.clone(), last_change);
@@ -1448,6 +1498,35 @@ impl ChatService {
             && !state.workspace.is_empty()
     }
 
+    fn context_folders(&self, chat_id: &str, candidates: &[String]) -> Vec<String> {
+        use crate::permissions::engine::CallScope;
+        let settings = self.settings.get().ok();
+        let state = self.permissions.state_for(Some(chat_id), settings.as_ref());
+        candidates
+            .iter()
+            .filter(|folder| {
+                state.workspace.contains(folder)
+                    && dev_tools::TOOL_NAMES.iter().all(|tool| {
+                        evaluate(
+                            &state,
+                            &CallFacts {
+                                tool,
+                                offered: true,
+                                scope: &CallScope::Folders(vec![(*folder).clone()]),
+                                lookups_used: 0,
+                                max_lookups: 1,
+                                overwrite: false,
+                                task_folders: &[],
+                            },
+                        )
+                        .decision
+                            == Decision::Allow
+                    })
+            })
+            .cloned()
+            .collect()
+    }
+
     /// The workspace folders as they are now (re-checked against the folder rules).
     pub(super) fn workspace_now(&self, chat_id: &str) -> Vec<String> {
         let settings = self.settings.get().ok();
@@ -1621,6 +1700,8 @@ pub(super) struct TurnRun {
     /// changes are left).
     pub(super) reads_open: bool,
     pub(super) commands_open: bool,
+    pub(super) context_start: usize,
+    pub(super) workspace_folders: Vec<String>,
 }
 
 impl ChatService {

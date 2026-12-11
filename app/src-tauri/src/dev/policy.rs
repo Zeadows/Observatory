@@ -131,7 +131,7 @@ pub fn same_folder_text(a: &str, b: &str) -> bool {
 
 /// S9: Linux hides a name that starts with a dot (the Windows hidden attribute is checked
 /// from the file instead, so this is always false there).
-fn is_hidden_name(name: &str) -> bool {
+pub(super) fn is_hidden_name(name: &str) -> bool {
     cfg!(not(windows)) && name.starts_with('.') && name != "." && name != ".."
 }
 
