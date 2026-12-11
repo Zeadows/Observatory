@@ -99,7 +99,7 @@ protection; this labelling makes it visible.
 | 3 | **H4** (done) agent loop, five permission modes, effort levels, content-is-data labelling | Built in parallel with **S13**, the Models page and model library (a separate part of the app), including the quick test on this PC. Done; released in 0.4.0 |
 | 4 | **S14** small stage (done, in 0.4.0) | App menu, power and heat in the Monitor, game mode, models on another computer, and the Labs, Library and Models sidebar shell (Skills move to Library) |
 | 5 | **H5** context engine, plus code checks while the agent works | Part 1 in review: repo map, hybrid search, stable prompt start, code checks |
-| 5b | **H5 part 2** context meter, "Compact now", automatic compaction, memory-saving cache option | Then **release 0.5.0** |
+| 5b | **H5 part 2: lean pass** context meter, "Compact now", automatic compaction; memory-saving defaults when Observatory starts Ollama (flash attention, 8-bit context cache, measured first); context length fitted to the graphics card; embedding model on the CPU so search never pushes the chat model out of memory; a token audit of the agent prompt and tool list per effort level, with a size breakdown in "What was sent"; a bench efficiency score (success per 1,000 tokens and per second) | Principle 11. Then **release 0.5.0** |
 | 6 | **S15** chat branching and agent replay | Both build on H4's run records and H2's checkpoints |
 | 7 | **S16** knowledge collections | Reuses H5's embeddings and retrieval |
 | 7b | **MCP plug-ins** (the D20 half of H8, moved up 2026-12-11) | Off by default, switched on per chat or agent; ready-made presets such as the offline ZIM library (OpenZIM MCP). Tools load only when switched on (principle 11) |

@@ -44,6 +44,11 @@ where it came from. Move an item out when a stage takes it on; delete it when it
     or on kiwix-serve over local HTTP. It is not built into Observatory, because the ZIM reader
     libzim is GPL-2.0 and Observatory is MIT/Apache.
   - S16 knowledge collections can list ZIM folders beside local documents.
+- **Faster replies (after H6, 2026-12-11):** speculative decoding with a small draft model (e.g. a 0.8B of the same
+  family) or a model's own MTP files, often 1.5–2.5x faster with the same output. Ollama's support is limited, so
+  this likely means an optional llama.cpp (`llama-server`, MIT) backend beside Ollama. Measure on the bench first.
+- **Fewer broken tool calls (with H6):** check each tool call against its schema and, when it fails, give the model
+  one shown repair try with the exact error. Small models gain the most.
 - **Workflows tab (owner-approved, after H4 and sub-agents):** build and save big multi-step agent
   jobs as connected boxes, like ComfyUI (the Ultracode idea).
 - **Agents from other tools (Claude Code, Codex, OpenCode as agents, ACP hosting):** after the
