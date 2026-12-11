@@ -5,6 +5,20 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+**Polish B (branch `polish-b`)**
+- Permissions, effort and model choice open as small lists beside their buttons, not as a
+  window over the page. Arrows, number keys, Enter and Esc work; Bypass keeps its separate
+  confirmation and red banner.
+- Chat and Coding look different: a Chat Only or Coding badge beside the chat title, and in
+  Coding a violet accent and one "Coding tools" strip for folders, permissions and the meter.
+- The model picker groups by computer and sorts by fit, shows a coloured fit mark with words,
+  shortens long names, has search and pinning, and leaves out embedding-only models.
+- The fit check no longer says "Won't fit" for a model that would run partly in system memory:
+  it says "Uses system memory". Setup, Discover and the picker agree.
+- Fit to this PC is rebuilt as chips, a short settings list and one card per model, with the
+  long explanations under Details and an "Apply all suggestions" button.
+- Fixed "?" characters in the reply footer ("Plan ready · 7.7 s") and three other messages.
+
 **Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
 - S15, S16, then MCP plug-ins; harness stages for model routing, project memory, web search,
   sub-agents, browser use and computer use.
