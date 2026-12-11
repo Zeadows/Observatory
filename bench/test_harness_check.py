@@ -237,3 +237,15 @@ class CodingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReferencePairsTest(unittest.TestCase):
+    def test_rust_reference_replaces_only_the_rust_solution_file(self):
+        files = {"solution": ["src/lib.rs", "Cargo.toml"], "example": [".meta/example.rs"]}
+        self.assertEqual(bench.reference_pairs(files), [(".meta/example.rs", "src/lib.rs")])
+
+    def test_equal_lists_pair_in_order_and_ambiguity_is_refused(self):
+        self.assertEqual(bench.reference_pairs({"solution": ["a.py"], "example": [".meta/example.py"]}),
+                         [(".meta/example.py", "a.py")])
+        self.assertIsNone(bench.reference_pairs({"solution": ["a.rs", "b.rs", "c.toml"], "example": ["x.rs"]}))
+        self.assertIsNone(bench.reference_pairs({"solution": ["a.rs"], "example": []}))

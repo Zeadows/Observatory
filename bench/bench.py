@@ -2100,13 +2100,36 @@ def cache_text(value) -> str:
 
 
 # ------------------------------------------------------------------------- coding self-check
+def reference_pairs(files: dict) -> list[tuple[str, str]] | None:
+    """Pair each reference file with the solution file it replaces.
+
+    Equal lists pair in order. Otherwise each reference goes to the one solution file with the
+    same extension: Rust exercises list `src/lib.rs` and `Cargo.toml` as solution files but ship
+    only `.meta/example.rs`, so the stub's Cargo.toml stays as it is.
+    """
+    examples = files.get("example") or []
+    solutions = files.get("solution") or []
+    if not examples:
+        return None
+    if len(examples) == len(solutions):
+        return list(zip(examples, solutions))
+    pairs = []
+    for example in examples:
+        suffix = pathlib.PurePosixPath(example).suffix
+        same = [s for s in solutions if pathlib.PurePosixPath(s).suffix == suffix]
+        if len(same) != 1:
+            return None
+        pairs.append((example, same[0]))
+    return pairs
+
+
 def verify_exercise(task: Task) -> bool:
     """Run the normal scorer on fresh reference and stub copies."""
     d = pathlib.Path(task.extra["dir"])
     cfg = json.loads((d / ".meta" / "config.json").read_text(encoding="utf-8"))
     files = cfg["files"]
-    examples = files.get("example") or []
-    if len(examples) != len(files["solution"]):
+    pairs = reference_pairs(files)
+    if pairs is None:
         print(f"WRONG: {task.id} cannot map the reference to its solution files")
         return False
     WORK.mkdir(parents=True, exist_ok=True)
@@ -2119,7 +2142,7 @@ def verify_exercise(task: Task) -> bool:
             try:
                 materialise(task, work)
                 if kind == "example":
-                    for example, solution in zip(examples, files["solution"]):
+                    for example, solution in pairs:
                         shutil.copyfile(d / example, work / solution)
             except FileNotFoundError as e:
                 print(f"WRONG: {task.id} missing fixture file: {e.filename}")
