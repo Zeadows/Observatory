@@ -200,6 +200,19 @@ pub(crate) fn budget(effort: Effort, context_limit: Option<u64>, history_chars: 
     requested.min(window.saturating_sub(history_chars + window / 3) / 4)
 }
 
+/// The text of the per-turn workspace context message, or None when nothing was selected.
+pub(crate) fn context_text(map: &str, excerpts: &str) -> Option<String> {
+    let parts: Vec<_> = [
+        ("Repository map", map),
+        ("Relevant workspace excerpts", excerpts),
+    ]
+    .into_iter()
+    .filter(|(_, text)| !text.is_empty())
+    .map(|(label, text)| format!("{label}:\n{text}"))
+    .collect();
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
 pub(super) fn repository_map(
     files: &[Arc<Source>],
     query: &str,

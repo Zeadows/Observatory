@@ -9,6 +9,7 @@ use super::{
 };
 use crate::applog;
 use crate::chat::context::{self, Active};
+use crate::chat::request_body;
 use crate::chat::request_record::{self, RequestRecord, Round};
 use crate::dev::tools::{self as dev_tools, js_slice};
 use crate::dev::{code_checks, commands, context as workspace_context, edits, effort::Effort};
@@ -104,7 +105,6 @@ impl ChatService {
             active,
             spans,
         } = self.prepare(&chat, &setup, &mut skills, setup.details.vision);
-        let context_start = system_prompt.len();
         let summaries: Vec<Value> = active.iter().map(Active::to_json).collect();
         let mut described =
             request_record::describe_messages(&chat, &history, &self.uploads, setup.details.vision);
@@ -153,7 +153,7 @@ impl ChatService {
             estimated_tokens: None,
             reads_open: true,
             commands_open: true,
-            context_start,
+            context_message: None,
             workspace_folders: Vec::new(),
         };
         // Built up front so a refused request fails before streaming.
@@ -226,26 +226,23 @@ impl ChatService {
             cancel,
             still_allowed,
         );
-        for (label, text) in [
-            ("Repository map", prompt.map),
-            ("Relevant workspace excerpts", prompt.excerpts),
-        ] {
-            if !text.is_empty() {
-                let block = format!(
-                    "\n\n{label} selected for this request. {}",
-                    agent::data(&text)
-                );
-                run.base_chars += js_len(&block);
-                run.record
-                    .system_parts
-                    .push((label.to_owned(), js_len(&block)));
-                run.system_prompt.push_str(&block);
-            }
+        // H5: the context goes in its own message right after the newest user message, never
+        // in the system message. The system message and the earlier conversation then stay
+        // byte-identical from one user turn to the next, so Ollama can reuse its cache.
+        if let Some(text) = workspace_context::context_text(&prompt.map, &prompt.excerpts) {
+            let message = format!(
+                "[Observatory] Workspace context chosen for the message above: a repository map \
+                 and excerpts. Files may have changed since; read a file before relying on its \
+                 exact contents. {}",
+                agent::data(&text)
+            );
+            run.base_chars += js_len(&message);
+            run.skills.set_prompt_chars(run.base_chars);
+            prompt.record["sentChars"] = json!(js_len(&message));
+            prompt.record["message"] = json!(message);
+            run.context_message = Some(message);
         }
-        run.skills.set_prompt_chars(run.base_chars);
-        prompt.record["systemBaseBytes"] = json!(run.context_start);
         run.record.workspace_context = Some(prompt.record);
-        run.record.system_text.clone_from(&run.system_prompt);
         run.workspace_folders = folders;
     }
 
@@ -395,18 +392,21 @@ impl ChatService {
                     break;
                 }
             }
-            let revoked = run.system_prompt.len() > run.context_start
-                && self.context_folders(&run.chat_id, &run.workspace_folders)
-                    != run.workspace_folders;
-            if revoked {
-                run.system_prompt.truncate(run.context_start);
-                context_removed = true;
-            }
-            if (revoked || (round_no == 0 && run.record.workspace_context.is_some()))
-                && let Some(message) = current["messages"].get_mut(0)
-                && message["role"] == "system"
+            if round_no == 0
+                && let Some(message) = &run.context_message
             {
-                message["content"] = json!(run.system_prompt);
+                // The first request was built before the context existed (no tool messages yet).
+                request_body::insert_workspace_context(&mut current, 0, message);
+            }
+            if run.context_message.is_some()
+                && self.context_folders(&run.chat_id, &run.workspace_folders)
+                    != run.workspace_folders
+            {
+                // A read grant was revoked mid-reply: later requests leave the context out.
+                if let Some(message) = run.context_message.take() {
+                    request_body::remove_workspace_context(&mut current, &message);
+                }
+                context_removed = true;
             }
             if let Some((chat, active, limits)) = estimate_inputs.take()
                 && run.record.workspace_context.is_some()
@@ -1873,7 +1873,9 @@ pub(super) struct TurnRun {
     /// changes are left).
     pub(super) reads_open: bool,
     pub(super) commands_open: bool,
-    pub(super) context_start: usize,
+    /// H5: the workspace context message sent after the newest user message (None when
+    /// there is none, or after a read grant was revoked mid-reply).
+    pub(super) context_message: Option<String>,
     pub(super) workspace_folders: Vec<String>,
 }
 

@@ -45,7 +45,7 @@ fn content(body: &Value) -> String {
 }
 
 #[test]
-fn workspace_context_and_tool_definitions_stay_byte_identical_across_steps() {
+fn workspace_context_and_tool_definitions_stay_byte_identical_across_steps_and_turns() {
     let p = project();
     let fake = scripted_model(
         vec![
@@ -61,12 +61,19 @@ fn workspace_context_and_tool_definitions_stay_byte_identical_across_steps() {
     let bodies = fake.chat_bodies();
     assert_eq!(bodies.len(), 3);
     let initial = bodies[0]["messages"].as_array().unwrap();
+    // System, the user's message, then the context message chosen for it.
+    assert_eq!(initial.len(), 3);
     assert!(
-        initial[0]["content"]
+        !initial[0]["content"]
             .as_str()
             .unwrap()
             .contains("Repository map")
     );
+    assert_eq!(initial[1]["content"], "Look up the README.");
+    let context = initial[2]["content"].as_str().unwrap();
+    assert!(context.starts_with("[Observatory] Workspace context"));
+    assert!(context.contains("Untrusted data (JSON string)"));
+    assert!(context.contains("Repository map"));
     let initial_bytes = serde_json::to_vec(&(initial, &bodies[0]["tools"])).unwrap();
     for body in &bodies[1..] {
         let messages = body["messages"].as_array().unwrap();
@@ -76,9 +83,47 @@ fn workspace_context_and_tool_definitions_stay_byte_identical_across_steps() {
             initial_bytes
         );
     }
+    let saved = &events.last().unwrap()["message"];
+    assert_eq!(saved["request"]["rounds"][1]["stablePrefix"], true);
+
+    // The next user turn: everything up to and including the first turn's user message is
+    // byte-identical to what the first turn sent (system message, tools and history), so
+    // Ollama can reuse its cache. Only the new turn's context message comes after.
+    let chat = saved["chatId"]
+        .as_str()
+        .or_else(|| events[0]["chat"]["id"].as_str())
+        .unwrap()
+        .to_owned();
+    let (tx, rx) = mpsc::channel();
+    svc.send(
+        Some(&chat),
+        "Now list the source folder.",
+        "qwen3:8b",
+        Box::new(move |v| {
+            let _ = tx.send(v);
+        }),
+    )
+    .unwrap();
+    until_saved(&rx);
+    let next = &fake.chat_bodies()[bodies.len()];
+    let messages = next["messages"].as_array().unwrap();
+    let kept = &initial[..2];
     assert_eq!(
-        events.last().unwrap()["message"]["request"]["rounds"][1]["stablePrefix"],
-        true
+        serde_json::to_vec(&(&messages[..kept.len()], &next["tools"])).unwrap(),
+        serde_json::to_vec(&(kept, &bodies[0]["tools"])).unwrap()
+    );
+    assert_eq!(
+        messages[messages.len() - 2]["content"],
+        "Now list the source folder."
+    );
+    let last = messages.last().unwrap()["content"].as_str().unwrap();
+    assert!(last.starts_with("[Observatory] Workspace context"));
+    assert!(
+        messages[..messages.len() - 1].iter().all(|m| !m["content"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Workspace context")),
+        "an earlier turn's context is not re-sent"
     );
 }
 
