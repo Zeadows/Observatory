@@ -455,7 +455,7 @@ impl ChatService {
                     c,
                     first,
                     last,
-                    &text,
+                    text,
                     &setup.details.name,
                     &id,
                     &created_at,
