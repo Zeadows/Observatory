@@ -556,3 +556,33 @@ fn a_side_question_that_does_not_fit_says_so_in_side_chat_words() {
     // Never retried: a refusal is not a temporary failure.
     assert_eq!(fake.chat_bodies().len(), 1);
 }
+
+#[test]
+fn game_mode_activated_at_side_chat_start_refuses_inference_and_clears_running() {
+    use crate::game_mode::{GameMode, Status};
+    let fake = fake(false);
+    let dir = TempDir::new();
+    let svc = service(&fake, &dir);
+    let game = Arc::new(GameMode::default());
+    svc.game.set(game.clone()).ok().unwrap();
+    let (mut sink, rx) = channel();
+    let started_game = game.clone();
+    let question = json!([{"role": "user", "content": "Hello"}]);
+    svc.send(
+        &question,
+        None,
+        Box::new(move |event| {
+            if event["type"] == "start" {
+                started_game.set_test_status(Status::Active);
+            }
+            sink(event);
+        }),
+    )
+    .unwrap();
+    let events = until_done(&rx);
+    assert_eq!(events.last().unwrap()["message"]["error"], GAME_ACTIVE);
+    assert!(fake.chat_bodies().is_empty());
+    game.set_test_status(Status::Ready);
+    let events = ask(&svc, question, None);
+    assert_eq!(events.last().unwrap()["message"]["content"], "Side answer");
+}

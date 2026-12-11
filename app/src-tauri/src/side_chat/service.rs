@@ -27,7 +27,8 @@ use crate::settings::service::{Setup, resolve_setup};
 use observatory_chats::{ChatStore, JsonValue, SettingsStore, is_valid_chat_id, now_iso};
 use observatory_ollama::{
     CancelToken, ChatEvent, ChatRequestInput, ErrorKind, FinishReason, HistoryMessage,
-    InferenceProvider, OllamaClient, OllamaProvider, StreamConfig, grouped,
+    InferenceProvider, OllamaClient, OllamaError, OllamaProvider, StreamConfig, TurnOutcome,
+    grouped,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -40,7 +41,8 @@ pub const MAX_SIDE_MESSAGES: usize = 60;
 /// LOCAL's `CHARS_PER_TOKEN`: a rough English average, only used to size the copy.
 const CHARS_PER_TOKEN: usize = 4;
 
-pub const BUSY: &str = "A side reply is already being written. Stop it or wait for it to finish.";
+pub const GAME_ACTIVE: &str = "Game mode is active. Try Side Chat again when it ends.";
+const BUSY: &str = "A side reply is already being written. Stop it or wait for it to finish.";
 pub const INTRO_ALONE: &str =
     "This is a side chat for quick questions. Keep answers short and to the point.";
 pub const INTRO_WITH_MAIN: &str = "This is a side chat for quick questions. The messages before the line \"--- side chat starts ---\" are a read-only copy of the user's main conversation, given as background. Answer the side questions after it.";
@@ -266,8 +268,8 @@ impl SideChatService {
         main_chat_id: Option<&str>,
         mut sink: Sink,
     ) -> Result<Value, String> {
-        if self.game.get().is_some_and(|game| game.status().active()) {
-            return Err("Game mode is active. Try Side Chat again when it ends.".to_owned());
+        if self.game_active() {
+            return Err(GAME_ACTIVE.to_owned());
         }
         let side = side_messages(messages)?;
         let setup = self.resolve()?;
@@ -367,6 +369,10 @@ impl SideChatService {
         Ok(start)
     }
 
+    fn game_active(&self) -> bool {
+        self.game.get().is_some_and(|game| game.status().active())
+    }
+
     fn run(
         &self,
         request: &Value,
@@ -379,7 +385,14 @@ impl SideChatService {
         let mut content = String::new();
         let mut thinking = String::new();
         let inference = self.game.get().map(|game| game.inference());
-        let outcome =
+        let outcome = if self.game_active() {
+            TurnOutcome {
+                reason: FinishReason::Failed,
+                stats: Default::default(),
+                error: Some(OllamaError::new(ErrorKind::Protocol, GAME_ACTIVE)),
+                retries: Vec::new(),
+            }
+        } else {
             setup
                 .destination()
                 .client()
@@ -390,7 +403,8 @@ impl SideChatService {
                         _ => {}
                     }
                     sink(serde_json::to_value(&event).unwrap_or(Value::Null));
-                });
+                })
+        };
         drop(inference);
         let model = setup.details.name.clone();
         let s = &outcome.stats;
