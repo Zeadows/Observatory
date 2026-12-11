@@ -56,6 +56,7 @@
 //   'light' / 'dark'   the saved theme (default: system)
 //   'smodel' / 'sgen' / 'sui'   open the Model, Generation or Interface tab (default: General)
 //   'prompt'   custom instructions already saved
+//   'unsaved'  type new instructions without saving ('leave' then opens Chat: it asks first)
 //   'changed'  qwen3:8b has temperature 0.5 and num_ctx 16384 saved (changed dots, context warning)
 //
 // 2d-5 (side chat, HTML preview, Usage, Data):
@@ -1025,7 +1026,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     const inventory = MODE !== 'offline' && !remoteOnly;
     return {
       hardware: {
-        processor: 'Sample processor', ramBytes: 31.9 * GiB, // the telemetry sample's figures
+        processor: 'Sample processor', ramBytes: Math.round(31.9 * GiB), // the telemetry sample's figures
         gpu: { name: noGpu ? null : 'Sample GPU', count: noGpu ? 0 : 1, bytes: noGpu ? null : 10 * GiB,
           state: noGpu ? 'absent' : 'ok', source: 'nvidia-smi' },
       },
@@ -1814,6 +1815,15 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         if (has('fitdetails')) later(900, () => document.querySelectorAll('.models-pc-fit details').forEach((d) => { d.open = true; }));
       }));
     }
+    // Polish C: type into Custom instructions without saving; 'leave' then opens Chat, so the
+    // page asks first.
+    if (has('unsaved')) {
+      later(300, () => whenThere('.set-textarea[aria-label="Custom instructions"]', (box) => {
+        box.value = 'Answer in British English. Keep replies short.';
+        box.dispatchEvent(new Event('input'));
+        if (has('leave')) later(200, () => document.querySelector('.side-link[data-route="chat"]')?.click());
+      }));
+    }
     if (has('dev') && has('browse')) {
       later(60, () => {
         [...document.querySelectorAll('.dev-bar button')].find((b) => b.textContent === 'Attach from folders')?.click();
@@ -1922,7 +1932,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     ? { state: 'unavailable', reason: 'nvidia-smi was not found. GPU telemetry needs an NVIDIA driver.', name: null, count: 0, source: 'nvidia-smi · NVML query loop (1 s)' }
     : { state: 'running', reason: null, name: 'Example graphics card', count: 1, utilization_percent: 64, memory_used_bytes: 7420 * MIB,
         memory_total_bytes: 10240 * MIB, temperature_c: 66.2, power_watts: 241.7, source: 'nvidia-smi · NVML query loop (1 s)' };
-  const sample = () => ({ game_mode: FLAGS.includes('game') ? 'active' : 'ready', game_trigger: FLAGS.includes('game') ? { program: 'game.exe', reason: 'full_screen' } : null, cpu_percent: 23.4, memory_used_bytes: 16.2 * GIB, memory_total_bytes: 31.9 * GIB, age_ms: 120,
+  const sample = () => ({ game_mode: FLAGS.includes('game') ? 'active' : 'ready', game_trigger: FLAGS.includes('game') ? { program: 'game.exe', reason: 'full_screen' } : null, cpu_percent: 23.4, memory_used_bytes: 16.2 * GIB, memory_total_bytes: Math.round(31.9 * GIB), age_ms: 120,
     cpu_source: 'sysinfo 0.37 · Windows PDH (100 − % Idle Time)', memory_source: 'sysinfo 0.37 · GlobalMemoryStatusEx (total − available)', gpu });
   const history = (w) => ({ window_secs: w,
     cpu: pts(w, (a) => 18 + 8 * Math.sin(a / 40) + 10 * noise(a) + (a > 300 && a < 306 ? 55 : 0)),
