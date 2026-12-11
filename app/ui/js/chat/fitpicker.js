@@ -37,7 +37,7 @@ export function startFitCheck({ invoke, api, details, onChange }) {
       } catch { loaded = []; }
       // The shape of each installed model, one at a time (only the ones not known yet).
       for (const m of models ?? []) {
-        if (details.has(m.name)) continue;
+        if (details.has(m.name) || m.name.startsWith('@remote:')) continue;
         details.set(m.name, null);
         try {
           details.set(m.name, await api.details(m.name));
@@ -53,7 +53,7 @@ export function startFitCheck({ invoke, api, details, onChange }) {
 
   /** The fit check for one installed model (ModelInfo), or null when it cannot be worked out. */
   function fitFor(info, settings) {
-    if (!gpu || !info?.name) return null;
+    if (!gpu || !info?.name || info.name.startsWith('@remote:')) return null;
     const d = details.get(info.name) ?? null;
     const holding = loaded.find((l) => l.name === info.name)?.sizeVram ?? 0;
     return fitCheck({

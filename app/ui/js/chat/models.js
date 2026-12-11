@@ -2,7 +2,7 @@
 // their fit labels, the "can't reach Ollama" / "no models" banner, the model's details and its
 // thinking switch. The model picked here is also the default for new chats, as in LOCAL.
 
-import { modelLabel, modelTitle, chooseModel, errorText, ollamaStatus } from './chatfmt.js';
+import { modelLabel, modelTitle, modelDisplayName, chooseModel, errorText, ollamaStatus } from './chatfmt.js';
 import { previewShell } from './toolchips.js';
 import { el } from '../dom.js';
 import { chatIcon } from './view.js';
@@ -15,6 +15,7 @@ export function startModelPicker(ctx) {
   const { api, state, settings, details, tray, devBar, fit } = ctx;
 
   let modelsLoading = false;
+  let reloadModels = false;
   let modelsCheckedAt = null;
   let compact = false; // the conversation is narrow: names only in the picker
 
@@ -22,6 +23,15 @@ export function startModelPicker(ctx) {
     ctx.side?.sync();
     const list = state.models.models ?? [];
     const options = [];
+    const localEnabled = settings.current?.remoteOllama?.only !== true;
+    const selected = chooseModel(list, {
+      chatModel: state.current?.model ?? state.current?.chat.model, saved: settings.current?.model, localEnabled,
+    });
+    if (selected && (selected.startsWith('@remote:') || !localEnabled) && !list.some((model) => model.name === selected)) {
+      const unavailable = new Option(modelDisplayName(selected) + ' · unavailable', selected);
+      unavailable.disabled = true;
+      options.push(unavailable);
+    }
     if (modelsLoading && state.models.reachable === null) {
       options.push(new Option('Loading models…', ''));
     } else if (!state.models.reachable) {
@@ -49,7 +59,7 @@ export function startModelPicker(ctx) {
     // so the width caps meant for long model names do not apply to it (tools.css).
     modelEl.classList.toggle('is-status', !options.some((o) => o.value));
     // The open chat's model, else the default model from Settings, else the first installed.
-    state.selectedModel = chooseModel(list, { chatModel: state.current?.model ?? state.current?.chat.model, saved: settings.current?.model });
+    state.selectedModel = selected;
     if (state.selectedModel) modelEl.value = state.selectedModel;
     const info = list.find((m) => m.name === state.selectedModel);
     const infoFit = info ? fit.fitFor(info, settings.current) : null;
@@ -58,7 +68,7 @@ export function startModelPicker(ctx) {
     renderBanner();
     ctx.syncEmpty();
     ctx.renderComposer();
-    loadDetails(state.selectedModel);
+    if (info) loadDetails(state.selectedModel);
     renderThink();
     ctx.renderMeter();
     tray.refresh();
@@ -156,7 +166,13 @@ export function startModelPicker(ctx) {
   function renderBanner() {
     let text = null;
     const noModels = Boolean(state.models.reachable && !state.models.models?.length);
-    if (state.models.reachable === false) {
+    const remoteIssue = state.models.remoteError ?? (settings.current?.remoteOllama?.only && noModels
+      ? 'No models are installed on the other Ollama machine.' : null);
+    const selectedUnavailable = state.selectedModel && state.models.reachable
+      && !state.models.models.some((item) => item.name === state.selectedModel);
+    if (remoteIssue || selectedUnavailable) {
+      text = [remoteIssue, selectedUnavailable ? 'Choose an available model before sending.' : null].filter(Boolean).join(' ');
+    } else if (state.models.reachable === false) {
       text = "Can't reach Ollama, the program that runs the models. Turn on local AI, then try again.";
       if (state.models.error) text += ` (${state.models.error})`;
     } else if (noModels) {
@@ -169,7 +185,7 @@ export function startModelPicker(ctx) {
     }
     const span = document.createElement('span');
     span.textContent = text;
-    const fix = noModels
+    const fix = remoteIssue || selectedUnavailable ? null : noModels
       ? bannerButton('Get a model…', () => window.dispatchEvent(new CustomEvent('observatory:open-setup', { detail: { step: 'model' } })), true)
       : bannerButton('Turn on local AI', () => window.dispatchEvent(new CustomEvent('observatory:local-ai-on')), true);
     const retry = document.createElement('button');
@@ -178,11 +194,11 @@ export function startModelPicker(ctx) {
     retry.textContent = modelsLoading ? 'Checking…' : 'Try again';
     retry.disabled = modelsLoading;
     retry.addEventListener('click', loadModels);
-    bannerEl.replaceChildren(chatIcon('alert', 'md'), span, fix, retry);
+    bannerEl.replaceChildren(chatIcon('alert', 'md'), span, ...(fix ? [fix] : []), retry);
   }
 
   async function loadModels() {
-    if (modelsLoading) return;
+    if (modelsLoading) { reloadModels = true; return; }
     modelsLoading = true;
     renderBanner();
     try {
@@ -192,6 +208,7 @@ export function startModelPicker(ctx) {
         version: result?.version ?? null,
         models: Array.isArray(result?.models) ? result.models : [],
         error: result?.error ?? null,
+        remoteError: result?.remote_error ?? null,
       };
     } catch (err) {
       state.models = { reachable: false, version: null, models: [], error: errorText(err) };
@@ -199,6 +216,10 @@ export function startModelPicker(ctx) {
     modelsCheckedAt = Date.now();
     modelsLoading = false;
     renderModels();
+    if (reloadModels) {
+      reloadModels = false;
+      loadModels();
+    }
   }
 
   modelEl.addEventListener('change', () => {

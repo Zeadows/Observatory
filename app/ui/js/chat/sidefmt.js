@@ -11,7 +11,7 @@ export function sawMainText(saw) {
 
 /** The small line under a finished side reply. */
 export function sideMeta(reply) {
-  return [sawMainText(reply.sawMainChat), reply.stopped ? 'stopped' : null].filter(Boolean).join(' · ');
+  return [reply.destination ? 'Sent to ' + reply.destination : null, sawMainText(reply.sawMainChat), reply.stopped ? 'stopped' : null].filter(Boolean).join(' · ');
 }
 
 /**
@@ -32,6 +32,7 @@ export function applySideEvent(reply, ev) {
   switch (ev?.type) {
     case 'start':
       reply.model = ev.model;
+      reply.destination = ev.destination ?? null;
       reply.sawMainChat = ev.sawMainChat ?? null;
       return false;
     case 'text_delta':

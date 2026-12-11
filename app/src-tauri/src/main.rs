@@ -54,6 +54,7 @@ mod permissions;
 mod preview;
 #[cfg(test)]
 mod release_tests;
+mod remote_ollama;
 #[cfg(test)]
 mod security_tests;
 mod settings;

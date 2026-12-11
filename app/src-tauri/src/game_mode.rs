@@ -189,6 +189,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn work_resumes_after_game_mode_clears() {
+        let game = Arc::new(GameMode::default());
+        game.update(Status::Active, &|_| {});
+        let state = Arc::clone(&game);
+        let mut events = Vec::new();
+        let mut sink: Sink = Box::new(move |event| {
+            let paused = event["paused"].as_bool().unwrap();
+            events.push(paused);
+            if paused {
+                state.update(Status::Ready, &|_| {});
+            } else {
+                assert_eq!(events, [true, false]);
+            }
+        });
+        assert!(game.wait(&CancelToken::new(), &mut sink));
+    }
+
+    #[test]
     fn cancellation_leaves_a_game_pause_without_waiting_for_resume() {
         let game = GameMode::default();
         game.update(Status::Active, &|_| {});

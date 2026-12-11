@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 /// The settings keys that carry permissions.
-pub const KEYS: [&str; 9] = [
+pub const KEYS: [&str; 10] = [
     "mode",
     "allowedFolders",
     "askBeforeLookup",
@@ -29,6 +29,7 @@ pub const KEYS: [&str; 9] = [
     super::mode::MODE_KEY,
     super::mode::CHAT_MODES_KEY,
     super::mode::TRUST_KEY,
+    crate::remote_ollama::KEY,
 ];
 
 /// S8b: "Allow an unsigned Ollama" lives inside `localAi` (with switches that are not
@@ -82,6 +83,16 @@ fn rule_text(r: &SavedRule) -> String {
 /// Every permission difference from `now` (the settings in use) to `then` (the backup's).
 pub fn diff(now: &Settings, then: &Settings) -> Diff {
     let mut d = Diff::default();
+    let before = crate::remote_ollama::Config::public(now);
+    let after = crate::remote_ollama::Config::public(then);
+    if before["address"] != after["address"] {
+        if let Some(address) = after["address"].as_str() {
+            d.raises.push(format!("Send chats to Ollama at {address}. This address could be outside your home network. Ollama has no login, and HTTP is unencrypted."));
+        } else {
+            d.lowers
+                .push("Turn off Ollama on another computer".to_owned());
+        }
+    }
     // The default profile.
     let (a, b) = (now.mode() == "developer", then.mode() == "developer");
     if a != b {
@@ -248,6 +259,7 @@ pub fn keep(now: &Settings) -> Value {
         (super::mode::CHAT_MODES_KEY): now.get(super::mode::CHAT_MODES_KEY).and_then(JsonValue::as_object),
         (super::mode::TRUST_KEY): super::mode::trusted_projects(now),
         KEEP_ALLOW_UNSIGNED: now.local_ai_flag(ALLOW_UNSIGNED),
+        (crate::remote_ollama::KEY): now.get(crate::remote_ollama::KEY).map(JsonValue::to_serde_json),
     })
 }
 
@@ -258,7 +270,10 @@ pub fn put_back(settings: &mut Settings, kept: &Value) {
             settings.set(key, JsonValue::from(v.clone()));
         } else if matches!(
             key,
-            super::mode::MODE_KEY | super::mode::CHAT_MODES_KEY | super::mode::TRUST_KEY
+            super::mode::MODE_KEY
+                | super::mode::CHAT_MODES_KEY
+                | super::mode::TRUST_KEY
+                | crate::remote_ollama::KEY
         ) {
             settings.set(key, JsonValue::Null);
         }

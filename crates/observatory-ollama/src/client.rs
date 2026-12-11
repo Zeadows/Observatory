@@ -4,17 +4,28 @@ use crate::chat::TurnStats;
 use crate::error::{ErrorKind, OllamaError, Result};
 use crate::http::{CancelToken, Conn, MAX_BODY_BYTES, error_from_body};
 use serde_json::Value;
+use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Ollama's standard local address.
 pub const DEFAULT_ADDR: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 11434);
 
-/// A handle to one local Ollama server. Cheap to clone; holds no connection.
+/// Transport for an explicitly configured self-hosted Ollama server. The application owns
+/// address validation and consent. The reader emits an HTTP/1.1 status line and headers,
+/// followed by the response body, and yields WouldBlock or TimedOut between reads so the
+/// existing parser enforces reply deadlines and cancellation.
+pub trait SelfHostedTransport: std::fmt::Debug + Send + Sync {
+    fn send(&self, method: &str, path: &str, body: Option<&[u8]>) -> Result<Box<dyn Read + Send>>;
+}
+
+/// A handle to one Ollama server. Cheap to clone; holds no open response.
 #[derive(Clone, Debug)]
 pub struct OllamaClient {
-    pub(crate) addr: SocketAddr,
+    addr: SocketAddr,
+    transport: Option<Arc<dyn SelfHostedTransport>>,
     /// Overall timeout for one-shot calls (LOCAL used 15 s).
     pub(crate) timeout: Duration,
 }
@@ -30,6 +41,7 @@ impl OllamaClient {
         }
         Ok(Self {
             addr,
+            transport: None,
             timeout: Duration::from_secs(15),
         })
     }
@@ -41,6 +53,38 @@ impl OllamaClient {
 
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    pub fn with_self_hosted_transport(transport: impl SelfHostedTransport + 'static) -> Self {
+        Self {
+            transport: Some(Arc::new(transport)),
+            ..Self::default_local()
+        }
+    }
+
+    pub fn is_self_hosted(&self) -> bool {
+        self.transport.is_some()
+    }
+
+    pub(crate) fn connect(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        cancel: &CancelToken,
+        timeout: Duration,
+    ) -> Result<Conn> {
+        if cancel.is_cancelled() {
+            return Err(OllamaError::cancelled());
+        }
+        match &self.transport {
+            Some(transport) => Ok(Conn::from_reader(
+                transport.send(method, path, body)?,
+                cancel,
+                timeout,
+            )),
+            None => Conn::send(self.addr, method, path, body, cancel, timeout),
+        }
     }
 
     /// Changes the timeout of one-shot calls (model lists, details, unload).
@@ -60,7 +104,7 @@ impl OllamaClient {
         // The whole call, connecting included, ends by this moment (not only each wait).
         let deadline = Instant::now() + timeout;
         let body = body.map(|b| serde_json::to_vec(b).expect("JSON values always serialise"));
-        let mut conn = Conn::send(self.addr, method, path, body.as_deref(), cancel, timeout)?;
+        let mut conn = self.connect(method, path, body.as_deref(), cancel, timeout)?;
         conn.set_deadline(deadline);
         let head = conn.read_head()?;
         let bytes = conn.read_body(MAX_BODY_BYTES)?;

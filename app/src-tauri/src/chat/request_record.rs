@@ -369,6 +369,7 @@ fn describe_attachment(a: &JsonValue, uploads: &UploadStore, vision: bool) -> Va
 pub struct RequestRecord {
     pub started_at: String,
     pub model: String,
+    pub destination: Option<String>,
     pub think: Option<bool>,
     pub options: Map<String, Value>,
     pub mode: String,
@@ -417,6 +418,9 @@ impl RequestRecord {
         }
         if let Some(agent) = &self.agent {
             v["agent"] = agent.clone();
+        }
+        if let Some(destination) = &self.destination {
+            v["destination"] = json!(destination);
         }
         if let Some(energy) = &self.energy {
             v["gpuEnergy"] = energy.clone();
@@ -641,6 +645,8 @@ pub fn bounded(mut v: Value) -> Value {
             "slash",
             "estimate",
             "possibleTruncation",
+            "destination",
+            "gpuEnergy",
             "commands",
             "agent",
         ];

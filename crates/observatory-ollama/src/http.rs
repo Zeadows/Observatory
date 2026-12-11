@@ -56,7 +56,7 @@ enum BodyState {
 
 /// One open request/response.
 pub(crate) struct Conn {
-    stream: TcpStream,
+    stream: Box<dyn Read + Send>,
     buf: Vec<u8>,
     pos: usize,
     cancel: CancelToken,
@@ -103,7 +103,21 @@ impl Conn {
             ));
         }
         head.push_str("\r\n");
-        let mut conn = Self {
+        let mut stream = stream;
+        stream.write_all(head.as_bytes()).map_err(io_error)?;
+        if let Some(body) = body {
+            stream.write_all(body).map_err(io_error)?;
+        }
+        stream.flush().map_err(io_error)?;
+        Ok(Self::from_reader(Box::new(stream), cancel, idle_limit))
+    }
+
+    pub(crate) fn from_reader(
+        stream: Box<dyn Read + Send>,
+        cancel: &CancelToken,
+        idle_limit: Duration,
+    ) -> Self {
+        Self {
             stream,
             buf: Vec::with_capacity(8192),
             pos: 0,
@@ -111,13 +125,7 @@ impl Conn {
             idle_limit,
             deadline: None,
             body: None,
-        };
-        conn.stream.write_all(head.as_bytes()).map_err(io_error)?;
-        if let Some(body) = body {
-            conn.stream.write_all(body).map_err(io_error)?;
         }
-        conn.stream.flush().map_err(io_error)?;
-        Ok(conn)
     }
 
     /// Changes the longest wait for the next byte from now on.

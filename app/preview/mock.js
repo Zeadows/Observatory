@@ -259,6 +259,7 @@
         ],
         totalMs: 4320,
         gpuEnergy: { wattHours: 0.24, cost: null },
+        destination: 'http://127.0.0.1:11434',
       },
     };
   };
@@ -503,13 +504,22 @@
   }
   function saveSettings(changes) {
     for (const [k, v] of Object.entries(changes ?? {})) {
-      if (!['theme', 'systemPrompt', 'showReasoning', 'transcriptDetail', 'effort', 'model', 'mode', 'maxLookups', 'commandLimits', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates', 'appearance'].includes(k)) return reject(`Unknown field: ${k}`);
+      if (!['energyCostPerKwh', 'gameMode', 'gameModeUnload', 'remoteOllama', 'theme', 'systemPrompt', 'showReasoning', 'transcriptDetail', 'effort', 'model', 'mode', 'maxLookups', 'commandLimits', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates', 'appearance'].includes(k)) return reject(`Unknown field: ${k}`);
       if (k === 'localAi' && v?.allowUnsigned === true) return reject('Allowing an unsigned Ollama lets Observatory start a program it can’t confirm is Ollama’s, so it needs your confirmation: use the switch in Settings › General › Local AI.');
       if ((k === 'modelsFolder' || k === 'localDataFolder') && typeof v === 'string' && v.trim() && !/^[A-Za-z]:\\/.test(v.trim())) {
         return reject(k === 'modelsFolder' ? 'Use a full folder path, such as D:\\Ollama\\models' : 'Use a full folder path, such as C:\\Users\\me\\LOCAL\\data');
       }
       if (k === 'interface') settings.interface = { ...settings.interface, ...v };
       else if (k === 'localAi') settings.localAi = { ...settings.localAi, ...v };
+      else if (k === 'remoteOllama') {
+        if (v == null) settings.remoteOllama = null;
+        else {
+          const address = new URL(v.address);
+          if (!['http:', 'https:'].includes(address.protocol) || address.username || address.password
+              || address.pathname !== '/' || address.search || address.hash) return reject('Enter an HTTP or HTTPS server address with no login or path.');
+          settings.remoteOllama = { address: address.origin, only: v.only === true };
+        }
+      }
       else if (k === 'updates') settings.updates = { ...settings.updates, ...v };
       else if (k === 'appearance') { // S12b: merged; clearing the CSS turns it off
         settings.appearance = { ...settings.appearance, ...v };
@@ -966,11 +976,21 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     };
   }
 
+  const REMOTE_MODEL = '@remote:00000000000000000000000000000000:';
+  if (has('remote')) settings.remoteOllama = { address: 'http://192.168.1.20:11434', only: false };
+  function modelCatalog() {
+    const remote = settings.remoteOllama;
+    const local = MODE === 'offline' || remote?.only ? [] : MODELS.map((model) => ({ ...model, machine: 'This computer' }));
+    if (!remote || !MODELS.length) return local;
+    const info = MODELS[0];
+    return [...local, { ...info, name: REMOTE_MODEL + info.name, display_name: info.name, machine: remote.address }];
+  }
+
   async function invoke(cmd, a = {}) {
     switch (cmd) {
       case 'chat_models':
-        if (MODE === 'offline') return { reachable: false, version: null, models: [], error: 'Connection refused at http://127.0.0.1:11434' };
-        return { reachable: true, version: '0.12.3', models: MODELS, error: null };
+        if (MODE === 'offline' && !settings.remoteOllama) return { reachable: false, version: null, models: [], error: 'Connection refused at http://127.0.0.1:11434' };
+        return { reachable: true, version: '0.12.3', models: modelCatalog(), error: null };
       case 'chats_list': {
         await filesChat;
         const q = (a.query ?? '').trim().toLowerCase();
@@ -1138,9 +1158,11 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       }
       case 'settings_save': return saveSettings(a.changes);
       case 'settings_save_model': return saveModel(a.prefs ?? {});
-      case 'models_details':
-        if (MODE === 'offline') return reject("Couldn't reach Ollama. Start Ollama, then try again.");
-        return DETAILS[a.name] ? structuredClone(DETAILS[a.name]) : reject(`Model not found: ${a.name}`);
+      case 'models_details': {
+        const name = a.name.startsWith(REMOTE_MODEL) ? a.name.slice(REMOTE_MODEL.length) : a.name;
+        if (MODE === 'offline' && name === a.name) return reject("Couldn't reach Ollama. Start Ollama, then try again.");
+        return DETAILS[name] ? structuredClone({ ...DETAILS[name], name: a.name }) : reject(`Model not found: ${a.name}`);
+      }
       case 'models_loaded':
         if (MODE === 'offline') return reject("Couldn't reach Ollama. Start Ollama, then try again.");
         return structuredClone(loadedModels);
@@ -1149,9 +1171,10 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         return true;
       case 'models_installed':
         return {
-          reachable: MODE !== 'offline',
-          models: MODE === 'offline' ? [] : MODELS.map((model) => ({
+          reachable: MODE !== 'offline' || Boolean(settings.remoteOllama),
+          models: modelCatalog().map((model) => ({
             name: model.name, sizeBytes: model.size_bytes, quantization: model.quantization,
+            displayName: model.display_name, machine: model.machine ?? 'This computer', remote: Boolean(model.display_name),
             test: testResults.get(model.name) ?? null,
           })),
           testError: null,

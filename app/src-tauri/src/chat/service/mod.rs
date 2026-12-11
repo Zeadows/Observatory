@@ -38,7 +38,8 @@ use crate::paths::AppPaths;
 use crate::permissions::confirm::NoDialog;
 use crate::permissions::engine::PermissionEngine;
 use crate::permissions::model::Capability;
-use crate::settings::service::{Setup, model_for_settings, resolve_setup};
+use crate::remote_ollama::{self, Destination, check_model_id};
+use crate::settings::service::{Setup, resolve_setup};
 use crate::skills::session::{SkillAudit, SkillSession};
 use crate::skills::store::SkillStore;
 use crate::uploads::service::{self as upload_service, ALREADY_SENT, MISSING};
@@ -155,6 +156,10 @@ fn page_chat(chat: &Chat) -> Value {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ModelInfo {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     pub size_bytes: Option<u64>,
     pub family: Option<String>,
     pub parameter_size: Option<String>,
@@ -167,6 +172,8 @@ pub struct ModelsReply {
     pub reachable: bool,
     pub version: Option<String>,
     pub models: Vec<ModelInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_error: Option<String>,
     pub error: Option<String>,
 }
 
@@ -463,6 +470,30 @@ impl ChatService {
 
     /// Installed local models. Never an error: when Ollama is off, `reachable` is false.
     pub fn models(&self) -> ModelsReply {
+        if let Ok(settings) = self.settings.get()
+            && remote_ollama::Config::read(&settings).is_some()
+        {
+            let catalog = remote_ollama::catalog(&settings, &self.client);
+            return ModelsReply {
+                reachable: catalog.reachable,
+                version: catalog.version,
+                models: catalog
+                    .models
+                    .into_iter()
+                    .map(|model| ModelInfo {
+                        display_name: model.remote.then_some(model.info.name),
+                        machine: Some(model.machine),
+                        name: model.id,
+                        size_bytes: model.info.size,
+                        family: model.info.family,
+                        parameter_size: model.info.parameter_size,
+                        quantization: model.info.quantization,
+                    })
+                    .collect(),
+                error: catalog.error,
+                remote_error: catalog.remote_error,
+            };
+        }
         let version = match self.provider.health() {
             Ok(h) => h.version,
             Err(e) => {
@@ -470,6 +501,7 @@ impl ChatService {
                     reachable: false,
                     version: None,
                     models: Vec::new(),
+                    remote_error: None,
                     error: Some(e.message),
                 };
             }
@@ -485,6 +517,8 @@ impl ChatService {
                 .into_iter()
                 .map(|m| ModelInfo {
                     name: m.name,
+                    machine: Some("This computer".to_owned()),
+                    display_name: None,
                     size_bytes: m.size,
                     family: m.family,
                     parameter_size: m.parameter_size,
@@ -492,6 +526,7 @@ impl ChatService {
                 })
                 .collect(),
             error,
+            remote_error: None,
         }
     }
 
@@ -617,7 +652,7 @@ impl ChatService {
     /// A new empty chat. An empty model name is allowed (no model chosen yet).
     pub fn create(&self, model: &str) -> Result<Value, String> {
         if !model.is_empty() {
-            check_model_name(model)?;
+            check_model_id(model)?;
         }
         let chat = self.store.create(model).map_err(store_error)?;
         Ok(chat.to_value().to_serde_json())
@@ -719,15 +754,19 @@ impl ChatService {
         let settings = self.settings.get().map_err(store_error)?;
         let fallback;
         let model = if requested.is_empty() {
-            fallback = model_for_settings(&settings, || self.provider.list_models())?;
+            fallback = remote_ollama::default_model(&settings, &self.client)?;
             fallback.as_str()
         } else {
             requested
         };
-        check_model_name(model)?;
-        let details = self.provider.model_details(model).map_err(|e| e.message)?;
+        let destination = Destination::from_id(&settings, &self.client, model)?;
+        let mut details = destination.details(model)?;
+        let wire_details = details.clone();
+        details.name = model.to_owned();
         let mut setup = resolve_setup(&settings, details);
-        let limits = self.provider.context_limits(&setup.details, &setup.options);
+        let provider = OllamaProvider::new(destination.client().clone()).map_err(|e| e.message)?;
+        let limits = provider.context_limits(&wire_details, &setup.options);
+        setup.destination = Some(destination);
         setup.context_limit = Some(limits.effective);
         Ok((setup, limits))
     }

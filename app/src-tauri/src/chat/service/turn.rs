@@ -60,7 +60,8 @@ impl ChatService {
         request_record::mark_summarised(&mut described, &summaries);
         let record = RequestRecord {
             started_at: started_at.clone(),
-            model: setup.details.name.clone(),
+            model: setup.wire_model().to_owned(),
+            destination: Some(setup.destination().origin.clone()),
             // The first request's switch; H1 records each request's own in its round.
             think: setup.details.thinking.then_some(setup.think_at(0)),
             // H1: the model's tool profile, and later the corrections and why lookups stopped.
@@ -185,7 +186,8 @@ impl ChatService {
     /// without tools, so it must answer. Then the reply is saved.
     fn run_turn(&self, mut run: TurnRun, guard: TurnGuard, mut sink: Sink) {
         let started = Instant::now();
-        let gpu = self.gpu.get();
+        let gpu = self.gpu.get().filter(|_| !run.setup.destination().remote);
+        let client = run.setup.destination().client().clone();
         let energy_start = gpu.and_then(|reader| reader.energy_point());
         let cancel = guard.cancel.clone();
         let mut content = String::new();
@@ -286,11 +288,8 @@ impl ChatService {
                 ..Round::default()
             };
             let mut calls: Vec<(String, Value)> = Vec::new();
-            let outcome = self.provider.chat_stream(
-                &current,
-                &cancel,
-                &self.config,
-                &mut |event| match &event {
+            let outcome =
+                client.stream_chat(&current, &cancel, &self.config, &mut |event| match &event {
                     // One turn for the page, however many requests it takes.
                     ChatEvent::TurnStarted if round_no > 0 => {}
                     ChatEvent::TurnFinished { .. } => {}
@@ -305,8 +304,7 @@ impl ChatService {
                         }
                         sink(serde_json::to_value(&event).unwrap_or(Value::Null));
                     }
-                },
-            );
+                });
             self.log_turn(
                 &run.chat_id,
                 &run.setup.details.name,

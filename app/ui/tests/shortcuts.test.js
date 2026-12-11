@@ -13,6 +13,11 @@ const src = (file) => readFileSync(new URL(`../js/${file}`, import.meta.url), 'u
 
 // Listed key text → where its handler lives and what the handler must test for.
 const HANDLERS = {
+  F10: [['appmenu.js', /key === 'F10'[^\n]*\{/]],
+  'Ctrl+,': [['appmenu.js', /event\.ctrlKey[\s\S]{0,100}key === ','\) preferences\(\)/]],
+  'Ctrl+= / Ctrl+- / Ctrl+0': [
+    ['appmenu.js', /key === '='/], ['appmenu.js', /key === '-'/], ['appmenu.js', /key === '0'/],
+  ],
   'Ctrl+K': [['shell.js', /ctrlKey[^\n]*key\.toLowerCase\(\) === 'k'/]],
   'Ctrl+Shift+O': [['pages/chat.js', /ctrlKey && e\.shiftKey[^\n]*key\.toLowerCase\(\) === 'o'/]],
   'Ctrl+Shift+F': [['pages/chat.js', /key\.toLowerCase\(\) !== 'f'[\s\S]{0,120}if \(e\.shiftKey\)[\s\S]{0,60}searchAll\(\)/]],

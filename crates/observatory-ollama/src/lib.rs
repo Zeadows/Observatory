@@ -1,4 +1,4 @@
-//! Loopback-only client for a local Ollama server.
+//! Client for a local or explicitly configured self-hosted Ollama server.
 //!
 //! - [`OllamaClient`]: model discovery (`/api/tags`, `/api/show`, `/api/ps`), unload, version.
 //! - [`OllamaClient::pull_model`] (S8a): Ollama downloads a model (`/api/pull`), with streamed
@@ -11,12 +11,13 @@
 //!   [`OPTION_LIMITS`] (unknown or out-of-range values are dropped), `truncate: false` and any
 //!   summaries in place of the messages they cover (S5).
 //! - [`InferenceProvider`] (D21): the minimal provider boundary, with [`OllamaProvider`] its
-//!   only implementation, local only, and [`effective_context`] (S5).
+//!   only implementation, and [`effective_context`] (S5).
 //!
-//! # Local only
+//! # Loopback by default
 //! The client refuses any address that is not loopback, and never offers or describes cloud
 //! models. It speaks plain HTTP/1.1 over `std::net` (see `http.rs`): no TLS, no proxies, no
-//! redirects, no async runtime and no dependencies beyond `serde`/`serde_json`.
+//! redirects, no async runtime and no dependencies beyond `serde`/`serde_json`. The app can supply a
+//! self-hosted transport after it validates and authorises the remote origin.
 //!
 //! Ported from the owner's LOCAL app (`server/ollama/*.js`), whose behaviour it keeps.
 
@@ -33,7 +34,7 @@ pub use chat::{
     MAX_TIMEOUT_RETRIES, OPTION_LIMITS, RetryPolicy, RetryRecord, StreamConfig, SummarySpan,
     TurnOutcome, TurnStats, build_chat_request, filter_options, overflow_detail,
 };
-pub use client::{DEFAULT_ADDR, OllamaClient};
+pub use client::{DEFAULT_ADDR, OllamaClient, SelfHostedTransport};
 pub use error::{ErrorKind, OllamaError, Result, grouped, overflow_text};
 pub use http::CancelToken;
 pub use models::{

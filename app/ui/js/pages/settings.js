@@ -11,7 +11,7 @@ import { toast, confirmDialog } from '../chat/dialog.js';
 import { svgIcon } from '../icons.js';
 import { startUsageTab } from '../settings/usage.js';
 import { startDataTab } from '../settings/data.js';
-import { errorText, modelLabel } from '../chat/chatfmt.js';
+import { errorText, modelLabel, modelDisplayName } from '../chat/chatfmt.js';
 import {
   THEMES, MAX_PROMPT, FIELDS, thinkFor, optionsFor, recommended, recLine, formatOption,
   inputBounds, cleanOptionInput, sameAsRecommended, contextNote, thinkingHelp,
@@ -66,10 +66,10 @@ function savedTab() {
 /** Rebuilds a select's options only when the list of names changed. */
 function fillSelect(select, names, { label = (n) => n, missing = null, empty = 'No models installed' } = {}) {
   const want = [...(missing && !names.includes(missing) ? [missing] : []), ...names];
-  const key = want.join('\n') + (missing ?? '');
+  const key = JSON.stringify([want.map((name) => [name, label(name)]), missing]);
   if (select.dataset.key !== key) {
     select.dataset.key = key;
-    const options = want.map((n) => new Option(n === missing && !names.includes(n) ? `${n} (not found in Ollama)` : label(n), n));
+    const options = want.map((n) => new Option(n === missing && !names.includes(n) ? `${modelDisplayName(n)} (unavailable)` : label(n), n));
     if (!options.length) options.push(new Option(empty, ''));
     select.replaceChildren(...options);
   }
@@ -346,7 +346,7 @@ export function startSettings(settings, {
   // ---- Model: default model, about it, loaded models ------------------------------------------
   const modelPanel = panels.get('model');
   const pick = card(modelPanel, 'Model',
-    'Only models already on this PC are listed. Cloud models are never shown. Your choice applies from the next message.');
+    'Choose from the Ollama machines enabled below. Your choice applies from the next message.');
   const pickRow = row(pick, 'Model for new messages', 'New chats start with it. A chat you open keeps the model it last used.');
   pickRow.row.classList.add('set-row-wide');
   const modelSelect = el('select', 'set-select');
@@ -366,7 +366,7 @@ export function startSettings(settings, {
     modelSelect.disabled = true;
     try {
       await settings.save({ model: name });
-      toast(`New chats will use ${name}.`);
+      toast(`New chats will use ${modelDisplayName(name)}.`);
     } catch (err) {
       toast(errorText(err), { kind: 'error' });
     }
@@ -379,6 +379,79 @@ export function startSettings(settings, {
   const openModels = button('Open Models');
   openModels.addEventListener('click', () => navigate('models'));
   library.append(openModels);
+
+  const remote = card(modelPanel, 'Ollama on another computer',
+    'Optional. Observatory sends chats, attachments and tool results to the machine running the selected model. Ollama has no login. Use a trusted home network. HTTP does not encrypt the connection.');
+  const remoteForm = el('form', 'set-card-form');
+  remote.append(remoteForm);
+  const addressRow = row(remoteForm, 'Ollama address',
+    'Enter an HTTP or HTTPS server address and port. Addresses outside private network ranges and hostnames other than localhost need your confirmation.');
+  addressRow.row.classList.add('set-row-wide');
+  const address = el('input', 'set-select');
+  address.type = 'url';
+  address.required = true;
+  address.maxLength = 512;
+  address.placeholder = 'http://192.168.1.20:11434';
+  address.setAttribute('aria-label', 'Ollama address');
+  address.autocomplete = 'off';
+  address.spellcheck = false;
+  addressRow.control.append(address);
+  const onlyRow = row(remoteForm, 'Model sources', 'This setting applies to model selection for Chat and Side Chat.');
+  const sources = el('select', 'set-select');
+  sources.setAttribute('aria-label', 'Model sources');
+  sources.append(new Option('Both computers', 'both'), new Option('Only the other computer', 'remote'));
+  onlyRow.control.append(sources);
+  const remoteBar = el('div', 'set-bar');
+  const saveRemote = button('Save Ollama address', 'btn btn-primary');
+  saveRemote.type = 'submit';
+  const resetRemote = resetLine('Ollama on another computer', 'Off, this computer only', () => updateRemote(null));
+  remoteBar.append(resetRemote.el, saveRemote);
+  remoteForm.append(remoteBar);
+  const remoteNote = note(remote);
+  let addressSaving = false;
+  let savedAddress;
+  let savedSources;
+  function syncRemote(s) {
+    const config = s?.remoteOllama;
+    const nextAddress = config?.address ?? '';
+    const nextSources = config?.only ? 'remote' : 'both';
+    if (savedAddress !== nextAddress || savedSources !== nextSources) {
+      address.value = nextAddress;
+      sources.value = nextSources;
+    }
+    savedAddress = nextAddress;
+    savedSources = nextSources;
+    resetRemote.sync(!config);
+    address.disabled = sources.disabled = !s || addressSaving;
+    saveRemote.disabled = !s || addressSaving || !address.value.trim()
+      || (address.value.trim() === savedAddress && sources.value === savedSources);
+    setText(saveRemote, addressSaving ? 'Saving…' : 'Save Ollama address');
+  }
+  async function updateRemote(value) {
+    if (addressSaving) return;
+    addressSaving = true;
+    showNote(remoteNote, null);
+    syncRemote(current());
+    try {
+      await settings.save({ remoteOllama: value });
+      address.value = savedAddress;
+      sources.value = savedSources;
+      showNote(remoteNote, value ? 'Address saved. Choose a model to select which computer receives the next chat.' : 'Other computer turned off.');
+      window.dispatchEvent(new Event('observatory:models-changed'));
+    } catch (err) {
+      showNote(remoteNote, errorText(err), 'error');
+    } finally {
+      addressSaving = false;
+      syncRemote(current());
+    }
+  }
+  address.addEventListener('input', () => syncRemote(current()));
+  sources.addEventListener('change', () => syncRemote(current()));
+  remoteForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!saveRemote.disabled) updateRemote({ address: address.value.trim(), only: sources.value === 'remote' });
+  });
+  window.addEventListener('observatory:models-changed', () => { if (active) refreshModels(); });
 
   // ---- Generation: thinking and sampling for one model --------------------------------------
   const gen = panels.get('generation');
@@ -480,7 +553,7 @@ export function startSettings(settings, {
     return {
       size: models.models.find((m) => m.name === genModel)?.size_bytes ?? null,
       shape: d?.shape ?? null,
-      gpu: gpuNow,
+      gpu: genModel?.startsWith('@remote:') ? null : gpuNow,
       holding: loadedNow.find((l) => l.name === genModel)?.sizeVram ?? 0,
       maxContext: d?.maxContext ?? null,
     };
@@ -623,8 +696,9 @@ export function startSettings(settings, {
   const modelNames = () => models.models.map((m) => m.name);
 
   function ollamaProblem() {
+    if (models.remoteError) return models.remoteError;
     if (models.reachable === false) return `Couldn't reach Ollama${models.error ? `: ${models.error}` : ''}. Start Ollama, then try again.`;
-    if (models.reachable && !models.models.length) return 'No local models are installed. Open Models to find one that fits this PC.';
+    if (models.reachable && !models.models.length) return 'No models are installed on the enabled machines.';
     return null;
   }
 
@@ -665,6 +739,7 @@ export function startSettings(settings, {
         reachable: Boolean(r?.reachable),
         models: Array.isArray(r?.models) ? r.models : [],
         error: r?.error ?? null,
+        remoteError: r?.remote_error ?? null,
       };
     } catch (err) {
       models = { reachable: false, models: [], error: errorText(err) };
@@ -720,6 +795,7 @@ export function startSettings(settings, {
     syncPrompt();
     uiTab.sync();
     syncEnergyRate(s);
+    syncRemote(s);
     gameSwitches.forEach((sync) => sync(s));
     appearanceTab?.sync();
     profilesTab.sync();

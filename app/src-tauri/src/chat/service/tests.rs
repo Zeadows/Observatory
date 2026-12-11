@@ -1066,10 +1066,62 @@ fn models_with_nothing_listening_is_unreachable_not_an_error() {
             reachable: false,
             version: None,
             models: Vec::new(),
+            remote_error: None,
             error: Some("Ollama is not running".to_owned()),
         }
     );
     eprintln!("MODELS {}", serde_json::to_string(&reply).unwrap());
+}
+
+#[test]
+fn remote_reply_uses_its_bound_server_and_records_the_destination() {
+    let local = FakeOllama::start(|_, stream| {
+        json_reply(stream, 500, &json!({"error": "unexpected local request"}));
+    });
+    let remote = FakeOllama::start(|req, stream| match req.path.as_str() {
+        "/api/tags" => json_reply(stream, 200, &json!({"models": [{"name": "qwen3:8b"}]})),
+        "/api/show" => json_reply(stream, 200, &show_reply(false)),
+        "/api/chat" => {
+            assert_eq!(req.body["model"], "qwen3:8b");
+            happy_chat(stream);
+        }
+        _ => json_reply(stream, 404, &json!({"error": "not found"})),
+    });
+    let dir = TempDir::new();
+    let svc = service(local.addr, &dir);
+    let origin = format!("http://{}", remote.addr);
+    svc.settings
+        .update(|settings| {
+            settings.set(
+                crate::remote_ollama::KEY,
+                JsonValue::from(json!({"address": origin, "only": true})),
+            );
+        })
+        .unwrap();
+    let listed = svc.models();
+    assert_eq!(listed.models.len(), 1);
+    let model = &listed.models[0].name;
+    assert_ne!(model, "qwen3:8b");
+    let (sink, rx) = channel();
+    let start = svc.send(None, "Test remote routing", model, sink).unwrap();
+    until_saved(&rx);
+    let chat_id = start["chat"]["id"].as_str().unwrap();
+    let chat = stored_chat(&svc, chat_id);
+    let reply = &chat["messages"][1];
+    assert_eq!(reply["request"]["destination"], origin);
+    assert_eq!(reply["request"]["model"], "qwen3:8b");
+    assert_eq!(reply["request"]["gpuEnergy"]["wattHours"], Value::Null);
+    assert!(local.requests.lock().unwrap().is_empty());
+    svc.settings
+        .update(|settings| settings.set(crate::remote_ollama::KEY, JsonValue::Null))
+        .unwrap();
+    let (sink, _) = channel();
+    assert!(
+        svc.send(None, "Do not silently reroute", model, sink)
+            .unwrap_err()
+            .contains("Turn on Ollama on another computer")
+    );
+    assert!(local.requests.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -1098,6 +1150,8 @@ fn models_lists_local_models_only() {
         [
             ModelInfo {
                 name: "llama3:8b".to_owned(),
+                display_name: None,
+                machine: Some("This computer".to_owned()),
                 size_bytes: None,
                 family: None,
                 parameter_size: None,
@@ -1105,6 +1159,8 @@ fn models_lists_local_models_only() {
             },
             ModelInfo {
                 name: "qwen3:8b".to_owned(),
+                display_name: None,
+                machine: Some("This computer".to_owned()),
                 size_bytes: Some(5_200_000_000),
                 family: Some("qwen3".to_owned()),
                 parameter_size: Some("8.2B".to_owned()),

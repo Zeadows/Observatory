@@ -254,3 +254,14 @@ test('chat code never uses HTML-string APIs or inline styles', () => {
   assert.ok(!/\sstyle=/.test(html), 'index.html has an inline style attribute');
   assert.ok(!/<script(?![^>]*\ssrc=)[^>]*>/.test(html), 'index.html has an inline script');
 });
+
+test('model choices keep duplicate names distinct and keep an unavailable remote choice explicit', () => {
+  const remote = '@remote:0123456789abcdef0123456789abcdef:example:latest';
+  const localInfo = { name: 'example:latest', machine: 'This computer' };
+  const remoteInfo = { name: remote, display_name: 'example:latest', machine: 'http://192.168.1.20:11434' };
+  assert.equal(modelLabel(localInfo), 'example:latest · This computer');
+  assert.equal(modelLabel(remoteInfo, { compact: true }), 'example:latest · http://192.168.1.20:11434');
+  assert.equal(chooseModel([localInfo, remoteInfo], { chatModel: remote }), remote);
+  assert.equal(chooseModel([localInfo], { chatModel: remote }), remote);
+  assert.equal(chooseModel([remoteInfo], { chatModel: localInfo.name, localEnabled: false }), localInfo.name);
+});

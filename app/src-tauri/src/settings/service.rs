@@ -9,11 +9,11 @@
 //!
 //! The webview contract is `docs/architecture/2026-12-09-phase2c-chat-contract.md` (2d-1).
 
-use crate::chat::service::check_model_name;
 use crate::dev::model_profiles::{self, Calling, ToolProfile};
 use crate::paths::{
     LOCAL_FOLDER_EXAMPLE, LOCAL_FOLDER_KEY, MODELS_FOLDER_EXAMPLE, MODELS_FOLDER_KEY,
 };
+use crate::remote_ollama::{self, Destination, check_model_id};
 use crate::settings::appearance;
 use observatory_chats::{
     APPEARANCE, ASK_BEFORE_LOOKUP, BACKUP_REMINDER, BACKUP_REMINDERS, INTERFACE, INTERFACE_CHOICES,
@@ -61,6 +61,7 @@ pub struct Setup {
     pub agent: crate::dev::effort::Bundle,
     pub permission_mode: crate::permissions::mode::Mode,
     pub details: ModelDetails,
+    pub destination: Option<Destination>,
     /// The owner's own instructions, trimmed (LOCAL's `composeSystemPrompt` in chat mode).
     pub system_prompt: String,
     /// `prefs.think === true`: off unless turned on for this model.
@@ -87,6 +88,16 @@ pub struct Setup {
 }
 
 impl Setup {
+    pub fn wire_model(&self) -> &str {
+        remote_ollama::model_name(&self.details.name)
+    }
+
+    pub fn destination(&self) -> &Destination {
+        self.destination
+            .as_ref()
+            .expect("a routed setup has a destination")
+    }
+
     /// Whether this model can use the file tools: Ollama says it can call tools and its tool
     /// profile doesn't turn them off.
     pub fn can_call_tools(&self) -> bool {
@@ -153,6 +164,7 @@ pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
         options,
         context_limit,
         details,
+        destination: None,
     }
 }
 
@@ -214,7 +226,7 @@ fn model_name(value: Option<&Value>) -> Result<String, String> {
     let name = value
         .and_then(Value::as_str)
         .ok_or_else(|| "Invalid model name".to_owned())?;
-    check_model_name(name)?;
+    check_model_id(name)?;
     Ok(name.to_owned())
 }
 
@@ -433,6 +445,10 @@ pub(crate) fn public_with_refused(settings: &Settings) -> Value {
             EDIT_APPROVAL_KEY.to_owned(),
             Value::from(EditApproval::from_settings(settings).id()),
         );
+        o.insert(
+            remote_ollama::KEY.into(),
+            remote_ollama::Config::public(settings),
+        );
         o.insert("energyCostPerKwh".into(), json!(energy_cost(settings)));
         for key in [crate::game_mode::ENABLED, crate::game_mode::UNLOAD] {
             o.insert(key.into(), json!(crate::game_mode::enabled(settings, key)));
@@ -606,6 +622,18 @@ impl SettingsService {
     /// LOCAL's `POST /api/settings`: a partial update. Every field is checked before anything
     /// is saved; a model must be installed and local.
     pub fn save(&self, body: &Value) -> Result<Value, String> {
+        self.save_with_confirmation(body, |_| {
+            crate::permissions::confirm::Confirmation::Declined
+        })
+    }
+
+    pub fn save_with_confirmation(
+        &self,
+        body: &Value,
+        confirm: impl Fn(
+            &crate::permissions::confirm::ConfirmPrompt,
+        ) -> crate::permissions::confirm::Confirmation,
+    ) -> Result<Value, String> {
         let body = body_object(body)?;
         only_keys(
             body,
@@ -634,6 +662,7 @@ impl SettingsService {
                 // S12b: the custom theme, custom CSS, saved themes and profiles.
                 APPEARANCE,
                 "energyCostPerKwh",
+                remote_ollama::KEY,
                 crate::game_mode::ENABLED,
                 crate::game_mode::UNLOAD,
             ],
@@ -732,9 +761,17 @@ impl SettingsService {
         }
         if body.contains_key("model") {
             let name = model_name(body.get("model"))?;
-            // Must exist locally and not be a cloud model.
-            self.client.model_details(&name).map_err(|e| e.message)?;
+            // Save server changes separately from model choices, so a choice cannot be
+            // validated against a different server from the one persisted in this update.
+            if body.contains_key(remote_ollama::KEY) {
+                return Err("Save the Ollama address before choosing a model.".into());
+            }
+            let settings = self.store.get().map_err(store_error)?;
+            Destination::from_id(&settings, &self.client, &name)?.details(&name)?;
             changes.push(("model", name.into()));
+        }
+        if let Some(value) = body.get(remote_ollama::KEY) {
+            changes.push((remote_ollama::KEY, remote_ollama::change(value, &confirm)?));
         }
         // S2b (03 F4): this command may only keep or lower permissions. Checked against the
         // file inside the update, so nothing can slip in between the check and the write.
@@ -1002,9 +1039,10 @@ impl SettingsService {
 
     /// LOCAL's `/api/models/details`: what the Model and Generation sections show.
     pub fn model_details(&self, name: &str) -> Result<Value, String> {
-        check_model_name(name)?;
-        let details = self.client.model_details(name).map_err(|e| e.message)?;
         let settings = self.store.get().map_err(store_error)?;
+        let destination = Destination::from_id(&settings, &self.client, name)?;
+        let mut details = destination.details(name)?;
+        details.name = name.to_owned();
         let mut value = details_json(&details);
         let setup = resolve_setup(&settings, details);
         value["effortLevels"] = json!(
@@ -1044,8 +1082,12 @@ impl SettingsService {
 
     /// LOCAL's `/api/models/unload`: frees one model's memory. Never loads anything.
     pub fn unload(&self, name: &str) -> Result<bool, String> {
-        check_model_name(name)?;
-        self.client.unload_model(name).map_err(|e| e.message)?;
+        let settings = self.store.get().map_err(store_error)?;
+        let destination = Destination::from_id(&settings, &self.client, name)?;
+        destination
+            .client()
+            .unload_model(remote_ollama::model_name(name))
+            .map_err(|e| e.message)?;
         Ok(true)
     }
 }

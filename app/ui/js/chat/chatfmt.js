@@ -148,6 +148,7 @@ export function sizeLabel(bytes) {
 export function ollamaStatus(models, { checkedAt = null } = {}) {
   const at = checkedAt ? ` Checked at ${new Date(checkedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}.` : '';
   if (models?.reachable == null) return { state: 'none', text: 'Checking Ollama…', title: 'Asking Ollama which models are installed' };
+  if (!models.reachable && models.remoteError) return { state: 'down', text: 'Ollama unavailable', title: models.remoteError };
   if (!models.reachable) {
     return { state: 'down', text: 'Ollama not running', title: `Ollama did not answer at 127.0.0.1:11434.${models.error ? ` ${String(models.error).replace(/\.$/, '')}.` : ''}${at}` };
   }
@@ -165,15 +166,21 @@ export function ollamaStatus(models, { checkedAt = null } = {}) {
  * Text for a model option: "qwen3:8b  ·  8.2B · Q4_K_M", or just the name when `compact`
  * (a narrow chat header; the tooltip still has the rest).
  */
+export function modelDisplayName(id) {
+  return String(id ?? '').replace(/^@remote:[a-f0-9]{32}:/, '');
+}
+
 export function modelLabel(info, { compact = false } = {}) {
   const extras = compact ? [] : [info?.parameter_size, info?.quantization].filter(Boolean);
-  return extras.length ? `${info.name}  ·  ${extras.join(' · ')}` : String(info?.name ?? '');
+  const name = info?.display_name ?? modelDisplayName(info?.name);
+  const label = [name, info?.machine].filter(Boolean).join(' · ');
+  return extras.length ? label + '  ·  ' + extras.join(' · ') : label;
 }
 
 /** Tooltip for a model: family, size and quantization, size on disk. */
 export function modelTitle(info) {
   const shape = [info?.parameter_size, info?.quantization].filter(Boolean).join(' · ');
-  return [info?.name, info?.family && `Family: ${info.family}`, shape && `Parameters: ${shape}`,
+  return [modelLabel(info, { compact: true }), info?.family && `Family: ${info.family}`, shape && `Parameters: ${shape}`,
     sizeLabel(info?.size_bytes) && `Size: ${sizeLabel(info.size_bytes)}`]
     .filter(Boolean).join('\n');
 }
@@ -182,10 +189,11 @@ export function modelTitle(info) {
  * Which model the picker shows: the open chat's model when installed, else the saved choice,
  * else the first installed model. Null when nothing is installed.
  */
-export function chooseModel(models, { chatModel = null, saved = null } = {}) {
+export function chooseModel(models, { chatModel = null, saved = null, localEnabled = true } = {}) {
   const names = (models ?? []).map((m) => m.name);
-  if (chatModel && names.includes(chatModel)) return chatModel;
-  if (saved && names.includes(saved)) return saved;
+  const kept = (id) => id && (names.includes(id) || id.startsWith('@remote:') || !localEnabled);
+  if (kept(chatModel)) return chatModel;
+  if (kept(saved)) return saved;
   return names[0] ?? null;
 }
 

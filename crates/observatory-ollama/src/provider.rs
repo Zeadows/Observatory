@@ -35,6 +35,7 @@ pub type ProviderError = OllamaError;
 pub enum Locality {
     /// Local to the device (loopback only).
     Local,
+    SelfHosted,
     /// On someone else's server. Declared so it can be refused; nothing implements it.
     Cloud,
 }
@@ -119,7 +120,7 @@ pub fn effective_context(
 pub trait InferenceProvider: Send + Sync {
     /// A short stable id, such as `"ollama"`.
     fn id(&self) -> &'static str;
-    /// Where it runs. [`checked`] refuses anything but `Local`.
+    /// Where it runs. [`checked`] refuses cloud providers.
     fn locality(&self) -> Locality;
     /// Whether the server answers, and its version.
     fn health(&self) -> Result<Health>;
@@ -159,10 +160,10 @@ pub trait InferenceProvider: Send + Sync {
     fn unload(&self, name: &str) -> Result<()>;
 }
 
-/// Refuses any provider that is not local (D21: no cloud until the owner decides otherwise).
+/// Refuses cloud providers. Self-hosted Ollama uses a transport authorised by the app.
 pub fn checked<P: InferenceProvider + ?Sized>(provider: &P) -> Result<()> {
     match provider.locality() {
-        Locality::Local => Ok(()),
+        Locality::Local | Locality::SelfHosted => Ok(()),
         Locality::Cloud => Err(OllamaError::new(
             ErrorKind::Cloud,
             format!(
@@ -173,7 +174,7 @@ pub fn checked<P: InferenceProvider + ?Sized>(provider: &P) -> Result<()> {
     }
 }
 
-/// Ollama, through the loopback-only [`OllamaClient`].
+/// Ollama, through the [`OllamaClient`].
 #[derive(Clone, Debug)]
 pub struct OllamaProvider {
     client: OllamaClient,
@@ -198,7 +199,11 @@ impl InferenceProvider for OllamaProvider {
     }
 
     fn locality(&self) -> Locality {
-        Locality::Local
+        if self.client.is_self_hosted() {
+            Locality::SelfHosted
+        } else {
+            Locality::Local
+        }
     }
 
     fn health(&self) -> Result<Health> {

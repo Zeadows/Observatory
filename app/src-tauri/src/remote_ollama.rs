@@ -1,0 +1,576 @@
+//! Address approval, model identities and Rust-side transport for another Ollama machine.
+use crate::chat::service::check_model_name;
+use crate::permissions::confirm::{ConfirmPrompt, Confirmation};
+use observatory_chats::{JsonValue, Settings};
+use observatory_ollama::{ErrorKind, ModelSummary, OllamaClient, OllamaError, SelfHostedTransport};
+use reqwest::{Client, Method, Url};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::io::{self, Cursor, Read};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::OnceLock;
+use std::time::Duration;
+use tauri::async_runtime::{JoinHandle, Receiver, channel};
+
+pub const KEY: &str = "remoteOllama";
+const PREFIX: &str = "@remote:";
+const MODEL_ID_HASH_LEN: usize = 32;
+
+#[derive(Clone, Debug)]
+pub struct Address {
+    url: Url,
+    private: bool,
+}
+
+impl Address {
+    fn parse(input: &str) -> Result<Self, String> {
+        let input = input.trim();
+        if input.len() > 512 || input.chars().any(char::is_control) || input.contains('\\') {
+            return Err("Enter an HTTP or HTTPS address for Ollama.".to_owned());
+        }
+        let (scheme, authority) = input.split_once("://").unwrap_or(("", ""));
+        let scheme = scheme.to_ascii_lowercase();
+        if !matches!(scheme.as_str(), "http" | "https") || authority.starts_with('/') {
+            return Err("Start the Ollama address with http:// or https://.".to_owned());
+        }
+        // Reject credentials (including empty userinfo), and accept an origin only.
+        if authority.contains(['@', '?', '#']) || authority.trim_end_matches('/').contains('/') {
+            return Err("Use only the Ollama server address and port, without a path, login, query or fragment.".to_owned());
+        }
+        let url = Url::parse(input).map_err(|_| "This Ollama address is invalid.".to_owned())?;
+        if url.host().is_none() || url.port() == Some(0) || url.path() != "/" {
+            return Err("Enter an Ollama server and a valid port, with no path.".to_owned());
+        }
+        let host = url.host_str().unwrap_or_default();
+        let private =
+            host == "localhost" || host.trim_matches(['[', ']']).parse().is_ok_and(private_ip);
+        Ok(Self { url, private })
+    }
+
+    fn origin(&self) -> &str {
+        self.url.as_str().trim_end_matches('/')
+    }
+
+    fn model_id(&self, name: &str) -> String {
+        use std::fmt::Write;
+        let digest = Sha256::digest(self.origin().as_bytes());
+        let mut id = String::from(PREFIX);
+        for byte in &digest[..MODEL_ID_HASH_LEN / 2] {
+            let _ = write!(id, "{byte:02x}");
+        }
+        id.push(':');
+        id.push_str(name);
+        id
+    }
+
+    fn client(&self) -> Result<OllamaClient, String> {
+        static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+        let client = CLIENT
+            .get_or_init(|| {
+                Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    // A localhost URL is classified private and pinned to loopback.
+                    // The request's own port overrides the resolver's port.
+                    .resolve("localhost", SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                    .connect_timeout(Duration::from_secs(3))
+                    .read_timeout(Duration::from_secs(120))
+                    .timeout(Duration::from_secs(30 * 60))
+                    .build()
+                    .map_err(|_| {
+                        "Could not start the connection to the other Ollama server.".to_owned()
+                    })
+            })
+            .clone()?;
+        Ok(OllamaClient::with_self_hosted_transport(Transport {
+            address: self.clone(),
+            client,
+        }))
+    }
+}
+
+fn private_ip(ip: IpAddr) -> bool {
+    let v4 = |ip: Ipv4Addr| ip.is_private() || ip.is_loopback() || ip.is_link_local();
+    match ip {
+        IpAddr::V4(ip) => v4(ip),
+        IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or_else(
+            || ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+            v4,
+        ),
+    }
+}
+
+pub fn check_model_id(name: &str) -> Result<(), String> {
+    let Some(remote) = name.strip_prefix(PREFIX) else {
+        return check_model_name(name);
+    };
+    let Some((hash, name)) = remote.split_once(':') else {
+        return Err("Invalid model name".into());
+    };
+    if hash.len() != MODEL_ID_HASH_LEN || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid model name".into());
+    }
+    check_model_name(name)
+}
+
+pub fn model_name(id: &str) -> &str {
+    id.strip_prefix(PREFIX)
+        .and_then(|remote| remote.split_once(':'))
+        .map_or(id, |(_, name)| name)
+}
+
+pub fn is_remote(id: &str) -> bool {
+    id.starts_with(PREFIX)
+}
+
+pub struct Config {
+    address: Address,
+    only: bool,
+}
+
+impl Config {
+    pub fn read(settings: &Settings) -> Option<Self> {
+        let raw = settings.get(KEY)?.as_object()?;
+        let address = Address::parse(raw.get("address")?.as_str()?).ok()?;
+        if !address.private
+            && raw.get("approvedOrigin").and_then(JsonValue::as_str) != Some(address.origin())
+        {
+            return None;
+        }
+        Some(Self {
+            address,
+            only: raw.get("only").and_then(JsonValue::as_bool) == Some(true),
+        })
+    }
+
+    pub fn public(settings: &Settings) -> Value {
+        Self::read(settings).map_or(Value::Null, |config| json!({
+            "address": config.address.origin(), "only": config.only, "private": config.address.private
+        }))
+    }
+
+    pub fn includes_local(&self) -> bool {
+        !self.only
+    }
+}
+
+pub fn change(
+    value: &Value,
+    confirm: &impl Fn(&ConfirmPrompt) -> Confirmation,
+) -> Result<JsonValue, String> {
+    if value.is_null() {
+        return Ok(JsonValue::Null);
+    }
+    let fields = crate::settings::service::body_object(value)?;
+    crate::settings::service::only_keys(fields, &["address", "only"])?;
+    let input = fields
+        .get("address")
+        .and_then(Value::as_str)
+        .ok_or("Enter the Ollama address.")?;
+    let only = fields
+        .get("only")
+        .map(|v| crate::settings::service::boolean(v, "Use only the other machine"))
+        .transpose()?
+        .unwrap_or(false);
+    let address = Address::parse(input)?;
+    let approved = if address.private {
+        None
+    } else {
+        let message = format!(
+            "{} could be outside your home network. Ollama has no login. Chats sent to this server can include messages, attachments and tool results. HTTP sends them without encryption. Continue only if you trust this server and how it is reached.",
+            address.origin()
+        );
+        match confirm(&ConfirmPrompt {
+            title: "Use this Ollama address?".into(),
+            message,
+            confirm_label: "Use this address".into(),
+        }) {
+            Confirmation::Confirmed => Some(address.origin()),
+            Confirmation::Declined => return Err("Ollama address was not changed.".into()),
+            Confirmation::Unavailable(reason) => return Err(reason),
+        }
+    };
+    Ok(json!({ "address": address.origin(), "only": only, "approvedOrigin": approved }).into())
+}
+
+#[derive(Clone, Debug)]
+pub struct Destination {
+    client: OllamaClient,
+    pub origin: String,
+    pub remote: bool,
+}
+
+impl Destination {
+    pub fn local(client: &OllamaClient) -> Self {
+        Self {
+            client: client.clone(),
+            origin: format!("http://{}", client.addr()),
+            remote: false,
+        }
+    }
+
+    fn remote(address: &Address) -> Result<Self, String> {
+        Ok(Self {
+            client: address.client()?,
+            origin: address.origin().to_owned(),
+            remote: true,
+        })
+    }
+
+    pub fn client(&self) -> &OllamaClient {
+        &self.client
+    }
+
+    pub fn from_id(settings: &Settings, local: &OllamaClient, id: &str) -> Result<Self, String> {
+        check_model_id(id)?;
+        let config = Config::read(settings);
+        if is_remote(id) {
+            let config =
+                config.ok_or("Turn on Ollama on another computer and choose a model again.")?;
+            if config.address.model_id(model_name(id)) != id {
+                return Err(
+                    "This model belongs to a different Ollama address. Choose a model again."
+                        .into(),
+                );
+            }
+            Self::remote(&config.address)
+        } else if config.is_some_and(|c| !c.includes_local()) {
+            Err("Only the other Ollama machine is enabled. Choose one of its models or turn local models back on.".into())
+        } else {
+            Ok(Self::local(local))
+        }
+    }
+
+    pub fn details(&self, id: &str) -> Result<observatory_ollama::ModelDetails, String> {
+        self.client
+            .model_details(model_name(id))
+            .map_err(|e| e.message)
+    }
+}
+
+pub struct ListedModel {
+    pub info: ModelSummary,
+    pub id: String,
+    pub machine: String,
+    pub remote: bool,
+}
+
+pub struct Catalog {
+    pub models: Vec<ListedModel>,
+    pub reachable: bool,
+    pub version: Option<String>,
+    pub error: Option<String>,
+    pub remote_error: Option<String>,
+}
+
+pub fn catalog(settings: &Settings, local: &OllamaClient) -> Catalog {
+    let config = Config::read(settings);
+    let include_local = config.as_ref().is_none_or(Config::includes_local);
+    let mut result = Catalog {
+        models: Vec::new(),
+        reachable: false,
+        version: None,
+        error: None,
+        remote_error: None,
+    };
+    if include_local {
+        let local = local.clone().with_timeout(Duration::from_secs(4));
+        match local.version() {
+            Ok(version) => {
+                result.version = version;
+                result.reachable = true;
+                match local.list_models() {
+                    Ok(models) => {
+                        result
+                            .models
+                            .extend(models.into_iter().map(|info| ListedModel {
+                                id: info.name.clone(),
+                                info,
+                                machine: "This computer".to_owned(),
+                                remote: false,
+                            }))
+                    }
+                    Err(err) => result.error = Some(err.message),
+                }
+            }
+            Err(err) => result.error = Some(err.message),
+        }
+    }
+    if let Some(config) = config {
+        let remote = remote_catalog(&config);
+        match remote {
+            Ok(models) => {
+                result.reachable = true;
+                result.models.extend(models);
+            }
+            Err(err) => result.remote_error = Some(err),
+        }
+    }
+    result
+}
+
+pub fn remote_catalog(config: &Config) -> Result<Vec<ListedModel>, String> {
+    Destination::remote(&config.address)
+        .and_then(|destination| {
+            let client = destination.client.with_timeout(Duration::from_secs(5));
+            let models = client.list_models().map_err(|e| e.message)?;
+            Ok(models
+                .into_iter()
+                .filter(|model| check_model_name(&model.name).is_ok())
+                .map(|info| ListedModel {
+                    id: config.address.model_id(&info.name),
+                    info,
+                    machine: config.address.origin().to_owned(),
+                    remote: true,
+                })
+                .collect::<Vec<_>>())
+        })
+        .map_err(|err| {
+            format!(
+                "Ollama on {} could not list models. {err}",
+                config.address.origin()
+            )
+        })
+}
+
+pub fn default_model(settings: &Settings, local: &OllamaClient) -> Result<String, String> {
+    if !settings.model().is_empty() {
+        return Ok(settings.model().to_owned());
+    }
+    // Preserve the one-request local fallback, including older Ollama servers and test fixtures.
+    if Config::read(settings).is_none() {
+        return crate::settings::service::model_for_settings(settings, || local.list_models());
+    }
+    let result = catalog(settings, local);
+    result
+        .models
+        .into_iter()
+        .next()
+        .map(|model| model.id)
+        .ok_or_else(|| {
+            result
+                .remote_error
+                .or(result.error)
+                .unwrap_or_else(|| "Install a model first".into())
+        })
+}
+
+#[derive(Debug)]
+struct Transport {
+    address: Address,
+    client: Client,
+}
+
+impl SelfHostedTransport for Transport {
+    fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+    ) -> observatory_ollama::Result<Box<dyn Read + Send>> {
+        let method = Method::from_bytes(method.as_bytes())
+            .map_err(|_| OllamaError::new(ErrorKind::Protocol, "Invalid Ollama request method"))?;
+        let mut url = self.address.url.clone();
+        url.set_path(path);
+        let mut request = self
+            .client
+            .request(method, url)
+            .header("Accept", "application/json, application/x-ndjson");
+        if let Some(body) = body {
+            request = request
+                .header("Content-Type", "application/json")
+                .body(body.to_vec());
+        }
+        let (send, receive) = channel(2);
+        let worker = tauri::async_runtime::spawn(async move {
+            let send_response = async {
+                let mut response = request.send().await.map_err(connection_error)?;
+                // reqwest has removed HTTP transfer framing. Give the Ollama parser a
+                // close-delimited stream with the server's status and decoded body.
+                let head = format!(
+                    "HTTP/1.1 {} Remote Ollama\r\nConnection: close\r\n\r\n",
+                    response.status().as_u16()
+                );
+                if send.send(Ok(head.into_bytes())).await.is_err() {
+                    return Ok(());
+                }
+                while let Some(chunk) = response.chunk().await.map_err(connection_error)? {
+                    if !chunk.is_empty() && send.send(Ok(chunk.to_vec())).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(())
+            };
+            if let Err(err) = send_response.await {
+                let _ = send.send(Err(err)).await;
+            }
+        });
+        Ok(Box::new(ResponseReader {
+            receive,
+            worker,
+            buffer: Cursor::new(Vec::new()),
+        }))
+    }
+}
+
+fn connection_error(err: reqwest::Error) -> io::Error {
+    // Ollama's parser supplies the timeout message. Avoid echoing the URL or HTTP data
+    // from reqwest in generic connection failures.
+    if err.is_timeout() {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            "The other Ollama server took too long to respond",
+        )
+    } else {
+        io::Error::other(
+            "Could not reach the other Ollama server. Check its address and connection.",
+        )
+    }
+}
+
+struct ResponseReader {
+    receive: Receiver<io::Result<Vec<u8>>>,
+    worker: JoinHandle<()>,
+    buffer: Cursor<Vec<u8>>,
+}
+
+impl Read for ResponseReader {
+    fn read(&mut self, target: &mut [u8]) -> io::Result<usize> {
+        if target.is_empty() {
+            return Ok(0);
+        }
+        if self.buffer.position() == self.buffer.get_ref().len() as u64 {
+            match self.receive.try_recv() {
+                Ok(chunk) => self.buffer = Cursor::new(chunk?),
+                Err(_) if self.receive.is_closed() && self.receive.is_empty() => return Ok(0),
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(40));
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+            }
+        }
+        self.buffer.read(target)
+    }
+}
+
+impl Drop for ResponseReader {
+    fn drop(&mut self) {
+        self.worker.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{FakeOllama, json_reply};
+
+    #[test]
+    fn addresses_are_normalised_and_classified_before_approval() {
+        for address in [
+            "HTTP://127.0.0.1:11434/",
+            "http://localhost",
+            "http://169.254.0.1",
+            "http://192.168.1.2",
+            "http://[::1]",
+            "https://[fd00::1]",
+            "http://[::ffff:10.0.0.1]",
+        ] {
+            assert!(Address::parse(address).unwrap().private, "{address}");
+        }
+        assert_eq!(
+            Address::parse(" HTTPS://LOCALHOST:443/ ").unwrap().origin(),
+            "https://localhost"
+        );
+        for address in [
+            "http://100.64.0.1",
+            "https://example.com",
+            "http://172.32.0.1",
+            "http://[2001:db8::1]",
+        ] {
+            assert!(!Address::parse(address).unwrap().private, "{address}");
+            let value = json!({ "address": address });
+            assert!(change(&value, &|_| Confirmation::Declined).is_err());
+            let saved = change(&value, &|_| Confirmation::Confirmed).unwrap();
+            assert_eq!(
+                saved
+                    .as_object()
+                    .unwrap()
+                    .get("approvedOrigin")
+                    .and_then(JsonValue::as_str),
+                Some(address)
+            );
+        }
+        for address in [
+            "file:///tmp/a",
+            "http://@localhost",
+            "http://user@localhost",
+            "http://localhost/api",
+            "http://localhost?q=x",
+            "http:///localhost",
+            "http://localhost:0",
+            "http://local\r\nhost",
+            "http://local\\host",
+        ] {
+            assert!(Address::parse(address).is_err(), "{address}");
+        }
+    }
+
+    #[test]
+    fn a_remote_redirect_is_refused_without_contacting_its_target() {
+        let target = FakeOllama::start(|_, stream| json_reply(stream, 200, &json!({"models":[] })));
+        let origin = Address::parse(&format!("http://{}", target.addr))
+            .unwrap()
+            .origin()
+            .to_owned();
+        let redirect = FakeOllama::start(move |_, stream| {
+            use std::io::Write;
+            write!(stream, "HTTP/1.1 302 Found\r\nLocation: {origin}/api/tags\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let address = Address::parse(&format!("http://{}", redirect.addr)).unwrap();
+        let err = address.client().unwrap().list_models().unwrap_err();
+        assert!(err.message.contains("redirect"), "{}", err.message);
+        assert!(target.requests.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn duplicate_model_names_stay_on_the_selected_fake_server() {
+        let local = FakeOllama::start(|req, stream| {
+            assert_eq!(req.path, "/api/show");
+            json_reply(stream, 200, &crate::diag::fake_ollama::show_reply_with(&[]));
+        });
+        let remote = FakeOllama::start(|req, stream| {
+            assert_eq!(req.path, "/api/show");
+            assert_eq!(req.body["model"], "same:latest");
+            json_reply(
+                stream,
+                200,
+                &crate::diag::fake_ollama::show_reply_with(&["tools"]),
+            );
+        });
+        let client = OllamaClient::new(local.addr).unwrap();
+        let mut settings = Settings::default();
+        let address = Address::parse(&format!("http://{}", remote.addr)).unwrap();
+        let saved = change(&json!({"address": address.origin()}), &|_| {
+            panic!("private address prompted")
+        })
+        .unwrap();
+        settings.set(KEY, saved);
+        let remote_id = address.model_id("same:latest");
+        assert!(
+            Destination::from_id(&settings, &client, &remote_id)
+                .unwrap()
+                .details(&remote_id)
+                .unwrap()
+                .tools
+        );
+        assert!(
+            !Destination::from_id(&settings, &client, "same:latest")
+                .unwrap()
+                .details("same:latest")
+                .unwrap()
+                .tools
+        );
+        settings.set(KEY, JsonValue::Null);
+        assert!(Destination::from_id(&settings, &client, &remote_id).is_err());
+    }
+}

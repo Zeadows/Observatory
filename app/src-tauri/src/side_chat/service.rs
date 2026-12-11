@@ -20,9 +20,10 @@
 
 use crate::applog::Logger;
 use crate::chat::service::{
-    MAX_MESSAGE_CHARS, check_model_name, check_text, extra_stats_object, js_len, stats_object,
+    MAX_MESSAGE_CHARS, check_text, extra_stats_object, js_len, stats_object,
 };
-use crate::settings::service::{Setup, model_for_settings, resolve_setup};
+use crate::remote_ollama::{Destination, default_model};
+use crate::settings::service::{Setup, resolve_setup};
 use observatory_chats::{ChatStore, JsonValue, SettingsStore, is_valid_chat_id, now_iso};
 use observatory_ollama::{
     CancelToken, ChatEvent, ChatRequestInput, ErrorKind, FinishReason, HistoryMessage,
@@ -62,7 +63,7 @@ pub struct SideChatService {
     chats: ChatStore,
     settings: Arc<SettingsStore>,
     /// D21: the side chat talks to the model only through the provider, like the main chat.
-    provider: Arc<dyn InferenceProvider>,
+    client: OllamaClient,
     config: StreamConfig,
     running: Mutex<Option<CancelToken>>,
     tally: Mutex<BTreeMap<String, SideTally>>,
@@ -206,13 +207,11 @@ impl SideChatService {
         client: OllamaClient,
         config: StreamConfig,
     ) -> Result<Self, String> {
-        let provider: Arc<dyn InferenceProvider> =
-            Arc::new(OllamaProvider::new(client).map_err(|e| e.message)?);
         Ok(Self {
             game: std::sync::OnceLock::new(),
             chats: ChatStore::open(data_dir).map_err(|e| e.to_string())?,
             settings,
-            provider,
+            client,
             config,
             running: Mutex::new(None),
             tally: Mutex::default(),
@@ -250,10 +249,13 @@ impl SideChatService {
 
     fn resolve(&self) -> Result<Setup, String> {
         let settings = self.settings.get().map_err(|e| e.to_string())?;
-        let model = model_for_settings(&settings, || self.provider.list_models())?;
-        check_model_name(&model)?;
-        let details = self.provider.model_details(&model).map_err(|e| e.message)?;
-        Ok(resolve_setup(&settings, details))
+        let model = default_model(&settings, &self.client)?;
+        let destination = Destination::from_id(&settings, &self.client, &model)?;
+        let mut details = destination.details(&model)?;
+        details.name = model;
+        let mut setup = resolve_setup(&settings, details);
+        setup.destination = Some(destination);
+        Ok(setup)
     }
 
     /// Checks the question, builds the request and starts the reply on its own thread. Returns
@@ -272,9 +274,12 @@ impl SideChatService {
         // S5: the same effective context as the main chat (num_ctx, the model's own, what is
         // loaded, else Ollama's 4096; never the trained length). LOCAL assumed 8192 when the
         // model set nothing, which could be twice what Ollama really gives it.
-        let limit = self
-            .provider
-            .context_limits(&setup.details, &setup.options)
+        let provider =
+            OllamaProvider::new(setup.destination().client().clone()).map_err(|e| e.message)?;
+        let mut wire_details = setup.details.clone();
+        wire_details.name = setup.wire_model().to_owned();
+        let limit = provider
+            .context_limits(&wire_details, &setup.options)
             .effective;
         let mut background = Vec::new();
         let mut main_total = 0;
@@ -325,8 +330,8 @@ impl SideChatService {
             .copied()
             .collect::<Vec<_>>()
             .join("\n\n");
-        let request = self.provider.build_request(&ChatRequestInput {
-            model: setup.details.name.clone(),
+        let request = provider.build_request(&ChatRequestInput {
+            model: setup.wire_model().to_owned(),
             history,
             system_prompt: Some(system_prompt),
             think: setup.think,
@@ -347,6 +352,7 @@ impl SideChatService {
         let start = json!({
             "type": "start",
             "model": setup.details.name,
+            "destination": setup.destination().origin,
             "sawMainChat": saw_main,
         });
         sink(start.clone());
@@ -373,16 +379,18 @@ impl SideChatService {
         let mut content = String::new();
         let mut thinking = String::new();
         let inference = self.game.get().map(|game| game.inference());
-        let outcome = self
-            .provider
-            .chat_stream(request, cancel, &self.config, &mut |event| {
-                match &event {
-                    ChatEvent::TextDelta { text } => content.push_str(text),
-                    ChatEvent::ReasoningDelta { text } => thinking.push_str(text),
-                    _ => {}
-                }
-                sink(serde_json::to_value(&event).unwrap_or(Value::Null));
-            });
+        let outcome =
+            setup
+                .destination()
+                .client()
+                .stream_chat(request, cancel, &self.config, &mut |event| {
+                    match &event {
+                        ChatEvent::TextDelta { text } => content.push_str(text),
+                        ChatEvent::ReasoningDelta { text } => thinking.push_str(text),
+                        _ => {}
+                    }
+                    sink(serde_json::to_value(&event).unwrap_or(Value::Null));
+                });
         drop(inference);
         let model = setup.details.name.clone();
         let s = &outcome.stats;

@@ -484,8 +484,7 @@ impl OllamaClient {
         cancel: &CancelToken,
         config: &StreamConfig,
     ) -> Result<Conn> {
-        let mut conn = Conn::send(
-            self.addr,
+        let mut conn = self.connect(
             "POST",
             "/api/chat",
             Some(body),

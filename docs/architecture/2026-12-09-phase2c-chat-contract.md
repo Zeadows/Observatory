@@ -1802,3 +1802,49 @@ keeps its curated suggestions and the option to paste a model name whose size is
 when Ollama reports it. When the owner confirms a download, Ollama contacts the selected
 registry and its download hosts. Cancelling closes the pull stream. Retrying asks Ollama
 for the same tag and can reuse partial data, subject to Ollama and the free-space check.
+
+## Stage S14 — shell, Monitor, Game mode and another Ollama machine
+
+- **Library** uses the existing Skills commands. Knowledge and Characters have coming-later
+  placeholders. General Settings links to Library. **Labs** is experimental and gives Arena,
+  Bench and Workflows their own visibility toggles. Interface can hide Labs from the sidebar,
+  Go menu, routing and command palette. Beginner hides it. Standard restores defaults.
+- The top bar's File, Edit, View, Go and Help menus use existing chat, settings and update
+  actions. F10 focuses the menu. Arrow keys move between menus and items, Enter activates,
+  and Escape closes. Ctrl+, opens Settings. Ctrl+=, Ctrl+- and Ctrl+0 change or reset text size.
+- Monitor labels GPU temperature in °C and board power in watts from the first NVIDIA GPU's
+  existing read-only sampler. Hardware or drivers that omit fields are shown as unavailable.
+  For a local reply, What was sent estimates board energy by integrating the power samples
+  over the reply. The board reading includes other activity. A gap or missing data makes the
+  estimate unavailable. An optional price per kWh is applied at the rate saved for that reply.
+- Windows Game mode checks for a borderless foreground window covering a monitor, or a
+  reported GPU engine at or above 75% in another process. It excludes Observatory's windows
+  and its renderer and skips Ollama process names in GPU activity. It can detect full-screen
+  apps when Windows GPU Engine counters are unavailable. Linux reports unavailable.
+  Chat work pauses between model requests, tool steps and automatic checks, and resumes when
+  activity clears. Stop remains available. Side Chat and the local model test refuse new work
+  while active. Optional unload waits for Observatory's in-flight model calls to finish and
+  unloads only from the local Ollama service. The app never kills a game or cancels an agent
+  reply because of game activity.
+- **Ollama on another computer** is off by default. A saved HTTP/HTTPS origin enables that
+  machine alongside this computer or by itself for picking models and running Chat and Side
+  Chat. The Models catalog labels each machine. Local downloads, model tests, deletions and
+  hardware-fit estimates remain local. The same model tag on two machines has a distinct
+  selection ID for each target. An unavailable or replaced remote selection is never routed
+  to a different host. In-flight replies use the address they were set up with.
+- An origin has no credentials, path, query or fragment. Private IPv4, private IPv6, loopback,
+  link-local and pinned localhost addresses qualify without a warning dialog. Other IPs and
+  hostnames require native confirmation for the exact origin. Restore also requires native
+  confirmation to bring in a different origin. Requests use the existing Rust HTTP client
+  with certificate validation for HTTPS, bounded connections and reads, no system proxies and
+  no redirects. The webview gets no HTTP permission or CSP exception. A selected server can
+  receive prompts, chat history, attachments, tool results and summarisation requests. Ollama
+  has no login and HTTP does not encrypt them. Hosted cloud models are still filtered.
+
+| Existing command | S14 additions |
+|---|---|
+| `settings_get` / `settings_save` | `interface.showLabs`, `labArena`, `labBench`, `labWorkflows` (default true, partial merge). `gameMode`, `gameModeUnload` default true. `energyCostPerKwh` is null (off) or a number from 0 to 10,000. `remoteOllama` is null (off) or `{address, only}` on save, with a derived `private` flag on read. An invalid address or declined confirmation leaves settings unchanged. |
+| `telemetry_snapshot` / `telemetry` event | Existing `gpu.temperature_c` and `gpu.power_watts` now have dedicated labels. `game_mode` is `unavailable`, `off`, `ready`, `active`, `unloaded` or `unload_failed`. The main window also gets transitions via the `game-mode` event. |
+| `chat_send` / edit / retry | An agent may emit `{type: "game_pause", paused: bool}`. The stored reply adds `request.destination` (the Ollama origin) and `request.gpuEnergy` (`{wattHours, cost}`, null fields when unavailable or unset). Old records still open. |
+| `chat_models`, `models_installed`, `models_details` | Selected server IDs work with existing commands. Remote model entries carry a display name and a machine, and partial failures are reported alongside the available entries. |
+| `side_chat_send`, `chat_summarise` | Side Chat's start event and the summary preview carry `destination` for transparency. |

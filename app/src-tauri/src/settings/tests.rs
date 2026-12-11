@@ -52,6 +52,18 @@ fn err(r: Result<Value, String>) -> String {
 }
 
 #[test]
+fn electricity_price_can_be_saved_and_reset() {
+    let dir = TempDir::new();
+    let svc = service("127.0.0.1:9".parse().unwrap(), &dir);
+    let saved = svc.save(&json!({"energyCostPerKwh": 0.35})).unwrap();
+    assert_eq!(saved["energyCostPerKwh"], 0.35);
+    assert!(svc.save(&json!({"energyCostPerKwh": -1})).is_err());
+    assert_eq!(svc.get().unwrap()["energyCostPerKwh"], 0.35);
+    let reset = svc.save(&json!({"energyCostPerKwh": null})).unwrap();
+    assert!(reset["energyCostPerKwh"].is_null());
+}
+
+#[test]
 fn defaults_are_locals() {
     let fake = fake();
     let dir = TempDir::new();
@@ -61,7 +73,11 @@ fn defaults_are_locals() {
     assert_eq!(s["theme"], "system");
     assert_eq!(s["showReasoning"], false);
     assert_eq!(s["perModel"], json!({}));
-    assert_eq!(s.as_object().unwrap().len(), 29);
+    assert_eq!(s.as_object().unwrap().len(), 33);
+    assert_eq!(s["energyCostPerKwh"], Value::Null);
+    assert_eq!(s["gameMode"], true);
+    assert_eq!(s["gameModeUnload"], true);
+    assert_eq!(s["remoteOllama"], Value::Null);
     assert_eq!(s["effort"], "medium");
     assert_eq!(s["chatEffort"], json!({}));
     assert_eq!(s["transcriptDetail"], "normal");
@@ -83,7 +99,8 @@ fn defaults_are_locals() {
             // S12b
             "fontFamily": "default", "lineSpacing": "default", "sidebarSide": "left", "sidebarStart": "remember",
             "statusChip": "right", "stripPlace": "top", "motion": "system", "chipAttach": true, "chipThinking": true,
-            "chipContext": true, "chipModel": true, "chipSideChat": true})
+            "chipContext": true, "chipModel": true, "chipSideChat": true,
+            "showLabs": true, "labArena": true, "labBench": true, "labWorkflows": true})
     );
     assert_eq!(
         switches(&s["localAi"]),
@@ -259,7 +276,8 @@ fn interface_choices_and_ask_before_lookup_are_checked_and_merged() {
             // S12b
             "fontFamily": "default", "lineSpacing": "default", "sidebarSide": "left", "sidebarStart": "remember",
             "statusChip": "right", "stripPlace": "top", "motion": "system", "chipAttach": true, "chipThinking": true,
-            "chipContext": true, "chipModel": true, "chipSideChat": true})
+            "chipContext": true, "chipModel": true, "chipSideChat": true,
+            "showLabs": true, "labArena": true, "labBench": true, "labWorkflows": true})
     );
     for (body, message) in [
         (
