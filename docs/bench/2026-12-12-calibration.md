@@ -140,3 +140,41 @@ The documented full plan (612 attempts) would take well over a day at this pace.
   That answers whether High's larger effort helps, with paired statistics.
 - Tool and project: one more Medium repetition only if 5e changes touch them.
 - Re-run the same set after each 5e change, as the regression check.
+
+## Independent review (added the same day)
+
+An independent review of the code and every capture (gpt-6.3-astra; full notes kept privately)
+corrected and extended this report. Two of its claims were re-checked by the lead: the starter
+guidance tells the model "You cannot run code in this app" while Coding offers `run_command`,
+and a changed tool list broke cache reuse in 68 of 75 follow-ups (3 of 545 when unchanged).
+
+Corrections:
+- **"Seven false success claims" is unreliable.** The saved answer accumulates and is clipped
+  to 4,000 characters, so 13 of 24 failures lack the full last response. The clearest false
+  "all pass" claims are a07 and rust-ocr-numbers. SGF Parsing reported its failures, and a02
+  passed the tests but broke the reproduce-first rule.
+- **Step ceiling:** 17 of 24 failures actually stopped at the cap (the 18–20 call count was a
+  proxy), and only one of them set `budget_hit`.
+- **Two passes edited protected tests.** rust-word-count removed `#[ignore]` attributes, and
+  javascript-rational-numbers added and then removed a test. The grader restores the originals,
+  but it does not fail the task.
+
+New findings for 5e, in its order:
+1. The harness's own test detection misses flat pytest layouts and Rust's ignored tests, so
+   its checks often run the wrong tests or none.
+2. The final status should follow the latest real check, not the model's prose.
+3. 58 whole-file rewrites with no run in between cost about 13 minutes, all in failed tasks.
+4. Command mistakes overlap with refusals.
+5. Changing the tool list near the end breaks Ollama's cache.
+6. The starter guidance contradicts Coding mode.
+7. The step budget needs a reserve kept for a check and one repair.
+8. Nothing tests an empty-folder project with a real build.
+9. The model's own words are dropped between tool rounds.
+10. Error messages need clearer structure.
+11. Thinking is spent on refusals.
+12. A silent stop needs one continuation.
+13. Old edit arguments dominate context: 883k characters, against 381k for read results.
+14. Sampling settings by mode. Ollama 0.40.21 does forward penalties (source-checked), so the
+    1.5 presence penalty is really applied.
+15. Retrieval cost on small, explicit tasks.
+16. Bench fields need separating: score, compliance, stop reason and claims.
