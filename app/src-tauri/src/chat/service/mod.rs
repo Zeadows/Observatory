@@ -271,7 +271,7 @@ pub struct ChatService {
     /// How long a lookup waits for an answer before it counts as denied.
     ask_timeout: std::time::Duration,
     #[cfg(test)]
-    bench_workspace: Option<std::path::PathBuf>,
+    bench_workspace: Option<(std::path::PathBuf, crate::bench::Approvals)>,
     /// The permission engine (S2b): every tool call is decided here, right before it runs.
     permissions: Arc<PermissionEngine>,
     /// H2: the model's file changes, kept so each can be undone (`<data>/checkpoints`).
@@ -389,8 +389,12 @@ impl ChatService {
     }
 
     #[cfg(test)]
-    pub fn with_bench_workspace(mut self, path: std::path::PathBuf) -> Self {
-        self.bench_workspace = Some(path);
+    pub(crate) fn with_bench_workspace(
+        mut self,
+        path: std::path::PathBuf,
+        approvals: crate::bench::Approvals,
+    ) -> Self {
+        self.bench_workspace = Some((path, approvals));
         self
     }
 

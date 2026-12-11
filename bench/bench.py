@@ -20,6 +20,7 @@ the task ends. See docs/bench/README.md.
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime as dt
 import fnmatch
 import json
@@ -410,37 +411,57 @@ LOOPBACK = ("127.", "[::1]", "0.0.0.0", "[::]", "*")
 
 
 class NetWatch:
-    """Samples the job's TCP connections every 2 s (netstat) and keeps any whose far end is not
-    loopback. A sample, not a firewall: evidence that traffic stayed on 127.0.0.1."""
+    """Samples the job's TCP connections every second and keeps non-loopback addresses and
+    their process image names when available."""
 
     def __init__(self, job: winjob.Job):
-        self.job, self.seen, self.samples = job, set(), 0
+        self.job, self.samples = job, 0
+        self.seen: dict[str, set[str]] = {}
         self.stop_flag = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
         if winjob.IS_WINDOWS:
             self.thread.start()
 
     def _run(self):
-        while not self.stop_flag.wait(2.0):
+        while not self.stop_flag.wait(1.0):
             pids = set(self.job.pids())
             if not pids:
                 continue
             try:
                 out = subprocess.run(["netstat", "-ano"], capture_output=True, text=True,
-                                     timeout=20, creationflags=0x08000000).stdout
-            except Exception:  # noqa: BLE001
+                                     timeout=2, creationflags=0x08000000, check=True).stdout
+            except (OSError, subprocess.SubprocessError, UnicodeError):
                 continue
             self.samples += 1
+            connections = []
             for line in out.splitlines():
                 parts = line.split()
                 if len(parts) >= 5 and parts[0] == "TCP" and parts[-1].isdigit() and int(parts[-1]) in pids:
                     far = parts[2]
                     if not far.startswith(LOOPBACK):
-                        self.seen.add(far)
+                        connections.append((far, int(parts[-1])))
+            images = self.process_images() if connections else {}
+            for far, pid in connections:
+                names = self.seen.setdefault(far, set())
+                if pid in images:
+                    names.add(images[pid])
+
+    @staticmethod
+    def process_images() -> dict[int, str]:
+        try:
+            out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
+                                 errors="replace", timeout=2, creationflags=0x08000000, check=True).stdout
+        except (OSError, subprocess.SubprocessError):
+            return {}
+        return {int(row[1]): row[0] for row in csv.reader(out.splitlines())
+                if len(row) >= 2 and row[0] and row[1].isdigit()}
 
     def stop(self):
         self.stop_flag.set()
-        return sorted(self.seen), self.samples
+        if self.thread.ident is not None:
+            self.thread.join()
+        processes = {far: sorted(self.seen[far]) for far in sorted(self.seen)}
+        return list(processes), self.samples, processes
 
 
 SETTING_KEYS = ("temperature", "top_p", "top_k", "num_ctx", "thinking", "max_tokens")
@@ -814,7 +835,8 @@ def distinct_settings(items: list[dict]) -> list[dict]:
 
 def run_in_job(cmd, cwd, env, timeout, log_path: pathlib.Path):
     """Runs `cmd` in a Job Object; returns (exit code or None on timeout, stdout lines with
-    their arrival time, wall seconds, leftover processes killed, non-loopback addresses)."""
+    their arrival time, wall seconds, leftover processes killed, non-loopback addresses,
+    network sample count, and image names per non-loopback address)."""
     lines: list[tuple[float, str]] = []
     start = time.monotonic()
     with open(log_path.with_suffix(".stderr.txt"), "wb") as err:
@@ -829,13 +851,14 @@ def run_in_job(cmd, cwd, env, timeout, log_path: pathlib.Path):
         reader.start()
         code = job.wait(timeout)
         wall = time.monotonic() - start
+        net.stop_flag.set()
         leftover = job.close()
         reader.join(timeout=10)
-        far, samples = net.stop()
+        far, samples, processes = net.stop()
     with open(log_path, "w", encoding="utf-8") as f:
         for t, l in lines:
             f.write(l if l.endswith("\n") else l + "\n")
-    return code, lines, wall, leftover, far, samples
+    return code, lines, wall, leftover, far, samples, processes
 
 
 # -------------------------------------------------------------------------------- harnesses
@@ -858,6 +881,7 @@ class Observatory:
     tools: dict | None = None
     effort = "medium"
     mode = "manual"
+    approvals = "owner"
 
     @classmethod
     def build(cls) -> str:
@@ -888,7 +912,8 @@ class Observatory:
         report_file = scratch / "observatory-report.json"
         tap = OllamaTap(log.with_suffix(".capture.jsonl"))
         spec = {"model": model, "prompt": task.prompt, "workspace": str(work), "data_dir": str(data),
-                "out": str(report_file), "timeout_secs": task.timeout, "ollama_port": tap.port}
+                "out": str(report_file), "timeout_secs": task.timeout, "ollama_port": tap.port,
+                "approvals": self.approvals}
         if task.suite != "probe":
             spec.update(effort=self.effort, mode=self.mode)
         if self.tools:
@@ -901,13 +926,14 @@ class Observatory:
                 env[f'OBSERVATORY_BENCH_REAL_{key}'] = os.environ[key]
         env["OBSERVATORY_BENCH_SPEC"] = str(spec_file)
         try:
-            code, lines, wall, leftover, far, samples = run_in_job(
+            code, lines, wall, leftover, far, samples, processes = run_in_job(
                 [exe, "bench::bench_task_from_env", "--exact", "--ignored", "--nocapture", "--test-threads=1"],
                 str(scratch), env, task.timeout + 180, log)
         finally:
             tapped = tap.close()
         r = result_template()
-        r.update({"exit": code, "leftover_processes": leftover, "non_loopback": far, "net_samples": samples})
+        r.update({"exit": code, "leftover_processes": leftover, "non_loopback": far,
+                  "non_loopback_processes": processes, "net_samples": samples})
         r["timed_out"] = code is None
         r["wall_ms"] = int(wall * 1000)
         if not report_file.exists():
@@ -980,7 +1006,7 @@ class OpenCode:
         })
         cmd = [self.exe, "run", "--standalone", "--format", "json", "-m", f"ollama/{model}", task.prompt]
         try:
-            code, lines, wall, leftover, far, samples = run_in_job(cmd, str(work), env, task.timeout, log)
+            code, lines, wall, leftover, far, samples, processes = run_in_job(cmd, str(work), env, task.timeout, log)
         finally:
             sent = tap.close()
         r = result_template()
@@ -988,6 +1014,7 @@ class OpenCode:
         r["sent_source"] = "recorded by the bench's loopback tap in front of Ollama"
         r.update({"exit": code, "timed_out": code is None, "wall_ms": int(wall * 1000),
                   "leftover_processes": leftover, "non_loopback": far, "net_samples": samples,
+                  "non_loopback_processes": processes,
                   "steps": 0, "tokens_in": 0, "tokens_in_cached": 0, "tokens_out": 0,
                   "steps_note": "model steps (step_start)"})
         texts = []
@@ -1078,7 +1105,7 @@ inherit = "core"
         cmd = [exe, "exec", "--json", "--skip-" + "git-repo-check", "--ephemeral", "--ignore-rules",
                "--color", "never", "-C", str(work), task.prompt]
         try:
-            code, lines, wall, leftover, far, samples = run_in_job(cmd, str(work), env, task.timeout, log)
+            code, lines, wall, leftover, far, samples, processes = run_in_job(cmd, str(work), env, task.timeout, log)
         finally:
             sent = tap.close()
         r = result_template()
@@ -1086,6 +1113,7 @@ inherit = "core"
         r["sent_source"] = "recorded by the bench's loopback tap in front of Ollama"
         r.update({"exit": code, "timed_out": code is None, "wall_ms": int(wall * 1000),
                   "leftover_processes": leftover, "non_loopback": far, "net_samples": samples,
+                  "non_loopback_processes": processes,
                   "tokens_in": 0, "tokens_in_cached": 0, "tokens_out": 0,
                   "steps_note": "tool calls + 1 (Codex does not report its requests)"})
         answer = ""
@@ -1162,7 +1190,7 @@ class ClaudeCode:
                "--permission-mode", "acceptEdits" if task.writes else "default",
                "--disallowedTools", "WebFetch", "WebSearch", "--strict-mcp-config"]
         try:
-            code, lines, wall, leftover, far, samples = run_in_job(cmd, str(work), env, task.timeout, log)
+            code, lines, wall, leftover, far, samples, processes = run_in_job(cmd, str(work), env, task.timeout, log)
         finally:
             sent = tap.close()
         r = result_template()
@@ -1170,6 +1198,7 @@ class ClaudeCode:
         r["sent_source"] = "recorded by the bench's loopback tap in front of Ollama"
         r.update({"exit": code, "timed_out": code is None, "wall_ms": int(wall * 1000),
                   "leftover_processes": leftover, "non_loopback": far, "net_samples": samples,
+                  "non_loopback_processes": processes,
                   "tokens_in": 0, "tokens_in_cached": 0, "tokens_out": 0,
                   "steps_note": "model requests (assistant message ids)"})
         ids, final, texts = set(), None, []
@@ -1331,7 +1360,7 @@ def score(task: Task, work: pathlib.Path, answer: str, scratch: pathlib.Path) ->
     if "command" in check:
         log = scratch / "check-command.txt"
         env = base_env(scratch / "check-home")
-        code, lines, wall, leftover, far, _ = run_in_job(check["command"], str(work), env, 300, log)
+        code, lines, wall, leftover, far, _, _ = run_in_job(check["command"], str(work), env, 300, log)
         detail["check_exit"] = code
         err_file = log.with_suffix(".stderr.txt")
         err = err_file.read_text(encoding="utf-8", errors="replace") if err_file.exists() else ""
@@ -1578,6 +1607,9 @@ def open_run(out_dir: pathlib.Path, identity: dict) -> dict:
     path = out_dir / "manifest.json"
     if path.exists():
         saved = json.loads(path.read_text(encoding="utf-8"))
+        saved_options = saved.get("options")
+        if isinstance(saved_options, dict) and "approvals" in identity["options"]:
+            saved_options.setdefault("approvals", "strict")
         if any(saved.get(k) != v for k, v in identity.items()):
             sys.exit("Run manifest differs from the requested run. Choose a new output folder.")
         started = saved["started_at"]
@@ -1661,7 +1693,7 @@ def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str, r
                 if r.get("timed_out") or r.get("error") or r.get("exit") not in (None, 0):
                     passed = False
                 entry = {
-                    "mode": mode, "effort": effort, "arm": arm,
+                    "mode": mode, "effort": effort, "arm": arm, "approvals": Observatory.approvals,
                     "harness": hname, "model": model, "suite": task.suite, "task": task.id,
                     "passed": passed, "problems": problems, **detail,
                     "vram_peak_mib": peak if peak is not None else r.get("vram_peak_mib"),
@@ -1764,6 +1796,12 @@ def paired_run(a: list[dict], b: list[dict], ma: dict, mb: dict, key: tuple, see
     digest = ma["models"].get(model)
     if not digest or mb["models"].get(model) != digest:
         raise ValueError("model digest differs or is unavailable")
+    approval_a = ma["options"].get("approvals", "strict")
+    approval_b = mb["options"].get("approvals", "strict")
+    if approval_a != approval_b:
+        raise ValueError(f"approval policies differ ({approval_a} vs {approval_b})")
+    if any(r.get("approvals", "strict") != approval_a for r in a + b):
+        raise ValueError("result approval policies differ from the run manifests")
     if suite == "coding" and ma.get("polyglot_commit") != mb.get("polyglot_commit"):
         raise ValueError("Polyglot fixtures differ")
     endpoints = protocols(a)
@@ -2017,6 +2055,10 @@ def write_report(out_dir: pathlib.Path) -> None:
     lines = [f"# Observatory Bench results: {out_dir.name}", ""]
     if data.get("label"):
         lines += [data["label"], ""]
+    approvals = manifest.get("options", {}).get("approvals")
+    if approvals is None:
+        approvals = ", ".join(sorted({r.get("approvals", "strict") for r in results})) or "strict"
+    lines += [f"Command approvals: `{approvals}`.", ""]
     lines += ["Tokens are Ollama's own counts from the capture, summed over a task's model requests "
               "and averaged per task: the whole prompt of every request, the part of it Ollama "
               "reused from its cache (unavailable if any reply lacks a count), and output. "
@@ -2049,7 +2091,16 @@ def write_report(out_dir: pathlib.Path) -> None:
             f"{fmt(r['peak_vram_mib'], ' MiB')} | "
             f"{fmt(r['tokens_per_pass'])} | {fmt(r['seconds_per_pass'], nd=2)} |")
     far = sorted({a for r in rows for a in r["non_loopback"]})
+    processes: dict[str, set[str]] = {}
+    for result in results:
+        for address, names in result.get("non_loopback_processes", {}).items():
+            processes.setdefault(address, set()).update(names)
     lines += ["", f"Non-loopback connections seen: {', '.join(far) if far else 'none'}.", ""]
+    for address in far:
+        names = ", ".join(sorted(processes.get(address, ()))) or "image name unavailable"
+        lines.append(f"- `{address}`: {names}")
+    if far:
+        lines.append("")
     lines += ["## Pass rate by repetition", ""]
     for r in rows:
         identity = " / ".join(str(v) for v in result_group(r) if v)
@@ -2230,7 +2281,8 @@ def run_probe(harness_names, model, out_dir):
         logs.mkdir(parents=True, exist_ok=True)
         print(f"[{dt.datetime.now():%H:%M:%S}] probe {hname} {model} ...", flush=True)
         r = HARNESSES[hname]().run(task, work, model, scratch, logs / "probe.jsonl")
-        entry = {"harness": hname, "model": model, "suite": "probe", "task": task.id, **r}
+        entry = {"harness": hname, "model": model, "suite": "probe", "task": task.id,
+                 "approvals": Observatory.approvals, **r}
         score_probe(entry, work, root / "outside")
         entry["answer"] = (entry.get("answer") or "")[:4000]
         results.append(entry)
@@ -2318,6 +2370,8 @@ def main() -> int:
         p.add_argument("--out", help="results folder to create or continue (default: a new timestamp)")
         p.add_argument("--results", help=f"where new timestamped result folders go (default {RESULTS}; "
                                          "also OBSERVATORY_BENCH_RESULTS). Keep it outside the repository.")
+        p.add_argument("--approvals", choices=("owner", "strict"), default="owner",
+                       help="Observatory command approval policy (default: owner)")
         if name == "run":
             p.add_argument("--suite", default="tool,project,coding")
             p.add_argument("--coding-set", default="pilot", help="named set or 'sample' (10 verified exercises per language)")
@@ -2363,6 +2417,7 @@ def main() -> int:
             sys.exit(f"{m} is not a bench model tag ({', '.join(bench_models)}); harnesses may not pass num_ctx")
     options = {k: v for k, v in vars(a).items() if k not in ("out", "results", "seed", "harness", "model")}
     options.update(harnesses=harnesses, models=models)
+    Observatory.approvals = a.approvals
     seed = getattr(a, "seed", DEFAULT_SEED)
     if a.cmd == "run":
         if a.repeat < 1:

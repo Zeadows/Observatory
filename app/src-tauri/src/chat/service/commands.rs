@@ -92,13 +92,18 @@ impl ChatService {
             };
             command = plan.details();
             verdict = decide(Some(&plan)).0;
+            // Owner mode answers asks in the bench runner. Still check commands the engine
+            // would launch without asking.
             #[cfg(test)]
-            if let Some(root) = &self.bench_workspace
+            if let Some((root, approvals)) = &self.bench_workspace
                 && verdict.decision != Decision::Deny
+                && (*approvals == crate::bench::Approvals::Strict
+                    || verdict.decision == Decision::Allow)
                 && verdict.rule != "safeGit"
                 && !crate::bench::command_inside(
                     &json!({"scope": {"kind": "command"}, "args": &command}),
                     root,
+                    *approvals,
                 )
             {
                 verdict.decision = Decision::Deny;
