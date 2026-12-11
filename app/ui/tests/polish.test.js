@@ -46,7 +46,7 @@ test('the size formatter never shows "1024 KiB" and never a zero for missing dat
 test('every page formats sizes the same way (no decimal GB or MB left)', () => {
   const dir = fileURLToPath(new URL('../js/', import.meta.url));
   const files = ['chat/chatfmt.js', 'chat/attachfmt.js', 'chat/toolfmt.js', 'settings/prefs.js', 'settings/datafmt.js',
-    'settings/usage.js', 'settings/data.js'];
+    'settings/usage.js'];
   for (const f of files) {
     const src = readFileSync(`${dir}${f}`, 'utf8');
     assert.doesNotMatch(src, /\/\s*1e[369]\b/, `${f} divides by a decimal unit`);

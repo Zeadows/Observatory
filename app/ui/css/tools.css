@@ -284,40 +284,18 @@
 .usage-kv-value { text-align: right; }
 .usage-kv .set-help { margin: var(--s1) 0 0; font-size: var(--t-xs); }
 
-/* ---- Settings: Data (import report) ---- */
-.import-report { display: grid; gap: var(--s4); }
+/* ---- Settings: Data (the restore report) ---- */
 .import-headline { margin: 0; font: 600 var(--t-lg) var(--font-display); }
-.import-headline.has-damage { color: var(--warn); }
-.import-report > .set-help { margin: -8px 0 0; }
-.import-part { display: grid; gap: var(--s2); padding-top: var(--s3); border-top: 1px solid var(--border); }
-.import-part-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px var(--s3); }
-.import-part-title { margin: 0; font: 600 var(--t-md) var(--font); }
-.import-part-summary { color: var(--text-2); font-size: var(--t-sm); }
 .import-files summary { cursor: pointer; color: var(--text-2); font-size: var(--t-sm); }
 .import-files summary:hover { color: var(--text); }
-.import-file-list, .import-settings { list-style: none; margin: var(--s2) 0 0; padding: 0; display: grid; gap: 1px; max-height: 320px; overflow-y: auto; scrollbar-width: thin; }
-.import-file { display: grid; grid-template-columns: 92px minmax(0, 1fr) minmax(0, 1.2fr); align-items: baseline; gap: var(--s3); padding: 4px 0; font-size: var(--t-xs);
-  border-bottom: 1px solid var(--border); }
-.import-file-name { font-family: var(--font-mono); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.import-file-reason { color: var(--muted); overflow-wrap: anywhere; }
-.import-badge { justify-self: start; padding: 0 7px; border-radius: 999px; font-size: 11px; line-height: 18px; white-space: nowrap; background: var(--surface-3); color: var(--text-2); }
-.import-badge.is-imported { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
-.import-badge.is-damaged { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
-.import-settings { max-height: none; gap: 0; }
+.import-settings { list-style: none; margin: var(--s2) 0 0; padding: 0; display: grid; gap: 0; scrollbar-width: thin; }
 .import-setting { display: grid; gap: 1px; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: var(--t-sm); }
 .import-setting-top { display: flex; justify-content: space-between; gap: var(--s3); }
 .import-setting-label { font-weight: 500; overflow-wrap: anywhere; }
 .import-setting-action { color: var(--text-2); white-space: nowrap; }
-.import-setting.is-import .import-setting-action, .import-setting.is-use-local .import-setting-action { color: var(--ok); }
-.import-setting.is-conflict .import-setting-label::after { content: "conflict"; margin-left: 8px; padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 400;
-  color: var(--warn); background: color-mix(in srgb, var(--warn) 15%, transparent); }
-.import-setting.is-skip .import-setting-action { color: var(--warn); }
-.import-setting-detail { color: var(--muted); font-size: var(--t-xs); overflow-wrap: anywhere; }
-@media (max-width: 700px) { .import-file { grid-template-columns: 84px minmax(0, 1fr); } .import-file-reason { grid-column: 2; } }
+.import-setting.is-import .import-setting-action { color: var(--ok); }
 
-/* ---- Settings: Data (S3: smart import, back up and restore, trash) ---- */
-.import-badge.is-appended { background: color-mix(in srgb, var(--ok) 10%, transparent); color: var(--ok); }
-.import-badge.is-copy { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--text); }
+/* ---- Settings: Data (S3: back up and restore, trash) ---- */
 .backup-pending { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2) var(--s3); }
 .backup-pending[hidden] { display: none; }
 .backup-pending .set-note { flex: 1 1 320px; margin: 0; }

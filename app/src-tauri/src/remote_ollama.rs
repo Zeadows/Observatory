@@ -497,13 +497,19 @@ fn default_model(
     local: &OllamaClient,
     cancel: &CancelToken,
 ) -> Result<String, String> {
-    if !settings.model().is_empty() {
-        return Ok(settings.model().to_owned());
-    }
+    let saved = settings.model();
+    // With only the other computer in use, this computer's Ollama is not asked anything.
     if Config::read(settings).is_some_and(|config| !config.includes_local()) {
-        return Err("Choose a model for the other Ollama machine in Settings first.".into());
+        if saved.is_empty() {
+            return Err("Choose a model for the other Ollama machine in Settings first.".into());
+        }
+        return Ok(saved.to_owned());
     }
-    crate::settings::service::model_for_settings(settings, || local.list_models_cancellable(cancel))
+    crate::settings::service::model_for_settings(
+        settings,
+        || local.list_models_cancellable(cancel),
+        |name| local.model_details_cancellable(name, cancel),
+    )
 }
 
 pub fn resolve_model(

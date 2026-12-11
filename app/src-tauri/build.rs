@@ -73,12 +73,8 @@ const COMMANDS: &[&str] = &[
     "side_chat_stop",
     "preview_create",
     "usage_get",
-    "import_pick_folder",
-    "import_preview",
-    "import_run",
     "open_folder",
     // S3: import cancel, backup, restore and the trash (folders are picked in Rust)
-    "import_cancel",
     "backup_status",
     "backup_create",
     "restore_check",
@@ -137,6 +133,9 @@ const COMMANDS: &[&str] = &[
     "monitor_window_status",
     "monitor_window_set_on_top",
     "monitor_window_reset",
+    // Polish C: unsaved text holds a close of the main window.
+    "close_guard_set",
+    "close_guard_close",
 ];
 
 /// Copies the page (`app/ui`) into `gen/ui`, leaving out `app/ui/tests`, so the tests and their

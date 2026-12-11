@@ -37,6 +37,7 @@ mod applog;
 mod bench;
 mod bridge_util;
 mod chat;
+mod close_guard;
 mod data;
 mod dev;
 mod diag;
@@ -231,17 +232,13 @@ fn main() {
             uploads::bridge::upload_text,
             uploads::bridge::upload_image,
             uploads::bridge::upload_delete,
-            // 2d-5: side chat, HTML preview, Usage, import from LOCAL.
+            // 2d-5: side chat, HTML preview, Usage.
             side_chat::bridge::side_chat_send,
             side_chat::bridge::side_chat_stop,
             preview::bridge::preview_create,
             data::bridge::usage_get,
-            data::bridge::import_pick_folder,
-            data::bridge::import_preview,
-            data::bridge::import_run,
             data::bridge::open_folder,
             // S3: import cancel, backup, restore and the trash.
-            data::bridge::import_cancel,
             data::bridge::backup_status,
             data::bridge::backup_create,
             data::bridge::restore_check,
@@ -297,9 +294,14 @@ fn main() {
             monitor_window::bridge::monitor_window_status,
             monitor_window::bridge::monitor_window_set_on_top,
             monitor_window::bridge::monitor_window_reset,
+            // Polish C: unsaved text holds a close of the main window.
+            close_guard::close_guard_set,
+            close_guard::close_guard_close,
         ])
+        .manage(close_guard::CloseGuard::default())
         .register_uri_scheme_protocol(preview::bridge::scheme(), preview::bridge::protocol)
         .on_window_event(|window, event| {
+            close_guard::on_window_event(window, event);
             if matches!(
                 event,
                 WindowEvent::Resized(_) | WindowEvent::Focused(_) | WindowEvent::Moved(_)

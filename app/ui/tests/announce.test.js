@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAnnouncer, announce, POLITE_GAP_MS, ASSERTIVE_GAP_MS, REPEAT_MS, MAX_QUEUE } from '../js/announce.js';
-import { createTurnAnnouncements, askAnnouncement, progressMilestone } from '../js/announcefmt.js';
+import { createTurnAnnouncements, askAnnouncement } from '../js/announcefmt.js';
 import { newTurn, applyEvent } from '../js/chat/stream.js';
 import { plainError, cleanErrorText, aliasPaths, failedTo, errorDetails, INTERNAL_ERROR } from '../js/errorfmt.js';
 import { errorText } from '../js/chat/chatfmt.js';
@@ -138,17 +138,8 @@ test('a reply in a chat that is not on screen names the chat and skips "started"
     [['polite', 'Reply in “Rust ownership” finished.']]);
 });
 
-test('ask cards and import progress have plain announcements; progress only at milestones', () => {
+test('ask cards have a plain announcement', () => {
   assert.match(askAnnouncement('Read a file'), /asking to look something up \(Read a file\)\. Allow or deny/);
-  const marks = new Set();
-  const said = [];
-  for (let done = 0; done <= 40; done++) {
-    const m = progressMilestone({ phase: 'chats', done, total: 40 });
-    if (!marks.has(m.mark)) { marks.add(m.mark); said.push(m.text); }
-  }
-  assert.deepEqual(said, ['Chats: 0 of 40 done.', 'Chats: 10 of 40 done.', 'Chats: 20 of 40 done.', 'Chats: 30 of 40 done.', 'Chats: 40 of 40 done.']);
-  assert.equal(progressMilestone({ phase: 'backup' }).text, 'Backing up your data before the import.');
-  assert.equal(progressMilestone(null), null);
 });
 
 test('error text: Rust debug, os error codes, stack and panic lines never reach the page', () => {

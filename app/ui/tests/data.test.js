@@ -1,10 +1,9 @@
 // Run: node --test "app/ui/tests/*.test.js"  (Node built-ins only)
-// Settings > Usage and Settings > Data, DOM-free parts (settings/datafmt.js).
+// Settings > Usage, DOM-free parts (settings/datafmt.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  durationText, folderText, measuredText, modelRows, reportHeadline, partSummary, partFiles,
-  settingsSummary, settingsRows, hasWork, ACTION_TEXT, ACTION_DONE,
+  durationText, folderText, measuredText, modelRows,
 } from '../js/settings/datafmt.js';
 
 test('long durations read as seconds, minutes or hours', () => {
@@ -46,58 +45,4 @@ test('model rows show totals and say what was not counted', () => {
   const clean = Object.fromEntries(modelRows({ model: 'm', replies: 1, counted: 1, chats: 1, prompt_tokens: 1, output_tokens: 1, eval_ms: 0, total_ms: 0, tokens_per_sec: null }));
   assert.equal(clean['Not counted'], undefined);
   assert.equal(clean['Average speed'], '–');
-});
-
-const part = (over = {}) => ({
-  folder: 'X:\\local\\chats', found: true, error: null, imported: [], existing: [], damaged: [], ignored: [], ...over,
-});
-const report = (over = {}) => ({
-  source: 'X:\\local',
-  dry_run: true,
-  winner: 'observatory',
-  chats: part({ imported: ['a.json', 'b.json'], existing: ['c.json'], damaged: [{ file: 'd.json', reason: 'not valid JSON' }] }),
-  uploads: part({ folder: 'X:\\local\\uploads', imported: ['u1'], unsent: ['u2'], ignored: ['notes.txt'], bytes: 1000 }),
-  settings: { file: 'X:\\local\\settings.json', found: true, error: null, written: false, changes: [
-    { key: 'theme', label: 'Theme', action: 'import', detail: 'LOCAL: dark · here: system' },
-    { key: 'model', label: 'Default model', action: 'keep', detail: 'LOCAL: a · here: b' },
-    { key: 'showReasoning', label: 'Show reasoning', action: 'same', detail: 'LOCAL: on · here: on' },
-  ] },
-  totals: { imported: 4, existing: 1, damaged: 1 },
-  ...over,
-});
-
-test('the report headline and part lines count what happened', () => {
-  assert.equal(reportHeadline(report()), '4 would be imported · 1 already here · 1 damaged');
-  assert.equal(reportHeadline(report({ dry_run: false, totals: { imported: 0, existing: 5, damaged: 0 } })), '0 imported · 5 already here');
-  assert.equal(partSummary(report().chats, 'chats'), '2 chats · 1 already here · 1 damaged');
-  assert.equal(partSummary(report().uploads, 'uploads'), '1 file · 0 already here · 1 never sent · 1 other item ignored');
-  assert.equal(partSummary(part({ found: false }), 'chats'), 'None found (no chats folder)');
-  assert.equal(partSummary(part({ error: 'could not be listed' }), 'uploads'), "Couldn't be read: could not be listed");
-});
-
-test('every file is listed with what happened to it', () => {
-  const files = partFiles(report().chats, true);
-  assert.deepEqual(files.map((f) => [f.file, f.status]), [['a.json', 'imported'], ['b.json', 'imported'], ['c.json', 'existing'], ['d.json', 'damaged']]);
-  assert.equal(files[0].reason, 'Will be copied');
-  assert.equal(partFiles(report().chats, false)[0].reason, 'Copied');
-  assert.equal(files[3].reason, 'Not copied: not valid JSON');
-  const up = partFiles(report().uploads, true);
-  assert.deepEqual(up.map((f) => f.status), ['imported', 'unsent', 'ignored']);
-  assert.deepEqual(partFiles(part({ found: false }), true), []);
-});
-
-test('settings rows name each key, what happens and both values; conflicts are marked', () => {
-  const r = report();
-  assert.equal(settingsSummary(r.settings, true), '1 setting to change · 1 conflict · 1 already the same');
-  const rows = settingsRows(r.settings, true);
-  assert.deepEqual(rows.map((x) => [x.label, x.text, x.conflict]), [
-    ['Theme', ACTION_TEXT.import, false],
-    ['Default model', ACTION_TEXT.keep, true],
-    ['Show reasoning', ACTION_TEXT.same, false],
-  ]);
-  assert.equal(settingsRows(r.settings, false)[0].text, ACTION_DONE.import);
-  assert.equal(settingsSummary({ found: false, changes: [] }, true), 'None found (no settings.json)');
-  assert.equal(settingsSummary({ found: true, error: 'damaged: not valid JSON', changes: [] }, true), 'settings.json damaged: not valid JSON');
-  assert.equal(hasWork(r), true);
-  assert.equal(hasWork(report({ totals: { imported: 0, existing: 3, damaged: 0 } })), false);
 });

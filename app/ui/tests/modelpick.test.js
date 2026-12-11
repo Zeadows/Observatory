@@ -55,3 +55,13 @@ test('the preview bundles the picker modules before the files that use them', ()
     assert.ok(at(first) >= 0 && at(first) < at(then), `${first} before ${then}`);
   }
 });
+
+test('Settings lists and the default-model fallbacks use the picker’s embedding check', async () => {
+  const { readFileSync } = await import('node:fs');
+  const read = (f) => readFileSync(new URL(`../js/${f}`, import.meta.url), 'utf8');
+  const settings = read('pages/settings.js');
+  assert.ok(settings.includes("import { embeddingOnly } from '../chat/modelpick.js';"));
+  assert.ok(settings.includes('models.models.map((m) => m.name).filter((name) => !isEmbedding(name))'));
+  assert.ok(read('pages/models.js').includes('!embeddingOnly(cards.get(name)?.detail)'),
+    'the delete message names a model that can chat');
+});

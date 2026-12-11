@@ -19,14 +19,14 @@ The app is built with Tauri 2: a Rust core and a plain JavaScript page with no b
 - **Chat** with local models. You can attach files (PDFs are read with pdf.js), use skills and
   a read-only Developer mode that looks things up in folders you allow, and open a side chat.
   Previews of HTML replies are sandboxed. "What was sent" shows the exact request behind any
-  reply. Chats can be pinned, searched (Ctrl+F, Ctrl+Shift+F), exported as Markdown or JSON,
-  and imported from LOCAL. They are stored in LOCAL's file format.
+  reply. Chats can be pinned, searched (Ctrl+F, Ctrl+Shift+F) and exported as Markdown or JSON.
+  They are stored as one JSON file each.
 - **Monitor** shows CPU, memory, GPU and VRAM over 1, 5 or 15 minutes, lists loaded models and shows GPU temperature and power
   when the driver reports them. Reply details include an estimate of board energy.
 - **Library** manages skills and standing instructions. **Labs** is optional and previews
   experimental features.
 - **Settings** has these tabs: General, Model, Generation, Appearance, Profiles, Interface, Developer, Usage
-  (disk space and per-model totals) and Data (import and delete).
+  (disk space and per-model totals) and Data (back up, restore, trash and delete).
 - **Ctrl+K** opens a command palette with every page, action and chat.
 
 Planned areas are listed on the Roadmap page. They never appear as working navigation.

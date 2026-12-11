@@ -56,6 +56,7 @@
 //   'light' / 'dark'   the saved theme (default: system)
 //   'smodel' / 'sgen' / 'sui'   open the Model, Generation or Interface tab (default: General)
 //   'prompt'   custom instructions already saved
+//   'unsaved'  type new instructions without saving ('leave' then opens Chat: it asks first)
 //   'changed'  qwen3:8b has temperature 0.5 and num_ctx 16384 saved (changed dots, context warning)
 //
 // 2d-5 (side chat, HTML preview, Usage, Data):
@@ -64,8 +65,6 @@
 //   'htmlprev'  the newest chat's reply has an HTML block; with 'open', press its Preview button
 //   'susage' / 'sdata'   open the Usage or Data tab
 //   'nochats'   with 'susage': nothing saved yet (empty states)
-//   'dryrun'    with 'sdata': press "Check first"
-//   'imported'  with 'sdata': check, then import (the confirmation is accepted)
 // Skills and Developer mode (2d-3/4; shapes from the 2d-3/4 section of the contract):
 //   'sskills' / 'sdev'  open the Skills or Developer tab
 //   'dev'      Developer mode on with two allowed folders (the bar above the message box)
@@ -88,13 +87,12 @@
 //   'large' / 'compact' / 'ctrlenter' / 'nohint'   Interface: text size large, compact density,
 //              Ctrl+Enter sends, the key hint is off
 //   'deleteall'  with 'sdata': open "Delete all chats" and type DELETE ALL
-// S3 (backup, restore, trash, smart import; shapes from the "Stage S3" section of the contract):
+// S3 (backup, restore, trash; shapes from the "Stage S3" section of the contract):
 //   'backedup'    with 'sdata': press "Back up now…" (the folder dialog answers at once)
 //   'restorechk'  with 'sdata': press "Restore from backup…" (the report of what would change)
 //   'restorebad'  with 'restorechk': the backup is refused (a checksum does not match)
 //   'pending'     a restore is staged for the next start (the banner and Cancel restore)
 //   'trashempty'  the trash is empty (by default it holds two chats, one with 2 days left)
-//   'cancelled'   with 'imported': the import report of a cancelled run
 //   'shortcuts'  open the palette, pick "Keyboard shortcuts"
 //   'unload'   on the Monitor: press Unload on the first loaded model (the confirmation)
 // S10 (Monitor while chatting, model facts on Generation):
@@ -537,7 +535,7 @@
       if (!['energyCostPerKwh', 'gameMode', 'gameModeUnload', 'remoteOllama', 'theme', 'systemPrompt', 'showReasoning', 'transcriptDetail', 'effort', 'model', 'mode', 'maxLookups', 'commandLimits', 'workspaceEmbeddingModel', 'workspaceCodeCheck', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates', 'appearance'].includes(k)) return reject(`Unknown field: ${k}`);
       if (k === 'localAi' && v?.allowUnsigned === true) return reject('Allowing an unsigned Ollama lets Observatory start a program it can’t confirm is Ollama’s, so it needs your confirmation: use the switch in Settings › General › Local AI.');
       if ((k === 'modelsFolder' || k === 'localDataFolder') && typeof v === 'string' && v.trim() && !/^[A-Za-z]:\\/.test(v.trim())) {
-        return reject(k === 'modelsFolder' ? 'Use a full folder path, such as D:\\Ollama\\models' : 'Use a full folder path, such as C:\\Users\\me\\LOCAL\\data');
+        return reject(k === 'modelsFolder' ? 'Use a full folder path, such as D:\\Ollama\\models' : 'Use a full folder path, such as C:\\Users\\me\\data');
       }
       if (k === 'interface') settings.interface = { ...settings.interface, ...v };
       else if (k === 'workspaceCodeCheck') settings.workspaceCodeCheck = v ?? { mode: 'automatic' };
@@ -1028,8 +1026,8 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     const inventory = MODE !== 'offline' && !remoteOnly;
     return {
       hardware: {
-        processor: 'Sample processor', ramBytes: 32 * GiB,
-        gpu: { name: noGpu ? null : 'Sample GPU', count: noGpu ? 0 : 1, bytes: noGpu ? null : 12 * GiB,
+        processor: 'Sample processor', ramBytes: Math.round(31.9 * GiB), // the telemetry sample's figures
+        gpu: { name: noGpu ? null : 'Sample GPU', count: noGpu ? 0 : 1, bytes: noGpu ? null : 10 * GiB,
           state: noGpu ? 'absent' : 'ok', source: 'nvidia-smi' },
       },
       ramSource: 'Windows', version: inventory ? '0.12.3' : null, owner: inventory ? 'outside' : null,
@@ -1228,6 +1226,8 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         return s;
       }
       case 'settings_save': return saveSettings(a.changes);
+      case 'close_guard_set': return null;
+      case 'close_guard_close': return null;
       case 'settings_save_model': return saveModel(a.prefs ?? {});
       case 'models_details': {
         const name = a.name.startsWith(REMOTE_MODEL) ? a.name.slice(REMOTE_MODEL.length) : a.name;
@@ -1574,7 +1574,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     }
   }
 
-  // ---- 2d-5: side chat, preview, usage, import --------------------------------------------
+  // ---- 2d-5: side chat, preview, usage ----------------------------------------------------
   const SIDE_ANSWER = 'A **borrow** lends a value without moving it: `&s` reads, `&mut s` changes. '
     + 'In your main chat, `t = s` *moved* the string, so `s` was gone; `t = &s` would have kept both usable.';
   let sideRun = null;
@@ -1662,47 +1662,10 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         if (a.confirm !== 'EMPTY TRASH') return reject('Confirmation text missing');
         const n = trash.length; trash.length = 0; return { deleted: n };
       }
-      case 'import_cancel': return false;
       default: return undefined;
     }
   }
 
-  const importReport = (dry) => {
-    const ids = ['3f2a9c1d0b7e4a5f6c8d9e01', '5b8e7d6c4a3f2e1d0c9b8a72', '8c1d2e3f4a5b6c7d8e9f0a13', 'a1b2c3d4e5f6a7b8c9d0e1f2', 'c9d8e7f6a5b4c3d2e1f0a9b8'];
-    const up = ['7e3a1c9b2d4f6e8a0b1c3d5e', '9a8b7c6d5e4f3a2b1c0d9e8f'];
-    const S = 'C:\\Users\\me\\LOCAL\\data';
-    const settings = [
-      { key: 'systemPrompt', label: 'Custom instructions', action: 'import', detail: 'LOCAL: 214 characters · here: none' },
-      { key: 'theme', label: 'Theme', action: 'keep', detail: 'LOCAL: dark · here: light' },
-      { key: 'model', label: 'Default model', action: 'same', detail: 'LOCAL: qwen3:8b · here: qwen3:8b' },
-      { key: 'showReasoning', label: 'Show reasoning', action: 'import', detail: 'LOCAL: on · here: off' },
-      { key: 'perModel', label: 'Settings for qwen3:8b', action: 'import', detail: 'LOCAL: thinking on, 2 options · here: not set' },
-      { key: 'perModel', label: 'Settings for gemma3:12b', action: 'skip', detail: 'LOCAL: num_ctx 900000 is not a value this app accepts' },
-    ];
-    const cancelled = !dry && has('cancelled');
-    const f = (i) => `${ids[i]}.json`;
-    const chats = {
-      folder: `${S}\\chats`, found: true, error: null,
-      new: [{ file: f(0), title: 'Rust ownership, simply' }, { file: f(1), title: 'Weekly plan' }],
-      identical: [{ file: f(4), title: 'GPU drivers', reason: 'Already here: the same messages' }],
-      appended: cancelled ? [] : [{ file: f(2), title: 'Garden layout ideas', messages: 3, into: ids[2], copy: false }],
-      copies: cancelled ? [] : [{ file: f(3), title: 'Recipe scaling', as: 'Recipe scaling (from LOCAL)', id: dry ? null : 'd0d0d0d0d0d0d0d0d0d0d0d0' }],
-      damaged: [{ file: 'b0b0b0b0b0b0b0b0b0b0b0b0.json', reason: 'not valid JSON (line 1, column 1)' }], ignored: ['notes.txt'],
-      notDone: cancelled ? 2 : 0,
-    };
-    chats.imported = [...chats.new, ...chats.appended, ...chats.copies].map((c) => c.file);
-    chats.existing = chats.identical.map((c) => c.file);
-    return {
-      source: S, dry_run: dry, winner: 'observatory', cancelled, backup: dry ? null : 'pre-import-20261209-143205',
-      chats,
-      uploads: { folder: `${S}\\uploads`, found: true, error: null, imported: up, existing: [], copies: cancelled ? [] : [{ id: up[1], as: 'e1e1e1e1e1e1e1e1e1e1e1e1' }],
-        unsent: ['1c2d3e4f5a6b7c8d9e0f1a2b'], damaged: [], ignored: [], bytes: 2_840_000 },
-      settings: cancelled
-        ? { file: `${S}\\settings.json`, found: true, error: null, changes: settings, written: false, skipped: 'The import was cancelled before the settings.' }
-        : { file: `${S}\\settings.json`, found: true, error: null, changes: settings, written: !dry },
-      totals: { imported: chats.imported.length + up.length + (cancelled ? 0 : 1) + (cancelled ? 0 : 3), existing: 1, damaged: 1 },
-    };
-  };
   async function tools(cmd, a) {
     switch (cmd) {
       case 'side_chat_send': {
@@ -1734,14 +1697,6 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         // Stand-in for the core's http://preview.localhost/<id>: the same sanitised page.
         return { id: 'f'.repeat(32), url: `data:text/html;charset=utf-8,${encodeURIComponent(a.html)}` };
       case 'usage_get': return usageData();
-      case 'import_pick_folder': return 'C:\\Apps\\LOCAL\\data';
-      case 'import_preview': return importReport(true);
-      case 'import_run': {
-        const total = 9;
-        a.onEvent?.onmessage?.({ type: 'progress', phase: 'backup', done: 0, total: 1 });
-        for (let i = 1; i <= 6; i += 1) a.onEvent?.onmessage?.({ type: 'progress', phase: 'chats', done: i, total });
-        return importReport(false);
-      }
       default: {
         const s = await safety(cmd, a);
         return s === undefined ? null : s;
@@ -1838,24 +1793,6 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       const press = (tries = 60) => (btn() ? btn().click() : tries > 0 && later(10, () => press(tries - 1)));
       later(60, () => press());
     }
-    if (has('sdata') && (has('dryrun') || has('imported'))) {
-      const go = (tries = 60) => {
-        const b = [...document.querySelectorAll('#settings-panel-data .btn')].find((x) => x.textContent.startsWith('Check'));
-        if (!b || b.disabled) return tries > 0 && later(10, () => go(tries - 1));
-        b.click();
-        if (has('imported')) {
-          later(10, () => {
-            document.querySelector('#settings-panel-data .btn-primary')?.click();
-            later(10, () => {
-              document.querySelector('dialog[open] .btn-primary')?.click();
-              later(15, () => { const d = document.querySelector('#settings-panel-data .import-files'); if (d) d.open = true; });
-            });
-          });
-        }
-        return true;
-      };
-      later(30, () => go());
-    }
     if (has('open') && has('tools') && has('sent')) {
       const eye = () => document.querySelector('.msg-assistant .icon-btn[aria-label="What was sent"]');
       const openSent = (tries = 60) => (eye() ? eye().click() : tries > 0 && later(5, () => openSent(tries - 1)));
@@ -1876,6 +1813,15 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         summary.click();
         if (has('fitapplied')) later(500, () => whenThere('[data-fit-action="apply-all"]', (b) => b.click()));
         if (has('fitdetails')) later(900, () => document.querySelectorAll('.models-pc-fit details').forEach((d) => { d.open = true; }));
+      }));
+    }
+    // Polish C: type into Custom instructions without saving; 'leave' then opens Chat, so the
+    // page asks first.
+    if (has('unsaved')) {
+      later(300, () => whenThere('.set-textarea[aria-label="Custom instructions"]', (box) => {
+        box.value = 'Answer in British English. Keep replies short.';
+        box.dispatchEvent(new Event('input'));
+        if (has('leave')) later(200, () => document.querySelector('.side-link[data-route="chat"]')?.click());
       }));
     }
     if (has('dev') && has('browse')) {
@@ -1986,7 +1932,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     ? { state: 'unavailable', reason: 'nvidia-smi was not found. GPU telemetry needs an NVIDIA driver.', name: null, count: 0, source: 'nvidia-smi · NVML query loop (1 s)' }
     : { state: 'running', reason: null, name: 'Example graphics card', count: 1, utilization_percent: 64, memory_used_bytes: 7420 * MIB,
         memory_total_bytes: 10240 * MIB, temperature_c: 66.2, power_watts: 241.7, source: 'nvidia-smi · NVML query loop (1 s)' };
-  const sample = () => ({ game_mode: FLAGS.includes('game') ? 'active' : 'ready', game_trigger: FLAGS.includes('game') ? { program: 'game.exe', reason: 'full_screen' } : null, cpu_percent: 23.4, memory_used_bytes: 16.2 * GIB, memory_total_bytes: 31.9 * GIB, age_ms: 120,
+  const sample = () => ({ game_mode: FLAGS.includes('game') ? 'active' : 'ready', game_trigger: FLAGS.includes('game') ? { program: 'game.exe', reason: 'full_screen' } : null, cpu_percent: 23.4, memory_used_bytes: 16.2 * GIB, memory_total_bytes: Math.round(31.9 * GIB), age_ms: 120,
     cpu_source: 'sysinfo 0.37 · Windows PDH (100 − % Idle Time)', memory_source: 'sysinfo 0.37 · GlobalMemoryStatusEx (total − available)', gpu });
   const history = (w) => ({ window_secs: w,
     cpu: pts(w, (a) => 18 + 8 * Math.sin(a / 40) + 10 * noise(a) + (a > 300 && a < 306 ? 55 : 0)),

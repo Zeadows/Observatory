@@ -351,35 +351,17 @@ fn damaged_chats_are_listed_with_the_reason_and_moved_aside_on_request() {
 }
 
 #[test]
-fn an_upload_cut_short_never_blocks_a_reimport_and_its_file_is_moved_aside() {
+fn a_data_file_without_a_description_is_moved_aside() {
     let tmp = TempDir::new("orphan");
-    let source = TempDir::new("orphansrc");
     let id = "0123456789abcdef01234567";
     let meta = format!(
         "{{\n  \"version\": 1,\n  \"id\": \"{id}\",\n  \"name\": \"a.txt\",\n  \"kind\": \"text\",\n  \"format\": \"text\",\n  \"mime\": \"text/plain\",\n  \"size\": 5,\n  \"text\": \"hello\",\n  \"truncated\": false,\n  \"pages\": null,\n  \"width\": null,\n  \"height\": null,\n  \"createdAt\": \"2026-01-01T00:00:00.000Z\",\n  \"chatId\": \"aaaaaaaaaaaaaaaaaaaaaaaa\"\n}}"
     );
-    fs::write(source.path().join(format!("{id}.json")), &meta).unwrap();
-    fs::write(source.path().join(format!("{id}.txt")), "hello").unwrap();
 
     let uploads = UploadStore::open(tmp.path()).unwrap();
-    // An earlier import died between the data file and its description: the process is gone,
-    // so nothing removed the data file, and the description's rename never happened.
-    fs::write(uploads.dir().join(format!("{id}.txt")), "hel").unwrap();
-    fs::write(uploads.dir().join(format!("{id}.json.0badf00d.tmp")), "{").unwrap();
-    sweep_temp_files(uploads.dir(), Duration::ZERO);
-    assert!(!uploads.dir().join(format!("{id}.json")).exists());
-    // The next import completes it instead of calling it "already here".
-    let report = uploads.import_from(source.path()).unwrap();
-    assert_eq!(report.imported, vec![id.to_owned()], "{report:?}");
-    assert_eq!(
-        fs::read_to_string(uploads.dir().join(format!("{id}.json"))).unwrap(),
-        meta
-    );
-    assert_eq!(
-        fs::read_to_string(uploads.dir().join(format!("{id}.txt"))).unwrap(),
-        "hello",
-        "the half-written data file was replaced by the whole one"
-    );
+    // A whole upload: its data file and its description.
+    fs::write(uploads.dir().join(format!("{id}.json")), &meta).unwrap();
+    fs::write(uploads.dir().join(format!("{id}.txt")), "hello").unwrap();
 
     // A data file with no description at start-up is moved aside, not deleted.
     let lone = "1123456789abcdef01234567";
@@ -396,7 +378,7 @@ fn an_upload_cut_short_never_blocks_a_reimport_and_its_file_is_moved_aside() {
         fs::read(uploads.dir().join("orphans").join(format!("{lone}.png"))).unwrap(),
         b"png"
     );
-    // The imported upload (it has its description) stays where it is.
+    // The whole upload (it has its description) stays where it is.
     assert!(uploads.dir().join(format!("{id}.txt")).exists());
     assert!(uploads.get(id).unwrap().is_some());
 }
@@ -460,13 +442,4 @@ fn a_save_that_would_pass_the_read_limit_is_refused_and_the_file_is_unchanged() 
     assert!(store.get(&id).unwrap().is_some());
     assert!(store.list().unwrap().iter().any(|s| s.id == id));
     store.set_pinned(&id, true).unwrap();
-
-    // An import never writes a file this build could not read back.
-    let big = vec![b' '; (MAX_CHAT_FILE_BYTES + 1) as usize];
-    let other = format!("{:024x}", 7);
-    assert!(matches!(
-        store.insert_new(&other, &big),
-        Err(ChatError::TooLarge { .. })
-    ));
-    assert!(store.raw_bytes(&other).unwrap().is_none());
 }

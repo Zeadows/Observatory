@@ -5,6 +5,19 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+**Polish C**
+- Removed "Import from LOCAL" (Settings › Data). LOCAL was an earlier app, the import was
+  redundant and nobody used it, so it is not coming back. Chats imported before stay as they
+  are, and Observatory reads no LOCAL folder.
+- Custom instructions show "Unsaved changes", and leaving Settings, closing the window or
+  restarting for an update asks whether to save or discard them.
+- The model picker and Fit to this PC give the same verdict for a model.
+- The server preset in Fit to this PC reads Active, Not active or Suggested instead of looking
+  like switches.
+- Embedding-only models are no longer offered in the Settings model lists or used by the side
+  chat.
+- The Unload message says when an answering model really unloads.
+
 **Polish A (fixes from using 0.5.0)**
 - Game mode no longer mistakes Observatory's own replies for a game: Ollama's
   `llama-server.exe`, the desktop and Windows' own programs never count. It waits about 10 s

@@ -50,7 +50,7 @@ never know about the app or each other's callers. The repository root is a virtu
 
 Each area is one folder under `app/src-tauri/src/`: `chat`, `side_chat`, `settings`,
 `skills`, `dev` (Developer mode lookups and their path policy), `preview` (sandboxed HTML
-preview), `uploads`, `data` (usage, import, backup, restore, trash, manifest), `diag`
+preview), `uploads`, `data` (usage, backup, restore, trash, manifest), `diag`
 (app info, log export, self-test), `telemetry`, `permissions`, `lifecycle`. Each has a thin
 `bridge.rs` (the commands) and the logic beside it, tested on its own. Commands run their work
 off the main thread through [`bridge_util.rs`](../app/src-tauri/src/bridge_util.rs), which

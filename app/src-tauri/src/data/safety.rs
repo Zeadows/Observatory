@@ -25,10 +25,6 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// The automatic backup before an import.
-pub const PRE_IMPORT_PREFIX: &str = "pre-import";
-const KEEP_PRE_IMPORT: usize = 5;
-
 /// Every store the backup copies from, shared with the services that write them.
 #[derive(Clone)]
 pub struct Stores {
@@ -235,14 +231,6 @@ impl Safety {
             ],
         );
         Ok(serde_json::to_value(written).unwrap_or(Value::Null))
-    }
-
-    /// The automatic backup before an import, in the backups folder. Returns its folder name.
-    pub fn backup_before_import(&self) -> Result<backup::Written, String> {
-        let name = format!("{PRE_IMPORT_PREFIX}-{}", backup::stamp_now());
-        let written = self.write_backup(&self.paths.backups, &name, PRE_IMPORT_PREFIX)?;
-        backup::prune(&self.paths.backups, PRE_IMPORT_PREFIX, KEEP_PRE_IMPORT);
-        Ok(written)
     }
 
     /// "Restore from backup…": the owner picks a backup folder; it is checked completely and

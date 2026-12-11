@@ -47,7 +47,7 @@ export const AREAS = [
   },
   {
     id: 'settings', title: 'Settings', status: 'experimental', phase: 2,
-    summary: 'Custom instructions, reasoning, the default model, thinking and generation per model, loaded models, the theme, skills, Developer mode, usage and importing from LOCAL.',
+    summary: 'Custom instructions, reasoning, the default model, thinking and generation per model, loaded models, the theme, skills, Developer mode, usage, and backups of your data.',
     icon: ['M12 9a3 3 0 1 1 0 6a3 3 0 1 1 0-6z', 'M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1'],
   },
 ];

@@ -5,7 +5,7 @@
 //! in memory since the app started. Observatory differs on purpose:
 //! - CPU, memory and GPU live on the Monitor page already, so they are not repeated here.
 //! - Token and time totals come from the `stats` saved with each reply in the chat files, so
-//!   they cover every saved chat (also chats imported from LOCAL), not just this session. Side
+//!   they cover every saved chat (also chats that were once imported), not just this session. Side
 //!   chat replies are never saved; they are counted in memory since the app started and shown
 //!   apart (see `side_chat/service.rs`).
 //! - The models folder is Ollama's default (`<home>\.ollama\models`) unless the owner names
@@ -250,7 +250,7 @@ pub fn read_replies(chats_dir: &Path) -> Replies {
 /// Why a typed network folder is refused (review 07 G4).
 pub const NETWORK_FOLDER: &str = "Network folders can’t be used here: Windows would connect to that computer and sign in to it. Use a folder on this PC.";
 
-/// A folder path typed by the owner (the Usage models folder and the LOCAL import folder):
+/// A folder path typed by the owner (the Usage models folder and the old import folder setting):
 /// absolute, not too long, no NUL, and on this PC. `example` is shown when the path is not a
 /// full one.
 ///

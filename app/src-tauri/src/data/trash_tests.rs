@@ -128,15 +128,12 @@ fn a_restore_never_overwrites_a_chat_or_file_that_came_back_meanwhile() {
     s.trash.move_chat(&s.chats, &s.uploads, &id).unwrap();
     let entry = s.trash.list()[0].id.clone();
 
-    // A chat with the same id came back (from a backup or an import).
-    assert!(
-        s.chats
-            .insert_new(
-                &id,
-                crate::data::s3_fixture::chat_text(&id, "Came back", &[]).as_bytes()
-            )
-            .unwrap()
-    );
+    // A chat with the same id came back (from a backup).
+    std::fs::write(
+        s.chats.dir().join(format!("{id}.json")),
+        crate::data::s3_fixture::chat_text(&id, "Came back", &[]),
+    )
+    .unwrap();
     let here = s.chats.raw_bytes(&id).unwrap().unwrap();
     assert_eq!(
         s.trash.restore(&s.chats, &s.uploads, &entry),

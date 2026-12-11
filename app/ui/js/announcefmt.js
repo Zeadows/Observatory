@@ -54,19 +54,3 @@ export function askAnnouncement(toolLabel) {
   const what = toolLabel ? ` (${toolLabel})` : '';
   return 'The model is asking to look something up' + what + '. Allow or deny it in the card under the reply.';
 }
-
-/**
- * A long job's progress as milestones (Settings › Data import): a new phase, then every
- * quarter of the way. `{ mark, text }`; say it only when `mark` differs from the last one said.
- */
-export function progressMilestone(ev) {
-  if (!ev || typeof ev !== 'object') return null;
-  if (ev.phase === 'backup') return { mark: 'backup', text: 'Backing up your data before the import.' };
-  if (ev.phase === 'settings') return { mark: 'settings', text: 'Importing settings.' };
-  const what = ev.phase === 'uploads' ? 'Attached files' : 'Chats';
-  const total = Math.max(0, Number(ev.total) || 0);
-  const done = Math.min(total, Math.max(0, Number(ev.done) || 0));
-  if (!total) return { mark: `${ev.phase}:start`, text: `${what}: starting.` };
-  const quarter = Math.floor((done / total) * 4);
-  return { mark: `${ev.phase}:${quarter}`, text: `${what}: ${done.toLocaleString('en-GB')} of ${total.toLocaleString('en-GB')} done.` };
-}

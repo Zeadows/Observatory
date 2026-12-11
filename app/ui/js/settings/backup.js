@@ -52,7 +52,7 @@ export function buildBackup(panel, api) {
   box.append(report);
 
   // Automatic backups.
-  const autoRow = row(box, 'Automatic backups', 'Made before Observatory updates your data, before a restore and before an import. The newest five of each kind are kept.');
+  const autoRow = row(box, 'Automatic backups', 'Made before Observatory updates your data and before a restore. The newest five of each kind are kept.');
   const autoBtn = button('Show folder', 'btn btn-small');
   autoRow.control.append(autoBtn);
 

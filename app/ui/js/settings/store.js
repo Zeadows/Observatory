@@ -37,6 +37,10 @@ export function settingsApi(tauri) {
     /** A partial update ({ theme }, { systemPrompt }, ...); resolves the cleaned settings. */
     save: (changes) => invoke('settings_save', { changes }),
     saveRemoteOllama: (config) => invoke('remote_ollama_save', { config }),
+    /** Polish C: the page holds unsaved text, so a close of the window asks first. */
+    setCloseGuard: (unsaved) => invoke('close_guard_set', { unsaved }),
+    /** Closes the main window, once that text was saved or discarded. */
+    closeWindow: () => invoke('close_guard_close'),
     /** { model, think?, options?, reset? }; resolves the cleaned settings. */
     saveModel: (prefs) => invoke('settings_save_model', { prefs }),
     /** { reachable, version, models: ModelInfo[], error }. */
@@ -66,19 +70,6 @@ export function settingsApi(tauri) {
     /** Disk space and per-model totals; `fresh` measures now. The models folder is the saved
      *  `modelsFolder` setting (Ollama's default when empty). */
     usage: (fresh) => invoke('usage_get', { fresh }),
-    /** { path, exists }: LOCAL's default data folder. Nothing inside it is read. */
-    importPickFolder: () => invoke('import_pick_folder'),
-    /** A dry run: what an import would do, file by file. `winner`: 'observatory' | 'local'. */
-    importPreview: (path, winner) => invoke('import_preview', { path, winner }),
-    /** Imports for real; resolves the same report. `onEvent` gets progress events
-     *  ({ type: 'progress', phase: 'backup' | 'chats' | 'uploads' | 'settings', done, total }). */
-    importRun: (path, winner, onEvent = () => {}) => {
-      const ch = new tauri.core.Channel();
-      ch.onmessage = onEvent;
-      return invoke('import_run', { path, winner, onEvent: ch });
-    },
-    /** Stops a running import after the chat it is on. Resolves whether one was running. */
-    importCancel: () => invoke('import_cancel'),
     // ---- S3: backup, restore and the trash (contract doc, section "Stage S3") ----
     /** { automaticBackups, pendingRestore, trashDays, emptyConfirm }. */
     backupStatus: () => invoke('backup_status'),

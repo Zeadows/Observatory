@@ -221,17 +221,6 @@ fn a_newer_chat_is_listed_read_only_and_never_rewritten() {
     }));
     assert!(!ran, "the change must not run on a read-only chat");
     assert_eq!(fs::read_to_string(&file).unwrap(), text, "byte-identical");
-
-    // Import copies a newer chat as it is (a copy, not a rewrite).
-    let source = TempDir::new("newersrc");
-    let other = "b1b2c3d4e5f60718293a4b5c";
-    put(source.path(), other, &text.replace(ID, other));
-    let report = store.import_from(source.path()).unwrap();
-    assert_eq!(report.imported, vec![other.to_owned()]);
-    assert_eq!(
-        fs::read_to_string(store.dir().join(format!("{other}.json"))).unwrap(),
-        text.replace(ID, other)
-    );
 }
 
 #[test]

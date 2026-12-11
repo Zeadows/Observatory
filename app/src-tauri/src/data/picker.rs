@@ -26,7 +26,6 @@ pub enum Purpose {
     Backup,
     Restore,
     Export,
-    ImportLocal,
 }
 
 impl Purpose {
@@ -35,7 +34,6 @@ impl Purpose {
             Self::Backup => "Choose where to save the backup",
             Self::Restore => "Choose the backup folder to restore (Observatory-backup-…)",
             Self::Export => "Choose where to save the export",
-            Self::ImportLocal => "Choose LOCAL’s data folder",
         }
     }
 }
@@ -234,7 +232,7 @@ pub fn check_chosen(
         }
     }
     let exists = nearest.as_deref() == Some(path);
-    if matches!(purpose, Purpose::Restore | Purpose::ImportLocal) && !exists {
+    if purpose == Purpose::Restore && !exists {
         return Err("That folder does not exist.".to_owned());
     }
     let Some(nearest) = nearest else {
@@ -248,13 +246,12 @@ pub fn check_chosen(
         let allowed = match purpose {
             Purpose::Export => inside(exports),
             Purpose::Restore => inside(backups) && !same(&real, backups),
-            Purpose::Backup | Purpose::ImportLocal => false,
+            Purpose::Backup => false,
         };
         if !allowed {
             return Err(match purpose {
                 Purpose::Backup => "That folder is inside Observatory's own data folder. Choose a folder elsewhere, ideally on another drive.",
                 Purpose::Restore => "That folder is inside Observatory's own data folder. Choose a backup folder (Observatory-backup-…) or one of the automatic backups.",
-                Purpose::ImportLocal => "That folder is inside Observatory's own data folder. Choose LOCAL's data folder.",
                 Purpose::Export => "That folder is inside Observatory's own data folder. Choose the exports folder or a folder elsewhere.",
             }
             .to_owned());

@@ -8,7 +8,7 @@ regenerate, reasoning ("thinking") shown when the model sends it, per-reply stat
 list with new, rename, delete and search, and a model picker.
 
 **Not in 2c (2d; attachments arrived in 2d-2, see the end of this file):** attachments, skills, developer tools, side chat, HTML preview, settings and
-generation options, and import from LOCAL in the UI. Commands for these do not exist yet; the UI
+generation options, and (since removed) an import from LOCAL in the UI. Commands for these do not exist yet; the UI
 must not show enabled controls for them.
 
 ## Data shapes
@@ -159,7 +159,7 @@ sent messages with LOCAL's preview of exactly what the model is given. Ported fr
 `server/storage/uploads.js`, `server/routes/uploads.js`, `server/files/{read,attach,pdf-worker}.js`
 and `public/js/attachments.js`.
 
-### Storage (LOCAL's layout, so an import from LOCAL is a copy)
+### Storage (LOCAL's layout)
 
 `<app data dir>/uploads/<id>.<pdf|png|jpg|txt>` (the file as received) and `<id>.json`, both
 written through a temporary file and a rename, the description as `JSON.stringify(meta, null, 2)`:
@@ -227,7 +227,7 @@ For every user message with attachments, in order: text files and PDFs become
 `<attached_file name="…" [pages="n"] [note="only the first part is included"]>\n…\n</attached_file>`
 (`"` in names becomes `'`); images go as base64 in that message's `images` for models with the
 `vision` capability, otherwise `[The user attached an image, "…", but this model can't see images.]`;
-an upload that is not here (a chat imported from LOCAL without its files) becomes
+an upload that is not here (a chat copied in without its files) becomes
 `[An attached file, "…", is no longer on this PC.]`, which replaces 2c's "not available in this
 app" note. The blocks, then the text, are joined with blank lines; an image alone is sent as
 `(see the attached image)`. An over-long chat gets LOCAL's "too long for the model's memory"
@@ -246,7 +246,9 @@ error (unchanged since 2c).
   nothing is loaded from a URL, and nothing in model text can load an image.
 - Preview: `upload_text` for text and PDFs, the image itself for images, in LOCAL's wording.
 
-## Phase 2d-5: side chat, HTML preview, Usage, import from LOCAL (added 2026-12-09)
+## Phase 2d-5: side chat, HTML preview, Usage (added 2026-12-09)
+
+The import from LOCAL (the owner's earlier app) was **removed in Polish C** (redundant and unused): its commands, report and rules are gone. Do not restore it.
 
 New commands (in `build.rs` and `capabilities/default.json`; errors go through `applog::logged`,
 which logs the command name and the error, never content).
@@ -257,9 +259,6 @@ which logs the command name and the error, never content).
 | `side_chat_stop` | none | `bool` (whether a side reply was running) | none |
 | `preview_create` | `{ html }` (the sanitiser's output only) | `{ id: 32 hex, url: "http://preview.localhost/<id>" }` | "Nothing to preview", "This page is too big to preview (max 512 KB)", "This page wasn't prepared for a safe preview (reason).", "Too many previews in a minute. Wait a moment and try again." |
 | `usage_get` | `{ fresh: bool }` (S1b: the models folder is the saved `modelsFolder` setting, no longer an argument) | see below | none for the folder (a saved folder that is no longer a full path is ignored and the default measured) |
-| `import_pick_folder` | none | Chosen LOCAL folder path or null on cancellation | native folder picker |
-| `import_preview` | `{ path, winner: "observatory" \| "local" }` | an import report with `dry_run: true`; writes nothing | the folder errors above with LOCAL's folder as the example, "That folder does not exist", "That is a file, not a folder", "That is Observatory's own data folder. Choose LOCAL's data folder.", "No LOCAL data in that folder: …", "An import is already running" |
-| `import_run` | as `import_preview` | the same report with `dry_run: false` | as `import_preview` |
 
 **Side chat stream** (`onEvent`): `{ type: "start", model, sawMainChat: { included, total } | null }`,
 then the main chat's turn events (`text_delta`, `reasoning_delta`, `usage`, …), then always
@@ -274,13 +273,6 @@ measured_at, from_cache, age_seconds, cache_seconds, side: { since, models: [{ m
 `ModelUsage` is `{ model, replies, counted, stopped, failed, chats, prompt_tokens, output_tokens,
 eval_ms, total_ms, load_ms, prompt_eval_ms, tokens_per_sec, first_at, last_at }`. Folders are
 measured off the UI thread and kept for 60 s; `fresh` measures at once. Side counts are live.
-
-**Import report**: `{ source, dry_run, winner, chats: { folder, found, error, imported: [file], existing: [file], damaged: [{ file, reason }], ignored: [name] },
-uploads: { …same, imported/existing/unsent: [id], bytes },
-settings: { file, found, error, changes: [{ key, label, action, detail }], written },
-totals: { imported, existing, damaged } }`. Setting actions: `same`; `import` (still at its
-default here); `keep` or `use-local` (a conflict, decided by `winner`); `skip` (a value this app
-would not accept). Only keys LOCAL's file has are considered, and `perModel` is merged per model.
 
 **Preview scheme**: `http://preview.localhost/<id>` serves a stored page with its own CSP
 (`sandbox; default-src 'none'; script-src 'none'; …; frame-ancestors http://tauri.localhost tauri://localhost`).
@@ -424,7 +416,7 @@ page can show the card again.
   sendKey: "enter"|"ctrl-enter", composerHint: bool, renderMaths: bool, colourCode: bool }`
   (defaults `default`, `comfortable`, `enter`, `true`, `true`, `true`; the last two are S11).
   `settings_save` takes a partial `interface` and merges it.
-- Both are returned by `settings_get` and every save. An import from LOCAL never touches them.
+- Both are returned by `settings_get` and every save.
 - S1b: `modelsFolder: string` and `localDataFolder: string` (default `""`, meaning Ollama's
   default models folder and LOCAL's default data folder). Always returned; `settings_save`
   takes either, `""` (or blanks) resets it, anything else must be a full folder path
@@ -464,7 +456,7 @@ The model picker's fit check uses it for the KV-cache estimate.
 ### Settings (added, read-only)
 
 `settings_get` and every save also return `developer`, the core's own answer (the page never
-works it out from `mode` and `allowedFolders`). It is never stored and an import never sets it.
+works it out from `mode` and `allowedFolders`). It is never stored.
 
 ```
 developer: { requested: bool,            // mode == "developer"
@@ -490,7 +482,7 @@ log, redacted with the non-verbose rules. No UI button yet.
 
 ### Errors (added)
 
-- Usage models folder and the LOCAL import folder: "Network folders can’t be used here: Windows
+- Usage models folder and the `localDataFolder` setting: "Network folders can’t be used here: Windows
   would connect to that computer and sign in to it. Use a folder on this PC." for `\\server\…`,
   `\\?\UNC\…`, `//server/…` and mapped network drives, before any file access.
 - Pictures: "That picture’s size can’t be read from its header, so it can’t be checked. Save it
@@ -526,7 +518,7 @@ The main window is therefore built in `setup` (`"create": false` in `tauri.conf.
 
 **Scope:** review item F1, durable writes, the version guard, settings robustness, damaged-file
 visibility and D12. Code: `crates/observatory-chats/src/{local_v1,store,settings,uploads,
-uploads_import,fault}.rs`, `app/src-tauri/src/chat/{request_record,request_body,bridge}.rs`,
+fault}.rs`, `app/src-tauri/src/chat/{request_record,request_body,bridge}.rs`,
 `chat/service/{turn,extras,mod}.rs`, `settings/service.rs`. Page: `app/ui/js/chat/{sentfmt,
 sentview,stream,turns,view}.js`, `app/ui/js/settings/{datahealth,datahealthfmt}.js`.
 
@@ -578,8 +570,7 @@ Both folders are inside the app data dir, so `open_folder` accepts them (Show fo
 - A chat, settings file or upload description whose `version` is a number above what this
   build knows is opened **read-only**. It is read and shown; every change is refused with
   "This chat was saved by a newer version of Observatory (format N; …), so it is open read-only
-  and nothing in it is changed."; its bytes are never rewritten. An import from LOCAL copies it
-  verbatim. A missing `version` counts as known. `ChatStore::update` refuses before its change
+  and nothing in it is changed."; its bytes are never rewritten. A missing `version` counts as known. `ChatStore::update` refuses before its change
   runs. `chat_send` checks this before any attachment is given to the chat, and if the message
   still can't be saved (disk full, access denied) its attachments are given back
   (`UploadStore::unmark_sent`), so a retry never meets "That file was already sent".
@@ -603,8 +594,7 @@ Both folders are inside the app data dir, so `open_folder` accepts them (Show fo
 - At start-up, temp files (`<name>.<8 hex>.tmp`) older than 60 s are removed from the data,
   chats, uploads and exports folders, and from `skills/` and its group and skill folders (two
   levels, never through a link or junction). Upload data files with no description (a cut-short import
-  or attach) older than 60 s are moved to `uploads/orphans/`, and an import no longer treats a
-  data file without its description as already copied. The log gives counts, never full paths.
+  or attach) older than 60 s are moved to `uploads/orphans/`, The log gives counts, never full paths.
 
 ## Stage S1b: lifecycle and paths (added 2026-12-09)
 
@@ -680,18 +670,17 @@ and run while the owner's app is open.
   `startup-*` in `app.css`.
 - `js/settings/migrate.js` moves `observatory.usage.modelsDir` and `observatory.import.path`
   from localStorage into `modelsFolder` / `localDataFolder` once after the settings load
-  (unless the settings already hold a value), then removes the old keys. Usage and Data read
-  only the settings. Data saves the folder when "Check first" is pressed and on "Use the
-  default".
+  (unless the settings already hold a value), then removes the old keys. Usage reads only the
+  settings. `localDataFolder` stays so the settings shape does not change; since Polish C
+  nothing reads that folder.
 - Preview flags: `+startfatal`, `+startinuse`, `+startwarn`.
 
 ## Stage S3: data safety (added 2026-12-09)
 
 Review stage S3 (owner decisions D2, D3, D9–D13 in `docs/review/2026-12-09/decisions.md`). Rust:
-`app/src-tauri/src/data/` (`layout`, `manifest`, `backup`, `restore`, `trash`, `smart_import`,
-`picker`, `safety`, `import`), store primitives in `crates/observatory-chats` (`ChatStore::
-with_chat_lock / move_out / move_in / insert_new / ids`, `UploadStore::with_lock /
-take_for_chat / put_back / has / check_candidate / import_candidate`). New crates: `sha2`
+`app/src-tauri/src/data/` (`layout`, `manifest`, `backup`, `restore`, `trash`, `picker`,
+`safety`), store primitives in `crates/observatory-chats` (`ChatStore::with_chat_lock /
+move_out / move_in / ids`, `UploadStore::with_lock / take_for_chat / put_back / has`). New crates: `sha2`
 0.11.3 (D2) and `tauri-plugin-dialog` 2.9.0 (D3; brings `rfd` and `tauri-plugin-fs` as
 libraries, the fs plugin is not registered).
 
@@ -699,8 +688,6 @@ libraries, the fs plugin is not registered).
 
 | Command | Args | Returns | Errors |
 |---|---|---|---|
-| `import_run` (changed) | `{ path, winner, onEvent: Channel }` | the import report (below) | as before |
-| `import_cancel` | none | bool: an import was running | none |
 | `backup_status` | none | `{ automaticBackups, pendingRestore: Pending \| null, trashDays, emptyConfirm }` | none |
 | `backup_create` | none | `{ cancelled: true }` or `{ folder, name, counts, excluded, skipped, verified: true }` | folder refused, no space, write or verify failed (the `.partial` folder is removed) |
 | `restore_check` | none | `{ cancelled: true }` or the dry-run report | the backup is refused, with the reason |
@@ -754,7 +741,7 @@ under its store's lock (a chat under its chat lock, uploads, settings, skills, a
 theirs), chats before uploads, with the trash held for the whole run; saves are atomic renames,
 so every copy is a whole version. Written as `<name>.partial`, verified by re-reading every file
 exactly as a restore checks it, then renamed. Automatic backups (`pre-migration`,
-`pre-restore`, `pre-import`) go to `<data>/backups`, the newest five of each kind kept.
+`pre-restore`) go to `<data>/backups`, the newest five of each kind kept.
 
 `backup::check` refuses, with a plain reason: a link, a `.partial` folder, no or damaged
 manifest, another format, a newer `formatVersion` or store version, a path outside the
@@ -800,38 +787,18 @@ name, refuses with the reason and the entry stays.
 
 ### Smart import (D11)
 
-Each LOCAL chat is compared with the chat of the same id here and with copies an earlier import
-made of it (messages as whole JSON objects; for a copy, attachment ids are not compared):
-
-| Report key | When | What happens |
-|---|---|---|
-| `new` `[{ file, title }]` | no chat with its id and no copy | copied byte for byte |
-| `identical` `[{ file, title, reason }]` | same messages, ours has more, or a copy with the same fingerprint | nothing |
-| `appended` `[{ file, title, messages, into, copy }]` | ours (or the copy) is a prefix of LOCAL's | LOCAL's newer messages added (re-checked under the chat lock); into a copy, their files come as the copy's own |
-| `copies` `[{ file, title, as, id }]` | the histories differ | a new chat "<title> (from LOCAL)" with its own copies of the files |
-| `damaged` `[{ file, reason }]` | unreadable, wrong id, ours unreadable, or a newer format on either side that would need changing | left alone |
-
-Appended chats and copies get `importedFrom: { app: "LOCAL", id, fingerprint: "sha256:…", at }`
-(an additive key; the file stays LOCAL v1). Compatibility keys kept: `chats.imported` (files of
-new, appended and copies), `chats.existing` (identical), `uploads.copies [{ id, as }]`, and the
-top-level `cancelled` and `backup` (the automatic backup's name, or null). `chats.notDone` counts
-chats not reached. Before writing, a run with work checks free space and writes a `pre-import`
-backup; a failed backup stops the import. Each chat is one unit (its files first, the chat file
-last); Cancel is checked between units, and settings are not written after a cancel or an
-error. Progress events: `{ type: "progress", phase: "backup" | "chats" | "uploads" |
-"settings", done, total }`. LOCAL's folder is only read (tests compare bytes and modification
-times).
+The import from LOCAL (the owner's earlier app) was **removed in Polish C** (redundant and unused): its commands, report and rules are gone. Do not restore it. Chats it brought in are ordinary chats, including titles ending "(from
+LOCAL)"; their `importedFrom` key is kept like any other unknown key. Old `pre-import`
+automatic backups stay in the backups folder and can still be restored.
 
 ### UI rules (added)
 
 - `settings/backup.js` ("Back up and restore") and `settings/trash.js` ("Trash"), text helpers
-  in `settings/backupfmt.js`; `settings/data.js` shows progress, Cancel import, the backup name
-  and the new chat categories (`datafmt.js`). Text nodes only, CSS in `tools.css`.
+  in `settings/backupfmt.js`. Text nodes only, CSS in `tools.css`.
 - "Empty trash…" needs `EMPTY TRASH` typed (the core checks it again); "Delete permanently…"
   asks first. Delete and Delete all chats now say the chats go to the trash for 30 days.
 - Export dialog: "Save to" Observatory's exports folder (default) or "Choose a folder…".
-- Preview flags: `+backedup`, `+restorechk`, `+restorebad`, `+pending`, `+trashempty`,
-  `+cancelled` (with `+imported`).
+- Preview flags: `+backedup`, `+restorechk`, `+restorebad`, `+pending`, `+trashempty`.
 
 ## Stage S2b: permission engine (added 2026-12-09)
 
@@ -917,12 +884,8 @@ confirm: {available, note}, settings }`.
 
 Saved rules live in the settings key `permissionRules` (at most 100).
 
-### Imports and restores (review fixes)
+### Restores (review fixes)
 
-- **LOCAL import** never imports `mode`, `allowedFolders` or saved rules (an import may only
-  lower). The report's `allowedFolders` entry is always `skip` and lists LOCAL's folders: the
-  ones the folder rules accept ("allowed D:\proj", to add in Settings › Developer) and the
-  others with the reason they could never be added.
 - **Restore** (S3): the check's report has `permissions: { raises: [text], lowers: [text] }`,
   every difference in `mode`, `allowedFolders`, `askBeforeLookup` and `permissionRules` between
   the settings in use and the backup's (`permissions/restore.rs`). When there are raises,
@@ -1103,8 +1066,8 @@ an error's own text. New kinds: add a variant and call `record`.
 ## Stage S6a: performance and history (added 2026-12-09)
 
 Review stage S6a (report 04 F2/R2 and the branching item). Rust: `crates/observatory-chats`
-(`index.rs`, `branches.rs`, `store.rs`), `app/src-tauri/src/chat/service/mod.rs`,
-`data/smart_import.rs`. No new crates. LOCAL v1 stays compatible: the only new chat key is the
+(`index.rs`, `branches.rs`, `store.rs`), `app/src-tauri/src/chat/service/mod.rs`.
+No new crates. LOCAL v1 stays compatible: the only new chat key is the
 additive `branches`, absent unless a chat has versions.
 
 ### Chat index
@@ -1134,9 +1097,6 @@ page ignores it, as it already ignored stale answers).
   and in order (the S5 rule). A summary over a part that was switched away is kept but not sent.
 - Request records and "What was sent" describe the active path at the time of the request.
 - The trash, restore and backups move whole files, so versions go with them.
-- Smart import (D11) compares LOCAL's messages with every version, including hidden ones, so a
-  conversation that differs only because a version was switched here is never imported again
-  as a copy. Files attached by hidden versions come along too, in a copy.
 
 | Command | Args | Returns | Errors |
 |---|---|---|---|
@@ -1341,7 +1301,7 @@ request at all (test `off_makes_no_request_at_all`).
   `local_ai_allow_unsigned`); `false` saves normally. A restore treats it like the other
   permission settings: a backup with it on is a raise ("Allow an unsigned Ollama: off → on"),
   restored only after the native confirmation; otherwise the value in use is kept
-  (`permissions/restore.rs`). LOCAL import never carries it (not one of LOCAL's keys).
+  (`permissions/restore.rs`).
 
 ### UI rules (added)
 
@@ -1986,3 +1946,14 @@ for the same tag and can reuse partial data, subject to Ollama and the free-spac
 | `chat_send` / edit / retry | An agent may emit `{type: "game_pause", paused: bool}`. The stored reply records `request.destination`, `request.requestAttempted` and `request.gpuEnergy` (`{wattHours, cost}`, null fields when unavailable or unset). What was sent shows “Would have gone to” if no request was attempted. Remote rounds record the connected peer IP when available, and show the earlier peer IP if an approved HTTP hostname connects to a different address. Old records still open. |
 | `chat_models`, `models_installed`, `models_details` | Selected server IDs work with existing commands. Remote model entries carry a display name and a machine, and partial failures are reported alongside the available entries. |
 | `side_chat_send`, `chat_summarise` | Side Chat's start event and the summary preview carry `destination` for transparency. |
+
+## Polish C: unsaved text and closing the window (added 2026-12-11)
+
+| Command | Arguments | Returns | Errors |
+|---|---|---|---|
+| `close_guard_set` | `{ unsaved }` | nothing; also answers a held close | — |
+| `close_guard_close` | — | nothing; closes the main window | the window could not be closed |
+
+While `unsaved` is true, a close of the main window is held back and the main window gets the
+`close-asked` event (no payload). If the page does not answer with `close_guard_set`, the next
+close goes through.

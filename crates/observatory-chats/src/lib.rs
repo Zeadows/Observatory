@@ -3,16 +3,14 @@
 //!
 //! - [`ChatStore`]: one `<data>/chats/<id>.json` file per chat; create, get, list (newest
 //!   first, damaged files skipped), search (title or message text, with a snippet), rename,
-//!   delete, append and change messages, and [`ChatStore::import_from`] to copy chats in from
-//!   a LOCAL `chats` folder without touching it.
+//!   delete, append and change messages.
 //! - [`Chat`] and [`Message`]: typed accessors over the stored JSON. Fields this crate does not
 //!   know survive a load, change and save in their original places.
 //! - [`SettingsStore`] and [`Settings`]: `<data>/settings.json` in LOCAL's settings format
 //!   (`server/storage/settings.js`), cleaned on read as LOCAL does; see the `settings` module.
 //! - [`UploadStore`]: attached files in `<data>/uploads` in LOCAL's layout (`uploads.js`), with
 //!   LOCAL's file reading rules ([`detect_format`], [`image_size`], [`decode_text`],
-//!   [`limit_text`]) and limits; [`base64`] encodes and decodes their bytes;
-//!   [`UploadStore::import_from`] copies them in from a LOCAL `uploads` folder.
+//!   [`limit_text`]) and limits; [`base64`] encodes and decodes their bytes.
 //! - [`JsonValue`]: ordered JSON that writes exactly as `JSON.stringify(value, null, 2)`, so a
 //!   file LOCAL wrote is saved back byte for byte apart from what was changed.
 //!
@@ -61,14 +59,12 @@ pub use settings::{
     SettingsStore, UPDATE_MODES, UPDATES,
 };
 pub use store::{
-    ChatStore, DamagedChat, ImportReport, MAX_CHAT_FILE_BYTES, SkippedFile, is_temp_name,
-    sweep_temp_files, write_atomic,
+    ChatStore, DamagedChat, MAX_CHAT_FILE_BYTES, is_temp_name, sweep_temp_files, write_atomic,
 };
 pub use uploads::{
     Format, MAX_ATTACHMENT_TEXT_CHARS, MAX_ATTACHMENTS_PER_MESSAGE, MAX_PDF_PAGES,
-    MAX_UPLOAD_BYTES, NewUpload, PDF_TIMEOUT_MS, SentMark, UNSENT_MAX_AGE_MS, Upload,
-    UploadCandidate, UploadImportReport, UploadStore, decode_text, detect_format, image_size,
-    is_upload_id, limit_text,
+    MAX_UPLOAD_BYTES, NewUpload, PDF_TIMEOUT_MS, SentMark, UNSENT_MAX_AGE_MS, Upload, UploadStore,
+    decode_text, detect_format, image_size, is_upload_id, limit_text,
 };
 
 #[cfg(test)]

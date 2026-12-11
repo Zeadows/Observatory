@@ -1,5 +1,5 @@
-//! Attached files on disk, in exactly the layout of LOCAL's `server/storage/uploads.js`, so a
-//! later import from LOCAL is a plain copy:
+//! Attached files on disk, in the layout inherited from LOCAL's `server/storage/uploads.js`
+//! (the LOCAL import was removed in Polish C):
 //!
 //! - `<data>/uploads/<id>.<ext>`: the file as received (`pdf`, `png`, `jpg` or `txt`);
 //! - `<data>/uploads/<id>.json`: its description, written as `JSON.stringify(meta, null, 2)`:
@@ -663,7 +663,7 @@ impl UploadStore {
         Ok(moved)
     }
 
-    // ---- S3: backup, trash and smart import ---------------------------------------------
+    // ---- S3: backup and trash (smart import removed) ---------------------------------------------
 
     /// Runs `f` with the uploads folder while holding the store's lock, so no description is
     /// changed meanwhile (a backup copies files this way).
@@ -797,10 +797,6 @@ fn remove_if_there(path: &Path) -> Result<()> {
         Err(e) => Err(ChatError::io("delete", path, e)),
     }
 }
-
-#[path = "uploads_import.rs"]
-mod import;
-pub use import::{UploadCandidate, UploadImportReport};
 
 #[cfg(test)]
 #[path = "uploads_tests.rs"]

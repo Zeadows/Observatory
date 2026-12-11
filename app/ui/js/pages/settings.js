@@ -2,15 +2,16 @@
 // as an Observatory page with four tabs: General (custom instructions, about), Model
 // (default model and a link to Models), Generation (thinking and sampling per
 // model), Interface (settings/uitab.js), Developer (settings/devtab.js), Usage
-// (disk space and totals) and Data (import from LOCAL).
+// (disk space and totals) and Data (backups, trash, deleting chats).
 //
 // Live-view rule: every tab is built once; loading a model's details or a new settings object
 // only rewrites the text, values and states that changed.
 
-import { toast, confirmDialog } from '../chat/dialog.js';
+import { toast, confirmDialog, unsavedDialog } from '../chat/dialog.js';
+import { setLeaveGuard, unsavedChanged } from '../leaveguard.js';
+import { embeddingOnly } from '../chat/modelpick.js';
 import { svgIcon } from '../icons.js';
 import { startUsageTab } from '../settings/usage.js';
-import { startDataTab } from '../settings/data.js';
 import { errorText, modelLabel, modelDisplayName } from '../chat/chatfmt.js';
 import {
   THEMES, MAX_PROMPT, FIELDS, thinkFor, optionsFor, recommended, recLine, formatOption,
@@ -52,7 +53,7 @@ const TABS = [
   { id: 'interface', label: 'Interface', icon: ['M3 5h18v12H3z', 'M8 21h8', 'M12 17v4'] },
   // 2d-3/4: settings/skillstab.js and settings/devtab.js
   { id: 'developer', label: 'Developer', icon: ['M8 8l-4 4 4 4', 'M16 8l4 4-4 4', 'M13.5 5l-3 14'] },
-  // 2d-5 (settings/usage.js, settings/data.js)
+  // 2d-5 (settings/usage.js); Data holds backups, trash and deleting chats
   { id: 'usage', label: 'Usage', icon: ['M4 20V10', 'M10 20V4', 'M16 20v-7', 'M22 20H2'] },
   { id: 'data', label: 'Data', icon: ['M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3Z', 'M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6', 'M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3'] },
 ];
@@ -65,12 +66,12 @@ function savedTab() {
 }
 
 /** Rebuilds a select's options only when the list of names changed. */
-function fillSelect(select, names, { label = (n) => n, missing = null, empty = 'No models installed' } = {}) {
+function fillSelect(select, names, { label = (n) => n, missing = null, why = 'unavailable', empty = 'No models installed' } = {}) {
   const want = [...(missing && !names.includes(missing) ? [missing] : []), ...names];
-  const key = JSON.stringify([want.map((name) => [name, label(name)]), missing]);
+  const key = JSON.stringify([want.map((name) => [name, label(name)]), missing, why, empty]);
   if (select.dataset.key !== key) {
     select.dataset.key = key;
-    const options = want.map((n) => new Option(n === missing && !names.includes(n) ? `${modelDisplayName(n)} (unavailable)` : label(n), n));
+    const options = want.map((n) => new Option(n === missing && !names.includes(n) ? `${modelDisplayName(n)} (${why})` : label(n), n));
     if (!options.length) options.push(new Option(empty, ''));
     select.replaceChildren(...options);
   }
@@ -272,37 +273,78 @@ export function startSettings(settings, {
   const promptSave = button('Save', 'btn btn-primary');
   // Saved shows as plain text, not as a button that looks clickable.
   const promptSaved = el('span', 'set-help set-saved', 'Saved');
-  promptBar.append(promptCount, promptSaved, promptRevert, promptSave);
+  const promptUnsaved = el('span', 'set-unsaved', 'Unsaved changes');
+  promptUnsaved.id = 'prompt-unsaved';
+  promptBar.append(promptCount, promptSaved, promptUnsaved, promptRevert, promptSave);
   ci.append(promptEl, promptBar);
   let savedPrompt = '';
-  let promptSaving = false;
+  let promptSaving = null; // the save in progress
+  const promptDirty = () => promptEl.value !== savedPrompt;
 
   function syncPrompt() {
     const n = promptEl.value.length;
     setText(promptCount, `${n.toLocaleString('en-GB')} / ${MAX_PROMPT.toLocaleString('en-GB')} characters`);
-    const dirty = promptEl.value !== savedPrompt;
-    promptSave.disabled = !dirty || promptSaving || !current();
+    const dirty = promptDirty();
+    promptSave.disabled = !dirty || Boolean(promptSaving) || !current();
     setText(promptSave, promptSaving ? 'Saving…' : 'Save');
     setHidden(promptSave, !dirty && !promptSaving);
     setHidden(promptSaved, dirty || promptSaving || !current());
-    setHidden(promptRevert, !dirty || promptSaving);
+    setHidden(promptRevert, !dirty || Boolean(promptSaving));
+    setHidden(promptUnsaved, !dirty);
+    promptEl.classList.toggle('is-unsaved', dirty);
+    if (dirty) promptEl.setAttribute('aria-describedby', promptUnsaved.id);
+    else promptEl.removeAttribute('aria-describedby');
+    unsavedChanged();
   }
 
-  async function savePrompt() {
-    if (promptSave.disabled) return;
-    promptSaving = true;
-    syncPrompt();
+  /** Resolves true once the box's text is the saved text. */
+  function savePrompt() {
+    if (promptSaving) return promptSaving.then(() => !promptDirty());
+    if (!promptDirty() || !current()) return Promise.resolve(!promptDirty());
     const value = promptEl.value;
-    try {
-      await settings.save({ systemPrompt: value });
+    promptSaving = settings.save({ systemPrompt: value }).then(() => {
       savedPrompt = value;
       toast('Custom instructions saved. They apply from your next message.');
-    } catch (err) {
+      return true;
+    }, (err) => {
       toast(errorText(err), { kind: 'error' });
-    }
-    promptSaving = false;
+      return false;
+    }).finally(() => {
+      promptSaving = null;
+      syncPrompt();
+    });
+    syncPrompt();
+    return promptSaving;
+  }
+
+  function discardPrompt() {
+    promptEl.value = savedPrompt;
     syncPrompt();
   }
+
+  /** Back to the box, wherever on the page the owner was. */
+  function editPrompt() {
+    showTab('general');
+    promptEl.focus();
+  }
+
+  // Polish C: leaving Settings or closing the window with unsaved text asks first.
+  setLeaveGuard('settings', {
+    dirty: promptDirty,
+    async ask() {
+      const choice = await unsavedDialog({
+        title: 'Save your custom instructions?',
+        message: 'The text in Settings > General has unsaved changes.',
+      });
+      if (choice === 'discard') {
+        discardPrompt();
+        return true;
+      }
+      if (choice === 'save' && (await savePrompt())) return true;
+      editPrompt();
+      return false;
+    },
+  });
   promptEl.addEventListener('input', syncPrompt);
   promptEl.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -312,8 +354,7 @@ export function startSettings(settings, {
   });
   promptSave.addEventListener('click', savePrompt);
   promptRevert.addEventListener('click', () => {
-    promptEl.value = savedPrompt;
-    syncPrompt();
+    discardPrompt();
     promptEl.focus();
   });
 
@@ -524,7 +565,7 @@ export function startSettings(settings, {
   const detailErrors = new Map(); // model → why its details couldn't be read
 
   // The graphics card's memory as the Monitor reads it, for the context warning (null when
-  // there is no NVIDIA reading; the warning then says it falls back to LOCAL's 8 GB plan).
+  // there is no NVIDIA reading; the warning then says the card could not be read).
   // S10: the whole reading and what Ollama has loaded, for the fit estimate (chat/fit.js).
   let vramTotal = null;
   let gpuNow = null; // the telemetry sample's gpu, or null before the first read
@@ -702,7 +743,27 @@ export function startSettings(settings, {
     }
   }
 
-  const modelNames = () => models.models.map((m) => m.name);
+  const isEmbedding = (name) => embeddingOnly(details.get(name));
+  /** The installed models that can chat, by the chat picker's check: no embedding-only ones. */
+  const modelNames = () => models.models.map((m) => m.name).filter((name) => !isEmbedding(name));
+  const noModels = () => (models.models.length ? 'No chat models installed' : 'No models installed');
+
+  /** What each installed model can do, a few at a time; the lists redraw when one cannot chat. */
+  async function readCapabilities() {
+    const catalog = models;
+    for (const { name } of catalog.models) {
+      if (models !== catalog) return;
+      if (details.has(name)) continue;
+      try {
+        await loadDetails(name);
+      } catch { continue; } // unknown: it stays in the lists
+      if (models === catalog && isEmbedding(name)) {
+        syncModelPanel();
+        syncGenPicker();
+        syncGeneration();
+      }
+    }
+  }
 
   function ollamaProblem() {
     if (models.remoteError) return models.remoteError;
@@ -715,7 +776,12 @@ export function startSettings(settings, {
     const s = current();
     const names = modelNames();
     const def = s?.model ?? null;
-    fillSelect(modelSelect, names, { missing: models.reachable ? def : null, label: (n) => modelLabel(models.models.find((m) => m.name === n) ?? { name: n }) });
+    fillSelect(modelSelect, names, {
+      missing: models.reachable ? def : null,
+      why: isEmbedding(def) ? 'embeddings only' : 'unavailable',
+      empty: noModels(),
+      label: (n) => modelLabel(models.models.find((m) => m.name === n) ?? { name: n }),
+    });
     if (def && [...modelSelect.options].some((o) => o.value === def)) modelSelect.value = def;
     modelSelect.disabled = !names.length || !s;
     const issue = ollamaProblem();
@@ -733,7 +799,7 @@ export function startSettings(settings, {
       const def = current()?.model;
       genModel = names.includes(def) ? def : names[0] ?? null;
     }
-    fillSelect(genSelect, names, { label: (n) => modelLabel(models.models.find((m) => m.name === n) ?? { name: n }) });
+    fillSelect(genSelect, names, { empty: noModels(), label: (n) => modelLabel(models.models.find((m) => m.name === n) ?? { name: n }) });
     if (genModel) genSelect.value = genModel;
     showNote(genNote, ollamaProblem(), 'error');
   }
@@ -758,17 +824,11 @@ export function startSettings(settings, {
     syncModelPanel();
     syncGenPicker();
     refreshTab();
+    readCapabilities();
   });
 
   // ---- Usage and Data (2d-5): built by their own modules ------------------------------------
   const usageTab = startUsageTab(panels.get('usage'), api, settings);
-  const dataTab = startDataTab(panels.get('data'), api, {
-    settings,
-    onImported: () => {
-      settings.load();
-      window.dispatchEvent(new Event('observatory:chats-changed'));
-    },
-  });
   const backupCard = buildBackup(panels.get('data'), api); // S3: back up and restore
   localAiCard?.buildReminder(panels.get('data')); // S8a: the backup reminder
   const trashCard = buildTrash(panels.get('data'), api); // S3: deleted chats, kept 30 days
@@ -779,7 +839,6 @@ export function startSettings(settings, {
   function refreshTab() {
     if (tab === 'usage') usageTab.refresh();
     else if (tab === 'data') {
-      dataTab.refresh();
       backupCard.refresh();
       trashCard.refresh();
       dataHealth.refresh();
@@ -893,8 +952,6 @@ export function startSettings(settings, {
         route: 'settings', run: go('developer', () => devTab.focusFolders()) },
       { id: 'settings:usage', label: 'Settings: usage', hint: 'Disk space, and tokens and time per model',
         route: 'settings', run: go('usage') },
-      { id: 'settings:import', label: 'Settings: import from LOCAL', hint: 'Copy chats, attached files and settings from LOCAL',
-        route: 'settings', run: go('data') },
       { id: 'app:log-folder', label: 'Open log folder', hint: 'Show Observatory’s log files in Explorer',
         icon: ['M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2h9A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5Z'],
         run: () => openFolder(api, logDir) },

@@ -7,6 +7,7 @@ import { generationSpeed } from '../genspeed.js';
 import { buildDiscover } from './modelsdiscover.js';
 import { buildPcFit } from './pcfit.js';
 import { deleteMessage, measuredPlacement, memoryText, testDoneText, testedText, toolTestLabel } from './modelslibraryfmt.js';
+import { embeddingOnly } from '../chat/modelpick.js';
 
 const UNLOAD_MESSAGE = 'This frees the model’s memory. Ollama loads it again the next time an app uses it.';
 
@@ -246,7 +247,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
       const state = await loadedSource.refresh();
       const loaded = Boolean(state?.models?.some((entry) => entry.name === model.name));
       const isDefault = settings.current?.model === model.name;
-      const fallback = installedOrder.find((name) => name !== model.name) ?? null;
+      const fallback = installedOrder.find((name) => name !== model.name && !embeddingOnly(cards.get(name)?.detail)) ?? null;
       if (await confirmDialog({
         title: `Delete ${model.name}?`,
         message: deleteMessage({ isDefault, loaded, fallback }),

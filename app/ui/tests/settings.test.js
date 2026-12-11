@@ -74,7 +74,7 @@ test('option input: empty goes back to recommended, whole numbers round, values 
   assert.equal(formatOption(1), '1');
 });
 
-test('context warnings follow LOCAL (budget, configured context, reloads)', () => {
+test('context warnings: budget, configured context, reloads', () => {
   assert.equal(contextNote(8192, { contextBudget: 12288, configuredContext: 8192 }), null);
   const over = contextNote(16384, { contextBudget: 12288, configuredContext: 8192 });
   assert.equal(over.warn, true);
@@ -121,9 +121,12 @@ test('the context warning reads the real graphics card when it can, and says so 
   assert.match(free, /your graphics card’s 10\.0 GiB \(as the Monitor reads it\)/);
   assert.doesNotMatch(free, /8 GB/);
   const unknown = contextNote(16384, { configuredContext: 8192 }, null).text;
-  assert.match(unknown, /8 GB of graphics memory LOCAL’s model plan sets aside for AI \(this PC’s card could not be read\)/);
+  assert.match(unknown, /this PC’s card could not be read, so check Fit to this PC on the Models page/);
+  assert.doesNotMatch(unknown, /8 GB/);
   const budget = contextNote(16384, { contextBudget: 12288, configuredContext: 8192 }, tenGiB).text;
-  assert.match(budget, /planned for 8 GB of graphics memory for AI; this PC’s card has 10\.0 GiB/);
+  assert.match(budget, /about 12,288 tokens; this PC’s card has 10\.0 GiB/);
+  assert.match(budget, /Fit to this PC on the Models page/);
+  for (const t of [free, unknown, budget]) assert.doesNotMatch(t, /LOCAL|8 GB/);
   for (const t of [free, unknown, budget]) assert.doesNotMatch(t, /MODEL-PLAN/);
   assert.equal(vramPhrase(0), vramPhrase(null), 'a zero total is treated as unknown');
 });

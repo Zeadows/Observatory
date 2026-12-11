@@ -112,8 +112,8 @@ test('nothing is touched while the settings could not be loaded', async () => {
   assert.deepEqual(await moveLocalStorageFolders(fakeSettings({}), null), []);
 });
 
-test('the usage and data tabs no longer read localStorage for the folders', () => {
-  for (const file of ['../js/settings/usage.js', '../js/settings/data.js']) {
+test('the usage tab no longer reads localStorage for the folders', () => {
+  for (const file of ['../js/settings/usage.js']) {
     const text = readFileSync(new URL(file, import.meta.url), 'utf8');
     assert.ok(!/localStorage\s*[.[]/.test(text), file);
     for (const [oldKey] of MOVED_KEYS) assert.ok(!text.includes(oldKey), `${file}: ${oldKey}`);

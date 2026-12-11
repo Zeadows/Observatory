@@ -1176,3 +1176,50 @@ fn s8b_updates_are_checked_and_saved_and_allow_unsigned_is_refused() {
         .unwrap();
     assert_eq!(s["localAi"]["allowUnsigned"], false);
 }
+
+/// Polish C: the model a reply uses when none is named (the side chat). One that can only
+/// embed is passed over, as in the chat picker.
+#[test]
+fn an_embedding_only_model_is_never_the_default_reply_model() {
+    let fake = FakeOllama::start(|req, s| match req.path.as_str() {
+        "/api/tags" => json_reply(
+            s,
+            200,
+            &json!({"models": [{"name": "embed:latest"}, {"name": "plain:latest"}]}),
+        ),
+        "/api/show" => match req.body["model"].as_str().unwrap_or("") {
+            "embed:latest" => json_reply(s, 200, &json!({"capabilities": ["embedding"]})),
+            "plain:latest" => json_reply(s, 200, &json!({"capabilities": ["completion"]})),
+            _ => json_reply(s, 404, &json!({"error": "not found"})),
+        },
+        _ => json_reply(s, 404, &json!({})),
+    });
+    let client = OllamaClient::new(fake.addr).unwrap();
+    let dir = TempDir::new();
+    let store = SettingsStore::open(&dir.0).unwrap();
+    let pick = |saved: &str, installed: &[&str]| {
+        let settings = store.update(|s| s.set("model", saved)).unwrap();
+        let names: Vec<String> = installed.iter().map(|n| (*n).to_owned()).collect();
+        model_for_settings(
+            &settings,
+            || {
+                let mut list = client.list_models()?;
+                list.retain(|model| names.contains(&model.name));
+                Ok(list)
+            },
+            |name| client.model_details(name),
+        )
+    };
+    let both = ["embed:latest", "plain:latest"];
+    assert_eq!(pick("", &both).unwrap(), "plain:latest");
+    assert_eq!(pick("embed:latest", &both).unwrap(), "plain:latest");
+    assert_eq!(pick("plain:latest", &both).unwrap(), "plain:latest");
+    // One whose details can't be read is used as saved: unknown can chat.
+    assert_eq!(pick("gone:latest", &both).unwrap(), "gone:latest");
+    assert!(
+        pick("", &["embed:latest"])
+            .unwrap_err()
+            .contains("only make embeddings")
+    );
+    assert_eq!(pick("", &[]).unwrap_err(), "Install a model first");
+}

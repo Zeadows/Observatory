@@ -11,7 +11,7 @@
 //! (`Logger::open` → `logs/`). The tests below pin them to the values here, so a change on
 //! either side fails a test instead of splitting the layout.
 //!
-//! Settings that are paths (the Ollama models folder, LOCAL's data folder) live in
+//! Settings that are paths (the Ollama models folder, the old import folder) live in
 //! `settings.json` (see `settings/service.rs`, keys [`MODELS_FOLDER_KEY`] and
 //! [`LOCAL_FOLDER_KEY`]), so backup and reset reach them. They used to live only in the
 //! page's `localStorage`; the page moves an old value over once (`js/settings/migrate.js`).
@@ -25,11 +25,11 @@ pub const LOCK_FILE: &str = "observatory.lock";
 /// S3: the data manifest's file name (store schema versions and the migrations applied).
 pub const DATA_MANIFEST: &str = "observatory-data.json";
 
-/// Example paths for validation errors when entering LOCAL's data folder.
+/// Example paths for validation errors for the old import folder setting.
 #[cfg(windows)]
-pub const LOCAL_FOLDER_EXAMPLE: &str = r"C:\Apps\LOCAL\data";
+pub const LOCAL_FOLDER_EXAMPLE: &str = r"C:\Apps\data";
 #[cfg(not(windows))]
-pub const LOCAL_FOLDER_EXAMPLE: &str = "/home/me/LOCAL/data";
+pub const LOCAL_FOLDER_EXAMPLE: &str = "/home/me/data";
 
 /// S9: the example models folder shown when a typed folder is not a full path.
 #[cfg(windows)]
@@ -41,8 +41,9 @@ pub const MODELS_FOLDER_EXAMPLE: &str = "/home/you/ollama-models";
 /// `settings.json` key (Observatory's own): the Ollama models folder the owner chose for
 /// Settings › Usage. Empty or missing means Ollama's default ([`ollama_models_default`]).
 pub const MODELS_FOLDER_KEY: &str = "modelsFolder";
-/// `settings.json` key (Observatory's own): LOCAL's data folder for Settings › Data › Import.
-/// Empty or missing means no import folder has been chosen.
+/// `settings.json` key (Observatory's own): the folder the removed import used (Polish C).
+/// Nothing reads that folder any more. The key stays so existing settings files keep the same
+/// shape.
 pub const LOCAL_FOLDER_KEY: &str = "localDataFolder";
 
 /// Observatory's folders and files under one data folder.
@@ -71,7 +72,8 @@ pub struct AppPaths {
     pub manifest: PathBuf,
     /// S3: deleted chats kept for 30 days, one folder per chat (`data/trash.rs`).
     pub trash: PathBuf,
-    /// S3: automatic backups taken before a migration, a restore or an import.
+    /// S3: automatic backups taken before a migration or a restore (older ones also before an
+    /// import, which was removed in Polish C).
     pub backups: PathBuf,
     /// S3: a restore waiting for the next start, and its working folders (`data/restore.rs`).
     pub restore: PathBuf,
@@ -223,9 +225,8 @@ mod tests {
             "PathBuf::from(",
         ];
         // `applog/mod.rs` keeps its own `join("logs")` (pinned by the test above).
-        // `data/import.rs` reads LOCAL's folder, whose layout is LOCAL's, not Observatory's.
-        // Matched by the path under `src/`, so another `mod.rs` or `import.rs` is still scanned.
-        let allowed = ["paths.rs", "applog/mod.rs", "data/import.rs"];
+        // Matched by the path under `src/`, so another `mod.rs` is still scanned.
+        let allowed = ["paths.rs", "applog/mod.rs"];
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let src = root.clone();
         let mut found = Vec::new();

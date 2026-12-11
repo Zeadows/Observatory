@@ -163,7 +163,7 @@ test('a failed check never says that no model is loaded', () => {
 
 test('the Unload message is truthful while Ollama is still holding a model', () => {
   assert.equal(unloadedText(['a', 'b'], []), 'a, b unloaded.');
-  assert.match(unloadedText(['a'], ['a']), /^Ollama is unloading a\. A model that is answering unloads when its answer finishes\.$/);
+  assert.match(unloadedText(['a'], ['a']), /^Ollama is unloading a\. A model that is answering unloads after its current step; if the reply has more steps, the next one loads it again\.$/);
 });
 
 test('the Local AI panel unloads through the Models page command, one model or all', () => {
