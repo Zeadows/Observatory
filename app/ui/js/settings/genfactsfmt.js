@@ -86,12 +86,13 @@ export function noEstimateReason({ gpu, size }) {
 
 /**
  * The note under the context control for `value` tokens: how it compares with the estimate.
- * Returns { level: 'fits' | 'tight' | 'no', text, warn } or null when there is no estimate.
- * A value past what fits warns plainly; one within it says so quietly.
+ * Returns { level: 'fits' | 'tight' | 'spill' | 'no', text, warn } or null when there is no
+ * estimate. A value past what fits warns plainly; one within it says so quietly. `ramBytes`
+ * (system memory) tells a value that spills into it from one that won't fit at all.
  */
-export function contextFitNote(value, { size, shape = null, gpu, holding = 0 }) {
+export function contextFitNote(value, { size, shape = null, gpu, holding = 0, ramBytes = null }) {
   if (!positive(value) || !gpu || (gpu.state && gpu.state !== 'running')) return null;
-  const memory = gpuMemory(gpu, holding);
+  const memory = gpuMemory(gpu, holding, ramBytes);
   const check = memory ? fitCheck({ size, shape, context: { tokens: value, source: 'this setting' }, memory }) : null;
   if (!check) return null;
   const need = gib(check.need);
@@ -104,6 +105,20 @@ export function contextFitNote(value, { size, shape = null, gpu, holding = 0 }) 
     return {
       level: 'tight',
       text: `${tokens} tokens is more than Observatory estimates fits comfortably on the graphics card: about ${need} needed, ${free}. Part of it may spill into normal memory, and replies would slow down.`,
+      warn: true,
+    };
+  }
+  if (check.level === 'spill') {
+    return {
+      level: 'spill',
+      text: `${tokens} tokens is more than the graphics card holds by Observatory’s estimate: about ${need} needed, and the card has ${gib(memory.total)} in all. Part of the model would run from system memory, and replies would be much slower.`,
+      warn: true,
+    };
+  }
+  if (check.level === 'no') {
+    return {
+      level: 'no',
+      text: `${tokens} tokens won’t fit even with system memory by Observatory’s estimate: about ${need} needed, with ${gib(memory.total)} on the graphics card and ${gib(memory.ram)} of system memory.`,
       warn: true,
     };
   }

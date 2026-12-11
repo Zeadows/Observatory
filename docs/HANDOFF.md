@@ -88,6 +88,30 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
   default; see `docs/bench/README.md`), never inside a worktree.
 - The stage sections below are history, newest first.
 
+**Polish B: the owner's interface feedback on 0.5.0 (branch `polish-b`, not merged).**
+- **One popover** (`ui/js/popover.js`) serves the permission, effort and model pickers: opens
+  below its chip or above when there is no room, closes on a pick, Esc, outside click, focus
+  leaving or a page change. Without a search box focus moves along the options and number keys
+  choose; with one, focus stays in the box (`aria-activedescendant`). The Rust confirmation for
+  Bypass and the red banner are unchanged.
+- **Chat and Coding.** `.chat-main[data-mode]` drives it. Chat Only is a neutral badge; Coding
+  uses `--coding` (the existing code-keyword violet, which passes contrast in every theme) for
+  the badge, header line, message-box border and a "Coding tools" strip joined to the box,
+  which holds the permission chip, folders, compaction and meter.
+- **Fit levels** (`ui/js/chat/fit.js`): `fits` (graphics card, with room), `tight`, `spill`
+  (runs partly in system memory, slower), `no` (more than the card plus system memory less
+  2 GiB), `unknown` (over the card and system memory not read). Setup, Discover, Settings'
+  context note and the picker use the same check. Remote models get no verdict.
+- **Model picker** (`ui/js/chat/modelpick.js`, pure): pinned, then this computer, then other
+  computers; by fit then name. Pins are `perModel[name].pinned` through
+  `settings_save_model`; "Reset" for a model keeps the pin and "Unpin all" clears them.
+- **Fit to this PC** was redrawn only; the estimate and the backend are unchanged apart from
+  the "does not fit" result now carrying that level for the card's mark.
+- **Left as is:** the side chat's fallback model and the Settings model lists can still offer an
+  embedding model.
+- **Not tested:** the real window, a screen reader, and a real Ollama. Screens were checked in
+  the preview bundle with headless Chrome.
+
 **S14 shell and runtime.** Library now holds Skills, with placeholders for Knowledge and
 Characters. Labs can be hidden and is hidden by Beginner. The top bar provides File, Edit,
 View, Go and Help. Monitor shows board temperature and power where available. Reply details

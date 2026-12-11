@@ -11,7 +11,8 @@
 // Live-view rule: built once; `render()` only rewrites what changed.
 
 import { chatProfile, profileIcon, pickerWhere, settingsForChat } from './permfmt.js';
-import { previewShell, toolIcon } from './toolchips.js';
+import { toolIcon } from './toolchips.js';
+import { openPopover } from '../popover.js';
 import { toast } from './dialog.js';
 import { errorText } from './chatfmt.js';
 import { el, setText, setHidden } from '../dom.js';
@@ -30,12 +31,14 @@ export function startPermissions({ settings, headTools, busy, onChange }) {
 
   const chip = el('button', 'perm-chip');
   chip.type = 'button';
-  chip.setAttribute('aria-haspopup', 'dialog');
+  chip.setAttribute('aria-haspopup', 'listbox');
+  chip.setAttribute('aria-expanded', 'false');
   const icon = el('span', 'perm-icon');
   const label = el('span', 'perm-label');
   chip.append(icon, label);
   headTools.append(chip); // S12a: after the attach button, in the message box
-  chip.addEventListener('click', openPicker);
+  let picker = null;
+  chip.addEventListener('click', () => (picker?.isOpen() ? picker.close() : openPicker()));
   const banner = el('div', 'bypass-banner', 'Bypass permissions is on. Commands can access outside files and the network.');
   banner.setAttribute('role', 'status');
   headTools.closest('form')?.prepend(banner);
@@ -51,13 +54,12 @@ export function startPermissions({ settings, headTools, busy, onChange }) {
     const mode = perm?.permissionModes?.find((entry) => entry.id === perm.chat?.permissionMode);
     const isCoding = p.id === 'coding';
     const text = isCoding ? mode?.label ?? 'Manual' : p.label;
-    const title = isCoding ? mode?.summary ?? text : 'Chat Only ? no tools';
+    const title = isCoding ? mode?.summary ?? text : 'Chat Only: no tools';
     chip.dataset.mode = isCoding ? mode?.id ?? 'manual' : 'chat-only';
     setHidden(banner, !isCoding || mode?.id !== 'bypass');
     setText(label, text);
     chip.title = title;
     chip.setAttribute('aria-label', `Permissions: ${text}. ${title}`);
-    chip.disabled = saving;
   }
 
   /** Takes a state from a permission command (and its settings, for the rest of the page). */
@@ -84,6 +86,7 @@ export function startPermissions({ settings, headTools, busy, onChange }) {
 
   function setChat(id) {
     if (id === chatId && perm) return;
+    picker?.close({ focus: false }); // it was about the chat shown before
     chatId = id;
     refresh();
   }
@@ -103,65 +106,57 @@ export function startPermissions({ settings, headTools, busy, onChange }) {
     return result;
   }
 
+  /** The anchored list of permission modes. Rust decides: this only asks. */
   function openPicker() {
+    if (saving) return;
     const target = chatId;
-    const { dlg, body, close } = previewShell('Permissions', pickerWhere(perm), { className: 'perm-dialog' });
-    const list = el('div', 'perm-options');
-    list.setAttribute('role', 'radiogroup');
-    list.setAttribute('aria-label', 'Permission mode');
-    const status = el('p', 'set-note');
-    status.setAttribute('role', 'status');
-    status.hidden = true;
     const coding = chip.dataset.mode !== 'chat-only';
     const current = coding && !perm?.chat?.permissionModeOverridden ? 'default' : chip.dataset.mode;
     const modes = [...(perm?.permissionModes ?? []),
       { id: 'default', label: 'Use default', summary: 'Follow the default Coding permission mode in Settings.' },
       { id: 'chat-only', label: 'Chat Only', summary: 'Answer without tools.' },
     ];
-    const options = modes.map((mode) => {
-      const button = el('button', 'perm-option');
-      button.type = 'button';
-      button.setAttribute('role', 'radio');
-      button.setAttribute('aria-checked', String(mode.id === current));
-      if (mode.key) button.setAttribute('aria-keyshortcuts', String(mode.key));
-      const text = el('span', 'perm-option-text');
-      text.append(el('strong', null, mode.label), el('span', 'perm-option-summary', mode.summary));
-      button.append(mode.key ? el('kbd', null, String(mode.key)) : toolIcon(profileIcon('chatOnly')), text);
-      button.addEventListener('click', async () => {
+    picker = openPopover({
+      anchor: chip,
+      label: 'Permission mode',
+      heading: 'Permissions',
+      note: pickerWhere(perm),
+      className: 'perm-popover',
+      groups: [{ options: modes.map((mode) => ({
+        id: mode.id,
+        main: mode.label,
+        sub: mode.summary,
+        key: mode.key,
+        selected: mode.id === current,
+        tone: mode.id === 'bypass' ? 'danger' : undefined,
+        lead: mode.key ? el('kbd', null, String(mode.key)) : toolIcon(profileIcon(mode.id === 'chat-only' ? 'chatOnly' : 'coding')),
+      })) }],
+      onPick: async (id, list) => {
         if (saving || target !== chatId) return;
-        if (mode.id === current) {
-          dlg.close();
+        if (id === current) {
+          list.close();
           return;
         }
         saving = true;
-        render();
-        options.forEach((option) => { option.disabled = true; });
-        setHidden(status, false);
-        setText(status, 'Saving permission mode?');
+        chip.setAttribute('aria-busy', 'true');
+        list.setBusy(true);
+        list.setStatus('Saving permission mode…');
+        let failure = null;
         try {
-          await setMode(mode.id, target);
+          await setMode(id, target);
           if (busy()) toast('The new permissions apply from the next tool call.');
-          dlg.close();
         } catch (err) {
-          setText(status, errorText(err));
-        } finally {
-          saving = false;
-          render();
-          options.forEach((option) => { option.disabled = false; });
+          failure = errorText(err);
         }
-      });
-      return button;
+        saving = false;
+        chip.removeAttribute('aria-busy');
+        list.setBusy(false);
+        render();
+        if (!failure) list.close();
+        else if (list.isOpen()) list.setStatus(failure);
+        else toast(failure, { kind: 'error' });
+      },
     });
-    dlg.addEventListener('keydown', (event) => {
-      const index = modes.findIndex((mode) => String(mode.key) === event.key);
-      if (index < 0 || event.altKey || event.ctrlKey || event.metaKey) return;
-      event.preventDefault();
-      options[index].click();
-    });
-    list.append(...options);
-    body.append(list, status);
-    dlg.showModal();
-    (options.find((o) => o.getAttribute('aria-checked') === 'true') ?? close).focus();
   }
 
   render();
@@ -170,6 +165,7 @@ export function startPermissions({ settings, headTools, busy, onChange }) {
   // default profile. Only re-read; adopting settings here would call this again.
   settings.onChange(() => refresh());
   return {
+    chip,
     setChat,
     setMode,
     refresh,

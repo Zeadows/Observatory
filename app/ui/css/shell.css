@@ -140,20 +140,18 @@ html[data-maximized] .win-icon-restore { display: block; }
 .composer-chips { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); min-width: 0; flex-wrap: wrap; }
 .composer-tools, .composer-tools-end { display: flex; align-items: center; gap: var(--s1); min-width: 0; }
 .composer-tools-end { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
-.composer-chips .chat-compact-slot { flex: 0 0 var(--chip-h); height: var(--chip-h); }
-.composer-chips .perm-chip, .composer-chips .think-chip, .composer-chips .context-meter {
+.composer-chips .chat-compact-slot, .coding-tools .chat-compact-slot { flex: 0 0 var(--chip-h); height: var(--chip-h); }
+.composer-chips .perm-chip, .composer-chips .think-chip, .composer-chips .context-meter,
+.coding-tools .perm-chip, .coding-tools .context-meter {
   height: var(--chip-h); padding: 0 var(--chip-pad); border: 1px solid transparent; border-radius: var(--r-chip); background: transparent;
   color: var(--text-2); font-size: var(--t-sm); }
-.composer-chips .perm-chip:hover:not(:disabled), .composer-chips .think-chip:hover:not(:disabled), .composer-chips .context-meter:hover {
+.composer-chips .perm-chip:hover:not(:disabled), .composer-chips .think-chip:hover:not(:disabled), .composer-chips .context-meter:hover,
+.coding-tools .perm-chip:hover:not(:disabled), .coding-tools .context-meter:hover {
   background: var(--bg-chip-hover); color: var(--text); border-color: transparent; }
-.composer-chips .perm-chip:not([data-profile="chatOnly"]) { border-color: var(--border-strong); }
+.composer-chips .perm-chip:not([data-profile="chatOnly"]), .coding-tools .perm-chip { border-color: var(--border-strong); }
 .composer-chips .think-chip[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
-.composer-chips .model-picker select { height: var(--chip-h); border-color: transparent; background-color: transparent;
-  border-radius: var(--r-chip); font-size: var(--t-sm); color: var(--text-2); min-width: 0; max-width: calc(var(--chip-h) * 9); }
-.composer-chips .model-picker select:hover:not(:disabled) { background-color: var(--bg-chip-hover); color: var(--text); border-color: transparent; }
-.composer-chips .model-picker select:focus-visible { border-color: var(--accent); }
-.composer-chips .icon-btn { width: var(--chip-h); height: var(--chip-h); border-radius: var(--r-chip); }
-.composer-chips .icon-btn:hover { background: var(--bg-chip-hover); }
+.composer-chips .icon-btn, .coding-tools .icon-btn { width: var(--chip-h); height: var(--chip-h); border-radius: var(--r-chip); }
+.composer-chips .icon-btn:hover, .coding-tools .icon-btn:hover { background: var(--bg-chip-hover); }
 .attach-btn svg.icon { stroke-width: 1.8; }
 .send-btn { flex: none; display: grid; place-items: center; width: var(--send-size); height: var(--send-size); margin-left: var(--s1); padding: 0;
   border: 0; border-radius: var(--r-chip); background: var(--accent); color: var(--on-accent); cursor: pointer;
@@ -198,21 +196,28 @@ html[data-maximized] .win-icon-restore { display: block; }
 :root[data-chips-hidden~="thinking"] .composer-chips .think-chip,
 :root[data-chips-hidden~="context"] .composer-chips .chat-compact-slot,
 :root[data-chips-hidden~="context"] .composer-chips .context-meter,
+:root[data-chips-hidden~="context"] .coding-tools .chat-compact-slot,
+:root[data-chips-hidden~="context"] .coding-tools .context-meter,
 :root[data-chips-hidden~="model"] .composer-chips .model-picker,
 :root[data-chips-hidden~="side-chat"] .composer-chips .side-toggle { display: none; }
 
 /* ---- Windows contrast themes -------------------------------------------------------------- */
 @media (forced-colors: active) {
-  .win-btn, .status-chip, .side-item, .composer-chips .perm-chip, .composer-chips .think-chip, .composer-chips .context-meter {
+  .win-btn, .status-chip, .side-item, .composer-chips .perm-chip, .composer-chips .think-chip, .composer-chips .context-meter,
+  .coding-tools .perm-chip, .coding-tools .context-meter, .model-chip {
     border: 1px solid ButtonText; color: ButtonText; }
   .win-btn:hover, .win-btn.is-hover, .win-close:hover, .side-link[aria-current="page"], .status-chip[aria-expanded="true"] {
     forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
   .win-icon { stroke: currentColor; }
   .status-panel, .sidebar, .titlebar { border: 1px solid CanvasText; }
-  .composer-chips .model-picker select { border: 1px solid ButtonText; }
+  .popover { border: 1px solid CanvasText; }
+  .popover-option.is-active { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .mode-badge { border-color: CanvasText; }
+  .fit-dot { forced-color-adjust: none; }
 }
 
 .composer-chips .perm-chip[data-mode="bypass"],
+.coding-tools .perm-chip[data-mode="bypass"],
 .bypass-banner {
   color: var(--bad);
   background: color-mix(in srgb, var(--bad) 12%, var(--surface));
@@ -242,3 +247,21 @@ html[data-maximized] .win-icon-restore { display: block; }
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
 }
+
+/* ---- Chat or Coding, told apart at a glance --------------------------------------------------
+   The header badge names the mode in both. A Coding chat adds the violet --coding: a line under
+   the header, and the Coding tools strip joined to the top of the message box. */
+.mode-badge { flex: none; display: inline-flex; align-items: center; gap: var(--s1); height: calc(var(--s4) + var(--s2)); padding: 0 var(--chip-pad) 0 var(--s2);
+  border: 1px solid var(--border-strong); border-radius: var(--r-chip); color: var(--text-2); font-size: var(--t-xs); font-weight: 600; white-space: nowrap; }
+.mode-badge[hidden] { display: none; }
+.mode-badge[data-mode="coding"] { color: var(--coding); border-color: color-mix(in srgb, var(--coding) 60%, transparent);
+  background: color-mix(in srgb, var(--coding) 12%, var(--bg)); }
+.chat-main[data-mode="coding"]:not(.is-start) .chat-head { box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--coding) 55%, transparent); padding-bottom: var(--s2); }
+.chat-main.is-start .chat-title, .chat-main.is-start .chat-rename { display: none; }
+.coding-title { display: inline-flex; align-items: center; gap: var(--s1); margin-right: auto; color: var(--coding);
+  font-size: var(--t-xs); font-weight: 700; letter-spacing: .05em; text-transform: uppercase; white-space: nowrap; }
+.coding-tools { flex-wrap: wrap; justify-content: flex-end; row-gap: var(--s1); }
+.chat-main .coding-tools .perm-chip .perm-label { display: inline; }
+.chat-main[data-mode="coding"] .composer-box { border-color: color-mix(in srgb, var(--coding) 65%, var(--border-field));
+  border-top-left-radius: 0; border-top-right-radius: 0; }
+.chat-main[data-mode="coding"] .composer-box:focus-within { border-color: var(--coding); box-shadow: 0 0 0 2px var(--coding); }

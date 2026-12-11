@@ -892,7 +892,8 @@ impl SettingsService {
 
     /// LOCAL's `POST /api/settings/model`: one model's thinking switch and generation options.
     /// An option set to `null` goes back to the model's own value; `reset` clears every option
-    /// but keeps the thinking choice.
+    /// but keeps the thinking choice. `pinned` keeps the model at the top of the Chat page's
+    /// model picker (Observatory's own; off by default, and `false` removes it).
     pub fn save_model(&self, body: &Value) -> Result<Value, String> {
         let body = body_object(body)?;
         only_keys(
@@ -905,8 +906,13 @@ impl SettingsService {
                 TOOLS_KEY,
                 "effort",
                 "effortPatch",
+                "pinned",
             ],
         )?;
+        let pinned = body
+            .get("pinned")
+            .map(|v| boolean(v, "Pinned"))
+            .transpose()?;
         let effort = body
             .get("effort")
             .map(|v| {
@@ -972,7 +978,7 @@ impl SettingsService {
                 let mut prefs = if reset {
                     // Reset is the generation options' reset: thinking and tool use stay.
                     let mut p = JsonObject::new();
-                    for key in ["think", TOOLS_KEY, "effort"] {
+                    for key in ["think", TOOLS_KEY, "effort", "pinned"] {
                         if let Some(t) = existing.as_ref().and_then(|e| e.get(key)) {
                             p.insert(key, t.clone());
                         }
@@ -1044,6 +1050,15 @@ impl SettingsService {
                     } else {
                         prefs.insert("effort", merged);
                     }
+                }
+                match pinned {
+                    Some(true) => {
+                        prefs.insert("pinned", true);
+                    }
+                    Some(false) => {
+                        prefs.remove("pinned");
+                    }
+                    None => {}
                 }
                 per.insert(model, prefs);
             })

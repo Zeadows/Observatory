@@ -119,6 +119,24 @@ for (const name of Object.keys(THEMES)) {
   });
 }
 
+for (const name of Object.keys(THEMES)) {
+  test(`${name} theme: the Coding badge and tools strip stay readable`, () => {
+    const theme = THEMES[name];
+    const coding = colour(theme, 'var(--coding)');
+    const wash = (alpha, surface) => over([...coding.slice(0, 3), alpha], colour(theme, `var(${surface})`));
+    // The badge sits on a 12 % wash over the page; the strip's words on a 7 % wash over the box.
+    for (const [what, fg, bg] of [
+      ['badge words', coding, wash(0.12, '--bg')],
+      ['strip title', coding, wash(0.07, '--bg-composer')],
+      ['strip muted words', colour(theme, 'var(--muted)'), wash(0.07, '--bg-composer')],
+      ['strip chips', colour(theme, 'var(--text-2)'), wash(0.07, '--bg-composer')],
+    ]) {
+      const r = ratio(fg, bg);
+      assert.ok(r >= 4.5, `${what}: ${r.toFixed(2)} < 4.5`);
+    }
+  });
+}
+
 test('the contrast formula matches known WCAG values', () => {
   assert.equal(ratio([0, 0, 0], [255, 255, 255]).toFixed(1), '21.0');
   assert.equal(ratio([255, 255, 255], [255, 255, 255]), 1);

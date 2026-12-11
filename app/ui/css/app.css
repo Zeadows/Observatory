@@ -285,27 +285,17 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .chat-head { flex: none; display: flex; align-items: center; gap: var(--s2); min-height: 40px; padding: var(--s2) var(--s4) 0; }
 .chat-title { flex: 0 1 auto; font: 600 var(--t-md) var(--font); margin: 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-2); }
 /* A narrow conversation (pages/chat.js sets these from its own width): fewer labels in the
-   message box. The model picker then lists names only; size and quantization stay in its tooltip. */
+   message box. The model chip then shows the name only; the rest stays in its tooltip. */
 .chat-main.is-compact .perm-chip .perm-label, .chat-main.is-compact .think-chip span { display: none; }
 .chat-main.is-compact .perm-chip { padding: 3px 7px; }
 .chat-main.is-compact .think-chip { padding: 0 7px; }
-.chat-main.is-compact .model-picker select { min-width: 0; max-width: 190px; }
+.chat-main.is-compact .model-chip { max-width: 220px; }
 .chat-main.is-compact .composer-keys { display: none; }
 .chat-main.is-narrow .context-meter .meter-bar { display: none; }
 .chat-main.is-narrow .context-meter { padding: 0 8px; }
-.chat-main.is-narrow .model-picker select { max-width: 150px; }
-.chat-main.is-tight .model-picker select { max-width: 120px; }
-.model-picker { position: relative; display: inline-flex; align-items: center; color: var(--muted); flex: 0 1 auto; min-width: 0; }
-.model-picker svg.icon { position: absolute; left: 9px; pointer-events: none; }
-.model-picker select { appearance: none; font: inherit; font-size: var(--t-sm); color: var(--text); background-color: var(--surface);
-  border: 1px solid var(--border-field); border-radius: var(--r-sm); padding: 4px 28px 4px 30px; max-width: 100%; min-width: 150px;
-  text-overflow: ellipsis; cursor: pointer; outline: none;
-  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
-  background-position: right 14px center, right 9px center; background-size: 5px 5px; background-repeat: no-repeat; }
-.model-picker select:hover:not(:disabled) { border-color: var(--border-strong); }
-.model-picker select:focus-visible { border-color: var(--accent); box-shadow: var(--focus); }
-.model-picker select:disabled { color: var(--muted); cursor: default; }
-.model-picker select option { background: var(--surface-2); color: var(--text); }
+.chat-main.is-narrow .model-chip { max-width: 170px; }
+.chat-main.is-tight .model-chip { max-width: 130px; }
+.model-picker { display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; }
 
 .chat-banner { display: flex; align-items: center; gap: var(--s3); margin: var(--s3) auto 0; width: min(var(--chat-width), calc(100% - 32px));
   padding: var(--s2) var(--s3); border: 1px solid rgb(242 184 75 / .4); border-radius: var(--r-sm); background: rgb(242 184 75 / .08);
@@ -507,7 +497,6 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 @media (max-width: 1000px) {
   .think-chip span { display: none; }
   .think-chip { padding: 0 7px; }
-  .model-picker select { min-width: 110px; max-width: 200px; }
   .context-meter { padding: 0 8px; }
   .context-meter .meter-bar { width: 28px; }
 }

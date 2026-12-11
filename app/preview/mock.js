@@ -31,6 +31,13 @@
 //   'busy'     the newest chat has a reply still being written elsewhere (with 'open')
 //   'reasoning'  Settings has "Show reasoning" on (off by default, as in LOCAL)
 //   'thinkon'  thinking is switched on for qwen3:8b
+//   'catalog'  more installed models: a long hf.co name, one too big for this PC and an
+//              embedding-only model (hidden from the chat picker)
+//   'pins'     one model is pinned to the top of the model picker
+//   'coding' / 'bypass'  the chat's profile is Coding (Manual or Bypass permissions)
+//   'pick-model' / 'pick-effort' / 'pick-perm'  open that picker once the page is ready
+//   'fitopen'  on Models: open Fit to this PC ('fitapplied' applies its suggestions first,
+//              'fitdetails' opens every Details)
 //   'linkmenu' with 'open': right-click the first link in a reply
 //   'maths'    S11: the newest chat's reply has inline and display maths, a Rust and a Python
 //              block, a broken formula and prices (use with 'open'); 'nomaths' / 'nocolour'
@@ -169,6 +176,15 @@
     { name: 'llama3.2:3b', size_bytes: 2.0e9, family: 'llama', parameter_size: '3.2B', quantization: 'Q4_K_M' },
     { name: 'gemma3:12b', size_bytes: 8.1e9, family: 'gemma3', parameter_size: '12.2B', quantization: 'Q4_K_M' },
   ];
+  const CODER = 'hf.co/example-publisher/Example-Coder-30B-Instruct-GGUF:Q4_K_M';
+  const BIG = 'hf.co/example-publisher/Example-Large-70B-GGUF:Q5_K_M';
+  if (has('catalog')) {
+    MODELS.push(
+      { name: CODER, size_bytes: 18.6e9, family: 'qwen2', parameter_size: '30.5B', quantization: 'Q4_K_M' },
+      { name: BIG, size_bytes: 49e9, family: 'llama', parameter_size: '70.6B', quantization: 'Q5_K_M' },
+      { name: 'nomic-embed-text:latest', size_bytes: 274e6, family: 'nomic-bert', parameter_size: '137M', quantization: 'F16' },
+    );
+  }
   if (MODE === 'nomodels') MODELS.length = 0;
   const ANSWER = [
     '## Ownership in one picture\n\n',
@@ -335,6 +351,7 @@
     commandRules: [],
     skills: { enabled: true, off: has('skilloff') ? ['sql'] : [], offGroups: has('skilloff') ? ['writing'] : [] },
     perModel: {
+      ...(has('pins') ? { 'gemma3:12b': { pinned: true } } : {}),
       ...(has('thinkon') || has('changed') ? { 'qwen3:8b': {
         ...(has('changed') ? { options: { temperature: 0.5, num_ctx: 16384 } } : {}),
         think: has('thinkon') } } : {}),
@@ -355,6 +372,17 @@
       note: 'Gemma models follow the system prompt loosely; put key rules in your message too.',
       shape: { layers: 48, heads: 16, kvHeads: 8, embedding: 3840, keyLength: 256, valueLength: 256 } },
   };
+  if (has('catalog')) {
+    const more = (name, extra) => ({ name, format: 'gguf', maxContext: 32768, configuredContext: null, parameters: {},
+      vision: false, tools: true, thinking: false, knownSha256: null, contextBudget: null, cardDefaults: null, note: null,
+      capabilities: ['completion', 'tools'], ...extra });
+    DETAILS[CODER] = more(CODER, { family: 'qwen2', parameterSize: '30.5B', quantization: 'Q4_K_M',
+      shape: { layers: 48, heads: 32, kvHeads: 8, embedding: 4096, keyLength: 128, valueLength: 128 } });
+    DETAILS[BIG] = more(BIG, { family: 'llama', parameterSize: '70.6B', quantization: 'Q5_K_M',
+      shape: { layers: 80, heads: 64, kvHeads: 8, embedding: 8192, keyLength: 128, valueLength: 128 } });
+    DETAILS['nomic-embed-text:latest'] = more('nomic-embed-text:latest', { family: 'nomic-bert', parameterSize: '137M',
+      quantization: 'F16', capabilities: ['embedding'], tools: false, shape: null });
+  }
   // llama3.2:3b has no shape here, so its fit check uses the rough rule.
   DETAILS['llama3.2:3b'].shape = { layers: null, heads: null, kvHeads: null, embedding: null, keyLength: null, valueLength: null };
   let loadedModels = MODE === 'offline' ? [] : [
@@ -532,7 +560,7 @@
     }
     return clone();
   }
-  function saveModel({ model, think, options, reset, effortPatch }) {
+  function saveModel({ model, think, options, reset, effortPatch, pinned }) {
     const prefs = { ...(settings.perModel[model] ?? {}) };
     if (reset) delete prefs.options;
     if (options) {
@@ -552,6 +580,8 @@
       if (Object.keys(levels).length) prefs.effort = levels;
       else delete prefs.effort;
     }
+    if (pinned === true) prefs.pinned = true;
+    else if (pinned === false) delete prefs.pinned;
     settings.perModel[model] = prefs;
     return clone();
   }
@@ -1832,6 +1862,22 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       later(60, () => openSent());
     }
     if (has('picker')) later(80, () => document.querySelector('.perm-chip')?.click());
+    // Polish B: open one of the message box's pickers, or Fit to this PC on Models.
+    const whenThere = (selector, act, tries = 80) => {
+      const t = document.querySelector(selector);
+      if (t && !t.disabled) act(t);
+      else if (tries > 0) later(10, () => whenThere(selector, act, tries - 1));
+    };
+    if (has('pick-model')) later(400, () => whenThere('#chat-model', (b) => b.click()));
+    if (has('pick-effort')) later(400, () => whenThere('#chat-think', (b) => b.click()));
+    if (has('pick-perm')) later(400, () => whenThere('.perm-chip', (b) => b.click()));
+    if (has('fitopen')) {
+      later(100, () => whenThere('.models-pc-fit > summary', (summary) => {
+        summary.click();
+        if (has('fitapplied')) later(500, () => whenThere('[data-fit-action="apply-all"]', (b) => b.click()));
+        if (has('fitdetails')) later(900, () => document.querySelectorAll('.models-pc-fit details').forEach((d) => { d.open = true; }));
+      }));
+    }
     if (has('dev') && has('browse')) {
       later(60, () => {
         [...document.querySelectorAll('.dev-bar button')].find((b) => b.textContent === 'Attach from folders')?.click();

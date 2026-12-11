@@ -62,9 +62,11 @@ export async function runChatSelftest({ tauri, mode, monitor }) {
     // 1. Chat, with the model picked from the list.
     await open('chat');
     const modelEl = $('#chat-model');
-    await waitFor(`the model ${mode.model}`, () => [...modelEl.options].some((o) => o.value === mode.model));
-    modelEl.value = mode.model;
-    modelEl.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor('the model picker to be ready', () => !modelEl.disabled);
+    modelEl.click(); // the anchored list (popover.js), as the owner opens it
+    const option = await waitFor(`the model ${mode.model}`,
+      () => [...document.querySelectorAll('.model-popover [role="option"]')].find((o) => o.dataset.id === mode.model));
+    option.click();
 
     // 2. Type and send, through the composer's own events.
     const input = $('#chat-input');

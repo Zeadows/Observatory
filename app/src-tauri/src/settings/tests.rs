@@ -759,6 +759,30 @@ fn reset_clears_options_but_keeps_the_thinking_choice() {
     assert_eq!(r["perModel"]["plain:latest"], json!({"options": {}}));
 }
 
+/// The picker's pins live with the model's other choices: kept by the options reset, cleared by
+/// unpinning, and nothing but true or false is taken.
+#[test]
+fn a_pinned_model_is_saved_kept_by_reset_and_unpinned() {
+    let fake = fake();
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    let m = FIXTURE_MODEL;
+    let s = svc
+        .save_model(&json!({"model": m, "pinned": true}))
+        .unwrap();
+    assert_eq!(s["perModel"][m], json!({"options": {}, "pinned": true}));
+    let s = svc.save_model(&json!({"model": m, "reset": true})).unwrap();
+    assert_eq!(s["perModel"][m]["pinned"], true);
+    let s = svc
+        .save_model(&json!({"model": m, "pinned": false}))
+        .unwrap();
+    assert!(s["perModel"][m].get("pinned").is_none());
+    assert_eq!(
+        err(svc.save_model(&json!({"model": m, "pinned": "yes"}))),
+        "Pinned must be true or false"
+    );
+}
+
 /// Fit to this PC and the Generation settings write the same `num_ctx`: a manual edit takes
 /// over from an accepted fit, and a fit accepted afterwards gives the manual value back.
 #[test]

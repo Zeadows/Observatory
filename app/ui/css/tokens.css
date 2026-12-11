@@ -74,6 +74,9 @@
   --series-2: #8ea2ff;
   --series-3: #d59cf0;
   --series-4: #f2a46b;
+  /* Coding chats' own accent (the badge and the Coding tools strip): the violet of the palette,
+     apart from --accent in every theme. Each theme's keyword violet is already readable. */
+  --coding: var(--code-keyword);
   /* S11: code colouring (Prism tokens, css/app.css `.tok-*`); each at least 4.5:1 on the code
      block's surfaces (tests/contrast.test.js). */
   --code-keyword: #d59cf0;

@@ -489,7 +489,7 @@ export class ChatView {
       const counts = [count(agent.lookups, 'lookup'), count(agent.changes, 'change'), count(agent.commands, 'command attempt')].filter(Boolean);
       const end = agentStopText(agent.stop)
         ?? (agent.planReady ? 'Plan ready' : 'Run complete');
-      el.append(div('agent-summary set-help', [end, ...counts, elapsed].join(' ? ')));
+      el.append(div('agent-summary set-help', [end, ...counts, elapsed].join(' · ')));
     }
 
     const status = div('msg-status');
