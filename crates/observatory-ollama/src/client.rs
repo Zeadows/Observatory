@@ -67,7 +67,8 @@ impl OllamaClient {
         if !(200..300).contains(&head.status) {
             return Err(error_from_body(head.status, &bytes));
         }
-        if bytes.is_empty() && head.status == 204 {
+        // Ollama's delete endpoint may return HTTP 200 with no JSON body.
+        if method == "DELETE" && bytes.is_empty() {
             return Ok(Value::Null);
         }
         serde_json::from_slice(&bytes)

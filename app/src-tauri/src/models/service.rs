@@ -452,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_uses_only_the_installed_local_model_and_accepts_no_content() {
+    fn delete_uses_the_installed_model_and_accepts_an_empty_success_body() {
         use std::io::Write;
         let dir = TempDir::new();
         let fake = FakeOllama::start(|req, socket| match req.path.as_str() {
@@ -460,7 +460,7 @@ mod tests {
             "/api/delete" => {
                 assert!(req.head.starts_with("DELETE /api/delete "));
                 assert_eq!(req.body, json!({"model":NAME}));
-                let _ = socket.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
+                let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
             }
             _ => panic!("unexpected fake Ollama path: {}", req.path),
         });
