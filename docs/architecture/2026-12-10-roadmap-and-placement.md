@@ -98,15 +98,15 @@ protection; this labelling makes it visible.
 | 2 | **Release 0.3.0** | done |
 | 3 | **H4** (done) agent loop, five permission modes, effort levels, content-is-data labelling | Built in parallel with **S13**, the Models page and model library (a separate part of the app), including the quick test on this PC. Done; released in 0.4.0 |
 | 4 | **S14** small stage (done, in 0.4.0) | App menu, power and heat in the Monitor, game mode, models on another computer, and the Labs, Library and Models sidebar shell (Skills move to Library) |
-| 5 | **H5** context engine, plus code checks while the agent works | Part 1 in review: repo map, hybrid search, stable prompt start, code checks |
-| 5b | **H5 part 2: lean pass**, built as **2a** (meter, Compact now, automatic compaction, token audit, embedding on the CPU; started 2026-12-11) then **2b** (Fit to this PC, cache settings, context fitting, bench efficiency score) context meter, "Compact now", automatic compaction; memory-saving defaults when Observatory starts Ollama (flash attention, 8-bit context cache, measured first); context length fitted to the graphics card; embedding model on the CPU so search never pushes the chat model out of memory; a token audit of the agent prompt and tool list per effort level, with a size breakdown in "What was sent"; a bench efficiency score (success per 1,000 tokens and per second) ; **"Fit to this PC"**: one place that reads the graphics card, memory, processor and Ollama version, then suggests context length, cache settings, where the search model runs and which model sizes fit, each with the reason, a one-click apply and a reset, and re-checks when the hardware or Ollama changes (owner favourite). Two layers: PC-wide Ollama server settings, then per-model fits (context, full or partial graphics-card fit, effort sizing) stored in the existing per-model settings; hand-set values stay unless a suggestion is accepted; remote machines are fitted to their own hardware; game mode gets a smaller "while gaming" fit | Principle 11. Then **release 0.5.0** |
+| 5 | **H5** context engine, plus code checks while the agent works | Done: repo map, hybrid search, stable prompt start, code checks |
+| 5b | **H5 part 2: lean pass**, built as **2a** (meter, Compact now, automatic compaction, token audit, embedding on the CPU; started 2026-12-11) then **2b** (Fit to this PC, cache settings, context fitting, bench efficiency score) context meter, "Compact now", automatic compaction; memory-saving defaults when Observatory starts Ollama (flash attention, 8-bit context cache, measured first); context length fitted to the graphics card; embedding model on the CPU so search never pushes the chat model out of memory; a token audit of the agent prompt and tool list per effort level, with a size breakdown in "What was sent"; a bench efficiency score (success per 1,000 tokens and per second) ; **"Fit to this PC"**: one place that reads the graphics card, memory, processor and Ollama version, then suggests context length, cache settings, where the search model runs and which model sizes fit, each with the reason, a one-click apply and a reset, and re-checks when the hardware or Ollama changes (owner favourite). Two layers: PC-wide Ollama server settings, then per-model fits (context, full or partial graphics-card fit, effort sizing) stored in the existing per-model settings; hand-set values stay unless a suggestion is accepted; remote machines are fitted to their own hardware; game mode gets a smaller "while gaming" fit | Principle 11. Done; released in 0.5.0 |
 | 6 | **S15** chat branching and agent replay | Both build on H4's run records and H2's checkpoints |
 | 7 | **S16** knowledge collections | Reuses H5's embeddings and retrieval |
-| 7b | **MCP plug-ins** (the D20 half of H8, moved up 2026-12-11) | Off by default, switched on per chat or agent; ready-made presets such as the offline ZIM library (OpenZIM MCP). Tools load only when switched on (principle 11) |
-| 8 | **H6** models working together | Built together with **S17 Arena**, since Arena votes feed routing |
-| 9 | **S18** tray mode and the quick-ask hotkey | Plus background jobs and "Look at this" |
-| 10 | **H7** project memory, **H8** web search | MCP moved up to 7b. The ComfyUI link comes alongside H8 |
-| 11 | **H9** sub-agents | Workflows build on it |
+| 7b | **MCP plug-ins** (the D20 half of H8, moved up 2026-12-11) | Off by default, switched on per chat or agent; ready-made presets such as the offline ZIM library (OpenZIM MCP). Tools load only when switched on (principle 11). Includes the untrusted-content approval gate (see "Lessons from Odysseus") |
+| 8 | **H6** models working together | Built together with **S17 Arena**, since Arena votes feed routing. Includes per-request tool sets and the model quirks table |
+| 9 | **S18** tray mode and the quick-ask hotkey | Plus background jobs (with durable job records that report back into the chat) and "Look at this" |
+| 10 | **H7** project memory, **H8** web search | MCP moved up to 7b. The ComfyUI link comes alongside H8. H7 includes the corrupt-store guard; H8 uses the approval gate from 7b |
+| 11 | **H9** sub-agents | Workflows build on it. Includes the sandbox report for commands |
 | 12 | Characters, voice (with voice for the agent), Workflows | Voice and its libraries need the owner's approval first |
 | 13 | **H10** browser use, then **H11** computer use | Measured on the bench first; they ship when local models handle them well |
 
@@ -117,6 +117,30 @@ Observatory from a phone on the home network (off by default, with a login).
 another computer make "which model, where" easy for every user. Code checks help small models
 the most. Game mode protects the PC the app runs on. Things that need strong vision models
 (computer use) come last, because models are still catching up there.
+
+## Lessons from Odysseus (2026-12-11)
+
+Odysseus (`pewdiepie-archdaemon/odysseus`, about 96,000 stars) is a self-hosted AI workspace that
+faced many of the same problems. It is **AGPL-3.0**: these are ideas only. Never copy its code,
+tables or text. The owner approved adding them on 2026-12-11.
+
+| Idea | Stage | What it means for Observatory |
+|---|---|---|
+| **Approval gate after untrusted content** | 7b MCP, then H8 web search | Once a web page, MCP result or other outside text enters a run, steps that run commands or change things need the user's approval, whatever the permission mode (Bypass included, with the reason shown). Builds on "Content the model reads" above. |
+| **Honest sandbox report** | H9 (and any later sandbox work) | Each command's record says whether it ran sandboxed and what was actually enforced. Today the answer is "not sandboxed", and it says so. When sandboxing arrives it never falls back silently. |
+| **Only the tools a request needs** | H6, and 7b | The tool set for a turn is chosen up front and stays fixed for that turn. A tool the model asks for that isn't offered is refused, never swapped for another. Fewer tools means fewer tokens and fewer mistakes (principle 11). |
+| **Corrupt-store guard** | H7 project memory, S16 collections | A memory or collection file that can't be read is moved aside and reported, never overwritten with an empty one (the same rule as the model-tests store). |
+| **Model quirks table** | H6, feeds Fit to this PC | Known model quirks (tool-call format, thinking tags, context limits) kept as data with the source of each entry, instead of rules scattered in code. |
+| **Blind comparison** | S17 Arena | Already planned: names stay hidden until the user votes. Odysseus confirms it is worth doing. |
+| **Background jobs that report back** | S18 | Each job has a durable record. Its result arrives in the chat marked as untrusted data, with what it did and why it stopped. |
+
+Considered and **not** planned: a stronger "teacher" model (often a cloud one) that repairs a
+local model's failed turn. It conflicts with local-first. If it ever comes back, it is opt-in,
+local-only by default, and shows exactly what was sent.
+
+Avoided on purpose: a global "turn all safety off" switch, a localhost bypass of approvals,
+sprawling extra apps (email, calendar), Docker as a requirement, and a hand-kept table of graphics
+cards that goes stale (Fit to this PC reads the real hardware instead).
 
 Each stage stays a normal review stage: build, review (two for security-sensitive work), gate,
 merge, CHANGELOG, tag. Releases go out at natural points, for example after H4 and S13 (0.4.0).
