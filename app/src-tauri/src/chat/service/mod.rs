@@ -1081,6 +1081,8 @@ pub(crate) use extras::export_name;
 mod commands;
 mod request;
 pub(crate) use request::graded_thinking;
+#[cfg(test)]
+pub(crate) use request::{OWN_HEADING, OWN_LEAD};
 pub(crate) mod toolcheck;
 mod turn;
 

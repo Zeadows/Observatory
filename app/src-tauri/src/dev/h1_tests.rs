@@ -969,3 +969,86 @@ fn a_profile_can_turn_tools_off_for_a_model() {
     assert!(fake.chat_bodies()[0].get("tools").is_none());
     assert_eq!(events.last().unwrap()["message"]["request"]["mode"], "chat");
 }
+
+#[test]
+fn custom_instructions_reach_the_request_in_every_profile_for_new_and_existing_chats() {
+    const OWN: &str = "Always answer in British English.";
+    for profile in ["chat", "developer", "chatOnly"] {
+        let p = project();
+        let fake = scripted_model(vec![], TOOL_CAPS);
+        let data = TempDir::new();
+        let svc = chat_service(&fake, &data);
+        if profile != "chat" {
+            developer_mode(&svc, &p, 10);
+        }
+        let settings = svc.settings_store();
+        // The chat exists before the instructions are saved.
+        let old = svc.create("qwen3:8b").unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        if profile == "chatOnly" {
+            crate::permissions::service::set_profile(&svc, Some(&old), "chatOnly", "chat").unwrap();
+            // The new chat below takes the next-chat choice.
+            crate::permissions::service::set_profile(&svc, None, "chatOnly", "chat").unwrap();
+        }
+        settings.update(|s| s.set("systemPrompt", OWN)).unwrap();
+
+        let send_to = |chat: Option<&str>| {
+            let (tx, rx) = mpsc::channel();
+            svc.send(
+                chat,
+                "Hello",
+                "qwen3:8b",
+                Box::new(move |v| {
+                    let _ = tx.send(v);
+                }),
+            )
+            .unwrap();
+            until_saved(&rx)
+        };
+        let new_events = send_to(None);
+        let new_chat = new_events[0]["chat"]["id"].as_str().unwrap().to_owned();
+        send_to(Some(&new_chat));
+        let old_events = send_to(Some(&old));
+
+        let bodies = fake.chat_bodies();
+        assert_eq!(bodies.len(), 3, "{profile}");
+        for body in &bodies {
+            // The profile really is the one named: only Coding offers tools that read.
+            assert_eq!(offers_reads(body), profile == "developer", "{profile}");
+            let system = body["messages"][0]["content"].as_str().unwrap();
+            assert_eq!(body["messages"][0]["role"], "system", "{profile}");
+            assert!(system.ends_with(OWN), "{profile}: {system}");
+            assert_eq!(system.matches(OWN).count(), 1, "{profile}");
+            if profile == "developer" {
+                assert!(system.starts_with("Developer mode."), "{system}");
+                assert!(
+                    system.ends_with(&format!(
+                        "{}\n\n{}\n{OWN}",
+                        crate::chat::service::OWN_LEAD,
+                        crate::chat::service::OWN_HEADING
+                    )),
+                    "{system}"
+                );
+            }
+        }
+        // H5: the same system message on the chat's next turn, so Ollama can reuse its cache.
+        assert_eq!(bodies[0]["messages"][0], bodies[1]["messages"][0]);
+
+        // What was sent lists the instructions as their own part of the breakdown.
+        let request = &old_events.last().unwrap()["message"]["request"];
+        assert!(
+            request["system"]["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|part| part["label"] == "Your custom instructions"),
+            "{profile}"
+        );
+        let own = request["rounds"][0]["tokenBreakdown"]["instructions"]
+            .as_u64()
+            .unwrap();
+        assert!(own >= 5 && own <= OWN.len() as u64, "{profile}: {own}");
+    }
+}
