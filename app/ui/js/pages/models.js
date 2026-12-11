@@ -66,7 +66,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
   actions.append(refresh, start, find);
   installed.append(
     actions, inventoryStatus, testStatus, fitPanel.node,
-    el('p', 'models-muted', 'The local test uses a fixed prompt and a synthetic tool call. It checks speed and GPU placement in about a minute, at the context saved for that model (else the model’s own). It won’t start while a chat reply is being written, and unloads the model again if the test loaded it.'),
+    el('p', 'models-muted', 'The local test uses a fixed prompt and a synthetic tool call. It checks speed and GPU placement in about a minute, at the context saved for that model (else the model’s own). It won’t start while a chat reply is being written, or while the model is loaded at another context size, and unloads the model again if the test loaded it.'),
     list,
   );
   start.addEventListener('click', async () => {

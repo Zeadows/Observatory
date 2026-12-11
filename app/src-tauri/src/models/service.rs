@@ -613,6 +613,22 @@ impl ModelLibrary {
         // it is instead of reloading it at another size. No keep_alive either, so the owner's
         // own setting for how long a model stays loaded is untouched.
         let context = requested_context.or_else(|| self.saved_context(name));
+        // A request at another size makes Ollama reload a model already in memory, and the
+        // resize would outlast the test. Refusing is simpler and safer than loading it back.
+        if let Some(context) = context {
+            let loaded = client.loaded_models().map_err(|e| e.message)?;
+            if let Some(entry) = loaded.iter().find(|m| m.name == name)
+                && entry.context_length != Some(context)
+            {
+                let held = entry.context_length.map_or_else(
+                    || "a context size Ollama does not report".to_owned(),
+                    |n| format!("a {n}-token context"),
+                );
+                return Err(format!(
+                    "{name} is already loaded with {held}, and testing at {context} tokens could resize it. Unload it, then test again."
+                ));
+            }
+        }
         let fit = self.fit_snapshot(Some(&models));
         let mut base = serde_json::Map::new();
         base.insert("temperature".into(), json!(0));
@@ -795,6 +811,45 @@ mod tests {
             Some(4096.0)
         );
         assert_eq!(library.saved_context(NAME), Some(2048));
+    }
+
+    #[test]
+    fn quick_test_never_resizes_a_model_that_is_already_loaded() {
+        // What /api/ps reports for the loaded model, and the size the test would send.
+        for (held, asked) in [
+            (Some(8192), Some(4096)),
+            (None, Some(4096)),
+            (Some(8192), None),
+        ] {
+            let dir = TempDir::new();
+            let fake = FakeOllama::start(move |req, socket| match req.path.as_str() {
+                "/api/tags" => json_reply(socket, 200, &tags(DIGEST)),
+                "/api/show" => json_reply(
+                    socket,
+                    200,
+                    &json!({"model_info": {
+                        "general.architecture": "sample", "sample.context_length": 8192
+                    }}),
+                ),
+                "/api/ps" => json_reply(
+                    socket,
+                    200,
+                    &json!({"models": [{"name": NAME, "context_length": held}]}),
+                ),
+                _ => panic!("unexpected fake Ollama path: {}", req.path),
+            });
+            std::fs::create_dir_all(&dir.0).unwrap();
+            let settings = Arc::new(SettingsStore::open(&dir.0).unwrap());
+            settings
+                .update(|s| s.set("perModel", json!({ NAME: {"options": {"num_ctx": 2048}} })))
+                .unwrap();
+            let library = prepare(&fake, &dir).with_settings(settings);
+            let refused = library.test(NAME, asked, || {}).unwrap_err();
+            assert!(refused.contains("Unload it, then test again"), "{refused}");
+            assert!(fake.chat_bodies().is_empty());
+            let requests = fake.requests.lock().unwrap();
+            assert!(requests.iter().all(|(path, _)| path != "/api/generate"));
+        }
     }
 
     #[test]
