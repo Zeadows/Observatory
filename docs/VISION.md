@@ -1,7 +1,10 @@
 # Observatory — vision
 
+**Your local AI, fully in view.**
+
 *A living document. It records the intended direction; the design is expected to change as
-features are built and tried. Last revised 2026-12-08 (unified with LOCAL).*
+features are built and tried. Last revised 2026-12-11 (tagline; LOCAL absorbed and its import
+removed).*
 
 ## Purpose
 
@@ -11,9 +14,10 @@ configure, manage and eventually operate** their whole local AI ecosystem: the w
 hardware, the model runtimes, the agents and harnesses doing work, creative tools, the
 supporting services, and the history of all of it.
 
-Since 2026-12-08 this explicitly includes absorbing the owner's separate web chat dashboard
-(LOCAL, "My Local AI"). Its accepted chat experience, safety rules and design work
-become part of Observatory rather than a second product. The finished app provides: a
+On 2026-12-08 it absorbed the owner's separate web chat dashboard (LOCAL, "My Local AI"):
+its accepted chat experience, safety rules and design work are now part of Observatory rather
+than a second product. LOCAL itself is retired, and the import from it was removed on
+2026-12-11. The finished app provides: a
 complete conversational interface; local model discovery, configuration and management;
 hardware and inference monitoring; agents, subagents, tools and workflows; image, video,
 audio and other creative capabilities; session history, memory, prompts and context

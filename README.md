@@ -1,6 +1,8 @@
 # Observatory v0.5.0 (preview)
 
-Observatory is a local-first AI workstation for Windows. It chats with the models in your own
+**Your local AI, fully in view.**
+
+Observatory is a local-first AI workstation for Windows and Linux. It chats with the models in your own
 [Ollama](https://ollama.com) and shows what your PC is doing while they run. Chat uses Ollama on
 `127.0.0.1` by default. If you configure another Ollama machine in Settings › Model, chat
 requests for its models can include your messages, attachments and tool results. Ollama has no
