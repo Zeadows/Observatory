@@ -268,7 +268,7 @@
   try {
     const tab = has('smodel') ? 'model' : has('sgen') ? 'generation' : has('sui') ? 'interface'
       : has('susage') ? 'usage' : has('sdata') ? 'data'
-      : has('sskills') ? 'skills' : has('sdev') ? 'developer'
+      : has('sdev') ? 'developer'
       : has('sappearance') ? 'appearance' : has('sprofiles') ? 'profiles' : 'general'; // S12b
     sessionStorage.setItem('observatory.side.open', has('side') ? '1' : '0'); // S12a: per window session
     localStorage.setItem('observatory.side.seeMain', has('side') ? '1' : '0');
@@ -467,8 +467,8 @@
   const APP_PROFILES = [
     { id: 'standard', name: 'Standard', description: 'Observatory as it comes: every appearance and interface choice back to its default.', tip: '',
       settings: { theme: 'system', showReasoning: false, interface: { textSize: 'default', density: 'comfortable', chatWidth: 'comfortable', fontFamily: 'default', lineSpacing: 'default', motion: 'system', monitorStrip: false }, appearance: { tokens: {} } } },
-    { id: 'beginner', name: 'Beginner', description: 'Larger text, roomy spacing, the key hint shown and fewer controls in the message box.', tip: '',
-      settings: { showReasoning: false, interface: { textSize: 'large', density: 'comfortable', composerHint: true, sendKey: 'enter', chipThinking: false, chipContext: false, monitorStrip: false, sidebarStart: 'open', lineSpacing: 'relaxed' } } },
+    { id: 'beginner', name: 'Beginner', description: 'Larger text, roomy spacing, fewer controls and Labs hidden.', tip: '',
+      settings: { showReasoning: false, interface: { textSize: 'large', density: 'comfortable', composerHint: true, sendKey: 'enter', chipThinking: false, chipContext: false, monitorStrip: false, sidebarStart: 'open', lineSpacing: 'relaxed', showLabs: false } } },
     { id: 'coder', name: 'Coder', description: 'Dark, compact and wide, Ctrl+Enter sends (so Enter starts a new line), reasoning shown and the Monitor strip on.', tip: '',
       settings: { theme: 'dark', showReasoning: true, interface: { density: 'compact', chatWidth: 'wide', sendKey: 'ctrl-enter', colourCode: true, renderMaths: true, monitorStrip: true, stripPlace: 'top', chipContext: true, chipThinking: true } } },
     { id: 'writer', name: 'Writer', description: 'The warm theme, a serif font, relaxed lines at a comfortable width, and a quiet message box.', tip: '',

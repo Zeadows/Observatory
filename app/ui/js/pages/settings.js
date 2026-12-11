@@ -1,7 +1,7 @@
 // Settings page: LOCAL's Settings window (public/js/settings/{general,model,generation,ui}.js)
 // as an Observatory page with four tabs: General (custom instructions, about), Model
 // (default model and a link to Models), Generation (thinking and sampling per
-// model), Interface (settings/uitab.js), Skills and Developer (settings/skillstab.js, devtab.js), Usage
+// model), Interface (settings/uitab.js), Developer (settings/devtab.js), Usage
 // (disk space and totals) and Data (import from LOCAL).
 //
 // Live-view rule: every tab is built once; loading a model's details or a new settings object
@@ -19,7 +19,6 @@ import {
 import { button, card, row, toggle, note, showNote, resetButton } from '../settings/ui.js';
 import { $, el, setText, setHidden } from '../dom.js';
 import { pathButtons, openFolder } from '../settings/paths.js';
-import { buildSkillsTab } from '../settings/skillstab.js';
 import { buildDevTab } from '../settings/devtab.js';
 import { buildUiTab } from '../settings/uitab.js';
 import { buildAppearanceTab } from '../settings/appearancetab.js';
@@ -50,7 +49,6 @@ const TABS = [
   { id: 'profiles', label: 'Profiles', icon: ['M4 6h16', 'M4 12h16', 'M4 18h10', 'M18 16l2 2-2 2'] },
   { id: 'interface', label: 'Interface', icon: ['M3 5h18v12H3z', 'M8 21h8', 'M12 17v4'] },
   // 2d-3/4: settings/skillstab.js and settings/devtab.js
-  { id: 'skills', label: 'Skills', icon: ['M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5Z', 'M4 20.5A2.5 2.5 0 0 1 6.5 18H20v3H6.5A2.5 2.5 0 0 1 4 20.5Z'] },
   { id: 'developer', label: 'Developer', icon: ['M8 8l-4 4 4 4', 'M16 8l4 4-4 4', 'M13.5 5l-3 14'] },
   // 2d-5 (settings/usage.js, settings/data.js)
   { id: 'usage', label: 'Usage', icon: ['M4 20V10', 'M10 20V4', 'M16 20v-7', 'M22 20H2'] },
@@ -164,7 +162,7 @@ export function startSettings(settings, {
   }
 
   // ---- Skills and Developer (their own modules) --------------------------------------------
-  const skillsTab = buildSkillsTab(panels.get('skills'), settings);
+
   const devTab = buildDevTab(panels.get('developer'), settings, {
     details: () => details.get(current()?.model) ?? null,
   });
@@ -185,6 +183,10 @@ export function startSettings(settings, {
 
   // ---- General: custom instructions ------------------------------------------------------
   const general = panels.get('general');
+  const skillsLink = card(general, 'Skills', 'Manage your skills and standing rules in Library.');
+  const openSkills = button('Open Skills in Library');
+  openSkills.addEventListener('click', () => navigate('library', () => document.querySelector('#library-skills-title')?.focus()));
+  skillsLink.append(openSkills);
   const ci = card(general, 'Custom instructions',
     'Sent to the model at the start of every chat as its system prompt. For example: "Answer in British English. Keep replies short."');
   const promptEl = el('textarea', 'set-textarea');
@@ -632,8 +634,6 @@ export function startSettings(settings, {
     } else if (tab === 'generation') {
       syncGeneration({ fetch: true });
       readVram();
-    } else if (tab === 'skills') {
-      skillsTab.refresh();
     } else if (tab === 'developer') {
       const name = current()?.model;
       if (name && !details.has(name) && models.reachable) loadDetails(name).then(devTab.sync, () => {});
@@ -661,7 +661,6 @@ export function startSettings(settings, {
     rulesCard.sync();
     syncModelPanel();
     syncGeneration();
-    skillsTab.sync();
     devTab.sync();
   }
   settings.onChange(syncAll);
@@ -721,10 +720,6 @@ export function startSettings(settings, {
         route: 'settings', run: go('model', () => modelSelect.focus()) },
       { id: 'settings:generation', label: 'Settings: thinking and generation', hint: 'Thinking, temperature, context window and more, per model',
         route: 'settings', run: go('generation', () => genSelect.focus()) },
-      { id: 'settings:skills', label: 'Settings: skills', hint: 'Switch skills on or off, edit CORE.md and your skills',
-        route: 'settings', run: go('skills', () => skillsTab.focusSwitch()) },
-      { id: 'settings:skill-add', label: 'Settings: add a skill', hint: 'Write a new skill the model can load',
-        route: 'settings', run: go('skills', () => skillsTab.addSkill()) },
       { id: 'settings:developer', label: 'Settings: Developer mode', hint: 'Chat or Developer mode, and how many lookups a reply may make',
         route: 'settings', run: go('developer', () => devTab.focusMode()) },
       { id: 'settings:folders', label: 'Settings: folders the model can read', hint: 'Add or remove the folders Developer mode may read',

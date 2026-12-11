@@ -551,6 +551,7 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .settings-tab[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
 .settings-panels { display: grid; gap: var(--s4); min-width: 0; }
 .settings-panel { display: grid; gap: var(--s4); }
+.library-page, .labs-page { max-width: 780px; }
 .settings-problem { display: flex; align-items: center; gap: var(--s3); }
 .settings-problem span { flex: 1; }
 @media (max-width: 900px) {

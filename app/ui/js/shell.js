@@ -10,6 +10,15 @@ import { startSidebar } from './sidebar.js';
 
 const handlers = new Map();
 let current = null;
+let showLabs = true;
+
+export function setLabsVisible(visible) {
+  if (showLabs === visible) return;
+  showLabs = visible;
+  const link = document.querySelector('.side-link[data-route="labs"]');
+  if (link) link.hidden = !visible;
+  if (!visible && current === 'labs') navigate('monitor');
+}
 let actions = [];
 const afterNavigate = new Map(); // route -> one-shot callback (e.g. highlight a roadmap row)
 
@@ -75,6 +84,7 @@ function renderStatus() {
 }
 
 export function navigate(id, then) {
+  if (id === 'labs' && !showLabs) return;
   if (then) afterNavigate.set(id, then);
   const hash = `#/${id}`;
   if (location.hash === hash) show(id);
@@ -139,7 +149,7 @@ function setupPalette() {
   let selected = 0;
 
   function render() {
-    items = paletteItems(input.value, actions, input.value.trim() ? chatSource() : []);
+    items = paletteItems(input.value, actions, input.value.trim() ? chatSource() : [], showLabs);
     selected = Math.min(selected, Math.max(0, items.length - 1));
     if (!items.length) {
       const empty = document.createElement('li');
@@ -259,6 +269,6 @@ export function startShell() {
     },
   });
   setupPalette();
-  window.addEventListener('hashchange', () => show(parseRoute(location.hash)));
-  show(parseRoute(location.hash));
+  window.addEventListener('hashchange', () => show(parseRoute(location.hash, showLabs)));
+  show(parseRoute(location.hash, showLabs));
 }

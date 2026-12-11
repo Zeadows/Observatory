@@ -2,10 +2,11 @@
 // `window.__TAURI__` commands and events allowed in capabilities/default.json.
 
 import './diag.js'; // first: listens for errors before any page code runs
-import { startShell, registerPage, addActions, setChatSource, navigate } from './shell.js';
+import { startShell, registerPage, addActions, setChatSource, navigate, setLabsVisible } from './shell.js';
 import { startMonitor } from './pages/monitor.js';
 import { startChat } from './pages/chat.js';
 import { startSettings } from './pages/settings.js';
+import { startLibrary, startLabs } from './pages/library.js';
 import { startModels } from './pages/models.js';
 import { settingsApi, createSettings, applyCachedTheme } from './settings/store.js';
 import { renderRoadmap } from './pages/roadmap.js';
@@ -178,7 +179,10 @@ async function start() {
   // Settings and Chat first: they need no telemetry, so a Monitor failure must not take them
   // down. Loading the settings never throws (a failure is shown on the Settings page).
   const settings = createSettings(settingsApi(tauri));
-  settings.onChange((s) => { if (s) applyInterface(s); });
+  settings.onChange((s) => {
+    if (s) applyInterface(s);
+    setLabsVisible(interfaceOf(s).showLabs);
+  });
   // S12b: the custom theme and custom CSS (settings/appearanceapply.js), and the "Edit
   // appearance" mode. Safe mode (Shift held at start, or --safe-mode) keeps both off.
   let appearance = null;
@@ -276,6 +280,10 @@ async function start() {
   } catch (err) {
     showError(PAGE_FAILED('Chat', err), { reload: true });
   }
+  const library = startLibrary(settings);
+  registerPage('library', library);
+  addActions(library.actions);
+  startLabs(settings);
   let settingsPage = null;
   try {
     const page = startSettings(settings, {

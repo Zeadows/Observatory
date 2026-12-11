@@ -90,6 +90,22 @@ export function buildUiTab(panel, settings, { openTab, monitorWindow = null }) {
   // S12b: the theme, text size, density and chat width moved to Settings › Appearance
   // (settings/appearancetab.js), with the other choices of how Observatory looks.
 
+  const navigation = card(panel, 'Navigation');
+  const labs = toggle('Show Labs', async (on) => {
+    await saveUi({ showLabs: on });
+    labs.input.checked = interfaceOf(current()).showLabs;
+  });
+  settingRow(navigation, {
+    id: 'show-labs', label: 'Show Labs', help: 'Show experimental features in the sidebar and menus.',
+    hint: 'Show or hide the Labs page', defaultText: 'Shown', control: labs.el, focus: () => labs.input.focus(),
+    isDefault: (s) => interfaceOf(s).showLabs === INTERFACE_DEFAULTS.showLabs,
+    reset: () => saveUi({ showLabs: INTERFACE_DEFAULTS.showLabs }),
+    sync: (s) => {
+      labs.input.checked = interfaceOf(s).showLabs;
+      labs.input.disabled = !s;
+    },
+  });
+
   // ---- chatting ----------------------------------------------------------------------------
   const chatCard = card(panel, 'Chat');
   const sendKey = segmented('Send key', SEND_CHOICES, (v) => (interfaceOf(current()).sendKey === v ? null : saveUi({ sendKey: v })));

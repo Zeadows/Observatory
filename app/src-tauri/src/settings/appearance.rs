@@ -786,7 +786,7 @@ pub const BUILT_IN: [BuiltIn; 5] = [
     BuiltIn {
         id: "beginner",
         name: "Beginner",
-        description: "Larger text, roomy spacing, the key hint shown and fewer controls in the message box.",
+        description: "Larger text, roomy spacing, the key hint shown, fewer controls in the message box and Labs hidden.",
         tip: "",
         settings: || {
             json!({
@@ -794,7 +794,7 @@ pub const BUILT_IN: [BuiltIn; 5] = [
                 "interface": {
                     "textSize": "large", "density": "comfortable", "composerHint": true, "sendKey": "enter",
                     "chipThinking": false, "chipContext": false, "monitorStrip": false, "sidebarStart": "open",
-                    "lineSpacing": "relaxed"
+                    "lineSpacing": "relaxed", "showLabs": false
                 }
             })
         },

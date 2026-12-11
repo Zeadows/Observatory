@@ -246,6 +246,10 @@ pub(crate) fn interface_label(key: &str) -> &'static str {
         "sideChat" => "Side chat when Chat opens",
         "chatWidth" => "Chat width",
         "monitorStrip" => "Monitor strip on Chat",
+        "showLabs" => "Show Labs",
+        "labArena" => "Show Arena in Labs",
+        "labBench" => "Show Bench in Labs",
+        "labWorkflows" => "Show Workflows in Labs",
         "renderMaths" => "Render maths",
         "colourCode" => "Colour code",
         // S12b

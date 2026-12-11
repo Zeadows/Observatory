@@ -87,7 +87,7 @@ export const CHIPS = [
 // S12b: the Appearance tab's text, layout and motion choices, and the message-box chips.
 export const INTERFACE_DEFAULTS = {
   textSize: 'default', density: 'comfortable', sendKey: 'enter', composerHint: true, sideChat: 'closed',
-  monitorStrip: false, renderMaths: true, colourCode: true, chatWidth: 'comfortable',
+  monitorStrip: false, showLabs: true, renderMaths: true, colourCode: true, chatWidth: 'comfortable',
   fontFamily: 'default', lineSpacing: 'default', sidebarSide: 'left', sidebarStart: 'remember',
   statusChip: 'right', stripPlace: 'top', motion: 'system',
   chipAttach: true, chipThinking: true, chipContext: true, chipModel: true, chipSideChat: true,
@@ -116,6 +116,7 @@ export function interfaceOf(settings) {
     sideChat: pick(i.sideChat, SIDE_CHAT, INTERFACE_DEFAULTS.sideChat),
     // S10: the Monitor strip on the Chat page (off unless saved as true).
     monitorStrip: i.monitorStrip === true,
+    showLabs: i.showLabs !== false,
     renderMaths: typeof i.renderMaths === 'boolean' ? i.renderMaths : INTERFACE_DEFAULTS.renderMaths,
     colourCode: typeof i.colourCode === 'boolean' ? i.colourCode : INTERFACE_DEFAULTS.colourCode,
     chatWidth: pick(i.chatWidth, CHAT_WIDTHS, INTERFACE_DEFAULTS.chatWidth),

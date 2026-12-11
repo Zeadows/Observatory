@@ -605,9 +605,13 @@ pub const INTERFACE_CHOICES: [(&str, &[&str], &str); 12] = [
 /// blocks in replies.
 /// S12b: which chips the message box shows (`chip…`, all on by default). The permission chip is
 /// not one of them: it always shows, so Developer mode can never be hidden.
-pub const INTERFACE_SWITCHES: [(&str, bool); 9] = [
+pub const INTERFACE_SWITCHES: [(&str, bool); 13] = [
     ("composerHint", true),
     ("monitorStrip", false),
+    ("showLabs", true),
+    ("labArena", true),
+    ("labBench", true),
+    ("labWorkflows", true),
     ("renderMaths", true),
     ("colourCode", true),
     ("chipAttach", true),
