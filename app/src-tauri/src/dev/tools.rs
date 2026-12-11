@@ -229,6 +229,7 @@ struct Walk {
     seen: usize,
     done: bool,
     cancel: CancelToken,
+    context: bool,
 }
 
 impl Walk {
@@ -240,6 +241,7 @@ impl Walk {
             seen: 0,
             done: false,
             cancel: cancel.clone(),
+            context: false,
         }
     }
 }
@@ -268,12 +270,17 @@ impl Iterator for Walk {
                 self.done = true;
                 return Some(Walked::Stop);
             }
-            if e.info.is_private() {
+            if e.info.is_private() || (self.context && super::policy::is_hidden_name(&e.info.name))
+            {
                 continue;
             }
             if e.info.dir {
                 let lower = e.info.name.to_lowercase();
-                if !is_secret_name(&e.info.name, true) && !NOISE_DIRS.contains(&lower.as_str()) {
+                let generated = self.context && matches!(lower.as_str(), ".git" | "target");
+                if !generated
+                    && !is_secret_name(&e.info.name, true)
+                    && !NOISE_DIRS.contains(&lower.as_str())
+                {
                     self.queue.push_back(e.full);
                 }
             } else {
@@ -287,6 +294,47 @@ impl Iterator for Walk {
             }
         }
     }
+}
+
+/// The context index uses the same bounded walk and checked file handles as text search.
+/// Calls `visit` for each file and returns false when the walk stopped early (the entry or
+/// time limit, or a cancel), so the caller knows it saw only part of the folder.
+pub(super) fn context_files(
+    root: &Path,
+    cancel: &CancelToken,
+    mut visit: impl FnMut(PathBuf),
+) -> bool {
+    let mut walk = Walk::new(root.to_path_buf(), cancel);
+    walk.context = true;
+    for entry in walk {
+        match entry {
+            Walked::File { full, .. } => visit(full),
+            Walked::Stop => return false,
+        }
+    }
+    true
+}
+
+/// The walk's entry limit, for tests of what a partial walk does.
+#[cfg(test)]
+pub(super) const CONTEXT_WALK_MAX_ENTRIES: usize = WALK_MAX_FILES;
+
+pub(super) fn open_context_file(root: &Path, path: &Path) -> Option<win_fs::Opened> {
+    let opened = open_exact(path).ok()?;
+    super::policy::check_handle(&opened, path, root).ok()?;
+    (!opened.dir && opened.size <= SEARCH_MAX_FILE_BYTES && opened.links == 1).then_some(opened)
+}
+
+pub(super) fn context_text(opened: &mut win_fs::Opened) -> Option<String> {
+    let bytes = read_capped(opened, SEARCH_MAX_FILE_BYTES).ok()??;
+    if detect_format(&bytes).is_some()
+        || (bytes.contains(&0)
+            && !bytes.starts_with(&[0xff, 0xfe])
+            && !bytes.starts_with(&[0xfe, 0xff]))
+    {
+        return None;
+    }
+    decode_text(&bytes)
 }
 
 /// LOCAL's `startFolders`: every allowed folder, the only one for `.`, or one folder inside.

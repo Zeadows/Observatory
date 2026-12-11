@@ -119,6 +119,19 @@ fn environment() -> Vec<(&'static str, OsString)> {
     vars
 }
 
+/// H5: the fast Python check writes bytecode under the app's own temp folder, never into a
+/// `__pycache__` folder in the project. Only that exact check gets the extra variable.
+fn add_check_environment(program: &str, args: &[String], env: &mut Vec<(&'static str, OsString)>) {
+    if safety::name(Path::new(program)).starts_with("python")
+        && args.starts_with(&super::code_checks::PY_COMPILE.map(str::to_owned))
+    {
+        env.push((
+            "PYTHONPYCACHEPREFIX",
+            super::code_checks::pycache_prefix().into_os_string(),
+        ));
+    }
+}
+
 fn resolve_program(program: &str, path: &OsStr) -> Result<PathBuf, String> {
     if program.is_empty()
         || program.len() > 128
@@ -227,7 +240,8 @@ impl Plan {
             return Err("The command's working folder path is too long.".into());
         }
         checked_folder(&place)?;
-        let env = environment();
+        let mut env = environment();
+        add_check_environment(program, &args_list, &mut env);
         let path = env
             .iter()
             .find(|(k, _)| *k == "PATH")
@@ -259,11 +273,52 @@ impl Plan {
         if !self.trusted_launcher() {
             return None;
         }
+        self.project_runner(&safety::name(&self.executable))
+    }
+
+    /// The runner a recognised task is trusted under, and its project folder. Each runner is
+    /// trusted separately: `javascript` (`node --check <file>`, a syntax check) never grants
+    /// `node` (`node --test`, which runs the project's tests), nor the other way round.
+    fn project_runner(&self, program: &str) -> Option<(&'static str, PathBuf)> {
         let args: Vec<_> = self.args.iter().map(String::as_str).collect();
-        let program = safety::name(&self.executable);
-        let (runner, manifests): (&str, &[&str]) = match (program.as_str(), args.as_slice()) {
-            ("cargo", ["test" | "build", "--offline"])
-            | ("cargo", ["test" | "build", "--locked", "--offline"]) => ("cargo", &["Cargo.toml"]),
+        let (runner, manifests): (&str, &[&str]) = match (program, args.as_slice()) {
+            ("cargo", ["test" | "build" | "check", "--offline"])
+            | ("cargo", ["test" | "build" | "check", "--locked", "--offline"]) => {
+                ("cargo", &["Cargo.toml"])
+            }
+            ("node", [script, "--noEmit", "--pretty", "false"])
+                if *script == super::code_checks::LOCAL_TSC
+                    && super::code_checks::plain_file(
+                        &self.place.root,
+                        &self.place.abs.join(script),
+                    ) =>
+            {
+                ("typescript", &["tsconfig.json"])
+            }
+            ("node", ["--check", file])
+                if super::code_checks::source_file(
+                    &self.place.root,
+                    &self.place.abs,
+                    file,
+                    &["js", "mjs", "cjs"],
+                ) =>
+            {
+                ("javascript", &["package.json"])
+            }
+            (program, ["-P", "-s", "-S", "-m", "py_compile", files @ ..])
+                if program.starts_with("python")
+                    && !files.is_empty()
+                    && files.iter().all(|file| {
+                        super::code_checks::source_file(
+                            &self.place.root,
+                            &self.place.abs,
+                            file,
+                            &["py"],
+                        )
+                    }) =>
+            {
+                ("python", super::code_checks::PYTHON_MANIFESTS)
+            }
             ("npm", ["test"] | ["run", "test" | "build"]) => ("npm", &["package.json"]),
             ("pnpm", ["test"] | ["run", "test" | "build"]) => ("pnpm", &["package.json"]),
             ("yarn", ["test"] | ["run", "test" | "build"]) => ("yarn", &["package.json"]),
@@ -384,7 +439,7 @@ impl Plan {
     }
 }
 
-fn valid_args(args: &[String]) -> bool {
+pub(super) fn valid_args(args: &[String]) -> bool {
     args.len() <= 64
         && args.iter().map(String::len).sum::<usize>() <= 2048
         && !args

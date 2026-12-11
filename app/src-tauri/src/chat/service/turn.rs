@@ -9,9 +9,10 @@ use super::{
 };
 use crate::applog;
 use crate::chat::context::{self, Active};
+use crate::chat::request_body;
 use crate::chat::request_record::{self, RequestRecord, Round};
 use crate::dev::tools::{self as dev_tools, js_slice};
-use crate::dev::{commands, edits};
+use crate::dev::{code_checks, commands, context as workspace_context, edits, effort::Effort};
 use crate::events::EventKind;
 use crate::permissions::engine::{
     CallFacts, TOOL_TIMEOUT, Verdict, call_scope, evaluate, verdict_json,
@@ -152,6 +153,9 @@ impl ChatService {
             estimated_tokens: None,
             reads_open: true,
             commands_open: true,
+            context_message: None,
+            context_note: None,
+            workspace_folders: Vec::new(),
         };
         // Built up front so a refused request fails before streaming.
         run.request = self.make_request(&run, &[], dev, skill_tool, 0)?;
@@ -186,9 +190,63 @@ impl ChatService {
         let service = Arc::clone(self);
         std::thread::Builder::new()
             .name("chat-turn".to_owned())
-            .spawn(move || service.run_turn(run, guard, sink))
+            .spawn(move || service.run_turn(run, guard, sink, chat, active, limits))
             .map_err(|e| format!("Could not start the reply: {e}"))?;
         Ok(start)
+    }
+
+    /// Do the workspace I/O on the cancellable worker, after Game mode releases the
+    /// inference claim. Freeze the result before the first chat request.
+    fn add_workspace_context(&self, run: &mut TurnRun, cancel: &CancelToken) {
+        let setup = &run.setup;
+        if !setup.developer || setup.destination().remote {
+            return;
+        }
+        let folders = self.context_folders(&run.chat_id, &setup.folders);
+        if folders.is_empty() {
+            return;
+        }
+        let budget =
+            workspace_context::budget(setup.agent.level, setup.context_limit, run.base_chars);
+        let query = run
+            .history
+            .iter()
+            .rev()
+            .find(|message| message.role == "user")
+            .map_or("", |message| message.content.as_str());
+        let still_allowed = || self.context_folders(&run.chat_id, &folders) == folders;
+        let mut prompt = workspace_context::workspace_prompt(
+            &self.workspace_context,
+            &self.client,
+            &folders,
+            workspace_context::Query {
+                chat: &run.chat_id,
+                text: query,
+                allowance: budget,
+                model: workspace_context::embedding_setting(&setup.settings),
+            },
+            cancel,
+            still_allowed,
+        );
+        // H5: the context goes in its own message right after the newest user message, never
+        // in the system message. The system message and the earlier conversation then stay
+        // byte-identical from one user turn to the next, so Ollama can reuse its cache.
+        if let Some(text) = workspace_context::context_text(&prompt.map, &prompt.excerpts) {
+            let message = format!(
+                "[Observatory] Workspace context chosen for the message above: a repository map \
+                 and excerpts. Files may have changed since; read a file before relying on its \
+                 exact contents. {}",
+                agent::data(&text)
+            );
+            run.base_chars += js_len(&message);
+            run.skills.set_prompt_chars(run.base_chars);
+            prompt.record["sentChars"] = json!(js_len(&message));
+            prompt.record["message"] = json!(message);
+            run.context_message = Some(message);
+        }
+        run.record.workspace_context = Some(prompt.record);
+        run.context_note = prompt.chat_note;
+        run.workspace_folders = folders;
     }
 
     /// One log line per request: ids, how it ended, timings and token counts. Never the text
@@ -234,7 +292,15 @@ impl ChatService {
     /// LOCAL's `generate` from the first request: ask, run any read-only lookups or skill loads
     /// the model requests, ask again, until it answers. After the limits it is asked once more
     /// without tools, so it must answer. Then the reply is saved.
-    fn run_turn(&self, mut run: TurnRun, guard: TurnGuard, mut sink: Sink) {
+    fn run_turn(
+        &self,
+        mut run: TurnRun,
+        guard: TurnGuard,
+        mut sink: Sink,
+        chat: observatory_chats::Chat,
+        active: Vec<Active>,
+        limits: ContextLimits,
+    ) {
         let started = Instant::now();
         let gpu = self.gpu.get().filter(|_| !run.setup.destination().remote);
         let client = run.setup.destination().client().clone();
@@ -285,6 +351,8 @@ impl ChatService {
         let mut last_change = 0;
         let mut changed_projects = std::collections::BTreeMap::<String, usize>::new();
         let mut verification = Vec::new();
+        let code_check = code_checks::Setting::read(&run.setup.settings);
+        let mut unchecked = std::collections::BTreeSet::new();
         let mut checked_revision = 0;
         let mut recovery_used = false;
         let mut review_done = false;
@@ -292,6 +360,9 @@ impl ChatService {
         let mut planning = None;
         let mut provenance = Vec::new();
         let mut current = std::mem::take(&mut run.request);
+        let mut estimate_inputs = Some((chat, active, limits));
+        let initial_tools = current.get("tools").cloned();
+        let mut context_removed = false;
         // H1: corrections sent, calls already made (to spot repeats), and why lookups stopped.
         let mut checks = CallChecks {
             edits: run.setup.edits,
@@ -316,6 +387,38 @@ impl ChatService {
                 final_reason = FinishReason::Cancelled;
                 break;
             };
+            if round_no == 0 {
+                self.add_workspace_context(&mut run, &cancel);
+                if cancel.is_cancelled() {
+                    stopped = true;
+                    final_reason = FinishReason::Cancelled;
+                    break;
+                }
+            }
+            if round_no == 0
+                && let Some(message) = &run.context_message
+            {
+                // The first request was built before the context existed (no tool messages yet).
+                request_body::insert_workspace_context(&mut current, 0, message);
+            }
+            if run.context_message.is_some()
+                && self.context_folders(&run.chat_id, &run.workspace_folders)
+                    != run.workspace_folders
+            {
+                // A read grant was revoked mid-reply: later requests leave the context out.
+                if let Some(message) = run.context_message.take() {
+                    request_body::remove_workspace_context(&mut current, &message);
+                }
+                context_removed = true;
+            }
+            if let Some((chat, active, limits)) = estimate_inputs.take()
+                && run.record.workspace_context.is_some()
+            {
+                let estimate =
+                    self.estimate_of(&chat, &run.history, &current, &active, &run.setup, limits);
+                run.estimated_tokens = estimate.get("tokens").and_then(Value::as_u64);
+                run.record.estimate = Some(estimate);
+            }
             let round_started = Instant::now();
             let round_text_from = content.len();
             let mut round = Round {
@@ -325,6 +428,9 @@ impl ChatService {
                     .map(|t| request_record::tool_names(t))
                     .unwrap_or_default(),
                 extra_messages: extra.len(),
+                stable_prefix: (run.setup.developer && round_no > 0)
+                    .then(|| !context_removed && initial_tools.as_ref() == current.get("tools")),
+                workspace_context_removed: context_removed,
                 // H1: each Developer-mode request's own thinking switch.
                 think: if run.setup.developer {
                     current.get("think").and_then(Value::as_bool)
@@ -427,12 +533,27 @@ impl ChatService {
             }
             if calls.is_empty()
                 && !changed_projects.is_empty()
-                && (run.setup.agent.checks > 0 && checked_revision < last_change
+                && (!unchecked.is_empty()
+                    || run.setup.agent.checks > 0 && checked_revision < last_change
                     || run.setup.agent.review && !review_done)
             {
                 sink(json!({"type": "agent_phase", "phase": "verify"}));
                 let mut evidence = Vec::new();
-                let mut test_failed = false;
+                let mut test_failed = self.run_fast_checks(
+                    &run,
+                    &code_check,
+                    std::mem::take(&mut unchecked),
+                    &command_limits,
+                    (&mut calls_used, max_calls),
+                    (&mut commands_used, max_commands),
+                    &mut command_steps,
+                    &mut verification,
+                    &mut evidence,
+                    &mut lookups,
+                    &mut energy,
+                    &cancel,
+                    &mut sink,
+                );
                 if checked_revision < last_change && run.setup.agent.checks > 0 {
                     for (project, after) in &changed_projects {
                         let Some(args) = agent::test_command(project) else {
@@ -895,6 +1016,17 @@ impl ChatService {
                         false,
                     );
                     if outcome.changed {
+                        let paths = ["path", "to"]
+                            .into_iter()
+                            .filter_map(|key| outcome.result["change"][key].as_str())
+                            .collect::<Vec<_>>();
+                        self.workspace_context.invalidate(&paths);
+                        if run.setup.agent.level != Effort::Low
+                            && !matches!(code_check, code_checks::Setting::Off)
+                            && name != "create_folder"
+                        {
+                            unchecked.extend(paths.into_iter().map(std::path::PathBuf::from));
+                        }
                         last_change = lookups.len() + 1;
                         for root in &outcome.verdict.scope {
                             changed_projects.insert(root.clone(), last_change);
@@ -1112,6 +1244,31 @@ impl ChatService {
                 if is_known {
                     extra.push(json!({ "role": "tool", "tool_name": name, "content": agent::data(&output) }));
                     last_tool_message = Some(extra.len() - 1);
+                }
+            }
+            if run.setup.agent.level == Effort::High && !unchecked.is_empty() && !stopped {
+                sink(json!({"type": "agent_phase", "phase": "verify"}));
+                let mut evidence = Vec::new();
+                self.run_fast_checks(
+                    &run,
+                    &code_check,
+                    std::mem::take(&mut unchecked),
+                    &command_limits,
+                    (&mut calls_used, max_calls),
+                    (&mut commands_used, max_commands),
+                    &mut command_steps,
+                    &mut verification,
+                    &mut evidence,
+                    &mut lookups,
+                    &mut energy,
+                    &cancel,
+                    &mut sink,
+                );
+                if !evidence.is_empty() {
+                    extra.push(json!({"role": "user", "content": format!(
+                        "[Observatory] Fast checks after this edit batch. Fix diagnostics related to your changes and report anything unresolved. {}",
+                        agent::data(&evidence.join("\n"))
+                    )}));
                 }
             }
             // H1: whether the model still wants to look (it called a tool it was offered, or it
@@ -1363,6 +1520,9 @@ impl ChatService {
         if let Some(summary) = summary {
             message.set("agent", JsonValue::from(summary));
         }
+        if let Some(note) = run.context_note.take() {
+            message.set("contextNote", note);
+        }
         // The compact record (S1a): "What was sent" rebuilds the message list on demand.
         message.set("request", JsonValue::from(run.record.to_stored_value()));
         let to_save = message.clone();
@@ -1408,6 +1568,75 @@ impl ChatService {
 }
 
 impl ChatService {
+    #[allow(clippy::too_many_arguments)]
+    fn run_fast_checks(
+        &self,
+        run: &TurnRun,
+        setting: &code_checks::Setting,
+        changed: std::collections::BTreeSet<std::path::PathBuf>,
+        command_limits: &Value,
+        calls: (&mut usize, usize),
+        commands: (&mut usize, usize),
+        command_steps: &mut usize,
+        verification: &mut Vec<Value>,
+        evidence: &mut Vec<String>,
+        lookups: &mut Vec<JsonValue>,
+        energy: &mut ReplyEnergy<'_>,
+        cancel: &CancelToken,
+        sink: &mut Sink,
+    ) -> bool {
+        if changed.is_empty() {
+            return false;
+        }
+        let mut failed = false;
+        let folders = self.workspace_now(&run.chat_id);
+        for check in code_checks::detect(setting, changed, &folders) {
+            let project = check.project;
+            let Some(args) = check.command else {
+                verification
+                    .push(json!({"kind": "codeCheck", "project": project, "summary": check.note}));
+                continue;
+            };
+            if cancel.is_cancelled() {
+                break;
+            }
+            if *calls.0 >= calls.1 || *commands.0 >= commands.1 {
+                let summary = "The run reached its limit before completing the fast code check.";
+                evidence.push(summary.to_owned());
+                verification
+                    .push(json!({"kind": "codeCheck", "project": project, "summary": summary}));
+                continue;
+            }
+            if !energy.wait(&self.game, cancel, sink) {
+                break;
+            }
+            let outcome = self.command_call(
+                &run.chat_id,
+                &args,
+                (*commands.0, commands.1),
+                command_limits,
+                false,
+                cancel,
+                sink,
+            );
+            *calls.0 += 1;
+            *commands.0 += 1;
+            *command_steps += 1;
+            failed |= outcome.launched && !outcome.lookup.as_object().is_some_and(agent::succeeded);
+            evidence.push(format!(
+                "Fast code check in {}\n{}",
+                project.display(),
+                js_slice(&outcome.model, 1800)
+            ));
+            verification.push(
+                json!({"kind": "codeCheck", "project": project, "lookupId": outcome.id,
+                "result": outcome.result, "permission": verdict_json(&outcome.verdict, &[])}),
+            );
+            lookups.push(outcome.lookup);
+        }
+        failed
+    }
+
     /// The permission engine's decision for one call, from the settings read now.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn decide(
@@ -1446,6 +1675,35 @@ impl ChatService {
             .profile()
             .grants_capability(crate::permissions::model::Capability::Read)
             && !state.workspace.is_empty()
+    }
+
+    fn context_folders(&self, chat_id: &str, candidates: &[String]) -> Vec<String> {
+        use crate::permissions::engine::CallScope;
+        let settings = self.settings.get().ok();
+        let state = self.permissions.state_for(Some(chat_id), settings.as_ref());
+        candidates
+            .iter()
+            .filter(|folder| {
+                state.workspace.contains(folder)
+                    && dev_tools::TOOL_NAMES.iter().all(|tool| {
+                        evaluate(
+                            &state,
+                            &CallFacts {
+                                tool,
+                                offered: true,
+                                scope: &CallScope::Folders(vec![(*folder).clone()]),
+                                lookups_used: 0,
+                                max_lookups: 1,
+                                overwrite: false,
+                                task_folders: &[],
+                            },
+                        )
+                        .decision
+                            == Decision::Allow
+                    })
+            })
+            .cloned()
+            .collect()
     }
 
     /// The workspace folders as they are now (re-checked against the folder rules).
@@ -1621,6 +1879,13 @@ pub(super) struct TurnRun {
     /// changes are left).
     pub(super) reads_open: bool,
     pub(super) commands_open: bool,
+    /// H5: the workspace context message sent after the newest user message (None when
+    /// there is none, or after a read grant was revoked mid-reply).
+    pub(super) context_message: Option<String>,
+    /// H5: a one-line note for the chat (embedding search unavailable, or the workspace
+    /// too large to map in full), at most once per chat for each reason.
+    pub(super) context_note: Option<String>,
+    pub(super) workspace_folders: Vec<String>,
 }
 
 impl ChatService {

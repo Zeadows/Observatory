@@ -61,6 +61,8 @@ pub struct Round {
     pub think_level: Option<String>,
     pub peer_ip: Option<std::net::IpAddr>,
     pub approved_peer_ip: Option<std::net::IpAddr>,
+    pub stable_prefix: Option<bool>,
+    pub workspace_context_removed: bool,
 }
 
 impl Round {
@@ -103,6 +105,12 @@ impl Round {
         }
         if let Some(level) = &self.think_level {
             v["think"] = json!(level);
+        }
+        if let Some(kept) = self.stable_prefix {
+            v["stablePrefix"] = json!(kept);
+        }
+        if self.workspace_context_removed {
+            v["workspaceContextRemoved"] = json!(true);
         }
         if let (Some(think), Some(o)) = (self.think, v.as_object_mut()) {
             o.insert("think".into(), Value::Bool(think));
@@ -386,6 +394,7 @@ pub struct RequestRecord {
     /// `(label, chars)` of each part of the system prompt, in order.
     pub system_parts: Vec<(String, usize)>,
     pub system_note: Option<String>,
+    pub workspace_context: Option<Value>,
     /// Every message before the reply, described (`messages[i]` is the chat's i-th message).
     pub messages: Vec<Value>,
     /// The compact reference stored instead of `messages` (see the module docs). `None`
@@ -427,6 +436,9 @@ impl RequestRecord {
         }
         if let Some(agent) = &self.agent {
             v["agent"] = agent.clone();
+        }
+        if let Some(context) = &self.workspace_context {
+            v["workspaceContext"] = context.clone();
         }
         if let Some(destination) = &self.destination {
             v["destination"] = json!(destination);

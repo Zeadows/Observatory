@@ -237,6 +237,7 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
         };
         // H1: a Developer-mode request keeps its own thinking switch in its round.
         let round_think = round.get("think").and_then(Value::as_bool);
+        let extra_count = extra_messages.len();
         let mut body = build_chat_request(&ChatRequestInput {
             model: model.clone(),
             history: history.clone(),
@@ -250,6 +251,14 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
         });
         if let Some(level) = round.get("think").and_then(Value::as_str) {
             body["think"] = json!(level);
+        }
+        // H5: the workspace context message, unless a read grant was revoked before this request.
+        if round["workspaceContextRemoved"] != true
+            && let Some(message) = record
+                .pointer("/workspaceContext/message")
+                .and_then(Value::as_str)
+        {
+            insert_workspace_context(&mut body, extra_count, message);
         }
         images_hidden += hide_images(&mut body, &shifted);
         let json = serde_json::to_string_pretty(&body).unwrap_or_default();
@@ -282,6 +291,23 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
         "messagesFrom": if compact { "rebuilt" } else { "stored" },
         "summaries": summaries,
     }))
+}
+
+/// H5: put the workspace context message right after the conversation (so after the newest
+/// user message) and before this reply's `extra` tool messages. Everything before it, the
+/// system message included, is the same from one user turn to the next.
+pub(crate) fn insert_workspace_context(body: &mut Value, extra: usize, message: &str) {
+    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
+        let at = messages.len().saturating_sub(extra);
+        messages.insert(at, json!({ "role": "user", "content": message }));
+    }
+}
+
+/// H5: take the workspace context message back out (a read grant was revoked mid-reply).
+pub(crate) fn remove_workspace_context(body: &mut Value, message: &str) {
+    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
+        messages.retain(|m| !(m["role"] == "user" && m["content"] == message));
+    }
 }
 
 /// The earlier messages of a compact record, described as the reply's turn described them:

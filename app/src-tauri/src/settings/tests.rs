@@ -73,7 +73,9 @@ fn defaults_are_locals() {
     assert_eq!(s["theme"], "system");
     assert_eq!(s["showReasoning"], false);
     assert_eq!(s["perModel"], json!({}));
-    assert_eq!(s.as_object().unwrap().len(), 33);
+    assert_eq!(s.as_object().unwrap().len(), 35);
+    assert_eq!(s["workspaceEmbeddingModel"], "");
+    assert_eq!(s["workspaceCodeCheck"], json!({"mode": "automatic"}));
     assert_eq!(s["energyCostPerKwh"], Value::Null);
     assert_eq!(s["gameMode"], true);
     assert_eq!(s["gameModeUnload"], true);
@@ -111,6 +113,51 @@ fn defaults_are_locals() {
     assert_eq!(s["setup"], Value::Null);
     assert_eq!(s["backupReminder"], "off");
     assert_eq!(s["lastBackupAt"], Value::Null);
+}
+
+#[test]
+fn workspace_context_and_fast_check_settings_save_validate_and_reset() {
+    let dir = TempDir::new();
+    let fake = fake();
+    let svc = service(fake.addr, &dir);
+    let custom = json!({"mode": "custom", "program": "cargo", "args": ["check", "--offline"]});
+    let saved = svc.save(&json!({"workspaceEmbeddingModel": "example-embed:latest", "workspaceCodeCheck": custom})).unwrap();
+    assert_eq!(saved["workspaceEmbeddingModel"], "example-embed:latest");
+    assert_eq!(saved["workspaceCodeCheck"], custom);
+    assert!(
+        svc.save(&json!({"workspaceEmbeddingModel": "a model name"}))
+            .is_err()
+    );
+    assert!(
+        svc.save(
+            &json!({"workspaceCodeCheck": {"mode": "custom", "program": "../cargo", "args": []}})
+        )
+        .is_err()
+    );
+    // H5: a cloud model would send workspace text off this PC.
+    for cloud in [
+        "example-embed:cloud",
+        "example-embed-cloud",
+        "EXAMPLE:CLOUD",
+    ] {
+        let refused = svc
+            .save(&json!({"workspaceEmbeddingModel": cloud}))
+            .unwrap_err();
+        assert!(refused.contains("Cloud models"), "{cloud}: {refused}");
+    }
+    let saved = svc.get().unwrap();
+    assert_eq!(saved["workspaceEmbeddingModel"], "example-embed:latest");
+    assert_eq!(saved["workspaceCodeCheck"], custom);
+    // Off is accepted in any case and stored as "off".
+    let off = svc
+        .save(&json!({"workspaceEmbeddingModel": "Off"}))
+        .unwrap();
+    assert_eq!(off["workspaceEmbeddingModel"], "off");
+    let reset = svc
+        .save(&json!({"workspaceEmbeddingModel": "", "workspaceCodeCheck": null}))
+        .unwrap();
+    assert_eq!(reset["workspaceEmbeddingModel"], "");
+    assert_eq!(reset["workspaceCodeCheck"], json!({"mode": "automatic"}));
 }
 
 /// The Local AI switches without S9's `fixed` (present only where the system fixes some).

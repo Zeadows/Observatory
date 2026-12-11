@@ -484,6 +484,16 @@ pub(crate) fn command_inside(lookup: &Value, workspace: &Path) -> bool {
         .unwrap_or_default()
         .to_ascii_lowercase();
     let program = program.strip_suffix(".exe").unwrap_or(&program);
+    let check_source = |file, extensions: &[&str]| {
+        crate::dev::code_checks::source_file(workspace, workspace, file, extensions)
+    };
+    match (program, args.as_slice()) {
+        ("python", ["-P", "-s", "-S", "-m", "py_compile", files @ ..]) => {
+            return !files.is_empty() && files.iter().all(|file| check_source(file, &["py"]));
+        }
+        ("node", ["--check", file]) => return check_source(file, &["js", "mjs", "cjs"]),
+        _ => {}
+    }
     matches!(
         (program, args.as_slice()),
         (
@@ -498,6 +508,8 @@ pub(crate) fn command_inside(lookup: &Value, workspace: &Path) -> bool {
             | (
                 "cargo",
                 ["test"]
+                    | ["check", "--offline"]
+                    | ["check", "--locked", "--offline"]
                     | ["test", "--offline"]
                     | ["test", "--", "--include-ignored"]
                     | ["test", "--offline", "--", "--include-ignored"]

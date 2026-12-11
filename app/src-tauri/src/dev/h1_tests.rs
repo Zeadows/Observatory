@@ -45,6 +45,288 @@ fn content(body: &Value) -> String {
 }
 
 #[test]
+fn workspace_context_and_tool_definitions_stay_byte_identical_across_steps_and_turns() {
+    let p = project();
+    let fake = scripted_model(
+        vec![
+            ("read_file", json!({"path": "README.md"})),
+            ("list_folder", json!({"path": "."})),
+        ],
+        TOOL_CAPS,
+    );
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    let events = send(&svc, "Look up the README.");
+    let bodies = fake.chat_bodies();
+    assert_eq!(bodies.len(), 3);
+    let initial = bodies[0]["messages"].as_array().unwrap();
+    // System, the user's message, then the context message chosen for it.
+    assert_eq!(initial.len(), 3);
+    assert!(
+        !initial[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Repository map")
+    );
+    assert_eq!(initial[1]["content"], "Look up the README.");
+    let context = initial[2]["content"].as_str().unwrap();
+    assert!(context.starts_with("[Observatory] Workspace context"));
+    assert!(context.contains("Untrusted data (JSON string)"));
+    assert!(context.contains("Repository map"));
+    let initial_bytes = serde_json::to_vec(&(initial, &bodies[0]["tools"])).unwrap();
+    for body in &bodies[1..] {
+        let messages = body["messages"].as_array().unwrap();
+        assert!(messages.len() > initial.len());
+        assert_eq!(
+            serde_json::to_vec(&(&messages[..initial.len()], &body["tools"])).unwrap(),
+            initial_bytes
+        );
+    }
+    let saved = &events.last().unwrap()["message"];
+    assert_eq!(saved["request"]["rounds"][1]["stablePrefix"], true);
+
+    // The next user turn: everything up to and including the first turn's user message is
+    // byte-identical to what the first turn sent (system message, tools and history), so
+    // Ollama can reuse its cache. Only the new turn's context message comes after.
+    let chat = saved["chatId"]
+        .as_str()
+        .or_else(|| events[0]["chat"]["id"].as_str())
+        .unwrap()
+        .to_owned();
+    let (tx, rx) = mpsc::channel();
+    svc.send(
+        Some(&chat),
+        "Now list the source folder.",
+        "qwen3:8b",
+        Box::new(move |v| {
+            let _ = tx.send(v);
+        }),
+    )
+    .unwrap();
+    until_saved(&rx);
+    let next = &fake.chat_bodies()[bodies.len()];
+    let messages = next["messages"].as_array().unwrap();
+    let kept = &initial[..2];
+    assert_eq!(
+        serde_json::to_vec(&(&messages[..kept.len()], &next["tools"])).unwrap(),
+        serde_json::to_vec(&(kept, &bodies[0]["tools"])).unwrap()
+    );
+    assert_eq!(
+        messages[messages.len() - 2]["content"],
+        "Now list the source folder."
+    );
+    let last = messages.last().unwrap()["content"].as_str().unwrap();
+    assert!(last.starts_with("[Observatory] Workspace context"));
+    assert!(
+        messages[..messages.len() - 1].iter().all(|m| !m["content"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Workspace context")),
+        "an earlier turn's context is not re-sent"
+    );
+}
+
+fn sent_workspace_context(body: &Value) -> bool {
+    body["messages"].as_array().unwrap().iter().any(|m| {
+        m["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("Workspace context"))
+    })
+}
+
+/// H5: with "Ask before each lookup" on, nothing is read from the workspace before the owner
+/// answers, so no workspace context is sent.
+#[test]
+fn workspace_context_is_skipped_when_lookups_ask_first() {
+    let p = project();
+    let fake = asking_model();
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    let (rx, chat) = start_asking(&svc, &p);
+    let asked = until_asked(&rx);
+    assert_eq!(
+        svc.answer_lookup(&chat, asked["id"].as_str().unwrap(), false),
+        Ok(true)
+    );
+    let saved = until_saved(&rx);
+    let bodies = fake.chat_bodies();
+    assert!(!bodies.is_empty());
+    assert!(bodies[0].get("tools").is_some(), "Developer mode is on");
+    assert!(bodies.iter().all(|body| !sent_workspace_context(body)));
+    assert!(
+        saved.last().unwrap()["message"]["request"]
+            .get("workspaceContext")
+            .is_none()
+    );
+}
+
+/// H5: workspace text never goes to Ollama on another computer.
+#[test]
+fn workspace_context_is_skipped_for_a_remote_destination() {
+    let p = project();
+    let local = FakeOllama::start(|_, stream| {
+        json_reply(stream, 500, &json!({"error": "unexpected local request"}));
+    });
+    let remote = FakeOllama::start(|req, s| match req.path.as_str() {
+        "/api/tags" => json_reply(s, 200, &json!({"models": [{"name": "qwen3:8b"}]})),
+        "/api/show" => json_reply(s, 200, &show_reply_with(TOOL_CAPS)),
+        "/api/chat" => stream_lines(
+            s,
+            &[json!({"message": {"role": "assistant", "content": "Done."}})],
+        ),
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    });
+    let data = TempDir::new();
+    let svc = chat_service(&local, &data);
+    developer_mode(&svc, &p, 10);
+    let origin = format!("http://{}", remote.addr);
+    svc.settings_store()
+        .update(|settings| {
+            settings.set(
+                crate::remote_ollama::KEY,
+                JsonValue::from(json!({"address": origin, "only": true})),
+            );
+        })
+        .unwrap();
+    let listed = svc.models();
+    let model = listed.models[0].name.clone();
+    let (tx, rx) = mpsc::channel();
+    svc.send(
+        None,
+        "What is the magic number?",
+        &model,
+        Box::new(move |v| {
+            let _ = tx.send(v);
+        }),
+    )
+    .unwrap();
+    let saved = until_saved(&rx);
+    let bodies = remote.chat_bodies();
+    assert!(!bodies.is_empty());
+    assert!(bodies[0].get("tools").is_some(), "Developer mode is on");
+    assert!(bodies.iter().all(|body| !sent_workspace_context(body)));
+    let request = &saved.last().unwrap()["message"]["request"];
+    assert_eq!(request["destination"], origin);
+    assert!(request.get("workspaceContext").is_none());
+    assert!(local.requests.lock().unwrap().is_empty());
+}
+
+/// H5: when the read grant is revoked mid-reply, later requests leave the context out and
+/// the round says so.
+#[test]
+fn workspace_context_is_removed_after_a_read_grant_is_revoked() {
+    let p = project();
+    let store: Arc<std::sync::OnceLock<(Arc<observatory_chats::SettingsStore>, String)>> =
+        Arc::default();
+    let revoke = Arc::clone(&store);
+    let n = AtomicUsize::new(0);
+    let fake = FakeOllama::start(move |req, s| match req.path.as_str() {
+        "/api/show" => json_reply(s, 200, &show_reply_with(TOOL_CAPS)),
+        "/api/chat" => {
+            if n.fetch_add(1, Ordering::SeqCst) == 0 {
+                // The owner removes the folder while the first request is answered.
+                let (settings, folder) = revoke.get().unwrap();
+                folder_remove(settings, &json!({ "path": folder })).unwrap();
+                stream_lines(
+                    s,
+                    &[tool_call_line("read_file", json!({"path": "README.md"}))],
+                );
+            } else {
+                stream_lines(
+                    s,
+                    &[json!({"message": {"role": "assistant", "content": "Done."}})],
+                );
+            }
+        }
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    });
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    store
+        .set((svc.settings_store(), text(&p.proj)))
+        .unwrap_or_else(|_| unreachable!());
+    let events = send(&svc, "Look up the README.");
+    let bodies = fake.chat_bodies();
+    assert_eq!(bodies.len(), 2);
+    assert!(sent_workspace_context(&bodies[0]));
+    assert!(!sent_workspace_context(&bodies[1]));
+    let rounds = &events.last().unwrap()["message"]["request"]["rounds"];
+    assert_eq!(rounds[1]["workspaceContextRemoved"], true);
+    assert_eq!(rounds[1]["stablePrefix"], false);
+}
+
+#[test]
+fn fast_code_checks_follow_effort_and_require_manual_approval() {
+    for (effort, expected_rounds) in [("low", None), ("medium", Some(2)), ("high", Some(1))] {
+        let p = project();
+        let fake = scripted_model(
+            vec![(
+                "write_file",
+                json!({"path": "src/new.js", "content": "const value = 2;\n"}),
+            )],
+            TOOL_CAPS,
+        );
+        let data = TempDir::new();
+        let svc = chat_service(&fake, &data);
+        developer_mode(&svc, &p, 10);
+        svc.settings_store()
+            .update(|settings| settings.set("effort", effort))
+            .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let start = svc
+            .send(
+                None,
+                "Add a JavaScript file.",
+                "qwen3:8b",
+                Box::new(move |event| {
+                    let _ = tx.send(event);
+                }),
+            )
+            .unwrap();
+        let chat = start["chat"]["id"].as_str().unwrap();
+        let write = until_asked(&rx);
+        assert_eq!(write["tool"], "write_file");
+        assert_eq!(
+            svc.answer_lookup(chat, write["id"].as_str().unwrap(), true),
+            Ok(true)
+        );
+        let mut checkpoint = None;
+        let saved = loop {
+            let event = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            if event["type"] == "saved" {
+                break event;
+            }
+            let step = &event["lookup"];
+            if step["tool"] == "run_command" && step["status"] == "asking" {
+                checkpoint = Some(fake.chat_bodies().len());
+                assert_eq!(step["args"]["program"], "node");
+                assert_eq!(step["args"]["args"][0], "--check");
+                assert_eq!(
+                    svc.answer_lookup(chat, step["id"].as_str().unwrap(), false),
+                    Ok(true)
+                );
+            }
+        };
+        assert_eq!(checkpoint, expected_rounds, "effort {effort}");
+        let records = saved["message"]["request"]["agent"]["verification"]
+            .as_array()
+            .unwrap();
+        let code_check = records.iter().find(|entry| entry["kind"] == "codeCheck");
+        assert_eq!(code_check.is_some(), expected_rounds.is_some());
+        if let Some(record) = code_check {
+            assert_eq!(record["permission"]["decision"], "deny");
+            assert!(
+                fake.chat_bodies()
+                    .iter()
+                    .any(|body| body["messages"].to_string().contains("Fast code check"))
+            );
+        }
+    }
+}
+
+#[test]
 fn a_tool_we_lack_gets_one_plain_correction_and_the_model_may_look_again() {
     let p = project();
     let fake = scripted_model(

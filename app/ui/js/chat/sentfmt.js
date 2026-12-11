@@ -61,6 +61,7 @@ export function cameBackRows(r) {
   }
   if (r.doneReason) rows.push(['Done reason', `${DONE_REASON[r.doneReason] || r.doneReason} (${r.doneReason})`]);
   if (typeof r.promptTokens === 'number') rows.push(['Prompt tokens', fmt(r.promptTokens)]);
+  if (typeof r.stablePrefix === 'boolean') rows.push(['Initial prompt and tools', r.stablePrefix ? 'Same as the first request' : 'Changed']);
   if (typeof r.outputTokens === 'number') rows.push(['Output tokens', fmt(r.outputTokens)]);
   if (typeof r.promptEvalMs === 'number') rows.push(['Reading the prompt', msText(r.promptEvalMs)]);
   if (typeof r.evalMs === 'number') rows.push(['Writing the reply', msText(r.evalMs)]);
@@ -331,7 +332,7 @@ export function rebuiltMessages(body) {
 function verificationRows(records, commands) {
   const byId = new Map((Array.isArray(commands) ? commands : []).map((command) => [command.id, command]));
   return (Array.isArray(records) ? records : []).filter((step) => step && typeof step === 'object').map((step) => {
-    const kind = step.kind === 'review' ? 'Diff review' : 'Project test';
+    const kind = step.kind === 'review' ? 'Diff review' : step.kind === 'codeCheck' ? 'Fast code check' : 'Project test';
     const lookupId = step.lookupId ?? step.result?.lookupId ?? null;
     return {
       title: step.project ? kind + ' · ' + step.project : kind,
@@ -365,6 +366,7 @@ export function sentView(req) {
     messageCount: typeof req.history?.count === 'number' ? req.history.count : null,
     rounds: rounds.map((r, i) => roundView(r, i, rounds.length)),
     verification: verificationRows(req.agent?.verification, req.commands),
+    workspaceContext: req.workspaceContext ?? null,
     trimmed: req.trimmed ?? null,
     // S5
     estimate: estimateRows(req.estimate, rounds[0]?.promptTokens ?? null),

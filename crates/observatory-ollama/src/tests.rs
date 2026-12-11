@@ -1243,3 +1243,30 @@ fn a_first_byte_timeout_is_retried_only_once() {
     );
     assert_eq!(server.join().unwrap().len(), 2);
 }
+
+/// H5: native `/api/chat` (the only chat endpoint Observatory uses) reports evaluated prompt
+/// tokens and timings. It has no cached-token field, and OpenAI-style usage fields are never
+/// read from it, so no cache number is invented.
+#[test]
+fn final_line_records_what_native_chat_reports_and_nothing_else() {
+    let native = crate::chat::TurnStats::from_final(&json!({
+        "done": true, "done_reason": "stop",
+        "prompt_eval_count": 37, "eval_count": 9,
+        "total_duration": 2_000_000_000u64, "load_duration": 3_000_000u64,
+        "prompt_eval_duration": 40_000_000u64, "eval_duration": 900_000_000u64,
+    }));
+    assert_eq!(native.prompt_tokens, Some(37));
+    assert_eq!(native.output_tokens, Some(9));
+    assert_eq!(native.prompt_eval_ms, Some(40));
+    assert_eq!(native.load_ms, Some(3));
+    let openai_shaped = crate::chat::TurnStats::from_final(&json!({
+        "done": true,
+        "usage": {"prompt_tokens": 500, "completion_tokens": 9,
+            "prompt_tokens_details": {"cached_tokens": 480}},
+        "prompt_tokens": 500, "prompt_tokens_details": {"cached_tokens": 480},
+    }));
+    assert_eq!(openai_shaped, crate::chat::TurnStats::default());
+    let json = serde_json::to_value(&native).unwrap();
+    assert!(json.get("cached_prompt_tokens").is_none());
+    assert!(json.get("prompt_total_tokens").is_none());
+}

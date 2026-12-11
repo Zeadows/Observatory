@@ -142,7 +142,7 @@ impl ChatService {
         skill_tool: bool,
         round: usize,
     ) -> Result<Value, String> {
-        build_request(
+        let mut request = build_request(
             self.provider.as_ref(),
             &run.setup,
             &run.history,
@@ -155,7 +155,11 @@ impl ChatService {
             run.commands_open,
             skill_tool,
             round,
-        )
+        )?;
+        if let Some(message) = &run.context_message {
+            crate::chat::request_body::insert_workspace_context(&mut request, extra.len(), message);
+        }
+        Ok(request)
     }
 }
 

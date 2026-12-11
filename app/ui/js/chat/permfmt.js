@@ -155,7 +155,7 @@ export function askScopeButtons(tool, scope) {
   if (scope?.kind === 'command') {
     const buttons = [{ scope: 'once', label: 'Allow once', title: 'Run this command once.' }];
     if (scope.canTrustProject) {
-      buttons.push({ scope: 'trustProject', label: 'Trust project', title: 'Allow this project to run its tests and builds in Auto. Revoke in Settings.' });
+      buttons.push({ scope: 'trustProject', label: 'Trust project', title: 'Allow this project to run its tests, builds and code checks in Auto. Revoke in Settings.' });
     }
     return buttons;
   }

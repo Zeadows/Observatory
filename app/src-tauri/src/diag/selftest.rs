@@ -69,14 +69,17 @@ pub const SUMMARY_TEXT: &str = "- The self-test asked a question while Ollama wa
 /// The fake model's context (`num_ctx 8192` in `show_reply_with`).
 pub const FAKE_CONTEXT: u64 = 8192;
 
-/// The question a request ends with (the last user message), if any.
+/// The question a request ends with (the last user message), if any. Messages Observatory adds
+/// itself (H5's workspace context after the question, notes between steps) start with
+/// "[Observatory]" and are not the question.
 fn last_question(body: &Value) -> Option<&str> {
     body["messages"]
         .as_array()?
         .iter()
         .rev()
-        .find(|m| m["role"] == "user")?["content"]
-        .as_str()
+        .filter(|m| m["role"] == "user")
+        .filter_map(|m| m["content"].as_str())
+        .find(|text| !text.starts_with("[Observatory]"))
 }
 
 /// Streams `lines` and a final line whose prompt count matches the body (as a real model would
@@ -638,12 +641,7 @@ fn verify_request_body(answer: Option<&serde_json::Value>, problems: &mut Vec<St
         if body["model"] != MODEL {
             problems.push(format!("the request body names {:?}", body["model"]));
         }
-        let asked = body["messages"].as_array().and_then(|m| {
-            m.iter()
-                .rev()
-                .find(|x| x["role"] == "user")
-                .and_then(|x| x["content"].as_str())
-        });
+        let asked = last_question(&body);
         if asked != Some(PROMPT) {
             problems.push(format!("the request body's question is {asked:?}"));
         }

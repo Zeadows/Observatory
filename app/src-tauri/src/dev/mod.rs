@@ -4,7 +4,9 @@
 
 pub mod bridge;
 pub mod checkpoints;
+pub mod code_checks;
 pub mod commands;
+pub mod context;
 pub mod diff;
 pub mod edits;
 pub mod effort;

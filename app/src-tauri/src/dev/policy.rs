@@ -131,7 +131,7 @@ pub fn same_folder_text(a: &str, b: &str) -> bool {
 
 /// S9: Linux hides a name that starts with a dot (the Windows hidden attribute is checked
 /// from the file instead, so this is always false there).
-fn is_hidden_name(name: &str) -> bool {
+pub(super) fn is_hidden_name(name: &str) -> bool {
     cfg!(not(windows)) && name.starts_with('.') && name != "." && name != ".."
 }
 
@@ -251,6 +251,16 @@ fn is_secret_file_name(n: &str) -> bool {
         .or_else(|| n.strip_suffix(".txt"))
         .unwrap_or(n);
     if stem == "token" || stem == "tokens" {
+        return true;
+    }
+    // H5 review: Terraform variable files, cloud service-account keys and WordPress's
+    // database settings often hold secrets too.
+    if n.ends_with(".tfvars")
+        || n.ends_with(".tfvars.json")
+        || n == "wp-config.php"
+        || (n.ends_with(".json")
+            && (n.contains("service-account") || n.contains("service_account")))
+    {
         return true;
     }
     // /^\.credentials\.json$/ (also caught by "credential") and /^settings\.local\.json$/
@@ -1044,4 +1054,36 @@ pub fn developer_state(mode: &str, stored: &[String]) -> serde_json::Value {
         "usableFolders": usable,
         "refusedCount": refused.len(),
     })
+}
+
+#[cfg(test)]
+mod secret_name_tests {
+    use super::is_secret_name;
+
+    /// H5 review: names added to the secret list (shared by every read tool and the
+    /// workspace context), in any letter case; look-alikes that hold no secrets stay visible.
+    #[test]
+    fn terraform_service_account_and_wordpress_settings_are_secret() {
+        for name in [
+            "terraform.tfvars",
+            "prod.auto.tfvars",
+            "vars.tfvars.json",
+            "my-service-account.json",
+            "gcp_service_account_key.json",
+            "Project-Service-Account-1234.JSON",
+            "wp-config.php",
+            "WP-Config.PHP",
+        ] {
+            assert!(is_secret_name(name, false), "{name}");
+        }
+        for name in [
+            "main.tf",
+            "variables.tf",
+            "service-account.md",
+            "wp-config-sample.php",
+            "package.json",
+        ] {
+            assert!(!is_secret_name(name, false), "{name}");
+        }
+    }
 }

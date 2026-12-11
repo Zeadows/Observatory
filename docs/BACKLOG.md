@@ -81,6 +81,10 @@ where it came from. Move an item out when a stage takes it on; delete it when it
   network-drive gap was also noted during the S9 work; its details still need writing down here.
 - **Bench:** the gemma4 and llama tool profiles are unit-tested only; there is no Qwen4 coding run
   with H1.
+- **Workspace embeddings cache (H5 review):** `<data>/workspace-embeddings` holds vectors of
+  workspace text (up to 256 per folder, 16 MB each). No "clear app data" or forget action exists
+  to include it in; Delete all chats leaves it. Add a Settings › Data button to clear it (it is
+  rebuilt on demand), and clear a folder's file when the folder is removed from the workspace.
 
 ## Review lows (not fixed, low risk)
 

@@ -209,6 +209,9 @@ pub enum FinishReason {
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct TurnStats {
     pub done_reason: Option<String>,
+    /// Native `/api/chat`'s `prompt_eval_count`: the prompt tokens Ollama evaluated for this
+    /// request. A prompt prefix reused from Ollama's cache is not evaluated again, so a reused
+    /// prefix shows as a smaller count. Ollama does not report a separate cached-token count.
     pub prompt_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub total_ms: Option<u64>,

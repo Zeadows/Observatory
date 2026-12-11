@@ -257,6 +257,7 @@ pub struct ChatService {
     permissions: Arc<PermissionEngine>,
     /// H2: the model's file changes, kept so each can be undone (`<data>/checkpoints`).
     checkpoints: Arc<crate::dev::checkpoints::CheckpointStore>,
+    workspace_context: crate::dev::context::Cache,
     pub(crate) game: Arc<crate::game_mode::GameMode>,
     pub(crate) gpu: std::sync::OnceLock<observatory_core::gpu::GpuReader>,
 }
@@ -322,6 +323,7 @@ impl ChatService {
             checkpoints: Arc::new(crate::dev::checkpoints::CheckpointStore::new(
                 paths.checkpoints.clone(),
             )),
+            workspace_context: crate::dev::context::Cache::new(paths.workspace_embeddings.clone()),
             settings,
             client,
             provider,

@@ -127,6 +127,42 @@ impl OllamaClient {
         self.call("POST", path, Some(body), timeout, &CancelToken::new())
     }
 
+    /// Embedded workspace text stays on the loopback Ollama server. `truncate: true` lets
+    /// Ollama shorten one over-long input to the model's context instead of failing the
+    /// whole batch. `keep_alive: 0` unloads the embedding model right away, leaving the
+    /// VRAM to the chat model (at the cost of loading it again on the next turn).
+    pub fn embed(
+        &self,
+        model: &str,
+        input: &[String],
+        cancel: &CancelToken,
+    ) -> Result<Vec<Vec<f32>>> {
+        if self.is_self_hosted() {
+            return Err(OllamaError::new(
+                ErrorKind::NotLoopback,
+                "Embeddings require local Ollama",
+            ));
+        }
+        let body =
+            serde_json::json!({"model": model, "input": input, "truncate": true, "keep_alive": 0});
+        let reply = self.call("POST", "/api/embed", Some(&body), self.timeout, cancel)?;
+        let vectors: Vec<Vec<f32>> = serde_json::from_value(reply["embeddings"].clone())
+            .map_err(|_| OllamaError::protocol("Ollama did not return embedding vectors"))?;
+        if vectors.len() != input.len()
+            || vectors
+                .iter()
+                .any(|v| v.is_empty() || v.len() > 4096 || v.iter().any(|n| !n.is_finite()))
+            || vectors
+                .windows(2)
+                .any(|pair| pair[0].len() != pair[1].len())
+        {
+            return Err(OllamaError::protocol(
+                "Ollama returned inconsistent embedding vectors",
+            ));
+        }
+        Ok(vectors)
+    }
+
     /// One cancellable, bounded chat request, used by the local model test.
     pub fn chat_once(
         &self,
