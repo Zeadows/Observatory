@@ -514,14 +514,19 @@ impl OllamaClient {
         body: &[u8],
         cancel: &CancelToken,
         config: &StreamConfig,
+        attempted: &mut bool,
     ) -> Result<Conn> {
-        let mut conn = self.connect(
+        let connection = self.connect(
             "POST",
             "/api/chat",
             Some(body),
             cancel,
             config.first_byte_timeout,
-        )?;
+        );
+        if !matches!(&connection, Err(err) if err.kind == ErrorKind::Cancelled) {
+            *attempted = true;
+        }
+        let mut conn = connection?;
         let head = conn.read_head()?;
         if (200..300).contains(&head.status) {
             return Ok(conn);
@@ -551,11 +556,7 @@ impl OllamaClient {
         // Only this loop retries, and it ends before the first streamed byte is read, so no
         // content or tool call can ever be received twice (D16).
         let mut conn = loop {
-            if cancel.is_cancelled() {
-                return Err(OllamaError::cancelled());
-            }
-            *attempted = true;
-            let error = match self.open_stream(&body, cancel, config) {
+            let error = match self.open_stream(&body, cancel, config, attempted) {
                 Ok(conn) => break conn,
                 Err(e) => e,
             };

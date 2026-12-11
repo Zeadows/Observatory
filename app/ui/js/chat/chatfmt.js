@@ -188,14 +188,15 @@ export function modelTitle(info) {
 
 /** Keep the chosen destination even when its catalog is unavailable. */
 export function chooseModel(models, { chatModel = null, saved = null } = {}) {
-  return chatModel || saved || models?.[0]?.name || null;
+  return chatModel || saved || models?.find((model) => !model.name.startsWith('@remote:'))?.name || null;
 }
 
 export function selectedModelBlocker(catalog, model) {
   if (catalog.reachable && catalog.models?.some((item) => item.name === model)) return null;
   if (catalog.reachable === null) return 'Checking Ollama…';
   if (model) return 'Choose an available model before sending.';
-  return catalog.reachable ? 'Install a model first' : 'Ollama is not running';
+  if (!catalog.reachable) return 'Ollama is not running';
+  return catalog.models?.length ? 'Choose a model before sending.' : 'Install a model first';
 }
 
 export const REMOTE_CODING_NOTICE = 'Coding chats send the full paths of your workspace folders to this machine.';

@@ -285,7 +285,7 @@ pub fn save(
     let address = Address::parse(input)?;
     let approval = if !address.private && Approval::read(store, &address).is_none() {
         let message = format!(
-            "{} could be outside your home network. Ollama has no login. Chats sent to this server can include messages, attachments and tool results. HTTP sends them without encryption. Continue only if you trust this server and how it is reached.",
+            "{} could be outside your home network. Ollama has no login. Chats sent to this server can include messages, attachments and tool results. Coding chats also include full workspace folder paths. HTTP sends them without encryption. Continue only if you trust this server and how it is reached.",
             address.origin()
         );
         match confirm(&ConfirmPrompt {
@@ -490,30 +490,14 @@ pub fn remote_catalog(store: &SettingsStore, config: &Config) -> Result<Vec<List
         })
 }
 
-fn default_model(
-    store: &SettingsStore,
-    settings: &Settings,
-    local: &OllamaClient,
-) -> Result<String, String> {
+fn default_model(settings: &Settings, local: &OllamaClient) -> Result<String, String> {
     if !settings.model().is_empty() {
         return Ok(settings.model().to_owned());
     }
-    // Preserve the one-request local fallback, including older Ollama servers and test fixtures.
-    if Config::read(settings).is_none() {
-        return crate::settings::service::model_for_settings(settings, || local.list_models());
+    if Config::read(settings).is_some_and(|config| !config.includes_local()) {
+        return Err("Choose a model for the other Ollama machine in Settings first.".into());
     }
-    let result = catalog(store, settings, local);
-    result
-        .models
-        .into_iter()
-        .next()
-        .map(|model| model.id)
-        .ok_or_else(|| {
-            result
-                .remote_error
-                .or(result.error)
-                .unwrap_or_else(|| "Install a model first".into())
-        })
+    crate::settings::service::model_for_settings(settings, || local.list_models())
 }
 
 pub fn resolve_model(
@@ -523,7 +507,7 @@ pub fn resolve_model(
     requested: &str,
 ) -> Result<(String, Destination), String> {
     let model = if requested.is_empty() {
-        default_model(store, settings, local)?
+        default_model(settings, local)?
     } else {
         requested.to_owned()
     };
@@ -737,7 +721,12 @@ mod tests {
                 .contains("Confirm")
         );
         assert!(super::save(&store, &value, |_| Confirmation::Declined).is_err());
-        assert!(!Approval::file(&store).exists());
+        let file = Approval::file(&store);
+        assert!(!file.exists());
+        assert!(
+            crate::data::layout::check_rel_path(file.file_name().unwrap().to_str().unwrap())
+                .is_err()
+        );
 
         let saved = super::save(&store, &value, |_| Confirmation::Confirmed).unwrap();
         assert_eq!(saved.get(KEY).unwrap().to_serde_json(), value);
@@ -807,6 +796,27 @@ mod tests {
             (Some(remote.addr.ip()), Some(previous))
         );
         assert_eq!(destination.take_peer(), (None, None));
+    }
+
+    #[test]
+    fn a_missing_default_never_chooses_a_remote_machine_implicitly() {
+        let local = FakeOllama::start(|_, stream| json_reply(stream, 200, &json!({"models": []})));
+        let remote = FakeOllama::start(|_, stream| {
+            json_reply(stream, 200, &json!({"models": [{"name": "remote"}]}))
+        });
+        let area = TempDir::new();
+        let store = SettingsStore::open(&area.0).unwrap();
+        let client = OllamaClient::new(local.addr).unwrap();
+        for only in [false, true] {
+            let settings = save(
+                &store,
+                &json!({"address": format!("http://{}", remote.addr), "only": only}),
+                |_| panic!("loopback prompted"),
+            )
+            .unwrap();
+            assert!(resolve_model(&store, &settings, &client, "").is_err());
+        }
+        assert!(remote.requests.lock().unwrap().is_empty());
     }
 
     #[test]

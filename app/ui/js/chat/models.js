@@ -23,7 +23,8 @@ export function startModelPicker(ctx) {
     ctx.side?.sync();
     const list = state.models.models ?? [];
     const options = [];
-    const selected = chooseModel(list, {
+    const settingsReady = Boolean(settings.current || settings.error);
+    const selected = chooseModel(settingsReady ? list : [], {
       chatModel: state.current?.model ?? state.current?.chat.model, saved: settings.current?.model,
     });
     if (selected && !list.some((model) => model.name === selected)) {
@@ -38,6 +39,11 @@ export function startModelPicker(ctx) {
     } else if (!list.length) {
       options.push(new Option('No models installed', ''));
     } else {
+      if (!selected) {
+        const prompt = new Option(settingsReady ? 'Choose a model…' : 'Loading settings…', '');
+        prompt.disabled = true;
+        options.push(prompt);
+      }
       fit.refresh(list);
       for (const m of list) {
         // Will it fit on the graphics card? An estimate, with the sums in the tooltip.
@@ -53,15 +59,15 @@ export function startModelPicker(ctx) {
       modelEl.dataset.key = key;
       modelEl.replaceChildren(...options);
     }
-    modelEl.disabled = !list.length || !state.models.reachable;
+    modelEl.disabled = !settingsReady || !list.length || !state.models.reachable;
     // A status line instead of models ("No models installed") is short and must be read in full,
     // so the width caps meant for long model names do not apply to it (tools.css).
     modelEl.classList.toggle('is-status', !options.some((o) => o.value));
-    // The open chat's model, else the default model from Settings, else the first installed.
+    // Once a draft has a choice, keep it even when one machine stops answering.
     state.selectedModel = selected;
     if (state.current && selected) state.current.model = selected;
     state.current?.refresh();
-    if (state.selectedModel) modelEl.value = state.selectedModel;
+    modelEl.value = state.selectedModel ?? '';
     const info = list.find((m) => m.name === state.selectedModel);
     const infoFit = info ? fit.fitFor(info, settings.current) : null;
     modelEl.title = [info ? modelTitle(info) : selected?.startsWith('@remote:')

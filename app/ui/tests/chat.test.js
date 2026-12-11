@@ -151,6 +151,10 @@ test('model picker keeps the chat selection or default when it is unavailable', 
   const models = [{ name: 'a' }, { name: 'b' }, { name: 'c' }];
   assert.equal(chooseModel(models, { chatModel: 'b', saved: 'c' }), 'b');
   assert.equal(chooseModel(models), 'a');
+  const remote = { name: '@remote:deadbeef:m' };
+  assert.equal(chooseModel([remote]), null);
+  assert.equal(chooseModel([remote, ...models]), 'a');
+  assert.match(selectedModelBlocker({ reachable: true, models: [remote] }, null), /Choose a model/);
   assert.equal(chooseModel(models, { chatModel: 'gone', saved: 'c' }), 'gone');
   assert.equal(chooseModel(models, { saved: 'gone' }), 'gone');
   assert.equal(chooseModel([], { saved: 'a' }), 'a');
