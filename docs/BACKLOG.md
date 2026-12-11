@@ -33,6 +33,17 @@ where it came from. Move an item out when a stage takes it on; delete it when it
   option or a lazy, sandboxed load.
 - **Web search (D18) and MCP (D20):** open questions in `docs/review/2026-12-09/decisions.md`;
   they become harness stage H8.
+- **Offline library (ZIM archives such as Wikipedia, Stack Overflow, iFixit), owner request
+  2026-12-11:** let agents search and cite a folder of Kiwix `.zim` files.
+  - **Off by default.** It is switched on per chat or per agent, so small models don't carry extra
+    tools.
+  - **Easy to set up.** The user picks a folder in Settings.
+  - **Transparent.** Results show the archive, article and snapshot date, and "What was sent"
+    shows the passages.
+  - **Built on H8 (D20 MCP), with a ready-made preset for the MIT-licensed OpenZIM MCP server**,
+    or on kiwix-serve over local HTTP. It is not built into Observatory, because the ZIM reader
+    libzim is GPL-2.0 and Observatory is MIT/Apache.
+  - S16 knowledge collections can list ZIM folders beside local documents.
 - **Workflows tab (owner-approved, after H4 and sub-agents):** build and save big multi-step agent
   jobs as connected boxes, like ComfyUI (the Ultracode idea).
 - **Agents from other tools (Claude Code, Codex, OpenCode as agents, ACP hosting):** after the
