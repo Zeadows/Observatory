@@ -122,6 +122,22 @@ another computer make "which model, where" easy for every user. Code checks help
 the most. Game mode protects the PC the app runs on. Things that need strong vision models
 (computer use) come last, because models are still catching up there.
 
+## Model, memory and engine notes (2026-12-12)
+
+- **Record the Ollama server setup in every bench run:** working-memory (KV cache) type, flash
+  attention and parallel slots, next to the Ollama version. Runs under different settings are
+  not comparable.
+- **Compression is a variable.** Heavier-compressed larger models (for example 3-bit 27B files)
+  against lighter-compressed smaller ones, judged on the long agent and coding tasks and on
+  seconds per pass, once Ollama can load them. Recommend specific bench-tested files, not just
+  model names. Test 8-bit against full-size working memory once on long tasks. Add a few tasks
+  that run past 24k tokens of context.
+- **Engines: integrate, don't fork.** After 5e, check which llama.cpp abilities Ollama 0.40
+  exposes (speculative decoding with a draft model, grammar-constrained tool calls, saving and
+  restoring the cache) and whether an optional, unmodified llama.cpp server engine is worth
+  adding. Send engine fixes upstream. Reconsider a kept patch only if the bench shows a large
+  cost, upstream will not take the fix, and the change is small.
+
 ## Lessons from Odysseus (2026-12-11)
 
 Odysseus (`pewdiepie-archdaemon/odysseus`, about 96,000 stars) is a self-hosted AI workspace that
