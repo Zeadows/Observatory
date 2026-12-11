@@ -1,6 +1,6 @@
 # Handoff — Observatory Rust app
 
-With no saved model, Chat and Side Chat use the first installed local model in the Ollama list shown by Observatory. The fallback is not saved. With no installed model, the existing install prompt applies.
+With no saved model, Chat and Side Chat use the first installed local model in the Ollama list shown by Observatory that can chat (embedding-only models are passed over). The fallback is not saved. With no installed model, the existing install prompt applies.
 
 Last updated 2026-12-11 (0.3.0 published; H4 merged, tag `milestone/rev-h4`). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
 history, tags and branches (`phase0-tauri-spike`, `master` and others below) are in the private

@@ -39,20 +39,40 @@ fn js_number(n: f64) -> Value {
     }
 }
 
-/// Uses the saved model verbatim. Only an unset model needs the installed list.
+/// The chat picker's check (ui/js/chat/modelpick.js `embeddingOnly`): a model that can only
+/// make embeddings, by Ollama's capabilities. Unknown: it can chat.
+pub(crate) fn embedding_only(capabilities: &[String]) -> bool {
+    let has = |what: &str| capabilities.iter().any(|c| c == what);
+    has("embedding") && !has("completion")
+}
+
+/// The model a reply uses when none is named (the side chat): the saved one, else the first
+/// installed one. A model that can only embed is passed over, saved or not, as the chat picker
+/// does. `details` is only asked about this computer's models; one it cannot read can chat.
 pub(crate) fn model_for_settings(
     settings: &Settings,
     installed: impl FnOnce() -> observatory_ollama::Result<Vec<observatory_ollama::ModelSummary>>,
+    details: impl Fn(&str) -> observatory_ollama::Result<ModelDetails>,
 ) -> Result<String, String> {
-    if !settings.model().is_empty() {
-        return Ok(settings.model().to_owned());
+    let can_chat = |name: &str| {
+        remote_ollama::is_remote(name)
+            || !details(name).is_ok_and(|d| embedding_only(&d.capabilities))
+    };
+    let saved = settings.model();
+    if !saved.is_empty() && can_chat(saved) {
+        return Ok(saved.to_owned());
     }
-    installed()
-        .map_err(|e| e.message)?
+    let installed = installed().map_err(|e| e.message)?;
+    let none = if installed.is_empty() {
+        "Install a model first"
+    } else {
+        "Install a chat model first: the installed models can only make embeddings."
+    };
+    installed
         .into_iter()
-        .next()
         .map(|model| model.name)
-        .ok_or_else(|| "Install a model first".to_owned())
+        .find(|name| can_chat(name))
+        .ok_or_else(|| none.to_owned())
 }
 
 /// What one reply runs with: LOCAL's `resolveModel` result.

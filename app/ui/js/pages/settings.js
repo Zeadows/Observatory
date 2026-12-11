@@ -9,6 +9,7 @@
 
 import { toast, confirmDialog, unsavedDialog } from '../chat/dialog.js';
 import { setLeaveGuard, unsavedChanged } from '../leaveguard.js';
+import { embeddingOnly } from '../chat/modelpick.js';
 import { svgIcon } from '../icons.js';
 import { startUsageTab } from '../settings/usage.js';
 import { errorText, modelLabel, modelDisplayName } from '../chat/chatfmt.js';
@@ -65,12 +66,12 @@ function savedTab() {
 }
 
 /** Rebuilds a select's options only when the list of names changed. */
-function fillSelect(select, names, { label = (n) => n, missing = null, empty = 'No models installed' } = {}) {
+function fillSelect(select, names, { label = (n) => n, missing = null, why = 'unavailable', empty = 'No models installed' } = {}) {
   const want = [...(missing && !names.includes(missing) ? [missing] : []), ...names];
-  const key = JSON.stringify([want.map((name) => [name, label(name)]), missing]);
+  const key = JSON.stringify([want.map((name) => [name, label(name)]), missing, why, empty]);
   if (select.dataset.key !== key) {
     select.dataset.key = key;
-    const options = want.map((n) => new Option(n === missing && !names.includes(n) ? `${modelDisplayName(n)} (unavailable)` : label(n), n));
+    const options = want.map((n) => new Option(n === missing && !names.includes(n) ? `${modelDisplayName(n)} (${why})` : label(n), n));
     if (!options.length) options.push(new Option(empty, ''));
     select.replaceChildren(...options);
   }
@@ -742,7 +743,27 @@ export function startSettings(settings, {
     }
   }
 
-  const modelNames = () => models.models.map((m) => m.name);
+  const isEmbedding = (name) => embeddingOnly(details.get(name));
+  /** The installed models that can chat, by the chat picker's check: no embedding-only ones. */
+  const modelNames = () => models.models.map((m) => m.name).filter((name) => !isEmbedding(name));
+  const noModels = () => (models.models.length ? 'No chat models installed' : 'No models installed');
+
+  /** What each installed model can do, a few at a time; the lists redraw when one cannot chat. */
+  async function readCapabilities() {
+    const catalog = models;
+    for (const { name } of catalog.models) {
+      if (models !== catalog) return;
+      if (details.has(name)) continue;
+      try {
+        await loadDetails(name);
+      } catch { continue; } // unknown: it stays in the lists
+      if (models === catalog && isEmbedding(name)) {
+        syncModelPanel();
+        syncGenPicker();
+        syncGeneration();
+      }
+    }
+  }
 
   function ollamaProblem() {
     if (models.remoteError) return models.remoteError;
@@ -755,7 +776,12 @@ export function startSettings(settings, {
     const s = current();
     const names = modelNames();
     const def = s?.model ?? null;
-    fillSelect(modelSelect, names, { missing: models.reachable ? def : null, label: (n) => modelLabel(models.models.find((m) => m.name === n) ?? { name: n }) });
+    fillSelect(modelSelect, names, {
+      missing: models.reachable ? def : null,
+      why: isEmbedding(def) ? 'embeddings only' : 'unavailable',
+      empty: noModels(),
+      label: (n) => modelLabel(models.models.find((m) => m.name === n) ?? { name: n }),
+    });
     if (def && [...modelSelect.options].some((o) => o.value === def)) modelSelect.value = def;
     modelSelect.disabled = !names.length || !s;
     const issue = ollamaProblem();
@@ -773,7 +799,7 @@ export function startSettings(settings, {
       const def = current()?.model;
       genModel = names.includes(def) ? def : names[0] ?? null;
     }
-    fillSelect(genSelect, names, { label: (n) => modelLabel(models.models.find((m) => m.name === n) ?? { name: n }) });
+    fillSelect(genSelect, names, { empty: noModels(), label: (n) => modelLabel(models.models.find((m) => m.name === n) ?? { name: n }) });
     if (genModel) genSelect.value = genModel;
     showNote(genNote, ollamaProblem(), 'error');
   }
@@ -798,6 +824,7 @@ export function startSettings(settings, {
     syncModelPanel();
     syncGenPicker();
     refreshTab();
+    readCapabilities();
   });
 
   // ---- Usage and Data (2d-5): built by their own modules ------------------------------------
