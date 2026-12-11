@@ -47,7 +47,7 @@ function copyRequestButton(load, roundIndex, onBody) {
   const wrap = el('div', 'sent-copy');
   const b = el('button', 'btn btn-small', 'Copy request (JSON)');
   b.type = 'button';
-  b.title = 'The exact body sent to Ollama’s /api/chat for this request. ' + IMAGE_NOTE;
+  b.title = 'The body for this request’s last sent attempt. ' + IMAGE_NOTE;
   const status = el('span', 'sent-copy-status');
   status.setAttribute('role', 'status');
   b.addEventListener('click', async () => {
@@ -217,7 +217,7 @@ export function openSentView(msg, { requestBody = null } = {}) {
 
   const rs = section(body, view.rounds.length > 1 ? 'Requests and tool rounds' : 'Request');
   if (loadBody) {
-    rs.append(el('p', 'sent-sub', `“Copy request (JSON)” copies the exact body sent to Ollama’s /api/chat. ${IMAGE_NOTE}`));
+    rs.append(el('p', 'sent-sub', `“Copy request (JSON)” rebuilds the last body sent for each request. ${IMAGE_NOTE}`));
     const how = el('p', 'sent-sub sent-how');
     how.hidden = true;
     const warn = el('p', 'set-note set-note-warn');

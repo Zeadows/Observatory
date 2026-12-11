@@ -133,7 +133,7 @@ html[data-maximized] .win-icon-restore { display: block; }
 .composer-chips { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); min-width: 0; flex-wrap: wrap; }
 .composer-tools, .composer-tools-end { display: flex; align-items: center; gap: var(--s1); min-width: 0; }
 .composer-tools-end { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
-.composer-chips .chat-compact { flex: none; white-space: nowrap; }
+.composer-chips .chat-compact-slot { flex: 0 0 var(--chip-h); height: var(--chip-h); }
 .composer-chips .perm-chip, .composer-chips .think-chip, .composer-chips .context-meter {
   height: var(--chip-h); padding: 0 var(--chip-pad); border: 1px solid transparent; border-radius: var(--r-chip); background: transparent;
   color: var(--text-2); font-size: var(--t-sm); }
@@ -189,7 +189,7 @@ html[data-maximized] .win-icon-restore { display: block; }
 /* Chips the owner hid from the message box (never the permission chip or Send). */
 :root[data-chips-hidden~="attach"] .composer-chips .attach-btn,
 :root[data-chips-hidden~="thinking"] .composer-chips .think-chip,
-:root[data-chips-hidden~="context"] .composer-chips .chat-compact,
+:root[data-chips-hidden~="context"] .composer-chips .chat-compact-slot,
 :root[data-chips-hidden~="context"] .composer-chips .context-meter,
 :root[data-chips-hidden~="model"] .composer-chips .model-picker,
 :root[data-chips-hidden~="side-chat"] .composer-chips .side-toggle { display: none; }

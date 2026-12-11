@@ -328,28 +328,36 @@ each trusted under its own runner name). Details in the
 The chat meter uses the latest reply's Ollama prompt and output counts when they match the
 selected model and active summaries. It shows a labelled estimate when those counts are
 unavailable and a dash in an existing chat with no usable reading. The details retain the
-estimate and reply allowance for the next request.
+estimate and reply allowance for the next request. The context limit comes from the request,
+model settings, Ollama's loaded model (`/api/ps`), or an explicitly labelled assumed default.
 
 - **Compact now and Undo.** A separate request to the same local model summarises a bounded
   range of whole older turns. The newest two complete turns and the pending message stay
   verbatim. The labelled summary replaces the range in model requests. The stored messages
   remain intact. Undo restores the range and protects those messages from later automatic
   compaction. Compact now can include those messages again. The earlier review-and-save
-  summary flow remains available.
+  summary flow remains available. Empty, failed and stopped replies do not displace
+  complete exchanges. Stop can cancel the model lookup before a summary request goes out.
 - **Automatic compaction.** Settings > General > Chat context defaults to On and has
   Reset. The first request's estimated input plus reply allowance triggers one attempt
-  above 80% of the effective context when there are older complete turns. The chat shows
-  one line when it compacts or an attempt fails. Local-only, cancellable, without tools.
+  above 80% of a known context limit, or above 100% of an assumed limit, when a range of
+  older complete turns fits the summary request. If no range fits, an over-limit draft keeps
+  the Send anyway option. The chat shows one line when it compacts or an attempt fails.
+  Failed ranges stay paused for automatic compaction until the eligible range changes.
+  Compact now can retry them. Automatic compaction is local-only, cancellable and tool-free.
   An empty, incomplete or non-shrinking summary leaves the original context in use.
   Compaction changes the prefix in that request. The fake Ollama test verifies that the
   system, tools and retained history through the newest user message are stable on the
   following request with the same setup, with workspace context still placed after that
-  user message.
+  user message. The first request chooses the skill-loading tool before adding workspace
+  context, including on a turn that compacts.
 - **What was sent.** Each chat request round records estimated tokens for system
   instructions, tool definitions, history, workspace context, attachments, skills and
   message formatting. Compaction records show the covered message range, summary text and
   the summary request's estimates and reported counts. Stored request reconstruction
-  still works after Undo.
+  still works after Undo. Read permission is checked again for every transport attempt.
+  The record drops workspace excerpts that were never sent and records which attempts
+  of a round carried them if Read is revoked during a retry.
 - **CPU embeddings.** Ollama embedding requests default to `options.num_gpu: 0` and retain
   `keep_alive: 0`. Settings > General > Chat context can omit the CPU override and can
   reset it to On. The fake Ollama verifies both request bodies.
@@ -361,14 +369,17 @@ permission checks remain in force.
 
 | Effort | Instructions before > after | Tool definitions before > after |
 | --- | ---: | ---: |
-| Low | 350 > 252 (1,399 > 1,008 characters) | 1,035 > 938 (4,139 > 3,752 characters) |
-| Medium | 350 > 253 (1,400 > 1,009 characters) | 1,035 > 938 (4,139 > 3,752 characters) |
-| High | 351 > 253 (1,401 > 1,010 characters) | 1,035 > 938 (4,139 > 3,752 characters) |
+| Low | 350 > 255 (1,399 > 1,017 characters) | 1,035 > 938 (4,139 > 3,752 characters) |
+| Medium | 350 > 255 (1,400 > 1,018 characters) | 1,035 > 938 (4,139 > 3,752 characters) |
+| High | 351 > 255 (1,401 > 1,019 characters) | 1,035 > 938 (4,139 > 3,752 characters) |
 
 - **Deviations and limits:** each attempt saves at most one contiguous range. Very large
   single turns, protected restored ranges or a tight context window can leave a request
   above the limit. The existing Ollama overflow handling applies. Remote chats keep the
   earlier explicit summary flow. Compaction's automatic setting applies to local chats.
+  The summariser receives attributed user messages, attachment data and assistant replies.
+  It can still misattribute quoted or malicious content despite those labels. Automatic
+  summaries replay as untrusted data and confer no permission to act.
 - **NOT TESTED:** visible light/dark layouts, real Ollama summarisation quality and actual
   CPU placement, cache reuse, speed and graphics-memory residency. The real-Ollama bench
   was not run.

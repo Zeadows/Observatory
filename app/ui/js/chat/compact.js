@@ -29,7 +29,10 @@ export function startCompaction(ctx) {
     if (!view?.chat.id || view.readOnly || turns.has(view) || waiting.has(view) || ctx.approvingPlan(view)) return;
     if (compactingNow(view)) {
       try {
-        await api.stop(view.chat.id);
+        const stopped = await api.stop(view.chat.id);
+        if (!stopped && compactingNow(view)) {
+          toast('Stop missed the compaction. Try again if it is still running.');
+        }
       } catch (err) {
         toast(errorText(err), { kind: 'error' });
       }

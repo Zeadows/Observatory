@@ -9,6 +9,10 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 - H5 part 2a adds a context meter with measured counts and a labelled estimate, Compact now
   and automatic compaction with Undo, a token breakdown in What was sent, and CPU placement
   by default for local workspace embeddings.
+- H5 part 2a review fixes make Send anyway available when compaction cannot fit older
+  turns, back off failed ranges, keep Stop available during model lookup, and label assumed
+  context limits. Workspace context now follows current Read access on retries, and
+  summaries distinguish user statements from file contents and earlier replies.
 
 **Merged**
 - H5 (2026-12-11): local Coding replies get a budgeted repository map and relevant excerpts

@@ -14,7 +14,7 @@ export const SOURCE_TEXT = {
   option: 'set for this model in Settings › Generation',
   model: 'the model’s own setting',
   loaded: 'what Ollama loaded the model with',
-  default: 'Ollama’s default (nothing else sets it)',
+  default: 'assumed default',
 };
 
 /** The parts of the request, in the order the dialog lists them (characters each). */
@@ -142,7 +142,7 @@ export function estimateBanner(u) {
 
 /** Why Send is held back (over 100% and not overridden), or null. */
 export function overBlocker(u, overridden = false) {
-  if (!u || u.level !== 'over' || overridden) return null;
+  if (!u || u.level !== 'over' || u.canAutoCompact || overridden) return null;
   return 'Too long for the model’s context (estimate): summarise older messages, start a new chat, or use Send anyway';
 }
 
