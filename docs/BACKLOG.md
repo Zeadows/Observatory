@@ -48,6 +48,14 @@ where it came from. Move an item out when a stage takes it on; delete it when it
   family) or a model's own MTP files, often 1.5–2.5x faster with the same output. Ollama's support is limited, so
   this likely means an optional llama.cpp (`llama-server`, MIT) backend beside Ollama. Measure on the bench first.
   - **Build it generally:** support any local engine that speaks the OpenAI API, so other engines come for free.
+  - **Engine roles (2026-12-11):**
+    - **Ollama:** stays the default.
+    - **llama.cpp:** the power option. Its draft models help, and so does keeping a mixture-of-experts model's
+      experts in system RAM while its core stays on the GPU, which often beats an automatic split on
+      10-16 GB cards.
+    - **vLLM:** only when many requests run at once (H9 sub-agents, several users), and on Linux or WSL with the
+      model fitting on the GPU.
+    - "Fit to this PC" could suggest the engine per model.
   - **Low priority: Basalt** (jesdga95/basalt, MIT, about 5.8k stars, since October 2026). A fast engine for
     mixture-of-experts models, but NVIDIA Blackwell only (RTX 50-series, DGX Spark), so not the owner's card.
     Revisit if Blackwell users appear.
