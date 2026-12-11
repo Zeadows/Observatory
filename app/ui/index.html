@@ -211,11 +211,9 @@
                   </button>
                   <span class="chat-compact-slot"><button class="icon-btn chat-compact" id="chat-compact" type="button" aria-label="Compact now" hidden></button></span>
                   <div class="model-effort-chip" role="group" aria-label="Model and effort">
-                    <label class="model-picker">
-                    <span class="visually-hidden">Model</span>
-                    <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h8v8H8Z"/><path d="M10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3"/></svg>
-                    <select id="chat-model" aria-describedby="chat-destination-note"></select>
-                    </label>
+                    <div class="model-picker">
+                    <button class="model-chip" id="chat-model" type="button" aria-label="Model" aria-describedby="chat-destination-note" disabled></button>
+                    </div>
                     <button class="think-chip" id="chat-think" type="button" hidden>
                     <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v4"/><path d="M12 17v4"/><path d="M3 12h4"/><path d="M17 12h4"/><path d="M6 6l2.5 2.5"/><path d="M15.5 15.5 18 18"/><path d="M18 6l-2.5 2.5"/><path d="M8.5 15.5 6 18"/></svg>
                     <span id="chat-think-text">Medium</span>

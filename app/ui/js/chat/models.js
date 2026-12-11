@@ -1,14 +1,20 @@
-// The Chat page's model picker (pages/chat.js is the coordinator): the installed models with
-// their fit labels, the "can't reach Ollama" / "no models" banner, the model's details and its
-// thinking switch. The model picked here is also the default for new chats, as in LOCAL.
+// The Chat page's model picker (pages/chat.js is the coordinator): the installed models that can
+// chat, grouped by computer with their fit dots, search and pins (chat/modelpick.js decides the
+// names and order), the "can't reach Ollama" / "no models" banner, the model's details and the
+// effort picker. The model picked here is also the default for new chats, as in LOCAL.
 
-import { modelLabel, modelTitle, modelDisplayName, chooseModel, errorText, ollamaStatus, selectedModelBlocker, remoteCodingNotice } from './chatfmt.js';
-import { previewShell } from './toolchips.js';
+import { modelTitle, modelDisplayName, chooseModel, errorText, ollamaStatus, selectedModelBlocker, remoteCodingNotice } from './chatfmt.js';
+import { openPopover } from '../popover.js';
+import { fitDot } from '../fitdot.js';
+import { FIT_LABEL } from './fit.js';
+import { shortName, embeddingOnly, isPinned, groupModels, THIS_COMPUTER } from './modelpick.js';
 import { el, setText } from '../dom.js';
 import { chatIcon } from './view.js';
 import { toast } from './dialog.js';
 import { setStatus } from '../shell.js';
 import { setHidden } from '../dom.js';
+
+const FIT_UNKNOWN = 'Fit not checked';
 
 export function startModelPicker(ctx) {
   const { modelEl, bannerEl, thinkEl, thinkText, destinationNoteEl } = ctx.dom;
@@ -18,60 +24,189 @@ export function startModelPicker(ctx) {
   let reloadModels = false;
   let modelsCheckedAt = null;
   let compact = false; // the conversation is narrow: names only in the picker
+  let picker = null; // the open model list
+  let pinSaving = false;
+
+  const isEmbedding = (name) => Boolean(name) && embeddingOnly(details.get(name));
+  /** The installed models that can chat. Embedding-only models stay on the Models page. */
+  const chatModels = () => (state.models.models ?? []).filter((m) => !isEmbedding(m.name));
+  const fitOf = (info) => fit.fitFor(info, settings.current);
+  const fitWords = (check) => (check ? FIT_LABEL[check.level] : FIT_UNKNOWN);
+  const pinned = (name) => isPinned(settings.current, name);
+
+  // ---- the closed picker -------------------------------------------------------------
+
+  /** The chip: the fit dot, the model's short name and its tag. The full name is the value. */
+  function drawChip({ status = null, selected = null, check = null, unavailable = false }) {
+    const parts = [];
+    const full = selected ? modelDisplayName(selected) : '';
+    if (status) parts.push(el('span', 'model-chip-name', status));
+    else {
+      const { name, prefix, tag } = shortName(selected);
+      if (check) parts.push(fitDot(check.level, fitWords(check)));
+      parts.push(el('span', 'model-chip-name', name));
+      const small = [tag, prefix, unavailable ? 'unavailable' : ''].filter(Boolean).join(' · ');
+      if (small && !(compact && !unavailable)) parts.push(el('span', 'model-chip-sub', small));
+    }
+    const key = parts.map((n) => `${n.className}:${n.textContent}:${n.dataset?.fit ?? ''}`).join('|') + full;
+    if (modelEl.dataset.key !== key) {
+      modelEl.dataset.key = key;
+      modelEl.replaceChildren(...parts, el('span', 'model-chip-caret'));
+    }
+    modelEl.dataset.value = selected ?? '';
+    modelEl.classList.toggle('is-status', Boolean(status));
+    modelEl.setAttribute('aria-label', status ?? `Model: ${full}${unavailable ? ', unavailable' : ''}${check ? `, ${fitWords(check)}` : ''}`);
+  }
+
+  // ---- the open list -----------------------------------------------------------------
+
+  function pinButton(name) {
+    return {
+      label: `${pinned(name) ? 'Unpin' : 'Pin'} ${modelDisplayName(name)}`,
+      node: chatIcon('pin'),
+      on: pinned(name),
+      run: () => setPinned([name], !pinned(name)),
+    };
+  }
+
+  function optionFor({ model }, groupLabel) {
+    const check = fitOf(model);
+    const full = modelDisplayName(model.name);
+    const { name, prefix, tag } = shortName(model.name);
+    const main = el('span', 'model-option-name');
+    main.append(el('span', null, name));
+    if (tag) main.append(el('span', 'model-option-tag', tag));
+    // A pinned model sits outside its computer's group, so it says which computer it is on.
+    const machine = groupLabel === 'Pinned' && model.machine && model.machine !== THIS_COMPUTER ? model.machine : '';
+    const facts = [machine, prefix, model.parameter_size, model.quantization].filter(Boolean);
+    return {
+      id: model.name,
+      main,
+      sub: facts.join(' · '),
+      lead: fitDot(check?.level, fitWords(check)),
+      tail: check ? fitWords(check) : '',
+      selected: model.name === state.selectedModel,
+      name: [full, model.machine, model.parameter_size, model.quantization, fitWords(check), pinned(model.name) ? 'pinned' : '']
+        .filter(Boolean).join(', '),
+      title: [full, modelTitle(model).split('\n').slice(1).join('\n'), check?.tooltip].filter(Boolean).join('\n\n'),
+      search: [model.name, model.display_name, model.machine, model.family, model.parameter_size, model.quantization].filter(Boolean).join(' '),
+      action: pinButton(model.name),
+    };
+  }
+
+  const pickerGroups = () => groupModels(chatModels(), { levelOf: (m) => fitOf(m)?.level, pinned })
+    .map((group) => ({
+      label: group.label,
+      options: group.entries.map((entry) => optionFor(entry, group.label)),
+    }));
+
+  /** Pin controls for the keyboard (the row's own pin is for the mouse), and the reset. */
+  function pickerFooter(option) {
+    const buttons = [];
+    const footButton = (text, run) => {
+      const b = el('button', 'btn btn-small btn-ghost', text);
+      b.type = 'button';
+      b.disabled = pinSaving;
+      b.addEventListener('click', run);
+      return b;
+    };
+    if (option) {
+      const { name, tag } = shortName(option.id);
+      const short = [name, tag].filter(Boolean).join(' ');
+      const b = footButton(`${pinned(option.id) ? 'Unpin' : 'Pin'} ${short}`, () => setPinned([option.id], !pinned(option.id)));
+      b.classList.add('model-pin-active');
+      buttons.push(b);
+    }
+    const all = Object.keys(settings.current?.perModel ?? {}).filter(pinned);
+    if (all.length) buttons.push(footButton('Unpin all', () => setPinned(all, false)));
+    return buttons;
+  }
+
+  async function setPinned(names, on) {
+    if (pinSaving) return;
+    pinSaving = true;
+    // Focus leaves the footer first, so the list can redraw it.
+    picker?.el.querySelector('.popover-search')?.focus();
+    try {
+      for (const model of names) await settings.saveModel({ model, pinned: on });
+    } catch (err) {
+      toast(errorText(err), { kind: 'error' });
+    } finally {
+      pinSaving = false;
+      picker?.update(pickerGroups());
+    }
+  }
+
+  function openModels() {
+    fit.refresh(state.models.models ?? []);
+    picker = openPopover({
+      anchor: modelEl,
+      label: 'Model for the next reply',
+      className: 'model-popover',
+      search: { label: 'Search models', placeholder: 'Search models', empty: 'No model matches.' },
+      groups: pickerGroups(),
+      footer: pickerFooter,
+      onPick: (name, list) => {
+        list.close();
+        choose(name);
+      },
+      onClose: () => { picker = null; },
+    });
+  }
+
+  function choose(name) {
+    if (!name) return;
+    state.selectedModel = name;
+    if (state.current) state.current.model = name;
+    renderModels();
+    devBar.render();
+    // As in LOCAL, the model picked here is the default for new chats too.
+    if (settings.current && settings.current.model !== name) {
+      settings.save({ model: name }).catch((err) => toast(errorText(err), { kind: 'error' }));
+    }
+  }
+
+  modelEl.setAttribute('aria-haspopup', 'listbox');
+  modelEl.setAttribute('aria-expanded', 'false');
+  modelEl.addEventListener('click', () => (picker ? picker.close() : openModels()));
+  // Arrow keys on the closed chip open the list, as on a native list box.
+  modelEl.addEventListener('keydown', (e) => {
+    if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || picker) return;
+    e.preventDefault();
+    openModels();
+  });
+
 
   function renderModels() {
     ctx.side?.sync();
-    const list = state.models.models ?? [];
-    const options = [];
+    const installed = state.models.models ?? [];
+    const list = chatModels();
     const settingsReady = Boolean(settings.current || settings.error);
+    // An embedding model can't chat: never the pick, even if it was saved or a draft's fallback.
+    const usable = (name) => (isEmbedding(name) ? null : name);
     const selected = chooseModel(settingsReady ? list : [], {
-      chatModel: state.current?.model ?? state.current?.chat.model, saved: settings.current?.model,
+      chatModel: usable(state.current?.model ?? state.current?.chat.model), saved: usable(settings.current?.model),
     });
-    if (selected && !list.some((model) => model.name === selected)) {
-      const unavailable = new Option(modelDisplayName(selected) + ' · unavailable', selected);
-      unavailable.disabled = true;
-      options.push(unavailable);
-    }
-    if (modelsLoading && state.models.reachable === null) {
-      options.push(new Option('Loading models…', ''));
-    } else if (!state.models.reachable) {
-      options.push(new Option('No model available', ''));
-    } else if (!list.length) {
-      options.push(new Option('No models installed', ''));
-    } else {
-      if (!selected) {
-        const prompt = new Option(settingsReady ? 'Choose a model…' : 'Loading settings…', '');
-        prompt.disabled = true;
-        options.push(prompt);
-      }
-      fit.refresh(list);
-      for (const m of list) {
-        // Will it fit on the graphics card? An estimate, with the sums in the tooltip.
-        const f = fit.fitFor(m, settings.current);
-        const o = new Option(f ? `${modelLabel(m, { compact })}  ·  ${f.label}` : modelLabel(m, { compact }), m.name);
-        o.title = f ? `${modelTitle(m)}\n\n${f.tooltip}` : modelTitle(m);
-        if (f) o.dataset.fit = f.level;
-        options.push(o);
-      }
-    }
-    const key = options.map((o) => `${o.value}\t${o.textContent}\t${o.title}`).join('\n');
-    if (modelEl.dataset.key !== key) {
-      modelEl.dataset.key = key;
-      modelEl.replaceChildren(...options);
-    }
-    modelEl.disabled = !settingsReady || !list.length || !state.models.reachable;
-    // A status line instead of models ("No models installed") is short and must be read in full,
-    // so the width caps meant for long model names do not apply to it (tools.css).
-    modelEl.classList.toggle('is-status', !options.some((o) => o.value));
+    // Details (what a model can do) and fit readings arrive on their own and redraw this.
+    if (state.models.reachable && installed.length) fit.refresh(installed);
     // Once a draft has a choice, keep it even when one machine stops answering.
     state.selectedModel = selected;
     if (state.current && selected) state.current.model = selected;
     state.current?.refresh();
-    modelEl.value = state.selectedModel ?? '';
-    const info = list.find((m) => m.name === state.selectedModel);
-    const infoFit = info ? fit.fitFor(info, settings.current) : null;
+    const info = list.find((m) => m.name === selected);
+    const infoFit = info ? fitOf(info) : null;
+    let status = null;
+    if (modelsLoading && state.models.reachable === null) status = 'Loading models…';
+    else if (!state.models.reachable) status = selected ? null : 'No model available';
+    else if (!list.length) status = installed.length ? 'No chat models installed' : 'No models installed';
+    else if (!selected) status = settingsReady ? 'Choose a model…' : 'Loading settings…';
+    const unavailable = Boolean(selected && !info && state.models.reachable !== null);
+    drawChip({ status: unavailable ? null : status, selected, check: infoFit, unavailable });
+    modelEl.disabled = !settingsReady || !list.length || !state.models.reachable;
+    if (modelEl.disabled) picker?.close();
+    else picker?.update(pickerGroups());
     const notice = remoteCodingNotice(selected);
-    modelEl.title = [info ? modelTitle(info) : notice || 'Model for the next reply',
+    modelEl.title = [info ? modelDisplayName(info.name) : null, info ? modelTitle(info).split('\n').slice(1).join('\n') : notice || 'Model for the next reply',
       infoFit?.tooltip].filter(Boolean).join('\n\n');
     setText(destinationNoteEl, notice);
     setHidden(destinationNoteEl, !notice);
@@ -120,46 +255,56 @@ export function startModelPicker(ctx) {
     thinkText.textContent = level[1];
     thinkEl.title = `Effort: ${level[1]}. ${level[2]}`;
     thinkEl.setAttribute('aria-label', thinkEl.title);
-    thinkEl.disabled = effortSaving;
+    thinkEl.setAttribute('aria-busy', String(effortSaving));
   }
 
-  thinkEl.setAttribute('aria-haspopup', 'dialog');
+  thinkEl.setAttribute('aria-haspopup', 'listbox');
+  thinkEl.setAttribute('aria-expanded', 'false');
   thinkEl.removeAttribute('aria-pressed');
+  let effortList = null;
   thinkEl.addEventListener('click', () => {
+    if (effortList) {
+      effortList.close();
+      return;
+    }
     if (effortSaving) return;
     const chatId = state.current?.chat.id ?? null;
-    const { dlg, body, close } = previewShell('Effort', 'Applies to the next reply in this chat.');
     const own = settings.current?.chatEffort?.[chatId ?? 'next'];
+    const current = own ?? 'default';
     const choices = [...levels, ['default', 'Use default', 'Follow the default effort in Settings.']];
-    const options = choices.map(([id, label, description]) => {
-      const button = el('button', 'perm-option');
-      button.type = 'button';
-      button.setAttribute('aria-pressed', String(id === (own ?? 'default')));
-      const text = el('span', 'perm-option-text');
-      text.append(el('strong', null, label), el('span', 'perm-option-summary', description));
-      button.append(text);
-      button.addEventListener('click', async () => {
-        if (effortSaving) return;
+    effortList = openPopover({
+      anchor: thinkEl,
+      label: 'Effort',
+      heading: 'Effort',
+      note: 'Applies to the next reply in this chat.',
+      className: 'effort-popover',
+      groups: [{ options: choices.map(([id, label, description], index) => ({
+        id,
+        main: label,
+        sub: description,
+        key: index + 1,
+        lead: el('kbd', null, String(index + 1)),
+        selected: id === current,
+      })) }],
+      onClose: () => { effortList = null; },
+      onPick: async (id, list) => {
+        if (effortSaving || chatId !== (state.current?.chat.id ?? null)) return;
         effortSaving = true;
-        options.forEach((option) => { option.disabled = true; });
+        list.setBusy(true);
+        let failure = null;
         try {
           settings.adopt(await settings.api.setChatEffort(chatId, id));
-          dlg.close();
         } catch (err) {
-          toast(errorText(err), { kind: 'error' });
-        } finally {
-          effortSaving = false;
-          options.forEach((option) => { option.disabled = false; });
-          renderThink();
+          failure = errorText(err);
         }
-      });
-      return button;
+        effortSaving = false;
+        list.setBusy(false);
+        renderThink();
+        if (!failure) list.close();
+        else if (list.isOpen()) list.setStatus(failure);
+        else toast(failure, { kind: 'error' });
+      },
     });
-    const list = el('div', 'perm-options');
-    list.append(...options);
-    body.append(list);
-    dlg.showModal();
-    (options.find((o) => o.getAttribute('aria-pressed') === 'true') ?? close).focus();
   });
 
   // ---- "can't reach Ollama" and "no models" ------------------------------------------
@@ -233,18 +378,6 @@ export function startModelPicker(ctx) {
       loadModels();
     }
   }
-
-  modelEl.addEventListener('change', () => {
-    state.selectedModel = modelEl.value || null;
-    if (!state.selectedModel) return;
-    if (state.current) state.current.model = state.selectedModel;
-    renderModels();
-    devBar.render();
-    // As in LOCAL, the model picked here is the default for new chats too.
-    if (settings.current && settings.current.model !== state.selectedModel) {
-      settings.save({ model: state.selectedModel }).catch((err) => toast(errorText(err), { kind: 'error' }));
-    }
-  });
 
   return {
     renderModels, loadModels,
