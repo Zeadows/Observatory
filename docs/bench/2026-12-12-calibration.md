@@ -111,7 +111,7 @@ For 5e, a cheap harness fix:
   endless loop in the model's code. Each one cost two minutes of the task.
 - **The unexplained connection:** the address is an Akamai CDN node. Rebuilding and testing the
   same exercise eight times in a watched job showed no connection, but those runs finished
-  before the 2-second sampler fired, so this is not conclusive. A bench change in progress records which
+  before the 2-second sampler fired, so this is not conclusive. The bench now records which
   process owns a non-loopback connection, so the next run will say.
 
 ## Network
