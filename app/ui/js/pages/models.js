@@ -56,7 +56,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
   actions.append(refresh, start, find);
   installed.append(
     actions, inventoryStatus,
-    el('p', 'models-muted', 'The local test uses a fixed prompt and a synthetic tool call. It checks speed and GPU placement in about a minute.'),
+    el('p', 'models-muted', 'The local test uses a fixed prompt and a synthetic tool call. It checks speed and GPU placement in about a minute, at the context saved for that model (else the model’s own). It waits while a chat reply is being written, and unloads the model again if the test loaded it.'),
     testStatus, list,
   );
   start.addEventListener('click', async () => {

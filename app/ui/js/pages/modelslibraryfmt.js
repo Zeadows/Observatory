@@ -49,10 +49,12 @@ export function toolTestLabel(result) {
   })[result] ?? 'Tool test unavailable';
 }
 
+/** Where the test found the model, with the context it was measured at (placement depends on it). */
 export function measuredPlacement(result) {
-  const { gpuBytes, loadedBytes } = result;
+  const { gpuBytes, loadedBytes, contextTokens } = result;
   if (!positive(loadedBytes) || !Number.isFinite(gpuBytes) || gpuBytes < 0) return 'GPU placement unknown';
-  if (gpuBytes === 0) return 'System memory only';
-  if (gpuBytes >= loadedBytes) return 'Fully on the GPU';
-  return Math.min(99, Math.round(100 * gpuBytes / loadedBytes)) + '% of loaded bytes on the GPU';
+  const at = positive(contextTokens) ? ` at ${contextTokens.toLocaleString('en-GB')} tokens of context` : ' at an unrecorded context';
+  if (gpuBytes === 0) return `System memory only${at}`;
+  if (gpuBytes >= loadedBytes) return `Fully on the GPU${at}`;
+  return `${Math.min(99, Math.round(100 * gpuBytes / loadedBytes))}% of loaded bytes on the GPU${at}`;
 }

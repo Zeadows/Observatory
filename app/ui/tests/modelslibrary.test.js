@@ -14,9 +14,10 @@ test('model fit accounts for GPU and RAM headroom and shows unknown readings hon
 });
 
 test('measured placement distinguishes full GPU, spill-over, CPU and missing data', () => {
-  assert.equal(measuredPlacement({ gpuBytes: 8, loadedBytes: 8 }), 'Fully on the GPU');
-  assert.equal(measuredPlacement({ gpuBytes: 3, loadedBytes: 4 }), '75% of loaded bytes on the GPU');
-  assert.equal(measuredPlacement({ gpuBytes: 0, loadedBytes: 4 }), 'System memory only');
+  assert.equal(measuredPlacement({ gpuBytes: 8, loadedBytes: 8, contextTokens: 8192 }), 'Fully on the GPU at 8,192 tokens of context');
+  assert.equal(measuredPlacement({ gpuBytes: 3, loadedBytes: 4, contextTokens: 4096 }), '75% of loaded bytes on the GPU at 4,096 tokens of context');
+  assert.equal(measuredPlacement({ gpuBytes: 0, loadedBytes: 4, contextTokens: 2048 }), 'System memory only at 2,048 tokens of context');
+  assert.equal(measuredPlacement({ gpuBytes: 8, loadedBytes: 8 }), 'Fully on the GPU at an unrecorded context');
   assert.equal(measuredPlacement({ gpuBytes: null, loadedBytes: 4 }), 'GPU placement unknown');
 });
 

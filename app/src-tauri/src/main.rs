@@ -447,10 +447,16 @@ fn main() {
                 }
                 app.manage(local_ai::bridge::LocalAiState::new(local_ai));
                 if let Some(paths) = &started_up.paths {
-                    app.manage(Arc::new(models::service::ModelLibrary::new(
-                        client.clone(),
-                        paths.model_tests.clone(),
-                    )));
+                    let chat = services.chat.service();
+                    let side = services.side.service();
+                    app.manage(Arc::new(
+                        models::service::ModelLibrary::new(
+                            client.clone(),
+                            paths.model_tests.clone(),
+                        )
+                        .with_settings(Arc::clone(&services.settings))
+                        .with_reply_check(Box::new(move || chat.any_busy() || side.is_busy())),
+                    ));
                 }
                 // S8b: updates. The self-tests never check (their source refuses).
                 let update_emitter = handle.clone();

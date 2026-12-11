@@ -1,8 +1,8 @@
 use crate::chat::service::{check_model_name, graded_thinking};
-use observatory_chats::{now_iso, write_atomic};
+use observatory_chats::{SettingsStore, now_iso, write_atomic};
 use observatory_ollama::{
     CancelToken, ChatRequestInput, ErrorKind, HistoryMessage, ModelSummary, OllamaClient,
-    build_chat_request,
+    build_chat_request, filter_options,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const TEST_VERSION: u32 = 1;
@@ -18,6 +18,11 @@ const TEST_TIME: Duration = Duration::from_secs(60);
 const MAX_STORE: usize = 1024 * 1024;
 const MAX_RESULTS: usize = 1024;
 const STORE_ERROR: &str = "Could not read the saved model tests. Check the app data folder.";
+const REPLY_RUNNING: &str =
+    "A chat reply is being written. Wait for it to finish or stop it, then test the model.";
+
+/// Whether a chat or side-chat reply is running now (the test would compete with it).
+pub type ReplyCheck = Box<dyn Fn() -> bool + Send + Sync>;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +31,8 @@ struct TestResult {
     tokens_per_second: Option<f64>,
     gpu_bytes: Option<u64>,
     loaded_bytes: Option<u64>,
+    /// The context the GPU placement was measured at (Ollama's figure, else the one sent).
+    context_tokens: Option<u64>,
     tool: ToolResult,
 }
 
@@ -49,6 +56,9 @@ pub struct ModelLibrary {
     test_file: PathBuf,
     // Delete and test use the same slot, so a model cannot be removed during its test.
     operation: Mutex<Option<CancelToken>>,
+    /// The saved per-model options, so the test uses the owner's context for that model.
+    settings: Option<Arc<SettingsStore>>,
+    replies_running: ReplyCheck,
 }
 
 impl ModelLibrary {
@@ -57,7 +67,47 @@ impl ModelLibrary {
             client,
             test_file,
             operation: Mutex::new(None),
+            settings: None,
+            replies_running: Box::new(|| false),
         }
+    }
+
+    pub fn with_settings(mut self, settings: Arc<SettingsStore>) -> Self {
+        self.settings = Some(settings);
+        self
+    }
+
+    /// A test refuses to start while `check` says a chat reply is running.
+    pub fn with_reply_check(mut self, check: ReplyCheck) -> Self {
+        self.replies_running = check;
+        self
+    }
+
+    /// The context the owner saved for this model (Settings › Generation), if any. The same
+    /// filtered options a chat sends, so an invalid value is never used.
+    fn saved_context(&self, name: &str) -> Option<u64> {
+        let settings = self.settings.as_ref()?.get().ok()?;
+        let overrides = settings
+            .model_prefs(name)
+            .options
+            .iter()
+            .map(|(key, value)| (key.to_owned(), value.to_serde_json()))
+            .collect();
+        filter_options(&overrides)
+            .get("num_ctx")
+            .and_then(Value::as_f64)
+            .filter(|n| *n >= 1.0)
+            .map(|n| n as u64)
+    }
+
+    /// Whether Ollama has `name` loaded now; `None` when it could not say.
+    fn is_loaded(&self, name: &str) -> Option<bool> {
+        self.client
+            .clone()
+            .with_timeout(Duration::from_secs(4))
+            .loaded_models()
+            .ok()
+            .map(|models| models.iter().any(|m| m.name == name))
     }
 
     fn models(&self) -> Result<Vec<ModelSummary>, observatory_ollama::OllamaError> {
@@ -151,6 +201,9 @@ impl ModelLibrary {
     }
 
     pub fn test(&self, name: &str, started: impl FnOnce()) -> Result<Value, String> {
+        if (self.replies_running)() {
+            return Err(REPLY_RUNNING.into());
+        }
         let cancel = CancelToken::new();
         {
             let mut slot = self
@@ -163,7 +216,20 @@ impl ModelLibrary {
             *slot = Some(cancel.clone());
         }
         started();
+        // A model the test loaded is unloaded again, so the test leaves memory as it found it.
+        // Unknown (Ollama didn't say) leaves it alone, and so does a reply started meanwhile.
+        let was_loaded = self.is_loaded(name);
         let result = self.measure(name, &cancel);
+        if was_loaded == Some(false)
+            && !(self.replies_running)()
+            && self.is_loaded(name) == Some(true)
+        {
+            let _ = self
+                .client
+                .clone()
+                .with_timeout(Duration::from_secs(4))
+                .unload_model(name);
+        }
         let mut slot = self
             .operation
             .lock()
@@ -222,7 +288,18 @@ impl ModelLibrary {
             return Err("Model test cancelled.".into());
         }
         let details = client.model_details(name).map_err(|e| e.message)?;
-        let request = |prompt: &str, limit, tools| {
+        // The owner's context for this model, else none: Ollama then keeps a loaded model as
+        // it is instead of reloading it at another size. No keep_alive either, so the owner's
+        // own setting for how long a model stays loaded is untouched.
+        let context = self.saved_context(name);
+        let mut base = serde_json::Map::new();
+        base.insert("temperature".into(), json!(0));
+        if let Some(context) = context {
+            base.insert("num_ctx".into(), json!(context));
+        }
+        let request = |prompt: &str, limit: u32, tools| {
+            let mut options = base.clone();
+            options.insert("num_predict".into(), json!(limit));
             let mut request = build_chat_request(&ChatRequestInput {
                 model: name.into(),
                 history: vec![HistoryMessage {
@@ -230,15 +307,11 @@ impl ModelLibrary {
                     content: prompt.into(),
                     ..Default::default()
                 }],
-                options: json!({"num_ctx": 2048, "num_predict": limit, "temperature": 0})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
+                options,
                 supports_thinking: details.thinking,
                 tools,
                 ..Default::default()
             });
-            request["keep_alive"] = json!("2m");
             if details.thinking && graded_thinking(&details) {
                 request["think"] = json!("low");
             }
@@ -291,7 +364,10 @@ impl ModelLibrary {
                 tested_at: now_iso(),
                 tokens_per_second: speed.decode_tokens_per_sec,
                 gpu_bytes: loaded.as_ref().and_then(|m| m.size_vram),
-                loaded_bytes: loaded.and_then(|m| m.size.filter(|n| *n > 0)),
+                loaded_bytes: loaded.as_ref().and_then(|m| m.size.filter(|n| *n > 0)),
+                context_tokens: loaded
+                    .and_then(|m| m.context_length.filter(|n| *n > 0))
+                    .or(context),
                 tool,
             },
         ))
@@ -399,6 +475,10 @@ mod tests {
         assert_eq!(bodies.len(), 2);
         assert_eq!(bodies[0]["stream"], false);
         assert_eq!(bodies[0]["think"], "low");
+        // No settings: no num_ctx (a loaded model is not reloaded) and never a keep_alive.
+        assert!(bodies.iter().all(|b| b.get("keep_alive").is_none()));
+        assert!(bodies[0]["options"].get("num_ctx").is_none());
+        assert_eq!(result["result"]["contextTokens"], serde_json::Value::Null);
         assert_eq!(bodies[1]["tools"][0]["function"]["name"], "record_colour");
         let reloaded = prepare(&fake, &dir);
         assert_eq!(reloaded.read_tests().unwrap().version, 1);
@@ -413,6 +493,75 @@ mod tests {
                 {"name": NAME, "sizeBytes": 42, "quantization": null, "test": null}
             ])
         );
+    }
+
+    #[test]
+    fn quick_test_waits_for_chat_replies_uses_the_saved_context_and_unloads_what_it_loaded() {
+        let dir = TempDir::new();
+        let loaded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let state = Arc::clone(&loaded);
+        let fake = FakeOllama::start(move |req, socket| {
+            use std::sync::atomic::Ordering::SeqCst;
+            match req.path.as_str() {
+                "/api/tags" => json_reply(socket, 200, &tags(DIGEST)),
+                "/api/show" => json_reply(socket, 200, &json!({})),
+                "/api/ps" => {
+                    let models = if state.load(SeqCst) {
+                        json!([{"name":NAME,"size":400,"size_vram":100,"context_length":8192}])
+                    } else {
+                        json!([])
+                    };
+                    json_reply(socket, 200, &json!({ "models": models }));
+                }
+                "/api/chat" => {
+                    state.store(true, SeqCst);
+                    json_reply(socket, 200, &done_line());
+                }
+                "/api/generate" => {
+                    assert_eq!(req.body, json!({"model":NAME,"keep_alive":0}));
+                    state.store(false, SeqCst);
+                    json_reply(socket, 200, &json!({"done":true}));
+                }
+                _ => panic!("unexpected fake Ollama path: {}", req.path),
+            }
+        });
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let settings = Arc::new(SettingsStore::open(&dir.0).unwrap());
+        settings
+            .update(|s| {
+                s.set(
+                    "perModel",
+                    json!({ NAME: {"options": {"num_ctx": 8192}} }),
+                )
+            })
+            .unwrap();
+        let busy = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let reply = Arc::clone(&busy);
+        let library = prepare(&fake, &dir)
+            .with_settings(settings)
+            .with_reply_check(Box::new(move || {
+                reply.load(std::sync::atomic::Ordering::SeqCst)
+            }));
+        let refused = library.test(NAME, || {}).unwrap_err();
+        assert!(refused.contains("chat reply is being written"), "{refused}");
+        assert!(fake.requests.lock().unwrap().is_empty());
+
+        busy.store(false, std::sync::atomic::Ordering::SeqCst);
+        let result = library.test(NAME, || {}).unwrap();
+        assert_eq!(result["outcome"], "completed");
+        assert_eq!(result["result"]["contextTokens"], 8192);
+        let bodies = fake.chat_bodies();
+        assert_eq!(bodies[0]["options"]["num_ctx"], 8192);
+        assert!(bodies[0].get("keep_alive").is_none());
+        let unloads = fake
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(path, _)| path == "/api/generate")
+            .count();
+        assert_eq!(unloads, 1, "the model the test loaded is unloaded again");
+        assert!(!loaded.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]
