@@ -309,7 +309,7 @@
 .setup-more-line { font-size: var(--t-sm); }
 .setup-facts { margin: 0; padding-left: 1.1em; display: grid; gap: var(--s1); color: var(--text-2); font-size: var(--t-sm); }
 .setup-fit-fits { color: var(--ok); }
-.setup-fit-tight { color: var(--warn); }
+.setup-fit-tight, .setup-fit-spill { color: var(--warn); }
 .setup-fit-no { color: var(--bad); }
 .setup-pull { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
 .setup-pull .btn { white-space: normal; text-align: left; }

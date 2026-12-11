@@ -194,13 +194,13 @@ const context = { tokens: OLLAMA_CONTEXT, source: 'Ollama’s default', assumed:
  * (models loaded now are unloaded again after a few minutes; the model picker uses what is
  * free right now). Null without a card reading.
  */
-function wholeCard(gpu) {
-  return gpu ? gpuMemory({ ...gpu, memory_used_bytes: 0 }) : null;
+function wholeCard(gpu, ramBytes = null) {
+  return gpu ? gpuMemory({ ...gpu, memory_used_bytes: 0 }, 0, ramBytes) : null;
 }
 
 /** The fit of one catalogue model on this PC's graphics card, or null without a card. */
-export function modelFit(model, gpu) {
-  const memory = wholeCard(gpu);
+export function modelFit(model, gpu, ramBytes = null) {
+  const memory = wholeCard(gpu, ramBytes);
   return memory ? fitCheck({ size: model.sizeBytes, context, memory }) : null;
 }
 
@@ -255,9 +255,9 @@ export function pickTiers(catalog, { gpu, ramBytes }) {
     fitting.find((m) => lightCandidate(m) && m.sizeBytes < top.sizeBytes) ??
     null;
   const tiers = [];
-  if (light) tiers.push({ id: 'light', model: light, fit: modelFit(light, gpu) });
-  if (balanced) tiers.push({ id: 'balanced', model: balanced, fit: modelFit(balanced, gpu) });
-  if (best) tiers.push({ id: 'best', model: best, fit: modelFit(best, gpu) });
+  if (light) tiers.push({ id: 'light', model: light, fit: modelFit(light, gpu, ramBytes) });
+  if (balanced) tiers.push({ id: 'balanced', model: balanced, fit: modelFit(balanced, gpu, ramBytes) });
+  if (best) tiers.push({ id: 'best', model: best, fit: modelFit(best, gpu, ramBytes) });
   return { cpuOnly: false, tiers, recommended: (balanced ?? best ?? light)?.tag ?? null };
 }
 

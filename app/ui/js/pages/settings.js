@@ -528,11 +528,13 @@ export function startSettings(settings, {
   // S10: the whole reading and what Ollama has loaded, for the fit estimate (chat/fit.js).
   let vramTotal = null;
   let gpuNow = null; // the telemetry sample's gpu, or null before the first read
+  let ramNow = null; // and its total system memory
   let loadedNow = []; // models_loaded, for the memory a model already holds
   async function readVram() {
     try {
       const sample = await api.telemetry();
       gpuNow = sample?.gpu ?? null;
+      ramNow = sample?.memory_total_bytes ?? null;
       vramTotal = sample?.gpu?.state === 'running' ? sample.gpu.memory_total_bytes ?? null : null;
     } catch {
       gpuNow = null;
@@ -560,6 +562,7 @@ export function startSettings(settings, {
       size: models.models.find((m) => m.name === genModel)?.size_bytes ?? null,
       shape: d?.shape ?? null,
       gpu: genModel?.startsWith('@remote:') ? null : gpuNow,
+      ramBytes: ramNow,
       holding: loadedNow.find((l) => l.name === genModel)?.sizeVram ?? 0,
       maxContext: d?.maxContext ?? null,
     };

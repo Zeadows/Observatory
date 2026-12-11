@@ -18,14 +18,16 @@ test('model fit matches the setup and chat fit check, context allowance included
   assert.equal(libraryFit(3 * GiB, null, null).id, 'unknown');
   assert.equal(libraryFit(null, card(8), 16 * GiB).id, 'unknown');
   for (const size of [2, 4, 6, 6.5, 7, 7.5, 9, 12].map((n) => n * GiB)) {
-    const setup = modelFit({ sizeBytes: size }, card(8));
-    const memory = gpuMemory({ ...card(8), memory_used_bytes: 0 });
+    const setup = modelFit({ sizeBytes: size }, card(8), 16 * GiB);
+    const memory = gpuMemory({ ...card(8), memory_used_bytes: 0 }, 0, 16 * GiB);
     const shared = fitCheck({ size, context: { tokens: OLLAMA_CONTEXT, source: 'x' }, memory });
     const fit = libraryFit(size, card(8), 16 * GiB);
     assert.equal(fit.check.level, setup.level);
     assert.equal(fit.check.level, shared.level);
     assert.equal(fit.id === 'gpu', setup.level === 'fits');
     assert.equal(fit.id === 'tight', setup.level === 'tight');
+    assert.equal(fit.id === 'ram', setup.level === 'spill');
+    assert.equal(fit.id === 'too-large', setup.level === 'no');
   }
 });
 

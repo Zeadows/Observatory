@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { findMatches, stepIndex, counterText, escapeRegExp } from '../js/chat/findfmt.js';
-import { kvBytesPerToken, contextFor, gpuMemory, fitCheck, ROUGH_KV_PER_TOKEN, WORKING_ALLOWANCE } from '../js/chat/fit.js';
+import { kvBytesPerToken, contextFor, gpuMemory, cpuMemory, fitCheck, ROUGH_KV_PER_TOKEN, WORKING_ALLOWANCE } from '../js/chat/fit.js';
 import { chatMarkdown, utcText, headingText } from '../js/chat/exportfmt.js';
 import { interfaceOf, isSendKey, composerHint, shortcutList } from '../js/settings/interfacefmt.js';
 import { optionsLines, cameBackRows, roundView } from '../js/chat/sentfmt.js';
@@ -103,9 +103,30 @@ test('fits, tight and will not fit, with the arithmetic shown', () => {
   assert.match(fits.tooltip, /8\.0 GiB free of 10\.0 GiB/);
   // 7 GiB + 1 + 0.5 = 8.5: over 0.9 × free, under the total.
   assert.equal(fitCheck({ size: 7 * GIB, shape: LLAMA8B, context, memory }).level, 'tight');
-  const no = fitCheck({ size: 12 * GIB, shape: LLAMA8B, context, memory });
+  // Over the card but within card + system memory (less 2 GiB for the system): it runs, slower.
+  const withRam = { ...memory, ram: 16 * GIB };
+  const spill = fitCheck({ size: 12 * GIB, shape: LLAMA8B, context, memory: withRam });
+  assert.equal(spill.level, 'spill');
+  assert.equal(spill.label, 'Uses system memory');
+  assert.match(spill.tooltip, /Part of it runs from system memory/);
+  assert.match(spill.tooltip, /System memory: 16\.0 GiB, of which 2\.0 GiB is kept for the system/);
+  // 23 + 1 + 0.5 = 24.5: over 10 + (16 − 2) = 24.
+  const no = fitCheck({ size: 23 * GIB, shape: LLAMA8B, context, memory: withRam });
   assert.equal(no.level, 'no');
   assert.equal(no.label, 'Won’t fit');
+  assert.equal(fitCheck({ size: 22 * GIB, shape: LLAMA8B, context, memory: withRam }).level, 'spill');
+  // System memory not read: neither "it spills" nor "it won't fit" can be said.
+  const unread = fitCheck({ size: 12 * GIB, shape: LLAMA8B, context, memory });
+  assert.equal(unread.level, 'unknown');
+  assert.equal(unread.label, 'Over the card');
+});
+
+test('with no graphics card, system memory alone decides', () => {
+  const context = { tokens: 4096, source: 'x' };
+  assert.equal(fitCheck({ size: 3 * GIB, context, memory: cpuMemory(8 * GIB) }).level, 'spill');
+  assert.equal(fitCheck({ size: 7 * GIB, context, memory: cpuMemory(8 * GIB) }).level, 'no');
+  assert.match(fitCheck({ size: 3 * GIB, context, memory: cpuMemory(8 * GIB) }).tooltip, /No graphics card reading/);
+  assert.equal(cpuMemory(null), null);
 });
 
 test('without a shape the rough rule is used and said', () => {

@@ -1,27 +1,25 @@
-import { OLLAMA_CONTEXT, ROUGH_KV_PER_TOKEN, WORKING_ALLOWANCE } from '../chat/fit.js';
+import { cpuMemory, fitCheck, OLLAMA_CONTEXT } from '../chat/fit.js';
 import { modelFit } from '../setup/setupfmt.js';
 import { loadedText } from '../settings/prefs.js';
 
-const RAM_ALLOWANCE = 2 * 1024 ** 3;
 const positive = (n) => Number.isFinite(n) && n > 0;
 
 /**
  * The fit of a catalogue file on this PC, judged exactly as the setup judges its suggestions
  * (setupfmt.js modelFit → chat/fit.js fitCheck): the file, the context's memory at Ollama's
  * default 4,096 tokens and the working allowance, against the whole graphics card (`gpu` is the
- * telemetry sample's `gpu`). When it won't fit the card, system memory (`ram`, total bytes,
- * less a 2 GiB allowance for the system) can take the rest, slower.
+ * telemetry sample's `gpu`) and then system memory (`ram`, total bytes). Without a card
+ * reading, system memory alone.
  */
 export function libraryFit(size, gpu, ram) {
   if (!positive(size)) return { id: 'unknown', label: 'Size unknown', speed: 'Speed unknown', check: null };
-  const check = modelFit({ sizeBytes: size }, gpu);
+  const check = modelFit({ sizeBytes: size }, gpu, ram)
+    ?? fitCheck({ size, context: { tokens: OLLAMA_CONTEXT, source: 'Ollama’s default', assumed: true }, memory: cpuMemory(ram) });
   if (check?.level === 'fits') return { id: 'gpu', label: 'Fits on the GPU', speed: 'Likely faster on the GPU', check };
   if (check?.level === 'tight') return { id: 'tight', label: 'Tight on the GPU, may spill into RAM', speed: 'May run slower if it spills into system memory', check };
-  if (!positive(ram)) return { id: 'unknown', label: 'Memory reading unavailable', speed: 'Speed unknown', check };
-  const need = check?.need ?? size + ROUGH_KV_PER_TOKEN * OLLAMA_CONTEXT + WORKING_ALLOWANCE;
-  const card = check ? gpu.memory_total_bytes : 0;
-  if (card + Math.max(0, ram - RAM_ALLOWANCE) >= need) {
-    return { id: 'ram', label: card ? 'Fits with spill-over into RAM, slower' : 'Fits in RAM, slower', speed: 'Likely slower with system memory', check };
+  if (!check || check.level === 'unknown') return { id: 'unknown', label: 'Memory reading unavailable', speed: 'Speed unknown', check };
+  if (check.level === 'spill') {
+    return { id: 'ram', label: gpu?.memory_total_bytes ? 'Fits with spill-over into RAM, slower' : 'Fits in RAM, slower', speed: 'Likely slower with system memory', check };
   }
   return { id: 'too-large', label: 'Won’t fit on the memory measured', speed: 'Too large to estimate speed', check };
 }
