@@ -127,6 +127,153 @@ fn workspace_context_and_tool_definitions_stay_byte_identical_across_steps_and_t
     );
 }
 
+#[test]
+fn automatic_compaction_resets_the_prefix_once_and_preserves_originals() {
+    use crate::chat::context::COMPACT_INSTRUCTIONS;
+    use crate::test_support::{chunk_line, done_line_for, end_chunks, stream_head};
+    use observatory_chats::{AssistantReply, Message, new_message_id};
+
+    let p = project();
+    let fake = FakeOllama::start(|req, s| match req.path.as_str() {
+        "/api/show" => json_reply(s, 200, &show_reply_with(TOOL_CAPS)),
+        "/api/chat" => {
+            let text = if req.body["messages"][0]["content"] == COMPACT_INSTRUCTIONS {
+                "- The first turn discussed the README."
+            } else {
+                "Done."
+            };
+            stream_head(s);
+            chunk_line(
+                s,
+                json!({"message": {"role": "assistant", "content": text}}),
+            )
+            .unwrap();
+            chunk_line(s, done_line_for(&req.body)).unwrap();
+            end_chunks(s);
+        }
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    });
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    let chat = svc.store().create("qwen3:8b").unwrap();
+    let oldest = "Notes about the README. ".repeat(590);
+    let stored = svc
+        .store()
+        .update(chat.id(), |c| {
+            for text in [
+                &oldest,
+                &"Second question".to_owned(),
+                &"Third question".to_owned(),
+            ] {
+                c.messages_mut().push(Message::user(text, vec![]));
+                c.messages_mut().push(Message::assistant(AssistantReply {
+                    id: new_message_id(),
+                    content: "Answer about the README.".into(),
+                    ..AssistantReply::default()
+                }));
+            }
+            true
+        })
+        .unwrap()
+        .unwrap();
+    let send_next = |text: &str| {
+        let (tx, rx) = mpsc::channel();
+        svc.send(
+            Some(chat.id()),
+            text,
+            "qwen3:8b",
+            Box::new(move |v| {
+                let _ = tx.send(v);
+            }),
+        )
+        .unwrap();
+        until_saved(&rx)
+    };
+    send_next("First follow-up about the README.");
+    assert_eq!(fake.chat_bodies().len(), 1);
+    let follow_up = "Follow-up about the README. ".repeat(240);
+    let compacted = send_next(&follow_up);
+    send_next("Another follow-up about the README.");
+    let bodies = fake.chat_bodies();
+    assert_eq!(bodies.len(), 4, "one summary request");
+    assert!(bodies[0]["messages"].to_string().contains(&oldest));
+    assert_eq!(bodies[1]["messages"][0]["content"], COMPACT_INSTRUCTIONS);
+    assert!(bodies[1].get("tools").is_none());
+    let transcript = bodies[1]["messages"][1]["content"].as_str().unwrap();
+    assert!(transcript.contains(&oldest));
+    assert!(!transcript.contains("Third question") && !transcript.contains("First follow-up"));
+    let after = bodies[2]["messages"].as_array().unwrap();
+    let next = bodies[3]["messages"].as_array().unwrap();
+    assert!(
+        after[1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Model-generated summary")
+    );
+    assert!(!bodies[2]["messages"].to_string().contains(&oldest));
+    assert!(after.iter().any(|m| m["content"] == "Third question"));
+    assert!(
+        after
+            .iter()
+            .any(|m| m["content"] == "First follow-up about the README.")
+    );
+    let end = after
+        .iter()
+        .position(|m| m["content"] == follow_up)
+        .unwrap()
+        + 1;
+    assert_eq!(&after[..end], &next[..end]);
+    assert_eq!(bodies[0]["tools"], bodies[2]["tools"]);
+    assert_eq!(bodies[2]["tools"], bodies[3]["tools"]);
+    assert_eq!(bodies[0]["messages"][0], after[0]);
+    assert!(
+        after.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("Workspace context")
+    );
+    assert_eq!(
+        compacted
+            .iter()
+            .filter(|ev| ev["type"] == "compaction")
+            .count(),
+        1
+    );
+    let message = &compacted.last().unwrap()["message"];
+    let request = &message["request"];
+    assert_eq!(request["compaction"]["automatic"], true);
+    assert!(
+        request["rounds"][0]["tokenBreakdown"]["workspace"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert!(
+        request["rounds"][0]["tokenBreakdown"]["tools"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    let read = svc.store().get(chat.id()).unwrap().unwrap();
+    assert_eq!(&read.messages()[..6], stored.messages());
+    let summary_id = request["summaries"][0]["id"].as_str().unwrap();
+    svc.summary_remove(chat.id(), summary_id).unwrap();
+    send_next("Use the original discussion again.");
+    assert!(
+        fake.chat_bodies().last().unwrap()["messages"]
+            .to_string()
+            .contains(&oldest)
+    );
+    let rebuilt = svc
+        .request_body(chat.id(), message["id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(rebuilt["exact"], true);
+    let rebuilt_body: Value =
+        serde_json::from_str(rebuilt["rounds"][0]["json"].as_str().unwrap()).unwrap();
+    assert_eq!(rebuilt_body, bodies[2]);
+}
+
 fn sent_workspace_context(body: &Value) -> bool {
     body["messages"].as_array().unwrap().iter().any(|m| {
         m["content"]

@@ -8,10 +8,11 @@ use super::request::{Prepared, build_request};
 use super::{ChatService, NOT_FOUND, js_len};
 use crate::chat::context::{self, Active, MAX_SUMMARY_CHARS, SUMMARIES};
 use crate::events::EventKind;
+use crate::settings::service::Setup;
 use crate::skills::session::{SkillSession, Where, prepare_skills};
 use crate::uploads::service as upload_service;
 use observatory_chats::{Chat, Message, is_valid_message_id, new_message_id, now_iso};
-use observatory_ollama::{ChatEvent, ChatRequestInput, FinishReason, HistoryMessage};
+use observatory_ollama::{CancelToken, ChatEvent, ChatRequestInput, FinishReason, HistoryMessage};
 use serde_json::{Value, json};
 
 /// The longest draft the estimate measures (the message limit).
@@ -50,6 +51,12 @@ impl ChatService {
             None => Chat::parse(r#"{"id":"","title":"","messages":[]}"#)?,
         };
         // The draft and its files, as they would be sent next (files not yet sent only).
+        let mut compactable = chat
+            .messages()
+            .iter()
+            .filter(|m| m.role() == "assistant")
+            .count()
+            >= 3;
         let files = upload_service::resolve_new(&self.uploads, attachments).unwrap_or_default();
         let images = files.iter().filter(|f| f.kind() == "image").count();
         let draft_file_chars: usize = files
@@ -73,6 +80,11 @@ impl ChatService {
             spans,
             ..
         } = self.prepare(&chat, &setup, &mut skills, false);
+        compactable &= !setup.destination().remote
+            && context::compact_range(&chat, &history, &active, usize::MAX, false).is_some();
+        let auto_compact = !setup.destination().remote
+            && context::defaults_on(&setup.settings, context::AUTO_COMPACT_KEY)
+            && context::compact_range(&chat, &history, &active, usize::MAX, true).is_some();
         let request = build_request(
             self.provider.as_ref(),
             &setup,
@@ -124,6 +136,8 @@ impl ChatService {
             "messages": chat.messages().len(),
             "lastReply": last_reply,
             "warnPct": self.policy.warn_pct,
+            "canCompact": compactable,
+            "canAutoCompact": auto_compact,
         }))
     }
 
@@ -162,17 +176,55 @@ impl ChatService {
     ) -> Result<Value, String> {
         check_chat_id(chat_id)?;
         let (setup, limits) = self.resolve_model(model)?;
+        let guard = self.claim(chat_id)?;
         let chat = self
             .store
             .get(chat_id)
             .map_err(store_error)?
             .ok_or_else(|| NOT_FOUND.to_owned())?;
         let (first, last) = context::covered_range(&chat, first_id, last_id)?;
-        let guard = self.claim(chat_id)?;
         // Images are named, never sent, to the summary model.
         let history: Vec<HistoryMessage> =
             upload_service::expand_history(&self.uploads, &chat, false);
-        let transcript = context::transcript(chat.messages(), &history, first, last);
+        let _inference = self.game.inference();
+        if self.game.status().active() {
+            return Err("Game mode is active. Try summarising again when it ends.".into());
+        }
+        let mut reply = self.write_summary(
+            &setup,
+            &guard.cancel,
+            (&chat, &history),
+            (first, last),
+            limits.effective,
+            false,
+        )?;
+        reply["firstId"] = json!(first_id);
+        reply["lastId"] = json!(last_id);
+        Ok(reply)
+    }
+
+    fn write_summary(
+        &self,
+        setup: &Setup,
+        cancel: &CancelToken,
+        (chat, history): (&Chat, &[HistoryMessage]),
+        (first, last): (usize, usize),
+        effective: u64,
+        compact: bool,
+    ) -> Result<Value, String> {
+        let transcript = context::transcript(chat.messages(), history, first, last);
+        let attachment_chars = chat.messages()[first..=last]
+            .iter()
+            .zip(&history[first..=last])
+            .map(|(message, expanded)| context::expanded_attachment_chars(message, expanded))
+            .sum();
+        let mut options = setup.options.clone();
+        let instructions = if compact {
+            options.insert("num_predict".into(), json!((effective / 8).clamp(16, 384)));
+            context::COMPACT_INSTRUCTIONS
+        } else {
+            context::SUMMARY_INSTRUCTIONS
+        };
         let request = self.provider.build_request(&ChatRequestInput {
             model: setup.wire_model().to_owned(),
             history: vec![HistoryMessage {
@@ -180,12 +232,15 @@ impl ChatService {
                 content: transcript,
                 images: Vec::new(),
             }],
-            system_prompt: Some(context::SUMMARY_INSTRUCTIONS.to_owned()),
+            system_prompt: Some(instructions.to_owned()),
             think: false,
             supports_thinking: setup.details.thinking,
-            options: setup.options.clone(),
+            options,
             ..ChatRequestInput::default()
         });
+        let measured = context::measure(&request, attachment_chars, 0);
+        let token_breakdown =
+            measured.token_breakdown(&request, 0, 0, context::DEFAULT_CHARS_PER_TOKEN);
         let model_name = setup.details.name.clone();
         self.events.record(
             EventKind::Compaction,
@@ -196,13 +251,9 @@ impl ChatService {
             ),
         );
         let mut text = String::new();
-        let _inference = self.game.inference();
-        if self.game.status().active() {
-            return Err("Game mode is active. Try summarising again when it ends.".into());
-        }
         let outcome = setup.destination().client().stream_chat(
             &request,
-            &guard.cancel,
+            cancel,
             &self.config,
             &mut |event| {
                 if let ChatEvent::TextDelta { text: t } = event {
@@ -210,7 +261,6 @@ impl ChatService {
                 }
             },
         );
-        drop(guard);
         for r in &outcome.retries {
             self.events.record(
                 EventKind::Retry,
@@ -262,7 +312,7 @@ impl ChatService {
         self.events.record(
             EventKind::Compaction,
             format!(
-                "A summary of messages {}–{} is ready for review ({} characters)",
+                "A summary of messages {}–{} was written ({} characters)",
                 first + 1,
                 last + 1,
                 js_len(&text)
@@ -270,19 +320,162 @@ impl ChatService {
         );
         Ok(json!({
             "text": text,
-            "firstId": first_id,
-            "lastId": last_id,
             "firstIndex": first,
             "lastIndex": last,
             "count": last - first + 1,
             "model": model_name,
             "destination": setup.destination().origin,
-            "instructions": context::SUMMARY_INSTRUCTIONS,
+            "instructions": instructions,
+            "tokenBreakdown": token_breakdown,
+            "options": request["options"],
             "promptTokens": outcome.stats.prompt_tokens,
             "outputTokens": outcome.stats.output_tokens,
             "truncatedReply": outcome.reason == FinishReason::MaxTokens,
-            "effective": limits.effective,
+            "effective": effective,
         }))
+    }
+
+    /// Compact with the chat's selected local model and save the derived context atomically.
+    pub fn compact_now(&self, chat_id: &str, model: &str) -> Result<Value, String> {
+        check_chat_id(chat_id)?;
+        let (setup, limits) = self.resolve_model(model)?;
+        if setup.destination().remote {
+            return Err("Compact now requires Ollama on this computer.".into());
+        }
+        let guard = self.claim(chat_id)?;
+        let chat = self
+            .store
+            .get(chat_id)
+            .map_err(store_error)?
+            .ok_or(NOT_FOUND)?;
+        let history = upload_service::expand_history(&self.uploads, &chat, false);
+        let _inference = self.game.inference();
+        if self.game.status().active() {
+            return Err("Game mode is active. Try compacting again when it ends.".into());
+        }
+        let (chat, _) =
+            self.compact_older(&chat, &history, &setup, limits, &guard.cancel, false)?;
+        Ok(summaries_reply(&chat))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn compact_older(
+        &self,
+        chat: &Chat,
+        history: &[HistoryMessage],
+        setup: &Setup,
+        limits: observatory_ollama::ContextLimits,
+        cancel: &CancelToken,
+        automatic: bool,
+    ) -> Result<(Chat, Value), String> {
+        if let Some(reason) = chat.read_only_reason() {
+            return Err(reason);
+        }
+        if setup.destination().remote {
+            return Err(
+                "Compact now and automatic compaction require Ollama on this computer.".into(),
+            );
+        }
+        let active = context::active(chat);
+        let per_token = context::calibration(chat)
+            .chars_per_token
+            .min(context::DEFAULT_CHARS_PER_TOKEN);
+        let reply_room = (limits.effective / 8).clamp(16, 384);
+        let input_chars = ((limits.effective.saturating_sub(reply_room + 16) as f64 * per_token)
+            as usize)
+            .saturating_sub(js_len(context::COMPACT_INSTRUCTIONS));
+        let (first, last) = context::compact_range(chat, history, &active, input_chars, automatic)
+            .ok_or("No older complete turns fit a compaction request.")?;
+        let usage = self.write_summary(
+            setup,
+            cancel,
+            (chat, history),
+            (first, last),
+            limits.effective,
+            true,
+        )?;
+        if cancel.is_cancelled() {
+            return Err("The summary was stopped.".into());
+        }
+        if usage["truncatedReply"] == true {
+            return Err("The model reached its length limit while writing the summary.".into());
+        }
+        let text = usage["text"].as_str().unwrap_or_default();
+        let span = observatory_ollama::SummarySpan {
+            compacted: true,
+            first,
+            last,
+            text: text.to_owned(),
+        };
+        let before: usize = history[first..=last]
+            .iter()
+            .map(|m| js_len(&m.content))
+            .sum();
+        if js_len(text) > MAX_SUMMARY_CHARS || js_len(&span.message_text()) >= before {
+            return Err("The model's summary did not make the conversation shorter.".into());
+        }
+        let ids: Vec<_> = chat.messages()[first..=last]
+            .iter()
+            .map(Message::id)
+            .collect();
+        let id = new_message_id();
+        let created_at = now_iso();
+        let compaction = json!({
+            "summaryId": id,
+            "automatic": automatic,
+            "firstId": ids[0],
+            "lastId": ids[ids.len() - 1],
+            "count": ids.len(),
+            "destination": usage["destination"],
+            "promptTokens": usage["promptTokens"],
+            "outputTokens": usage["outputTokens"],
+            "instructions": usage["instructions"],
+            "tokenBreakdown": usage["tokenBreakdown"],
+            "options": usage["options"],
+        });
+        let mut stored = false;
+        let updated = self
+            .store
+            .update(chat.id(), |c| {
+                if cancel.is_cancelled() || c.read_only_reason().is_some() {
+                    return false;
+                }
+                let Ok((first, last)) = context::covered_range(c, ids[0], ids[ids.len() - 1])
+                else {
+                    return false;
+                };
+                if c.messages()[first..=last]
+                    .iter()
+                    .map(Message::id)
+                    .ne(ids.iter().copied())
+                {
+                    return false;
+                }
+                context::add_summary(
+                    c,
+                    first,
+                    last,
+                    &text,
+                    &setup.details.name,
+                    &id,
+                    &created_at,
+                    Some(&compaction),
+                );
+                stored = true;
+                true
+            })
+            .map_err(store_error)?
+            .ok_or(NOT_FOUND)?;
+        if !stored {
+            return Err(
+                "The chat changed or compaction stopped before the summary could be saved.".into(),
+            );
+        }
+        self.events.record(
+            EventKind::Compaction,
+            format!("Compacted {} older messages; originals kept", ids.len()),
+        );
+        Ok((updated, compaction))
     }
 
     /// Saves a reviewed summary of `first_id..=last_id` (whole turns) as derived context.
@@ -296,6 +489,7 @@ impl ChatService {
         model: &str,
     ) -> Result<Value, String> {
         check_chat_id(chat_id)?;
+        let _guard = self.claim(chat_id)?;
         if !model.is_empty() {
             crate::remote_ollama::check_model_id(model)?;
         }
@@ -328,6 +522,7 @@ impl ChatService {
                             model,
                             &new_message_id(),
                             &now_iso(),
+                            None,
                         );
                         true
                     }
@@ -356,6 +551,7 @@ impl ChatService {
     /// Removes a summary (undo): requests send the original messages again.
     pub fn summary_remove(&self, chat_id: &str, summary_id: &str) -> Result<Value, String> {
         check_chat_id(chat_id)?;
+        let _guard = self.claim(chat_id)?;
         if !is_valid_message_id(summary_id) {
             return Err("Invalid summary id".to_owned());
         }
@@ -368,7 +564,14 @@ impl ChatService {
                     problem = Some(reason);
                     return false;
                 }
+                let restored = context::active(c)
+                    .into_iter()
+                    .find(|a| a.summary.id == summary_id && a.summary.compaction.is_some())
+                    .map(|a| a.summary.ids);
                 found = context::remove_summary(c, summary_id);
+                if let Some(ids) = restored {
+                    context::protect_restored(c, &ids);
+                }
                 found
             })
             .map_err(store_error)?
@@ -388,7 +591,7 @@ impl ChatService {
 }
 
 /// `{ summaries: [...all stored], active: [...applied now] }` for the page.
-fn summaries_reply(chat: &Chat) -> Value {
+pub(super) fn summaries_reply(chat: &Chat) -> Value {
     json!({
         "summaries": chat.get(SUMMARIES).map_or(json!([]), |v| v.to_serde_json()),
         "active": context::active(chat).iter().map(Active::to_json).collect::<Vec<_>>(),

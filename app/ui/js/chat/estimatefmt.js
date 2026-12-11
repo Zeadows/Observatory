@@ -45,6 +45,8 @@ export function estimateUsage(reply) {
   const reserve = finite(e.reserve) ? e.reserve : 0;
   return {
     used: e.tokens,
+    canCompact: reply.canCompact === true,
+    canAutoCompact: reply.canAutoCompact === true,
     reserve,
     limit: e.effective,
     trained: finite(e.trained) ? e.trained : null,

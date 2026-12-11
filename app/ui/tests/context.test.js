@@ -21,6 +21,8 @@ import {
 } from '../js/chat/sentfmt.js';
 import { kindLabel, kindTone, filterChoices, eventRows, mergeEvents, emptyText } from '../js/pages/eventsfmt.js';
 
+import { measuredContext } from '../js/chat/context.js';
+
 const dir = fileURLToPath(new URL('../js/', import.meta.url));
 const read = (f) => readFileSync(`${dir}${f}`, 'utf8');
 
@@ -308,4 +310,40 @@ test('the preview bundle and mock know the S5 modules and commands', () => {
   for (const c of ['chat_estimate', 'chat_summarise', 'chat_summary_save', 'chat_summary_remove', 'diag_events']) {
     assert.match(mock, new RegExp(`case '${c}'`), c);
   }
+});
+
+test('the measured context comes from the latest complete reply with the same model and summaries', () => {
+  const reply = {
+    role: 'assistant', model: 'local',
+    stats: { promptTokens: 350, outputTokens: 50 },
+    request: { estimate: { effective: 2048 }, summaries: [{ id: 's1' }] },
+  };
+  const summary = [{ summary: { id: 's1' } }];
+  assert.equal(measuredContext([reply], 'local', summary).used, 400);
+  assert.equal(measuredContext([reply], 'local', summary).limit, 2048);
+  assert.equal(measuredContext([reply], 'other', summary), null);
+  assert.equal(measuredContext([reply], 'local', []), null);
+  assert.equal(measuredContext([reply, { role: 'assistant', model: 'local' }], 'local', summary), null);
+});
+
+test('compaction progress and its persisted token breakdown are available to the chat', () => {
+  const turn = newTurn();
+  applyEvent(turn, { type: 'compacting' });
+  assert.equal(turn.compacting, true);
+  const change = applyEvent(turn, { type: 'compaction', note: 'Automatically compacted older messages.' });
+  assert.ok(change.has('compaction'));
+  assert.equal(turn.compacting, false);
+  assert.match(turn.compactionNote, /Automatically compacted/);
+  const tokenBreakdown = { system: 8, tools: 0, history: 400, workspace: 0, attachments: 12, skills: 0, template: 8 };
+  const view = sentView({
+    compaction: { automatic: true, count: 6 },
+    summaries: [{ text: 'Earlier discussion.', compaction: { automatic: true, tokenBreakdown, promptTokens: 460 } }],
+    rounds: [{ tokenBreakdown }],
+  });
+  assert.equal(view.compaction.count, 6);
+  assert.deepEqual(view.summaries[0].compaction.usage, [['Prompt tokens', '460']]);
+  assert.deepEqual(view.rounds[0].tokenBreakdown, [
+    ['System instructions', '8'], ['Tool definitions', '0'], ['History', '400'],
+    ['Workspace context', '0'], ['Attachments', '12'], ['Skills', '0'], ['Message formatting', '8'],
+  ]);
 });

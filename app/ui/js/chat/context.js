@@ -37,13 +37,24 @@ export function contextLevel(pct) {
 
 /** 950 → "950", 1234 → "1.2k", 8192 → "8.2k", 40960 → "41k". */
 export function shortTokens(n) {
-  if (!finite(n)) return '?';
+  if (!finite(n)) return '—';
   if (n >= 10000) return `${(n / 1000).toFixed(0)}k`;
   if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
   return String(n);
 }
 
-const full = (n) => (finite(n) ? n.toLocaleString('en-GB') : '?');
+const full = (n) => (finite(n) ? n.toLocaleString('en-GB') : '—');
+
+/** The last complete count for this model and the summaries currently in use. */
+export function measuredContext(messages, model, summaries, fallbackLimit = null) {
+  const last = messages.findLast((m) => m?.role === 'assistant');
+  if (!last || last.model !== model || !finite(last.stats?.promptTokens)
+    || last.stats.promptTokens <= 0 || !finite(last.stats?.outputTokens)) return null;
+  const recorded = last.request?.summaries;
+  const sent = Array.isArray(recorded) ? recorded.map((s) => s?.id) : [];
+  if (sent.length !== summaries.length || summaries.some((s, i) => s.summary.id !== sent[i])) return null;
+  return contextUsage([last], last.request?.estimate?.effective ?? fallbackLimit);
+}
 
 /** The meter's short text: "6.7k / 8.2k", or "6.7k tokens" when the limit is unknown. */
 export function meterText(u) {

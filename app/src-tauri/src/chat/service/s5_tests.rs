@@ -88,7 +88,9 @@ fn context_fake(limit: u64) -> FakeOllama {
             let needed = crate::test_support::prompt_tokens_of(&req.body);
             if req.body["truncate"] == false && needed > limit {
                 overflow_reply(s, needed, limit);
-            } else if req.body["messages"][0]["content"] == SUMMARY_INSTRUCTIONS {
+            } else if req.body["messages"][0]["content"] == SUMMARY_INSTRUCTIONS
+                || req.body["messages"][0]["content"] == crate::chat::context::COMPACT_INSTRUCTIONS
+            {
                 streamed(s, &req.body, "- They said hello twice.");
             } else {
                 streamed(s, &req.body, "Fine.");
@@ -678,5 +680,159 @@ fn permission_decisions_reach_the_event_log_without_paths_or_content() {
     assert_eq!(
         serde_json::to_value(EventKind::PermissionDecision).unwrap(),
         "permission_decision"
+    );
+}
+
+#[test]
+fn developer_token_audit_by_effort() {
+    use crate::dev::effort::Effort;
+    let fake = context_fake(100_000);
+    let dir = TempDir::new();
+    let svc = service_with(fake.addr, &dir, 1);
+    let (mut setup, _) = svc.resolve_model("qwen3:8b").unwrap();
+    setup.developer = true;
+    setup.edits = true;
+    setup.folders = vec!["workspace".into()];
+    for effort in Effort::ALL {
+        setup.agent = effort.bundle(&setup.settings, &setup.details.name, &setup.tools);
+        setup.max_lookups = setup.agent.lookups;
+        let skills = svc.skills_for(&setup, "", None).unwrap();
+        let prompt = super::request::developer_lines(&setup);
+        let request = super::request::build_request(
+            svc.provider.as_ref(),
+            &setup,
+            &[],
+            &prompt,
+            &skills,
+            &[],
+            &[],
+            true,
+            true,
+            true,
+            false,
+            0,
+        )
+        .unwrap();
+        let sizes = crate::chat::context::measure(&request, 0, 0);
+        println!(
+            "{}: instructions {} chars, tools {} chars",
+            effort.id(),
+            sizes.system,
+            sizes.tools
+        );
+        assert_eq!(request["tools"].as_array().unwrap().len(), 10);
+        assert!(sizes.system < 1399);
+        assert!(sizes.tools < 4139);
+    }
+}
+
+#[test]
+fn compact_now_respects_recent_turns_and_works_with_automatic_compaction_disabled() {
+    let fake = context_fake(8192);
+    let dir = TempDir::new();
+    let svc = service_with(fake.addr, &dir, 1);
+    svc.settings_store()
+        .update(|s| s.set("autoCompact", false))
+        .unwrap();
+    let oldest = "First question details. ".repeat(1050);
+    let chat = seeded(
+        &svc,
+        vec![
+            user(&oldest),
+            reply("First answer"),
+            user("Second question"),
+            reply("Second answer"),
+            user("Third question"),
+            reply("Third answer"),
+        ],
+    );
+    let estimate = svc.estimate(Some(chat.id()), "qwen3:8b", "", &[]).unwrap();
+    assert_eq!(estimate["canAutoCompact"], false);
+    assert_eq!(estimate["canCompact"], true);
+    let (sink, rx) = channel();
+    svc.send(Some(chat.id()), "Fourth question", "qwen3:8b", sink)
+        .unwrap();
+    let events = until_saved(&rx);
+    assert!(!types(&events).contains(&"compacting"));
+    assert_eq!(fake.chat_bodies().len(), 1);
+    let before = svc.store().get(chat.id()).unwrap().unwrap();
+    let compacted = svc.compact_now(chat.id(), "qwen3:8b").unwrap();
+    let after = svc.store().get(chat.id()).unwrap().unwrap();
+    assert_eq!(after.messages(), before.messages());
+    let summary = &compacted["active"][0];
+    assert_eq!(summary["count"], 4);
+    assert_eq!(summary["firstId"], chat.messages()[0].id());
+    assert_eq!(summary["lastId"], chat.messages()[3].id());
+    let summary_body = &fake.chat_bodies()[1];
+    let transcript = summary_body["messages"][1]["content"].as_str().unwrap();
+    assert!(!transcript.contains("Third question") && !transcript.contains("Fourth question"));
+    assert_eq!(summary_body["truncate"], false);
+    assert_eq!(summary_body["options"]["num_predict"], 384);
+    svc.summary_remove(chat.id(), summary["id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        svc.store().get(chat.id()).unwrap().unwrap().messages(),
+        before.messages()
+    );
+}
+
+#[test]
+fn an_empty_automatic_summary_leaves_the_original_prompt_and_reports_the_skip() {
+    let fake = FakeOllama::start(|req, s| match req.path.as_str() {
+        "/api/show" => json_reply(s, 200, &show_reply(false)),
+        "/api/chat"
+            if req.body["messages"][0]["content"] == crate::chat::context::COMPACT_INSTRUCTIONS =>
+        {
+            stream_head(s);
+            chunk_line(s, done_line_for(&req.body)).unwrap();
+            end_chunks(s);
+        }
+        "/api/chat" => streamed(s, &req.body, "The chat still works."),
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    });
+    let dir = TempDir::new();
+    let svc = service_with(fake.addr, &dir, 1);
+    let oldest = "Earlier details. ".repeat(1450);
+    let chat = seeded(
+        &svc,
+        vec![
+            user(&oldest),
+            reply("First answer"),
+            user("Two"),
+            reply("Second answer"),
+            user("Three"),
+            reply("Third answer"),
+        ],
+    );
+    let (sink, rx) = channel();
+    svc.send(Some(chat.id()), "Another question", "qwen3:8b", sink)
+        .unwrap();
+    let events = until_saved(&rx);
+    let notices: Vec<_> = events
+        .iter()
+        .filter(|e| e["type"] == "compaction")
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert!(
+        notices[0]["note"]
+            .as_str()
+            .unwrap()
+            .contains("empty summary")
+    );
+    let saved = &events.last().unwrap()["message"];
+    assert_eq!(saved["compactionNote"], notices[0]["note"]);
+    assert_eq!(saved["content"], "The chat still works.");
+    assert!(saved["request"]["compaction"].is_null());
+    let bodies = fake.chat_bodies();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[1]["messages"][0]["content"], oldest);
+    assert_eq!(bodies[1]["truncate"], false);
+    assert!(
+        svc.store()
+            .get(chat.id())
+            .unwrap()
+            .unwrap()
+            .get("summaries")
+            .is_none()
     );
 }

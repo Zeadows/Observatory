@@ -146,6 +146,14 @@ export function truncationText(flag) {
     + 'before sending. Part of this request may have been left out (cut from the start). Check the context size in Settings.';
 }
 
+function tokenBreakdownRows(breakdown) {
+  return [
+    ['system', 'System instructions'], ['tools', 'Tool definitions'],
+    ['history', 'History'], ['workspace', 'Workspace context'],
+    ['attachments', 'Attachments'], ['skills', 'Skills'], ['template', 'Message formatting'],
+  ].filter(([key]) => num(breakdown?.[key])).map(([key, label]) => [label, fmt(breakdown[key])]);
+}
+
 /** S5: the summaries sent in place of older messages: [{ line, text }]. */
 export function summaryLines(list) {
   return (Array.isArray(list) ? list : []).filter((s) => s && typeof s === 'object').map((s) => {
@@ -154,6 +162,14 @@ export function summaryLines(list) {
       line: `Summary of messages ${num(s.firstIndex) ? s.firstIndex + 1 : '?'}–${num(s.lastIndex) ? s.lastIndex + 1 : '?'}`
         + ` sent instead of ${n === null ? 'the originals' : `those ${fmt(n)} messages`} · ${charsText(s.chars ?? (s.text ?? '').length)}`,
       text: typeof s.text === 'string' ? s.text : '',
+      ...(s.compaction && {
+        compaction: {
+          automatic: s.compaction.automatic === true,
+          instructions: s.compaction.instructions,
+          usage: cameBackRows(s.compaction),
+          tokenBreakdown: tokenBreakdownRows(s.compaction.tokenBreakdown),
+        },
+      }),
     };
   });
 }
@@ -304,6 +320,7 @@ export function roundView(r, i, total) {
     cameBackCounts: cameBackRows(r).filter(([k]) => !timeKeys.has(k)),
     timeline: timelineRows(r),
     retries: retryLines(r),
+    tokenBreakdown: tokenBreakdownRows(r.tokenBreakdown),
     title: total > 1 ? `Request ${i + 1} of ${total}` : 'The request',
     finish: r.finish === 'completed' && calls.length ? 'asked for tools' : FINISH[r.finish] || r.finish || '',
     lines,
@@ -372,5 +389,6 @@ export function sentView(req) {
     estimate: estimateRows(req.estimate, rounds[0]?.promptTokens ?? null),
     truncation: truncationText(req.possibleTruncation),
     summaries: summaryLines(req.summaries),
+    compaction: req.compaction ?? null,
   };
 }

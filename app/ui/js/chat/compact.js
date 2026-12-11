@@ -22,6 +22,36 @@ export function startCompaction(ctx) {
     ? defaultRange(view.chat.messages.filter((m) => !m.pending), view.activeSummaries)
     : null);
 
+  const runningNow = new Set();
+  const compactingNow = (view = state.current) => runningNow.has(view);
+
+  async function compactNow(view) {
+    if (!view?.chat.id || view.readOnly || turns.has(view) || waiting.has(view) || ctx.approvingPlan(view)) return;
+    if (compactingNow(view)) {
+      try {
+        await api.stop(view.chat.id);
+      } catch (err) {
+        toast(errorText(err), { kind: 'error' });
+      }
+      return;
+    }
+    runningNow.add(view);
+    ctx.renderMeter();
+    ctx.renderComposer();
+    try {
+      const result = await api.compactNow(view.chat.id, state.selectedModel);
+      view.setSummaries(result.summaries ?? []);
+      toast('Older messages compacted. Use Undo on the summary to restore them.');
+    } catch (err) {
+      toast(errorText(err), { kind: 'error' });
+    } finally {
+      runningNow.delete(view);
+      ctx.refreshEstimate();
+      ctx.renderMeter();
+      ctx.renderComposer();
+    }
+  }
+
   function select(label, choices, value) {
     const wrap = el('label', 'compact-field');
     wrap.append(el('span', 'compact-label', label));
@@ -49,7 +79,7 @@ export function startCompaction(ctx) {
       toast(view.readOnly, { kind: 'error' });
       return;
     }
-    if (turns.has(view) || waiting.has(view)) {
+    if (turns.has(view) || waiting.has(view) || compactingNow(view)) {
       toast('Wait until the reply is finished, then summarise.', { kind: 'error' });
       return;
     }
@@ -247,7 +277,7 @@ export function startCompaction(ctx) {
 
   /** Undo: removes the summary (after asking), so the original messages are sent again. */
   async function summaryUndo(view, a) {
-    if (!view?.chat?.id || view.readOnly || turns.has(view)) return;
+    if (!view?.chat?.id || view.readOnly || turns.has(view) || waiting.has(view) || compactingNow(view)) return;
     const ok = await confirmDialog({
       title: 'Send the original messages again?',
       message: `The summary of messages ${a.first + 1}–${a.last + 1} is removed and its text is deleted. `
@@ -280,5 +310,5 @@ export function startCompaction(ctx) {
     else if (id === 'context') openContextSetting();
   }
 
-  return { openCompact, compactRange, summaryView, summaryUndo, openContextSetting, overflowAction };
+  return { compactNow, compactingNow, openCompact, compactRange, summaryView, summaryUndo, openContextSetting, overflowAction };
 }

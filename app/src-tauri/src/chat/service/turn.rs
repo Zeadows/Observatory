@@ -155,6 +155,7 @@ impl ChatService {
             commands_open: true,
             context_message: None,
             context_note: None,
+            compaction_note: None,
             workspace_folders: Vec::new(),
         };
         // Built up front so a refused request fails before streaming.
@@ -224,6 +225,10 @@ impl ChatService {
                 text: query,
                 allowance: budget,
                 model: workspace_context::embedding_setting(&setup.settings),
+                cpu_only: context::defaults_on(
+                    &setup.settings,
+                    workspace_context::EMBEDDING_CPU_KEY,
+                ),
             },
             cancel,
             still_allowed,
@@ -247,6 +252,57 @@ impl ChatService {
         run.record.workspace_context = Some(prompt.record);
         run.context_note = prompt.chat_note;
         run.workspace_folders = folders;
+    }
+
+    /// Rebudget the first request around the shorter history, preserving a bound slash skill
+    /// and any workspace message already retrieved for this turn.
+    fn refresh_compacted_prompt(
+        &self,
+        run: &mut TurnRun,
+        chat: &observatory_chats::Chat,
+        active: &[Active],
+        cancel: &CancelToken,
+    ) {
+        let old_history_chars = super::request::chars_of_history_with(&run.history, &run.summaries);
+        run.summaries = context::spans(active);
+        let new_history_chars = super::request::chars_of_history_with(&run.history, &run.summaries);
+        run.base_chars = run.base_chars.saturating_sub(old_history_chars) + new_history_chars;
+        if run.skills.slash.is_none()
+            && let Ok(mut skills) = self.skills_for(&run.setup, "", Some(chat.id()))
+        {
+            let prepared =
+                self.prepare_history(chat, &run.setup, &mut skills, &run.history, &run.summaries);
+            run.system_prompt = prepared.0;
+            run.base_chars = prepared.2 + run.context_message.as_deref().map_or(0, js_len);
+            run.record.system_text = run.system_prompt.clone();
+            run.record.system_parts = prepared.1;
+            run.record.system_note = skills.trimmed().map(str::to_owned);
+            run.skills = skills;
+        }
+        if !run.workspace_folders.is_empty()
+            && run.context_message.is_none()
+            && run
+                .record
+                .workspace_context
+                .as_ref()
+                .is_some_and(|ctx| ctx["budget"].as_u64().is_some_and(|budget| budget < 100))
+        {
+            self.add_workspace_context(run, cancel);
+        }
+        run.skills.set_prompt_chars(run.base_chars);
+        run.record.summaries = active.iter().map(Active::to_json).collect();
+        run.record.messages = request_record::describe_messages(
+            chat,
+            &run.history,
+            &self.uploads,
+            run.setup.details.vision,
+        );
+        request_record::mark_summarised(&mut run.record.messages, &run.record.summaries);
+        run.record.history = Some(request_record::HistoryRef::of(
+            chat,
+            &run.history,
+            &run.summaries,
+        ));
     }
 
     /// One log line per request: ids, how it ended, timings and token counts. Never the text
@@ -360,8 +416,12 @@ impl ChatService {
         let mut planning = None;
         let mut provenance = Vec::new();
         let mut current = std::mem::take(&mut run.request);
-        let mut estimate_inputs = Some((chat, active, limits));
-        let initial_tools = current.get("tools").cloned();
+        let mut chat = chat;
+        let mut active = active;
+        let per_token = context::calibration(&chat).chars_per_token;
+        let mut skill_system_chars = js_len(&run.skills.system_block());
+        let mut attachment_chars = context::attachment_chars(&chat, &run.history, &run.summaries);
+        let mut initial_tools = current.get("tools").cloned();
         let mut context_removed = false;
         // H1: corrections sent, calls already made (to spot repeats), and why lookups stopped.
         let mut checks = CallChecks {
@@ -411,11 +471,99 @@ impl ChatService {
                 }
                 context_removed = true;
             }
-            if let Some((chat, active, limits)) = estimate_inputs.take()
-                && run.record.workspace_context.is_some()
-            {
-                let estimate =
+            if round_no == 0 {
+                let mut estimate =
                     self.estimate_of(&chat, &run.history, &current, &active, &run.setup, limits);
+                let needed = estimate["tokens"].as_u64().unwrap_or(0)
+                    + estimate["reserve"].as_u64().unwrap_or(0);
+                if !run.setup.destination().remote
+                    && context::defaults_on(&run.setup.settings, context::AUTO_COMPACT_KEY)
+                    && u128::from(needed) * 100
+                        > u128::from(limits.effective) * u128::from(context::AUTO_COMPACT_PCT)
+                    && context::compact_range(&chat, &run.history, &active, usize::MAX, true)
+                        .is_some()
+                {
+                    sink(json!({"type": "compacting"}));
+                    match self.compact_older(&chat, &run.history, &run.setup, limits, &cancel, true)
+                    {
+                        Ok((updated, compaction)) => {
+                            chat = updated;
+                            active = context::active(&chat);
+                            self.refresh_compacted_prompt(&mut run, &chat, &active, &cancel);
+                            skill_system_chars = js_len(&run.skills.system_block());
+                            attachment_chars =
+                                context::attachment_chars(&chat, &run.history, &run.summaries);
+                            run.record.compaction = Some(json!({
+                                "automatic": true,
+                                "summaryId": compaction["summaryId"],
+                                "count": compaction["count"],
+                            }));
+                            let note = format!(
+                                "Automatically compacted {} older messages. The originals are kept.",
+                                compaction["count"].as_u64().unwrap_or(0)
+                            );
+                            sink(
+                                json!({"type": "compaction", "note": note, "summaries": super::compact::summaries_reply(&chat)["summaries"]}),
+                            );
+                            run.compaction_note = Some(note);
+                            match self.make_request(
+                                &run,
+                                &[],
+                                run.setup.developer,
+                                run.skills.can_offer_tool(),
+                                0,
+                            ) {
+                                Ok(body) => {
+                                    initial_tools = body.get("tools").cloned();
+                                    run.record.note_tools(&body);
+                                    current = body;
+                                }
+                                Err(problem) => {
+                                    error = Some(problem);
+                                    final_reason = FinishReason::Failed;
+                                    break;
+                                }
+                            }
+                            estimate = self.estimate_of(
+                                &chat,
+                                &run.history,
+                                &current,
+                                &active,
+                                &run.setup,
+                                limits,
+                            );
+                        }
+                        Err(problem) if !cancel.is_cancelled() => {
+                            let note = format!("Automatic compaction was skipped. {problem}");
+                            sink(json!({"type": "compaction", "note": note}));
+                            run.compaction_note = Some(note);
+                        }
+                        Err(_) => {}
+                    }
+                    if cancel.is_cancelled() {
+                        stopped = true;
+                        final_reason = FinishReason::Cancelled;
+                        break;
+                    }
+                    // Read approval may have changed while the summary was running.
+                    if run.context_message.is_some()
+                        && self.context_folders(&run.chat_id, &run.workspace_folders)
+                            != run.workspace_folders
+                    {
+                        if let Some(message) = run.context_message.take() {
+                            request_body::remove_workspace_context(&mut current, &message);
+                        }
+                        context_removed = true;
+                        estimate = self.estimate_of(
+                            &chat,
+                            &run.history,
+                            &current,
+                            &active,
+                            &run.setup,
+                            limits,
+                        );
+                    }
+                }
                 run.estimated_tokens = estimate.get("tokens").and_then(Value::as_u64);
                 run.record.estimate = Some(estimate);
             }
@@ -428,9 +576,21 @@ impl ChatService {
                     .map(|t| request_record::tool_names(t))
                     .unwrap_or_default(),
                 extra_messages: extra.len(),
-                stable_prefix: (run.setup.developer && round_no > 0)
-                    .then(|| !context_removed && initial_tools.as_ref() == current.get("tools")),
+                stable_prefix: if round_no == 0 && run.record.compaction.is_some() {
+                    Some(false)
+                } else {
+                    (run.setup.developer && round_no > 0)
+                        .then(|| !context_removed && initial_tools.as_ref() == current.get("tools"))
+                },
                 workspace_context_removed: context_removed,
+                token_breakdown: Some(
+                    context::measure(&current, attachment_chars, 0).token_breakdown(
+                        &current,
+                        run.context_message.as_deref().map_or(0, js_len),
+                        skill_system_chars,
+                        per_token,
+                    ),
+                ),
                 // H1: each Developer-mode request's own thinking switch.
                 think: if run.setup.developer {
                     current.get("think").and_then(Value::as_bool)
@@ -1520,6 +1680,9 @@ impl ChatService {
         if let Some(summary) = summary {
             message.set("agent", JsonValue::from(summary));
         }
+        if let Some(note) = run.compaction_note.take() {
+            message.set("compactionNote", note);
+        }
         if let Some(note) = run.context_note.take() {
             message.set("contextNote", note);
         }
@@ -1885,6 +2048,7 @@ pub(super) struct TurnRun {
     /// H5: a one-line note for the chat (embedding search unavailable, or the workspace
     /// too large to map in full), at most once per chat for each reason.
     pub(super) context_note: Option<String>,
+    compaction_note: Option<String>,
     pub(super) workspace_folders: Vec<String>,
 }
 

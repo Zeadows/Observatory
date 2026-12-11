@@ -452,6 +452,15 @@ pub(crate) fn public_with_refused(settings: &Settings) -> Value {
         use crate::dev::commands;
         o.insert(commands::LIMITS.into(), commands::settings_limits(settings));
         o.insert(commands::RULES.into(), json!(commands::rules(settings)));
+        for key in [
+            crate::chat::context::AUTO_COMPACT_KEY,
+            crate::dev::context::EMBEDDING_CPU_KEY,
+        ] {
+            o.insert(
+                key.into(),
+                json!(crate::chat::context::defaults_on(settings, key)),
+            );
+        }
         use crate::dev::context::{EMBEDDING_KEY, embedding_setting};
         o.insert(EMBEDDING_KEY.into(), json!(embedding_setting(settings)));
         o.insert(
@@ -661,6 +670,8 @@ impl SettingsService {
                 "maxLookups",
                 crate::dev::commands::LIMITS,
                 crate::dev::context::EMBEDDING_KEY,
+                crate::dev::context::EMBEDDING_CPU_KEY,
+                crate::chat::context::AUTO_COMPACT_KEY,
                 crate::dev::code_checks::KEY,
                 ASK_BEFORE_LOOKUP,
                 // H2: how file changes are approved (a raise is refused here, see below).
@@ -715,6 +726,14 @@ impl SettingsService {
             changes.push((embedding_key, JsonValue::from(name)));
         }
         for (key, label) in [
+            (
+                crate::chat::context::AUTO_COMPACT_KEY,
+                "Automatic compaction",
+            ),
+            (
+                crate::dev::context::EMBEDDING_CPU_KEY,
+                "Run workspace embeddings on the CPU",
+            ),
             (crate::game_mode::ENABLED, "Game mode"),
             (crate::game_mode::UNLOAD, "Unload models in Game mode"),
         ] {

@@ -37,6 +37,7 @@ const COMMANDS: &[&str] = &[
     // S5: the pre-send estimate, manual summaries, the event log
     "chat_estimate",
     "chat_summarise",
+    "chat_compact_now",
     "chat_summary_save",
     "chat_summary_remove",
     "diag_events",

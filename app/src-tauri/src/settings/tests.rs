@@ -73,8 +73,10 @@ fn defaults_are_locals() {
     assert_eq!(s["theme"], "system");
     assert_eq!(s["showReasoning"], false);
     assert_eq!(s["perModel"], json!({}));
-    assert_eq!(s.as_object().unwrap().len(), 35);
+    assert_eq!(s.as_object().unwrap().len(), 37);
     assert_eq!(s["workspaceEmbeddingModel"], "");
+    assert_eq!(s["workspaceEmbeddingCpu"], true);
+    assert_eq!(s["autoCompact"], true);
     assert_eq!(s["workspaceCodeCheck"], json!({"mode": "automatic"}));
     assert_eq!(s["energyCostPerKwh"], Value::Null);
     assert_eq!(s["gameMode"], true);
@@ -157,6 +159,16 @@ fn workspace_context_and_fast_check_settings_save_validate_and_reset() {
         .save(&json!({"workspaceEmbeddingModel": "", "workspaceCodeCheck": null}))
         .unwrap();
     assert_eq!(reset["workspaceEmbeddingModel"], "");
+    let switches = svc
+        .save(&json!({"autoCompact": false, "workspaceEmbeddingCpu": false}))
+        .unwrap();
+    assert_eq!(switches["autoCompact"], false);
+    assert_eq!(switches["workspaceEmbeddingCpu"], false);
+    let switches = svc
+        .save(&json!({"autoCompact": true, "workspaceEmbeddingCpu": true}))
+        .unwrap();
+    assert_eq!(switches["autoCompact"], true);
+    assert_eq!(switches["workspaceEmbeddingCpu"], true);
     assert_eq!(reset["workspaceCodeCheck"], json!({"mode": "automatic"}));
 }
 

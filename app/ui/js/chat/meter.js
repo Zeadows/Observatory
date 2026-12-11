@@ -10,7 +10,7 @@
 // (Ollama then refuses; nothing is ever cut silently). Without an estimate (Ollama off, no
 // model) it falls back to LOCAL's meter: the real counts of the last reply.
 
-import { contextUsage, contextLevel, meterText, meterLabel, bannerText, contextDetails, growthRows, meterShown } from './context.js';
+import { contextUsage, contextLevel, meterText, meterLabel, bannerText, contextDetails, growthRows, measuredContext, meterShown } from './context.js';
 import {
   estimateUsage, estimateMeterLevel, estimateMeterText, estimateHeadline, estimateLabel, estimateRows,
   estimateBanner, overBlocker, estimateKey,
@@ -22,7 +22,7 @@ import { setHidden, setText, el } from '../dom.js';
 const ESTIMATE_WAIT_MS = 350; // after the last keystroke or change
 
 export function startMeter(ctx) {
-  const { meterEl, meterFill, meterTextEl, ctxBannerEl, inputEl } = ctx.dom;
+  const { meterEl, meterFill, meterTextEl, compactButton, ctxBannerEl, inputEl } = ctx.dom;
   const { state, details, turns } = ctx;
 
   const dismissed = new Set(); // chat ids whose context banner was closed (this session)
@@ -31,8 +31,9 @@ export function startMeter(ctx) {
   const countedMessages = () => (state.current?.chat.messages ?? []).filter((m) => !m.pending);
 
   function usage() {
-    const fallback = state.selectedModel ? details.get(state.selectedModel)?.configuredContext ?? null : null;
-    return contextUsage(countedMessages(), fallback);
+    const fallback = current()?.limit ?? details.get(state.selectedModel)?.configuredContext ?? null;
+    return measuredContext(countedMessages(), state.selectedModel, state.current?.activeSummaries ?? [], fallback)
+      ?? contextUsage([], fallback);
   }
 
   // ---- the estimate (S5) ------------------------------------------------------------------
@@ -47,7 +48,7 @@ export function startMeter(ctx) {
   function request() {
     const view = state.current;
     if (!view || view.readOnly || !state.models.reachable || !state.selectedModel) return null;
-    if (turns.has(view)) return null; // the chat changes while a reply is written
+    if (turns.has(view) || ctx.compactingNow?.(view)) return null; // the chat changes while a reply is written
     const draft = inputEl.value.trim() ? inputEl.value : '';
     const attachments = attachmentIds(ctx.tray?.ready?.() ?? []);
     const chatId = view.chat.id ?? null;
@@ -70,10 +71,10 @@ export function startMeter(ctx) {
     const key = r?.key ?? '';
     if (key === wantKey) return;
     wantKey = key;
+    const mine = ++seq;
     clearTimeout(timer);
     if (!r) return;
     timer = setTimeout(async () => {
-      const mine = ++seq;
       try {
         const reply = await ctx.api.estimate(r.args);
         if (mine !== seq) return;
@@ -90,12 +91,14 @@ export function startMeter(ctx) {
   /** Forgets the estimate and asks again (after a summary was saved or removed). */
   function refreshEstimate() {
     wantKey = '';
+    estimate = null;
     scheduleEstimate();
   }
 
   /** Why Send is held back (over 100%, not overridden for this draft), or null. */
   function estimateBlocker() {
     const u = current();
+    if (u?.canAutoCompact) return null;
     return overBlocker(u, Boolean(overrideKey) && overrideKey === estimate?.key);
   }
 
@@ -140,7 +143,10 @@ export function startMeter(ctx) {
     const est = estimateBanner(u);
     const level = est?.level ?? null;
     let text = est?.text ?? null;
-    if (!est && !u && id) text = bannerText(usage()); // LOCAL's 75% banner from real counts
+    if (u?.canAutoCompact && level === 'over') {
+      text = 'This request may exceed the model’s context. Sending will first try to compact older messages.';
+    }
+    if (!est && !u && id && usage().last) text = bannerText(usage()); // LOCAL's 75% banner from real counts
     // "Over" holds the message back, so it cannot be hidden; a warning can.
     const hide = !text || (level !== 'over' && id && dismissed.has(id));
     setHidden(ctxBannerEl, Boolean(hide));
@@ -151,7 +157,7 @@ export function startMeter(ctx) {
     setHidden(ctxBannerSummarise, !summarise);
     setHidden(ctxBannerSummaryChat, !summarise);
     setHidden(ctxBannerContext, level !== 'over');
-    setHidden(ctxBannerAnyway, level !== 'over' || !inputEl.value.trim());
+    setHidden(ctxBannerAnyway, level !== 'over' || u?.canAutoCompact || !inputEl.value.trim());
     setHidden(ctxBannerNew, level === 'over' && summarise);
     setHidden(ctxBannerClose, level === 'over');
   }
@@ -162,19 +168,26 @@ export function startMeter(ctx) {
     scheduleEstimate();
     const u = current();
     const real = usage();
-    const show = meterShown(state.current, u, real); // S8a: hidden when there is nothing to measure
+    const view = state.current;
+    const running = ctx.compactingNow?.(view);
+    setHidden(compactButton, !running && (!u?.canCompact || !state.models.reachable || view?.readOnly));
+    setText(compactButton, running ? 'Stop compacting' : 'Compact now');
+    compactButton.disabled = Boolean(!running && (turns.has(view) || ctx.waiting.has(view) || ctx.approvingPlan(view)));
+    compactButton.title = running ? 'Stop the summary' : 'Summarise older turns with this local model. Keep the two newest turns and all originals.';
+    const show = meterShown(state.current, u, real) || Boolean(view?.chat.id);
     setHidden(meterEl, !show);
     if (show) {
-      const level = u ? estimateMeterLevel(u) : contextLevel(real.pct);
+      const level = real.last || !u ? contextLevel(real.last ? real.pct : null) : estimateMeterLevel(u);
       if (meterEl.dataset.level !== level) meterEl.dataset.level = level;
       // Width through the CSSOM is allowed by the page's CSP (no inline style attribute).
-      const width = `${Math.min(100, u ? u.pct : real.pct ?? 0)}%`;
+      const pct = real.last ? real.pct : u ? Math.round(u.used / u.limit * 100) : null;
+      const width = `${Math.min(100, pct ?? 0)}%`;
       if (meterFill.style.width !== width) meterFill.style.width = width;
-      setText(meterTextEl, u ? estimateMeterText(u) : meterText(real));
-      const label = u ? estimateLabel(u) : meterLabel(real);
+      setText(meterTextEl, real.last ? meterText(real) : u ? estimateMeterText(u) : '—');
+      const label = real.last ? `Last reply measured by Ollama. ${meterLabel(real)}`
+        : u ? estimateLabel(u) : 'Context usage unavailable. Click for details.';
       if (meterEl.getAttribute('aria-label') !== label) meterEl.setAttribute('aria-label', label);
-      const title = u ? label : 'How much of the model’s context this chat uses. Click for details.';
-      if (meterEl.title !== title) meterEl.title = title;
+      if (meterEl.title !== label) meterEl.title = label;
     }
     renderBanner(u);
   }
@@ -228,7 +241,7 @@ export function startMeter(ctx) {
     bar.append(fill);
     const nums = document.createElement('p');
     nums.className = 'context-nums num';
-    nums.textContent = u ? `${estimateHeadline(u)} · estimate` : info.headline;
+    nums.textContent = !u && !real.last ? '—' : u ? `${estimateHeadline(u)} · estimate` : info.headline;
     big.append(bar, nums);
     box.append(head, big);
 
@@ -257,8 +270,10 @@ export function startMeter(ctx) {
         }
         box.append(list);
       }
-      box.append(el('h3', 'context-h3', 'Last reply (measured by Ollama)'));
-      box.append(kv(info.rows.slice(1, 3)));
+      if (real.last) {
+        box.append(el('h3', 'context-h3', 'Last reply measured by Ollama'));
+        box.append(kv(info.rows.slice(1, 3)));
+      }
     } else {
       box.append(kv(info.rows));
     }
@@ -323,6 +338,7 @@ export function startMeter(ctx) {
     nc.focus();
   }
   meterEl.addEventListener('click', contextDialog);
+  compactButton.addEventListener('click', () => ctx.compactNow(state.current));
 
   return { renderMeter, scheduleEstimate, refreshEstimate, estimateBlocker, sendAnyway, currentEstimate: current };
 }

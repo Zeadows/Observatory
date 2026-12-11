@@ -135,6 +135,7 @@ impl OllamaClient {
         &self,
         model: &str,
         input: &[String],
+        cpu_only: bool,
         cancel: &CancelToken,
     ) -> Result<Vec<Vec<f32>>> {
         if self.is_self_hosted() {
@@ -143,8 +144,11 @@ impl OllamaClient {
                 "Embeddings require local Ollama",
             ));
         }
-        let body =
+        let mut body =
             serde_json::json!({"model": model, "input": input, "truncate": true, "keep_alive": 0});
+        if cpu_only {
+            body["options"] = serde_json::json!({"num_gpu": 0});
+        }
         let reply = self.call("POST", "/api/embed", Some(&body), self.timeout, cancel)?;
         let vectors: Vec<Vec<f32>> = serde_json::from_value(reply["embeddings"].clone())
             .map_err(|_| OllamaError::protocol("Ollama did not return embedding vectors"))?;
