@@ -42,7 +42,7 @@ const ENTRY: &str = "entry.json";
 const CHAT: &str = "chat.json";
 const UPLOADS: &str = "uploads";
 
-pub const CHAT_EXISTS: &str = "A chat with the same id is already in your chat list (it may have come back from a backup or an import), so this one was not restored. Nothing was overwritten; it stays in the trash.";
+pub const CHAT_EXISTS: &str = "A chat with the same id is already in your chat list (it may have come back from a backup), so this one was not restored. Nothing was overwritten; it stays in the trash.";
 
 /// One chat in the trash, for the page.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]

@@ -51,6 +51,10 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     };
     if window.label() == MAIN && window.state::<CloseGuard>().hold() {
         api.prevent_close();
+        // A close from the taskbar can come while the window is minimised: bring it back so
+        // the question is seen instead of waiting invisibly.
+        let _ = window.unminimize();
+        let _ = window.set_focus();
         let _ = window.emit_to(MAIN, EVENT, ());
     }
 }

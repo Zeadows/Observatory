@@ -61,11 +61,26 @@ export function startCloseGuard({ api, listen }) {
   told = false;
   unsavedChanged();
   return listen(CLOSE_ASKED, async () => {
-    if (holdsUnsaved()) {
-      // "Heard": without this answer the core lets the next close through, so a page that
-      // is broken or reloading can never trap the window.
-      await arm(true);
-      if (!(await settleUnsaved())) return;
+    const guard = unsavedGuard(null);
+    if (guard) {
+      // The core re-holds a close only after the page answers with arm(true). Answer only
+      // once the owner has chosen to keep editing: if the question can't be shown, throws or
+      // never resolves, the core's "unanswered" flag stays set and the next close goes
+      // through, so a broken or reloading page can never trap the window.
+      if (asking) return;
+      asking = true;
+      let leave;
+      try {
+        leave = Boolean(await guard.ask());
+      } catch {
+        return;
+      } finally {
+        asking = false;
+      }
+      if (!leave) {
+        await arm(true);
+        return;
+      }
     }
     await Promise.resolve(api.closeWindow()).catch(() => {});
   });

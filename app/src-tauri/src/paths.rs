@@ -72,7 +72,8 @@ pub struct AppPaths {
     pub manifest: PathBuf,
     /// S3: deleted chats kept for 30 days, one folder per chat (`data/trash.rs`).
     pub trash: PathBuf,
-    /// S3: automatic backups taken before a migration, a restore or an import.
+    /// S3: automatic backups taken before a migration or a restore (older ones also before an
+    /// import, which was removed in Polish C).
     pub backups: PathBuf,
     /// S3: a restore waiting for the next start, and its working folders (`data/restore.rs`).
     pub restore: PathBuf,

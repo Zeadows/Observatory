@@ -855,8 +855,8 @@ Per area, what Linux does differently:
   A release made with `-LinuxDir` lists `linux-x86_64` (the AppImage signed with the updater
   key), so Linux copies are told about it; they still never download or install it.
 - **Page**: `startup_status.platform` → `js/platform.js` (`isLinux()`), set before any page
-  starts; Windows until the core says otherwise. LOCAL import shows on Linux only when a LOCAL
-  folder is set. Settings search and chat find already feature-detect the CSS Highlight API.
+  starts; Windows until the core says otherwise. (The LOCAL import that used this was removed
+  in Polish C.) Settings search and chat find already feature-detect the CSS Highlight API.
 - **HTML previews**: WebKitGTK spells the custom scheme `preview://localhost` (WebView2:
   `http://preview.localhost`). `preview::service::ORIGIN` follows the platform, and on Linux
   `main.rs` rewrites only the app policy's `frame-src` to it at start-up
@@ -961,8 +961,8 @@ steps: `docs/RELEASING.md` section 13.
 - **Review fixes (2026-12-09, verdict "merge after fixes"):**
   1. *Restore no longer turns on "Allow an unsigned Ollama" silently:* a backup with it on is a
      permission raise like the others (listed, native confirmation; without a yes the value in
-     use is kept, the backup's other Local AI switches still come back). LOCAL import can't
-     carry it (not one of LOCAL's keys); `settings_save` already refused it. Tests:
+     use is kept, the backup's other Local AI switches still come back). (The LOCAL import, removed in
+     Polish C, couldn't carry it either); `settings_save` already refused it. Tests:
      `restore_treats_allow_unsigned_ollama_as_a_permission`, and the restore end-to-end test
      now includes it.
   2. *No downgrades:* `bundle.windows.allowDowngrades: false`; confirmed in tauri-bundler

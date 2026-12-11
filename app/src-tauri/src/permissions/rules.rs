@@ -1,6 +1,6 @@
 //! Saved permission rules ("Always for this folder"), kept in `settings.json` under
-//! Observatory's own key [`RULES_KEY`] (LOCAL ignores unknown keys, and the LOCAL import only
-//! copies LOCAL's own keys, so an import can never bring one in).
+//! Observatory's own key [`RULES_KEY`] (only a backup restore can bring one back; the LOCAL
+//! import was removed in Polish C).
 //!
 //! A rule is `{effect, capability, tool, scope, addedAt}`. Only `allow` rules are created by
 //! the app today (the ask card's "Always for this folder", after a native confirmation); the

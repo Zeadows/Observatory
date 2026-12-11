@@ -271,7 +271,7 @@ impl ChatStore {
         Ok(chat)
     }
 
-    // ---- S3: trash, backup and smart import (all under the chat's lock) -------------------
+    // ---- S3: trash and backup (all under the chat's lock) -------------------
 
     /// Every chat id with a file in the folder, in file-name order (readable or not).
     pub fn ids(&self) -> Result<Vec<String>> {

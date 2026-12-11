@@ -68,7 +68,7 @@ test('the core is told on changes only, and a held close asks before closing', a
   assert.deepEqual(calls.splice(0), [['set', true]], 'heard, asked, and the window stays');
   p.answer = true;
   await heldClose();
-  assert.deepEqual(calls.splice(0), [['set', true], ['close']]);
+  assert.deepEqual(calls.splice(0), [['close']], 'saved or discarded: closes without re-holding');
   // A held close with nothing unsaved (a reloaded page) just closes.
   await heldClose();
   assert.deepEqual(calls.splice(0), [['close']]);
@@ -84,4 +84,20 @@ test('the shell, the update restart and the custom instructions box use the guar
   assert.ok(settings.includes("'Unsaved changes'") && settings.includes('unsavedChanged();'));
   const dialog = read('js/chat/dialog.js');
   assert.ok(dialog.includes("'Keep editing'") && dialog.includes("'Discard'") && dialog.includes('cancel.focus();'));
+});
+
+test('a question that fails never re-holds the window, so the next close goes through', async () => {
+  const p = page(false);
+  p.dirty = true;
+  p.ask = async () => { throw new Error('dialog failed'); };
+  const calls = [];
+  const api = {
+    setCloseGuard: async (unsaved) => { calls.push(['set', unsaved]); },
+    closeWindow: async () => { calls.push(['close']); },
+  };
+  let heldClose;
+  await startCloseGuard({ api, listen: (_name, fn) => { heldClose = fn; } });
+  calls.splice(0);
+  await heldClose();
+  assert.deepEqual(calls, [], 'no arm(true): the core lets the next close through');
 });
