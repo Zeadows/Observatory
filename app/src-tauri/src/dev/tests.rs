@@ -505,6 +505,37 @@ fn developer_mode(svc: &ChatService, p: &Project, max_lookups: u64) {
 }
 
 #[test]
+fn each_step_records_where_in_the_reply_text_it_happened() {
+    let p = project();
+    let rounds = std::sync::atomic::AtomicUsize::new(0);
+    let fake = tool_model(move |_, s| {
+        // An accented letter and an emoji: positions count as JavaScript counts a string.
+        let said = |text: &str| json!({"message": {"role": "assistant", "content": text}});
+        match rounds.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => stream_lines(
+                s,
+                &[
+                    said("Caf\u{e9} \u{1F600} first."),
+                    tool_call_line("read_file", json!({"path": "README.md"})),
+                ],
+            ),
+            _ => stream_lines(s, &[said("Then the answer.")]),
+        }
+    });
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    let events = send(&svc, "Look once");
+    let message = &events.last().unwrap()["message"];
+    assert_eq!(
+        message["content"],
+        json!("Caf\u{e9} \u{1F600} first.\n\nThen the answer.")
+    );
+    let first = "Caf\u{e9} \u{1F600} first.".encode_utf16().count();
+    assert_eq!(message["lookups"][0]["textAt"], json!(first));
+}
+
+#[test]
 fn developer_mode_offers_tools_runs_a_lookup_and_the_reply_keeps_what_was_read() {
     let p = project();
     let fake = tool_model(|body, s| {
@@ -575,7 +606,9 @@ fn developer_mode_offers_tools_runs_a_lookup_and_the_reply_keeps_what_was_read()
             "summary",
             "output",
             "status",
-            "permission"
+            "permission",
+            // Polish D: where in the reply's text the step happened, added last.
+            "textAt"
         ]
     );
 
