@@ -84,13 +84,211 @@
   min-width: 0;
 }
 
-.models-fit-body > button {
-  justify-self: start;
+.models-pc-fit > summary + .models-status + .models-fit-body {
+  margin-top: var(--s2);
+}
+
+.models-pc-fit p {
+  margin: 0;
+}
+
+.fit-heading {
+  margin: var(--s3) 0 0;
+  font-size: var(--t-md);
+}
+
+.fit-warn {
+  color: var(--warn);
+}
+
+/* The measured hardware, one chip each. */
+.fit-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fit-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--s2);
+  min-width: 0;
+  padding: var(--s1) var(--s3);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  font-size: var(--t-sm);
+}
+
+.fit-chip-label {
+  color: var(--muted);
+  font-size: var(--t-xs);
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+
+.fit-chip-value {
+  overflow-wrap: anywhere;
+}
+
+.fit-chip-value.is-missing {
+  color: var(--muted);
+}
+
+.fit-tag {
+  color: var(--muted);
+  font-size: var(--t-xs);
+  white-space: nowrap;
+  list-style: none;
+}
+
+/* The server preset: a switch-shaped state, a name and a short reason. */
+.fit-server {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+}
+
+.fit-server li {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s2) var(--s3);
+}
+
+.fit-server li + li {
+  border-top: 1px solid var(--border);
+}
+
+.fit-server-text {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--s2);
+  min-width: 0;
+  font-size: var(--t-sm);
+}
+
+.fit-toggle {
+  position: relative;
+  flex: none;
+  width: 28px;
+  height: 16px;
+  border: 1px solid var(--border-field);
+  border-radius: 999px;
+}
+
+.fit-toggle::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.fit-toggle[data-state="on"] {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.fit-toggle[data-state="on"]::after {
+  left: 14px;
+  background: var(--on-accent);
+}
+
+.fit-toggle[data-state="saved"] {
+  border-color: var(--accent);
+}
+
+.fit-toggle[data-state="saved"]::after {
+  left: 14px;
+  background: var(--accent);
+}
+
+/* One card per model: the dot and name, the suggested context large, then its actions. */
+.fit-models {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: var(--s3);
+  align-items: start;
 }
 
 .models-fit-row {
-  padding-block: var(--s3);
-  border-top: 1px solid var(--border);
+  align-content: start;
+  padding: var(--s3);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--surface-2);
+}
+
+.fit-row-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.fit-row-head h4 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--t-sm);
+  overflow-wrap: anywhere;
+}
+
+.fit-state {
+  flex: none;
+  padding: 0 var(--s2);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: var(--t-xs);
+  white-space: nowrap;
+}
+
+.fit-state[data-on="true"] {
+  border-color: currentColor;
+  color: var(--ok);
+}
+
+.models-pc-fit .fit-big {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s2);
+}
+
+.fit-number {
+  font-family: var(--font-display);
+  font-size: var(--t-2xl);
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.fit-unit, .fit-placement {
+  color: var(--text-2);
+  font-size: var(--t-sm);
+}
+
+.fit-details > summary {
+  cursor: pointer;
+  color: var(--text-2);
+  font-size: var(--t-sm);
+}
+
+.fit-details > :not(summary) {
+  margin-top: var(--s2);
+  font-size: var(--t-sm);
 }
 
 .models-fit-settings {

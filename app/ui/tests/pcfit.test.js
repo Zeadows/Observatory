@@ -80,10 +80,10 @@ test('the panel names each state apart', () => {
 /** Just enough of the DOM for the panel to draw into. */
 function fakeNode(tag) {
   return {
-    tag, children: [], dataset: {}, textContent: '', className: '', disabled: false,
+    tag, children: [], dataset: {}, textContent: '', className: '', disabled: false, listeners: {},
     append(...nodes) { this.children.push(...nodes); },
     replaceChildren(...nodes) { this.children = nodes; },
-    setAttribute() {}, addEventListener() {}, contains: () => false, querySelectorAll: () => [],
+    setAttribute() {}, addEventListener(type, fn) { this.listeners[type] = fn; }, contains: () => false, querySelectorAll: () => [],
   };
 }
 const words = (node) => (typeof node === 'string' ? node
@@ -121,6 +121,61 @@ test('every estimate and reading in a row is labelled', (t) => {
   assert.match(text, /Estimated · No size\. Model metadata/);
   assert.match(text, /Measured · Graphics card: .*Read from/);
   assert.doesNotMatch(text, /Local replies queued during Game mode use/);
+});
+
+const find = (node, test) => (typeof node === 'string' ? null
+  : test(node) ? node : node.children.reduce((hit, child) => hit ?? find(child, test), null));
+const action = (panel, id) => find(panel.node, (node) => node.dataset.fitAction === id);
+
+/** A panel whose saves are recorded; each re-check hands back a new fingerprint, as the app's does. */
+function applyPanel(failOn = null) {
+  const shaped = { ...detail, capabilities: ['completion'] };
+  const cards = ['first:7b', 'second:7b'].map((name) => ({ model: { ...model, name }, detail: shaped }));
+  const sent = [];
+  let current = { ...ready, fingerprint: 'one', serverApplied: false };
+  let panel = null;
+  panel = buildPcFit({
+    save: async (request) => {
+      if (request.name === failOn) throw new Error('Nothing was saved for this model.');
+      sent.push(request);
+      if (request.action === 'applyServer') current = { ...current, serverApplied: true, fingerprint: 'two' };
+      else current = { ...current, rows: { ...current.rows, [request.name]: { active: true, context: request.context, gaming: request.gaming } } };
+    },
+    recheck: async () => panel.update({ snapshot: current, cards }),
+  });
+  panel.update({ snapshot: current, cards });
+  return { panel, sent };
+}
+
+test('apply all saves the server preset first, then every model with the re-read fingerprint', async (t) => {
+  globalThis.document = { createElement: fakeNode, activeElement: null };
+  t.after(() => { delete globalThis.document; });
+  const { panel, sent } = applyPanel();
+  await action(panel, 'apply-all').listeners.click();
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(sent.map((r) => [r.action, r.name ?? null, r.fingerprint]),
+    [['applyServer', null, 'one'], ['applyModel', 'first:7b', 'two'], ['applyModel', 'second:7b', 'two']]);
+  assert.match(words(panel.node), /Applied the server preset .* and 2 context sizes\./);
+  assert.equal(action(panel, 'apply-all').disabled, true, 'nothing is left to apply');
+});
+
+test('apply all says what was already saved when a later one fails', async (t) => {
+  globalThis.document = { createElement: fakeNode, activeElement: null };
+  t.after(() => { delete globalThis.document; });
+  const { panel, sent } = applyPanel('second:7b');
+  await action(panel, 'apply-all').listeners.click();
+  await new Promise((done) => setImmediate(done));
+  assert.equal(sent.length, 2);
+  assert.match(words(panel.node), /Nothing was saved for this model.*1 context size had already been saved\./s);
+});
+
+test('a model with nothing to apply shows its reason and no applied state', (t) => {
+  globalThis.document = { createElement: fakeNode, activeElement: null };
+  t.after(() => { delete globalThis.document; });
+  const panel = buildPcFit({});
+  panel.update({ snapshot: ready, cards: [{ model: { ...model, name: 'unknown:7b' }, detail: null }] });
+  assert.doesNotMatch(words(panel.node), /Not applied/);
+  assert.equal(action(panel, 'apply-unknown:7b'), null);
 });
 
 test('the preview bundles the panel before the page and mocks its reading and saving', async () => {
