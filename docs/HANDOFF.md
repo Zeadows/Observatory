@@ -387,39 +387,63 @@ permission checks remain in force.
 **H5 part 2b: Fit to this PC (branch `h5c-fit`).** Models > Installed keeps the hardware
 readings, estimates and the existing quick test beside the installed inventory. Monitor
 supplies GPU and physical-memory totals, sysinfo identifies the processor, and Ollama supplies
-the running version. A fingerprint over those readings and the sorted local inventory is
-compared against accepted fits once at start-up and on Models refresh. A change invites review.
+the running version. A fingerprint holds one hashed field for each reading that was taken
+(processor, memory, graphics card, Ollama version, local inventory) and the cache assumption
+(preset accepted on this PC, and whether the running server asked for Q8_0). It is compared
+with accepted fits once at start-up and on Models refresh, field by field, so a reading that is
+temporarily unavailable is not a change. A graphics card is "absent" only when `nvidia-smi` is
+not installed. There is no background polling.
 
 - **Server fit.** Apply saves a preset for the next start by Observatory's existing Ollama
   supervisor. The four fixed variables select Flash Attention, Q8_0 KV cache, one loaded model,
-  and two minutes of keep-alive. The panel shows the settings to use in an external server's
-  own launch environment. Applying leaves the running server alone.
+  and two minutes of keep-alive. Apply also writes `pc-fit-approval.json` beside the settings,
+  the same machine-local pattern as the remote Ollama approval: backups don't hold it and a
+  restore can't bring it in, so a restored or hand-edited `settings.json` leaves the preset
+  off until Apply is chosen on this PC. Reset removes the approval. The panel shows the
+  settings to use in an external server's own launch environment. Applying leaves the running
+  server alone.
 - **Model fit.** The estimate subtracts the installed file size from GPU memory with 15% or
   512 MiB reserved, whichever is larger. It divides the remaining bytes by KV-cache bytes
   per token and caps the result at the model's `/api/show` context and the app's generation
   limit. KV bytes per token are layers times KV heads times the sum of key and value head
-  widths times two for f16. Q8_0 counts 34 bytes per block of 32 values for each of the keys
-  and values when the current managed launch requested it. If the model needs system RAM,
-  the estimate permits a smaller context against combined budgets and explains the speed
+  widths times two for f16. The size that Apply writes always uses f16, because nothing
+  confirms that a model and backend took Q8_0. A Q8_0 size (34 bytes per block of 32 values
+  for each of the keys and values) is shown separately as a conditional estimate. Missing
+  head widths default to embedding length divided by head count. If only one width is
+  reported and it differs from that default, no estimate is shown. If the model needs system
+  RAM, the estimate permits a smaller context against combined budgets and explains the speed
   cost. The estimate counts one request. See the [Ollama FAQ](https://docs.ollama.com/faq)
   and [GGML block definitions](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-common.h).
   Apply writes `num_ctx` to the existing generation options. Reset restores the prior context
   and leaves other options intact. A manual context edit takes over from the accepted fit.
 - **Gaming and testing.** The gaming estimate reserves at least half the measured GPU for
-  other work and halves the normal context cap. The existing Game mode still pauses
-  inference and can unload models. A local chat queued during play uses the smaller accepted
-  context when it resumes. The quick test can run at the suggested context without saving
-  that context. It uses Ollama's generation speed and `/api/ps` placement, with older or
+  other work and halves the normal context cap. A reply resolves its context when it is sent,
+  so one queued during Game mode goes out with the regular context saved at that moment, and
+  its context limit, workspace budget and compaction threshold follow. **Open for the owner:**
+  Game mode holds every chat request while a game is active, so the "while gaming" size is
+  only used if a game is detected at the instant of sending, which the pause normally
+  prevents. Using it for real would mean letting replies run during play. The quick test can
+  run at the suggested context without saving that context. It refuses when the model is
+  already loaded at another size (or Ollama does not report the size), so it never resizes a
+  loaded model. It uses Ollama's generation speed and `/api/ps` placement, with older or
   unmatched results labelled. Effort guidance is advisory.
+- **Panel states.** Loading, inventory error, local Ollama not listing models, graphics card
+  absent or unreadable, no models, and remote-only each have their own message. Readings and
+  estimates are labelled Measured or Estimated.
 - **Bench.** The report and summary JSON divide graded passes by total input plus output
   tokens in thousands, and by total wall seconds. Failed attempts count toward the cost.
-  The token score uses complete Ollama captures. Missing capture usage or zero denominators
-  yield a dash in the report.
+  Each reply's counts come from one usage schema, the same one that is checked. Missing
+  capture usage, a damaged or truncated capture line, or a zero denominator yields a dash in
+  the report. `bench/test_efficiency.py` covers this and is not part of `scripts/check.ps1`.
+- **Preview.** The standalone preview bundles the panel with a mock reading and save handler.
+- **Follow-ups (out of scope here).** Measuring a remote Ollama host's hardware, so its
+  models can be fitted to it. Model-placement suggestions for search (where the embedding
+  model runs).
 - **Deviations and limits.** The Monitor currently measures the first NVIDIA GPU. When the
   necessary reading or attention metadata is unavailable, the panel cannot size that row.
   The remote Ollama connection supplies model details and lacks a hardware reader, so its
-  rows explicitly show that a fit is unavailable. The external cache is assumed f16, and
-  whether each model actually supports Q8_0 on a managed launch is unverified. A quick test
+  rows explicitly show that a fit is unavailable. Copying the whole data folder to another PC
+  by hand carries the approval with it, as it does the remote Ollama approval. A quick test
   measures speed and placement for a fixed prompt. It does not grade answer quality or
   measure the effective cache quantization.
 - **NOT TESTED:** visible layouts, real Ollama startup and cache compatibility, actual GPU

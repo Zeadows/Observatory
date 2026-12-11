@@ -8,7 +8,11 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 **In review**
 - H5 part 2b adds Fit to this PC under Models > Installed. It suggests Ollama launch settings
   and reversible per-model context sizes, with local quick-test measurements beside the estimates.
-  Bench reports include passes per 1,000 tokens and per second.
+  Bench reports include passes per 1,000 tokens and per second. From review: the server settings
+  switch on only after Apply on this PC (a restored or edited settings file does not count);
+  sizes assume the default f16 cache, with Q8_0 shown as a conditional figure; a reply queued
+  during Game mode takes its context when it is sent; an unreadable graphics card is not
+  reported as a hardware change; and the quick test no longer resizes a loaded model.
 - H5 part 2a adds a context meter with measured counts and a labelled estimate, Compact now
   and automatic compaction with Undo, a token breakdown in What was sent, and CPU placement
   by default for local workspace embeddings.
