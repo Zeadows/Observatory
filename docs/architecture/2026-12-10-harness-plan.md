@@ -110,7 +110,9 @@ Each stage is a normal review stage: worktree agent, review, gate, merge, ledger
 - A repository map: files, and the main symbols (functions, types) per file, so the model sees
   the shape of a project without reading it all.
 - Retrieval with the local embedding model (`nomic-embed-text` now, `qwen3-embedding` later):
-  only the relevant pieces of the project go into the prompt.
+  only the relevant pieces of the project go into the prompt. Hybrid search: keyword matches
+  (SQLite FTS5) and embedding matches combined, then an optional small reranker model picks the
+  best pieces. Knowledge collections (S16) reuse the same engine.
 - Stable prompt prefix and ordered context so Ollama's cache is reused between steps (a large
   speed win on local hardware).
 - Code checks while the agent works (added 2026-12-11). After each edit, the agent gets the

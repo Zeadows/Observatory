@@ -43,7 +43,11 @@ where it came from. Move an item out when a stage takes it on; delete it when it
   sent, and deletable afterwards.
 - **Export and import models (Models page):** back up chosen models with their details and
   licence texts to a folder or drive, checked with checksums, and restore them on this or
-  another PC without going online.
+  another PC without going online. Grows into a model registry: each model's source (repo and
+  revision), licence, checksum, the files it needs to run correctly (chat template, vision
+  projector) and whether it passed an offline check.
+- **OCR for knowledge collections:** read scanned PDFs and images with a dedicated OCR engine
+  (for example Tesseract, Apache-2.0) instead of relying on a vision model.
 - **Further out:** local fine-tuning so a small model matches the user's style. Owner decision
   2026-12-11: training, distilling and abliterating stay with existing open-source tools outside
   Observatory for now; revisit later. Also further out: using Observatory from a phone on the home network (off by
