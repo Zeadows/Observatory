@@ -1,6 +1,6 @@
 //! Public catalogs, requested only by the Discover search command. Neither response bodies
 //! nor query text are logged. No remote markup, URLs, or credentials cross into the page.
-use crate::{applog, local_ai::names::pull_name};
+use crate::{applog, local_ai::names::pull_name, permissions::confirm::dialog_text};
 use reqwest::{Client, Url};
 use serde::Serialize;
 use serde_json::Value;
@@ -438,7 +438,7 @@ fn hf_choices(repo: &str, files: &[Value], public: bool) -> Vec<Choice> {
                 .then(|| pull_name(&format!("{repo}:{path}")).ok())
                 .flatten();
             single.push(Choice {
-                label: path.to_owned(),
+                label: dialog_text(path),
                 size_bytes: size,
                 quant: quantization(filename),
                 pull_name,
@@ -455,7 +455,7 @@ fn hf_choices(repo: &str, files: &[Value], public: bool) -> Vec<Choice> {
     let sharded: Vec<_> = groups
         .into_iter()
         .map(|((base, count), sizes)| Choice {
-            label: format!("{base} ({count} files)"),
+            label: format!("{} ({count} files)", dialog_text(base)),
             size_bytes: (sizes.len() == count as usize)
                 .then(|| {
                     sizes
@@ -570,6 +570,26 @@ mod tests {
                 .iter()
                 .all(|choice| choice.pull_name.is_none())
         );
+    }
+
+    #[test]
+    fn hugging_face_file_labels_drop_control_and_bidi_characters() {
+        let files = [
+            json!({"type":"file","path":"evil\u{202E}fug.Q4_K_M\u{2066}.gguf","size":10}),
+            json!({"type":"file","path":"bell\u{7}line\nbreak.gguf","size":10}),
+            json!({"type":"file","path":"x\u{200F}-00001-of-00002.gguf","size":10}),
+        ];
+        let result = hf_choices("hf.co/example/sample", &files, true);
+        let labels: Vec<_> = result.iter().map(|c| c.label.as_str()).collect();
+        assert!(labels.contains(&"evilfug.Q4_K_M.gguf"), "{labels:?}");
+        assert!(labels.contains(&"bell line break.gguf"), "{labels:?}");
+        assert!(labels.contains(&"x (2 files)"), "{labels:?}");
+        let hidden = |c: char| {
+            c.is_control()
+                || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}')
+        };
+        assert!(labels.iter().all(|l| !l.chars().any(hidden)), "{labels:?}");
+        assert!(result.iter().all(|c| c.pull_name.is_none()));
     }
 
     #[test]
