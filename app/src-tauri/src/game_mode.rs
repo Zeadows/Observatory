@@ -8,6 +8,182 @@ use std::time::Duration;
 pub const ENABLED: &str = "gameMode";
 pub const UNLOAD: &str = "gameModeUnload";
 const UNLOAD_TIMEOUT: Duration = Duration::from_millis(750);
+/// How many one-second samples in a row must see a game before Game mode starts, so a
+/// graphics spike or a passing full-screen window never does.
+const ENTER_SAMPLES: u32 = 10;
+/// How many one-second samples in a row must be clear before Game mode ends, so a loading
+/// screen or a quick switch to another window never ends it.
+const LEAVE_SAMPLES: u32 = 20;
+/// How busy one graphics engine must be, from one process, to count.
+#[cfg_attr(not(windows), allow(dead_code))]
+const HEAVY_GPU_PERCENT: f64 = 75.0;
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// Windows' own programs: the desktop, taskbar, Start, search, lock screen, snipping overlay
+/// and compositor, plus the web view that draws Observatory and many other apps. None is a game.
+const NEVER_A_GAME: [&str; 14] = [
+    "applicationframehost.exe",
+    "dwm.exe",
+    "explorer.exe",
+    "lockapp.exe",
+    "logonui.exe",
+    "msedgewebview2.exe",
+    "screenclippinghost.exe",
+    "searchapp.exe",
+    "searchhost.exe",
+    "shellexperiencehost.exe",
+    "shellhost.exe",
+    "snippingtool.exe",
+    "startmenuexperiencehost.exe",
+    "textinputhost.exe",
+];
+#[cfg_attr(not(windows), allow(dead_code))]
+/// Window classes of the desktop, taskbar and task switcher.
+const SHELL_WINDOWS: [&str; 7] = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "MultitaskingViewFrame",
+    "XamlExplorerHostIslandWindow",
+    "ForegroundStaging",
+];
+
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    FullScreen,
+    Graphics,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// The program that looks like a game, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Trigger {
+    /// Its file name only, never its folder.
+    pub program: String,
+    pub reason: Reason,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// The foreground window, as the platform described it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Window<'a> {
+    /// The program's full path, if Windows would say.
+    pub image: Option<&'a str>,
+    pub class: &'a str,
+    /// One of Observatory's own windows.
+    pub own: bool,
+    pub covers_monitor: bool,
+    pub has_title_bar: bool,
+    pub maximised: bool,
+    pub resizable: bool,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// One process's use of one graphics engine.
+#[derive(Clone, Debug)]
+pub struct GpuUse {
+    /// The program's full path.
+    pub image: String,
+    /// Observatory's own process.
+    pub own: bool,
+    pub percent: f64,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn file_name(image: &str) -> &str {
+    image.rsplit(['\\', '/']).next().unwrap_or(image)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// Observatory itself, Ollama (whose model runs in `llama-server.exe`, so its own replies
+/// are the heaviest graphics use most PCs see) and Windows' own programs.
+fn never_a_game(image: &str) -> bool {
+    let path = image.to_ascii_lowercase().replace('/', "\\");
+    let name = file_name(&path);
+    name.starts_with("ollama")
+        || name.starts_with("llama-")
+        || path.contains("\\ollama\\")
+        || name == "observatory-app.exe"
+        || name == "observatory.exe"
+        || NEVER_A_GAME.contains(&name)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// A game in the foreground: it covers its whole monitor and has no title bar. A maximised
+/// resizable window is an ordinary app that draws its own title bar.
+pub fn full_screen_trigger(window: &Window<'_>) -> Option<Trigger> {
+    if window.own
+        || !window.covers_monitor
+        || window.has_title_bar
+        || (window.maximised && window.resizable)
+        || SHELL_WINDOWS.contains(&window.class)
+        || window.image.is_some_and(never_a_game)
+    {
+        return None;
+    }
+    Some(Trigger {
+        program: window
+            .image
+            .map_or("a program Windows would not name", file_name)
+            .to_owned(),
+        reason: Reason::FullScreen,
+    })
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// The busiest other program that keeps a graphics engine heavily loaded.
+pub fn graphics_trigger(uses: &[GpuUse]) -> Option<Trigger> {
+    uses.iter()
+        .filter(|u| !u.own && u.percent >= HEAVY_GPU_PERCENT && !never_a_game(&u.image))
+        .max_by(|a, b| a.percent.total_cmp(&b.percent))
+        .map(|u| Trigger {
+            program: file_name(&u.image).to_owned(),
+            reason: Reason::Graphics,
+        })
+}
+
+/// Turns one-second readings into a steady on or off.
+#[derive(Default)]
+pub struct Steady {
+    seen: u32,
+    clear: u32,
+    on: Option<Trigger>,
+}
+
+impl Steady {
+    /// Takes one reading and returns what Game mode is on for, if it is on.
+    pub fn sample(&mut self, reading: Option<Trigger>) -> Option<&Trigger> {
+        match (self.on.is_some(), reading) {
+            (false, Some(trigger)) => {
+                self.seen += 1;
+                if self.seen >= ENTER_SAMPLES {
+                    self.on = Some(trigger);
+                    self.clear = 0;
+                }
+            }
+            (false, None) => self.seen = 0,
+            (true, Some(_)) => self.clear = 0,
+            (true, None) => {
+                self.clear += 1;
+                if self.clear >= LEAVE_SAMPLES {
+                    *self = Self::default();
+                }
+            }
+        }
+        self.on.as_ref()
+    }
+}
+
+/// What the page is told when Game mode changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Report {
+    pub status: Status,
+    /// What started the current episode, or the last one this session.
+    pub trigger: Option<Trigger>,
+}
 
 pub fn enabled(settings: &Settings, key: &str) -> bool {
     settings
@@ -38,6 +214,7 @@ impl Status {
 struct Activity {
     status: Status,
     episode: u64,
+    trigger: Option<Trigger>,
 }
 
 #[derive(Default)]
@@ -55,15 +232,35 @@ impl GameMode {
             .status
     }
 
-    fn update(&self, next: Status, emit: &impl Fn(Status)) {
+    /// What started the current episode of Game mode, or the last one this session.
+    pub fn trigger(&self) -> Option<Trigger> {
+        self.activity
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .trigger
+            .clone()
+    }
+
+    fn set_trigger(&self, trigger: &Trigger) {
+        self.activity
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .trigger = Some(trigger.clone());
+    }
+
+    fn update(&self, next: Status, emit: &impl Fn(Report)) {
         let mut activity = self.activity.lock().unwrap_or_else(|err| err.into_inner());
         if activity.status != next {
             if next.active() && !activity.status.active() {
                 activity.episode = activity.episode.wrapping_add(1);
             }
             activity.status = next;
+            let report = Report {
+                status: next,
+                trigger: activity.trigger.clone(),
+            };
             drop(activity);
-            emit(next);
+            emit(report);
         }
     }
 
@@ -93,7 +290,7 @@ impl GameMode {
         Some(success)
     }
 
-    fn finish_unload(&self, episode: u64, success: bool, emit: &impl Fn(Status)) {
+    fn finish_unload(&self, episode: u64, success: bool, emit: &impl Fn(Report)) {
         if self.pending_unload() == Some(episode) {
             self.update(
                 if success {
@@ -143,7 +340,7 @@ impl GameMode {
         self: &Arc<Self>,
         settings: Arc<SettingsStore>,
         client: OllamaClient,
-        emit: impl Fn(Status) + Send + 'static,
+        emit: impl Fn(Report) + Send + 'static,
     ) {
         let (stop, signal) = mpsc::channel();
         *self.stop.lock().unwrap_or_else(|err| err.into_inner()) = Some(stop);
@@ -152,32 +349,33 @@ impl GameMode {
             .name("observatory-game-mode".into())
             .spawn(move || {
                 let mut detector = platform::Detector::new();
-                let mut clear_samples = 0;
+                let mut steady = Steady::default();
                 let mut unload = None::<(u64, mpsc::Receiver<Option<bool>>)>;
                 loop {
                     let prefs = settings.get().unwrap_or_default();
                     let previous = game.status();
                     let reading = if enabled(&prefs, ENABLED) {
-                        detector.active()
+                        detector.read()
                     } else {
                         None
                     };
                     let next = match reading {
-                        _ if !enabled(&prefs, ENABLED) => Status::Off,
-                        Some(true) => {
-                            clear_samples = 0;
-                            if previous.active() {
-                                previous
-                            } else {
+                        Some(reading) => match steady.sample(reading) {
+                            Some(_) if previous.active() => previous,
+                            Some(trigger) => {
+                                game.set_trigger(trigger);
                                 Status::Active
                             }
+                            None => Status::Ready,
+                        },
+                        None => {
+                            steady = Steady::default();
+                            if enabled(&prefs, ENABLED) {
+                                Status::Unavailable
+                            } else {
+                                Status::Off
+                            }
                         }
-                        Some(false) if previous.active() && clear_samples < 1 => {
-                            clear_samples += 1;
-                            previous
-                        }
-                        Some(false) => Status::Ready,
-                        None => Status::Unavailable,
                     };
                     game.update(next, &emit);
                     if let Some((episode, reply)) = &unload {
@@ -246,7 +444,7 @@ mod platform {
             Self
         }
 
-        pub fn active(&mut self) -> Option<bool> {
+        pub fn read(&mut self) -> Option<Option<super::Trigger>> {
             None
         }
     }
@@ -256,6 +454,168 @@ mod platform {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    const GAME: &str = r"D:\Games\Owl Hunt\owlhunt.exe";
+
+    fn full_screen(image: &str) -> Window<'_> {
+        Window {
+            image: Some(image),
+            class: "UnityWndClass",
+            covers_monitor: true,
+            ..Window::default()
+        }
+    }
+
+    fn busy(image: &str, percent: f64) -> GpuUse {
+        GpuUse {
+            image: image.to_owned(),
+            own: false,
+            percent,
+        }
+    }
+
+    fn game() -> Option<Trigger> {
+        graphics_trigger(&[busy(GAME, 90.0)])
+    }
+
+    #[test]
+    fn a_full_screen_game_and_a_busy_graphics_card_name_the_program() {
+        assert_eq!(
+            full_screen_trigger(&full_screen(GAME)),
+            Some(Trigger {
+                program: "owlhunt.exe".to_owned(),
+                reason: Reason::FullScreen
+            })
+        );
+        assert_eq!(
+            graphics_trigger(&[
+                busy(r"C:\Tools\render.exe", 80.0),
+                busy(GAME, 97.0),
+                busy(r"C:\Tools\quiet.exe", 3.0),
+            ]),
+            Some(Trigger {
+                program: "owlhunt.exe".to_owned(),
+                reason: Reason::Graphics
+            })
+        );
+        assert_eq!(graphics_trigger(&[busy(GAME, 74.9)]), None);
+        // A window Windows won't name still counts when it fills the screen.
+        let unnamed = Window {
+            image: None,
+            ..full_screen(GAME)
+        };
+        assert!(full_screen_trigger(&unnamed).is_some());
+    }
+
+    #[test]
+    fn ollama_observatory_and_windows_itself_are_never_a_game() {
+        for image in [
+            r"C:\Users\x\AppData\Local\Programs\Ollama\ollama.exe",
+            r"C:\Users\x\AppData\Local\Programs\Ollama\ollama app.exe",
+            r"C:\Users\x\AppData\Local\Programs\Ollama\lib\ollama\llama-server.exe",
+            r"C:\Elsewhere\llama-server.exe",
+            r"C:\Windows\explorer.exe",
+            r"C:\Windows\System32\dwm.exe",
+            r"C:\Windows\SystemApps\ShellExperienceHost.exe",
+            r"C:\Windows\SystemApps\SearchHost.exe",
+            r"C:\Program Files (x86)\Microsoft\EdgeWebView\msedgewebview2.exe",
+            r"C:\Programs\Observatory\observatory-app.exe",
+        ] {
+            assert_eq!(graphics_trigger(&[busy(image, 99.0)]), None, "{image}");
+            assert_eq!(full_screen_trigger(&full_screen(image)), None, "{image}");
+        }
+        let own = GpuUse {
+            own: true,
+            ..busy(GAME, 99.0)
+        };
+        assert_eq!(graphics_trigger(&[own]), None);
+        assert_eq!(
+            full_screen_trigger(&Window {
+                own: true,
+                ..full_screen(GAME)
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn the_desktop_ordinary_windows_and_maximised_apps_are_not_full_screen_games() {
+        for class in SHELL_WINDOWS {
+            let window = Window {
+                class,
+                ..full_screen(GAME)
+            };
+            assert_eq!(full_screen_trigger(&window), None, "{class}");
+        }
+        let titled = Window {
+            has_title_bar: true,
+            ..full_screen(GAME)
+        };
+        let part_screen = Window {
+            covers_monitor: false,
+            ..full_screen(GAME)
+        };
+        // An app with its own title bar, maximised where there is no taskbar.
+        let maximised = Window {
+            maximised: true,
+            resizable: true,
+            ..full_screen(GAME)
+        };
+        for window in [titled, part_screen, maximised] {
+            assert_eq!(full_screen_trigger(&window), None);
+        }
+    }
+
+    #[test]
+    fn brief_readings_never_start_game_mode() {
+        let mut steady = Steady::default();
+        // Bursts shorter than the wait, however many, with a clear sample between them.
+        for _ in 0..20 {
+            for _ in 0..ENTER_SAMPLES - 1 {
+                assert_eq!(steady.sample(game()), None);
+            }
+            assert_eq!(steady.sample(None), None);
+        }
+    }
+
+    #[test]
+    fn a_game_starts_game_mode_after_a_while_and_a_short_gap_does_not_end_it() {
+        let mut steady = Steady::default();
+        for _ in 0..ENTER_SAMPLES - 1 {
+            assert_eq!(steady.sample(game()), None);
+        }
+        assert_eq!(steady.sample(game()).unwrap().program, "owlhunt.exe");
+        // A loading screen or a quick look at another window.
+        for _ in 0..3 {
+            for _ in 0..LEAVE_SAMPLES - 1 {
+                assert!(steady.sample(None).is_some());
+            }
+            assert!(steady.sample(game()).is_some());
+        }
+        for _ in 0..LEAVE_SAMPLES - 1 {
+            assert!(steady.sample(None).is_some());
+        }
+        assert_eq!(steady.sample(None), None);
+        // Starting again takes the full wait again.
+        assert_eq!(steady.sample(game()), None);
+    }
+
+    #[test]
+    fn reports_carry_the_program_and_keep_it_after_game_mode_ends() {
+        let mode = GameMode::default();
+        let trigger = game().unwrap();
+        mode.set_trigger(&trigger);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let emit = |report: Report| seen.borrow_mut().push(report);
+        mode.update(Status::Active, &emit);
+        mode.update(Status::Ready, &emit);
+        assert_eq!(
+            serde_json::to_value(&seen.borrow()[0]).unwrap(),
+            json!({"status": "active", "trigger": {"program": "owlhunt.exe", "reason": "graphics"}})
+        );
+        assert_eq!(seen.borrow()[1].trigger, Some(trigger.clone()));
+        assert_eq!(mode.trigger(), Some(trigger));
+    }
 
     #[test]
     fn work_resumes_after_game_mode_clears() {
