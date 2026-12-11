@@ -47,7 +47,7 @@ function copyRequestButton(load, roundIndex, onBody) {
   const wrap = el('div', 'sent-copy');
   const b = el('button', 'btn btn-small', 'Copy request (JSON)');
   b.type = 'button';
-  b.title = 'The exact body sent to Ollama’s /api/chat for this request. ' + IMAGE_NOTE;
+  b.title = 'The body for this request’s last sent attempt. ' + IMAGE_NOTE;
   const status = el('span', 'sent-copy-status');
   status.setAttribute('role', 'status');
   b.addEventListener('click', async () => {
@@ -156,9 +156,22 @@ export function openSentView(msg, { requestBody = null } = {}) {
     ? leftOutText(view.messagesLeftOut)
     : 'The chat so far, oldest first. Earlier reasoning is never sent again.');
   // S5: summaries the owner saved, sent in place of the messages they cover (marked below).
+  if (view.compaction?.automatic) {
+    ms.append(el('p', 'sent-sub', `Automatically compacted ${view.compaction.count} older messages before sending this reply.`));
+  }
   for (const sm of view.summaries) {
     ms.append(el('p', 'sent-sub sent-summary', sm.line));
     if (sm.text) ms.append(details('Show the summary as sent', pre(sm.text)));
+    if (sm.compaction) {
+      const audit = el('div', 'sent-back');
+      if (sm.compaction.instructions) audit.append(pre(sm.compaction.instructions));
+      if (sm.compaction.usage.length) facts(audit, sm.compaction.usage);
+      if (sm.compaction.tokenBreakdown.length) {
+        audit.append(el('p', 'sent-back-title', 'Estimated input tokens'));
+        facts(audit, sm.compaction.tokenBreakdown);
+      }
+      ms.append(details(sm.compaction.automatic ? 'Automatic summary request' : 'Compact now summary request', audit));
+    }
   }
   const list = el('ol', 'sent-messages');
   const fillMessages = (messages) => {
@@ -204,7 +217,7 @@ export function openSentView(msg, { requestBody = null } = {}) {
 
   const rs = section(body, view.rounds.length > 1 ? 'Requests and tool rounds' : 'Request');
   if (loadBody) {
-    rs.append(el('p', 'sent-sub', `“Copy request (JSON)” copies the exact body sent to Ollama’s /api/chat. ${IMAGE_NOTE}`));
+    rs.append(el('p', 'sent-sub', `“Copy request (JSON)” rebuilds the last body sent for each request. ${IMAGE_NOTE}`));
     const how = el('p', 'sent-sub sent-how');
     how.hidden = true;
     const warn = el('p', 'set-note set-note-warn');
@@ -229,6 +242,12 @@ export function openSentView(msg, { requestBody = null } = {}) {
     if (r.finish) head.append(el('span', 'tag', r.finish));
     box.append(head);
     for (const line of r.lines) box.append(el('p', 'sent-detail', line));
+    if (r.tokenBreakdown.length) {
+      const audit = el('div', 'sent-back');
+      audit.append(el('p', 'sent-back-title', 'Estimated input tokens'));
+      facts(audit, r.tokenBreakdown);
+      box.append(audit);
+    }
     for (const line of r.retries) box.append(el('p', 'sent-detail sent-retry', line));
     if (r.cameBack.length) {
       const back = el('div', 'sent-back');

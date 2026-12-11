@@ -753,15 +753,38 @@ impl ChatService {
     /// copy's, else Ollama's default; never the trained length). It becomes the reply's
     /// `contextLimit`, so the meter and the skills budget use the real window.
     fn resolve_model(&self, requested: &str) -> Result<(Setup, ContextLimits), String> {
+        self.resolve_model_cancellable(requested, &CancelToken::new())
+    }
+
+    fn resolve_model_cancellable(
+        &self,
+        requested: &str,
+        cancel: &CancelToken,
+    ) -> Result<(Setup, ContextLimits), String> {
+        use observatory_ollama::{ContextSource, effective_context};
         let settings = self.settings.get().map_err(store_error)?;
-        let (model, destination) =
-            remote_ollama::resolve_model(&self.settings, &settings, &self.client, requested)?;
-        let mut details = destination.details(&model)?;
+        let (model, destination) = remote_ollama::resolve_model_cancellable(
+            &self.settings,
+            &settings,
+            &self.client,
+            requested,
+            cancel,
+        )?;
+        let mut details = destination
+            .client()
+            .model_details_cancellable(remote_ollama::model_name(&model), cancel)
+            .map_err(|e| e.message)?;
         let wire_details = details.clone();
         details.name = model;
         let mut setup = resolve_setup(&settings, details);
-        let provider = OllamaProvider::new(destination.client().clone()).map_err(|e| e.message)?;
-        let limits = provider.context_limits(&wire_details, &setup.options);
+        let mut limits = effective_context(&setup.options, &wire_details, None);
+        if limits.source == ContextSource::Default {
+            let loaded = destination.client().loaded_models_cancellable(cancel).ok();
+            limits = effective_context(&setup.options, &wire_details, loaded.as_deref());
+        }
+        if cancel.is_cancelled() {
+            return Err("The model lookup was stopped.".into());
+        }
         setup.destination = Some(destination);
         setup.context_limit = Some(limits.effective);
         Ok((setup, limits))

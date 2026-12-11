@@ -919,6 +919,7 @@ fn summaries_replace_exactly_the_messages_they_cover() {
             msg("user", "u3"),
         ],
         summaries: vec![SummarySpan {
+            compacted: false,
             first: 0,
             last: 3,
             text: "They greeted twice.".into(),

@@ -202,6 +202,7 @@ fn main() {
             chat::bridge::chat_undo,
             chat::bridge::chat_estimate,
             chat::bridge::chat_summarise,
+            chat::bridge::chat_compact_now,
             chat::bridge::chat_summary_save,
             chat::bridge::chat_summary_remove,
             chat::bridge::chats_damaged,

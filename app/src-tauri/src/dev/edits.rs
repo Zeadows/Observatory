@@ -69,13 +69,13 @@ pub fn tool_definitions() -> Vec<Value> {
     vec![
         function(
             "write_file",
-            "Create a new file with this content (missing folders are made). To change a file that exists, use edit_file.",
+            "Create a file and missing folders. Use edit_file for existing files.",
             json!({ "path": path, "content": { "type": "string", "description": "The whole file" } }),
             &["path", "content"],
         ),
         function(
             "edit_file",
-            "Change part of a file: old_text must be copied exactly from the file (read it first) and match once; it is replaced by new_text.",
+            "Replace old_text with new_text. Read first and match the exact text once by default.",
             json!({
                 "path": path,
                 "old_text": { "type": "string", "description": "Lines to replace, exactly as in the file" },

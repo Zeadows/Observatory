@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub(crate) const EMBEDDING_KEY: &str = "workspaceEmbeddingModel";
+pub(crate) const EMBEDDING_CPU_KEY: &str = "workspaceEmbeddingCpu";
 const DEFAULT_MODEL: &str = "nomic-embed-text";
 const VERSION: u32 = 2;
 const MAX_CACHED_VECTORS: usize = 256;
@@ -320,6 +321,7 @@ fn add_semantic(
     matches: &mut [Match<'_>],
     query: &str,
     setting: &str,
+    cpu_only: bool,
     complete: &[bool],
     cancel: &CancelToken,
 ) -> Result<String, NotUsed> {
@@ -443,7 +445,7 @@ fn add_semantic(
     let mut vectors = client
         .clone()
         .with_timeout(Duration::from_secs(15))
-        .embed(&model.name, &inputs, cancel)
+        .embed(&model.name, &inputs, cpu_only, cancel)
         .map_err(|_| {
             pause(cache);
             NotUsed::unavailable("The local embedding request failed. Used keyword search.")
@@ -520,6 +522,7 @@ pub(crate) struct Query<'a> {
     pub text: &'a str,
     pub allowance: usize,
     pub model: &'a str,
+    pub cpu_only: bool,
 }
 
 pub(crate) fn workspace_prompt(
@@ -535,6 +538,7 @@ pub(crate) fn workspace_prompt(
         text: query,
         allowance,
         model,
+        cpu_only,
     } = query;
     let empty = |note: &str| Prompt {
         map: String::new(),
@@ -592,6 +596,7 @@ pub(crate) fn workspace_prompt(
             &mut matches,
             query,
             model,
+            cpu_only,
             &complete,
             cancel,
         )
@@ -706,6 +711,7 @@ mod tests {
                     text,
                     allowance: 1700,
                     model: "off",
+                    cpu_only: true,
                 },
                 &cancel,
                 || true,
@@ -750,7 +756,7 @@ mod tests {
         let client = OllamaClient::new(fake.addr).unwrap();
         let folders = [root.0.to_string_lossy().into_owned()];
         let cancel = CancelToken::new();
-        let prompt = || {
+        let prompt = |cpu_only| {
             workspace_prompt(
                 &cache,
                 &client,
@@ -760,12 +766,13 @@ mod tests {
                     text: "classify",
                     allowance: 1700,
                     model: "",
+                    cpu_only,
                 },
                 &cancel,
                 || true,
             )
         };
-        assert!(prompt().excerpts.contains("recognize"));
+        assert!(prompt(true).excerpts.contains("recognize"));
         let stored = cache_path(&cache, &folders[0]);
         assert_eq!(
             Stored::load(&stored, "nomic-embed-text:latest:fake")
@@ -773,19 +780,30 @@ mod tests {
                 .len(),
             1
         );
-        assert!(prompt().excerpts.contains("recognize"));
+        assert!(prompt(false).excerpts.contains("recognize"));
         fs::write(&file, "pub fn classify() {}").unwrap();
         cache.invalidate(&[file.to_str().unwrap()]);
-        assert!(prompt().excerpts.contains("classify"));
+        assert!(prompt(true).excerpts.contains("classify"));
         let embeddings = fake
             .requests
             .lock()
             .unwrap()
             .iter()
             .filter(|(path, _)| path == "/api/embed")
-            .map(|(_, body)| body["input"].as_array().unwrap().len())
+            .map(|(_, body)| {
+                (
+                    body["input"].as_array().unwrap().len(),
+                    body.get("options").cloned(),
+                )
+            })
             .collect::<Vec<_>>();
-        assert_eq!(embeddings, [2, 1, 2]);
+        assert_eq!(
+            embeddings.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+            [2, 1, 2]
+        );
+        assert_eq!(embeddings[0].1, Some(json!({"num_gpu": 0})));
+        assert_eq!(embeddings[1].1, None);
+        assert_eq!(embeddings[2].1, Some(json!({"num_gpu": 0})));
         // The model list is asked once for the chat, not on every turn.
         assert_eq!(
             fake.requests
@@ -820,6 +838,7 @@ mod tests {
                 text: "classify",
                 allowance: 1700,
                 model,
+                cpu_only: true,
             },
             &CancelToken::new(),
             || true,

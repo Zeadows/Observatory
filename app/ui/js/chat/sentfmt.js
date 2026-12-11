@@ -146,6 +146,14 @@ export function truncationText(flag) {
     + 'before sending. Part of this request may have been left out (cut from the start). Check the context size in Settings.';
 }
 
+function tokenBreakdownRows(breakdown) {
+  return [
+    ['system', 'System instructions'], ['tools', 'Tool definitions'],
+    ['history', 'History'], ['workspace', 'Workspace context'],
+    ['attachments', 'Attachments'], ['skills', 'Skills'], ['template', 'Message formatting'],
+  ].filter(([key]) => num(breakdown?.[key])).map(([key, label]) => [label, fmt(breakdown[key])]);
+}
+
 /** S5: the summaries sent in place of older messages: [{ line, text }]. */
 export function summaryLines(list) {
   return (Array.isArray(list) ? list : []).filter((s) => s && typeof s === 'object').map((s) => {
@@ -154,6 +162,14 @@ export function summaryLines(list) {
       line: `Summary of messages ${num(s.firstIndex) ? s.firstIndex + 1 : '?'}–${num(s.lastIndex) ? s.lastIndex + 1 : '?'}`
         + ` sent instead of ${n === null ? 'the originals' : `those ${fmt(n)} messages`} · ${charsText(s.chars ?? (s.text ?? '').length)}`,
       text: typeof s.text === 'string' ? s.text : '',
+      ...(s.compaction && {
+        compaction: {
+          automatic: s.compaction.automatic === true,
+          instructions: s.compaction.instructions,
+          usage: cameBackRows(s.compaction),
+          tokenBreakdown: tokenBreakdownRows(s.compaction.tokenBreakdown),
+        },
+      }),
     };
   });
 }
@@ -267,6 +283,11 @@ export function roundView(r, i, total) {
   if (r.extraMessages) lines.push(`Also sent: ${fmt(r.extraMessages)} message${r.extraMessages === 1 ? '' : 's'} from earlier lookups in this reply.`);
   if (typeof r.think === 'boolean') lines.push(`Thinking for this request: ${r.think ? 'on' : 'off'}.`);
   if (['low', 'medium', 'high'].includes(r.think)) lines.push(`Thinking for this request: ${r.think}.`);
+  const attempts = r.workspaceContextAttempts ?? [];
+  if (attempts.some((a) => a.included) && attempts.some((a) => !a.included)) {
+    const included = attempts.filter((a) => a.included).map((a) => a.attempt).join(', ');
+    lines.push(`Workspace context went with ${included.includes(',') ? 'attempts' : 'attempt'} ${included}. The last attempt omitted it.`);
+  }
   const timing = [];
   if (typeof r.ms === 'number') timing.push(`took ${msText(r.ms)}`);
   if (typeof r.firstTokenMs === 'number') timing.push(`first token after ${msText(r.firstTokenMs)}`);
@@ -304,6 +325,7 @@ export function roundView(r, i, total) {
     cameBackCounts: cameBackRows(r).filter(([k]) => !timeKeys.has(k)),
     timeline: timelineRows(r),
     retries: retryLines(r),
+    tokenBreakdown: tokenBreakdownRows(r.tokenBreakdown),
     title: total > 1 ? `Request ${i + 1} of ${total}` : 'The request',
     finish: r.finish === 'completed' && calls.length ? 'asked for tools' : FINISH[r.finish] || r.finish || '',
     lines,
@@ -348,6 +370,9 @@ export function sentView(req) {
   if (!req || typeof req !== 'object') return null;
   const system = req.system ?? null;
   const rounds = Array.isArray(req.rounds) ? req.rounds : [];
+  const workspace = req.workspaceContext;
+  const allRemoved = rounds.length > 0 && rounds.every((round) => round.workspaceContextRemoved
+    && !round.workspaceContextAttempts?.some((attempt) => attempt.included));
   return {
     summary: summaryRows(req),
     options: optionsLines(req.options),
@@ -366,11 +391,14 @@ export function sentView(req) {
     messageCount: typeof req.history?.count === 'number' ? req.history.count : null,
     rounds: rounds.map((r, i) => roundView(r, i, rounds.length)),
     verification: verificationRows(req.agent?.verification, req.commands),
-    workspaceContext: req.workspaceContext ?? null,
+    workspaceContext: workspace?.message && allRemoved
+      ? { note: 'Workspace context was omitted after Read access was revoked.' }
+      : workspace ?? null,
     trimmed: req.trimmed ?? null,
     // S5
     estimate: estimateRows(req.estimate, rounds[0]?.promptTokens ?? null),
     truncation: truncationText(req.possibleTruncation),
     summaries: summaryLines(req.summaries),
+    compaction: req.compaction ?? null,
   };
 }

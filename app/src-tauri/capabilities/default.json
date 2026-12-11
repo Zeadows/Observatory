@@ -32,6 +32,7 @@
     "allow-chat-undo",
     "allow-chat-estimate",
     "allow-chat-summarise",
+    "allow-chat-compact-now",
     "allow-chat-summary-save",
     "allow-chat-summary-remove",
     "allow-diag-events",

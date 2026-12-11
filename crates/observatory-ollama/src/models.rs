@@ -166,7 +166,11 @@ impl OllamaClient {
 
     /// Installed local models, sorted by name. Cloud models are left out.
     pub fn list_models(&self) -> Result<Vec<ModelSummary>> {
-        let v = self.get_json("/api/tags", self.timeout)?;
+        self.list_models_cancellable(&CancelToken::new())
+    }
+
+    pub fn list_models_cancellable(&self, cancel: &CancelToken) -> Result<Vec<ModelSummary>> {
+        let v = self.call("GET", "/api/tags", None, self.timeout, cancel)?;
         let mut models: Vec<ModelSummary> = list_of(&v, "models")
             .iter()
             .filter_map(|m| {
@@ -192,7 +196,21 @@ impl OllamaClient {
 
     /// What one model is and can do (`/api/show`). Refuses cloud models.
     pub fn model_details(&self, name: &str) -> Result<ModelDetails> {
-        let v = self.post_json("/api/show", &json!({ "model": name }), self.timeout)?;
+        self.model_details_cancellable(name, &CancelToken::new())
+    }
+
+    pub fn model_details_cancellable(
+        &self,
+        name: &str,
+        cancel: &CancelToken,
+    ) -> Result<ModelDetails> {
+        let v = self.call(
+            "POST",
+            "/api/show",
+            Some(&json!({ "model": name })),
+            self.timeout,
+            cancel,
+        )?;
         if is_cloud_model(name, &v) {
             return Err(OllamaError::new(
                 ErrorKind::Cloud,
@@ -249,7 +267,11 @@ impl OllamaClient {
 
     /// Models currently loaded in memory (`/api/ps`).
     pub fn loaded_models(&self) -> Result<Vec<LoadedModel>> {
-        let v = self.get_json("/api/ps", self.timeout)?;
+        self.loaded_models_cancellable(&CancelToken::new())
+    }
+
+    pub fn loaded_models_cancellable(&self, cancel: &CancelToken) -> Result<Vec<LoadedModel>> {
+        let v = self.call("GET", "/api/ps", None, self.timeout, cancel)?;
         Ok(list_of(&v, "models")
             .iter()
             .filter_map(|m| {

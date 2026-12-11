@@ -399,6 +399,18 @@ pub async fn chat_summarise(
     .await
 }
 
+#[tauri::command]
+pub async fn chat_compact_now(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    model: String,
+) -> Result<Value, String> {
+    off_main(state.service(), "chat_compact_now", TASK, move |s| {
+        s.compact_now(&chat_id, &model)
+    })
+    .await
+}
+
 /// S5 (D15): saves a reviewed summary as derived context; the messages stay as they are.
 #[tauri::command]
 pub async fn chat_summary_save(

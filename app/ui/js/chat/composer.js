@@ -27,6 +27,7 @@ export function startComposer(ctx) {
   function sendBlocker() {
     const readOnly = readOnlyNow();
     if (readOnly) return readOnly;
+    if (ctx.compactingNow?.()) return 'Compacting older messages…';
     if (ctx.approvingPlan()) return 'Approving the plan…';
     if (state.current && waiting.has(state.current)) return 'A reply is still being written in this chat';
     const modelBlocker = selectedModelBlocker(state.models, state.selectedModel);

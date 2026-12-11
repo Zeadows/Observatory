@@ -100,6 +100,7 @@ export function startChat(tauri, settings) {
     inputEl: $('#chat-input'),
     sendEl: $('#chat-send'),
     meterEl: $('#chat-meter'),
+    compactButton: $('#chat-compact'),
     meterFill: $('#chat-meter-fill'),
     meterTextEl: $('#chat-meter-text'),
     thinkEl: $('#chat-think'),

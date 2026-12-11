@@ -170,6 +170,7 @@ export function startTurns(ctx) {
     const said = turnAnnouncement(ctl.turn, changed, { title: ctl.view.chat.title, shown: ctl.view === state.current && state.active });
     if (said) announce(said.text, said);
     if (changed.has('start')) onStart(ctl);
+    if (changed.has('compaction') && Array.isArray(ev.summaries)) ctl.view.setSummaries(ev.summaries);
     if (changed.has('saved')) {
       endTurn(ctl, { message: ctl.turn.saved ?? liveMessage(ctl.turn, { model: ctl.model }) });
       return;

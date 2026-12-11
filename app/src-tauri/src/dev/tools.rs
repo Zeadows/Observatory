@@ -57,13 +57,13 @@ pub fn tool_definitions() -> Vec<Value> {
         // H1: each description says what the tool is for and what comes back, briefly.
         function(
             "list_folder",
-            "List the files and subfolders of one folder (not inside subfolders). \".\" is the top of the allowed folder.",
+            "List immediate files and subfolders. \".\" is the allowed folder root.",
             json!({ "path": { "type": "string", "description": "Folder path (full, or relative to an allowed folder)" } }),
             &["path"],
         ),
         function(
             "read_file",
-            "Read a text or code file, about 6,000 characters at a time. To read further or jump to a line (for example one search_text found), give start_line.",
+            "Read about 6,000 characters of a text or code file from start_line.",
             json!({
                 "path": { "type": "string", "description": "File path (full, or relative to an allowed folder)" },
                 "start_line": { "type": "integer", "description": "First line to read (1 = start). Optional." },
@@ -72,19 +72,19 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         function(
             "search_text",
-            "Find a word or phrase inside text files (not case-sensitive). Returns each matching line as path:line: text. Best first step to find where something is defined or used.",
+            "Find definitions or uses by text (case insensitive). Returns path:line: text.",
             json!({
                 "query": { "type": "string", "description": "Text to look for" },
-                "path": { "type": "string", "description": "Folder to search. Optional; default is every allowed folder." },
+                "path": { "type": "string", "description": "Defaults to all allowed folders." },
             }),
             &["query"],
         ),
         function(
             "find_files",
-            "Find files by name: part of a name (\"config\") or a pattern with * and ? (\"*.md\"). Returns full paths.",
+            "Return full paths matching a partial file name or a * or ? pattern.",
             json!({
                 "pattern": { "type": "string", "description": "Part of a file name, or a pattern like *.js" },
-                "path": { "type": "string", "description": "Folder to search. Optional; default is every allowed folder." },
+                "path": { "type": "string", "description": "Defaults to all allowed folders." },
             }),
             &["pattern"],
         ),

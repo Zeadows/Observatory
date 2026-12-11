@@ -2,7 +2,9 @@
 use crate::chat::service::check_model_name;
 use crate::permissions::confirm::{ConfirmPrompt, Confirmation};
 use observatory_chats::{JsonValue, Settings, SettingsStore, write_atomic};
-use observatory_ollama::{ErrorKind, ModelSummary, OllamaClient, OllamaError, SelfHostedTransport};
+use observatory_ollama::{
+    CancelToken, ErrorKind, ModelSummary, OllamaClient, OllamaError, SelfHostedTransport,
+};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{Client, Method, Url};
 use serde::{Deserialize, Serialize};
@@ -490,14 +492,18 @@ pub fn remote_catalog(store: &SettingsStore, config: &Config) -> Result<Vec<List
         })
 }
 
-fn default_model(settings: &Settings, local: &OllamaClient) -> Result<String, String> {
+fn default_model(
+    settings: &Settings,
+    local: &OllamaClient,
+    cancel: &CancelToken,
+) -> Result<String, String> {
     if !settings.model().is_empty() {
         return Ok(settings.model().to_owned());
     }
     if Config::read(settings).is_some_and(|config| !config.includes_local()) {
         return Err("Choose a model for the other Ollama machine in Settings first.".into());
     }
-    crate::settings::service::model_for_settings(settings, || local.list_models())
+    crate::settings::service::model_for_settings(settings, || local.list_models_cancellable(cancel))
 }
 
 pub fn resolve_model(
@@ -506,8 +512,18 @@ pub fn resolve_model(
     local: &OllamaClient,
     requested: &str,
 ) -> Result<(String, Destination), String> {
+    resolve_model_cancellable(store, settings, local, requested, &CancelToken::new())
+}
+
+pub fn resolve_model_cancellable(
+    store: &SettingsStore,
+    settings: &Settings,
+    local: &OllamaClient,
+    requested: &str,
+    cancel: &CancelToken,
+) -> Result<(String, Destination), String> {
     let model = if requested.is_empty() {
-        default_model(settings, local)?
+        default_model(settings, local, cancel)?
     } else {
         requested.to_owned()
     };

@@ -35,6 +35,7 @@ export const CHAT_ICONS = {
   check: ['M5 12l5 5L20 7'],
   refresh: ['M20 11a8 8 0 1 0-2.3 5.7', 'M20 4v7h-7'],
   stop: ['M7 7h10v10H7Z'],
+  compact: ['M4 4h16', 'M4 20h16', 'M12 6v4m-2-2 2 2 2-2', 'M12 18v-4m-2 2 2-2 2 2'],
   send: ['M12 19V5', 'M6 11l6-6 6 6'],
   alert: ['M12 8v5', 'M12 16.5v.5', 'M10.3 3.9 2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z'],
   spark: ['M12 3v4', 'M12 17v4', 'M3 12h4', 'M17 12h4', 'M6 6l2.5 2.5', 'M15.5 15.5 18 18', 'M18 6l-2.5 2.5', 'M8.5 15.5 6 18'],
@@ -132,7 +133,10 @@ export class LiveReply {
     this.cancel.addEventListener('click', () => onCancel?.());
     this.status.append(this.dots, this.note, this.cancel);
     this.chips = new LiveChips(); // skills loaded and lookups made while it writes (2d-3/4)
-    this.el.append(this.reasoning.details, this.chips.el, this.body, this.status);
+    this.compaction = div('set-help msg-context-note');
+    this.compaction.setAttribute('role', 'status');
+    this.compaction.hidden = true;
+    this.el.append(this.compaction, this.reasoning.details, this.chips.el, this.body, this.status);
     this.collapsed = false;
   }
 
@@ -157,7 +161,9 @@ export class LiveReply {
     this.chips.update(turn);
     if (turn.lookups?.length) this.el.dataset.readFiles = '1'; // links then ask first (03 F15)
     this.md.update(turn.content);
-    const note = liveStatusText(turn, { stopping, showReasoning });
+    setHidden(this.compaction, !turn.compactionNote);
+    setText(this.compaction, turn.compactionNote ?? '');
+    const note = turn.compacting && !stopping ? 'Compacting older messages…' : liveStatusText(turn, { stopping, showReasoning });
     if (this.note.textContent !== note) this.note.textContent = note;
     const runningCommand = turn.lookups?.some((step) => step.tool === 'run_command' && step.status === 'running');
     setText(this.cancel, runningCommand ? (stopping ? 'Stopping…' : 'Stop reply') : 'Cancel');
@@ -458,6 +464,7 @@ export class ChatView {
     }
     // H5: one plain line when workspace context fell back (embedding search unavailable, or
     // the workspace too large to map in full). The core sends it at most once per chat.
+    if (typeof msg.compactionNote === 'string' && msg.compactionNote) el.append(div('set-help msg-context-note', msg.compactionNote));
     if (typeof msg.contextNote === 'string' && msg.contextNote) el.append(div('set-help msg-context-note', msg.contextNote));
     const body = div('msg-body');
     if (msg.content) body.append(renderMarkdown(msg.content));

@@ -98,6 +98,7 @@ export function chatApi(tauri) {
       invoke('chat_estimate', { chatId, model, draft, attachments }),
     /** Writes a summary of whole turns firstId..lastId for review; nothing is saved. chat_stop cancels. */
     summarise: ({ chatId, firstId, lastId, model }) => invoke('chat_summarise', { chatId, firstId, lastId, model }),
+    compactNow: (chatId, model) => invoke('chat_compact_now', { chatId, model }),
     /** Saves a reviewed summary: { summaries (stored), active }. The messages are not changed. */
     summarySave: ({ chatId, firstId, lastId, text, model }) =>
       invoke('chat_summary_save', { chatId, firstId, lastId, text, model }),

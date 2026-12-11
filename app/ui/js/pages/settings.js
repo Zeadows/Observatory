@@ -193,11 +193,14 @@ export function startSettings(settings, {
   skillsLink.append(openSkills);
 
   const monitorPrefs = card(general, 'Monitor');
-  const gameSwitches = [
+  const contextPrefs = card(general, 'Chat context');
+  const generalSwitches = [
+    ['autoCompact', 'Automatically compact older messages', 'Before a local request uses more than about 80% of the context, summarise older turns. The two newest turns and all original messages are kept.', contextPrefs],
+    ['workspaceEmbeddingCpu', 'Run workspace embeddings on the CPU', 'Leave graphics memory available to the chat model during workspace search.', contextPrefs],
     ['gameMode', 'Game mode', 'Pause chat work between steps when a full-screen app or heavy graphics activity is detected. Detection is available on Windows.'],
     ['gameModeUnload', 'Unload models in Game mode', 'Free graphics memory after active model requests finish. Models load again when needed.'],
-  ].map(([key, label, description]) => {
-    const setting = row(monitorPrefs, label, description);
+  ].map(([key, label, description, group = monitorPrefs]) => {
+    const setting = row(group, label, description);
     let saving = false;
     const save = async (on) => {
       saving = true;
@@ -810,7 +813,7 @@ export function startSettings(settings, {
     uiTab.sync();
     syncEnergyRate(s);
     syncRemote(s);
-    gameSwitches.forEach((sync) => sync(s));
+    generalSwitches.forEach((sync) => sync(s));
     appearanceTab?.sync();
     profilesTab.sync();
     localAiCard?.sync();

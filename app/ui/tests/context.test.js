@@ -21,8 +21,92 @@ import {
 } from '../js/chat/sentfmt.js';
 import { kindLabel, kindTone, filterChoices, eventRows, mergeEvents, emptyText } from '../js/pages/eventsfmt.js';
 
+import { contextDetails, lastReplyLabel, measuredContext, meterText } from '../js/chat/context.js';
+import { startCompaction } from '../js/chat/compact.js';
+
 const dir = fileURLToPath(new URL('../js/', import.meta.url));
 const read = (f) => readFileSync(`${dir}${f}`, 'utf8');
+
+test('the overflow blocker yields only to an eligible automatic compaction or an explicit override', () => {
+  const estimate = { tokens: 8000, reserve: 1000, effective: 8192, level: 'over' };
+  const blocked = estimateUsage({ estimate, canAutoCompact: false });
+  assert.match(overBlocker(blocked), /Send anyway/);
+  assert.equal(overBlocker(blocked, true), null);
+  assert.equal(overBlocker(estimateUsage({ estimate, canAutoCompact: true })), null);
+});
+
+test('the last reply meter distinguishes measured counts from an assumed context limit', () => {
+  const reply = { role: 'assistant', model: 'm', stats: { promptTokens: 900, outputTokens: 100, contextLimit: 4096 },
+    request: { estimate: { effective: 4096, source: 'default' } } };
+  const assumed = measuredContext([reply], 'm', []);
+  assert.equal(assumed.used, 1000);
+  assert.match(meterText(assumed), /~4\.1k/);
+  assert.match(lastReplyLabel(assumed), /estimated context limit/);
+  assert.match(contextDetails(assumed).rows[0][1], /assumed default/);
+  for (const source of ['option', 'model', 'loaded']) {
+    reply.request.estimate.source = source;
+    const usage = measuredContext([reply], 'm', []);
+    assert.equal(usage.source, source);
+    assert.doesNotMatch(meterText(usage), /~/);
+  }
+});
+
+test('the compact and stop states share a reserved, labelled icon slot', () => {
+  const html = read('../index.html');
+  const css = read('../css/shell.css');
+  assert.match(html, /<span class="chat-compact-slot"><button class="icon-btn chat-compact"[^>]+aria-label="Compact now"[^>]*><\/button><\/span>/);
+  assert.match(css, /\.chat-compact-slot \{ flex: 0 0 var\(--chip-h\); height: var\(--chip-h\); \}/);
+  assert.match(read('chat/meter.js'), /replaceChildren\(chatIcon\(running \? 'stop' : 'compact'\)\)/);
+});
+
+test('a missed Stop shows feedback only while manual compaction is still pending', async (t) => {
+  const toasts = [];
+  const host = { children: [], append: (node) => toasts.push(node.textContent) };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  globalThis.document = {
+    querySelector: () => host,
+    getElementById: () => ({ textContent: '' }),
+    createElement: () => ({}),
+  };
+  t.after(() => { delete globalThis.document; });
+
+  const view = { chat: { id: 'chat' }, setSummaries() {} };
+  let finish;
+  let stopped;
+  const { compactNow, compactingNow } = startCompaction({
+    dom: {}, state: { current: view, selectedModel: 'm' }, turns: new Set(), waiting: new Set(),
+    approvingPlan: () => false, renderMeter() {}, renderComposer() {}, refreshEstimate() {},
+    api: {
+      compactNow: () => new Promise((resolve) => { finish = resolve; }),
+      stop: () => new Promise((resolve) => { stopped = resolve; }),
+    },
+  });
+  const running = compactNow(view);
+  const earlyStop = compactNow(view);
+  stopped(false);
+  await earlyStop;
+  assert.equal(compactingNow(), true);
+  assert.match(toasts[0], /Try again if it is still running/);
+  const lateStop = compactNow(view);
+  finish({ summaries: [] });
+  await running;
+  stopped(false);
+  await lateStop;
+  assert.equal(compactingNow(), false);
+  assert.equal(toasts.length, 2);
+  assert.match(toasts[1], /Older messages compacted/);
+});
+
+test('the request view hides legacy unsent workspace excerpts and shows which retry carried them', () => {
+  const workspaceContext = { message: 'Excerpt', sentChars: 7, excerpts: [{}] };
+  const rounds = [{ workspaceContextRemoved: true }];
+  const request = { model: 'm', workspaceContext, rounds };
+  assert.deepEqual(sentView(request).workspaceContext, { note: 'Workspace context was omitted after Read access was revoked.' });
+  rounds[0].workspaceContextAttempts = [{ attempt: 1, included: true }, { attempt: 2, included: false }];
+  const retried = sentView(request);
+  assert.equal(retried.workspaceContext.sentChars, 7);
+  assert.ok(retried.rounds[0].lines.includes('Workspace context went with attempt 1. The last attempt omitted it.'));
+});
 
 // ---- the stream: retries and overflow --------------------------------------------------------
 
@@ -308,4 +392,40 @@ test('the preview bundle and mock know the S5 modules and commands', () => {
   for (const c of ['chat_estimate', 'chat_summarise', 'chat_summary_save', 'chat_summary_remove', 'diag_events']) {
     assert.match(mock, new RegExp(`case '${c}'`), c);
   }
+});
+
+test('the measured context comes from the latest complete reply with the same model and summaries', () => {
+  const reply = {
+    role: 'assistant', model: 'local',
+    stats: { promptTokens: 350, outputTokens: 50 },
+    request: { estimate: { effective: 2048 }, summaries: [{ id: 's1' }] },
+  };
+  const summary = [{ summary: { id: 's1' } }];
+  assert.equal(measuredContext([reply], 'local', summary).used, 400);
+  assert.equal(measuredContext([reply], 'local', summary).limit, 2048);
+  assert.equal(measuredContext([reply], 'other', summary), null);
+  assert.equal(measuredContext([reply], 'local', []), null);
+  assert.equal(measuredContext([reply, { role: 'assistant', model: 'local' }], 'local', summary), null);
+});
+
+test('compaction progress and its persisted token breakdown are available to the chat', () => {
+  const turn = newTurn();
+  applyEvent(turn, { type: 'compacting' });
+  assert.equal(turn.compacting, true);
+  const change = applyEvent(turn, { type: 'compaction', note: 'Automatically compacted older messages.' });
+  assert.ok(change.has('compaction'));
+  assert.equal(turn.compacting, false);
+  assert.match(turn.compactionNote, /Automatically compacted/);
+  const tokenBreakdown = { system: 8, tools: 0, history: 400, workspace: 0, attachments: 12, skills: 0, template: 8 };
+  const view = sentView({
+    compaction: { automatic: true, count: 6 },
+    summaries: [{ text: 'Earlier discussion.', compaction: { automatic: true, tokenBreakdown, promptTokens: 460 } }],
+    rounds: [{ tokenBreakdown }],
+  });
+  assert.equal(view.compaction.count, 6);
+  assert.deepEqual(view.summaries[0].compaction.usage, [['Prompt tokens', '460']]);
+  assert.deepEqual(view.rounds[0].tokenBreakdown, [
+    ['System instructions', '8'], ['Tool definitions', '0'], ['History', '400'],
+    ['Workspace context', '0'], ['Attachments', '12'], ['Skills', '0'], ['Message formatting', '8'],
+  ]);
 });

@@ -63,6 +63,8 @@ pub struct Round {
     pub approved_peer_ip: Option<std::net::IpAddr>,
     pub stable_prefix: Option<bool>,
     pub workspace_context_removed: bool,
+    pub workspace_context_attempts: Vec<(u32, bool)>,
+    pub token_breakdown: Option<Value>,
 }
 
 impl Round {
@@ -109,8 +111,19 @@ impl Round {
         if let Some(kept) = self.stable_prefix {
             v["stablePrefix"] = json!(kept);
         }
+        if let Some(breakdown) = &self.token_breakdown {
+            v["tokenBreakdown"] = breakdown.clone();
+        }
         if self.workspace_context_removed {
             v["workspaceContextRemoved"] = json!(true);
+        }
+        if !self.workspace_context_attempts.is_empty() {
+            v["workspaceContextAttempts"] = json!(
+                self.workspace_context_attempts
+                    .iter()
+                    .map(|(attempt, included)| json!({"attempt": attempt, "included": included}))
+                    .collect::<Vec<_>>()
+            );
         }
         if let (Some(think), Some(o)) = (self.think, v.as_object_mut()) {
             o.insert("think".into(), Value::Bool(think));
@@ -189,7 +202,11 @@ pub fn fingerprint_with(
             feed(b"S");
             if i == span.first {
                 feed(&[0x1f]);
-                feed(span.text.as_bytes());
+                if span.compacted {
+                    feed(span.message_text().as_bytes());
+                } else {
+                    feed(span.text.as_bytes());
+                }
             }
         } else if is_skipped(m, sent) {
             feed(b"-");
@@ -338,6 +355,7 @@ pub fn spans_of(summaries: &[Value]) -> Vec<SummarySpan> {
         .iter()
         .filter_map(|s| {
             Some(SummarySpan {
+                compacted: s.get("compaction").is_some_and(Value::is_object),
                 first: usize::try_from(s.get("firstIndex")?.as_u64()?).ok()?,
                 last: usize::try_from(s.get("lastIndex")?.as_u64()?).ok()?,
                 text: s.get("text")?.as_str()?.to_owned(),
@@ -383,6 +401,7 @@ fn describe_attachment(a: &JsonValue, uploads: &UploadStore, vision: bool) -> Va
 /// Everything about one reply's request, filled in as the reply runs.
 #[derive(Clone, Debug, Default)]
 pub struct RequestRecord {
+    pub compaction: Option<Value>,
     pub started_at: String,
     pub model: String,
     pub destination: Option<String>,
@@ -443,6 +462,9 @@ impl RequestRecord {
         if let Some(destination) = &self.destination {
             v["destination"] = json!(destination);
             v["requestAttempted"] = json!(self.attempted);
+        }
+        if let Some(compaction) = &self.compaction {
+            v["compaction"] = compaction.clone();
         }
         if let Some(energy) = &self.energy {
             v["gpuEnergy"] = energy.clone();

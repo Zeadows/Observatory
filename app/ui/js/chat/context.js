@@ -37,17 +37,35 @@ export function contextLevel(pct) {
 
 /** 950 → "950", 1234 → "1.2k", 8192 → "8.2k", 40960 → "41k". */
 export function shortTokens(n) {
-  if (!finite(n)) return '?';
+  if (!finite(n)) return '—';
   if (n >= 10000) return `${(n / 1000).toFixed(0)}k`;
   if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
   return String(n);
 }
 
-const full = (n) => (finite(n) ? n.toLocaleString('en-GB') : '?');
+const full = (n) => (finite(n) ? n.toLocaleString('en-GB') : '—');
+
+/** The last complete count for this model and the summaries currently in use. */
+export function measuredContext(messages, model, summaries, fallbackLimit = null, fallbackSource = null) {
+  const last = messages.findLast((m) => m?.role === 'assistant');
+  if (!last || last.model !== model || !finite(last.stats?.promptTokens)
+    || last.stats.promptTokens <= 0 || !finite(last.stats?.outputTokens)) return null;
+  const recorded = last.request?.summaries;
+  const sent = Array.isArray(recorded) ? recorded.map((s) => s?.id) : [];
+  if (sent.length !== summaries.length || summaries.some((s, i) => s.summary.id !== sent[i])) return null;
+  const source = last.request?.estimate?.source
+    ?? (last.request?.options?.num_ctx > 0 ? 'option' : null)
+    ?? (last.stats.contextLimit ? null : fallbackSource);
+  return { ...contextUsage([last], last.request?.estimate?.effective ?? fallbackLimit), source };
+}
+
+export function lastReplyLabel(u) {
+  return u.source === 'default' ? 'Last reply counts from Ollama, with an estimated context limit' : 'Last reply counts from Ollama';
+}
 
 /** The meter's short text: "6.7k / 8.2k", or "6.7k tokens" when the limit is unknown. */
 export function meterText(u) {
-  return u.limit ? `${shortTokens(u.used)} / ${shortTokens(u.limit)}` : `${shortTokens(u.used)} tokens`;
+  return u.limit ? `${shortTokens(u.used)} / ${u.source === 'default' ? '~' : ''}${shortTokens(u.limit)}` : `${shortTokens(u.used)} tokens`;
 }
 
 /** The meter's accessible name. */
@@ -68,18 +86,22 @@ export function meterShown(hasChat, estimate, real) {
 /** The 75 % banner, or null below it. */
 export function bannerText(u) {
   if (u.pct === null || u.pct < BANNER_PCT) return null;
+  if (u.source === 'default') return `This chat uses about ${u.pct}% of the assumed context limit. Check the model’s context setting before sending more.`;
   return `This chat is using ${u.pct}% of the model's context. Soon it will start forgetting the beginning. Starting a new chat keeps answers sharp.`;
 }
 
 /** The details dialog's figures (LOCAL's wording). */
 export function contextDetails(u) {
+  const limitSources = {
+    option: 'request setting', model: 'model setting', loaded: 'loaded model', default: 'assumed default',
+  };
   return {
     headline: u.limit
       ? `${full(u.used)} of ${full(u.limit)} tokens used (${u.pct}%)`
       : `${full(u.used)} tokens used (limit unknown)`,
     rows: [
       ['Context limit', u.limit
-        ? `${full(u.limit)} tokens (${u.last?.stats.contextLimit ? 'the window the last reply ran in' : 'the model’s setting'})`
+        ? `${full(u.limit)} tokens (${limitSources[u.source] ?? 'source unavailable'})`
         : 'unknown'],
       ['Last request', u.last
         ? `${full(u.last.stats.promptTokens)} tokens: your instructions, the whole chat so far and any attached files`

@@ -61,6 +61,16 @@ export function applyEvent(turn, ev, now = 0) {
       break;
     case 'turn_started':
       break;
+    case 'compacting':
+      turn.compacting = true;
+      changed.add('status');
+      break;
+    case 'compaction':
+      turn.compacting = false;
+      turn.compactionNote = ev.note ?? null;
+      changed.add('compaction');
+      changed.add('status');
+      break;
     case 'game_pause':
       turn.gamePaused = ev.paused === true;
       changed.add('status');

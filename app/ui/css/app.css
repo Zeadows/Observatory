@@ -291,7 +291,7 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .chat-main.is-compact .think-chip { padding: 0 7px; }
 .chat-main.is-compact .model-picker select { min-width: 0; max-width: 190px; }
 .chat-main.is-compact .composer-keys { display: none; }
-.chat-main.is-narrow .context-meter .meter-text { display: none; }
+.chat-main.is-narrow .context-meter .meter-bar { display: none; }
 .chat-main.is-narrow .context-meter { padding: 0 8px; }
 .chat-main.is-narrow .model-picker select { max-width: 150px; }
 .chat-main.is-tight .model-picker select { max-width: 120px; }
