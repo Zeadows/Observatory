@@ -59,6 +59,8 @@ pub struct Round {
     /// some requests only). `None` elsewhere, so other records are unchanged.
     pub think: Option<bool>,
     pub think_level: Option<String>,
+    pub peer_ip: Option<std::net::IpAddr>,
+    pub approved_peer_ip: Option<std::net::IpAddr>,
 }
 
 impl Round {
@@ -92,6 +94,12 @@ impl Round {
             && let Some(o) = v.as_object_mut()
         {
             o.insert("permissions".into(), Value::Array(self.permissions.clone()));
+        }
+        if let Some(ip) = self.peer_ip {
+            v["peerIp"] = json!(ip);
+        }
+        if let Some(ip) = self.approved_peer_ip {
+            v["approvedPeerIp"] = json!(ip);
         }
         if let Some(level) = &self.think_level {
             v["think"] = json!(level);

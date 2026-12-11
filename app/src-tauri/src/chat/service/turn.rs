@@ -311,6 +311,7 @@ impl ChatService {
                 round_started.elapsed().as_millis(),
                 &outcome,
             );
+            (round.peer_ip, round.approved_peer_ip) = run.setup.destination().take_peer();
             round.ms = millis(round_started);
             round.stats = Some(outcome.stats.clone());
             drop(inference);

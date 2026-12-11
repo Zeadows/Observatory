@@ -3,14 +3,15 @@ use crate::chat::service::check_model_name;
 use crate::permissions::confirm::{ConfirmPrompt, Confirmation};
 use observatory_chats::{JsonValue, Settings, SettingsStore, write_atomic};
 use observatory_ollama::{ErrorKind, ModelSummary, OllamaClient, OllamaError, SelfHostedTransport};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{Client, Method, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{self, Cursor, Read};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::async_runtime::{JoinHandle, Receiver, channel};
 
@@ -44,8 +45,11 @@ impl Address {
             return Err("Enter an Ollama server and a valid port, with no path.".to_owned());
         }
         let host = url.host_str().unwrap_or_default();
-        let private =
-            host == "localhost" || host.trim_matches(['[', ']']).parse().is_ok_and(private_ip);
+        let ip = host.trim_matches(['[', ']']).parse::<IpAddr>().ok();
+        if metadata_hostname(host) || ip.is_some_and(metadata_ip) {
+            return Err("Cloud metadata addresses cannot be used for Ollama.".into());
+        }
+        let private = host == "localhost" || ip.is_some_and(private_ip);
         Ok(Self { url, private })
     }
 
@@ -65,13 +69,22 @@ impl Address {
         id
     }
 
-    fn client(&self) -> Result<OllamaClient, String> {
+    fn http_hostname(&self) -> bool {
+        self.url.scheme() == "http"
+            && self
+                .url
+                .host_str()
+                .is_some_and(|host| host.trim_matches(['[', ']']).parse::<IpAddr>().is_err())
+    }
+
+    fn http_client() -> Result<Client, String> {
         static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
-        let client = CLIENT
+        CLIENT
             .get_or_init(|| {
                 Client::builder()
                     .no_proxy()
                     .redirect(reqwest::redirect::Policy::none())
+                    .dns_resolver(Arc::new(OllamaDns))
                     // A localhost URL is classified private and pinned to loopback.
                     // The request's own port overrides the resolver's port.
                     .resolve("localhost", SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
@@ -83,22 +96,73 @@ impl Address {
                         "Could not start the connection to the other Ollama server.".to_owned()
                     })
             })
-            .clone()?;
-        Ok(OllamaClient::with_self_hosted_transport(Transport {
+            .clone()
+    }
+
+    fn probe_peer(&self) -> Option<IpAddr> {
+        let peer = Peer::default();
+        let client = Transport {
             address: self.clone(),
-            client,
-        }))
+            client: Self::http_client().ok()?,
+            peer: peer.clone(),
+            observe_path: "/api/version",
+        };
+        let _ = OllamaClient::with_self_hosted_transport(client)
+            .with_timeout(Duration::from_secs(2))
+            .version();
+        peer.take()
+    }
+}
+
+fn metadata_hostname(host: &str) -> bool {
+    host.trim_end_matches('.') == "metadata.google.internal"
+}
+
+fn canonical_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or(IpAddr::V6(ip), IpAddr::V4),
+        IpAddr::V4(_) => ip,
+    }
+}
+
+fn metadata_ip(ip: IpAddr) -> bool {
+    matches!(
+        canonical_ip(ip),
+        IpAddr::V4(ip) if ip == Ipv4Addr::new(169, 254, 169, 254)
+    ) || ip == IpAddr::V6(Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x254))
+}
+
+struct OllamaDns;
+
+impl Resolve for OllamaDns {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let addrs = tauri::async_runtime::spawn_blocking(move || {
+                if metadata_hostname(name.as_str()) {
+                    return Err(io::Error::other("Cloud metadata address"));
+                }
+                let addrs: Vec<_> = (name.as_str(), 0)
+                    .to_socket_addrs()?
+                    .filter(|addr| !metadata_ip(addr.ip()))
+                    .collect();
+                if addrs.is_empty() {
+                    return Err(io::Error::other("No allowed Ollama address"));
+                }
+                Ok(addrs)
+            })
+            .await??;
+            Ok(Box::new(addrs.into_iter()) as Addrs)
+        })
     }
 }
 
 fn private_ip(ip: IpAddr) -> bool {
-    let v4 = |ip: Ipv4Addr| ip.is_private() || ip.is_loopback() || ip.is_link_local();
+    let v4 = |ip: Ipv4Addr| ip.is_private() || ip.is_loopback();
     match ip {
         IpAddr::V4(ip) => v4(ip),
-        IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or_else(
-            || ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
-            v4,
-        ),
+        IpAddr::V6(ip) => ip
+            .to_ipv4_mapped()
+            .map_or_else(|| ip.is_loopback() || ip.is_unique_local(), v4),
     }
 }
 
@@ -155,16 +219,21 @@ impl Config {
     }
 
     fn destination(&self, store: &SettingsStore) -> Result<Destination, String> {
-        if !self.approved(store) {
+        let approval = Approval::read(store, &self.address);
+        if !self.address.private && approval.is_none() {
             return Err("Confirm this Ollama address in Settings before using it.".into());
         }
-        Destination::remote(&self.address)
+        Destination::remote(
+            &self.address,
+            approval.and_then(|approval| approval.peer_ip),
+        )
     }
 }
 
 #[derive(Deserialize, Serialize)]
 struct Approval {
     origin: String,
+    peer_ip: Option<IpAddr>,
 }
 
 impl Approval {
@@ -226,6 +295,10 @@ pub fn save(
         }) {
             Confirmation::Confirmed => Some(Approval {
                 origin: address.origin().into(),
+                peer_ip: address
+                    .http_hostname()
+                    .then(|| address.probe_peer())
+                    .flatten(),
             }),
             Confirmation::Declined => return Err("Ollama address was not changed.".into()),
             Confirmation::Unavailable(reason) => return Err(reason),
@@ -246,6 +319,8 @@ pub fn save(
 #[derive(Clone, Debug)]
 pub struct Destination {
     client: OllamaClient,
+    peer: Peer,
+    approved_peer: Option<IpAddr>,
     pub origin: String,
     pub remote: bool,
 }
@@ -254,17 +329,43 @@ impl Destination {
     pub fn local(client: &OllamaClient) -> Self {
         Self {
             client: client.clone(),
+            peer: Peer::default(),
+            approved_peer: None,
             origin: format!("http://{}", client.addr()),
             remote: false,
         }
     }
 
-    fn remote(address: &Address) -> Result<Self, String> {
-        Ok(Self {
-            client: address.client()?,
+    fn remote(address: &Address, approved_peer: Option<IpAddr>) -> Result<Self, String> {
+        Ok(Self::with_transport(
+            address,
+            Address::http_client()?,
+            approved_peer,
+        ))
+    }
+
+    fn with_transport(address: &Address, client: Client, approved_peer: Option<IpAddr>) -> Self {
+        let peer = Peer::default();
+        Self {
+            client: OllamaClient::with_self_hosted_transport(Transport {
+                address: address.clone(),
+                client,
+                peer: peer.clone(),
+                observe_path: "/api/chat",
+            }),
+            peer,
+            approved_peer,
             origin: address.origin().to_owned(),
             remote: true,
-        })
+        }
+    }
+
+    pub fn take_peer(&self) -> (Option<IpAddr>, Option<IpAddr>) {
+        let connected = self.peer.take();
+        let changed_from = self
+            .approved_peer
+            .filter(|&approved| connected.is_some_and(|ip| ip != approved));
+        (connected, changed_from)
     }
 
     pub fn client(&self) -> &OllamaClient {
@@ -430,10 +531,25 @@ pub fn resolve_model(
     Ok((model, destination))
 }
 
+#[derive(Clone, Debug, Default)]
+struct Peer(Arc<Mutex<Option<IpAddr>>>);
+
+impl Peer {
+    fn set(&self, addr: SocketAddr) {
+        *self.0.lock().unwrap_or_else(|err| err.into_inner()) = Some(canonical_ip(addr.ip()));
+    }
+
+    fn take(&self) -> Option<IpAddr> {
+        self.0.lock().unwrap_or_else(|err| err.into_inner()).take()
+    }
+}
+
 #[derive(Debug)]
 struct Transport {
     address: Address,
     client: Client,
+    peer: Peer,
+    observe_path: &'static str,
 }
 
 impl SelfHostedTransport for Transport {
@@ -456,10 +572,14 @@ impl SelfHostedTransport for Transport {
                 .header("Content-Type", "application/json")
                 .body(body.to_vec());
         }
+        let peer = (path == self.observe_path).then(|| self.peer.clone());
         let (send, receive) = channel(2);
         let worker = tauri::async_runtime::spawn(async move {
             let send_response = async {
                 let mut response = request.send().await.map_err(connection_error)?;
+                if let (Some(peer), Some(addr)) = (peer, response.remote_addr()) {
+                    peer.set(addr);
+                }
                 // reqwest has removed HTTP transfer framing. Give the Ollama parser a
                 // close-delimited stream with the server's status and decoded body.
                 let head = format!(
@@ -538,14 +658,12 @@ impl Drop for ResponseReader {
 mod tests {
     use super::*;
     use crate::test_support::{FakeOllama, TempDir, json_reply};
-    use std::sync::Arc;
 
     #[test]
     fn addresses_are_normalised_and_classified_before_approval() {
         for address in [
             "HTTP://127.0.0.1:11434/",
             "http://localhost",
-            "http://169.254.0.1",
             "http://192.168.1.2",
             "http://[::1]",
             "https://[fd00::1]",
@@ -558,6 +676,9 @@ mod tests {
             "https://localhost"
         );
         for address in [
+            "http://169.254.0.1",
+            "http://[fe80::1]",
+            "http://[::ffff:169.254.1.1]",
             "http://100.64.0.1",
             "https://example.com",
             "http://172.32.0.1",
@@ -575,6 +696,11 @@ mod tests {
             assert!(store.get().unwrap().get(KEY).is_none());
         }
         for address in [
+            "http://169.254.169.254",
+            "http://[::ffff:169.254.169.254]",
+            "http://[fd00:ec2::254]",
+            "http://metadata.google.internal",
+            "http://METADATA.GOOGLE.INTERNAL.",
             "file:///tmp/a",
             "http://@localhost",
             "http://user@localhost",
@@ -647,9 +773,40 @@ mod tests {
             write!(stream, "HTTP/1.1 302 Found\r\nLocation: {origin}/api/tags\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
         });
         let address = Address::parse(&format!("http://{}", redirect.addr)).unwrap();
-        let err = address.client().unwrap().list_models().unwrap_err();
+        let destination = Destination::remote(&address, None).unwrap();
+        let err = destination.client().list_models().unwrap_err();
         assert!(err.message.contains("redirect"), "{}", err.message);
         assert!(target.requests.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn approved_http_host_records_peer_changes_without_blocking_the_reply() {
+        let remote = FakeOllama::start(|req, stream| {
+            assert_eq!(req.path, "/api/chat");
+            crate::test_support::stream_lines(stream, &[]);
+        });
+        let host = "ollama.test";
+        let address = Address::parse(&format!("http://{host}:{}", remote.addr.port())).unwrap();
+        assert!(address.http_hostname());
+        let client = Client::builder()
+            .no_proxy()
+            .resolve(host, remote.addr)
+            .build()
+            .unwrap();
+        let previous = "127.0.0.2".parse().unwrap();
+        let destination = Destination::with_transport(&address, client, Some(previous));
+        let outcome = destination.client().stream_chat(
+            &json!({"model": "test"}),
+            &observatory_ollama::CancelToken::new(),
+            &observatory_ollama::StreamConfig::default(),
+            |_| {},
+        );
+        assert_eq!(outcome.reason, observatory_ollama::FinishReason::Completed);
+        assert_eq!(
+            destination.take_peer(),
+            (Some(remote.addr.ip()), Some(previous))
+        );
+        assert_eq!(destination.take_peer(), (None, None));
     }
 
     #[test]

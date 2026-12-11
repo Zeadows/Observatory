@@ -1109,6 +1109,10 @@ fn remote_reply_uses_its_bound_server_and_records_the_destination() {
     let chat = stored_chat(&svc, chat_id);
     let reply = &chat["messages"][1];
     assert_eq!(reply["request"]["destination"], origin);
+    assert_eq!(
+        reply["request"]["rounds"][0]["peerIp"],
+        remote.addr.ip().to_string()
+    );
     assert_eq!(reply["request"]["model"], "qwen3:8b");
     assert_eq!(reply["request"]["gpuEnergy"]["wattHours"], Value::Null);
     assert!(local.requests.lock().unwrap().is_empty());

@@ -55,6 +55,10 @@ const DONE_REASON = { stop: 'finished normally', length: 'hit the length limit',
 /** What came back for one request round: [label, value] pairs (empty when nothing was recorded). */
 export function cameBackRows(r) {
   const rows = [];
+  if (typeof r.peerIp === 'string') {
+    rows.push(['Connected IP', typeof r.approvedPeerIp === 'string'
+      ? `${r.peerIp} (was ${r.approvedPeerIp} at approval)` : r.peerIp]);
+  }
   if (r.doneReason) rows.push(['Done reason', `${DONE_REASON[r.doneReason] || r.doneReason} (${r.doneReason})`]);
   if (typeof r.promptTokens === 'number') rows.push(['Prompt tokens', fmt(r.promptTokens)]);
   if (typeof r.outputTokens === 'number') rows.push(['Output tokens', fmt(r.outputTokens)]);
