@@ -22,7 +22,7 @@ use crate::applog::Logger;
 use crate::chat::service::{
     MAX_MESSAGE_CHARS, check_text, extra_stats_object, js_len, stats_object,
 };
-use crate::remote_ollama::{Destination, default_model};
+use crate::remote_ollama;
 use crate::settings::service::{Setup, resolve_setup};
 use observatory_chats::{ChatStore, JsonValue, SettingsStore, is_valid_chat_id, now_iso};
 use observatory_ollama::{
@@ -249,8 +249,8 @@ impl SideChatService {
 
     fn resolve(&self) -> Result<Setup, String> {
         let settings = self.settings.get().map_err(|e| e.to_string())?;
-        let model = default_model(&settings, &self.client)?;
-        let destination = Destination::from_id(&settings, &self.client, &model)?;
+        let (model, destination) =
+            remote_ollama::resolve_model(&self.settings, &settings, &self.client, "")?;
         let mut details = destination.details(&model)?;
         details.name = model;
         let mut setup = resolve_setup(&settings, details);

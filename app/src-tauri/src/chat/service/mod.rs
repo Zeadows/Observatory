@@ -38,7 +38,7 @@ use crate::paths::AppPaths;
 use crate::permissions::confirm::NoDialog;
 use crate::permissions::engine::PermissionEngine;
 use crate::permissions::model::Capability;
-use crate::remote_ollama::{self, Destination, check_model_id};
+use crate::remote_ollama::{self, check_model_id};
 use crate::settings::service::{Setup, resolve_setup};
 use crate::skills::session::{SkillAudit, SkillSession};
 use crate::skills::store::SkillStore;
@@ -473,7 +473,7 @@ impl ChatService {
         if let Ok(settings) = self.settings.get()
             && remote_ollama::Config::read(&settings).is_some()
         {
-            let catalog = remote_ollama::catalog(&settings, &self.client);
+            let catalog = remote_ollama::catalog(&self.settings, &settings, &self.client);
             return ModelsReply {
                 reachable: catalog.reachable,
                 version: catalog.version,
@@ -752,17 +752,11 @@ impl ChatService {
     /// `contextLimit`, so the meter and the skills budget use the real window.
     fn resolve_model(&self, requested: &str) -> Result<(Setup, ContextLimits), String> {
         let settings = self.settings.get().map_err(store_error)?;
-        let fallback;
-        let model = if requested.is_empty() {
-            fallback = remote_ollama::default_model(&settings, &self.client)?;
-            fallback.as_str()
-        } else {
-            requested
-        };
-        let destination = Destination::from_id(&settings, &self.client, model)?;
-        let mut details = destination.details(model)?;
+        let (model, destination) =
+            remote_ollama::resolve_model(&self.settings, &settings, &self.client, requested)?;
+        let mut details = destination.details(&model)?;
         let wire_details = details.clone();
-        details.name = model.to_owned();
+        details.name = model;
         let mut setup = resolve_setup(&settings, details);
         let provider = OllamaProvider::new(destination.client().clone()).map_err(|e| e.message)?;
         let limits = provider.context_limits(&wire_details, &setup.options);

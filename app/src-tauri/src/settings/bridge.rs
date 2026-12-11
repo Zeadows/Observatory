@@ -44,14 +44,25 @@ pub async fn settings_get(state: State<'_, SettingsState>) -> Result<Value, Stri
 
 #[tauri::command]
 pub async fn settings_save(
-    app: AppHandle,
     state: State<'_, SettingsState>,
     changes: Value,
 ) -> Result<Value, String> {
     off_main(state.service(), "settings_save", TASK, move |s| {
+        s.save(&changes)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remote_ollama_save(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    config: Value,
+) -> Result<Value, String> {
+    off_main(state.service(), "remote_ollama_save", TASK, move |s| {
         use crate::permissions::confirm::{Confirmer, NativeConfirmer};
         let confirmer = NativeConfirmer::new(app);
-        s.save_with_confirmation(&changes, |prompt| confirmer.confirm(prompt))
+        s.save_remote_ollama(&config, |prompt| confirmer.confirm(prompt))
     })
     .await
 }

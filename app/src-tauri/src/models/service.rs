@@ -266,7 +266,11 @@ impl ModelLibrary {
             .as_ref()
             .and_then(|store| store.get().ok())
             .and_then(|settings| crate::remote_ollama::Config::read(&settings));
-        let remote = config.as_ref().map(crate::remote_ollama::remote_catalog);
+        let remote = self
+            .settings
+            .as_ref()
+            .zip(config.as_ref())
+            .map(|(store, config)| crate::remote_ollama::remote_catalog(store, config));
         let other_reachable = remote.as_ref().is_some_and(Result::is_ok);
         let mut remote_error = None;
         let mut other = Vec::new();

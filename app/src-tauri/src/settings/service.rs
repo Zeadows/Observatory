@@ -371,10 +371,6 @@ pub(crate) fn energy_cost(settings: &Settings) -> Option<f64> {
         .filter(|value| (0.0..=10000.0).contains(value))
 }
 
-fn public(settings: &Settings) -> Value {
-    public_with_refused(settings)
-}
-
 /// S12b: the stored `appearance` object as JSON (unchecked).
 fn appearance_raw(settings: &Settings) -> Value {
     Value::Object(
@@ -600,11 +596,34 @@ impl SettingsService {
         self
     }
 
+    fn public(&self, settings: &Settings) -> Value {
+        let mut value = public_with_refused(settings);
+        if let Some(config) = remote_ollama::Config::read(settings) {
+            value[remote_ollama::KEY]["approved"] = json!(config.approved(&self.store));
+        }
+        value
+    }
+
+    pub fn save_remote_ollama(
+        &self,
+        value: &Value,
+        confirm: impl Fn(
+            &crate::permissions::confirm::ConfirmPrompt,
+        ) -> crate::permissions::confirm::Confirmation,
+    ) -> Result<Value, String> {
+        let settings = remote_ollama::save(&self.store, value, confirm)?;
+        Ok(self.public(&settings))
+    }
+
     /// The cleaned settings, in LOCAL's shape. When something is wrong with `settings.json`
     /// itself (S1a), `fileState` says what: `{readOnly, problem, setAside}` (see
     /// [`file_state_json`]). It is left out when the file is fine.
     pub fn get(&self) -> Result<Value, String> {
-        let mut v = self.store.get().map(|s| public(&s)).map_err(store_error)?;
+        let mut v = self
+            .store
+            .get()
+            .map(|s| self.public(&s))
+            .map_err(store_error)?;
         if let Some(state) = self.file_state()?
             && let Some(o) = v.as_object_mut()
         {
@@ -622,18 +641,6 @@ impl SettingsService {
     /// LOCAL's `POST /api/settings`: a partial update. Every field is checked before anything
     /// is saved; a model must be installed and local.
     pub fn save(&self, body: &Value) -> Result<Value, String> {
-        self.save_with_confirmation(body, |_| {
-            crate::permissions::confirm::Confirmation::Declined
-        })
-    }
-
-    pub fn save_with_confirmation(
-        &self,
-        body: &Value,
-        confirm: impl Fn(
-            &crate::permissions::confirm::ConfirmPrompt,
-        ) -> crate::permissions::confirm::Confirmation,
-    ) -> Result<Value, String> {
         let body = body_object(body)?;
         only_keys(
             body,
@@ -662,7 +669,6 @@ impl SettingsService {
                 // S12b: the custom theme, custom CSS, saved themes and profiles.
                 APPEARANCE,
                 "energyCostPerKwh",
-                remote_ollama::KEY,
                 crate::game_mode::ENABLED,
                 crate::game_mode::UNLOAD,
             ],
@@ -761,17 +767,9 @@ impl SettingsService {
         }
         if body.contains_key("model") {
             let name = model_name(body.get("model"))?;
-            // Save server changes separately from model choices, so a choice cannot be
-            // validated against a different server from the one persisted in this update.
-            if body.contains_key(remote_ollama::KEY) {
-                return Err("Save the Ollama address before choosing a model.".into());
-            }
             let settings = self.store.get().map_err(store_error)?;
-            Destination::from_id(&settings, &self.client, &name)?.details(&name)?;
+            Destination::from_id(&self.store, &settings, &self.client, &name)?.details(&name)?;
             changes.push(("model", name.into()));
-        }
-        if let Some(value) = body.get(remote_ollama::KEY) {
-            changes.push((remote_ollama::KEY, remote_ollama::change(value, &confirm)?));
         }
         // S2b (03 F4): this command may only keep or lower permissions. Checked against the
         // file inside the update, so nothing can slip in between the check and the write.
@@ -824,7 +822,7 @@ impl SettingsService {
             })
             .map_err(store_error)?;
         refused?;
-        Ok(public(&settings))
+        Ok(self.public(&settings))
     }
 
     /// LOCAL's `POST /api/settings/model`: one model's thinking switch and generation options.
@@ -982,7 +980,7 @@ impl SettingsService {
                 per.insert(model, prefs);
             })
             .map_err(store_error)?;
-        Ok(public(&settings))
+        Ok(self.public(&settings))
     }
 
     // ---- S12b: profiles and theme or profile files ----------------------------------------
@@ -1040,7 +1038,7 @@ impl SettingsService {
     /// LOCAL's `/api/models/details`: what the Model and Generation sections show.
     pub fn model_details(&self, name: &str) -> Result<Value, String> {
         let settings = self.store.get().map_err(store_error)?;
-        let destination = Destination::from_id(&settings, &self.client, name)?;
+        let destination = Destination::from_id(&self.store, &settings, &self.client, name)?;
         let mut details = destination.details(name)?;
         details.name = name.to_owned();
         let mut value = details_json(&details);
@@ -1083,7 +1081,7 @@ impl SettingsService {
     /// LOCAL's `/api/models/unload`: frees one model's memory. Never loads anything.
     pub fn unload(&self, name: &str) -> Result<bool, String> {
         let settings = self.store.get().map_err(store_error)?;
-        let destination = Destination::from_id(&settings, &self.client, name)?;
+        let destination = Destination::from_id(&self.store, &settings, &self.client, name)?;
         destination
             .client()
             .unload_model(remote_ollama::model_name(name))

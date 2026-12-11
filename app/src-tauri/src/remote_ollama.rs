@@ -1,14 +1,16 @@
 //! Address approval, model identities and Rust-side transport for another Ollama machine.
 use crate::chat::service::check_model_name;
 use crate::permissions::confirm::{ConfirmPrompt, Confirmation};
-use observatory_chats::{JsonValue, Settings};
+use observatory_chats::{JsonValue, Settings, SettingsStore, write_atomic};
 use observatory_ollama::{ErrorKind, ModelSummary, OllamaClient, OllamaError, SelfHostedTransport};
 use reqwest::{Client, Method, Url};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{self, Cursor, Read};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::OnceLock;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::async_runtime::{JoinHandle, Receiver, channel};
 
@@ -132,11 +134,6 @@ impl Config {
     pub fn read(settings: &Settings) -> Option<Self> {
         let raw = settings.get(KEY)?.as_object()?;
         let address = Address::parse(raw.get("address")?.as_str()?).ok()?;
-        if !address.private
-            && raw.get("approvedOrigin").and_then(JsonValue::as_str) != Some(address.origin())
-        {
-            return None;
-        }
         Some(Self {
             address,
             only: raw.get("only").and_then(JsonValue::as_bool) == Some(true),
@@ -152,14 +149,58 @@ impl Config {
     pub fn includes_local(&self) -> bool {
         !self.only
     }
+
+    pub fn approved(&self, store: &SettingsStore) -> bool {
+        self.address.private || Approval::read(store, &self.address).is_some()
+    }
+
+    fn destination(&self, store: &SettingsStore) -> Result<Destination, String> {
+        if !self.approved(store) {
+            return Err("Confirm this Ollama address in Settings before using it.".into());
+        }
+        Destination::remote(&self.address)
+    }
 }
 
-pub fn change(
+#[derive(Deserialize, Serialize)]
+struct Approval {
+    origin: String,
+}
+
+impl Approval {
+    fn file(store: &SettingsStore) -> PathBuf {
+        store.file().with_file_name("remote-ollama-approval.json")
+    }
+
+    fn read(store: &SettingsStore, address: &Address) -> Option<Self> {
+        let mut bytes = Vec::new();
+        std::fs::File::open(Self::file(store))
+            .ok()?
+            .take(1024)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        let record: Self = serde_json::from_slice(&bytes).ok()?;
+        (record.origin == address.origin()).then_some(record)
+    }
+
+    fn write(&self, store: &SettingsStore) -> Result<(), String> {
+        let bytes = serde_json::to_vec(self).map_err(|err| err.to_string())?;
+        write_atomic(&Self::file(store), &bytes).map_err(|err| err.to_string())
+    }
+}
+
+/// The dedicated native-confirmed action is the only writer of the machine-local approval.
+pub fn save(
+    store: &SettingsStore,
     value: &Value,
-    confirm: &impl Fn(&ConfirmPrompt) -> Confirmation,
-) -> Result<JsonValue, String> {
+    confirm: impl Fn(&ConfirmPrompt) -> Confirmation,
+) -> Result<Settings, String> {
+    static SAVE_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = SAVE_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     if value.is_null() {
-        return Ok(JsonValue::Null);
+        return store
+            .update(|settings| settings.set(KEY, JsonValue::Null))
+            .map_err(|err| err.to_string());
     }
     let fields = crate::settings::service::body_object(value)?;
     crate::settings::service::only_keys(fields, &["address", "only"])?;
@@ -173,9 +214,7 @@ pub fn change(
         .transpose()?
         .unwrap_or(false);
     let address = Address::parse(input)?;
-    let approved = if address.private {
-        None
-    } else {
+    let approval = if !address.private && Approval::read(store, &address).is_none() {
         let message = format!(
             "{} could be outside your home network. Ollama has no login. Chats sent to this server can include messages, attachments and tool results. HTTP sends them without encryption. Continue only if you trust this server and how it is reached.",
             address.origin()
@@ -185,12 +224,23 @@ pub fn change(
             message,
             confirm_label: "Use this address".into(),
         }) {
-            Confirmation::Confirmed => Some(address.origin()),
+            Confirmation::Confirmed => Some(Approval {
+                origin: address.origin().into(),
+            }),
             Confirmation::Declined => return Err("Ollama address was not changed.".into()),
             Confirmation::Unavailable(reason) => return Err(reason),
         }
+    } else {
+        None
     };
-    Ok(json!({ "address": address.origin(), "only": only, "approvedOrigin": approved }).into())
+    let value = json!({ "address": address.origin(), "only": only });
+    let settings = store
+        .update(|settings| settings.set(KEY, value))
+        .map_err(|err| err.to_string())?;
+    if let Some(approval) = approval {
+        approval.write(store)?;
+    }
+    Ok(settings)
 }
 
 #[derive(Clone, Debug)]
@@ -221,7 +271,12 @@ impl Destination {
         &self.client
     }
 
-    pub fn from_id(settings: &Settings, local: &OllamaClient, id: &str) -> Result<Self, String> {
+    pub fn from_id(
+        store: &SettingsStore,
+        settings: &Settings,
+        local: &OllamaClient,
+        id: &str,
+    ) -> Result<Self, String> {
         check_model_id(id)?;
         let config = Config::read(settings);
         if is_remote(id) {
@@ -233,7 +288,7 @@ impl Destination {
                         .into(),
                 );
             }
-            Self::remote(&config.address)
+            config.destination(store)
         } else if config.is_some_and(|c| !c.includes_local()) {
             Err("Only the other Ollama machine is enabled. Choose one of its models or turn local models back on.".into())
         } else {
@@ -263,7 +318,7 @@ pub struct Catalog {
     pub remote_error: Option<String>,
 }
 
-pub fn catalog(settings: &Settings, local: &OllamaClient) -> Catalog {
+pub fn catalog(store: &SettingsStore, settings: &Settings, local: &OllamaClient) -> Catalog {
     let config = Config::read(settings);
     let include_local = config.as_ref().is_none_or(Config::includes_local);
     let mut result = Catalog {
@@ -297,7 +352,7 @@ pub fn catalog(settings: &Settings, local: &OllamaClient) -> Catalog {
         }
     }
     if let Some(config) = config {
-        let remote = remote_catalog(&config);
+        let remote = remote_catalog(store, &config);
         match remote {
             Ok(models) => {
                 result.reachable = true;
@@ -309,8 +364,9 @@ pub fn catalog(settings: &Settings, local: &OllamaClient) -> Catalog {
     result
 }
 
-pub fn remote_catalog(config: &Config) -> Result<Vec<ListedModel>, String> {
-    Destination::remote(&config.address)
+pub fn remote_catalog(store: &SettingsStore, config: &Config) -> Result<Vec<ListedModel>, String> {
+    config
+        .destination(store)
         .and_then(|destination| {
             let client = destination.client.with_timeout(Duration::from_secs(5));
             let models = client.list_models().map_err(|e| e.message)?;
@@ -333,7 +389,11 @@ pub fn remote_catalog(config: &Config) -> Result<Vec<ListedModel>, String> {
         })
 }
 
-pub fn default_model(settings: &Settings, local: &OllamaClient) -> Result<String, String> {
+fn default_model(
+    store: &SettingsStore,
+    settings: &Settings,
+    local: &OllamaClient,
+) -> Result<String, String> {
     if !settings.model().is_empty() {
         return Ok(settings.model().to_owned());
     }
@@ -341,7 +401,7 @@ pub fn default_model(settings: &Settings, local: &OllamaClient) -> Result<String
     if Config::read(settings).is_none() {
         return crate::settings::service::model_for_settings(settings, || local.list_models());
     }
-    let result = catalog(settings, local);
+    let result = catalog(store, settings, local);
     result
         .models
         .into_iter()
@@ -353,6 +413,21 @@ pub fn default_model(settings: &Settings, local: &OllamaClient) -> Result<String
                 .or(result.error)
                 .unwrap_or_else(|| "Install a model first".into())
         })
+}
+
+pub fn resolve_model(
+    store: &SettingsStore,
+    settings: &Settings,
+    local: &OllamaClient,
+    requested: &str,
+) -> Result<(String, Destination), String> {
+    let model = if requested.is_empty() {
+        default_model(store, settings, local)?
+    } else {
+        requested.to_owned()
+    };
+    let destination = Destination::from_id(store, settings, local, &model)?;
+    Ok((model, destination))
 }
 
 #[derive(Debug)]
@@ -462,7 +537,8 @@ impl Drop for ResponseReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{FakeOllama, json_reply};
+    use crate::test_support::{FakeOllama, TempDir, json_reply};
+    use std::sync::Arc;
 
     #[test]
     fn addresses_are_normalised_and_classified_before_approval() {
@@ -488,17 +564,15 @@ mod tests {
             "http://[2001:db8::1]",
         ] {
             assert!(!Address::parse(address).unwrap().private, "{address}");
-            let value = json!({ "address": address });
-            assert!(change(&value, &|_| Confirmation::Declined).is_err());
-            let saved = change(&value, &|_| Confirmation::Confirmed).unwrap();
-            assert_eq!(
-                saved
-                    .as_object()
-                    .unwrap()
-                    .get("approvedOrigin")
-                    .and_then(JsonValue::as_str),
-                Some(address)
+            let area = TempDir::new();
+            let store = SettingsStore::open(&area.0).unwrap();
+            assert!(
+                save(&store, &json!({ "address": address }), |_| {
+                    Confirmation::Declined
+                })
+                .is_err()
             );
+            assert!(store.get().unwrap().get(KEY).is_none());
         }
         for address in [
             "file:///tmp/a",
@@ -513,6 +587,52 @@ mod tests {
         ] {
             assert!(Address::parse(address).is_err(), "{address}");
         }
+    }
+
+    #[test]
+    fn edited_or_restored_settings_cannot_approve_an_origin() {
+        let area = TempDir::new();
+        let store = SettingsStore::open(&area.0).unwrap();
+        let origin = "https://example.com";
+        let value = json!({"address": origin, "only": true});
+        let forged = store
+            .update(|s| {
+                s.set(
+                    KEY,
+                    json!({"address": origin, "approvedOrigin": origin, "only": true}),
+                );
+            })
+            .unwrap();
+        let client = OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap();
+        let id = Address::parse(origin).unwrap().model_id("test");
+        assert!(
+            Destination::from_id(&store, &forged, &client, &id)
+                .unwrap_err()
+                .contains("Confirm")
+        );
+        assert!(super::save(&store, &value, |_| Confirmation::Declined).is_err());
+        assert!(!Approval::file(&store).exists());
+
+        let saved = super::save(&store, &value, |_| Confirmation::Confirmed).unwrap();
+        assert_eq!(saved.get(KEY).unwrap().to_serde_json(), value);
+        assert!(Destination::from_id(&store, &saved, &client, &id).is_ok());
+        let other_area = TempDir::new();
+        let other_store = SettingsStore::open(&other_area.0).unwrap();
+        assert!(Destination::from_id(&other_store, &saved, &client, &id).is_err());
+        let other_origin = Address::parse("https://other.example.com").unwrap();
+        let mut changed = saved.clone();
+        changed.set(KEY, json!({"address": other_origin.origin(), "only": true}));
+        assert!(
+            Destination::from_id(&store, &changed, &client, &other_origin.model_id("test"))
+                .is_err()
+        );
+
+        let settings_ipc = crate::settings::service::SettingsService::new(Arc::new(store), client);
+        assert!(
+            settings_ipc
+                .save(&json!({"remoteOllama": {"address": other_origin.origin()}}))
+                .is_err()
+        );
     }
 
     #[test]
@@ -548,29 +668,29 @@ mod tests {
             );
         });
         let client = OllamaClient::new(local.addr).unwrap();
-        let mut settings = Settings::default();
+        let area = TempDir::new();
+        let store = SettingsStore::open(&area.0).unwrap();
         let address = Address::parse(&format!("http://{}", remote.addr)).unwrap();
-        let saved = change(&json!({"address": address.origin()}), &|_| {
+        let mut settings = save(&store, &json!({"address": address.origin()}), |_| {
             panic!("private address prompted")
         })
         .unwrap();
-        settings.set(KEY, saved);
         let remote_id = address.model_id("same:latest");
         assert!(
-            Destination::from_id(&settings, &client, &remote_id)
+            Destination::from_id(&store, &settings, &client, &remote_id)
                 .unwrap()
                 .details(&remote_id)
                 .unwrap()
                 .tools
         );
         assert!(
-            !Destination::from_id(&settings, &client, "same:latest")
+            !Destination::from_id(&store, &settings, &client, "same:latest")
                 .unwrap()
                 .details("same:latest")
                 .unwrap()
                 .tools
         );
         settings.set(KEY, JsonValue::Null);
-        assert!(Destination::from_id(&settings, &client, &remote_id).is_err());
+        assert!(Destination::from_id(&store, &settings, &client, &remote_id).is_err());
     }
 }

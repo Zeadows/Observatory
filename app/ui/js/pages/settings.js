@@ -424,8 +424,8 @@ export function startSettings(settings, {
     resetRemote.sync(!config);
     address.disabled = sources.disabled = !s || addressSaving;
     saveRemote.disabled = !s || addressSaving || !address.value.trim()
-      || (address.value.trim() === savedAddress && sources.value === savedSources);
-    setText(saveRemote, addressSaving ? 'Saving…' : 'Save Ollama address');
+      || (config?.approved !== false && address.value.trim() === savedAddress && sources.value === savedSources);
+    setText(saveRemote, addressSaving ? 'Saving…' : config?.approved === false ? 'Confirm Ollama address' : 'Save Ollama address');
   }
   async function updateRemote(value) {
     if (addressSaving) return;
@@ -433,7 +433,7 @@ export function startSettings(settings, {
     showNote(remoteNote, null);
     syncRemote(current());
     try {
-      await settings.save({ remoteOllama: value });
+      settings.adopt(await api.saveRemoteOllama(value));
       address.value = savedAddress;
       sources.value = savedSources;
       showNote(remoteNote, value ? 'Address saved. Choose a model to select which computer receives the next chat.' : 'Other computer turned off.');

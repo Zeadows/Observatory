@@ -208,6 +208,7 @@ fn main() {
             chat::bridge::chat_move_aside,
             settings::bridge::settings_get,
             settings::bridge::settings_save,
+            settings::bridge::remote_ollama_save,
             settings::bridge::settings_save_model,
             settings::bridge::models_details,
             settings::bridge::models_loaded,

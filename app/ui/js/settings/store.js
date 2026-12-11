@@ -13,6 +13,7 @@ export function settingsApi(tauri) {
     get: () => invoke('settings_get'),
     /** A partial update ({ theme }, { systemPrompt }, ...); resolves the cleaned settings. */
     save: (changes) => invoke('settings_save', { changes }),
+    saveRemoteOllama: (config) => invoke('remote_ollama_save', { config }),
     /** { model, think?, options?, reset? }; resolves the cleaned settings. */
     saveModel: (prefs) => invoke('settings_save_model', { prefs }),
     /** { reachable, version, models: ModelInfo[], error }. */
