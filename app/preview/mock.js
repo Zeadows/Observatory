@@ -1874,7 +1874,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     ? { state: 'unavailable', reason: 'nvidia-smi was not found. GPU telemetry needs an NVIDIA driver.', name: null, count: 0, source: 'nvidia-smi · NVML query loop (1 s)' }
     : { state: 'running', reason: null, name: 'Example graphics card', count: 1, utilization_percent: 64, memory_used_bytes: 7420 * MIB,
         memory_total_bytes: 10240 * MIB, temperature_c: 66.2, power_watts: 241.7, source: 'nvidia-smi · NVML query loop (1 s)' };
-  const sample = () => ({ cpu_percent: 23.4, memory_used_bytes: 16.2 * GIB, memory_total_bytes: 31.9 * GIB, age_ms: 120,
+  const sample = () => ({ game_mode: FLAGS.includes('game') ? 'active' : 'ready', cpu_percent: 23.4, memory_used_bytes: 16.2 * GIB, memory_total_bytes: 31.9 * GIB, age_ms: 120,
     cpu_source: 'sysinfo 0.37 · Windows PDH (100 − % Idle Time)', memory_source: 'sysinfo 0.37 · GlobalMemoryStatusEx (total − available)', gpu });
   const history = (w) => ({ window_secs: w,
     cpu: pts(w, (a) => 18 + 8 * Math.sin(a / 40) + 10 * noise(a) + (a > 300 && a < 306 ? 55 : 0)),

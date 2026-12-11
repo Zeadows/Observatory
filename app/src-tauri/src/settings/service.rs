@@ -434,6 +434,9 @@ pub(crate) fn public_with_refused(settings: &Settings) -> Value {
             Value::from(EditApproval::from_settings(settings).id()),
         );
         o.insert("energyCostPerKwh".into(), json!(energy_cost(settings)));
+        for key in [crate::game_mode::ENABLED, crate::game_mode::UNLOAD] {
+            o.insert(key.into(), json!(crate::game_mode::enabled(settings, key)));
+        }
         use crate::dev::commands;
         o.insert(commands::LIMITS.into(), commands::settings_limits(settings));
         o.insert(commands::RULES.into(), json!(commands::rules(settings)));
@@ -631,9 +634,20 @@ impl SettingsService {
                 // S12b: the custom theme, custom CSS, saved themes and profiles.
                 APPEARANCE,
                 "energyCostPerKwh",
+                crate::game_mode::ENABLED,
+                crate::game_mode::UNLOAD,
             ],
         )?;
         let mut changes: Vec<(&str, JsonValue)> = Vec::new();
+        for (key, label) in [
+            (crate::game_mode::ENABLED, "Game mode"),
+            (crate::game_mode::UNLOAD, "Unload models in Game mode"),
+        ] {
+            if let Some(value) = body.get(key) {
+                boolean(value, label)?;
+                changes.push((key, value.clone().into()));
+            }
+        }
         if let Some(rate) = body.get("energyCostPerKwh") {
             if !rate.is_null() {
                 number(rate, "Electricity price per kWh", 0.0, 10000.0, false)?;

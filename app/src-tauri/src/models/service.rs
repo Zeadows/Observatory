@@ -145,6 +145,7 @@ fn claim_key(name: &str) -> String {
 }
 
 pub struct ModelLibrary {
+    game: Option<Arc<crate::game_mode::GameMode>>,
     client: OllamaClient,
     test_file: PathBuf,
     // Delete and test use the same slot, so a model cannot be removed during its test. The
@@ -160,6 +161,7 @@ pub struct ModelLibrary {
 impl ModelLibrary {
     pub fn new(client: OllamaClient, test_file: PathBuf) -> Self {
         Self {
+            game: None,
             client,
             test_file,
             operation: Mutex::new(None),
@@ -172,6 +174,11 @@ impl ModelLibrary {
     /// Shares the download claims (`LocalAiService::claims`).
     pub fn with_claims(mut self, claims: Arc<ModelClaims>) -> Self {
         self.claims = claims;
+        self
+    }
+
+    pub fn with_game_mode(mut self, game: Arc<crate::game_mode::GameMode>) -> Self {
+        self.game = Some(game);
         self
     }
 
@@ -358,6 +365,14 @@ impl ModelLibrary {
     }
 
     pub fn test(&self, name: &str, started: impl FnOnce()) -> Result<Value, String> {
+        let _inference = self.game.as_ref().map(|game| game.inference());
+        if self
+            .game
+            .as_ref()
+            .is_some_and(|game| game.status().active())
+        {
+            return Err("Game mode is active. Try the model test again when it ends.".to_owned());
+        }
         if (self.replies_running)() {
             return Err(REPLY_RUNNING.into());
         }

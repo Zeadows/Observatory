@@ -40,6 +40,7 @@ pub struct SampleDto {
     pub cpu_source: &'static str,
     pub memory_source: &'static str,
     pub gpu: GpuDto,
+    pub game_mode: crate::game_mode::Status,
 }
 
 /// GPU status and the first GPU's latest reading. Readings are `None` unless `state` is
@@ -86,7 +87,12 @@ impl GpuDto {
 }
 
 impl SampleDto {
-    fn from_snapshot(s: &Snapshot, gpu: &GpuReader, now: Instant) -> Self {
+    fn from_snapshot(
+        s: &Snapshot,
+        gpu: &GpuReader,
+        now: Instant,
+        game_mode: crate::game_mode::Status,
+    ) -> Self {
         Self {
             cpu_percent: s.cpu_percent,
             memory_used_bytes: s.memory_used_bytes,
@@ -97,6 +103,7 @@ impl SampleDto {
             cpu_source: CPU_SOURCE,
             memory_source: MEMORY_SOURCE,
             gpu: GpuDto::new(s, gpu),
+            game_mode,
         }
     }
 }
@@ -137,19 +144,26 @@ pub struct TelemetryBridge {
     parts: Mutex<Option<Parts>>,
     reader: SnapshotReader,
     gpu_reader: GpuReader,
+    game: Arc<crate::game_mode::GameMode>,
 }
 
 impl TelemetryBridge {
-    pub fn start(app: AppHandle) -> std::io::Result<Self> {
+    pub fn start(app: AppHandle, game: Arc<crate::game_mode::GameMode>) -> std::io::Result<Self> {
         let gpu = GpuMonitor::start();
         let gpu_reader = gpu.reader();
         let collector = SystemCollector::new().with_gpu(gpu.reader());
         let reader_slot: Arc<OnceLock<SnapshotReader>> = Arc::new(OnceLock::new());
         let slot = Arc::clone(&reader_slot);
         let last_gpu_state: Mutex<Option<String>> = Mutex::new(None);
+        let game_status = Arc::clone(&game);
         let sampler = Sampler::start_with(collector, SAMPLE_INTERVAL, move || {
             if let Some(reader) = slot.get() {
-                let dto = SampleDto::from_snapshot(&reader.snapshot(), &gpu_reader, Instant::now());
+                let dto = SampleDto::from_snapshot(
+                    &reader.snapshot(),
+                    &gpu_reader,
+                    Instant::now(),
+                    game_status.status(),
+                );
                 log_gpu_state(&last_gpu_state, &dto.gpu);
                 // A closed window is not an error worth stopping the sampler for.
                 let _ = app.emit("telemetry", dto);
@@ -159,6 +173,7 @@ impl TelemetryBridge {
         Ok(Self {
             reader: sampler.reader(),
             gpu_reader: gpu.reader(),
+            game,
             parts: Mutex::new(Some(Parts { sampler, gpu })),
         })
     }
@@ -221,6 +236,7 @@ pub fn telemetry_snapshot(bridge: State<'_, TelemetryBridge>) -> SampleDto {
         &bridge.reader.snapshot(),
         &bridge.gpu_reader,
         Instant::now(),
+        bridge.game.status(),
     )
 }
 

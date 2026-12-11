@@ -190,6 +190,35 @@ export function startSettings(settings, {
   skillsLink.append(openSkills);
 
   const monitorPrefs = card(general, 'Monitor');
+  const gameSwitches = [
+    ['gameMode', 'Game mode', 'Pause chat work between steps when a full-screen app or heavy graphics activity is detected. Detection is available on Windows.'],
+    ['gameModeUnload', 'Unload models in Game mode', 'Free graphics memory after active model requests finish. Models load again when needed.'],
+  ].map(([key, label, description]) => {
+    const setting = row(monitorPrefs, label, description);
+    let saving = false;
+    const save = async (on) => {
+      saving = true;
+      sync(current());
+      try {
+        await settings.save({ [key]: on });
+      } catch (err) {
+        toast(errorText(err), { kind: 'error' });
+      } finally {
+        saving = false;
+        sync(current());
+      }
+    };
+    const control = toggle(label, save);
+    const reset = resetLine(label, 'On', () => save(true));
+    setting.text.append(reset.el);
+    setting.control.append(control.el);
+    function sync(s) {
+      control.input.checked = s?.[key] !== false;
+      control.input.disabled = !s || saving;
+      reset.sync(control.input.checked);
+    }
+    return sync;
+  });
   const energyRow = row(monitorPrefs, 'Electricity price per kWh',
     'Optional. Enter the rate in your local currency to estimate the cost of GPU energy used during a reply.');
   const energyRate = el('input', 'set-number num');
@@ -691,6 +720,7 @@ export function startSettings(settings, {
     syncPrompt();
     uiTab.sync();
     syncEnergyRate(s);
+    gameSwitches.forEach((sync) => sync(s));
     appearanceTab?.sync();
     profilesTab.sync();
     localAiCard?.sync();

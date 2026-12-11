@@ -250,6 +250,20 @@ impl ChatService {
             sink(json!({"type": "agent_phase", "phase": "plan"}));
         }
         for round_no in 0usize.. {
+            let inference = loop {
+                if !self.game.wait(&cancel, &mut sink) {
+                    break None;
+                }
+                let claim = self.game.inference();
+                if !self.game.status().active() {
+                    break Some(claim);
+                }
+            };
+            let Some(inference) = inference else {
+                stopped = true;
+                final_reason = FinishReason::Cancelled;
+                break;
+            };
             let round_started = Instant::now();
             let round_text_from = content.len();
             let mut round = Round {
@@ -301,6 +315,7 @@ impl ChatService {
             );
             round.ms = millis(round_started);
             round.stats = Some(outcome.stats.clone());
+            drop(inference);
             round.finish = Some(outcome.reason);
             round.retries = outcome.retries.clone();
             // S5: the event log, and the truncation backstop on the first request.
@@ -370,7 +385,7 @@ impl ChatService {
                         for _ in passed..run.setup.agent.checks {
                             if calls_used >= max_calls
                                 || commands_used >= max_commands
-                                || cancel.is_cancelled()
+                                || !self.game.wait(&cancel, &mut sink)
                             {
                                 break;
                             }
@@ -549,7 +564,7 @@ impl ChatService {
             let skill_offered = offered.iter().any(|n| n == LOAD_SKILL);
             let changes_were_open = changes_used < max_changes;
             for (index, (name, args)) in calls.iter().enumerate() {
-                if cancel.is_cancelled() {
+                if !self.game.wait(&cancel, &mut sink) {
                     stopped = true;
                     break;
                 }

@@ -312,6 +312,31 @@ async function start() {
     showError(PAGE_FAILED('Models', err), { reload: true });
   }
   startAppMenu(settings);
+  const gameNotice = document.querySelector('#game-notice');
+  const gameMonitor = document.querySelector('#game-monitor');
+  const showGameMode = (status) => {
+    const active = ['active', 'unloaded', 'unload_failed'].includes(status);
+    const detail = {
+      active: 'Game mode is active. Chat work pauses between steps and resumes automatically.',
+      unloaded: 'Game mode is active. Local models were unloaded. Paused work resumes automatically.',
+      unload_failed: 'Game mode is active. Some local models could not be unloaded. Paused work resumes automatically.',
+      ready: 'Game mode is ready.',
+      off: 'Game mode is off.',
+      unavailable: 'Game mode detection is not available on this system.',
+    }[status];
+    if (!detail) return;
+    if (gameNotice.textContent !== detail && active) gameNotice.textContent = detail;
+    gameNotice.hidden = !active;
+    if (gameMonitor.textContent !== detail) gameMonitor.textContent = detail;
+    gameMonitor.hidden = false;
+  };
+  let gameEventReceived = false;
+  Promise.resolve(tauri.event?.listen?.('game-mode', ({ payload }) => {
+    gameEventReceived = true;
+    showGameMode(payload);
+  })).then(() => settings.api.telemetry()).then((sample) => {
+    if (!gameEventReceived) showGameMode(sample.game_mode);
+  }).catch(() => {});
   await loaded;
   // S8a: on a first run the setup opens; a setup left open resumes; otherwise a notice offers it.
   const firstRun = status?.first_run === true;

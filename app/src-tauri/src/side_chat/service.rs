@@ -58,6 +58,7 @@ pub struct SideTally {
 }
 
 pub struct SideChatService {
+    pub(crate) game: std::sync::OnceLock<Arc<crate::game_mode::GameMode>>,
     chats: ChatStore,
     settings: Arc<SettingsStore>,
     /// D21: the side chat talks to the model only through the provider, like the main chat.
@@ -208,6 +209,7 @@ impl SideChatService {
         let provider: Arc<dyn InferenceProvider> =
             Arc::new(OllamaProvider::new(client).map_err(|e| e.message)?);
         Ok(Self {
+            game: std::sync::OnceLock::new(),
             chats: ChatStore::open(data_dir).map_err(|e| e.to_string())?,
             settings,
             provider,
@@ -262,6 +264,9 @@ impl SideChatService {
         main_chat_id: Option<&str>,
         mut sink: Sink,
     ) -> Result<Value, String> {
+        if self.game.get().is_some_and(|game| game.status().active()) {
+            return Err("Game mode is active. Try Side Chat again when it ends.".to_owned());
+        }
         let side = side_messages(messages)?;
         let setup = self.resolve()?;
         // S5: the same effective context as the main chat (num_ctx, the model's own, what is
@@ -367,6 +372,7 @@ impl SideChatService {
     ) {
         let mut content = String::new();
         let mut thinking = String::new();
+        let inference = self.game.get().map(|game| game.inference());
         let outcome = self
             .provider
             .chat_stream(request, cancel, &self.config, &mut |event| {
@@ -377,6 +383,7 @@ impl SideChatService {
                 }
                 sink(serde_json::to_value(&event).unwrap_or(Value::Null));
             });
+        drop(inference);
         let model = setup.details.name.clone();
         let s = &outcome.stats;
         if let Some(log) = &self.log {

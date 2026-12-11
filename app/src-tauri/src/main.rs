@@ -43,6 +43,7 @@ mod diag;
 /// S5: the in-session event log (Monitor › Recent events).
 mod events;
 mod external;
+mod game_mode;
 mod lifecycle;
 mod local_ai;
 mod models;
@@ -94,6 +95,9 @@ fn orderly_shutdown<R: tauri::Runtime>(app: &AppHandle<R>) {
     let chat = app.try_state::<chat::bridge::ChatState>();
     let side = app.try_state::<side_chat::bridge::SideChatState>();
     let telemetry = app.try_state::<telemetry::bridge::TelemetryBridge>();
+    if let Some(game) = app.try_state::<Arc<game_mode::GameMode>>() {
+        game.shutdown();
+    }
     lifecycle::shutdown::run(
         chat.as_ref().map(|c| c.service()).as_deref(),
         side.as_ref().map(|s| s.service()).as_deref(),
@@ -407,7 +411,22 @@ fn main() {
                 app.manage(lock);
             }
             if let Some(services) = started_up.services.take() {
-                match telemetry::bridge::TelemetryBridge::start(handle.clone()) {
+                let chat = services.chat.service();
+                let side = services.side.service();
+                let game = Arc::clone(&chat.game);
+                let _ = side.game.set(Arc::clone(&game));
+                if setup_env.is_none() {
+                    let emitter = handle.clone();
+                    game.start(
+                        Arc::clone(&services.settings),
+                        client.clone(),
+                        move |status| {
+                            let _ = emitter.emit("game-mode", status);
+                        },
+                    );
+                }
+                app.manage(Arc::clone(&game));
+                match telemetry::bridge::TelemetryBridge::start(handle.clone(), Arc::clone(&game)) {
                     Ok(bridge) => {
                         let _ = services.chat.service().gpu.set(bridge.gpu_reader());
                         app.manage(bridge);
@@ -449,14 +468,13 @@ fn main() {
                 let model_claims = local_ai.claims();
                 app.manage(local_ai::bridge::LocalAiState::new(local_ai));
                 if let Some(paths) = &started_up.paths {
-                    let chat = services.chat.service();
-                    let side = services.side.service();
                     app.manage(Arc::new(
                         models::service::ModelLibrary::new(
                             client.clone(),
                             paths.model_tests.clone(),
                         )
                         .with_settings(Arc::clone(&services.settings))
+                        .with_game_mode(game)
                         .with_claims(model_claims)
                         .with_reply_check(Box::new(move || chat.any_busy() || side.is_busy())),
                     ));
