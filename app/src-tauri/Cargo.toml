@@ -33,6 +33,8 @@ sha2 = "=0.11.3"
 # updates are the NSIS installer itself) and Windows' own TLS (schannel, through native-tls)
 # instead of rustls and ring.
 tauri-plugin-updater = { version = "=2.10.1", default-features = false, features = ["native-tls"] }
+# S13 reuses the exact HTTP client already locked and shipped by the updater.
+reqwest = { version = "=0.13.5", default-features = false }
 
 # S9, Linux only. Both are already in Cargo.lock at these versions (libc through Tauri, sysinfo
 # and rfd; gtk through tauri, tauri-runtime and tauri-runtime-wry, with the same `v3_24`

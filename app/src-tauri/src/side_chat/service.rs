@@ -231,7 +231,6 @@ impl SideChatService {
     }
 
     /// Whether a side reply is being written.
-    #[cfg(test)]
     pub fn is_busy(&self) -> bool {
         relock(&self.running).is_some()
     }

@@ -2470,6 +2470,7 @@ dependencies = [
  "observatory-chats",
  "observatory-core",
  "observatory-ollama",
+ "reqwest",
  "rfd",
  "serde",
  "serde_json",

@@ -605,6 +605,11 @@ impl ChatService {
         lock(&self.running).contains_key(chat_id)
     }
 
+    /// Whether a reply is being written in any chat (the Models page's test waits for none).
+    pub fn any_busy(&self) -> bool {
+        !lock(&self.running).is_empty()
+    }
+
     /// A new empty chat. An empty model name is allowed (no model chosen yet).
     pub fn create(&self, model: &str) -> Result<Value, String> {
         if !model.is_empty() {
@@ -1001,6 +1006,7 @@ mod extras;
 pub(crate) use extras::export_name;
 mod commands;
 mod request;
+pub(crate) use request::graded_thinking;
 pub(crate) mod toolcheck;
 mod turn;
 

@@ -1,6 +1,6 @@
 // Settings page: LOCAL's Settings window (public/js/settings/{general,model,generation,ui}.js)
 // as an Observatory page with four tabs: General (custom instructions, about), Model
-// (default model, what it is, what is loaded, unload), Generation (thinking and sampling per
+// (default model and a link to Models), Generation (thinking and sampling per
 // model), Interface (settings/uitab.js), Skills and Developer (settings/skillstab.js, devtab.js), Usage
 // (disk space and totals) and Data (import from LOCAL).
 //
@@ -8,14 +8,13 @@
 // only rewrites the text, values and states that changed.
 
 import { toast, confirmDialog } from '../chat/dialog.js';
-import { chatIcon } from '../chat/view.js';
 import { svgIcon } from '../icons.js';
 import { startUsageTab } from '../settings/usage.js';
 import { startDataTab } from '../settings/data.js';
 import { errorText, modelLabel } from '../chat/chatfmt.js';
 import {
   THEMES, MAX_PROMPT, FIELDS, thinkFor, optionsFor, recommended, recLine, formatOption,
-  inputBounds, cleanOptionInput, sameAsRecommended, contextNote, loadedText, aboutRows, thinkingHelp,
+  inputBounds, cleanOptionInput, sameAsRecommended, contextNote, thinkingHelp,
 } from '../settings/prefs.js';
 import { button, card, row, toggle, note, showNote, resetButton } from '../settings/ui.js';
 import { $, el, setText, setHidden } from '../dom.js';
@@ -58,9 +57,6 @@ const TABS = [
   { id: 'data', label: 'Data', icon: ['M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3Z', 'M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6', 'M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3'] },
 ];
 const DEFAULT_TAB = 'general';
-const UNLOAD_MESSAGE = 'This frees its memory now. Ollama is shared, so if T3, OpenCode or another app is using this same '
-  + 'model, it will have to load it again (a few seconds). Ollama itself keeps running, and other models are not touched.';
-
 function savedTab() {
   try {
     const t = localStorage.getItem(TAB_KEY);
@@ -98,6 +94,7 @@ export function startSettings(settings, {
   let tab = savedTab() ?? DEFAULT_TAB;
   let models = { reachable: null, models: [], error: null };
   let modelsLoading = false;
+  let requestedModel = null;
   let genModel = null; // the model the Generation tab shows
   const details = new Map(); // model → details, read fresh each time the page opens
   const current = () => settings.current;
@@ -308,112 +305,11 @@ export function startSettings(settings, {
     syncModelPanel();
   });
 
-  const about = card(modelPanel, 'About this model');
-  const aboutNote = note(about);
-  const aboutStatus = note(about);
-  const kv = el('dl', 'kv');
-  const kvTerms = [];
-  const kvRows = aboutRows('', null, null, null).map(([k]) => {
-    const dt = el('dt', '', k);
-    const dd = el('dd');
-    kv.append(dt, dd);
-    kvTerms.push(dt);
-    return dd;
-  });
-  kvRows[kvRows.length - 1].classList.add('mono');
-  // The hash row shows only for models with a published hash on record.
-  setHidden(kvTerms[kvTerms.length - 1], true);
-  setHidden(kvRows[kvRows.length - 1], true);
-  about.append(kv);
-  let aboutFor = null;
-
-  const live = card(modelPanel, 'Loaded right now',
-    'Models Ollama is holding in memory now. Unloading frees that memory; a model loads again by itself when it is next used.');
-  const loadedList = el('div', 'loaded-list');
-  const loadedNote = note(live);
-  const loadedBar = el('div', 'set-bar');
-  const loadedChecked = el('span', 'set-help');
-  const loadedRefresh = button('');
-  loadedRefresh.append(chatIcon('refresh'), document.createTextNode('Refresh'));
-  loadedRefresh.addEventListener('click', () => refreshLoaded());
-  // The Monitor keeps the same list up to date every 5 s (pages/loadedcard.js).
-  const loadedMonitor = button('Watch on Monitor', 'btn-link');
-  loadedMonitor.addEventListener('click', () => navigate('monitor', () => document.querySelector('#loaded-models')?.scrollIntoView({ block: 'nearest' })));
-  loadedBar.append(loadedChecked, loadedMonitor, loadedRefresh);
-  live.append(loadedList, loadedBar);
-  const loadedRows = new Map(); // name → { row, text, unload }
-  let loaded = [];
-  let loadedSeq = 0;
-
-  function loadedRow(name) {
-    const r = el('div', 'loaded-row');
-    const dot = el('span', 'dot dot-on');
-    dot.setAttribute('aria-hidden', 'true');
-    const body = el('div', 'loaded-body');
-    const title = el('div', 'loaded-name', name);
-    const text = el('div', 'set-help');
-    body.append(title, text);
-    const unload = button('Unload');
-    unload.addEventListener('click', () => unloadModel(name, unload));
-    r.append(dot, body, unload);
-    return { row: r, text, unload, title };
-  }
-
-  function renderLoaded() {
-    const names = loaded.map((m) => m.name);
-    for (const [name, r] of loadedRows) {
-      if (!names.includes(name)) {
-        r.row.remove();
-        loadedRows.delete(name);
-      }
-    }
-    loaded.forEach((m, i) => {
-      let r = loadedRows.get(m.name);
-      if (!r) {
-        r = loadedRow(m.name);
-        loadedRows.set(m.name, r);
-      }
-      if (loadedList.children[i] !== r.row) loadedList.insertBefore(r.row, loadedList.children[i] ?? null);
-      setText(r.text, loadedText(m));
-      r.row.classList.toggle('is-default', m.name === current()?.model);
-    });
-  }
-
-  async function refreshLoaded() {
-    const seq = ++loadedSeq;
-    loadedRefresh.disabled = true;
-    try {
-      const list = await api.loaded();
-      if (seq !== loadedSeq) return;
-      loaded = Array.isArray(list) ? list : [];
-      renderLoaded();
-      showNote(loadedNote, loaded.length ? null : 'Nothing is loaded. A model loads when you send it a message.');
-      setText(loadedChecked, `Checked at ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`);
-    } catch (err) {
-      if (seq !== loadedSeq) return;
-      loaded = [];
-      renderLoaded();
-      showNote(loadedNote, `Couldn't ask Ollama what is loaded: ${errorText(err)}`, 'error');
-      setText(loadedChecked, '');
-    }
-    loadedRefresh.disabled = false;
-  }
-
-  async function unloadModel(name, btn) {
-    const ok = await confirmDialog({ title: `Unload ${name}?`, message: UNLOAD_MESSAGE, confirmLabel: 'Unload' });
-    if (!ok) return;
-    btn.disabled = true;
-    setText(btn, 'Unloading…');
-    try {
-      await api.unload(name);
-      toast(`${name} unloaded.`);
-    } catch (err) {
-      toast(errorText(err), { kind: 'error' });
-    }
-    btn.disabled = false;
-    setText(btn, 'Unload');
-    refreshLoaded();
-  }
+  const library = card(modelPanel, 'Model library',
+    'See installed models, free their memory, run a local test or find a new model.');
+  const openModels = button('Open Models');
+  openModels.addEventListener('click', () => navigate('models'));
+  library.append(openModels);
 
   // ---- Generation: thinking and sampling for one model --------------------------------------
   const gen = panels.get('generation');
@@ -659,7 +555,7 @@ export function startSettings(settings, {
 
   function ollamaProblem() {
     if (models.reachable === false) return `Couldn't reach Ollama${models.error ? `: ${models.error}` : ''}. Start Ollama, then try again.`;
-    if (models.reachable && !models.models.length) return 'No local models are installed. Run setup again (General tab) to pick one that fits this PC, then try again.';
+    if (models.reachable && !models.models.length) return 'No local models are installed. Open Models to find one that fits this PC.';
     return null;
   }
 
@@ -675,44 +571,12 @@ export function startSettings(settings, {
     setHidden(pickRetryBar, !issue);
     pickRetry.disabled = modelsLoading;
     setText(pickRetry, modelsLoading ? 'Checking…' : 'Try again');
-    renderLoaded();
-  }
-
-  async function syncAbout() {
-    const name = current()?.model;
-    if (!name || !models.reachable) {
-      kvRows.forEach((dd) => setText(dd, '—'));
-      showNote(aboutNote, null);
-      showNote(aboutStatus, models.reachable === false ? 'Details appear when Ollama is running.' : null);
-      return;
-    }
-    let d = details.get(name);
-    if (!d) {
-      if (aboutFor !== name) showNote(aboutStatus, 'Reading model details…');
-      try {
-        d = await loadDetails(name);
-      } catch (err) {
-        if (current()?.model !== name) return;
-        showNote(aboutStatus, `Couldn't read details for ${name}: ${errorText(err)}`, 'error');
-        kvRows.forEach((dd) => setText(dd, '—'));
-        return;
-      }
-      if (current()?.model !== name) return;
-    }
-    aboutFor = name;
-    showNote(aboutStatus, null);
-    showNote(aboutNote, d.note ?? null);
-    const size = models.models.find((m) => m.name === name)?.size_bytes;
-    aboutRows(name, d, size, current()?.model).forEach(([, text, muted, hidden], i) => {
-      setText(kvRows[i], text);
-      kvRows[i].classList.toggle('muted', Boolean(muted));
-      setHidden(kvTerms[i], Boolean(hidden));
-      setHidden(kvRows[i], Boolean(hidden));
-    });
   }
 
   function syncGenPicker() {
     const names = modelNames();
+    if (requestedModel && names.includes(requestedModel)) genModel = requestedModel;
+    if (!modelsLoading) requestedModel = null;
     if (!genModel || !names.includes(genModel)) {
       const def = current()?.model;
       genModel = names.includes(def) ? def : names[0] ?? null;
@@ -765,10 +629,6 @@ export function startSettings(settings, {
       backupCard.refresh();
       trashCard.refresh();
       dataHealth.refresh();
-    }
-    else if (tab === 'model') {
-      syncAbout();
-      if (models.reachable) refreshLoaded();
     } else if (tab === 'generation') {
       syncGeneration({ fetch: true });
       readVram();
@@ -800,7 +660,6 @@ export function startSettings(settings, {
     editCard.sync();
     rulesCard.sync();
     syncModelPanel();
-    if (active && tab === 'model' && aboutFor !== s?.model) syncAbout();
     syncGeneration();
     skillsTab.sync();
     devTab.sync();
@@ -837,12 +696,17 @@ export function startSettings(settings, {
     .catch((err) => toast(errorText(err), { kind: 'error' }));
 
   return {
+    openGeneration(model) {
+      requestedModel = model;
+      if (!modelsLoading) syncGenPicker();
+      showTab('generation');
+      genSelect.focus();
+    },
     setActive(on) {
       if (on === active) return;
       active = on;
       if (on) {
         details.clear();
-        aboutFor = null;
         if (!current()) settings.load();
         refreshModels();
         revealTab();
@@ -853,10 +717,8 @@ export function startSettings(settings, {
         route: 'settings', run: () => search.focus() },
       { id: 'settings:instructions', label: 'Settings: custom instructions', hint: 'The system prompt sent at the start of every chat',
         route: 'settings', run: go('general', () => promptEl.focus()) },
-      { id: 'settings:model', label: 'Settings: default model', hint: 'The model new chats use, what it is and what is loaded',
+      { id: 'settings:model', label: 'Settings: default model', hint: 'The model new chats use',
         route: 'settings', run: go('model', () => modelSelect.focus()) },
-      { id: 'settings:unload', label: 'Settings: unload a model', hint: 'Free the memory of a model Ollama has loaded',
-        route: 'settings', run: go('model', () => live.scrollIntoView({ block: 'nearest' })) },
       { id: 'settings:generation', label: 'Settings: thinking and generation', hint: 'Thinking, temperature, context window and more, per model',
         route: 'settings', run: go('generation', () => genSelect.focus()) },
       { id: 'settings:skills', label: 'Settings: skills', hint: 'Switch skills on or off, edit CORE.md and your skills',

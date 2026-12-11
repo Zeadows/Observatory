@@ -51,6 +51,16 @@ fn with_tag(s: &str, name_ok: impl Fn(&str) -> bool) -> bool {
     }
 }
 
+fn hf_repo(s: &str) -> bool {
+    let repo = |n: &str| part(n, 96, any_first, any_rest);
+    with_tag(s, repo)
+        || s.split_once(':').is_some_and(|(name, file)| {
+            repo(name)
+                && file.to_ascii_lowercase().ends_with(".gguf")
+                && part(file, 128, any_first, any_rest)
+        })
+}
+
 /// Checks `input` and returns the name to pull (`huggingface.co/` shortened to `hf.co/`).
 pub fn pull_name(input: &str) -> Result<String, String> {
     let name = input.trim();
@@ -66,10 +76,7 @@ pub fn pull_name(input: &str) -> Result<String, String> {
         .find_map(|p| name.strip_prefix(p));
     if let Some(rest) = hf_rest {
         let ok = match rest.split_once('/') {
-            Some((user, repo_tag)) => {
-                part(user, 96, any_first, any_rest)
-                    && with_tag(repo_tag, |repo| part(repo, 96, any_first, any_rest))
-            }
+            Some((user, repo_tag)) => part(user, 96, any_first, any_rest) && hf_repo(repo_tag),
             None => false,
         };
         return if ok {

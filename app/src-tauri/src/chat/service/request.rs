@@ -248,7 +248,7 @@ pub(super) fn chars_of_extra(extra: &[Value]) -> usize {
 /// before answering, search before reading, stop when the answer is found, and say plainly
 /// that nothing can be changed; H2: how to change files when the write tools are offered).
 /// Then the model's tool-profile lines. Observatory's own words.
-pub(super) fn graded_thinking(details: &observatory_ollama::ModelDetails) -> bool {
+pub(crate) fn graded_thinking(details: &observatory_ollama::ModelDetails) -> bool {
     details.capabilities.iter().any(|c| c == "thinking_levels")
         || details.family.as_deref() == Some("gptoss")
 }

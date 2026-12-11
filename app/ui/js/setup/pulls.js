@@ -25,7 +25,7 @@ export function createPulls(api) {
     for (const fn of listeners) fn(current);
   };
 
-  async function start(name, sizeBytes = null) {
+  async function start(name, sizeBytes = null, options) {
     if (current) throw new Error(`${current.name} is still downloading. Wait for it or cancel it first.`);
     current = { name, sizeBytes, view: { text: 'Starting the download…', pct: null } };
     emit();
@@ -34,7 +34,7 @@ export function createPulls(api) {
         if (!current) return;
         current = { ...current, view: pullProgressText(p) };
         emit();
-      });
+      }, options);
       if (done?.outcome === 'completed') window.dispatchEvent(new CustomEvent('observatory:models-changed'));
       current = null;
       emit();

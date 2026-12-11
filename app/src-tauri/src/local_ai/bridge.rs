@@ -56,12 +56,18 @@ pub async fn models_pull(
     state: State<'_, LocalAiState>,
     name: String,
     expected_bytes: Option<u64>,
+    require_disk_check: Option<bool>,
     on_progress: Channel<Value>,
 ) -> Result<Value, String> {
     off_main(state.service(), "models_pull", TASK, move |s| {
-        s.pull(&name, expected_bytes, |p| {
+        let progress = |p| {
             let _ = on_progress.send(p);
-        })
+        };
+        if require_disk_check == Some(true) {
+            s.pull_with_disk_check(&name, expected_bytes, true, progress)
+        } else {
+            s.pull(&name, expected_bytes, progress)
+        }
     })
     .await
 }

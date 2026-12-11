@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-models-discover"
+description = "Enables the models_discover command without any pre-configured scope."
+commands.allow = ["models_discover"]
+
+[[permission]]
+identifier = "deny-models-discover"
+description = "Denies the models_discover command without any pre-configured scope."
+commands.deny = ["models_discover"]

@@ -41,7 +41,7 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
   `KNOWN_MODELS`, the bench model tags in `bench.py`, sample user paths in tests), keeping
   existing users' stored values. Then scan for secrets, rename the private repo to
   `Observatory-archive`, create a fresh public `Observatory` from one clean commit, repoint
-  `origin`. After that: S13 Models page, then S14 (see the roadmap).
+  `origin`. The public repository is now in use. S14 follows the Models page (see the roadmap).
 - **H4 is merged** (review fixes included; open items in the ledger and `docs/BACKLOG.md`). Coding replies have an agent loop, five permission
   modes with Manual as the default, and Low, Medium and High effort. The reply shows the
   work and checks attempted. See the [H4 benchmark](bench/2026-12-11-h4.md) and the
@@ -51,6 +51,21 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
   default; see `docs/bench/README.md`), never inside a worktree.
 - The stage sections below are history, newest first.
 
+**S13 Models.** A sidebar page for installed models, Discover and Downloads. Installed shows
+Ollama's capabilities and context, live memory, speed, a link to the model's generation
+preferences, and confirmed deletion. The cancellable local test stores versioned measurements
+in the app data folder. Discover sends a search to Ollama and Hugging Face only when the
+owner submits it. It explains quantisation, estimates memory fit, and shows card labels
+and split-file restrictions where available. Downloads share the setup's Ollama pull and
+check free space before starting a catalog download. The setup keeps its suggested first
+models and links to Discover. See the chat contract's “Stage S13” for details.
+Downloads have no separate pause: pausing is Cancel followed by Try download again, and Ollama
+keeps the parts already downloaded, so the retry can carry on from them. The local
+test refuses to start while a chat reply is running, sends no keep_alive, uses the model's saved
+context (else none), unloads a model it loaded, and records the context it measured at. A
+damaged `model-tests.json` is moved aside to `model-tests.json.bad` at the next save. Delete
+refuses while that model downloads (shared download/delete claims) and unloads a loaded model
+first.
 
 **S12b personalisation (2026-12-10, branch `s12b-appearance`, not merged).** Themes, colours,
 text, layout, custom CSS, safe mode, an "Edit appearance" mode and app profiles. No new crates,

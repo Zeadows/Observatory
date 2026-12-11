@@ -840,6 +840,39 @@ fn a_pasted_name_too_big_for_the_drive_is_stopped_once_ollama_says_its_size() {
 }
 
 #[test]
+fn catalog_download_requires_a_known_size_and_a_verified_drive() {
+    let fake = pulling_ollama(true);
+    let dir = TempDir::new();
+    let svc = service(&fake, &dir);
+    let name = "hf.co/example/sample:sample-Q4_K_M.gguf";
+    assert!(
+        svc.pull_with_disk_check(name, None, true, |_| {})
+            .unwrap_err()
+            .contains("size is unknown")
+    );
+    assert!(
+        svc.pull_with_disk_check(name, Some(u64::MAX), true, |_| {})
+            .unwrap_err()
+            .contains("isn't enough free space")
+    );
+    let client = OllamaClient::new(fake.addr).unwrap();
+    let (sup, _) = supervisor(fake.addr, Launch::Disabled("tests"), fast());
+    let unknown = LocalAiService::new(
+        sup,
+        client,
+        Arc::new(SettingsStore::open(&dir.0).unwrap()),
+        Env::default(),
+    );
+    assert!(
+        unknown
+            .pull_with_disk_check(name, Some(400), true, |_| {})
+            .unwrap_err()
+            .contains("Could not check free space")
+    );
+    assert!(fake.requests.lock().unwrap().is_empty());
+}
+
+#[test]
 fn room_for_keeps_a_gigabyte_spare() {
     let gb = 1_000_000_000u64;
     assert_eq!(room_for(4 * gb, 10 * gb), None);
