@@ -254,6 +254,8 @@ export function startSettings(settings, {
   // About: where the log lives, with Open folder (Explorer, through the core's folder check)
   // and Copy path.
   const aboutApp = card(general, 'About Observatory');
+  const aboutTitle = aboutApp.querySelector('h3');
+  aboutTitle.tabIndex = -1;
   const logRow = row(aboutApp, 'Log folder',
     'Start-ups, errors and how long each chat reply took are written here. Your messages and replies never are. Each file is capped at 1 MiB; the two older ones are kept.');
   logRow.row.classList.add('set-row-wide');
@@ -712,6 +714,7 @@ export function startSettings(settings, {
       }
     },
     actions: [
+      { id: 'help:about', label: 'About Observatory', route: 'settings', run: go('general', () => aboutTitle.focus()) },
       { id: 'settings:search', label: 'Settings: search', hint: 'Find any setting by its name or description',
         route: 'settings', run: () => search.focus() },
       { id: 'settings:instructions', label: 'Settings: custom instructions', hint: 'The system prompt sent at the start of every chat',

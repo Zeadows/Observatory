@@ -737,3 +737,23 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
   .btn, .icon-btn, .send-btn, .chart-fit, .suggestion, .tag { border: 1px solid ButtonText; }
   .btn:disabled, .send-btn:disabled { color: GrayText; border-color: GrayText; opacity: 1; }
 }
+
+/* Application menu */
+.app-menu { position: relative; display: flex; flex: none; align-items: center; }
+.app-menu-trigger, .app-menu-item { border: 0; background: transparent; color: var(--text); cursor: pointer; }
+.app-menu-trigger { border-radius: var(--r-sm); padding: var(--s1) var(--s2); font-size: var(--t-sm); }
+.app-menu-trigger:hover, .app-menu-trigger[aria-expanded="true"], .app-menu-item:hover, .app-menu-item:focus {
+  background: var(--bg-hover);
+}
+.app-menu-popup {
+  position: absolute; top: 100%; z-index: 30; min-width: 13rem; padding: var(--s1);
+  border: 1px solid var(--border); border-radius: var(--r); background: var(--surface);
+  box-shadow: var(--panel-shadow);
+}
+.app-menu-item { display: flex; justify-content: space-between; align-items: center; gap: var(--s3); width: 100%;
+  padding: var(--s2); border-radius: var(--r-sm); text-align: start; white-space: nowrap; }
+@media (max-width: 720px) {
+  .titlebar:has(.app-menu:not([hidden])) > :is(.app-mark, h1, .badge) { display: none; }
+  .app-menu-trigger { padding-inline: var(--s1); }
+  .app-menu-popup { inset-inline-start: 0 !important; }
+}

@@ -175,6 +175,9 @@ export function shortcutList(sendKey = 'enter') {
   const line = sendKey === 'ctrl-enter' ? 'Enter' : 'Shift+Enter';
   return [
     ['Everywhere', [
+      ['F10', 'Focus the application menu'],
+      ['Ctrl+,', 'Open Settings'],
+      ['Ctrl+= / Ctrl+- / Ctrl+0', 'Change or reset text size'],
       ['Ctrl+K', 'Open the command palette (every setting is there as “Settings: …”)'],
       ['Ctrl+Shift+O', 'New chat'],
       ['Ctrl+Shift+F', 'Search all chats'],

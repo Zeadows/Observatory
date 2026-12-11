@@ -33,6 +33,16 @@ export function addActions(list) {
 
 let chatSource = () => [];
 /** Where the palette gets chats to find by title (the Chat page's newest chats). */
+export function currentPage() {
+  return current;
+}
+
+export function runAction(id) {
+  const action = actions.find((item) => item.id === id);
+  if (action?.route) navigate(action.route, action.run);
+  else action?.run?.();
+}
+
 export function setChatSource(fn) {
   chatSource = fn;
 }
@@ -210,7 +220,9 @@ function setupPalette() {
     const item = items[i];
     if (!item) return;
     dialog.close();
-    if (item.kind === 'action' || item.kind === 'chat') {
+    if (item.kind === 'action') {
+      runAction(item.id);
+    } else if (item.kind === 'chat') {
       // Page actions open their page first; app-wide ones (the theme) just run.
       if (item.route) navigate(item.route, item.run);
       else item.run?.();

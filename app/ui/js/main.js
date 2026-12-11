@@ -21,6 +21,7 @@ import { plainError, failedTo } from './errorfmt.js';
 import { syncErrorDetails } from './errorview.js';
 import { createLocalAi } from './localai.js';
 import { mountStatusChip } from './statuschip.js';
+import { startAppMenu } from './appmenu.js';
 import { startTitlebar } from './titlebar.js';
 import { createSetup } from './setup/wizard.js';
 import { createPulls, mountPullIndicator } from './setup/pulls.js';
@@ -310,6 +311,7 @@ async function start() {
   } catch (err) {
     showError(PAGE_FAILED('Models', err), { reload: true });
   }
+  startAppMenu(settings);
   await loaded;
   // S8a: on a first run the setup opens; a setup left open resumes; otherwise a notice offers it.
   const firstRun = status?.first_run === true;
