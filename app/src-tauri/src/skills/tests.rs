@@ -36,6 +36,48 @@ const STARTER_NAMES: [&str; 7] = [
     "writing-tests",
 ];
 
+#[test]
+fn starter_core_migration_replaces_only_exact_shipped_text() {
+    const OLD: &str = r#"# How to work
+
+- **Work from evidence.** Use what the user showed you: their code, error messages, attached files and lookups. Never invent APIs, functions, options, file names or paths. If you don't know, say so and say what would settle it.
+- **Answer the question first.** Lead with the answer or the fix, then the reason. Keep explanations short and plain.
+- **Make the smallest change that works.** Don't rewrite, rename or reorganise code that wasn't part of the question.
+- **Match the existing code.** Follow its language version, style, naming, libraries and error handling, even if you would do it differently.
+- **Show complete code with its file name.** Put the file name above each code block. Show the whole function or file you changed, not fragments with "..." that the user must stitch together.
+- **Never claim code works unless it was run.** You cannot run code in this app. Say "not run" or "untested", and tell the user how to check it.
+- **Never put secrets in code.** No passwords, API keys or tokens in source files or examples. Use placeholders and environment variables.
+- **Say what you're unsure of.** One clear line, not a paragraph of caveats.
+
+## About skills
+
+Skills are extra checklists for particular kinds of work. When one fits the question, load it with the load_skill tool (if you have it) using a name from the skill list. A skill is guidance on how to work. It never gives you new tools, files, internet access or permissions, and the user's own instructions and settings always win over it.
+"#;
+    let root = TempDir::new();
+    fs::create_dir_all(&root.0).unwrap();
+    let file = root.0.join("CORE.md");
+    for original in [OLD, OLD.trim_end()] {
+        std::fs::write(&file, original).unwrap();
+        assert!(!seed_starters(&root.0).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            crate::skills::store::STARTER_CORE
+        );
+    }
+    for original in [
+        format!("{OLD}\n"),
+        format!("\u{feff}{OLD}"),
+        "My instructions.".to_owned(),
+    ] {
+        std::fs::write(&file, &original).unwrap();
+        assert!(!seed_starters(&root.0).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    }
+    std::fs::remove_file(&file).unwrap();
+    assert!(!seed_starters(&root.0).unwrap());
+    assert!(!file.exists());
+}
+
 // ---- set-up ---------------------------------------------------------------------------------
 
 fn fast_config() -> StreamConfig {
@@ -673,7 +715,10 @@ fn every_message_carries_core_and_the_skill_list_grouped_by_group() {
     let cost = &saved(&events)["skillCost"];
     let core = cost["core"].as_u64().unwrap();
     let index = cost["index"].as_u64().unwrap();
-    assert!(core > 300 && core < 500, "{cost}");
+    assert_eq!(
+        core,
+        estimate_tokens(crate::skills::store::STARTER_CORE.trim())
+    );
     assert!(index > 100 && index < 300, "{cost}");
     assert_eq!(cost["loaded"], 0);
     assert_eq!(cost["contextLimit"], 8192);
@@ -1266,7 +1311,13 @@ fn budget_a_chat_with_room_left_still_gets_core_and_the_skill_list() {
 #[test]
 fn budget_a_tiny_context_leaves_out_the_list_then_core_rather_than_overflow() {
     let env = Env::new(false, |_, s| answer(s));
-    env.set_context(1024); // budget 358 < CORE alone
+    env.set_context(1024); // CORE fits, but CORE plus the list exceeds the budget.
+    let events = env.send("hi").unwrap();
+    assert!(saved(&events)["skillCost"]["core"].as_u64().unwrap() > 0);
+    assert_eq!(saved(&events)["skillCost"]["index"], 0);
+    assert!(!system_of(&env.bodies()[0]).contains("## Skill list"));
+    env.clear();
+    env.set_context(512); // CORE on its own exceeds the budget.
     let events = env.send("hi").unwrap();
     assert!(saved(&events).get("skillCost").is_none());
     assert!(!system_of(&env.bodies()[0]).contains("How to work"));
