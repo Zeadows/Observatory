@@ -5,6 +5,16 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+**Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
+- S15, S16, then MCP plug-ins; harness stages for model routing, project memory, web search,
+  sub-agents, browser use and computer use.
+- Chat branching, knowledge collections, agent replay, Arena, quick-ask hotkey with background
+  jobs; later characters, voice, Workflows.
+
+## 0.5.1 (2026-12-11)
+
+Fixes and polish from the owner's first use of 0.5.0. Notes: `docs/releases/v0.5.1.md`.
+
 **Polish C**
 - Removed "Import from LOCAL" (Settings › Data). LOCAL was an earlier app, the import was
   redundant and nobody used it, so it is not coming back. Chats imported before stay as they
@@ -42,11 +52,11 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   long explanations under Details and an "Apply all suggestions" button.
 - Fixed "?" characters in the reply footer ("Plan ready · 7.7 s") and three other messages.
 
-**Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
-- S15, S16, then MCP plug-ins; harness stages for model routing, project memory, web search,
-  sub-agents, browser use and computer use.
-- Chat branching, knowledge collections, agent replay, Arena, quick-ask hotkey with background
-  jobs; later characters, voice, Workflows.
+**Also**
+- The pop-out Monitor fills its window again (the hidden sidebar's column pushed it off to the
+  right).
+- Release notes now state only measured improvements: "faster follow-up replies" in 0.5.0 is
+  expected but not yet measured.
 
 ## 0.5.0 (2026-12-11)
 
