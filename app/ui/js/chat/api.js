@@ -29,9 +29,10 @@ export function chatApi(tauri) {
     /**
      * Resolves when the turn has started; the reply arrives on `onEvent`. chatId null = new chat.
      * `attachments`: upload ids (2d-2); the message may then be empty.
+     * `continuedFrom`: for a new chat started from a summary, the chat it continues.
      */
-    send: ({ chatId, content, model, attachments = [] }, onEvent) =>
-      invoke('chat_send', { chatId, content, model, attachments, onEvent: channel(onEvent) }),
+    send: ({ chatId, content, model, attachments = [], continuedFrom = null }, onEvent) =>
+      invoke('chat_send', { chatId, content, model, attachments, continuedFrom, onEvent: channel(onEvent) }),
     edit: ({ chatId, messageId, content, model }, onEvent) =>
       invoke('chat_edit', { chatId, messageId, content, model, onEvent: channel(onEvent) }),
     regenerate: ({ chatId, model }, onEvent) =>

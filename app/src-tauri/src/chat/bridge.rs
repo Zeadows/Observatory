@@ -239,11 +239,19 @@ pub async fn chat_send(
     content: String,
     model: String,
     attachments: Option<Vec<String>>,
+    continued_from: Option<String>,
     on_event: Channel<Value>,
 ) -> Result<Value, String> {
     off_main(state.service(), "chat_send", TASK, move |s| {
         let files = attachments.unwrap_or_default();
-        s.send_with_files(chat_id.as_deref(), &content, &model, &files, sink(on_event))
+        s.send_continuing(
+            chat_id.as_deref(),
+            &content,
+            &model,
+            &files,
+            continued_from.as_deref(),
+            sink(on_event),
+        )
     })
     .await
 }

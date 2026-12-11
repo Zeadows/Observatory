@@ -45,7 +45,7 @@ use crate::skills::store::SkillStore;
 use crate::uploads::service::{self as upload_service, ALREADY_SENT, MISSING};
 use observatory_chats::{
     Chat, ChatStore, ChatSummary, JsonValue, Message, SentMark, SettingsStore, UploadStore,
-    default_title, is_valid_message_id,
+    is_valid_chat_id, is_valid_message_id,
 };
 use observatory_ollama::{
     CancelToken, ContextLimits, ContextSource, InferenceProvider, ModelDetails, OllamaClient,
@@ -60,7 +60,9 @@ pub use ask::Answer;
 #[cfg(test)]
 pub use ask::CHANGE_DENIED as CHANGE_DENIED_TEXT;
 pub use checks::check_model_name;
-use checks::{check_chat_id, check_message, message_json, store_error, title_source};
+use checks::{
+    check_chat_id, check_message, first_message_title, is_summary_only, message_json, store_error,
+};
 pub(crate) use checks::{check_text, en_gb, js_is_blank, js_len};
 #[cfg(test)]
 pub(crate) use turn::{MAX_TOOL_CALLS_PER_RESPONSE, limit_tool_calls, run_tool_with_timeout};
@@ -819,12 +821,27 @@ impl ChatService {
     /// [`Self::send`] with attachments (upload ids), as LOCAL's send route: the files are
     /// checked first, the message may then be empty, the files are marked sent in this chat
     /// and the message stores their public descriptions.
+    #[cfg(test)]
     pub fn send_with_files(
         self: &Arc<Self>,
         chat_id: Option<&str>,
         content: &str,
         model: &str,
         attachments: &[String],
+        sink: Sink,
+    ) -> Result<Value, String> {
+        self.send_continuing(chat_id, content, model, attachments, None, sink)
+    }
+
+    /// [`Self::send_with_files`] for the app: `continued_from` names the chat a new chat was
+    /// started from with its summary, and only decides the new chat's title.
+    pub fn send_continuing(
+        self: &Arc<Self>,
+        chat_id: Option<&str>,
+        content: &str,
+        model: &str,
+        attachments: &[String],
+        continued_from: Option<&str>,
         sink: Sink,
     ) -> Result<Value, String> {
         let files = upload_service::resolve_new(&self.uploads, attachments)?;
@@ -883,7 +900,11 @@ impl ChatService {
             self.unmark_sent(&marked, chat.id());
             return Err(mark);
         }
-        let title = default_title(&title_source(content, &metas));
+        let original = continued_from
+            .filter(|id| is_valid_chat_id(id))
+            .and_then(|id| self.store.get(id).ok().flatten())
+            .map(|c| c.title().to_owned());
+        let title = first_message_title(content, &metas, original.as_deref());
         let message = Message::user(content, metas);
         let saved = message.clone();
         let updated = self.store.update(chat.id(), move |c| {
@@ -970,8 +991,9 @@ impl ChatService {
                     return false;
                 }
                 c.messages_mut().push(message.clone());
-                if !c.title_set_by_user() && index == 0 {
-                    c.set_title(&default_title(&title_source(content, &files)));
+                // An edit that still carries a summary keeps the title the chat has.
+                if !c.title_set_by_user() && index == 0 && !is_summary_only(content) {
+                    c.set_title(&first_message_title(content, &files, None));
                 }
                 new_message = Some(message);
                 true

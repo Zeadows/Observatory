@@ -536,6 +536,44 @@ fn each_step_records_where_in_the_reply_text_it_happened() {
 }
 
 #[test]
+fn a_chat_continued_from_a_summary_is_titled_after_the_first_chat() {
+    let fake = tool_model(|_, s| {
+        stream_lines(
+            s,
+            &[json!({"message": {"role": "assistant", "content": "Done."}})],
+        );
+    });
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    let first = send(&svc, "simple rust gui calculator");
+    let original = first[0]["chat"]["id"].as_str().unwrap().to_owned();
+    let draft =
+        "Here is a summary of an earlier chat, for context:\n\n- **User** wants a calculator.\n\n";
+    let continue_from = |from: Option<&str>| {
+        let (tx, rx) = mpsc::channel();
+        svc.send_continuing(
+            None,
+            draft,
+            "qwen3:8b",
+            &[],
+            from,
+            Box::new(move |v| {
+                let _ = tx.send(v);
+            }),
+        )
+        .unwrap();
+        until_saved(&rx).last().unwrap()["chat"]["title"].clone()
+    };
+    assert_eq!(
+        continue_from(Some(&original)),
+        json!("simple rust gui calculator (continued)")
+    );
+    // The first chat is unknown, or the draft was sent without it: still no summary text.
+    assert_eq!(continue_from(Some("not-a-chat")), json!("Continued chat"));
+    assert_eq!(continue_from(None), json!("Continued chat"));
+}
+
+#[test]
 fn developer_mode_offers_tools_runs_a_lookup_and_the_reply_keeps_what_was_read() {
     let p = project();
     let fake = tool_model(|body, s| {
