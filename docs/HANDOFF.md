@@ -59,6 +59,13 @@ owner submits it. It explains quantisation, estimates memory fit, and shows card
 and split-file restrictions where available. Downloads share the setup's Ollama pull and
 check free space before starting a catalog download. The setup keeps its suggested first
 models and links to Discover. See the chat contract's “Stage S13” for details.
+Downloads have no separate pause: pausing is Cancel followed by Try download again, and Ollama
+keeps the parts already downloaded, so the retry resumes rather than starting over. The local
+test refuses to start while a chat reply is running, sends no keep_alive, uses the model's saved
+context (else none), unloads a model it loaded, and records the context it measured at. A
+damaged `model-tests.json` is moved aside to `model-tests.json.bad` at the next save. Delete
+refuses while that model downloads (shared download/delete claims) and unloads a loaded model
+first.
 
 **S12b personalisation (2026-12-10, branch `s12b-appearance`, not merged).** Themes, colours,
 text, layout, custom CSS, safe mode, an "Edit appearance" mode and app profiles. No new crates,

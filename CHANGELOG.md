@@ -6,6 +6,11 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 ## Unreleased
 
 **Merged**
+- S13 (2026-12-11): a Models page for installed models, online search and downloads. Each model
+  shows its abilities, context, memory and when it unloads, and has a one-minute local test of
+  speed, GPU placement and tool calls that never interrupts a chat. Search asks ollama.com and
+  Hugging Face only when you press Search, and says whether each file fits this PC, judged the
+  same way as setup and chat. Deleting asks first and says if the model is loaded or the default.
 - H4 (2026-12-11): the agent works in steps until a job is done. Five permission modes (Manual,
   the default; Accept edits; Plan; Auto; Bypass) and Low, Medium and High effort. Medium and
   High check their work by running the project's tests. Replies show steps, counts, time and why
@@ -16,7 +21,6 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 - Going public: last personal values out of the code, then a fresh public repository.
 
 **Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
-- Models page with an in-app model library (search, "fits my PC", downloads), in parallel with H4.
 - New Library and Labs pages; chat branching, knowledge collections, agent replay, Arena,
   quick-ask hotkey, power and heat in the Monitor; later characters, voice, Workflows.
 - Harness stages H5–H8: context engine, model routing, project memory, web search and MCP.
