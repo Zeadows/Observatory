@@ -511,9 +511,19 @@ pub(crate) fn command_inside(lookup: &Value, workspace: &Path) -> bool {
                     | ["check", "--offline"]
                     | ["check", "--locked", "--offline"]
                     | ["test", "--offline"]
+                    | ["test", "--locked", "--offline"]
                     | ["test", "--", "--include-ignored"]
                     | ["test", "--offline", "--", "--include-ignored"]
                     | ["test", "--offline", "-q", "--", "--include-ignored"]
+                    | ["test", "--locked", "--offline", "--", "--include-ignored"]
+                    | [
+                        "test",
+                        "--locked",
+                        "--offline",
+                        "-q",
+                        "--",
+                        "--include-ignored"
+                    ]
             )
     )
 }
