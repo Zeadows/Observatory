@@ -44,8 +44,9 @@ where it came from. Move an item out when a stage takes it on; delete it when it
 - **Export and import models (Models page):** back up chosen models with their details and
   licence texts to a folder or drive, checked with checksums, and restore them on this or
   another PC without going online.
-- **Further out:** local fine-tuning so a small model matches the user's style (needs a lot of
-  graphics memory today), and using Observatory from a phone on the home network (off by
+- **Further out:** local fine-tuning so a small model matches the user's style. Owner decision
+  2026-12-11: training, distilling and abliterating stay with existing open-source tools outside
+  Observatory for now; revisit later. Also further out: using Observatory from a phone on the home network (off by
   default, with a login). Placed in `docs/architecture/2026-12-10-roadmap-and-placement.md`,
   along with the nearer ideas from 2026-12-11.
 - **H1 follow-up:** when a reply is empty, use the answer the model left in its thinking. It
