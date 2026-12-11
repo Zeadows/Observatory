@@ -22,6 +22,15 @@ export function settingsApi(tauri) {
     /** [{ name, size, sizeVram, contextLength, expiresAt }]. */
     loaded: () => invoke('models_loaded'),
     unload: (name) => invoke('models_unload', { name }),
+    installedModels: () => invoke('models_installed'),
+    deleteModel: (name) => invoke('models_delete', { name }),
+    testModel: (name, onEvent) => {
+      const onStarted = new tauri.core.Channel();
+      onStarted.onmessage = onEvent;
+      return invoke('models_test', { name, onStarted });
+    },
+    cancelModelTest: () => invoke('models_test_cancel'),
+    discoverModels: (query) => invoke('models_discover', { query }),
     /** { version, log_dir }: the app's version and the folder holding its log files. */
     appInfo: () => invoke('app_info'),
     /** Shows one of Observatory's own folders (or the measured models folder) in Explorer. */
@@ -132,10 +141,10 @@ export function settingsApi(tauri) {
      * checked against the free space first. `onEvent` gets progress: { status, completed, total }.
      * Resolves { outcome: 'completed' | 'cancelled', name }.
      */
-    modelsPull: (name, expectedBytes, onEvent = () => {}) => {
+    modelsPull: (name, expectedBytes, onEvent = () => {}, { requireDiskCheck = false } = {}) => {
       const ch = new tauri.core.Channel();
       ch.onmessage = onEvent;
-      return invoke('models_pull', { name, expectedBytes: expectedBytes ?? null, onProgress: ch });
+      return invoke('models_pull', { name, expectedBytes: expectedBytes ?? null, requireDiskCheck, onProgress: ch });
     },
     /** Resolves whether a download was running. */
     modelsPullCancel: () => invoke('models_pull_cancel'),

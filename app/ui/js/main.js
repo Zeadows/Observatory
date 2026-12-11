@@ -6,6 +6,7 @@ import { startShell, registerPage, addActions, setChatSource, navigate } from '.
 import { startMonitor } from './pages/monitor.js';
 import { startChat } from './pages/chat.js';
 import { startSettings } from './pages/settings.js';
+import { startModels } from './pages/models.js';
 import { settingsApi, createSettings, applyCachedTheme } from './settings/store.js';
 import { renderRoadmap } from './pages/roadmap.js';
 import { runChatSelftest } from './selftest.js';
@@ -196,6 +197,7 @@ async function start() {
   const loaded = settings.load();
   // S8a: the Local AI control (top bar, Settings, setup) and the setup itself.
   let setup = null;
+  let modelsPage = null;
   const openSetup = (step) => setup?.open(step ?? null);
   const localAi = createLocalAi(settings.api, {
     listen: (name, fn) => Promise.resolve(tauri.event?.listen?.(name, fn)).catch(() => null),
@@ -228,6 +230,7 @@ async function start() {
     settings,
     localAi,
     pulls,
+    goModels: () => navigate('models', () => modelsPage?.openDiscover(true)),
     startTour: () => runTour({ navigate }),
     // "Try your first message": Chat, with a suggested message in the box (not sent).
     goChat: (prompt) => navigate('chat', () => {
@@ -273,14 +276,31 @@ async function start() {
   } catch (err) {
     showError(PAGE_FAILED('Chat', err), { reload: true });
   }
+  let settingsPage = null;
   try {
     const page = startSettings(settings, {
       localAi, openSetup, updates, monitorWindow, appearance, openEditMode: () => editMode?.enter(),
     });
+    settingsPage = page;
     registerPage('settings', page);
     addActions(page.actions);
   } catch (err) {
     showError(PAGE_FAILED('Settings', err), { reload: true });
+  }
+  try {
+    modelsPage = startModels(settings, {
+      localAi, pulls, loadedSource, openSetup,
+      openGeneration: (name) => navigate('settings', () => settingsPage?.openGeneration(name)),
+    });
+    registerPage('models', modelsPage);
+    addActions([
+      { id: 'models:discover', label: 'Models: discover new models', hint: 'Search the Ollama and Hugging Face catalogs',
+        route: 'models', run: () => modelsPage.openDiscover() },
+      { id: 'models:unload', label: 'Models: unload a model', hint: 'Free the memory Ollama is using',
+        route: 'models', run: () => modelsPage.openInstalled() },
+    ]);
+  } catch (err) {
+    showError(PAGE_FAILED('Models', err), { reload: true });
   }
   await loaded;
   // S8a: on a first run the setup opens; a setup left open resumes; otherwise a notice offers it.

@@ -22,6 +22,7 @@ const finite = (v) => typeof v === 'number' && Number.isFinite(v);
  */
 export function createSpeedTracker({ now = () => performance.now(), wall = () => Date.now() } = {}) {
   const turns = new Map(); // turnKey → { model, firstAt, pieces }
+  const latestExact = new Map();
   let current = null;
   const subs = new Set();
 
@@ -61,6 +62,11 @@ export function createSpeedTracker({ now = () => performance.now(), wall = () =>
         const exact = normalizeStats(ev.stats)?.tokensPerSec;
         if (finite(exact) && exact > 0) {
           current = { model: t?.model ?? model, tokensPerSec: exact, live: false, exact: true, at: wall() };
+          if (current.model) {
+            latestExact.delete(current.model);
+            latestExact.set(current.model, current);
+            if (latestExact.size > 128) latestExact.delete(latestExact.keys().next().value);
+          }
         } else if (t && liveRate(t, at) !== null) {
           // No figure from Ollama (stopped early, an error): keep the estimate, not live any more.
           current = { model: t.model, tokensPerSec: liveRate(t, at), live: false, exact: false, at: wall() };
@@ -87,6 +93,7 @@ export function createSpeedTracker({ now = () => performance.now(), wall = () =>
     note,
     end,
     current: () => current,
+    latestExact: (model) => latestExact.get(model) ?? null,
     /** Sets the speed from outside (the pop-out gets it from the main window). */
     set(value) {
       current = value && finite(value.tokensPerSec) ? { ...value } : null;

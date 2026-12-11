@@ -157,6 +157,8 @@
   const iso = (ms) => new Date(ms).toISOString();
   let seq = 0;
   let pullDone = null; // S8a: ends the running mock download as cancelled
+  let modelTestDone = null;
+  const testResults = new Map();
   let installDone = null; // S8b: ends the running mock installer download as cancelled
   // Zero-padded: padding with 'a' (itself a hex digit) made 0x5 and 0xa5 the same id above ~160 items.
   const hex = (n) => seq.toString(16).padStart(n, '0');
@@ -1143,6 +1145,58 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       case 'models_unload':
         loadedModels = loadedModels.filter((m) => m.name !== a.name);
         return true;
+      case 'models_installed':
+        return {
+          reachable: MODE !== 'offline',
+          models: ['offline', 'nomodels'].includes(MODE) ? [] : MODELS.map((model) => ({
+            name: model.name, sizeBytes: model.size_bytes, quantization: model.quantization,
+            test: testResults.get(model.name) ?? null,
+          })),
+          testError: null,
+        };
+      case 'models_delete': {
+        const index = MODELS.findIndex((model) => model.name === a.name);
+        if (index < 0) return reject('That local model is no longer installed.');
+        MODELS.splice(index, 1);
+        loadedModels = loadedModels.filter((m) => m.name !== a.name);
+        return null;
+      }
+      case 'models_test': {
+        if (modelTestDone) return reject('A model test is already running.');
+        return new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            modelTestDone = null;
+            const result = { testedAt: iso(Date.now()), tokensPerSecond: 37.2, gpuBytes: 5.2e9, loadedBytes: 5.2e9, tool: 'passed' };
+            testResults.set(a.name, result);
+            resolve({ outcome: 'completed', result, saved: true });
+          }, 1800);
+          modelTestDone = () => {
+            clearTimeout(timer);
+            resolve({ outcome: 'cancelled' });
+          };
+          a.onStarted?.onmessage?.(true);
+        });
+      }
+      case 'models_test_cancel': {
+        const done = modelTestDone;
+        modelTestDone = null;
+        done?.();
+        return Boolean(done);
+      }
+      case 'models_discover': {
+        const choices = [
+          { label: 'example-3b-Q4_K_M.gguf', sizeBytes: 2.2e9, quant: 'Q4_K_M', sharded: false,
+            pullName: 'hf.co/example/example-3b-GGUF:example-3b-Q4_K_M.gguf' },
+          { label: 'example-3b-F16 (2 files)', sizeBytes: 6.4e9, quant: 'F16', sharded: true, pullName: null },
+        ];
+        const model = { licence: 'Apache-2.0', warnings: [], error: null, moreChoices: false };
+        return {
+          ollama: { error: null, models: [{ ...model, name: 'example-3b', choices: [
+            { label: 'latest', sizeBytes: 2.2e9, quant: 'Q4_K_M', sharded: false, pullName: 'example-3b:latest' },
+          ] }] },
+          hugging_face: { error: null, models: [{ ...model, name: 'hf.co/example/example-3b-GGUF', choices }] },
+        };
+      }
       case 'open_external': return null;
       // ---- S10: the pop-out Monitor window ----
       case 'monitor_window_status': return { ...popout };
@@ -1259,7 +1313,11 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
           let i = 0;
           const tick = () => {
             if (i < steps.length) { ch?.onmessage?.(steps[i]); i += 1; setTimeout(tick, 120); return; }
-            if (!has('pulling')) { pullDone = null; resolve({ outcome: 'completed', name: a.name }); }
+            if (!has('pulling') && pullDone) {
+              pullDone = null;
+              if (!MODELS.some((model) => model.name === a.name)) MODELS.push({ name: a.name, size_bytes: total });
+              resolve({ outcome: 'completed', name: a.name });
+            }
           };
           tick();
         });

@@ -16,8 +16,8 @@ export const AREAS = [
     icon: ['M4 5h16v11H9l-5 4z'],
   },
   {
-    id: 'models', title: 'Models', status: 'planned', phase: 3,
-    summary: 'Installed and loaded models, their capabilities and memory, and measured speed per turn.',
+    id: 'models', title: 'Models', status: 'implemented', phase: 3,
+    summary: 'Manage installed models, test speed and tool calls on this PC, and find and download new models.',
     icon: ['M12 3l8 4.5v9L12 21l-8-4.5v-9z', 'M12 12l8-4.5M12 12v9M12 12L4 7.5'],
   },
   {

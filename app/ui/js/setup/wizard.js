@@ -80,7 +80,7 @@ function checkRow(label, help, checked, onChange) {
  * `goChat(prompt)` shows Chat with `prompt` in the message box (not sent) and the cursor there.
  * Returns { open(step?), close(), isOpen(), element }.
  */
-export function createSetup({ api, settings, localAi, pulls, startTour, goChat }) {
+export function createSetup({ api, settings, localAi, pulls, startTour, goChat, goModels }) {
   const dlg = el('dialog', 'dialog setup-dialog');
   dlg.setAttribute('aria-labelledby', 'setup-title');
   const box = el('div', 'dialog-box setup-box');
@@ -457,6 +457,16 @@ export function createSetup({ api, settings, localAi, pulls, startTour, goChat }
     return { draw, off };
   }
 
+  function modelLibraryLink() {
+    if (!goModels) return;
+    const open = btn('Browse more models in Observatory', 'btn');
+    open.addEventListener('click', () => {
+      close();
+      goModels();
+    });
+    body.append(open);
+  }
+
   function model() {
     if (!ollamaReady()) {
       body.append(para('Ollama has to be running to download a model.', 'setup-p setup-warn'));
@@ -477,6 +487,7 @@ export function createSetup({ api, settings, localAi, pulls, startTour, goChat }
       ? 'No NVIDIA graphics card was found, so models run on the processor (slower). These are small enough to be usable.'
       : 'Three models that fit this PC’s graphics card. Sizes and fits are estimates.';
     body.append(para(installed.length ? `${intro} You already have ${installed.length === 1 ? 'one model' : `${installed.length} models`}, ready to use.` : intro));
+    modelLibraryLink();
     if (!picks.tiers.length) {
       body.append(para('None of the curated models fit this PC. The next step shows how to find a smaller one.'));
       return;
@@ -546,6 +557,7 @@ export function createSetup({ api, settings, localAi, pulls, startTour, goChat }
   }
 
   function find() {
+    modelLibraryLink();
     body.append(para('Thousands of other models run in Ollama. Two places help you choose one that suits this PC:'));
     const links = el('div', 'setup-links');
     const canirun = btn('canirun.ai (opens in your browser)', 'btn');
