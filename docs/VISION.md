@@ -85,6 +85,14 @@ alternatives (Task Manager, terminal commands, scattered web UIs).
     - Measure, don't assume. A feature that adds tokens or time shows its cost, and the bench
       checks that it improves results rather than only adding bulk.
     - The app itself stays light (principle 4).
+    - Efficiency means tokens, time to first word and memory together. Extras must not crowd
+      the chat model out of graphics memory (for example a second model loaded for search).
+    - Defaults do the most work: fit them to the user's hardware and model size automatically,
+      so options are for those who want them.
+    - Fit the model: smaller models get shorter prompts, fewer tools and less context. Effort
+      levels scale with model size and the model's tool format.
+    - Degrade gracefully: if an extra can't run, the chat still works and one plain line says
+      what was skipped (principle 9).
 
 ## Access levels
 
