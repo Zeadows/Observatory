@@ -386,6 +386,7 @@ pub struct RequestRecord {
     /// `(label, chars)` of each part of the system prompt, in order.
     pub system_parts: Vec<(String, usize)>,
     pub system_note: Option<String>,
+    pub workspace_context: Option<Value>,
     /// Every message before the reply, described (`messages[i]` is the chat's i-th message).
     pub messages: Vec<Value>,
     /// The compact reference stored instead of `messages` (see the module docs). `None`
@@ -427,6 +428,9 @@ impl RequestRecord {
         }
         if let Some(agent) = &self.agent {
             v["agent"] = agent.clone();
+        }
+        if let Some(context) = &self.workspace_context {
+            v["workspaceContext"] = context.clone();
         }
         if let Some(destination) = &self.destination {
             v["destination"] = json!(destination);

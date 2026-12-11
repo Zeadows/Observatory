@@ -452,6 +452,8 @@ pub(crate) fn public_with_refused(settings: &Settings) -> Value {
         use crate::dev::commands;
         o.insert(commands::LIMITS.into(), commands::settings_limits(settings));
         o.insert(commands::RULES.into(), json!(commands::rules(settings)));
+        use crate::dev::context::{EMBEDDING_KEY, embedding_setting};
+        o.insert(EMBEDDING_KEY.into(), json!(embedding_setting(settings)));
         use crate::dev::effort::{self, Effort};
         o.insert(
             effort::DEFAULT_KEY.into(),
@@ -654,6 +656,7 @@ impl SettingsService {
                 "mode",
                 "maxLookups",
                 crate::dev::commands::LIMITS,
+                crate::dev::context::EMBEDDING_KEY,
                 ASK_BEFORE_LOOKUP,
                 // H2: how file changes are approved (a raise is refused here, see below).
                 crate::permissions::model::EDIT_APPROVAL_KEY,
@@ -674,6 +677,23 @@ impl SettingsService {
             ],
         )?;
         let mut changes: Vec<(&str, JsonValue)> = Vec::new();
+        let embedding_key = crate::dev::context::EMBEDDING_KEY;
+        if let Some(value) = body.get(embedding_key) {
+            let name = value
+                .as_str()
+                .ok_or("Enter an embedding model name.")?
+                .trim();
+            if name.len() > 160
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-/:".contains(&c))
+            {
+                return Err(
+                    "Enter an Ollama model name, or leave it blank to use the default.".into(),
+                );
+            }
+            changes.push((embedding_key, JsonValue::from(name)));
+        }
         for (key, label) in [
             (crate::game_mode::ENABLED, "Game mode"),
             (crate::game_mode::UNLOAD, "Unload models in Game mode"),

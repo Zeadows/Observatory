@@ -365,6 +365,7 @@ export function sentView(req) {
     messageCount: typeof req.history?.count === 'number' ? req.history.count : null,
     rounds: rounds.map((r, i) => roundView(r, i, rounds.length)),
     verification: verificationRows(req.agent?.verification, req.commands),
+    workspaceContext: req.workspaceContext ?? null,
     trimmed: req.trimmed ?? null,
     // S5
     estimate: estimateRows(req.estimate, rounds[0]?.promptTokens ?? null),

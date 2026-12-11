@@ -103,6 +103,26 @@ export function openSentView(msg, { requestBody = null } = {}) {
     facts(ctxSection, view.estimate);
   }
 
+  if (view.workspaceContext) {
+    const context = view.workspaceContext;
+    const workspace = section(body, 'Workspace context', context.note);
+    if (typeof context.mapChars === 'number') {
+      const factsRows = [
+        ['Repository map', `${context.filesMapped} files · ${charsText(context.mapChars)}`],
+        ['Relevant excerpts', charsText(context.excerptChars)],
+      ];
+      facts(workspace, factsRows);
+    }
+    if (context.excerpts?.length) {
+      const excerpts = el('ul', 'sent-calls');
+      for (const hit of context.excerpts) {
+        const match = [hit.keywordMatch && 'keyword match', hit.embeddingMatch && 'embedding match'].filter(Boolean).join(' and ');
+        const lines = hit.firstLine === hit.lastLine ? `line ${hit.firstLine}` : `lines ${hit.firstLine}–${hit.lastLine}`;
+        excerpts.append(el('li', 'sent-line', `${hit.path} · ${lines} · ${charsText(hit.chars)} · ${match}`));
+      }
+      workspace.append(excerpts);
+    }
+  }
   if (view.system) {
     const sys = section(body, 'System prompt', view.system.text
       ? `${charsText(view.system.chars)}, sent first.${view.system.parts.length ? ` Made of: ${view.system.parts.join(' · ')}.` : ''}`

@@ -323,7 +323,7 @@ impl ChatService {
             checkpoints: Arc::new(crate::dev::checkpoints::CheckpointStore::new(
                 paths.checkpoints.clone(),
             )),
-            workspace_context: crate::dev::context::Cache::default(),
+            workspace_context: crate::dev::context::Cache::new(paths.workspace_embeddings.clone()),
             settings,
             client,
             provider,

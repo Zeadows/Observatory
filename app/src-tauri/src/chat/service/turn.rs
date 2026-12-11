@@ -110,6 +110,7 @@ impl ChatService {
         } else {
             Vec::new()
         };
+        let mut context_record = None;
         if !workspace_folders.is_empty() {
             let budget =
                 workspace_context::budget(setup.agent.level, setup.context_limit, base_chars);
@@ -118,23 +119,31 @@ impl ChatService {
                 .rev()
                 .find(|message| message.role == "user")
                 .map_or("", |message| message.content.as_str());
-            let map = workspace_context::map(
+            let prompt = workspace_context::workspace_prompt(
                 &self.workspace_context,
+                &self.client,
                 &workspace_folders,
                 query,
                 budget,
+                workspace_context::embedding_setting(&setup.settings),
                 &guard.cancel,
             );
-            if !map.is_empty() {
-                let block = format!(
-                    "\n\nRepository map (paths and declarations selected for this request). {}",
-                    agent::data(&map)
-                );
-                base_chars += js_len(&block);
-                parts.push(("Repository map".to_owned(), js_len(&block)));
-                system_prompt.push_str(&block);
-                skills.set_prompt_chars(base_chars);
+            for (label, text) in [
+                ("Repository map", prompt.map),
+                ("Relevant workspace excerpts", prompt.excerpts),
+            ] {
+                if !text.is_empty() {
+                    let block = format!(
+                        "\n\n{label} selected for this request. {}",
+                        agent::data(&text)
+                    );
+                    base_chars += js_len(&block);
+                    parts.push((label.to_owned(), js_len(&block)));
+                    system_prompt.push_str(&block);
+                }
             }
+            skills.set_prompt_chars(base_chars);
+            context_record = Some(prompt.record);
         }
         let summaries: Vec<Value> = active.iter().map(Active::to_json).collect();
         let mut described =
@@ -157,6 +166,7 @@ impl ChatService {
             mode: if setup.developer { "developer" } else { "chat" }.to_owned(),
             system_text: system_prompt.clone(),
             system_parts: parts,
+            workspace_context: context_record,
             system_note: skills.trimmed().map(str::to_owned),
             messages: described,
             // Stored instead of the list above, so the chat file grows linearly (S1a, F1).

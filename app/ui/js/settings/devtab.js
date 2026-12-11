@@ -186,6 +186,18 @@ export function buildDevTab(panel, settings, { details }) {
   }
 
   const commandSettings = buildCommandSettings(panel, settings, save);
+  const contextCard = card(panel, 'Workspace context', 'Coding chats can include a map of your project and brief excerpts related to your request.');
+  const embedding = el('input', 'set-input');
+  embedding.type = 'text';
+  embedding.maxLength = 160;
+  embedding.placeholder = 'Automatic';
+  embedding.setAttribute('aria-label', 'Local embedding model');
+  const embeddingReset = resetButton('Reset embedding model', () => save({ workspaceEmbeddingModel: '' }));
+  row(contextCard, 'Local embedding model',
+    'Automatic uses nomic-embed-text when installed. Enter another installed Ollama model name, or enter off for keyword search alone.')
+    .control.append(embedding, embeddingReset.el);
+  embedding.addEventListener('change', () => save({ workspaceEmbeddingModel: embedding.value.trim() }));
+  embedding.addEventListener('keydown', (event) => { if (event.key === 'Enter') embedding.blur(); });
   let folderKey = null;
   function sync() {
     const s = settings.current;
@@ -260,6 +272,10 @@ export function buildDevTab(panel, settings, { details }) {
       if (!projects.length) trustList.append(el('li', 'set-help', 'No trusted projects.'));
     }
     commandSettings.sync(saving);
+    if (document.activeElement !== embedding) embedding.value = s?.workspaceEmbeddingModel ?? '';
+    embedding.disabled = !s || saving;
+    embeddingReset.show(Boolean(s?.workspaceEmbeddingModel));
+    embeddingReset.el.disabled = saving;
   }
 
   sync();

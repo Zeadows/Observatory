@@ -8,11 +8,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+mod retrieval;
+pub(crate) use retrieval::{EMBEDDING_KEY, embedding_setting, workspace_prompt};
+
 const MAX_WORKSPACES: usize = 8;
 const MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;
 
-#[derive(Default)]
-pub(crate) struct Cache(Mutex<HashMap<String, Workspace>>);
+pub(crate) struct Cache {
+    workspaces: Mutex<HashMap<String, Workspace>>,
+    embedding_dir: PathBuf,
+    embedding_io: Mutex<()>,
+}
 
 #[derive(Default)]
 struct Workspace {
@@ -24,13 +30,22 @@ pub(super) struct Source {
     label: String,
     modified: Option<SystemTime>,
     bytes: u64,
-    text: Option<String>,
+    indexed: bool,
+    chunks: Vec<retrieval::Chunk>,
     symbols: Vec<String>,
 }
 
 impl Cache {
+    pub(crate) fn new(embedding_dir: PathBuf) -> Self {
+        Self {
+            workspaces: Mutex::default(),
+            embedding_dir,
+            embedding_io: Mutex::default(),
+        }
+    }
+
     pub(crate) fn invalidate(&self, paths: &[&str]) {
-        let mut workspaces = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut workspaces = self.workspaces.lock().unwrap_or_else(|e| e.into_inner());
         for workspace in workspaces.values_mut() {
             workspace.files.retain(|file, _| {
                 !paths
@@ -41,7 +56,7 @@ impl Cache {
     }
 
     pub(super) fn snapshot(&self, root: &str, cancel: &CancelToken) -> Vec<Arc<Source>> {
-        let mut workspaces = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut workspaces = self.workspaces.lock().unwrap_or_else(|e| e.into_inner());
         if workspaces.len() >= MAX_WORKSPACES && !workspaces.contains_key(root) {
             workspaces.clear();
         }
@@ -65,7 +80,7 @@ impl Cache {
                 modified.is_some()
                     && old.modified == modified
                     && old.bytes == bytes
-                    && old.text.is_some()
+                    && old.indexed
                     && can_read
             });
             let source = existing.cloned().unwrap_or_else(|| {
@@ -73,16 +88,20 @@ impl Cache {
                 let symbols = text
                     .as_deref()
                     .map_or_else(Vec::new, |text| symbols(&path, text));
+                let chunks = text
+                    .as_deref()
+                    .map_or_else(Vec::new, |text| retrieval::chunks(&label, text));
                 Arc::new(Source {
                     path: path.clone(),
                     label,
                     modified,
                     bytes,
-                    text,
+                    indexed: text.is_some(),
+                    chunks,
                     symbols,
                 })
             });
-            if source.text.is_some() {
+            if source.indexed {
                 indexed_bytes += bytes as usize;
             }
             files.insert(path, source);
@@ -220,24 +239,6 @@ pub(super) fn repository_map(
         }
     }
     map
-}
-
-pub(crate) fn map(
-    cache: &Cache,
-    folders: &[String],
-    query: &str,
-    budget: usize,
-    cancel: &CancelToken,
-) -> String {
-    if budget == 0 {
-        return String::new();
-    }
-    let files = folders
-        .iter()
-        .take(MAX_WORKSPACES)
-        .flat_map(|root| cache.snapshot(root, cancel))
-        .collect::<Vec<_>>();
-    repository_map(&files, query, budget, folders.len() > 1)
 }
 
 #[cfg(test)]
