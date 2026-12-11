@@ -365,7 +365,9 @@ fn add_semantic(
         None => {
             let listed = client
                 .clone()
-                .with_timeout(Duration::from_secs(2))
+                // Generous: a busy Ollama (loading a model) can be slow here, and a failure
+                // pauses embedding search for minutes. The list is cached per chat.
+                .with_timeout(Duration::from_secs(5))
                 .list_models()
                 .map_err(|_| {
                     pause(cache);
@@ -676,7 +678,8 @@ mod tests {
     #[test]
     fn keyword_retrieval_skips_noise_and_reindexes_tool_changes() {
         let root = TempDir::in_workspace();
-        let data = TempDir::new();
+        // A full-name folder: the vector store refuses one reached by a short (8.3) name or a link.
+        let data = TempDir::in_workspace();
         let cache = Cache::new(data.0.clone());
         let file = root.0.join("router.rs");
         fs::write(&file, "pub fn route_apple() {}").unwrap();
@@ -720,7 +723,8 @@ mod tests {
     #[test]
     fn local_embeddings_are_reused_by_content_and_replaced_after_edit() {
         let root = TempDir::in_workspace();
-        let data = TempDir::new();
+        // A full-name folder: the vector store refuses one reached by a short (8.3) name or a link.
+        let data = TempDir::in_workspace();
         let cache = Cache::new(data.0.clone());
         let file = root.0.join("router.rs");
         fs::write(&file, "pub fn recognize() {}").unwrap();
@@ -827,7 +831,8 @@ mod tests {
     #[test]
     fn an_embedding_failure_pauses_semantic_search_for_the_chat_and_notes_it_once() {
         let root = TempDir::in_workspace();
-        let data = TempDir::new();
+        // A full-name folder: the vector store refuses one reached by a short (8.3) name or a link.
+        let data = TempDir::in_workspace();
         let cache = Cache::new(data.0.clone());
         fs::write(root.0.join("router.rs"), "pub fn classify() {}").unwrap();
         let fake = FakeOllama::start(|request, stream| match request.path.as_str() {
@@ -869,7 +874,8 @@ mod tests {
     #[test]
     fn cloud_and_off_settings_never_ask_ollama() {
         let root = TempDir::in_workspace();
-        let data = TempDir::new();
+        // A full-name folder: the vector store refuses one reached by a short (8.3) name or a link.
+        let data = TempDir::in_workspace();
         let cache = Cache::new(data.0.clone());
         fs::write(root.0.join("router.rs"), "pub fn classify() {}").unwrap();
         let fake = FakeOllama::start(|request, _| panic!("Unexpected request {}", request.path));
@@ -940,7 +946,8 @@ mod tests {
     #[test]
     fn a_partial_walk_is_recorded_and_merged_into_the_cache() {
         let root = TempDir::in_workspace();
-        let data = TempDir::new();
+        // A full-name folder: the vector store refuses one reached by a short (8.3) name or a link.
+        let data = TempDir::in_workspace();
         let cache = Cache::new(data.0.clone());
         let late = root.0.join("zz-late");
         fs::create_dir(&late).unwrap();
