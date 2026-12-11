@@ -122,6 +122,9 @@ pub struct GpuInfo {
     pub name: Option<String>,
     /// Number of GPUs nvidia-smi reports. Only the first is shown for now.
     pub count: usize,
+    /// The machine has no `nvidia-smi`, so there is no NVIDIA card to read. Every other
+    /// [`GpuState::Unavailable`] may be temporary and says nothing about the hardware.
+    pub absent: bool,
 }
 
 /// A point on the running GPU energy estimate. Points spanning a gap cannot be compared.
@@ -270,6 +273,7 @@ impl GpuMonitor {
                 state: GpuState::Starting,
                 name: None,
                 count: 0,
+                absent: false,
             },
             latest: None,
             child: None,
@@ -376,6 +380,7 @@ fn run(shared: &Mutex<Shared>, stop: &Receiver<()>, make_command: &dyn Fn() -> C
         let mut child = match spawn_supervised(&mut cmd) {
             Ok(child) => child,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                lock(shared).info.absent = true;
                 set_state(
                     shared,
                     GpuState::Unavailable(
@@ -609,6 +614,7 @@ mod tests {
                     state: GpuState::Running,
                     name: None,
                     count: 1,
+                    absent: false,
                 },
                 latest: Some((Instant::now(), GpuReading::default())),
                 child: None,
@@ -635,6 +641,7 @@ mod tests {
             other => panic!("expected Unavailable, got {other:?}"),
         }
         assert_eq!(reader.latest(Instant::now()), None);
+        assert!(reader.info().absent);
     }
 
     /// A stand-in for nvidia-smi: one process that prints `lines`, then keeps running for 30 s

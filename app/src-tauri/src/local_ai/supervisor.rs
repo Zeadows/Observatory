@@ -70,7 +70,23 @@ impl LaunchSpec {
         self.output = output;
         self
     }
+
+    /// Fit can select this fixed preset. No setting supplies environment names or values.
+    pub fn with_pc_fit(mut self, enabled: bool) -> Self {
+        if enabled {
+            self.env
+                .extend(PC_FIT_ENV.map(|(key, value)| (key.into(), value.into())));
+        }
+        self
+    }
 }
+
+const PC_FIT_ENV: [(&str, &str); 4] = [
+    ("OLLAMA_FLASH_ATTENTION", "1"),
+    ("OLLAMA_KV_CACHE_TYPE", "q8_0"),
+    ("OLLAMA_MAX_LOADED_MODELS", "1"),
+    ("OLLAMA_KEEP_ALIVE", "2m"),
+];
 
 /// Where a start comes from.
 pub enum Launch {
@@ -154,6 +170,7 @@ pub struct Status {
 struct Inner {
     phase: Phase,
     tree: Option<OwnedTree>,
+    pc_fit: bool,
     /// Set to end the reader of the running tree's output file.
     tail_stop: Option<Arc<AtomicBool>>,
     reason: Option<String>,
@@ -321,6 +338,7 @@ impl Supervisor {
             inner: Mutex::new(Inner {
                 phase: Phase::Off,
                 tree: None,
+                pc_fit: false,
                 tail_stop: None,
                 reason: None,
                 note: None,
@@ -563,6 +581,9 @@ impl Supervisor {
                 return self.set(&mut inner, Phase::Failed);
             }
         };
+        inner.pc_fit = PC_FIT_ENV
+            .iter()
+            .all(|(key, value)| spec.env.iter().any(|(k, v)| k == *key && v == *value));
         // The child holds its own handles to the file; ours were closed by `Command`.
         drop(command);
         // Started: the program's image is mapped, so it can no longer be swapped.
@@ -790,6 +811,11 @@ impl Supervisor {
     /// answer). S9: on Linux the models folder depends on it.
     pub fn started_ours(&self) -> bool {
         lock(&self.inner).tree.is_some()
+    }
+
+    pub fn running_pc_fit(&self) -> bool {
+        let inner = lock(&self.inner);
+        inner.phase == Phase::On && inner.tree.is_some() && inner.pc_fit
     }
 
     /// Waits (bounded) until no start or stop is under way. For the tests and the self-test.

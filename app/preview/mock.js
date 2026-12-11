@@ -989,6 +989,44 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     return [...local, { ...info, name: REMOTE_MODEL + info.name, display_name: info.name, machine: remote.address }];
   }
 
+  // ---- Fit to this PC (models_installed's `fit`, models_fit_save) ----
+  const fitState = { serverApplied: false, rows: {} };
+  function fitSnapshot() {
+    const GiB = 1024 ** 3;
+    const noGpu = MODE === 'nogpu';
+    const remoteOnly = Boolean(settings.remoteOllama?.only);
+    const inventory = MODE !== 'offline' && !remoteOnly;
+    return {
+      hardware: {
+        processor: 'Sample processor', ramBytes: 32 * GiB,
+        gpu: { name: noGpu ? null : 'Sample GPU', count: noGpu ? 0 : 1, bytes: noGpu ? null : 12 * GiB,
+          state: noGpu ? 'absent' : 'ok', source: 'nvidia-smi' },
+      },
+      ramSource: 'Windows', version: inventory ? '0.12.3' : null, owner: inventory ? 'outside' : null,
+      serverApplied: fitState.serverApplied, serverChanged: false, serverUnapproved: false, serverRunning: false,
+      remoteOnly, inventory, gameEnabled: true, rows: structuredClone(fitState.rows),
+      fingerprint: inventory ? 'preview' : null, changed: false, changedAtStartup: false,
+    };
+  }
+  function saveFit(change) {
+    const context = (name, value) => saveModel({ model: name, options: { num_ctx: value } });
+    const reset = (name) => {
+      if (fitState.rows[name]) context(name, fitState.rows[name].previous);
+      delete fitState.rows[name];
+    };
+    if (change.action === 'applyServer') fitState.serverApplied = true;
+    else if (change.action === 'applyModel') {
+      const previous = fitState.rows[change.name]?.previous ?? settings.perModel[change.name]?.options?.num_ctx ?? null;
+      context(change.name, change.context);
+      fitState.rows[change.name] = { context: change.context, gaming: change.gaming, previous, active: true, changed: false };
+    } else if (change.action === 'resetModel') reset(change.name);
+    else if (change.action === 'resetPanel') {
+      fitState.serverApplied = false;
+      for (const name of Object.keys(fitState.rows)) reset(name);
+    } else return reject('Unknown fit change.');
+    return null;
+  }
+
   async function invoke(cmd, a = {}) {
     switch (cmd) {
       case 'chat_models':
@@ -1181,7 +1219,9 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
             test: testResults.get(model.name) ?? null,
           })),
           testError: null,
+          fit: fitSnapshot(),
         };
+      case 'models_fit_save': return saveFit(a.change);
       case 'models_delete': {
         const index = MODELS.findIndex((model) => model.name === a.name);
         if (index < 0) return reject('That local model is no longer installed.');

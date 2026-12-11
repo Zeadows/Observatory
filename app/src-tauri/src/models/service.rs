@@ -1,3 +1,4 @@
+use super::fit::{Change, Fit};
 use crate::chat::service::{check_model_name, graded_thinking};
 use observatory_chats::{SettingsStore, now_iso, write_atomic};
 use observatory_ollama::{
@@ -33,6 +34,8 @@ struct TestResult {
     loaded_bytes: Option<u64>,
     /// The context the GPU placement was measured at (Ollama's figure, else the one sent).
     context_tokens: Option<u64>,
+    #[serde(default)]
+    fit: Option<Value>,
     tool: ToolResult,
 }
 
@@ -145,6 +148,7 @@ fn claim_key(name: &str) -> String {
 }
 
 pub struct ModelLibrary {
+    fit: Option<Fit>,
     game: Option<Arc<crate::game_mode::GameMode>>,
     client: OllamaClient,
     test_file: PathBuf,
@@ -161,6 +165,7 @@ pub struct ModelLibrary {
 impl ModelLibrary {
     pub fn new(client: OllamaClient, test_file: PathBuf) -> Self {
         Self {
+            fit: None,
             game: None,
             client,
             test_file,
@@ -185,6 +190,72 @@ impl ModelLibrary {
     pub fn with_settings(mut self, settings: Arc<SettingsStore>) -> Self {
         self.settings = Some(settings);
         self
+    }
+
+    pub(crate) fn with_fit(mut self, fit: Fit) -> Self {
+        self.fit = Some(fit);
+        self
+    }
+
+    pub(crate) fn fit_on_startup(&self) {
+        let Some(fit) = &self.fit else {
+            return;
+        };
+        let Some(settings) = self.settings.as_ref().and_then(|s| s.get().ok()) else {
+            return;
+        };
+        if crate::remote_ollama::Config::read(&settings).is_some_and(|c| !c.includes_local()) {
+            return;
+        }
+        let models = self
+            .client
+            .clone()
+            .with_timeout(Duration::from_secs(4))
+            .list_models()
+            .ok();
+        if let Some(store) = &self.settings {
+            fit.startup(models.as_deref(), store);
+        }
+    }
+
+    fn fit_snapshot(&self, models: Option<&[ModelSummary]>) -> Option<Value> {
+        self.fit.as_ref()?.snapshot(models, self.settings.as_ref()?)
+    }
+
+    pub(crate) fn save_fit(&self, change: Change) -> Result<(), String> {
+        change.validate()?;
+        if let Change::ApplyModel { fingerprint, .. } | Change::ApplyServer { fingerprint } =
+            &change
+        {
+            let settings = self
+                .settings
+                .as_ref()
+                .ok_or("Settings are unavailable.")?
+                .get()
+                .map_err(crate::settings::service::store_error)?;
+            if crate::remote_ollama::Config::read(&settings).is_some_and(|c| !c.includes_local()) {
+                return Err("This setup uses only the other Ollama computer.".into());
+            }
+            let models = self.models().map_err(|e| e.message)?;
+            let snapshot = self.fit_snapshot(Some(&models));
+            if snapshot.as_ref().and_then(|s| s["fingerprint"].as_str()) != Some(fingerprint) {
+                return Err(
+                    "The PC readings or installed models changed. Refresh Models before applying."
+                        .into(),
+                );
+            }
+            if let Change::ApplyModel { name, context, .. } = &change {
+                if !models.iter().any(|m| m.name == *name) {
+                    return Err("That local model is no longer installed. Refresh the list.".into());
+                }
+                let details = self.client.model_details(name).map_err(|e| e.message)?;
+                if details.max_context.is_none_or(|max| *context > max) {
+                    return Err("The suggested context exceeds the model's reported limit, or the limit is unavailable.".into());
+                }
+            }
+        }
+        let store = self.settings.as_ref().ok_or("Settings are unavailable.")?;
+        change.save(store)
     }
 
     /// A test refuses to start while `check` says a chat reply is running.
@@ -287,20 +358,21 @@ impl ModelLibrary {
         }
         if config.as_ref().is_some_and(|c| !c.includes_local()) {
             return Ok(
-                json!({"reachable": other_reachable, "models": other, "remoteError": remote_error}),
+                json!({"reachable": other_reachable, "models": other, "remoteError": remote_error, "fit": self.fit_snapshot(None)}),
             );
         }
         let models = match self.models() {
             Ok(models) => models,
             Err(e) if e.kind == ErrorKind::NotRunning => {
                 return Ok(
-                    json!({"reachable": other_reachable, "models": other, "remoteError": remote_error}),
+                    json!({"reachable": other_reachable, "models": other, "remoteError": remote_error, "fit": self.fit_snapshot(None)}),
                 );
             }
             Err(e) if config.is_some() => {
                 return Ok(json!({
                     "reachable": other_reachable, "models": other, "remoteError": remote_error,
                     "localError": e.message,
+                    "fit": self.fit_snapshot(None),
                 }));
             }
             Err(e) => return Err(e.message),
@@ -328,6 +400,7 @@ impl ModelLibrary {
             "models": rows,
             "remoteError": remote_error,
             "testError": tests.err().map(StoreError::message),
+            "fit": self.fit_snapshot(Some(&models)),
         }))
     }
 
@@ -404,7 +477,15 @@ impl ModelLibrary {
         }
     }
 
-    pub fn test(&self, name: &str, started: impl FnOnce()) -> Result<Value, String> {
+    pub fn test(
+        &self,
+        name: &str,
+        context: Option<u64>,
+        started: impl FnOnce(),
+    ) -> Result<Value, String> {
+        if let Some(n) = context {
+            super::fit::validate_context(n)?;
+        }
         let _inference = self.game.as_ref().map(|game| game.inference());
         if self
             .game
@@ -436,7 +517,7 @@ impl ModelLibrary {
         // A model the test loaded is unloaded again, so the test leaves memory as it found it.
         // Unknown (Ollama didn't say) leaves it alone, and so does a reply started meanwhile.
         let was_loaded = self.is_loaded(name);
-        let result = self.measure(name, &cancel);
+        let result = self.measure(name, context, &cancel);
         if was_loaded == Some(false)
             && !(self.replies_running)()
             && self.is_loaded(name) == Some(true)
@@ -502,6 +583,7 @@ impl ModelLibrary {
     fn measure(
         &self,
         name: &str,
+        requested_context: Option<u64>,
         cancel: &CancelToken,
     ) -> Result<(Option<String>, TestResult), String> {
         let deadline = Instant::now() + TEST_TIME;
@@ -510,20 +592,44 @@ impl ModelLibrary {
         if cancel.is_cancelled() {
             return Err("Model test cancelled.".into());
         }
-        let model = client
-            .list_models()
-            .map_err(|e| e.message)?
-            .into_iter()
+        let models = client.list_models().map_err(|e| e.message)?;
+        let model = models
+            .iter()
             .find(|m| m.name == name)
             .ok_or("That local model is no longer installed. Refresh the list.")?;
         if cancel.is_cancelled() {
             return Err("Model test cancelled.".into());
         }
         let details = client.model_details(name).map_err(|e| e.message)?;
+        if let Some(n) = requested_context
+            && details.max_context.is_none_or(|max| n > max)
+        {
+            return Err(
+                "The test context exceeds the model's reported limit, or the limit is unavailable."
+                    .into(),
+            );
+        }
         // The owner's context for this model, else none: Ollama then keeps a loaded model as
         // it is instead of reloading it at another size. No keep_alive either, so the owner's
         // own setting for how long a model stays loaded is untouched.
-        let context = self.saved_context(name);
+        let context = requested_context.or_else(|| self.saved_context(name));
+        // A request at another size makes Ollama reload a model already in memory, and the
+        // resize would outlast the test. Refusing is simpler and safer than loading it back.
+        if let Some(context) = context {
+            let loaded = client.loaded_models().map_err(|e| e.message)?;
+            if let Some(entry) = loaded.iter().find(|m| m.name == name)
+                && entry.context_length != Some(context)
+            {
+                let held = entry.context_length.map_or_else(
+                    || "a context size Ollama does not report".to_owned(),
+                    |n| format!("a {n}-token context"),
+                );
+                return Err(format!(
+                    "{name} is already loaded with {held}, and testing at {context} tokens could resize it. Unload it, then test again."
+                ));
+            }
+        }
+        let fit = self.fit_snapshot(Some(&models));
         let mut base = serde_json::Map::new();
         base.insert("temperature".into(), json!(0));
         if let Some(context) = context {
@@ -590,16 +696,18 @@ impl ModelLibrary {
         } else {
             ToolResult::Unsupported
         };
+        let reported_context = loaded
+            .as_ref()
+            .and_then(|m| m.context_length.filter(|n| *n > 0));
         Ok((
-            model_key(&model).map(str::to_owned),
+            model_key(model).map(str::to_owned),
             TestResult {
                 tested_at: now_iso(),
                 tokens_per_second: speed.decode_tokens_per_sec,
                 gpu_bytes: loaded.as_ref().and_then(|m| m.size_vram),
                 loaded_bytes: loaded.as_ref().and_then(|m| m.size.filter(|n| *n > 0)),
-                context_tokens: loaded
-                    .and_then(|m| m.context_length.filter(|n| *n > 0))
-                    .or(context),
+                context_tokens: reported_context.or(context),
+                fit: fit.map(|s| json!({"fingerprint": s["fingerprint"], "serverRunning": s["serverRunning"], "reportedContext": reported_context, "requestedContext": context})),
                 tool,
             },
         ))
@@ -663,6 +771,88 @@ mod tests {
     }
 
     #[test]
+    fn quick_test_at_a_suggested_context_does_not_change_the_saved_context() {
+        let dir = TempDir::new();
+        let fake = FakeOllama::start(|req, socket| match req.path.as_str() {
+            "/api/tags" => json_reply(socket, 200, &tags(DIGEST)),
+            "/api/show" => json_reply(
+                socket,
+                200,
+                &json!({"model_info": {
+                    "general.architecture": "sample", "sample.context_length": 8192
+                }}),
+            ),
+            "/api/ps" => json_reply(
+                socket,
+                200,
+                &json!({"models": [{
+                    "name": NAME, "size": 400, "size_vram": 400, "context_length": 4096
+                }]}),
+            ),
+            "/api/chat" => json_reply(socket, 200, &done_line()),
+            _ => panic!("unexpected fake Ollama path: {}", req.path),
+        });
+        let settings = Arc::new(SettingsStore::open(&dir.0).unwrap());
+        settings
+            .update(|prefs| {
+                prefs.per_model_mut().insert(
+                    NAME,
+                    observatory_chats::JsonValue::from(json!({"options": {"num_ctx": 2048}})),
+                );
+            })
+            .unwrap();
+        let library = prepare(&fake, &dir).with_settings(settings);
+        assert!(library.test(NAME, Some(16384), || {}).is_err());
+        assert!(fake.chat_bodies().is_empty());
+        let reply = library.test(NAME, Some(4096), || {}).unwrap();
+        assert_eq!(reply["result"]["contextTokens"], 4096);
+        assert_eq!(
+            fake.chat_bodies()[0]["options"]["num_ctx"].as_f64(),
+            Some(4096.0)
+        );
+        assert_eq!(library.saved_context(NAME), Some(2048));
+    }
+
+    #[test]
+    fn quick_test_never_resizes_a_model_that_is_already_loaded() {
+        // What /api/ps reports for the loaded model, and the size the test would send.
+        for (held, asked) in [
+            (Some(8192), Some(4096)),
+            (None, Some(4096)),
+            (Some(8192), None),
+        ] {
+            let dir = TempDir::new();
+            let fake = FakeOllama::start(move |req, socket| match req.path.as_str() {
+                "/api/tags" => json_reply(socket, 200, &tags(DIGEST)),
+                "/api/show" => json_reply(
+                    socket,
+                    200,
+                    &json!({"model_info": {
+                        "general.architecture": "sample", "sample.context_length": 8192
+                    }}),
+                ),
+                "/api/ps" => json_reply(
+                    socket,
+                    200,
+                    &json!({"models": [{"name": NAME, "context_length": held}]}),
+                ),
+                _ => panic!("unexpected fake Ollama path: {}", req.path),
+            });
+            std::fs::create_dir_all(&dir.0).unwrap();
+            let settings = Arc::new(SettingsStore::open(&dir.0).unwrap());
+            settings
+                .update(|s| s.set("perModel", json!({ NAME: {"options": {"num_ctx": 2048}} })))
+                .unwrap();
+            let library = prepare(&fake, &dir).with_settings(settings);
+            let refused = library.test(NAME, asked, || {}).unwrap_err();
+            assert!(refused.contains("Unload it, then test again"), "{refused}");
+            assert!(fake.chat_bodies().is_empty());
+            let requests = fake.requests.lock().unwrap();
+            assert!(requests.iter().all(|(path, _)| path != "/api/generate"));
+        }
+    }
+
+    #[test]
     fn quick_test_scores_and_persists_the_installed_revision() {
         let dir = TempDir::new();
         let current_digest = Arc::new(Mutex::new(DIGEST.to_owned()));
@@ -696,7 +886,7 @@ mod tests {
             _ => panic!("unexpected fake Ollama path: {}", req.path),
         });
         let library = prepare(&fake, &dir);
-        let result = library.test(NAME, || {}).unwrap();
+        let result = library.test(NAME, None, || {}).unwrap();
         assert_eq!(result["outcome"], "completed");
         assert_eq!(result["saved"], true);
         assert_eq!(result["result"]["tokensPerSecond"], 50.0);
@@ -769,12 +959,12 @@ mod tests {
             .with_reply_check(Box::new(move || {
                 reply.load(std::sync::atomic::Ordering::SeqCst)
             }));
-        let refused = library.test(NAME, || {}).unwrap_err();
+        let refused = library.test(NAME, None, || {}).unwrap_err();
         assert!(refused.contains("chat reply is being written"), "{refused}");
         assert!(fake.requests.lock().unwrap().is_empty());
 
         busy.store(false, std::sync::atomic::Ordering::SeqCst);
-        let result = library.test(NAME, || {}).unwrap();
+        let result = library.test(NAME, None, || {}).unwrap();
         assert_eq!(result["outcome"], "completed");
         assert_eq!(result["result"]["contextTokens"], 8192);
         let bodies = fake.chat_bodies();
@@ -811,7 +1001,7 @@ mod tests {
         let listed = library.installed().unwrap();
         assert!(listed["testError"].as_str().unwrap().contains("damaged"));
 
-        let result = library.test(NAME, || {}).unwrap();
+        let result = library.test(NAME, None, || {}).unwrap();
         assert_eq!(result["outcome"], "completed");
         assert_eq!(result["saved"], true);
         assert_eq!(
@@ -831,7 +1021,7 @@ mod tests {
         let library = prepare(&fake, &dir);
         // A folder where the store should be: it can be neither read nor replaced.
         std::fs::create_dir_all(library.test_file.join("blocked")).unwrap();
-        let result = library.test(NAME, || {}).unwrap();
+        let result = library.test(NAME, None, || {}).unwrap();
         assert_eq!(result["outcome"], "completed");
         assert_eq!(result["saved"], false);
         assert_eq!(result["noDigest"], false);
@@ -851,6 +1041,7 @@ mod tests {
             gpu_bytes: None,
             loaded_bytes: None,
             context_tokens: None,
+            fit: None,
             tool: ToolResult::Unsupported,
         };
         store
@@ -885,12 +1076,12 @@ mod tests {
         let measuring = Arc::clone(&library);
         let (send, done) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            send.send(measuring.test(NAME, || {})).unwrap();
+            send.send(measuring.test(NAME, None, || {})).unwrap();
         });
         started.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(
             library
-                .test(NAME, || {})
+                .test(NAME, None, || {})
                 .unwrap_err()
                 .contains("already running")
         );
@@ -988,7 +1179,7 @@ mod tests {
         // The slot is taken but its lock is free: these answer at once, not after the delete.
         let asked = Instant::now();
         assert!(!library.cancel_test());
-        let refused = library.test(NAME, || {}).unwrap_err();
+        let refused = library.test(NAME, None, || {}).unwrap_err();
         assert!(refused.contains("being deleted"), "{refused}");
         let again = library.delete(NAME).unwrap_err();
         assert!(again.contains("being deleted"), "{again}");

@@ -215,6 +215,7 @@ fn main() {
             settings::bridge::models_loaded,
             settings::bridge::models_unload,
             models::bridge::models_installed,
+            models::bridge::models_fit_save,
             models::bridge::models_delete,
             models::bridge::models_test,
             models::bridge::models_test_cancel,
@@ -469,9 +470,13 @@ fn main() {
                     });
                 }
                 let model_claims = local_ai.claims();
+                let supervisor = Arc::clone(local_ai.supervisor());
                 app.manage(local_ai::bridge::LocalAiState::new(local_ai));
                 if let Some(paths) = &started_up.paths {
-                    app.manage(Arc::new(
+                    let readings = app
+                        .try_state::<telemetry::bridge::TelemetryBridge>()
+                        .map(|bridge| (bridge.snapshot_reader(), bridge.gpu_reader()));
+                    let library = Arc::new(
                         models::service::ModelLibrary::new(
                             client.clone(),
                             paths.model_tests.clone(),
@@ -479,8 +484,18 @@ fn main() {
                         .with_settings(Arc::clone(&services.settings))
                         .with_game_mode(game)
                         .with_claims(model_claims)
+                        .with_fit(models::fit::Fit::new(readings, supervisor))
                         .with_reply_check(Box::new(move || chat.any_busy() || side.is_busy())),
-                    ));
+                    );
+                    if setup_env.is_none() {
+                        let library = Arc::clone(&library);
+                        std::thread::spawn(move || {
+                            // Give the existing Monitor readers time to publish their first sample.
+                            std::thread::sleep(std::time::Duration::from_secs(2));
+                            library.fit_on_startup();
+                        });
+                    }
+                    app.manage(library);
                 }
                 // S8b: updates. The self-tests never check (their source refuses).
                 let update_emitter = handle.clone();

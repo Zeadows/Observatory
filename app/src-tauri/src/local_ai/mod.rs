@@ -95,11 +95,15 @@ pub fn build(
         Launch::Disabled("The self-test never starts Ollama.")
     } else {
         let find_env = env.clone();
+        let fit_settings = Arc::clone(&settings);
         // Ollama's output goes to a file beside the app log (never to pipes; see supervisor.rs).
         let output = crate::applog::global().map(|l| l.dir().join(OUTPUT_FILE));
         Launch::Find(Box::new(move || {
-            detect::find_ollama(&find_env)
-                .map(|f| LaunchSpec::ollama_serve(f.exe).with_output(output.clone()))
+            detect::find_ollama(&find_env).map(|f| {
+                LaunchSpec::ollama_serve(f.exe)
+                    .with_output(output.clone())
+                    .with_pc_fit(crate::models::fit::pc_enabled(&fit_settings))
+            })
         }))
     };
     // S8b: On starts only an ollama.exe signed by Ollama Inc. (or, with "Allow an unsigned

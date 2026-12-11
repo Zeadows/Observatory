@@ -759,6 +759,50 @@ fn reset_clears_options_but_keeps_the_thinking_choice() {
     assert_eq!(r["perModel"]["plain:latest"], json!({"options": {}}));
 }
 
+/// Fit to this PC and the Generation settings write the same `num_ctx`: a manual edit takes
+/// over from an accepted fit, and a fit accepted afterwards gives the manual value back.
+#[test]
+fn a_manual_context_survives_reapplying_and_resetting_a_fit() {
+    use crate::models::fit::Change;
+    let fake = fake();
+    let dir = TempDir::new();
+    let store = Arc::new(SettingsStore::open(&dir.0).unwrap());
+    let svc = SettingsService::new(Arc::clone(&store), OllamaClient::new(fake.addr).unwrap());
+    let m = FIXTURE_MODEL;
+    let manual = |n: u64| {
+        svc.save_model(&json!({"model": m, "options": {"num_ctx": n}}))
+            .unwrap()
+    };
+    let apply = |context: u64| {
+        let change = Change::ApplyModel {
+            name: m.into(),
+            context,
+            gaming: Some(1024),
+            fingerprint: r#"{"gpu":"g","models":"m","ollama":"1","ram":"1"}"#.into(),
+        };
+        change.validate().unwrap();
+        change.save(&store).unwrap();
+    };
+    let context = || {
+        let prefs = svc.get().unwrap()["perModel"][m].clone();
+        (
+            prefs["options"]["num_ctx"].as_u64(),
+            prefs["pcFit"].is_null(),
+        )
+    };
+
+    manual(4096);
+    apply(8192);
+    assert_eq!(context(), (Some(8192), false));
+    // The edit takes over: the accepted fit, and its gaming size, are gone.
+    manual(6144);
+    assert_eq!(context(), (Some(6144), true));
+    apply(16384);
+    assert_eq!(context(), (Some(16384), false));
+    Change::ResetModel { name: m.into() }.save(&store).unwrap();
+    assert_eq!(context(), (Some(6144), true));
+}
+
 #[test]
 fn per_model_choices_are_written_in_locals_order() {
     let fake = fake();
