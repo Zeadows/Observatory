@@ -333,7 +333,10 @@ export function chipsRow(msg) {
  */
 export class LiveChips {
   constructor() {
-    this.el = el('div', 'tool-chips');
+    // A waiting step's card sits under the row, not in it: a card is not a chip.
+    this.el = el('div', 'live-steps');
+    this.row = el('div', 'tool-chips');
+    this.el.append(this.row);
     this.el.hidden = true;
     this.skillEls = [];
     this.lookupEls = new Map(); // id → { status, el }
@@ -346,14 +349,18 @@ export class LiveChips {
       const chip = skillChip(skills[i], null);
       this.skillEls.push(chip);
       const firstLookup = this.lookupEls.values().next().value?.el ?? null;
-      this.el.insertBefore(chip, firstLookup);
+      this.row.insertBefore(chip, firstLookup?.parentNode === this.row ? firstLookup : null);
     }
     for (const l of lookups) {
       const known = this.lookupEls.get(l.id);
       if (known && known.status === l.status) continue;
       const chip = lookupChip(l);
-      if (known) known.el.replaceWith(chip);
-      else this.el.append(chip);
+      const home = l.status === 'asking' ? this.el : this.row;
+      if (known?.el.parentNode === home) known.el.replaceWith(chip);
+      else {
+        known?.el.remove();
+        home.append(chip);
+      }
       this.lookupEls.set(l.id, { status: l.status, el: chip });
     }
     const empty = !skills.length && !lookups.length;

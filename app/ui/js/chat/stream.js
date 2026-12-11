@@ -7,6 +7,9 @@
 // message arrived and is the truth), 'notSaved' (the core said why it could not save it) or
 // 'interrupted' (nothing arrived).
 
+import { pausedText } from './askfmt.js';
+import { pendingCheckText } from './verifyfmt.js';
+
 /** A fresh turn. `now` is a millisecond clock reading, used only for time to first token. */
 export function newTurn(now = 0) {
   return {
@@ -109,15 +112,16 @@ export function applyEvent(turn, ev, now = 0) {
       break;
     case 'skill':
       if (!ev.skill || typeof ev.skill !== 'object') break;
-      turn.skills.push(ev.skill);
+      // Where in the text this happened, so the reply reads in order (timelinefmt.js).
+      turn.skills.push({ ...ev.skill, textAt: turn.content.length });
       changed.add('tools');
       break;
     case 'lookup': {
       const l = ev.lookup;
       if (!l || typeof l !== 'object') break;
       const i = turn.lookups.findIndex((x) => x.id === l.id);
-      if (i >= 0) turn.lookups[i] = l;
-      else turn.lookups.push(l);
+      if (i >= 0) turn.lookups[i] = { ...l, textAt: turn.lookups[i].textAt };
+      else turn.lookups.push({ ...l, textAt: turn.content.length });
       changed.add('tools');
       break;
     }
@@ -221,9 +225,12 @@ export function unsavedMessage(turn, { model = null } = {}) {
 export function liveStatusText(turn, { stopping = false, showReasoning = true } = {}) {
   if (stopping) return 'Stopping…';
   if (turn.notice) return turn.notice;
-  // "Ask before each lookup": the reply is paused on the Allow / Deny card above.
-  if (turn.lookups?.some((l) => l.tool === 'run_command' && l.status === 'asking')) return 'Paused for command approval';
-  if (turn.lookups?.some((l) => l.status === 'asking')) return 'Paused: allow or deny the lookup above';
+  // The reply is paused on a step waiting for Allow or Deny (its card and the approval bar).
+  const asking = turn.lookups?.find((l) => l.status === 'asking');
+  if (asking) {
+    const unchecked = pendingCheckText(asking);
+    return unchecked ? `${pausedText(asking)} · ${unchecked}` : pausedText(asking);
+  }
   if (turn.gamePaused) return 'Paused for Game mode';
   if (turn.agentPhase === 'verify') return 'Verifying changes';
   if (turn.agentPhase === 'plan' && turn.phase === 'waiting') return 'Planning';

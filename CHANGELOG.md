@@ -9,6 +9,15 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   reliability, a verified 30-exercise Polyglot sample, run manifests and interleaved
   effort comparisons.
 
+**Polish D**
+- A reply reads in the order it happened: text, the steps it led to, then the next text.
+- Step chips no longer stretch beside an approval card.
+- Approvals are worded by what is waiting: a change, a command or a lookup.
+- A waiting step also shows in a bar above the message box, with Allow, Deny and Show details.
+- A chat started from a summary is titled after the original chat, not the summary text.
+- A reply says "Not verified" when a check didn't run or didn't pass.
+- The approval bar names exactly what Allow approves: the full path, and a move's destination.
+
 **Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
 - S15, S16, then MCP plug-ins; harness stages for model routing, project memory, web search,
   sub-agents, browser use and computer use.

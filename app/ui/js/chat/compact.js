@@ -216,6 +216,8 @@ export function startCompaction(ctx) {
       if (newChat) {
         dlg.close();
         ctx.newChat();
+        // The core titles the new chat after this one, never after the summary.
+        state.current.chat.continuedFrom = chatId;
         inputEl.value = newChatDraft(text);
         ctx.autosize();
         ctx.renderComposer();

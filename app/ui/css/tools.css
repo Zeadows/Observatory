@@ -129,8 +129,11 @@
 .model-option-tag { font-size: var(--t-xs); font-weight: 400; color: var(--text-2); }
 
 /* ---- Replies: chips for skills loaded or refused and lookups made ---- */
-.tool-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: var(--s2); }
-.tool-chips[hidden] { display: none; }
+/* A chip keeps its own height: stretched beside something tall, a pill becomes a huge oval. */
+.tool-chips { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; margin-bottom: var(--s2); }
+.tool-chips:empty, .tool-chips[hidden], .live-steps[hidden] { display: none; }
+/* Text and steps follow each other in the order they happened. */
+.reply-flow > * + *, .msg-assistant > .msg-body + .agent-steps, .msg-assistant > .agent-steps + .msg-body { margin-top: var(--s2); }
 .tool-chip { display: inline-flex; align-items: center; gap: 6px; max-width: min(100%, 360px); min-width: 0; padding: 3px 10px 3px 8px;
   font: inherit; font-size: var(--t-xs); color: var(--text-2); background: var(--surface); border: 1px solid var(--border-strong);
   border-radius: 999px; cursor: pointer; transition: border-color var(--dur) var(--ease), color var(--dur) var(--ease), background var(--dur) var(--ease); }

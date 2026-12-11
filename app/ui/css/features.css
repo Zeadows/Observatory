@@ -45,7 +45,7 @@
 @media (max-width: 700px) { .find-input { width: 130px; } }
 
 /* ---- "Ask before each lookup": Allow / Deny (chat/askcard.js) ---- */
-.ask-card { flex-basis: 100%; display: grid; gap: var(--s2); max-width: 560px; padding: var(--s3); background: var(--surface-2);
+.ask-card { display: grid; gap: var(--s2); max-width: 560px; padding: var(--s3); background: var(--surface-2);
   border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--border-strong)); border-radius: var(--r); }
 .msg-waiting .ask-card { margin-top: var(--s2); }
 .ask-head { font-size: var(--t-md); }
@@ -56,6 +56,22 @@
 .ask-foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); flex-wrap: wrap; }
 .ask-timer { margin-right: auto; font-size: var(--t-xs); color: var(--muted); }
 .ask-note { margin: 0; font-size: var(--t-sm); color: var(--warn); }
+.live-steps > .ask-card { margin-bottom: var(--s2); }
+.ask-card.is-pointed { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: 0 0 0 6px var(--accent-soft); }
+.ask-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* The approval bar pinned above the message box (chat/askbar.js). */
+.ask-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-bottom: var(--s2); padding: var(--s2) var(--s3);
+  background: var(--surface-2); border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--border-strong)); border-radius: var(--r); }
+.ask-bar[hidden] { display: none; }
+.ask-bar:focus-visible { outline: none; box-shadow: var(--focus); }
+.ask-bar-text { flex: 1 1 220px; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--s2); min-width: 0; }
+.ask-bar-title { font-size: var(--t-md); overflow-wrap: anywhere; } /* never clamped: Allow approves exactly what it says */
+.ask-bar-where { flex-basis: 100%; font-family: var(--font-mono); font-size: var(--t-xs); color: var(--text-2); overflow-wrap: anywhere; }
+.ask-bar-count, .ask-bar-timer { font-size: var(--t-xs); color: var(--muted); }
+.ask-bar-actions { display: flex; gap: var(--s2); margin-left: auto; }
+.ask-bar .ask-note { flex-basis: 100%; }
+.agent-unverified { margin: var(--s1) 0; font-size: var(--t-sm); color: var(--warn); }
 
 /* ---- H2: changes: the diff, change chips and the reply's Changes row (chat/diffview.js,
    chat/toolchips.js) ---- */

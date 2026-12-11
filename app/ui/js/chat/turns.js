@@ -283,9 +283,11 @@ export function startTurns(ctx) {
     if (files.length) optimistic.attachments = files;
     view.append(optimistic);
     const chatId = view.chat.id;
+    // A new chat started from a summary says which chat it continues, for its title.
+    const continued = !chatId && view.chat.continuedFrom ? { continuedFrom: view.chat.continuedFrom } : {};
     runTurn(view, {
       pendingId,
-      call: (onEv) => api.send({ chatId, content: text, model, attachments: attachmentIds(files) }, onEv),
+      call: (onEv) => api.send({ chatId, content: text, model, attachments: attachmentIds(files), ...continued }, onEv),
       undo: () => {
         const i = view.rows.findIndex((r) => r.msg.id === pendingId);
         if (i >= 0) view.truncate(i);

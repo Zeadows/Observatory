@@ -54,6 +54,12 @@ Argument names are camelCase in JS, as Tauri converts them.
 `chat_send` with `chatId: null` creates the chat. The title becomes LOCAL's `defaultTitle` of
 the first user message unless `titleSetByUser`.
 
+**Polish D:** `chat_send` also takes `continuedFrom?: string`, the chat a summary came from.
+A new chat whose first message carries the summary block is titled "<that chat's title>
+(continued)", never from the summary. Stored lookup and skill records carry `textAt`, the
+length of the reply text (UTF-16 units) when the step happened. A scheduled check that could
+not run is stored with `notRun`.
+
 ## The stream (`onEvent`, a `tauri::ipc::Channel`)
 
 Each message is one JSON object with a `type`. In order:

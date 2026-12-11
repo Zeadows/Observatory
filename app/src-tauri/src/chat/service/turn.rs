@@ -418,6 +418,8 @@ impl ChatService {
         let mut content = String::new();
         let mut thinking = String::new();
         let mut lookups: Vec<JsonValue> = Vec::new();
+        // How many steps and skill records existed when each round's text ended, and its length.
+        let mut marks: Vec<(usize, usize, usize)> = Vec::new();
         let mut extra: Vec<Value> = Vec::new();
         let mut last_good: Option<TurnStats> = None;
         let mut stopped = false;
@@ -728,6 +730,8 @@ impl ChatService {
                     }
                 },
             );
+            // Everything this round does happens after its text.
+            marks.push((lookups.len(), run.skills.records.len(), js_len(&content)));
             if run.record.workspace_context.is_some() {
                 round.workspace_context_attempts = outcome
                     .sent_attempts
@@ -892,13 +896,14 @@ impl ChatService {
                             }
                         }
                         if before == verification.len() {
-                            let summary = if passed >= run.setup.agent.checks {
-                                "Project tests already passed after editing."
-                            } else {
+                            let short = passed < run.setup.agent.checks;
+                            let summary = if short {
                                 "The run reached its limit before completing the tests."
+                            } else {
+                                "Project tests already passed after editing."
                             };
                             verification.push(
-                                json!({"kind": "test", "project": project, "summary": summary}),
+                                json!({"kind": "test", "project": project, "summary": summary, "notRun": short}),
                             );
                         }
                     }
@@ -1807,6 +1812,9 @@ impl ChatService {
             })
         });
         run.record.agent = summary.clone();
+        // Each step says where in the reply's text it happened, so it can be read in order.
+        let mut skill_records = skills.records;
+        place_in_text(&mut lookups, &mut skill_records, &marks);
         let mut message = Message::assistant(AssistantReply {
             id: run.assistant_id,
             content,
@@ -1825,7 +1833,7 @@ impl ChatService {
             extra_stats,
             developer: setup.developer,
             lookups,
-            skills: skills.records.into_iter().map(JsonValue::Object).collect(),
+            skills: skill_records.into_iter().map(JsonValue::Object).collect(),
             skill_cost,
         });
         // S5: what the page needs to offer the overflow actions (additive keys).
@@ -1890,6 +1898,31 @@ impl ChatService {
     }
 }
 
+/// Writes `textAt` on every step and skill record: the length (UTF-16 units) of the reply's
+/// text when it happened. `marks`: per round, the records that existed and the text's length
+/// when that round's text ended. A `/name` skill record comes before any text.
+fn place_in_text(
+    lookups: &mut [JsonValue],
+    skills: &mut [JsonObject],
+    marks: &[(usize, usize, usize)],
+) {
+    let at = |index: usize, existing: fn(&(usize, usize, usize)) -> usize| {
+        marks
+            .iter()
+            .rev()
+            .find(|mark| existing(mark) <= index)
+            .map_or(0, |mark| mark.2)
+    };
+    for (index, step) in lookups.iter_mut().enumerate() {
+        if let JsonValue::Object(step) = step {
+            step.insert("textAt", JsonValue::from(at(index, |mark| mark.0) as u64));
+        }
+    }
+    for (index, record) in skills.iter_mut().enumerate() {
+        record.insert("textAt", JsonValue::from(at(index, |mark| mark.1) as u64));
+    }
+}
+
 impl ChatService {
     #[allow(clippy::too_many_arguments)]
     fn run_fast_checks(
@@ -1926,8 +1959,9 @@ impl ChatService {
             if *calls.0 >= calls.1 || *commands.0 >= commands.1 {
                 let summary = "The run reached its limit before completing the fast code check.";
                 evidence.push(summary.to_owned());
-                verification
-                    .push(json!({"kind": "codeCheck", "project": project, "summary": summary}));
+                verification.push(
+                    json!({"kind": "codeCheck", "project": project, "summary": summary, "notRun": true}),
+                );
                 continue;
             }
             if !energy.wait(&self.game, cancel, sink) {

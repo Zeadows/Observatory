@@ -1,0 +1,87 @@
+// Whether a reply's checks (tests, builds, code checks) really ran and passed, so a reply never
+// reads as finished work while a check is waiting, refused or failed. It says nothing about a
+// reply that attempted no check: that judgement is the completion gate's (stage 5e).
+// Pure: runs under `node --test`.
+
+import { commandLine } from './commandsteps.js';
+
+const NAMED = 2; // checks named in one line before "and N more"
+
+function words(command) {
+  const program = String(command?.program ?? '').split(/[\\/]/).pop().toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
+  const args = Array.isArray(command?.args) ? command.args.map(String) : [];
+  return { program, args: args.filter((a) => !a.startsWith('+')) };
+}
+
+/** True for a command that checks code: a test, build, lint or syntax check. */
+export function isCheckCommand(command) {
+  const { program, args } = words(command);
+  const [first, second] = args;
+  if (program === 'cargo') return ['check', 'test', 'build', 'clippy', 'nextest'].includes(first);
+  if (program === 'go') return ['test', 'build', 'vet'].includes(first);
+  if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) {
+    const script = first === 'run' ? second : first;
+    return /^(test|build|lint|check|typecheck)(:|$)/.test(script ?? '');
+  }
+  if (program === 'node') return args.includes('--test') || args.includes('--check') || first === 'run-tests.mjs';
+  if (['python', 'python3', 'py'].includes(program)) {
+    const module = args[args.indexOf('-m') + 1];
+    return args.includes('-m') && ['pytest', 'unittest', 'py_compile'].includes(module);
+  }
+  return program === 'pytest' || program === 'tsc';
+}
+
+/** A short name for a check: "cargo check", "npm run build". */
+export function checkName(command) {
+  const { program, args } = words(command);
+  if (['cargo', 'go', 'npm', 'pnpm', 'yarn', 'bun'].includes(program) && args.length) {
+    return [program, ...args.slice(0, args[0] === 'run' ? 2 : 1)].join(' ');
+  }
+  const line = commandLine({ program: program || command?.program, args: command?.args });
+  return line.length > 60 ? `${line.slice(0, 57)}…` : line;
+}
+
+function outcome(step) {
+  const command = step.command;
+  if (!command?.launched) return 'didn’t run';
+  if (command.exitCode === 0) return null;
+  return Number.isInteger(command.exitCode) ? 'failed' : 'didn’t finish';
+}
+
+/**
+ * "Not verified: cargo check didn’t run" for a reply whose checks were refused, stopped, failed
+ * or cut off by the run's limit; '' otherwise. The last attempt of each check counts.
+ */
+export function unverifiedText(msg) {
+  const records = Array.isArray(msg?.agent?.verification) ? msg.agent.verification : [];
+  const scheduled = new Set(records.filter((r) => r?.kind !== 'review').map((r) => r?.lookupId).filter(Boolean));
+  const checks = new Map(); // command line and folder → { name, state }
+  for (const step of Array.isArray(msg?.lookups) ? msg.lookups : []) {
+    const command = step?.command;
+    if (!command || !(scheduled.has(step.id) || isCheckCommand(command))) continue;
+    const cwd = String(command.cwd ?? '');
+    const state = outcome(step);
+    const { program, args } = words(command);
+    // A later passing test, build or lint also compiled what `cargo check` checks.
+    if (!state && program === 'cargo' && args[0] !== 'check') {
+      for (const [key, c] of checks) if (c.compileOnly && c.cwd === cwd) checks.delete(key);
+    }
+    checks.set(`${commandLine(command)}\n${cwd}`, {
+      name: checkName(command), state, cwd, compileOnly: program === 'cargo' && args[0] === 'check',
+    });
+  }
+  const bad = [...checks.values()].filter((c) => c.state).map((c) => `${c.name} ${c.state}`);
+  for (const r of records) {
+    if (r?.notRun) bad.push(r.kind === 'codeCheck' ? 'the code check didn’t run' : 'the project tests didn’t run');
+  }
+  const said = [...new Set(bad)];
+  if (!said.length) return '';
+  const more = said.length > NAMED ? ` and ${said.length - NAMED} more` : '';
+  return `Not verified: ${said.slice(0, NAMED).join(', ')}${more}`;
+}
+
+/** While a check waits for approval: "Not verified yet: cargo check hasn’t run"; else ''. */
+export function pendingCheckText(lookup) {
+  const command = lookup?.args;
+  return isCheckCommand(command) ? `Not verified yet: ${checkName(command)} hasn’t run` : '';
+}
