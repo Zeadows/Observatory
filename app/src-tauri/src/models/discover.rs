@@ -5,6 +5,7 @@ use reqwest::{Client, Url};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const OLLAMA: &str = "https://ollama.com";
@@ -60,6 +61,34 @@ pub struct Search {
     ollama: Source,
     hugging_face: Source,
 }
+
+/// One catalog search at a time: a second press while one runs is refused, not queued.
+pub struct SingleFlight(AtomicBool);
+
+/// Held while a search runs; dropping it (finished, failed or abandoned) frees the slot.
+pub struct Flight<'a>(&'a AtomicBool);
+
+impl Drop for Flight<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl SingleFlight {
+    pub const fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
+
+    pub fn start(&self) -> Result<Flight<'_>, String> {
+        if self.0.swap(true, Ordering::AcqRel) {
+            return Err("A model search is already running. Wait for it to finish.".into());
+        }
+        Ok(Flight(&self.0))
+    }
+}
+
+/// The app's one search slot (the Discover command).
+pub static SEARCHES: SingleFlight = SingleFlight::new();
 
 pub async fn search(query: &str) -> Result<Search, String> {
     let query = query.trim();
@@ -541,6 +570,16 @@ mod tests {
                 .iter()
                 .all(|choice| choice.pull_name.is_none())
         );
+    }
+
+    #[test]
+    fn a_second_search_is_refused_while_one_runs() {
+        let slot = SingleFlight::new();
+        let first = slot.start().unwrap();
+        let refused = slot.start().err().unwrap();
+        assert!(refused.contains("already running"), "{refused}");
+        drop(first);
+        assert!(slot.start().is_ok(), "the slot frees when the search ends");
     }
 
     #[test]

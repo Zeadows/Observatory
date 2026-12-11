@@ -56,5 +56,9 @@ pub async fn models_discover(
     if mode.out.is_some() {
         return Err("Online model searches are unavailable during the app self-test.".into());
     }
-    applog::logged("models_discover", discover::search(&query).await)
+    let result = match discover::SEARCHES.start() {
+        Ok(_flight) => discover::search(&query).await,
+        Err(busy) => Err(busy),
+    };
+    applog::logged("models_discover", result)
 }
