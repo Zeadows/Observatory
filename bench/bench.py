@@ -559,19 +559,23 @@ def tap_tokens(capture: pathlib.Path) -> dict | None:
     """Totals over one task's capture: model requests, new / cached prompt tokens, output."""
     if not capture.exists():
         return None
-    out = {"requests": 0, "prompt": 0, "cached": None, "out": 0}
+    out = {"requests": 0, "prompt": 0, "cached": None, "out": 0, "complete": True}
     for rec in read_jsonl(capture):
         if not is_inference(rec.get("path", "")):
             continue
         usage = rec.get("usage") or (rec.get("response") or {}).get("usage") or {}
         if usage == {} and rec.get("response") is not None:
             usage = assemble(rec["path"], rec.get("response_raw") or "")["usage"]
+        pairs = (("prompt_eval_count", "eval_count"), ("prompt_tokens", "completion_tokens"),
+                 ("input_tokens", "output_tokens"))
+        out["complete"] &= any(all(nonnegative_int(usage.get(key)) for key in pair) for pair in pairs)
         n, c, o = usage_tokens(usage)
         out["requests"] += 1
         out["prompt"] += n
         if c is not None:
             out["cached"] = (out["cached"] or 0) + c
         out["out"] += o
+    out["complete"] &= out["requests"] > 0
     return out
 
 
@@ -1332,9 +1336,11 @@ def annotate(out_dir: pathlib.Path, results: list[dict]) -> bool:
             changed = True
         log = task_log(out_dir, e)
         cap = log.with_suffix(".capture.jsonl")
-        if not e.get("tap_tokens") or "prompt" not in e["tap_tokens"]:
-            e["tap_tokens"] = tap_tokens(cap)
-            changed = changed or e["tap_tokens"] is not None
+        if not e.get("tap_tokens") or "complete" not in e["tap_tokens"]:
+            measured = tap_tokens(cap)
+            if measured is not None:
+                e["tap_tokens"] = measured
+                changed = True
         failure = classify_failure(e)
         if e.get("failure", "missing") != failure:
             e["failure"] = failure
@@ -1482,6 +1488,26 @@ def fmt(v, unit="", nd=0):
     return f"{v:,.{nd}f}{unit}"
 
 
+def nonnegative_int(value):
+    return type(value) is int and value >= 0
+
+
+def efficiency_tokens(result):
+    capture = result.get("tap_tokens") or {}
+    if not capture.get("complete"):
+        return None
+    parts = [capture.get("prompt"), capture.get("out")]
+    return sum(parts) if all(map(nonnegative_int, parts)) else None
+
+
+def success_per(passed, counts):
+    """Successful tasks per 1,000 units. The denominator includes failed attempts."""
+    if not all(map(nonnegative_int, counts)):
+        return None
+    total = sum(counts)
+    return passed * 1000 / total if total else None
+
+
 def summary_rows(results: list[dict]) -> list[dict]:
     groups: dict = {}
     for r in results:
@@ -1490,10 +1516,13 @@ def summary_rows(results: list[dict]) -> list[dict]:
         groups.setdefault((r["harness"], r["model"], r["suite"], r.get("mode") or "", r.get("effort") or ""), []).append(r)
     rows = []
     for (h, m, s, mode, effort), rs in sorted(groups.items()):
+        passed = sum(r["passed"] for r in rs)
         rows.append({
             "harness": h, "model": m, "suite": s, "mode": mode, "effort": effort,
             "tasks": len(rs), "repeats": max((r.get("rep") or 0) for r in rs) + 1,
-            "passed": sum(r["passed"] for r in rs),
+            "passed": passed,
+            "success_per_1000_tokens": success_per(passed, [efficiency_tokens(r) for r in rs]),
+            "success_per_second": success_per(passed, [r.get("wall_ms") for r in rs]),
             "format_errors": sum(r.get("format_errors") or 0 for r in rs),
             "tool_calls": sum(r.get("tool_calls") or 0 for r in rs),
             "timeouts": sum(bool(r.get("timed_out")) for r in rs),
@@ -1708,9 +1737,11 @@ def write_report(out_dir: pathlib.Path) -> None:
     lines += ["Tokens are Ollama's own counts from the capture, summed over a task's model requests "
               "and averaged per task: the whole prompt of every request, the part of it Ollama "
               "reused from its cache (\"-\" where the endpoint doesn't report it: Ollama's native "
-              "API, which Observatory uses), and output. Requests = model requests per task.", "",
-              "| Harness | Model | Suite | Mode / effort | Passed | Format errors | Tool calls | Timeouts | Avg time | Avg requests | Avg tokens prompt (cached) / out | Avg first output | Peak VRAM |",
-              "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+              "API, which Observatory uses), and output. Requests = model requests per task. "
+              "Efficiency divides passes by total input and output tokens or total wall time, "
+              "including failed tasks. A dash means the group has missing counts or a zero denominator.", "",
+              "| Harness | Model | Suite | Mode / effort | Passed | Format errors | Tool calls | Timeouts | Avg time | Avg requests | Avg tokens prompt (cached) / out | Avg first output | Peak VRAM | Passes / 1,000 tokens | Passes / second |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         calls_ok = f" (right calls {r['calls_ok']}/{r['tasks']})" if r["calls_ok"] is not None else ""
         lines.append(
@@ -1720,7 +1751,8 @@ def write_report(out_dir: pathlib.Path) -> None:
             f"{fmt(r['avg_ollama_prompt'] if r['avg_ollama_prompt'] is not None else r['avg_tokens_in'])} "
             f"({fmt(r['avg_ollama_cached'])}) / "
             f"{fmt(r['avg_ollama_out'] if r['avg_ollama_out'] is not None else r['avg_tokens_out'])} | "
-            f"{fmt(r['avg_first_output_s'], ' s', 1)} | {fmt(r['peak_vram_mib'], ' MiB')} |")
+            f"{fmt(r['avg_first_output_s'], ' s', 1)} | {fmt(r['peak_vram_mib'], ' MiB')} | "
+            f"{fmt(r['success_per_1000_tokens'], nd=4)} | {fmt(r['success_per_second'], nd=4)} |")
     far = sorted({a for r in rows for a in r["non_loopback"]})
     lines += ["", f"Non-loopback connections seen: {', '.join(far) if far else 'none'}.", ""]
     lines += noise_lines(rows)
