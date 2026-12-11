@@ -1,53 +1,11 @@
 import { el } from '../dom.js';
 import { fitDot } from '../fitdot.js';
-import { gib, headWidths, kvBytesPerToken, OLLAMA_CONTEXT, WORKING_ALLOWANCE } from '../chat/fit.js';
+import { contextFor, gib, suggestFit, suggestedLevel, OLLAMA_CONTEXT } from '../chat/fit.js';
 import { measuredPlacement, testedText } from './modelslibraryfmt.js';
 import { errorText } from '../chat/chatfmt.js';
 
-const GiB = 1024 ** 3;
 const whole = (n) => Number.isSafeInteger(n) && n > 0;
 const tokens = (n) => `${n.toLocaleString()} tokens`;
-
-export function suggestFit(model, detail, snapshot) {
-  if (model.remote) return { reason: 'This Ollama connection cannot measure the other computer’s graphics card or system memory.' };
-  if (!detail) return { reason: 'Model metadata from Ollama is unavailable.' };
-  if (detail.capabilities?.includes('embedding') && !detail.capabilities.includes('completion')) {
-    return { reason: 'This is an embedding model. Chat context and effort do not apply.' };
-  }
-  const { gpu, ramBytes } = snapshot?.hardware ?? {};
-  if (!whole(gpu?.bytes) || !whole(ramBytes)) return { reason: 'A current graphics-memory and system-memory reading is needed for a fit.' };
-  const shape = detail.shape;
-  if (!whole(model.sizeBytes) || !whole(detail.maxContext) || !whole(shape?.layers) || !whole(shape?.kvHeads)) {
-    return { reason: 'Ollama did not report enough size, context or attention metadata for an estimate.' };
-  }
-  if (!headWidths(shape)) {
-    return { reason: 'Ollama’s attention metadata lacks a key or value width, and it cannot be worked out from the embedding length and head count.' };
-  }
-  // f16 is what Ollama uses unless told otherwise, and nothing it reports says whether a
-  // model and backend took Q8_0. The Q8_0 size is therefore only ever a conditional estimate.
-  const rate = kvBytesPerToken(shape);
-  if (!whole(rate)) return { reason: 'The reported attention dimensions are outside the supported range.' };
-  const gpuBudget = Math.max(0, gpu.bytes - Math.max(WORKING_ALLOWANCE, gpu.bytes * 0.15));
-  const ramBudget = Math.max(0, ramBytes - Math.max(2 * GiB, ramBytes * 0.25));
-  const cap = Math.min(262_144, detail.maxContext);
-  const size = model.sizeBytes;
-  const room = (budget, limit, perToken) => {
-    const fit = Math.min(limit, Math.floor((budget - size) / perToken));
-    return fit === cap ? cap : 512 * Math.floor(fit / 512);
-  };
-  const choose = (budget, limit, spillLimit, perToken = rate) => {
-    const full = room(budget, limit, perToken);
-    if (full >= 512) return { context: full, placement: 'gpu', budget, rate: perToken };
-    const split = room(budget + ramBudget, Math.min(limit, spillLimit), perToken);
-    return split >= 512 ? { context: split, placement: 'ram', budget, rate: perToken } : null;
-  };
-  const fit = choose(gpuBudget, cap, OLLAMA_CONTEXT);
-  if (!fit) return { reason: 'Estimated: the model and a 512-token cache exceed the graphics and system memory budgets with headroom.', level: 'no' };
-  const gaming = snapshot.gameEnabled ? choose(Math.min(gpuBudget, gpu.bytes / 2), Math.floor(fit.context / 2), 2048) : null;
-  const q8Rate = kvBytesPerToken(shape, 'q8_0');
-  const q8 = whole(q8Rate) ? choose(gpuBudget, cap, OLLAMA_CONTEXT, q8Rate) : null;
-  return { ...fit, gaming, q8: q8?.context > fit.context ? q8 : null, cache: 'f16', size, gpuCount: gpu.count };
-}
 
 function fitLine(fit, choice) {
   const placement = choice.placement === 'gpu' ? 'fits on the measured GPU'
@@ -338,7 +296,7 @@ export function buildPcFit({ save, recheck, runTest, cancelTest }) {
     const name = model.displayName ?? model.name;
     const current = Boolean(fit.context) && isCurrent(accepted, fit);
     const row = el('article', 'models-fit-row');
-    const level = fit.context ? (fit.placement === 'gpu' ? 'fits' : 'spill') : fit.level ?? 'unknown';
+    const level = suggestedLevel(fit) ?? 'unknown'; // the picker's verdict too (chat/fit.js)
     const placement = { fits: 'Fits on the graphics card', spill: 'Uses system memory, slower', no: 'Won’t fit', unknown: 'Not estimated' }[level];
     const head = el('div', 'fit-row-head');
     const applied = accepted?.active ? (current || !fit.context ? 'Applied' : 'Applied · new suggestion') : 'Not applied';
@@ -358,6 +316,11 @@ export function buildPcFit({ save, recheck, runTest, cancelTest }) {
       const big = el('p', 'fit-big');
       big.append(el('span', 'fit-number num', fit.context.toLocaleString()), el('span', 'fit-unit', 'tokens of context'), el('span', 'fit-tag', 'Estimated'));
       row.append(big, el('p', 'fit-placement', placement));
+      // A larger context of the owner's own is judged by itself in the picker (chat/fit.js).
+      const own = contextFor({ num_ctx: saved }, detail);
+      if (!own.assumed && own.tokens > fit.context) {
+        row.append(el('p', 'models-muted fit-own', `Replies use ${tokens(own.tokens)} (${own.source}), more than suggested, so the model picker judges that size.`));
+      }
       more.push(el('p', '', `Estimated · ${fitLine(fit, fit)} Assumes the f16 context cache, Ollama’s default.`));
       if (fit.q8) {
         const asked = snapshot.serverRunning ? ' The running server asked for it, but Ollama does not report whether this model uses it.' : '';

@@ -6,7 +6,7 @@
 // Memory is re-read at most every 15 seconds, when the picker is drawn; a model's details are
 // asked for once.
 
-import { fitCheck, contextFor, gpuMemory, cpuMemory } from './fit.js';
+import { modelVerdict, contextFor, gpuMemory, cpuMemory } from './fit.js';
 import { optionsFor } from '../settings/prefs.js';
 
 const REFRESH_MS = 15000;
@@ -74,7 +74,7 @@ export function startFitCheck({ invoke, api, details, onChange }) {
     readDetails(models ?? []);
   }
 
-  /** The fit check for one installed model (ModelInfo), or null when it cannot be worked out. */
+  /** The fit verdict for one installed model (ModelInfo), or null when it cannot be worked out. */
   function fitFor(info, settings) {
     // The other computer's memory is not known, so its models get no verdict.
     if (!info?.name || remote(info.name)) return null;
@@ -83,11 +83,13 @@ export function startFitCheck({ invoke, api, details, onChange }) {
     // As in Discover: with no graphics card reading, system memory alone.
     const memory = gpu?.state === 'running' ? gpuMemory(gpu, holding, ram)
       : gpu?.state === 'unavailable' ? cpuMemory(ram) : null;
-    return fitCheck({
+    // The rule it follows, with Fit to this PC, is modelVerdict's (chat/fit.js).
+    return modelVerdict({
       size: info.size_bytes,
-      shape: d?.shape ?? null,
+      detail: d,
       context: contextFor(optionsFor(settings, info.name), d),
       memory,
+      hardware: { gpu: { bytes: gpu?.state === 'running' ? gpu.memory_total_bytes : null }, ramBytes: ram },
     });
   }
 

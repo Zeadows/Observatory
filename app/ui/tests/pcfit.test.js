@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { suggestFit, fitMeasurement, panelState, buildPcFit } from '../js/pages/pcfit.js';
+import { contextFor, fitCheck, modelVerdict, suggestFit, suggestedLevel } from '../js/chat/fit.js';
+import { fitMeasurement, panelState, buildPcFit } from '../js/pages/pcfit.js';
 import { kvBytesPerToken } from '../js/chat/fit.js';
 
 const GiB = 1024 ** 3;
@@ -188,4 +189,48 @@ test('the preview bundles the panel before the page and mocks its reading and sa
   const mock = read('../../preview/mock.js');
   assert.match(mock, /fit: fitSnapshot\(\),/);
   assert.match(mock, /case 'models_fit_save'/);
+});
+
+// ---- Polish C: one verdict in the model picker and in Fit to this PC ------------------------
+
+const hardware = snapshot.hardware;
+const verdict = (over = {}) => modelVerdict({
+  size: model.sizeBytes, detail, hardware,
+  context: contextFor(null, detail),
+  memory: { total: 8 * GiB, free: 5 * GiB, held: 0, ram: 16 * GiB },
+  ...over,
+});
+const own = (tokens) => contextFor({ num_ctx: tokens }, detail);
+
+test('the picker takes the Fit to this PC verdict, applied or only estimated', () => {
+  const fit = suggestFit(model, detail, snapshot);
+  assert.equal(suggestedLevel(fit), 'fits');
+  // Other programs hold card memory: the file and context alone would not read "Fits".
+  const alone = fitCheck({ size: model.sizeBytes, shape: detail.shape, context: contextFor(null, detail), memory: { total: 8 * GiB, free: 5 * GiB, held: 0, ram: 16 * GiB } });
+  assert.notEqual(alone.level, 'fits');
+  for (const context of [contextFor(null, detail), own(fit.context), own(2048)]) {
+    const got = verdict({ context });
+    assert.equal(got.level, 'fits');
+    assert.equal(got.label, 'Fits');
+    assert.match(got.tooltip, /^Fits \(estimate by Fit to this PC\)\n/);
+  }
+  const spill = suggestFit({ sizeBytes: 8 * GiB }, detail, snapshot);
+  assert.equal(verdict({ size: 8 * GiB, context: own(spill.context) }).level, suggestedLevel(spill));
+  assert.equal(suggestedLevel(spill), 'spill');
+  // Too big to run at all stays so, whatever context is set.
+  assert.equal(verdict({ size: 20 * GiB, context: own(512) }).level, 'no');
+});
+
+test('a larger context of the owner’s own, or no estimate, uses the shared fit check', () => {
+  const fit = suggestFit(model, detail, snapshot);
+  const memory = { total: 8 * GiB, free: 8 * GiB, held: 0, ram: 16 * GiB };
+  const check = (over) => fitCheck({ size: model.sizeBytes, shape: detail.shape, memory, ...over });
+  for (const context of [own(fit.context * 2), contextFor(null, { ...detail, configuredContext: 32768 })]) {
+    assert.deepEqual(verdict({ context, memory }), check({ context }));
+  }
+  assert.equal(verdict({ context: own(32768), memory }).level, 'spill');
+  // No shape (details not read yet), no card reading: no estimate.
+  const context = own(2048);
+  assert.deepEqual(verdict({ context, memory, detail: null }), check({ context, shape: null }));
+  assert.deepEqual(verdict({ context, memory, hardware: { gpu: { bytes: null }, ramBytes: 16 * GiB } }), check({ context }));
 });

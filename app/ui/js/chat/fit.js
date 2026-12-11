@@ -26,6 +26,7 @@ export const FIT_SHARE = 0.9;
 export const RAM_ALLOWANCE = 2 * GIB;
 
 const positive = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
+const whole = (n) => Number.isSafeInteger(n) && n > 0;
 
 /**
  * The key and value widths of one attention head, or null when they cannot be known. With
@@ -122,4 +123,89 @@ export function fitCheck({ size, shape = null, context, memory }) {
   if (level === 'no') lines.push('It is more than the graphics card and system memory hold together.');
   if (level === 'unknown') lines.push('It is more than the graphics card holds. System memory was not read, so whether the rest fits there is not known.');
   return { level, label: FIT_LABEL[level], need, kv, perToken, rough: !perToken, lines, tooltip: lines.join('\n') };
+}
+
+/**
+ * The context Fit to this PC suggests for a model and where it would run, or the reason there
+ * is no suggestion (with `level: 'no'` when it cannot run at all). Budgets leave headroom on
+ * the whole card and system memory. `snapshot` is { hardware: { gpu: { bytes }, ramBytes },
+ * gameEnabled }.
+ */
+export function suggestFit(model, detail, snapshot) {
+  if (model.remote) return { reason: 'This Ollama connection cannot measure the other computer’s graphics card or system memory.' };
+  if (!detail) return { reason: 'Model metadata from Ollama is unavailable.' };
+  if (detail.capabilities?.includes('embedding') && !detail.capabilities.includes('completion')) {
+    return { reason: 'This is an embedding model. Chat context and effort do not apply.' };
+  }
+  const { gpu, ramBytes } = snapshot?.hardware ?? {};
+  if (!whole(gpu?.bytes) || !whole(ramBytes)) return { reason: 'A current graphics-memory and system-memory reading is needed for a fit.' };
+  const shape = detail.shape;
+  if (!whole(model.sizeBytes) || !whole(detail.maxContext) || !whole(shape?.layers) || !whole(shape?.kvHeads)) {
+    return { reason: 'Ollama did not report enough size, context or attention metadata for an estimate.' };
+  }
+  if (!headWidths(shape)) {
+    return { reason: 'Ollama’s attention metadata lacks a key or value width, and it cannot be worked out from the embedding length and head count.' };
+  }
+  // f16 is what Ollama uses unless told otherwise, and nothing it reports says whether a
+  // model and backend took Q8_0. The Q8_0 size is therefore only ever a conditional estimate.
+  const rate = kvBytesPerToken(shape);
+  if (!whole(rate)) return { reason: 'The reported attention dimensions are outside the supported range.' };
+  const gpuBudget = Math.max(0, gpu.bytes - Math.max(WORKING_ALLOWANCE, gpu.bytes * 0.15));
+  const ramBudget = Math.max(0, ramBytes - Math.max(2 * GIB, ramBytes * 0.25));
+  const cap = Math.min(262_144, detail.maxContext);
+  const size = model.sizeBytes;
+  const room = (budget, limit, perToken) => {
+    const fit = Math.min(limit, Math.floor((budget - size) / perToken));
+    return fit === cap ? cap : 512 * Math.floor(fit / 512);
+  };
+  const choose = (budget, limit, spillLimit, perToken = rate) => {
+    const full = room(budget, limit, perToken);
+    if (full >= 512) return { context: full, placement: 'gpu', budget, rate: perToken };
+    const split = room(budget + ramBudget, Math.min(limit, spillLimit), perToken);
+    return split >= 512 ? { context: split, placement: 'ram', budget, rate: perToken } : null;
+  };
+  const fit = choose(gpuBudget, cap, OLLAMA_CONTEXT);
+  if (!fit) return { reason: 'Estimated: the model and a 512-token cache exceed the graphics and system memory budgets with headroom.', level: 'no' };
+  const gaming = snapshot.gameEnabled ? choose(Math.min(gpuBudget, gpu.bytes / 2), Math.floor(fit.context / 2), 2048) : null;
+  const q8Rate = kvBytesPerToken(shape, 'q8_0');
+  const q8 = whole(q8Rate) ? choose(gpuBudget, cap, OLLAMA_CONTEXT, q8Rate) : null;
+  return { ...fit, gaming, q8: q8?.context > fit.context ? q8 : null, cache: 'f16', size, gpuCount: gpu.count };
+}
+
+/** The verdict a suggestion carries: 'fits', 'spill', 'no', or null when there is none. */
+export function suggestedLevel(fit) {
+  if (fit?.context) return fit.placement === 'gpu' ? 'fits' : 'spill';
+  return fit?.level ?? null;
+}
+
+/**
+ * One fit verdict per model, the same words and colours in the model picker and in Fit to this
+ * PC (Polish C; HANDOFF "Polish C"):
+ *  1. When Fit to this PC can estimate the model (card, system memory and the model's shape
+ *     were read), the picker uses that verdict: the model file plus the suggested context,
+ *     against the same budgets. It counts for the applied fit, for any smaller context of the
+ *     owner's, and when no context is set. A model that cannot run at all stays "Won't fit".
+ *  2. Otherwise, with no estimate or with a larger context of the owner's own (their setting,
+ *     or one set in the model), the shared fitCheck judges the model file plus that context.
+ *
+ * `context` is contextFor()'s answer; `memory` and `hardware` are the same readings, as
+ * fitCheck and suggestFit take them. Answers as fitCheck does (null: nothing to compare).
+ */
+export function modelVerdict({ size, detail = null, context, memory, hardware }) {
+  const fit = suggestFit({ sizeBytes: size }, detail, { hardware });
+  const level = suggestedLevel(fit);
+  const covered = level && (!fit.context || context.assumed || context.tokens <= fit.context);
+  if (!covered) return fitCheck({ size, shape: detail?.shape ?? null, context, memory });
+  const count = (n) => n.toLocaleString('en-GB');
+  const lines = [`${FIT_LABEL[level]} (estimate by Fit to this PC)`];
+  if (fit.context) {
+    lines.push(`Model file ${gib(size)} + ${count(fit.context)} tokens of context ${gib(fit.rate * fit.context)}, against a ${gib(fit.budget)} graphics budget.`);
+    if (level === 'spill') lines.push('Part of it runs from system memory, much slower.');
+    lines.push(context.tokens === fit.context && !context.assumed
+      ? `Context: ${count(context.tokens)} tokens, ${context.source}.`
+      : `Suggested context: ${count(fit.context)} tokens. Replies use ${count(context.tokens)} (${context.source}) until you apply it in Models > Fit to this PC.`);
+  } else {
+    lines.push('The model file and the smallest context are more than the graphics card and system memory can take.');
+  }
+  return { level, label: FIT_LABEL[level], lines, tooltip: lines.join('\n') };
 }

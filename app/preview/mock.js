@@ -1025,8 +1025,8 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     const inventory = MODE !== 'offline' && !remoteOnly;
     return {
       hardware: {
-        processor: 'Sample processor', ramBytes: 32 * GiB,
-        gpu: { name: noGpu ? null : 'Sample GPU', count: noGpu ? 0 : 1, bytes: noGpu ? null : 12 * GiB,
+        processor: 'Sample processor', ramBytes: 31.9 * GiB, // the telemetry sample's figures
+        gpu: { name: noGpu ? null : 'Sample GPU', count: noGpu ? 0 : 1, bytes: noGpu ? null : 10 * GiB,
           state: noGpu ? 'absent' : 'ok', source: 'nvidia-smi' },
       },
       ramSource: 'Windows', version: inventory ? '0.12.3' : null, owner: inventory ? 'outside' : null,
