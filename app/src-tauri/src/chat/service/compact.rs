@@ -12,11 +12,52 @@ use crate::settings::service::Setup;
 use crate::skills::session::{SkillSession, Where, prepare_skills};
 use crate::uploads::service as upload_service;
 use observatory_chats::{Chat, Message, is_valid_message_id, new_message_id, now_iso};
-use observatory_ollama::{CancelToken, ChatEvent, ChatRequestInput, FinishReason, HistoryMessage};
+use observatory_ollama::{
+    CancelToken, ChatEvent, ChatRequestInput, ContextLimits, ContextSource, FinishReason,
+    HistoryMessage,
+};
 use serde_json::{Value, json};
 
 /// The longest draft the estimate measures (the message limit).
 const MAX_DRAFT_CHARS: usize = super::MAX_MESSAGE_CHARS;
+
+pub(super) fn compact_range(
+    chat: &Chat,
+    history: &[HistoryMessage],
+    active: &[Active],
+    limits: ContextLimits,
+    automatic: bool,
+) -> Option<(usize, usize)> {
+    let per_token = context::calibration(chat)
+        .chars_per_token
+        .min(context::DEFAULT_CHARS_PER_TOKEN);
+    let input_chars = (limits
+        .effective
+        .saturating_sub(summary_reserve(limits.effective) + 16) as f64
+        * per_token) as usize;
+    context::compact_range(
+        chat,
+        history,
+        active,
+        input_chars.saturating_sub(js_len(context::COMPACT_INSTRUCTIONS)),
+        automatic,
+    )
+}
+
+fn summary_reserve(effective: u64) -> u64 {
+    (effective / 8).clamp(16, 384)
+}
+
+pub(super) fn should_compact(setup: &Setup, limits: ContextLimits, needed: u64) -> bool {
+    let threshold = if limits.source == ContextSource::Default {
+        100
+    } else {
+        context::AUTO_COMPACT_PCT
+    };
+    !setup.destination().remote
+        && context::defaults_on(&setup.settings, context::AUTO_COMPACT_KEY)
+        && u128::from(needed) * 100 > u128::from(limits.effective) * u128::from(threshold)
+}
 
 impl ChatService {
     /// The context meter's numbers before sending (`chat_estimate`): the full next request
@@ -51,12 +92,6 @@ impl ChatService {
             None => Chat::parse(r#"{"id":"","title":"","messages":[]}"#)?,
         };
         // The draft and its files, as they would be sent next (files not yet sent only).
-        let mut compactable = chat
-            .messages()
-            .iter()
-            .filter(|m| m.role() == "assistant")
-            .count()
-            >= 3;
         let files = upload_service::resolve_new(&self.uploads, attachments).unwrap_or_default();
         let images = files.iter().filter(|f| f.kind() == "image").count();
         let draft_file_chars: usize = files
@@ -80,11 +115,8 @@ impl ChatService {
             spans,
             ..
         } = self.prepare(&chat, &setup, &mut skills, false);
-        compactable &= !setup.destination().remote
-            && context::compact_range(&chat, &history, &active, usize::MAX, false).is_some();
-        let auto_compact = !setup.destination().remote
-            && context::defaults_on(&setup.settings, context::AUTO_COMPACT_KEY)
-            && context::compact_range(&chat, &history, &active, usize::MAX, true).is_some();
+        let compactable = !setup.destination().remote
+            && compact_range(&chat, &history, &active, limits, false).is_some();
         let request = build_request(
             self.provider.as_ref(),
             &setup,
@@ -115,6 +147,10 @@ impl ChatService {
             limits,
             self.policy,
         );
+        let needed =
+            estimate["tokens"].as_u64().unwrap_or(0) + estimate["reserve"].as_u64().unwrap_or(0);
+        let auto_compact = should_compact(&setup, limits, needed)
+            && compact_range(&chat, &history, &active, limits, true).is_some();
         let excluded: usize = active.iter().map(|a| a.last - a.first + 1).sum();
         let last_reply = chat
             .messages()
@@ -175,8 +211,8 @@ impl ChatService {
         model: &str,
     ) -> Result<Value, String> {
         check_chat_id(chat_id)?;
-        let (setup, limits) = self.resolve_model(model)?;
         let guard = self.claim(chat_id)?;
+        let (setup, limits) = self.resolve_model_cancellable(model, &guard.cancel)?;
         let chat = self
             .store
             .get(chat_id)
@@ -220,7 +256,7 @@ impl ChatService {
             .sum();
         let mut options = setup.options.clone();
         let instructions = if compact {
-            options.insert("num_predict".into(), json!((effective / 8).clamp(16, 384)));
+            options.insert("num_predict".into(), json!(summary_reserve(effective)));
             context::COMPACT_INSTRUCTIONS
         } else {
             context::SUMMARY_INSTRUCTIONS
@@ -338,11 +374,11 @@ impl ChatService {
     /// Compact with the chat's selected local model and save the derived context atomically.
     pub fn compact_now(&self, chat_id: &str, model: &str) -> Result<Value, String> {
         check_chat_id(chat_id)?;
-        let (setup, limits) = self.resolve_model(model)?;
+        let guard = self.claim(chat_id)?;
+        let (setup, limits) = self.resolve_model_cancellable(model, &guard.cancel)?;
         if setup.destination().remote {
             return Err("Compact now requires Ollama on this computer.".into());
         }
-        let guard = self.claim(chat_id)?;
         let chat = self
             .store
             .get(chat_id)
@@ -353,8 +389,10 @@ impl ChatService {
         if self.game.status().active() {
             return Err("Game mode is active. Try compacting again when it ends.".into());
         }
+        let range = compact_range(&chat, &history, &context::active(&chat), limits, false)
+            .ok_or("No older complete turns fit a compaction request.")?;
         let (chat, _) =
-            self.compact_older(&chat, &history, &setup, limits, &guard.cancel, false)?;
+            self.compact_older(&chat, &history, &setup, limits, &guard.cancel, range, false)?;
         Ok(summaries_reply(&chat))
     }
 
@@ -366,6 +404,7 @@ impl ChatService {
         setup: &Setup,
         limits: observatory_ollama::ContextLimits,
         cancel: &CancelToken,
+        (first, last): (usize, usize),
         automatic: bool,
     ) -> Result<(Chat, Value), String> {
         if let Some(reason) = chat.read_only_reason() {
@@ -376,16 +415,6 @@ impl ChatService {
                 "Compact now and automatic compaction require Ollama on this computer.".into(),
             );
         }
-        let active = context::active(chat);
-        let per_token = context::calibration(chat)
-            .chars_per_token
-            .min(context::DEFAULT_CHARS_PER_TOKEN);
-        let reply_room = (limits.effective / 8).clamp(16, 384);
-        let input_chars = ((limits.effective.saturating_sub(reply_room + 16) as f64 * per_token)
-            as usize)
-            .saturating_sub(js_len(context::COMPACT_INSTRUCTIONS));
-        let (first, last) = context::compact_range(chat, history, &active, input_chars, automatic)
-            .ok_or("No older complete turns fit a compaction request.")?;
         let usage = self.write_summary(
             setup,
             cancel,
@@ -461,6 +490,7 @@ impl ChatService {
                     &created_at,
                     Some(&compaction),
                 );
+                c.remove(context::FAILED_COMPACTION);
                 stored = true;
                 true
             })

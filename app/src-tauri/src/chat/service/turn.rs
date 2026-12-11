@@ -156,6 +156,7 @@ impl ChatService {
             context_message: None,
             context_note: None,
             compaction_note: None,
+            failed_compaction: None,
             workspace_folders: Vec::new(),
         };
         // Built up front so a refused request fails before streaming.
@@ -243,8 +244,6 @@ impl ChatService {
                  exact contents. {}",
                 agent::data(&text)
             );
-            run.base_chars += js_len(&message);
-            run.skills.set_prompt_chars(run.base_chars);
             prompt.record["sentChars"] = json!(js_len(&message));
             prompt.record["message"] = json!(message);
             run.context_message = Some(message);
@@ -252,6 +251,18 @@ impl ChatService {
         run.record.workspace_context = Some(prompt.record);
         run.context_note = prompt.chat_note;
         run.workspace_folders = folders;
+    }
+
+    fn remove_revoked_context(&self, run: &mut TurnRun, body: &mut Value) -> bool {
+        if run.context_message.is_none()
+            || self.context_folders(&run.chat_id, &run.workspace_folders) == run.workspace_folders
+        {
+            return false;
+        }
+        if let Some(message) = run.context_message.take() {
+            request_body::remove_workspace_context(body, &message);
+        }
+        true
     }
 
     /// Rebudget the first request around the shorter history, preserving a bound slash skill
@@ -273,7 +284,7 @@ impl ChatService {
             let prepared =
                 self.prepare_history(chat, &run.setup, &mut skills, &run.history, &run.summaries);
             run.system_prompt = prepared.0;
-            run.base_chars = prepared.2 + run.context_message.as_deref().map_or(0, js_len);
+            run.base_chars = prepared.2;
             run.record.system_text = run.system_prompt.clone();
             run.record.system_parts = prepared.1;
             run.record.system_note = skills.trimmed().map(str::to_owned);
@@ -289,6 +300,7 @@ impl ChatService {
         {
             self.add_workspace_context(run, cancel);
         }
+        // Like the initial request, choose the tools from the stable prefix before workspace context.
         run.skills.set_prompt_chars(run.base_chars);
         run.record.summaries = active.iter().map(Active::to_json).collect();
         run.record.messages = request_record::describe_messages(
@@ -461,31 +473,30 @@ impl ChatService {
                 // The first request was built before the context existed (no tool messages yet).
                 request_body::insert_workspace_context(&mut current, 0, message);
             }
-            if run.context_message.is_some()
-                && self.context_folders(&run.chat_id, &run.workspace_folders)
-                    != run.workspace_folders
-            {
-                // A read grant was revoked mid-reply: later requests leave the context out.
-                if let Some(message) = run.context_message.take() {
-                    request_body::remove_workspace_context(&mut current, &message);
-                }
-                context_removed = true;
-            }
+            context_removed |= self.remove_revoked_context(&mut run, &mut current);
             if round_no == 0 {
                 let mut estimate =
                     self.estimate_of(&chat, &run.history, &current, &active, &run.setup, limits);
                 let needed = estimate["tokens"].as_u64().unwrap_or(0)
                     + estimate["reserve"].as_u64().unwrap_or(0);
-                if !run.setup.destination().remote
-                    && context::defaults_on(&run.setup.settings, context::AUTO_COMPACT_KEY)
-                    && u128::from(needed) * 100
-                        > u128::from(limits.effective) * u128::from(context::AUTO_COMPACT_PCT)
-                    && context::compact_range(&chat, &run.history, &active, usize::MAX, true)
-                        .is_some()
+                let auto_compact = super::compact::should_compact(&run.setup, limits, needed);
+                let summary_history = (auto_compact && run.setup.details.vision)
+                    .then(|| crate::uploads::service::expand_history(&self.uploads, &chat, false));
+                let summary_history = summary_history.as_deref().unwrap_or(&run.history);
+                if auto_compact
+                    && let Some(range) =
+                        super::compact::compact_range(&chat, summary_history, &active, limits, true)
                 {
                     sink(json!({"type": "compacting"}));
-                    match self.compact_older(&chat, &run.history, &run.setup, limits, &cancel, true)
-                    {
+                    match self.compact_older(
+                        &chat,
+                        summary_history,
+                        &run.setup,
+                        limits,
+                        &cancel,
+                        range,
+                        true,
+                    ) {
                         Ok((updated, compaction)) => {
                             chat = updated;
                             active = context::active(&chat);
@@ -534,6 +545,8 @@ impl ChatService {
                             );
                         }
                         Err(problem) if !cancel.is_cancelled() => {
+                            run.failed_compaction =
+                                Some(context::failed_range(&chat, range.0, range.1));
                             let note = format!("Automatic compaction was skipped. {problem}");
                             sink(json!({"type": "compaction", "note": note}));
                             run.compaction_note = Some(note);
@@ -546,13 +559,7 @@ impl ChatService {
                         break;
                     }
                     // Read approval may have changed while the summary was running.
-                    if run.context_message.is_some()
-                        && self.context_folders(&run.chat_id, &run.workspace_folders)
-                            != run.workspace_folders
-                    {
-                        if let Some(message) = run.context_message.take() {
-                            request_body::remove_workspace_context(&mut current, &message);
-                        }
+                    if self.remove_revoked_context(&mut run, &mut current) {
                         context_removed = true;
                         estimate = self.estimate_of(
                             &chat,
@@ -604,9 +611,17 @@ impl ChatService {
                 ..Round::default()
             };
             let mut calls: Vec<(String, Value)> = Vec::new();
+            let mut workspace_attempts = Vec::new();
             energy.begin();
-            let outcome =
-                client.stream_chat(&current, &cancel, &self.config, &mut |event| match event {
+            let outcome = client.stream_chat_attempts(
+                &cancel,
+                &self.config,
+                || {
+                    context_removed |= self.remove_revoked_context(&mut run, &mut current);
+                    workspace_attempts.push(run.context_message.is_some());
+                    serde_json::to_vec(&current).expect("JSON values always serialise")
+                },
+                |event| match event {
                     // One turn for the page, however many requests it takes.
                     ChatEvent::TurnStarted if round_no > 0 => {}
                     ChatEvent::TurnFinished { .. } => {}
@@ -629,7 +644,49 @@ impl ChatService {
                         }
                         sink(serde_json::to_value(&event).unwrap_or(Value::Null));
                     }
-                });
+                },
+            );
+            if run.record.workspace_context.is_some() {
+                round.workspace_context_attempts = outcome
+                    .sent_attempts
+                    .iter()
+                    .map(|&attempt| (attempt, workspace_attempts[attempt as usize - 1]))
+                    .collect();
+            }
+            // The round describes the last body that reached the transport. Keep earlier
+            // attempts' inclusion separately when a retry sent a redacted body.
+            let last_included = round
+                .workspace_context_attempts
+                .last()
+                .is_some_and(|&(_, included)| included);
+            if context_removed && !last_included {
+                round.workspace_context_removed = true;
+                if round_no > 0 {
+                    round.stable_prefix = Some(false);
+                }
+                round.token_breakdown = Some(
+                    context::measure(&current, attachment_chars, 0).token_breakdown(
+                        &current,
+                        0,
+                        skill_system_chars,
+                        per_token,
+                    ),
+                );
+                if round_no == 0 {
+                    let estimate = self.estimate_of(
+                        &chat,
+                        &run.history,
+                        &current,
+                        &active,
+                        &run.setup,
+                        limits,
+                    );
+                    run.estimated_tokens = estimate["tokens"].as_u64();
+                    run.record.estimate = Some(estimate);
+                }
+            }
+            run.skills
+                .set_prompt_chars(run.prompt_chars() + chars_of_extra(&extra));
             self.log_turn(
                 &run.chat_id,
                 &run.setup.details.name,
@@ -1521,7 +1578,7 @@ impl ChatService {
             }
             // Tool results count against the skills budget for any further load.
             run.skills
-                .set_prompt_chars(run.base_chars + chars_of_extra(&extra));
+                .set_prompt_chars(run.prompt_chars() + chars_of_extra(&extra));
             // At the limits, or if it only asked for tools it wasn't offered: one last answer,
             // no tools.
             // S2b: file tools are offered again only while the chat's profile still grants
@@ -1573,6 +1630,22 @@ impl ChatService {
             .unwrap_or(Value::Null),
         );
         run.record.total_ms = millis(started);
+        if let Some(record) = &mut run.record.workspace_context
+            && record.get("message").is_some()
+            && !run.record.rounds.iter().any(|round| {
+                round
+                    .workspace_context_attempts
+                    .iter()
+                    .any(|&(_, included)| included)
+            })
+        {
+            let note = if context_removed {
+                "Workspace context was omitted after Read access was revoked."
+            } else {
+                "Workspace context was not sent."
+            };
+            *record = json!({"budget": record["budget"], "note": note});
+        }
         let watt_hours = energy.finish();
         let rate = crate::settings::service::energy_cost(&run.setup.settings);
         run.record.energy = Some(json!({
@@ -1689,7 +1762,11 @@ impl ChatService {
         // The compact record (S1a): "What was sent" rebuilds the message list on demand.
         message.set("request", JsonValue::from(run.record.to_stored_value()));
         let to_save = message.clone();
+        let failed_compaction = run.failed_compaction;
         let saved = self.store.update(&run.chat_id, move |c| {
+            if let Some(range) = &failed_compaction {
+                c.set(context::FAILED_COMPACTION, JsonValue::from(range.clone()));
+            }
             c.messages_mut().push(to_save);
             c.set_model(&details.name);
             true
@@ -2049,7 +2126,14 @@ pub(super) struct TurnRun {
     /// too large to map in full), at most once per chat for each reason.
     pub(super) context_note: Option<String>,
     compaction_note: Option<String>,
+    failed_compaction: Option<Value>,
     pub(super) workspace_folders: Vec<String>,
+}
+
+impl TurnRun {
+    fn prompt_chars(&self) -> usize {
+        self.base_chars + self.context_message.as_deref().map_or(0, js_len)
+    }
 }
 
 impl ChatService {

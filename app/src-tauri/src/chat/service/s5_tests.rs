@@ -468,7 +468,9 @@ fn a_summary_round_trip_never_touches_the_original_messages() {
     let summary_body = fake.chat_bodies().pop().unwrap();
     assert_eq!(summary_body["messages"][0]["content"], SUMMARY_INSTRUCTIONS);
     let transcript = summary_body["messages"][1]["content"].as_str().unwrap();
-    assert!(transcript.contains("User: ALPHA question") && !transcript.contains("BETA"));
+    let first: Value = serde_json::from_str(transcript.lines().next().unwrap()).unwrap();
+    assert_eq!(first["user_message"], "ALPHA question");
+    assert!(!transcript.contains("BETA"));
     assert!(
         svc.store()
             .get(chat.id())
@@ -714,6 +716,7 @@ fn developer_token_audit_by_effort() {
         )
         .unwrap();
         let sizes = crate::chat::context::measure(&request, 0, 0);
+        assert!(prompt.contains("Each change may need approval."));
         println!(
             "{}: instructions {} chars, tools {} chars",
             effort.id(),
@@ -798,7 +801,7 @@ fn an_empty_automatic_summary_leaves_the_original_prompt_and_reports_the_skip() 
         vec![
             user(&oldest),
             reply("First answer"),
-            user("Two"),
+            user(&"Two details. ".repeat(800)),
             reply("Second answer"),
             user("Three"),
             reply("Third answer"),
@@ -835,4 +838,210 @@ fn an_empty_automatic_summary_leaves_the_original_prompt_and_reports_the_skip() 
             .get("summaries")
             .is_none()
     );
+    let estimate = svc
+        .estimate(Some(chat.id()), "qwen3:8b", "Again", &[])
+        .unwrap();
+    assert_eq!(estimate["canAutoCompact"], false);
+    assert_eq!(estimate["canCompact"], true);
+    let (sink, rx) = channel();
+    svc.send(Some(chat.id()), "Again", "qwen3:8b", sink)
+        .unwrap();
+    let events = until_saved(&rx);
+    assert!(!types(&events).contains(&"compacting"));
+    assert!(!types(&events).contains(&"compaction"));
+    assert_eq!(fake.chat_bodies().len(), 3);
+
+    svc.store()
+        .update(chat.id(), |c| {
+            c.messages_mut()[2] = user("Shorter second question");
+            true
+        })
+        .unwrap();
+    let (sink, rx) = channel();
+    svc.send(
+        Some(chat.id()),
+        &"Added details. ".repeat(320),
+        "qwen3:8b",
+        sink,
+    )
+    .unwrap();
+    assert!(types(&until_saved(&rx)).contains(&"compacting"));
+    assert_eq!(fake.chat_bodies().len(), 5);
+}
+
+#[test]
+fn over_limit_estimate_keeps_the_send_override_when_the_oldest_turn_cannot_fit() {
+    let fake = context_fake(8192);
+    let dir = TempDir::new();
+    let svc = service_with(fake.addr, &dir, 1);
+    let huge = "Large old turn. ".repeat(2500);
+    let chat = seeded(
+        &svc,
+        vec![
+            user(&huge),
+            reply("One"),
+            user("Two"),
+            reply("Two"),
+            user("Three"),
+            reply("Three"),
+        ],
+    );
+    let estimate = svc
+        .estimate(Some(chat.id()), "qwen3:8b", "Next", &[])
+        .unwrap();
+    assert_eq!(estimate["estimate"]["level"], "over");
+    assert_eq!(estimate["canAutoCompact"], false);
+    assert_eq!(estimate["canCompact"], false);
+    let (sink, rx) = channel();
+    svc.send(Some(chat.id()), "Next", "qwen3:8b", sink).unwrap();
+    let events = until_saved(&rx);
+    assert!(!types(&events).contains(&"compacting"));
+    assert_eq!(
+        events.last().unwrap()["message"]["errorKind"],
+        "context_overflow"
+    );
+    assert_eq!(fake.chat_bodies().len(), 1);
+    assert_eq!(fake.chat_bodies()[0]["truncate"], false);
+}
+
+#[test]
+fn compact_now_can_be_stopped_while_ollama_is_looking_up_the_model() {
+    let (show_tx, show_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let release_rx = std::sync::Mutex::new(release_rx);
+    let fake = FakeOllama::start(move |req, s| {
+        assert_eq!(req.path, "/api/show");
+        show_tx.send(()).unwrap();
+        if release_rx
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .is_ok()
+        {
+            json_reply(s, 200, &show_reply(false));
+        }
+    });
+    let dir = TempDir::new();
+    let svc = service_with(fake.addr, &dir, 1);
+    let chat = seeded(
+        &svc,
+        vec![
+            user(&"Old text. ".repeat(20)),
+            reply("One"),
+            user("Two"),
+            reply("Two"),
+            user("Three"),
+            reply("Three"),
+        ],
+    );
+    let result = std::thread::spawn({
+        let svc = Arc::clone(&svc);
+        let id = chat.id().to_owned();
+        move || svc.compact_now(&id, "qwen3:8b")
+    });
+    show_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let stopped = svc.stop(chat.id());
+    assert!(stopped);
+    assert!(result.join().unwrap().is_err());
+    release_tx.send(()).unwrap();
+    assert!(!svc.stop(chat.id()));
+    assert!(fake.chat_bodies().is_empty());
+    assert!(
+        svc.store()
+            .get(chat.id())
+            .unwrap()
+            .unwrap()
+            .get("summaries")
+            .is_none()
+    );
+}
+
+#[test]
+fn failed_and_cancelled_empty_replies_do_not_displace_complete_recent_turns() {
+    let fake = context_fake(8192);
+    let dir = TempDir::new();
+    let svc = service_with(fake.addr, &dir, 1);
+    let chat = seeded(
+        &svc,
+        vec![
+            user(&"Old context. ".repeat(30)),
+            reply("One"),
+            user("Two"),
+            reply("Two"),
+            user("Three"),
+            reply("Three"),
+            user("Failure"),
+            Message::assistant(AssistantReply {
+                id: new_message_id(),
+                error: Some("Failed".into()),
+                ..AssistantReply::default()
+            }),
+            user("Cancelled"),
+            Message::assistant(AssistantReply {
+                id: new_message_id(),
+                stopped: true,
+                ..AssistantReply::default()
+            }),
+        ],
+    );
+    let result = svc.compact_now(chat.id(), "qwen3:8b").unwrap();
+    assert_eq!(result["active"][0]["firstId"], chat.messages()[0].id());
+    assert_eq!(result["active"][0]["lastId"], chat.messages()[1].id());
+}
+
+#[test]
+fn automatic_compaction_waits_for_overflow_when_the_context_limit_is_assumed() {
+    let loaded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let report_loaded = Arc::clone(&loaded);
+    let fake = FakeOllama::start(move |req, s| match req.path.as_str() {
+        "/api/show" => {
+            let mut details = show_reply(false);
+            details.as_object_mut().unwrap().remove("parameters");
+            json_reply(s, 200, &details);
+        }
+        "/api/ps" if report_loaded.load(Ordering::SeqCst) => json_reply(
+            s,
+            200,
+            &json!({
+                "models": [{"name": "qwen3:8b", "context_length": 4096}],
+            }),
+        ),
+        "/api/ps" => json_reply(s, 200, &json!({"models": []})),
+        "/api/chat" => streamed(s, &req.body, "Done."),
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    });
+    let dir = TempDir::new();
+    let svc = service_with(fake.addr, &dir, 1);
+    let chat = seeded(
+        &svc,
+        vec![
+            user(&"Earlier context. ".repeat(560)),
+            reply("One"),
+            user("Two"),
+            reply("Two"),
+            user("Three"),
+            reply("Three"),
+        ],
+    );
+    let estimate = svc
+        .estimate(Some(chat.id()), "qwen3:8b", "Next", &[])
+        .unwrap();
+    assert_eq!(estimate["estimate"]["source"], "default");
+    assert_eq!(estimate["canCompact"], true);
+    assert_eq!(estimate["canAutoCompact"], false);
+    let (sink, rx) = channel();
+    svc.send(Some(chat.id()), "Next", "qwen3:8b", sink).unwrap();
+    let events = until_saved(&rx);
+    assert!(!types(&events).contains(&"compacting"));
+    assert_eq!(
+        events.last().unwrap()["message"]["request"]["estimate"]["source"],
+        "default"
+    );
+    loaded.store(true, Ordering::SeqCst);
+    let estimate = svc
+        .estimate(Some(chat.id()), "qwen3:8b", "Next", &[])
+        .unwrap();
+    assert_eq!(estimate["estimate"]["source"], "loaded");
+    assert_eq!(estimate["estimate"]["effective"], 4096);
+    assert_eq!(estimate["canAutoCompact"], true);
 }

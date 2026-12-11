@@ -63,6 +63,7 @@ pub struct Round {
     pub approved_peer_ip: Option<std::net::IpAddr>,
     pub stable_prefix: Option<bool>,
     pub workspace_context_removed: bool,
+    pub workspace_context_attempts: Vec<(u32, bool)>,
     pub token_breakdown: Option<Value>,
 }
 
@@ -115,6 +116,14 @@ impl Round {
         }
         if self.workspace_context_removed {
             v["workspaceContextRemoved"] = json!(true);
+        }
+        if !self.workspace_context_attempts.is_empty() {
+            v["workspaceContextAttempts"] = json!(
+                self.workspace_context_attempts
+                    .iter()
+                    .map(|(attempt, included)| json!({"attempt": attempt, "included": included}))
+                    .collect::<Vec<_>>()
+            );
         }
         if let (Some(think), Some(o)) = (self.think, v.as_object_mut()) {
             o.insert("think".into(), Value::Bool(think));

@@ -291,7 +291,7 @@ pub fn developer_lines(setup: &Setup) -> String {
         ));
         lines.push(
             "Read files and their tests before changing them. Use edit_file with just enough exact \
-             old_text to match once and write_file for new files. Respect approvals and never repeat a refused change."
+             old_text to match once and write_file for new files. Each change may need approval. Never repeat a refused change."
                 .to_owned(),
         );
         lines.push(
