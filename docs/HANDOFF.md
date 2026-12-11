@@ -32,6 +32,45 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 ## Current status
 
+**Polish D: a Coding chat in 0.5.1 (2026-12-12, branch `polish-d`, not merged).**
+
+- **A reply reads in the order it happened.** Each stored lookup and skill record carries
+  `textAt`, how many UTF-16 characters of the reply had been written when the step happened
+  (`place_in_text` in `chat/service/turn.rs`; `stream.js` does the same while the reply runs).
+  `js/chat/timelinefmt.js` cuts the reply into text and step blocks; steps with only blank text
+  between them stay one group, and each group keeps its "N tool steps" count. Replies saved
+  before this have no `textAt` and are drawn as before (steps, then text).
+- **Step chips keep their height.** `.tool-chips` no longer stretches its children, and the
+  approval card sits under the chip row instead of inside it. The latter also stops the Focus
+  transcript setting from hiding the card.
+- **Approval wording by kind** (change, command, lookup) in the paused status, the screen
+  reader announcement and the "no longer waiting" line (`askKind`, `askTitle`, `pausedText` in
+  `js/chat/askfmt.js`).
+- **Approval bar** above the message box (`js/chat/askbar.js`): what is waiting, the countdown,
+  Show details, Deny and Allow (the card's first choice). The card stays as the record and
+  keeps the wider choices. Both answer through `js/chat/askstate.js`, so one answer acts once.
+  Nothing is focused or key-bound on its own, a new bar ignores clicks for 400 ms, and a held
+  key does not repeat. Permission rules, Bypass and the never-allowed list are unchanged.
+- **Chats continued from a summary** are titled "<original title> (continued)". `chat_send`
+  takes `continuedFrom` for such a chat, and no title is ever taken from the summary block
+  (`chat/service/checks.rs`). Existing titles are not renamed.
+- **Unverified checks are said plainly** (`js/chat/verifyfmt.js`): "Not verified yet: cargo
+  check hasn't run" while it waits, and under a finished reply "Not verified: cargo check
+  didn't run / failed / didn't finish", with "Run ended" in place of "Run complete".
+- **For stage 5e (the completion gate)**, found here and not changed:
+  1. The model's own text is not sent back with its tool calls in later rounds (`turn.rs` sends
+     `"content": ""`).
+  2. At Medium effort the scheduled check runs after the model tries to finish, so in Manual
+     mode its approval appears after the "done" text.
+  3. A run that changed files and attempted no check is not flagged.
+  4. A command refused because the command budget is used up leaves no step record, so the
+     reply cannot show it.
+  5. Nothing compares the code with its dependencies (the owner's chat wrote egui code and
+     added ratatui).
+- **NOT TESTED:** the real app window, a real Ollama and model, a real screen reader, Focus
+  transcript by eye, and the Linux build. Screens, clicks and keys were checked headlessly in
+  the preview bundle with mock data.
+
 **Polish C: second round of 0.5.0 feedback (2026-12-11, branch `polish-c`, not merged).**
 
 - **"Import from LOCAL" is removed. Do not restore it.** LOCAL was the owner's earlier app; the
