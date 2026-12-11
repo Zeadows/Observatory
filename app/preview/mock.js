@@ -258,6 +258,7 @@
             finish: 'completed' },
         ],
         totalMs: 4320,
+        gpuEnergy: { wattHours: 0.24, cost: null },
       },
     };
   };

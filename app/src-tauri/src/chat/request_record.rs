@@ -383,6 +383,7 @@ pub struct RequestRecord {
     pub history: Option<HistoryRef>,
     pub rounds: Vec<Round>,
     pub total_ms: u64,
+    pub energy: Option<Value>,
     pub context_limit: Option<u64>,
     /// Whether the model could see images (decides how image attachments were sent).
     pub vision: bool,
@@ -416,6 +417,9 @@ impl RequestRecord {
         }
         if let Some(agent) = &self.agent {
             v["agent"] = agent.clone();
+        }
+        if let Some(energy) = &self.energy {
+            v["gpuEnergy"] = energy.clone();
         }
         if !self.commands.is_empty() {
             v["commands"] = json!(self.commands);

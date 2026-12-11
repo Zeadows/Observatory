@@ -352,6 +352,13 @@ fn setup_value(value: &Value) -> Result<JsonValue, String> {
     Ok(JsonValue::Object(out))
 }
 
+pub(crate) fn energy_cost(settings: &Settings) -> Option<f64> {
+    settings
+        .get("energyCostPerKwh")
+        .and_then(JsonValue::as_f64)
+        .filter(|value| (0.0..=10000.0).contains(value))
+}
+
 fn public(settings: &Settings) -> Value {
     public_with_refused(settings)
 }
@@ -426,6 +433,7 @@ pub(crate) fn public_with_refused(settings: &Settings) -> Value {
             EDIT_APPROVAL_KEY.to_owned(),
             Value::from(EditApproval::from_settings(settings).id()),
         );
+        o.insert("energyCostPerKwh".into(), json!(energy_cost(settings)));
         use crate::dev::commands;
         o.insert(commands::LIMITS.into(), commands::settings_limits(settings));
         o.insert(commands::RULES.into(), json!(commands::rules(settings)));
@@ -622,9 +630,16 @@ impl SettingsService {
                 UPDATES,
                 // S12b: the custom theme, custom CSS, saved themes and profiles.
                 APPEARANCE,
+                "energyCostPerKwh",
             ],
         )?;
         let mut changes: Vec<(&str, JsonValue)> = Vec::new();
+        if let Some(rate) = body.get("energyCostPerKwh") {
+            if !rate.is_null() {
+                number(rate, "Electricity price per kWh", 0.0, 10000.0, false)?;
+            }
+            changes.push(("energyCostPerKwh", rate.clone().into()));
+        }
         for (key, allowed) in [
             (
                 crate::dev::effort::DEFAULT_KEY,

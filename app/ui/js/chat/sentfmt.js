@@ -182,6 +182,13 @@ export function summaryRows(req) {
   const rounds = Array.isArray(req.rounds) ? req.rounds.length : 0;
   rows.push(['Requests', rounds === 1 ? '1 (no tools used)' : `${fmt(rounds)} (tools were used in between)`]);
   if (typeof req.totalMs === 'number') rows.push(['Total time', msText(req.totalMs)]);
+  if (req.gpuEnergy) {
+    const { wattHours, cost } = req.gpuEnergy;
+    rows.push(['GPU energy estimate', Number.isFinite(wattHours)
+      ? wattHours.toLocaleString(undefined, { maximumSignificantDigits: 3 }) + ' Wh (whole GPU)'
+      : 'Not available']);
+    if (Number.isFinite(cost)) rows.push(['Estimated electricity cost', cost.toLocaleString(undefined, { maximumSignificantDigits: 3 }) + ' at your saved rate']);
+  }
   rows.push(...toolUseRows(req.tools));
   return rows;
 }

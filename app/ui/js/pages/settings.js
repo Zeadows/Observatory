@@ -20,6 +20,7 @@ import { button, card, row, toggle, note, showNote, resetButton } from '../setti
 import { $, el, setText, setHidden } from '../dom.js';
 import { pathButtons, openFolder } from '../settings/paths.js';
 import { buildDevTab } from '../settings/devtab.js';
+import { resetLine } from '../settings/resetrow.js';
 import { buildUiTab } from '../settings/uitab.js';
 import { buildAppearanceTab } from '../settings/appearancetab.js';
 import { buildProfilesTab } from '../settings/profilestab.js';
@@ -187,6 +188,41 @@ export function startSettings(settings, {
   const openSkills = button('Open Skills in Library');
   openSkills.addEventListener('click', () => navigate('library', () => document.querySelector('#library-skills-title')?.focus()));
   skillsLink.append(openSkills);
+
+  const monitorPrefs = card(general, 'Monitor');
+  const energyRow = row(monitorPrefs, 'Electricity price per kWh',
+    'Optional. Enter the rate in your local currency to estimate the cost of GPU energy used during a reply.');
+  const energyRate = el('input', 'set-number num');
+  energyRate.type = 'number';
+  energyRate.min = '0';
+  energyRate.max = '10000';
+  energyRate.step = 'any';
+  energyRate.placeholder = 'Off';
+  energyRate.setAttribute('aria-label', 'Electricity price per kWh');
+  energyRow.control.append(energyRate);
+  async function saveEnergyRate(value) {
+    energyRate.disabled = true;
+    try {
+      await settings.save({ energyCostPerKwh: value });
+    } catch (err) {
+      toast(errorText(err), { kind: 'error' });
+    } finally {
+      syncEnergyRate(current());
+    }
+  }
+  const energyReset = resetLine('electricity price', 'Off', () => saveEnergyRate(null));
+  energyRow.text.append(energyReset.el);
+  function syncEnergyRate(s) {
+    const rate = s?.energyCostPerKwh;
+    const valid = Number.isFinite(rate) && rate >= 0 && rate <= 10000;
+    if (document.activeElement !== energyRate) energyRate.value = valid ? String(rate) : '';
+    energyRate.disabled = !s;
+    energyReset.sync(!valid);
+  }
+  energyRate.addEventListener('change', () => {
+    if (!energyRate.reportValidity()) return;
+    saveEnergyRate(energyRate.value === '' ? null : energyRate.valueAsNumber);
+  });
   const ci = card(general, 'Custom instructions',
     'Sent to the model at the start of every chat as its system prompt. For example: "Answer in British English. Keep replies short."');
   const promptEl = el('textarea', 'set-textarea');
@@ -654,6 +690,7 @@ export function startSettings(settings, {
     promptEl.disabled = !s;
     syncPrompt();
     uiTab.sync();
+    syncEnergyRate(s);
     appearanceTab?.sync();
     profilesTab.sync();
     localAiCard?.sync();

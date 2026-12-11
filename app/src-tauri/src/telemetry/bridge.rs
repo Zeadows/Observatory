@@ -163,6 +163,10 @@ impl TelemetryBridge {
         })
     }
 
+    pub fn gpu_reader(&self) -> GpuReader {
+        self.gpu_reader.clone()
+    }
+
     fn parts(&self) -> std::sync::MutexGuard<'_, Option<Parts>> {
         self.parts.lock().unwrap_or_else(PoisonError::into_inner)
     }

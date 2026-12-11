@@ -250,6 +250,7 @@ pub struct ChatService {
     permissions: Arc<PermissionEngine>,
     /// H2: the model's file changes, kept so each can be undone (`<data>/checkpoints`).
     checkpoints: Arc<crate::dev::checkpoints::CheckpointStore>,
+    pub(crate) gpu: std::sync::OnceLock<observatory_core::gpu::GpuReader>,
 }
 
 impl ChatService {
@@ -308,6 +309,7 @@ impl ChatService {
             // No window, no confirmation: every raise is refused until the app gives the
             // service its native confirmer (`with_confirmer`, from main.rs via start-up).
             permissions: Arc::new(PermissionEngine::new(Arc::new(NoDialog))),
+            gpu: std::sync::OnceLock::new(),
             checkpoints: Arc::new(crate::dev::checkpoints::CheckpointStore::new(
                 paths.checkpoints.clone(),
             )),

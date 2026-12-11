@@ -185,6 +185,8 @@ impl ChatService {
     /// without tools, so it must answer. Then the reply is saved.
     fn run_turn(&self, mut run: TurnRun, guard: TurnGuard, mut sink: Sink) {
         let started = Instant::now();
+        let gpu = self.gpu.get();
+        let energy_start = gpu.and_then(|reader| reader.energy_point());
         let cancel = guard.cancel.clone();
         let mut content = String::new();
         let mut thinking = String::new();
@@ -1180,6 +1182,13 @@ impl ChatService {
             .unwrap_or(Value::Null),
         );
         run.record.total_ms = millis(started);
+        let watt_hours =
+            energy_start.and_then(|start| gpu?.energy_point()?.watt_hours_since(start));
+        let rate = crate::settings::service::energy_cost(&run.setup.settings);
+        run.record.energy = Some(json!({
+            "wattHours": watt_hours,
+            "cost": watt_hours.zip(rate).map(|(wh, per_kwh)| wh / 1000.0 * per_kwh),
+        }));
         run.record.extra = extra;
         // H1 (S6/D19 transparency): every correction sent, the repeats, and why lookups stopped.
         if let Some(Value::Object(o)) = run.record.tools.as_mut() {

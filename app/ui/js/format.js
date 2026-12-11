@@ -130,6 +130,8 @@ export function gpuView(gpu) {
     const starting = state === 'starting';
     return {
       available: false,
+      temperature: starting ? 'Waiting for a reading' : 'Not available',
+      power: starting ? 'Waiting for a reading' : 'Not available',
       gpuValue: starting ? 'Starting…' : 'Unavailable',
       gpuDetail: starting ? 'Looking for an NVIDIA GPU' : (gpu?.reason || 'No GPU readings'),
       vramValue: DASH,
@@ -139,14 +141,13 @@ export function gpuView(gpu) {
     };
   }
   const name = shortGpuName(gpu.name) ?? 'GPU';
-  const extras = [];
-  if (finite(gpu.temperature_c)) extras.push(`${Math.round(gpu.temperature_c)} °C`);
-  if (finite(gpu.power_watts)) extras.push(`${Math.round(gpu.power_watts)} W`);
   const others = gpu.count > 1 ? ` (1 of ${gpu.count})` : '';
   return {
     available: true,
     gpuValue: percentValue(gpu.utilization_percent),
-    gpuDetail: [name + others, ...extras].join(' · '),
+    gpuDetail: name + others,
+    temperature: finite(gpu.temperature_c) ? Math.round(gpu.temperature_c) + ' °C' : 'Not available',
+    power: finite(gpu.power_watts) ? Math.round(gpu.power_watts) + ' W' : 'Not available',
     vramValue: percentValue(vramPercent(gpu)),
     vramDetail: finite(gpu.memory_used_bytes) && finite(gpu.memory_total_bytes)
       ? `${gibValue(gpu.memory_used_bytes)} of ${gibValue(gpu.memory_total_bytes)} GiB`

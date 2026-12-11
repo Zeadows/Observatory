@@ -409,6 +409,7 @@ fn main() {
             if let Some(services) = started_up.services.take() {
                 match telemetry::bridge::TelemetryBridge::start(handle.clone()) {
                     Ok(bridge) => {
+                        let _ = services.chat.service().gpu.set(bridge.gpu_reader());
                         app.manage(bridge);
                     }
                     Err(e) => {
