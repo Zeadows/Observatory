@@ -1166,6 +1166,54 @@ fn stopping_a_reply_during_its_initial_game_pause_records_no_request_attempt() {
     assert!(fake.chat_bodies().is_empty());
 }
 
+/// Part 2b review: a reply queued while a game runs is sent with what holds when it goes out,
+/// not the "while gaming" size picked up when the owner pressed Send.
+#[test]
+fn a_reply_queued_during_game_mode_resolves_its_context_when_it_is_sent() {
+    // The size saved while the reply waits (None leaves it alone), and the size then sent.
+    for (edit, expected) in [(None, 8192), (Some(6144_u64), 6144)] {
+        let fake = ollama(false, happy_chat);
+        let dir = TempDir::new();
+        let svc = service(fake.addr, &dir);
+        svc.settings
+            .update(|settings| {
+                settings.per_model_mut().insert(
+                    "qwen3:8b",
+                    JsonValue::from(json!({
+                        "options": {"num_ctx": 8192},
+                        "pcFit": {"context": 8192, "gaming": 2048}
+                    })),
+                );
+            })
+            .unwrap();
+        svc.game.set_test_status(crate::game_mode::Status::Active);
+        let (sink, rx) = channel();
+        let start = svc.send(None, "After the game", "qwen3:8b", sink).unwrap();
+        until_type(&rx, "game_pause");
+        assert!(fake.chat_bodies().is_empty());
+        if let Some(n) = edit {
+            svc.settings
+                .update(|settings| {
+                    settings.per_model_mut().insert(
+                        "qwen3:8b",
+                        JsonValue::from(json!({"options": {"num_ctx": n}})),
+                    );
+                })
+                .unwrap();
+        }
+        svc.game.set_test_status(crate::game_mode::Status::Ready);
+        until_saved(&rx);
+        let bodies = fake.chat_bodies();
+        assert_eq!(bodies[0]["options"]["num_ctx"].as_f64(), Some(expected as f64));
+        let chat = stored_chat(&svc, start["chat"]["id"].as_str().unwrap());
+        let request = &chat["messages"][1]["request"];
+        assert_eq!(request["contextLimit"].as_u64(), Some(expected));
+        assert_eq!(request["estimate"]["effective"].as_u64(), Some(expected));
+        assert_eq!(request["options"]["num_ctx"].as_f64(), Some(expected as f64));
+        assert_eq!(chat["messages"][1]["stats"]["contextLimit"].as_u64(), Some(expected));
+    }
+}
+
 #[test]
 fn models_lists_local_models_only() {
     let fake = FakeOllama::start(|req, s| match req.path.as_str() {

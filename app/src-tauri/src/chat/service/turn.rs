@@ -4,8 +4,8 @@
 use super::request::{Prepared, chars_of_extra};
 use super::toolcheck::{self, Check, StopReason};
 use super::{
-    ChatService, Sink, TurnGuard, TurnPlan, agent, ask, en_gb, js_len, message_json, summary_of,
-    versions_json,
+    ChatService, Sink, TurnGuard, TurnPlan, agent, ask, context_limits, en_gb, js_len,
+    message_json, summary_of, versions_json,
 };
 use crate::applog;
 use crate::chat::context::{self, Active};
@@ -18,7 +18,7 @@ use crate::permissions::engine::{
     CallFacts, TOOL_TIMEOUT, Verdict, call_scope, evaluate, verdict_json,
 };
 use crate::permissions::model::Decision;
-use crate::settings::service::Setup;
+use crate::settings::service::{Setup, model_options};
 use crate::skills::session::{LOAD_SKILL, MAX_LOADS_PER_REPLY, SkillSession};
 use observatory_chats::{AssistantReply, JsonObject, JsonValue, Message, new_message_id, now_iso};
 use observatory_core::gpu::{ActiveEnergy, GpuReader};
@@ -34,6 +34,8 @@ struct ReplyEnergy<'a> {
     gpu: Option<&'a GpuReader>,
     active: ActiveEnergy,
     inferred: bool,
+    /// Game mode held the reply since the context was last resolved.
+    paused: bool,
 }
 
 impl<'a> ReplyEnergy<'a> {
@@ -42,6 +44,7 @@ impl<'a> ReplyEnergy<'a> {
             gpu,
             active: ActiveEnergy::default(),
             inferred: false,
+            paused: false,
         }
     }
 
@@ -62,6 +65,7 @@ impl<'a> ReplyEnergy<'a> {
     ) -> bool {
         game.wait(cancel, |paused| {
             if paused {
+                self.paused = true;
                 self.end();
                 sink(json!({ "type": "game_pause", "paused": true }));
             } else {
@@ -265,9 +269,46 @@ impl ChatService {
         true
     }
 
-    /// Rebudget the first request around the shorter history, preserving a bound slash skill
-    /// and any workspace message already retrieved for this turn.
-    fn refresh_compacted_prompt(
+    /// Whether a game is detected for a reply that runs on this computer.
+    fn playing(&self, setup: &Setup) -> bool {
+        !setup.destination().remote
+            && crate::game_mode::enabled(&setup.settings, crate::game_mode::ENABLED)
+            && self.game.status().active()
+    }
+
+    /// The context for the request about to be sent: the size saved now (or the accepted
+    /// "while gaming" size if `playing`), and the limit that follows from it. Everything else
+    /// about the reply stays as it was accepted.
+    fn resolve_dispatch_context(
+        &self,
+        setup: &mut Setup,
+        limits: ContextLimits,
+        playing: bool,
+        cancel: &CancelToken,
+    ) -> ContextLimits {
+        let Ok(settings) = self.settings.get() else {
+            return limits;
+        };
+        let name = &setup.details.name;
+        let context = playing
+            .then(|| crate::models::fit::gaming_context(&settings, name))
+            .flatten()
+            .map(|n| json!(n))
+            .or_else(|| model_options(&settings, name).remove("num_ctx"));
+        match context {
+            Some(context) => setup.options.insert("num_ctx".into(), context),
+            None => setup.options.remove("num_ctx"),
+        };
+        let mut details = setup.details.clone();
+        details.name = setup.wire_model().to_owned();
+        let limits = context_limits(setup.destination(), &setup.options, &details, cancel);
+        setup.context_limit = Some(limits.effective);
+        limits
+    }
+
+    /// Rebudget the first request around a shorter history or a different context, preserving
+    /// a bound slash skill and any workspace message already retrieved for this turn.
+    fn refresh_prompt(
         &self,
         run: &mut TurnRun,
         chat: &observatory_chats::Chat,
@@ -367,7 +408,7 @@ impl ChatService {
         mut sink: Sink,
         chat: observatory_chats::Chat,
         active: Vec<Active>,
-        limits: ContextLimits,
+        mut limits: ContextLimits,
     ) {
         let started = Instant::now();
         let gpu = self.gpu.get().filter(|_| !run.setup.destination().remote);
@@ -459,6 +500,46 @@ impl ChatService {
                 final_reason = FinishReason::Cancelled;
                 break;
             };
+            // A queued reply takes its context from what holds now, not from when it was sent:
+            // before the workspace budget and the compaction threshold are worked out from it.
+            let playing = self.playing(&run.setup);
+            if std::mem::take(&mut energy.paused) || playing {
+                let before = (run.setup.options.get("num_ctx").cloned(), limits);
+                limits = self.resolve_dispatch_context(&mut run.setup, limits, playing, &cancel);
+                if cancel.is_cancelled() {
+                    stopped = true;
+                    final_reason = FinishReason::Cancelled;
+                    break;
+                }
+                if before != (run.setup.options.get("num_ctx").cloned(), limits) {
+                    run.record.options = run.setup.options.clone();
+                    run.record.context_limit = run.setup.context_limit;
+                    if round_no == 0 {
+                        self.refresh_prompt(&mut run, &chat, &active, &cancel);
+                        skill_system_chars = js_len(&run.skills.system_block());
+                        match self.make_request(
+                            &run,
+                            &[],
+                            run.setup.developer,
+                            run.skills.can_offer_tool(),
+                            0,
+                        ) {
+                            Ok(body) => {
+                                initial_tools = body.get("tools").cloned();
+                                run.record.note_tools(&body);
+                                current = body;
+                            }
+                            Err(problem) => {
+                                error = Some(problem);
+                                final_reason = FinishReason::Failed;
+                                break;
+                            }
+                        }
+                    } else {
+                        set_num_ctx(&mut current, run.setup.options.get("num_ctx"));
+                    }
+                }
+            }
             if round_no == 0 {
                 self.add_workspace_context(&mut run, &cancel);
                 if cancel.is_cancelled() {
@@ -500,7 +581,7 @@ impl ChatService {
                         Ok((updated, compaction)) => {
                             chat = updated;
                             active = context::active(&chat);
-                            self.refresh_compacted_prompt(&mut run, &chat, &active, &cancel);
+                            self.refresh_prompt(&mut run, &chat, &active, &cancel);
                             skill_system_chars = js_len(&run.skills.system_block());
                             attachment_chars =
                                 context::attachment_chars(&chat, &run.history, &run.summaries);
@@ -2539,6 +2620,16 @@ pub fn extra_stats_object(stats: &TurnStats) -> JsonObject {
 }
 
 /// The stored error for a failed reply, with LOCAL's wording for an over-long chat.
+/// Puts the size to send into an already built request body.
+fn set_num_ctx(body: &mut Value, context: Option<&Value>) {
+    if let Some(options) = body.get_mut("options").and_then(Value::as_object_mut) {
+        match context {
+            Some(context) => options.insert("num_ctx".into(), context.clone()),
+            None => options.remove("num_ctx"),
+        };
+    }
+}
+
 pub(super) fn failure_text(error: Option<&OllamaError>, context_limit: Option<u64>) -> String {
     // S5: a typed overflow carries its plain-English text and token counts. Without counts
     // (Ollama's older wording) LOCAL's text below is kept.

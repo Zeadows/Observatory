@@ -48,7 +48,8 @@ use observatory_chats::{
     default_title, is_valid_message_id,
 };
 use observatory_ollama::{
-    CancelToken, ContextLimits, InferenceProvider, OllamaClient, OllamaProvider, StreamConfig,
+    CancelToken, ContextLimits, ContextSource, InferenceProvider, ModelDetails, OllamaClient,
+    OllamaProvider, StreamConfig, effective_context,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -178,6 +179,22 @@ pub struct ModelsReply {
 }
 
 type Running = Arc<Mutex<HashMap<String, CancelToken>>>;
+
+/// The effective context of a request: the `num_ctx` sent, else the model's own, else what is
+/// loaded (asked of Ollama only then), else Ollama's default.
+fn context_limits(
+    destination: &remote_ollama::Destination,
+    options: &serde_json::Map<String, Value>,
+    wire_details: &ModelDetails,
+    cancel: &CancelToken,
+) -> ContextLimits {
+    let limits = effective_context(options, wire_details, None);
+    if limits.source != ContextSource::Default {
+        return limits;
+    }
+    let loaded = destination.client().loaded_models_cancellable(cancel).ok();
+    effective_context(options, wire_details, loaded.as_deref())
+}
 
 /// A panic elsewhere never leaves the running-turn map half changed, so carry on.
 fn lock(running: &Running) -> MutexGuard<'_, HashMap<String, CancelToken>> {
@@ -761,7 +778,6 @@ impl ChatService {
         requested: &str,
         cancel: &CancelToken,
     ) -> Result<(Setup, ContextLimits), String> {
-        use observatory_ollama::{ContextSource, effective_context};
         let settings = self.settings.get().map_err(store_error)?;
         let (model, destination) = remote_ollama::resolve_model_cancellable(
             &self.settings,
@@ -777,21 +793,7 @@ impl ChatService {
         let wire_details = details.clone();
         details.name = model;
         let mut setup = resolve_setup(&settings, details);
-        // A local reply queued during play keeps the accepted smaller window when it resumes.
-        // Game mode's inference pause and unload policy still apply.
-        if !destination.remote
-            && crate::game_mode::enabled(&settings, crate::game_mode::ENABLED)
-            && self.game.status().active()
-            && let Some(context) =
-                crate::models::fit::gaming_context(&settings, &setup.details.name)
-        {
-            setup.options.insert("num_ctx".into(), json!(context));
-        }
-        let mut limits = effective_context(&setup.options, &wire_details, None);
-        if limits.source == ContextSource::Default {
-            let loaded = destination.client().loaded_models_cancellable(cancel).ok();
-            limits = effective_context(&setup.options, &wire_details, loaded.as_deref());
-        }
+        let limits = context_limits(&destination, &setup.options, &wire_details, cancel);
         if cancel.is_cancelled() {
             return Err("The model lookup was stopped.".into());
         }

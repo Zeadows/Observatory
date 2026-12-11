@@ -115,16 +115,22 @@ impl Setup {
     }
 }
 
-/// LOCAL's `resolveModel` for a model whose details are already known.
-pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
-    let prefs = settings.model_prefs(&details.name);
-    let overrides = prefs
+/// The owner's saved options for a model, as sent. Only valid overrides reach Ollama; the
+/// model's own parameters apply to everything else.
+pub fn model_options(settings: &Settings, name: &str) -> Map<String, Value> {
+    let overrides = settings
+        .model_prefs(name)
         .options
         .iter()
         .map(|(key, value)| (key.to_owned(), value.to_serde_json()))
         .collect();
-    // Only valid overrides reach Ollama. Model parameters apply to everything else.
-    let options = filter_options(&overrides);
+    filter_options(&overrides)
+}
+
+/// LOCAL's `resolveModel` for a model whose details are already known.
+pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
+    let prefs = settings.model_prefs(&details.name);
+    let options = model_options(settings, &details.name);
     let context_limit = options
         .get("num_ctx")
         .and_then(Value::as_f64)
