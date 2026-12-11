@@ -21,17 +21,29 @@ export const FIT_SHARE = 0.9;
 
 const positive = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
 
+/**
+ * The key and value widths of one attention head, or null when they cannot be known. With
+ * neither reported both are the format's default, embedding ÷ heads. One width alone says
+ * nothing about the other unless it is that default too.
+ */
+export function headWidths(shape) {
+  const { heads, embedding, keyLength, valueLength } = shape ?? {};
+  if (positive(keyLength) && positive(valueLength)) return [keyLength, valueLength];
+  const perHead = positive(embedding) && positive(heads) ? embedding / heads : null;
+  if (!Number.isInteger(perHead)) return null;
+  const reported = [keyLength, valueLength].filter(positive);
+  return reported.every((width) => width === perHead) ? [perHead, perHead] : null;
+}
+
 /** KV-cache bytes per token from a model's shape, or null when the shape is not enough. */
 export function kvBytesPerToken(shape, cache = 'f16') {
   if (!shape || typeof shape !== 'object') return null;
-  const { layers, heads, kvHeads, embedding, keyLength, valueLength } = shape;
+  const { layers, heads, kvHeads } = shape;
   if (!positive(layers)) return null;
   const kv = positive(kvHeads) ? kvHeads : positive(heads) ? heads : null;
-  if (!kv) return null;
-  const perHead = positive(embedding) && positive(heads) ? embedding / heads : null;
-  const k = positive(keyLength) ? keyLength : perHead;
-  const v = positive(valueLength) ? valueLength : k;
-  if (!positive(k) || !positive(v)) return null;
+  const widths = headWidths(shape);
+  if (!kv || !widths) return null;
+  const [k, v] = widths;
   if (cache === 'q8_0') {
     // GGML Q8_0 stores 32 values and a two-byte scale per block.
     return layers * 34 * (Math.ceil(kv * k / 32) + Math.ceil(kv * v / 32));

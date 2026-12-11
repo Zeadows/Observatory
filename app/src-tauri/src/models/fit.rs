@@ -121,7 +121,7 @@ impl Fit {
             "version": version, "owner": status.as_ref().and_then(|s| s.owner),
             "serverApplied": server.is_some(), "serverChanged": server_changed,
             "serverUnapproved": server.is_none() && settings.get(PC).and_then(JsonValue::as_str).is_some(),
-            "serverRunning": running, "remoteOnly": !local,
+            "serverRunning": running, "remoteOnly": !local, "inventory": models.is_some(),
             "gameEnabled": crate::game_mode::enabled(settings, crate::game_mode::ENABLED),
             "rows": rows, "fingerprint": fingerprint, "changed": changed,
             "changedAtStartup": fingerprint.is_none() && self.changed_at_startup.load(Ordering::Relaxed),

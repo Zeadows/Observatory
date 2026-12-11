@@ -119,7 +119,8 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
   let operation = null;
   let lastDownload = null;
   let requestedDownload = null;
-  let fitSnapshot = null;
+  let fitSnapshot; // undefined until the first reading has answered
+  let inventoryError = null;
   const cards = new Map();
   let installedOrder = []; // Ollama's order, which the chat picker's fallback follows
   const discover = buildDiscover(tabs.get('discover').body, {
@@ -318,7 +319,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
         const { model, detail } = cards.get(name);
         return { model, detail, saved: settings.current?.perModel?.[name]?.options?.num_ctx };
       }),
-      reading, blocked: Boolean(operation || test), test,
+      reading, error: inventoryError, blocked: Boolean(operation || test), test,
     });
   }
 
@@ -400,7 +401,8 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
     setText(inventoryStatus, 'Reading installed models…');
     try {
       const reply = await api.installedModels();
-      fitSnapshot = reply.fit;
+      fitSnapshot = reply.fit ?? null;
+      inventoryError = reply.localError ?? null;
       reachable = reply.reachable;
       installedOrder = reply.models.map((model) => model.name);
       const names = new Set(installedOrder);
@@ -441,6 +443,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
     } catch (error) {
       reachable = null;
       fitSnapshot = null;
+      inventoryError = errorText(error);
       installedOrder = [];
       for (const card of cards.values()) card.node.remove();
       cards.clear();
