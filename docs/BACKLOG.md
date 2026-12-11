@@ -51,6 +51,28 @@ where it came from. Move an item out when a stage takes it on; delete it when it
   one shown repair try with the exact error. Small models gain the most.
 - **Workflows tab (owner-approved, after H4 and sub-agents):** build and save big multi-step agent
   jobs as connected boxes, like ComfyUI (the Ultracode idea).
+  - **Design direction (owner, 2026-12-11): Observatory is the conductor, not a rebuild.** Never
+    re-create what a mature open-source tool already does well. Integrate it as an optional box.
+  - **AI boxes:** prompt a model, run an agent, search knowledge, check with a vision model, loop,
+    branch, ask the user to approve.
+  - **Engine boxes:**
+    - run a ComfyUI workflow
+    - send OSC (to TiXL, or anything else that listens)
+    - call an MCP tool
+    - run a script (with approvals)
+  - **Templates:** a template gallery (for example "image series from a brief", "live visuals from
+    music", "research report"). Users can build their own and save or share them as files.
+- **ComfyUI link (alongside H8):** use ComfyUI's local server (`/prompt`, progress over
+  websocket, `/view`).
+  - Load the user's saved ComfyUI workflows (API format) as templates with named inputs
+    (prompt, seed, image).
+  - Show progress and bring results back to the chat or workflow.
+  - Optional chat tool, off by default.
+- **Built-in OSC output:** a tiny send-only OSC tool (UDP, no new dependency), with a local
+  address by default. Used to drive TiXL and other live-visual or audio tools. No reputable
+  OSC MCP server was found (2026-12-11).
+- **TiXL skill:** a short skill on TiXL operator and shader conventions (C#, HLSL), so agents can
+  build in TiXL (tixl3d/tixl, MIT, 5.2k stars).
 - **Agents from other tools (Claude Code, Codex, OpenCode as agents, ACP hosting):** after the
   harness plan (H0–H8).
 - **Community results and model picks (later, after Arena and the Models page, well after the
