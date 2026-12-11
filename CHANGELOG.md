@@ -5,6 +5,11 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+**In review**
+- H5 part 2a adds a context meter with measured counts and a labelled estimate, Compact now
+  and automatic compaction with Undo, a token breakdown in What was sent, and CPU placement
+  by default for local workspace embeddings.
+
 **Merged**
 - H5 (2026-12-11): local Coding replies get a budgeted repository map and relevant excerpts
   from keyword search and local embeddings, sent in a message after the newest user message so
@@ -13,7 +18,7 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   the existing command permissions. Not yet benchmarked.
 
 **Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
-- The rest of H5: the context meter, automatic compaction and the KV cache option.
+- H5 part 2b: Fit to this PC, context fitting, flash attention and KV cache settings, and the bench efficiency score.
 - Harness stages H6–H11: model routing, project memory, web search and MCP, sub-agents, browser
   use, computer use.
 - Chat branching, knowledge collections, agent replay, Arena, quick-ask hotkey with background

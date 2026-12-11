@@ -1824,6 +1824,54 @@ Normal the default and the old reasoning preference migrated to Thinking where a
 | `settings_get` / `settings_save` | `workspaceEmbeddingModel` defaults to an empty string (automatic). Use an installed model name or `off` (any case, stored as `off`) for keywords only; cloud names are refused. `workspaceCodeCheck` accepts `{mode: "automatic"}`, `{mode: "off"}`, or `{mode: "custom", program, args}`; null resets it to Automatic. Both settings have Reset controls in Developer. |
 | `chat_send` / edit / retry | The stored request may include `workspaceContext` with the budgets, `partial`, `sentChars`, the context `message` as sent and the selected excerpts. Rounds can include `stablePrefix` and `workspaceContextRemoved`. The saved reply may carry `contextNote`, a one-line note shown in the chat. Harness verification adds entries of kind `codeCheck`. |
 
+### H5 part 2a: context controls and token audit
+
+| Command | Additions |
+| --- | --- |
+| `settings_get` / `settings_save` | `autoCompact` and `workspaceEmbeddingCpu` are booleans, both default true. Settings > General > Chat context shows the defaults and Reset. CPU mode sends `options: {num_gpu: 0}` on local `/api/embed`. Off omits the option. |
+| `chat_estimate` | Adds `canCompact` and `canAutoCompact` for the selected local model and eligible chat. These say whether older turns are available. The summary request may still exceed the available context. |
+| `chat_compact_now {chatId, model}` | Main window only. Claims the chat, runs a cancellable summary request to the selected local model, and atomically saves a derived summary. Returns `{summaries, active}` like `chat_summary_save`. Refuses read-only or busy chats, remote models and Game mode, and errors when a useful whole-turn range or acceptable summary is unavailable. |
+| `chat_summary_remove` | Removing a Compact now or automatic summary adds its covered IDs to `compactionRestored`, a chat-level map of message IDs to true. Automatic compaction skips those messages. Explicit compaction can still replace them. Old summaries keep the earlier Undo behavior. |
+
+The meter shows the latest applicable Ollama prompt and output counts against the effective
+context recorded for that reply. A change of model or summaries, or missing counts, makes the
+meter use the next request's estimate if available. The empty reading for an existing chat is
+a dash. The dialog shows the estimate and reserve independently of the last reply's numbers.
+
+For a local send, edit or retry, the first request is measured after workspace context is
+considered. When its estimated input plus reply allowance exceeds 80% of effective context,
+the worker can make one tool-free summary request. It keeps the two newest complete turns
+and the pending message verbatim, and selects a contiguous range of older, unsummarised
+turns that fits the summary request. The summary includes expanded text attachments, with
+images represented by a note or count. The request disables thinking where available,
+bounds the output and keeps `truncate: false`. It rejects an empty, length-limited or
+non-shrinking summary. If the attempt fails, the original chat request can proceed and the
+normal overflow rules still apply. Stop can cancel before the summary is saved. An already
+saved summary is undoable even if the subsequent reply is stopped.
+
+The stream adds `{type: "compacting"}` while the summary runs, followed by
+`{type: "compaction", note, summaries?}` on success or failure. On success the event lists
+the stored summaries for the view to update immediately. The reply stores `compactionNote`
+as the plain chat line. Its request includes `compaction: {automatic, summaryId, count}` if
+automatic compaction succeeded, and that first round records `stablePrefix: false` for
+the reset. Later requests reuse the same summary in place and keep workspace context after
+their newest user message. Existing changes of instructions, tools, attachments, slash
+skills or permissions can still change the request independently.
+
+A new summary entry carries `compaction` with the source (`automatic`), replaced range
+(`firstId`, `lastId`, `count`), destination, instructions, options, Ollama's counts when
+reported, and the approximate input breakdown. The request wraps its `text` in a label
+identifying the model-generated summary as untrusted data. As before, reply request records snapshot the summaries
+they sent, including their text, independently of later Undo.
+
+Each `request.rounds[].tokenBreakdown` has approximate input token counts under `system`,
+`tools`, `history`, `workspace`, `attachments`, `skills` and `template`. System skill text
+and skill tool results count under `skills`, pictures count under `attachments`, and
+summaries count under `history`. The categories round independently. What was sent labels
+these as estimates and shows Ollama's own prompt and output counts separately. The same
+breakdown is available in the compaction metadata for the summary request. These fields
+are additive and old records continue to open.
+
 ## Stage S13 — Models
 
 | Command | Arguments | Reply and refusals |
