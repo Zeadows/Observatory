@@ -12,6 +12,17 @@ pub(crate) const KEY: &str = "workspaceCodeCheck";
 pub(super) const LOCAL_TSC: &str = "node_modules/typescript/bin/tsc";
 pub(super) const PYTHON_MANIFESTS: &[&str] =
     &["pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini"];
+/// `py_compile` without the working folder on `sys.path` (`-P`, Python 3.11+), user site
+/// packages (`-s`) or `site` (`-S`). Not `-I`: it would ignore `PYTHONPYCACHEPREFIX`. The
+/// command's environment is already cleared to the launcher's short list, so no other
+/// `PYTHON*` variable reaches it.
+pub(crate) const PY_COMPILE: [&str; 5] = ["-P", "-s", "-S", "-m", "py_compile"];
+
+/// Where `py_compile` writes its bytecode, so nothing lands in (or follows a link out of)
+/// a `__pycache__` folder in the user's project. Set as `PYTHONPYCACHEPREFIX` by the launcher.
+pub(crate) fn pycache_prefix() -> PathBuf {
+    std::env::temp_dir().join("Observatory").join("pycache")
+}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
@@ -186,7 +197,7 @@ pub(crate) fn detect(
                         .collect()
                 } else {
                     let mut commands = Vec::new();
-                    let base = ["-I", "-S", "-m", "py_compile"].map(str::to_owned).to_vec();
+                    let base = PY_COMPILE.map(str::to_owned).to_vec();
                     let mut args = base.clone();
                     for file in sources {
                         args.push(file.to_owned());
@@ -269,11 +280,8 @@ mod tests {
         let args = checks[0].command.as_ref().unwrap()["args"]
             .as_array()
             .unwrap();
-        assert_eq!(
-            args[..4],
-            [json!("-I"), json!("-S"), json!("-m"), json!("py_compile")]
-        );
-        assert_eq!(args.len(), 6);
+        assert_eq!(args[..5], PY_COMPILE.map(|arg| json!(arg)));
+        assert_eq!(args.len(), 7);
         assert_eq!(checks[1].project, rust);
         assert_eq!(
             checks[1].command.as_ref().unwrap()["args"],

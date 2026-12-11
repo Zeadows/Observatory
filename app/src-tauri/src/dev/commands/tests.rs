@@ -743,3 +743,106 @@ fn h4_auto_test_trust_is_project_scoped_and_revocable() {
         &plan.place.root
     ));
 }
+
+/// H5: the fast-check arms of the project trust table. Each runner is trusted separately, so
+/// trusting the JavaScript syntax check never trusts running the repo's tests with
+/// `node --test`, nor the other way round.
+#[test]
+fn h5_fast_check_runners_need_their_manifest_and_are_trusted_separately() {
+    use crate::permissions::mode::{TRUST_KEY, project_grant, project_is_trusted};
+    let dir = temp();
+    let at = |args: &[&str]| {
+        let mut plan = plan(&dir, "unused");
+        plan.args = args.iter().map(|arg| (*arg).to_owned()).collect();
+        plan
+    };
+    let runner = |program: &str, args: &[&str]| at(args).project_runner(program).map(|(r, _)| r);
+    let tsc = [
+        super::super::code_checks::LOCAL_TSC,
+        "--noEmit",
+        "--pretty",
+        "false",
+    ];
+    let py: Vec<&str> = super::super::code_checks::PY_COMPILE
+        .into_iter()
+        .chain(["tool.py"])
+        .collect();
+    std::fs::write(dir.0.join("app.js"), "").unwrap();
+    std::fs::write(dir.0.join("tool.py"), "").unwrap();
+    // No manifests yet: nothing is recognised as a project task.
+    assert_eq!(runner("node", &tsc), None);
+    assert_eq!(runner("node", &["--check", "app.js"]), None);
+    assert_eq!(runner("python", &py), None);
+
+    std::fs::write(dir.0.join("tsconfig.json"), "{}").unwrap();
+    std::fs::write(dir.0.join("package.json"), "{}").unwrap();
+    std::fs::write(dir.0.join("pyproject.toml"), "").unwrap();
+    // The project's own compiler must exist as a plain file.
+    assert_eq!(runner("node", &tsc), None);
+    let compiler = dir.0.join(super::super::code_checks::LOCAL_TSC);
+    std::fs::create_dir_all(compiler.parent().unwrap()).unwrap();
+    std::fs::write(&compiler, "").unwrap();
+    assert_eq!(runner("node", &tsc), Some("typescript"));
+    assert_eq!(runner("node", &["--check", "app.js"]), Some("javascript"));
+    assert_eq!(runner("node", &["--test"]), Some("node"));
+    assert_eq!(runner("python", &py), Some("python"));
+    assert_eq!(runner("python3", &py), Some("python"));
+    // Only plain sources inside the project, and only the exact flags.
+    assert_eq!(runner("node", &["--check", "missing.js"]), None);
+    assert_eq!(runner("node", &["--check", "tool.py"]), None);
+    assert_eq!(
+        runner("python", &["-I", "-S", "-m", "py_compile", "tool.py"]),
+        None
+    );
+    assert_eq!(
+        runner("python", &super::super::code_checks::PY_COMPILE),
+        None
+    );
+    let mut outside = py.clone();
+    outside[5] = "../tool.py";
+    assert_eq!(runner("python", &outside), None);
+
+    let (_, project) = at(&["--test"]).project_runner("node").unwrap();
+    let mut settings = Settings::default();
+    settings.set(
+        TRUST_KEY,
+        JsonValue::from(json!([project_grant("node", &project)])),
+    );
+    assert!(project_is_trusted(&settings, "node", &project));
+    assert!(!project_is_trusted(&settings, "javascript", &project));
+    settings.set(
+        TRUST_KEY,
+        JsonValue::from(json!([project_grant("javascript", &project)])),
+    );
+    assert!(project_is_trusted(&settings, "javascript", &project));
+    assert!(!project_is_trusted(&settings, "node", &project));
+}
+
+/// H5: the Python fast check gets PYTHONPYCACHEPREFIX (and nothing else extra); other Python
+/// commands and other programs do not.
+#[test]
+fn h5_py_compile_writes_bytecode_outside_the_project() {
+    let with = |program: &str, args: &[&str]| {
+        let mut env = environment();
+        let before = env.len();
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        add_check_environment(program, &args, &mut env);
+        env.split_off(before)
+    };
+    let mut py: Vec<&str> = super::super::code_checks::PY_COMPILE.to_vec();
+    py.push("tool.py");
+    let added = with("python", &py);
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].0, "PYTHONPYCACHEPREFIX");
+    let prefix = PathBuf::from(&added[0].1);
+    assert_eq!(prefix, super::super::code_checks::pycache_prefix());
+    assert!(prefix.is_absolute());
+    assert!(prefix.starts_with(std::env::temp_dir()));
+    assert_eq!(with("python3", &py).len(), 1);
+    assert!(with("python", &["-m", "pytest"]).is_empty());
+    assert!(with("node", &py).is_empty());
+    assert!(
+        !ENV.contains(&"PYTHONPYCACHEPREFIX"),
+        "the allowlist is not widened"
+    );
+}

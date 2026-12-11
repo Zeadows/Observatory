@@ -488,7 +488,7 @@ pub(crate) fn command_inside(lookup: &Value, workspace: &Path) -> bool {
         crate::dev::code_checks::source_file(workspace, workspace, file, extensions)
     };
     match (program, args.as_slice()) {
-        ("python", ["-I", "-S", "-m", "py_compile", files @ ..]) => {
+        ("python", ["-P", "-s", "-S", "-m", "py_compile", files @ ..]) => {
             return !files.is_empty() && files.iter().all(|file| check_source(file, &["py"]));
         }
         ("node", ["--check", file]) => return check_source(file, &["js", "mjs", "cjs"]),
