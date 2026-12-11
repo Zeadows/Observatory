@@ -94,11 +94,12 @@ protection; this labelling makes it visible.
 
 | # | Stage | Notes |
 |---|---|---|
-| 1 | **H3** run commands | building now |
-| 2 | **Release 0.3.0** | everything since 0.2.0; `.deb` only, as before, unless the AppImage question is settled |
-| 3 | **H4** agent loop, five permission modes, effort levels, content-is-data labelling | Built in parallel with **S13**, the Models page and model library (a separate part of the app), including the quick test on this PC |
-| 4 | **S14** small stage | App menu, power and heat in the Monitor, game mode, models on another computer, and the Labs, Library and Models sidebar shell (Skills move to Library) |
-| 5 | **H5** context engine, plus code checks while the agent works | |
+| 1 | **H3** run commands | done |
+| 2 | **Release 0.3.0** | done |
+| 3 | **H4** (done) agent loop, five permission modes, effort levels, content-is-data labelling | Built in parallel with **S13**, the Models page and model library (a separate part of the app), including the quick test on this PC. Done; released in 0.4.0 |
+| 4 | **S14** small stage (done, in 0.4.0) | App menu, power and heat in the Monitor, game mode, models on another computer, and the Labs, Library and Models sidebar shell (Skills move to Library) |
+| 5 | **H5** context engine, plus code checks while the agent works | Part 1 in review: repo map, hybrid search, stable prompt start, code checks |
+| 5b | **H5 part 2** context meter, "Compact now", automatic compaction, memory-saving cache option | Then **release 0.5.0** |
 | 6 | **S15** chat branching and agent replay | Both build on H4's run records and H2's checkpoints |
 | 7 | **S16** knowledge collections | Reuses H5's embeddings and retrieval |
 | 8 | **H6** models working together | Built together with **S17 Arena**, since Arena votes feed routing |
