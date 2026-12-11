@@ -102,9 +102,10 @@ protection; this labelling makes it visible.
 | 5b | **H5 part 2** context meter, "Compact now", automatic compaction, memory-saving cache option | Then **release 0.5.0** |
 | 6 | **S15** chat branching and agent replay | Both build on H4's run records and H2's checkpoints |
 | 7 | **S16** knowledge collections | Reuses H5's embeddings and retrieval |
+| 7b | **MCP plug-ins** (the D20 half of H8, moved up 2026-12-11) | Off by default, switched on per chat or agent; ready-made presets such as the offline ZIM library (OpenZIM MCP). Tools load only when switched on (principle 11) |
 | 8 | **H6** models working together | Built together with **S17 Arena**, since Arena votes feed routing |
 | 9 | **S18** tray mode and the quick-ask hotkey | Plus background jobs and "Look at this" |
-| 10 | **H7** project memory, **H8** web and MCP | The ComfyUI link comes alongside H8 |
+| 10 | **H7** project memory, **H8** web search | MCP moved up to 7b. The ComfyUI link comes alongside H8 |
 | 11 | **H9** sub-agents | Workflows build on it |
 | 12 | Characters, voice (with voice for the agent), Workflows | Voice and its libraries need the owner's approval first |
 | 13 | **H10** browser use, then **H11** computer use | Measured on the bench first; they ship when local models handle them well |
