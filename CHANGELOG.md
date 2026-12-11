@@ -5,34 +5,36 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
-**In review**
-- H5 part 2b adds Fit to this PC under Models > Installed. It suggests Ollama launch settings
-  and reversible per-model context sizes, with local quick-test measurements beside the estimates.
-  Bench reports include passes per 1,000 tokens and per second. From review: the server settings
+**Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
+- S15, S16, then MCP plug-ins; harness stages for model routing, project memory, web search,
+  sub-agents, browser use and computer use.
+- Chat branching, knowledge collections, agent replay, Arena, quick-ask hotkey with background
+  jobs; later characters, voice, Workflows.
+
+## 0.5.0 (2026-12-11)
+
+The Coding agent gets a map of your project and the most relevant excerpts each turn, long chats
+get a context meter and compaction with Undo, and a Fit to this PC panel suggests Ollama settings
+and context sizes for your graphics card. Notes: `docs/releases/v0.5.0.md`.
+
+**Stages in 0.5.0**
+- H5 part 2b (2026-12-11): Fit to this PC under Models > Installed. It suggests Ollama launch
+  settings and reversible per-model context sizes, with local quick-test measurements beside the
+  estimates. Bench reports include passes per 1,000 tokens and per second. The server settings
   switch on only after Apply on this PC (a restored or edited settings file does not count);
   sizes assume the default f16 cache, with Q8_0 shown as a conditional figure; a reply queued
   during Game mode takes its context when it is sent; an unreadable graphics card is not
-  reported as a hardware change; and the quick test no longer resizes a loaded model.
-- H5 part 2a adds a context meter with measured counts and a labelled estimate, Compact now
-  and automatic compaction with Undo, a token breakdown in What was sent, and CPU placement
-  by default for local workspace embeddings.
-- H5 part 2a review fixes make Send anyway available when compaction cannot fit older
-  turns, back off failed ranges, keep Stop available during model lookup, and label assumed
-  context limits. Workspace context now follows current Read access on retries, and
-  summaries distinguish user statements from file contents and earlier replies.
-
-**Merged**
+  reported as a hardware change; and the quick test never resizes a loaded model.
+- H5 part 2a (2026-12-11): a context meter with measured counts and a labelled estimate, Compact
+  now and automatic compaction with Undo, a token breakdown in What was sent, shorter built-in
+  instructions and tool descriptions, and CPU placement by default for local workspace
+  embeddings. Workspace context follows current Read access on retries, and summaries
+  distinguish user statements from file contents and earlier replies.
 - H5 (2026-12-11): local Coding replies get a budgeted repository map and relevant excerpts
   from keyword search and local embeddings, sent in a message after the newest user message so
   the system message and earlier conversation stay byte-identical across turns and Ollama can
   reuse its cache. Medium and High run fast code checks (for example `cargo check`) through
-  the existing command permissions. Not yet benchmarked.
-
-**Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
-- Harness stages H6–H11: model routing, project memory, web search and MCP, sub-agents, browser
-  use, computer use.
-- Chat branching, knowledge collections, agent replay, Arena, quick-ask hotkey with background
-  jobs; later characters, voice, Workflows.
+  the existing command permissions.
 
 ## 0.4.0 (2026-12-11)
 

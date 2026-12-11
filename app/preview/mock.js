@@ -134,7 +134,7 @@
 //                the signature refusal; with 'setupat=ollama', 'install' presses the button)
 //   'updnew'     updates not yet disclosed: the one-time notice at the top
 //   'updoff'     updates are off
-//   'updavail'   a check found Observatory 0.5.0 (the notice and Settings show it);
+//   'updavail'   a check found Observatory 0.6.0 (the notice and Settings show it);
 //                'updready' it is downloaded; 'updnotes' opens the release notes dialog
 // S12a (the shell):
 //   'folded'     the sidebar starts folded to icons
@@ -723,13 +723,13 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
   const running = new Map(); // chat id → { cancel() }
 
   // S8b: the update state the mock reports (flags 'updavail', 'updready').
-  const RELEASE = { version: '0.5.0', notes: 'What’s new in 0.5.0\n\n- Updates: Observatory can check GitHub for a new version and asks before installing it.\n- Setup: “Install Ollama for me” downloads Ollama’s installer and checks its signature first.\n- Fixes: the context meter no longer flickers on long replies.', date: '2026-12-09T10:00:00Z' };
+  const RELEASE = { version: '0.6.0', notes: 'What’s new in 0.6.0\n\n- Updates: Observatory can check GitHub for a new version and asks before installing it.\n- Setup: “Install Ollama for me” downloads Ollama’s installer and checks its signature first.\n- Fixes: the context meter no longer flickers on long replies.', date: '2026-12-09T10:00:00Z' };
   const update = {
     state: has('updready') ? 'ready' : has('updavail') ? 'available' : 'idle',
     release: has('updready') || has('updavail') ? RELEASE : null,
     received: 0, total: null, reason: null, checkedAt: has('updready') || has('updavail') ? new Date().toISOString() : null,
   };
-  const updateStatus = () => ({ ...update, mode: settings.updates.mode, disclosed: settings.updates.disclosed, current: '0.4.0', host: 'github.com' });
+  const updateStatus = () => ({ ...update, mode: settings.updates.mode, disclosed: settings.updates.disclosed, current: '0.5.0', host: 'github.com' });
   let updateCancel = null;
 
   // S8a: the Local AI state the mock reports (flags 'aioff', 'ainone', 'aiout', 'aifail').
