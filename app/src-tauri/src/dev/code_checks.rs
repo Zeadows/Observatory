@@ -280,4 +280,44 @@ mod tests {
             json!(["check", "--locked", "--offline"])
         );
     }
+
+    /// Auto's project trust covers `node --check` and `py_compile` only for plain source
+    /// files inside the project, so a check can't be pointed at anything else.
+    #[test]
+    fn trusted_check_arguments_must_be_plain_sources_inside_the_project() {
+        let workspace = TempDir::in_workspace();
+        let root = &workspace.0;
+        let project = root.join("web");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(root.join("outside.js"), "").unwrap();
+        fs::write(project.join("app.js"), "").unwrap();
+        fs::write(project.join("notes.txt"), "").unwrap();
+        fs::write(project.join("tool.py"), "").unwrap();
+        fs::create_dir(project.join("folder.js")).unwrap();
+        fs::hard_link(project.join("app.js"), project.join("linked.js")).unwrap();
+        let js = &["js", "mjs", "cjs"];
+        let inside = project.join("tool.py");
+        assert!(source_file(root, &project, "tool.py", &["py"]));
+        assert!(source_file(
+            root,
+            &project,
+            inside.to_str().unwrap(),
+            &["py"]
+        ));
+        for arg in [
+            "../outside.js",
+            root.join("outside.js").to_str().unwrap(),
+            "-e",
+            "--eval=1",
+            "notes.txt",
+            "missing.js",
+            "folder.js",
+            "app.js",
+            "linked.js",
+        ] {
+            // app.js and linked.js share a file, so neither is single-link any more.
+            assert!(!source_file(root, &project, arg, js), "{arg}");
+        }
+        assert!(!source_file(root, &project, "tool.py", js));
+    }
 }
