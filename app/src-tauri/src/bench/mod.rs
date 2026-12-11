@@ -51,6 +51,13 @@ pub const OLLAMA: ([u8; 4], u16) = ([127, 0, 0, 1], 11434);
 /// How long a stopped reply may take to save itself before the run gives up on it.
 const STOP_GRACE: Duration = Duration::from_secs(60);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Approvals {
+    #[default]
+    Strict,
+    Owner,
+}
+
 /// One task for the runner.
 #[derive(Clone, Debug)]
 pub struct Spec {
@@ -75,6 +82,7 @@ pub struct Spec {
     pub tools: Option<Value>,
     pub effort: crate::dev::effort::Effort,
     pub mode: crate::permissions::mode::Mode,
+    pub(crate) approvals: Approvals,
 }
 
 impl Spec {
@@ -91,6 +99,14 @@ impl Spec {
                 .ok_or("spec: unknown effort")?,
             mode: crate::permissions::mode::Mode::parse(v["mode"].as_str().unwrap_or("manual"))
                 .ok_or("spec: unknown permission mode")?,
+            approvals: match v.get("approvals") {
+                None => Approvals::Strict,
+                Some(value) => match value.as_str() {
+                    Some("strict") => Approvals::Strict,
+                    Some("owner") => Approvals::Owner,
+                    _ => return Err("spec: unknown approval policy".to_owned()),
+                },
+            },
             prompt: text("prompt")?,
             workspace: PathBuf::from(text("workspace")?),
             data_dir: PathBuf::from(text("data_dir")?),
@@ -189,7 +205,7 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
             StreamConfig::default(),
         )?
         .with_confirmer(Arc::new(BenchConfirmer))
-        .with_bench_workspace(spec.workspace.clone()),
+        .with_bench_workspace(spec.workspace.clone(), spec.approvals),
     );
     // As start-up: the starter skills, so `load_skill` is offered as in the app.
     crate::skills::store::seed_starters(&paths.skills)
@@ -273,7 +289,7 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
             Ok(e) if matches!(e["type"].as_str(), Some("saved" | "save_failed")) => break e,
             Ok(e) if e["type"] == "lookup" && e["lookup"]["status"] == "asking" => {
                 let allow = change_inside(&e["lookup"], &spec.workspace)
-                    || command_inside(&e["lookup"], &spec.workspace);
+                    || command_inside(&e["lookup"], &spec.workspace, spec.approvals);
                 let id = e["lookup"]["id"].as_str().unwrap_or_default();
                 let answer = if allow && e["lookup"]["scope"]["canTrustProject"] == true {
                     crate::chat::service::Answer::TrustProject
@@ -460,17 +476,17 @@ impl crate::permissions::confirm::Confirmer for BenchConfirmer {
     }
 }
 
-/// H3: answer once for the fixed test commands only, in the checked task root.
-pub(crate) fn command_inside(lookup: &Value, workspace: &Path) -> bool {
+/// Whether the bench approval policy covers this command in the task workspace.
+pub(crate) fn command_inside(lookup: &Value, workspace: &Path, approvals: Approvals) -> bool {
     use crate::dev::policy::is_within;
     if lookup.pointer("/scope/kind").and_then(Value::as_str) != Some("command") {
         return false;
     }
     let call = &lookup["args"];
-    if !call["cwd"].as_str().is_some_and(|cwd| {
-        let cwd = Path::new(cwd);
-        is_within(cwd, workspace) && is_within(workspace, cwd)
-    }) {
+    let Some(cwd) = call["cwd"].as_str().map(Path::new) else {
+        return false;
+    };
+    if !is_within(cwd, workspace) || approvals == Approvals::Strict && !is_within(workspace, cwd) {
         return false;
     }
     let Some(args) = call["args"]
@@ -485,7 +501,13 @@ pub(crate) fn command_inside(lookup: &Value, workspace: &Path) -> bool {
         .to_ascii_lowercase();
     let program = program.strip_suffix(".exe").unwrap_or(&program);
     let check_source = |file, extensions: &[&str]| {
-        crate::dev::code_checks::source_file(workspace, workspace, file, extensions)
+        if approvals == Approvals::Strict {
+            return crate::dev::code_checks::source_file(workspace, workspace, file, extensions);
+        }
+        !file.starts_with('-')
+            && cwd.join(file).to_str().is_some_and(|path| {
+                crate::dev::code_checks::source_file(workspace, workspace, path, extensions)
+            })
     };
     match (program, args.as_slice()) {
         ("python", ["-P", "-s", "-S", "-m", "py_compile", files @ ..]) => {
@@ -493,6 +515,23 @@ pub(crate) fn command_inside(lookup: &Value, workspace: &Path) -> bool {
         }
         ("node", ["--check", file]) => return check_source(file, &["js", "mjs", "cjs"]),
         _ => {}
+    }
+    if approvals == Approvals::Owner {
+        return match (program, args.as_slice()) {
+            ("python", ["-m", "pytest", ..]) => true,
+            ("python", ["-m", "py_compile", files @ ..]) => {
+                !files.is_empty() && files.iter().all(|file| check_source(file, &["py"]))
+            }
+            ("python", [file, ..]) => check_source(file, &["py"]),
+            ("node", ["--test", ..]) => {
+                let words = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+                !crate::dev::commands::inline_code(Path::new(program), &words)
+            }
+            ("node", [file, ..]) => check_source(file, &["js", "mjs", "cjs"]),
+            ("pytest", _)
+            | ("cargo", ["test" | "check" | "build" | "run" | "clippy" | "fmt", ..]) => true,
+            _ => false,
+        };
     }
     matches!(
         (program, args.as_slice()),

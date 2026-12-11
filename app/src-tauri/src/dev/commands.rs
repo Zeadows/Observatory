@@ -520,7 +520,7 @@ fn program_name(path: &Path) -> String {
 }
 
 /// Inline interpreter switches and launcher subcommands always need a fresh approval.
-fn inline_code(path: &Path, args: &[String]) -> bool {
+pub(crate) fn inline_code(path: &Path, args: &[String]) -> bool {
     let name = program_name(path);
     let has = |word: &str| args.iter().any(|arg| arg == word);
     let short = |switches: &[char]| {

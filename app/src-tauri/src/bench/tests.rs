@@ -32,17 +32,74 @@ fn bench_approves_supported_test_args_only_in_the_task_root() {
         "scope": {"kind": "command"},
         "args": {"cwd": root, "program": "python", "args": ["-m", "pytest", "-v", "--tb=short"]}
     });
-    assert!(command_inside(&ask, root));
+    assert!(command_inside(&ask, root, Approvals::Strict));
     ask["args"]["cwd"] = json!(root.join("src"));
-    assert!(!command_inside(&ask, root));
+    assert!(!command_inside(&ask, root, Approvals::Strict));
     ask["args"]["cwd"] = json!(root);
     ask["args"]["args"] = json!(["-m", "pytest", "-p", "unapproved-plugin"]);
-    assert!(!command_inside(&ask, root));
+    assert!(!command_inside(&ask, root, Approvals::Strict));
+    ask["args"]["args"] = json!(["-m", "pytest", "-q", "x.py"]);
+    assert!(!command_inside(&ask, root, Approvals::Strict));
     ask["args"]["program"] = json!("cargo");
     ask["args"]["args"] = json!(["test", "--locked", "--offline", "--", "--include-ignored"]);
-    assert!(command_inside(&ask, root));
+    assert!(command_inside(&ask, root, Approvals::Strict));
     ask["args"]["cwd"] = json!(root.join("src"));
-    assert!(!command_inside(&ask, root));
+    assert!(!command_inside(&ask, root, Approvals::Strict));
+}
+
+#[test]
+fn bench_owner_approves_test_and_build_commands_in_the_workspace() {
+    let work = task("Run the tests.", Duration::from_secs(5));
+    let root = &work.spec.workspace;
+    let src = root.join("src");
+    fs::write(root.join("verify.py"), "").unwrap();
+    fs::write(src.join("verify.cjs"), "").unwrap();
+    let cases: [(&Path, &str, &[&str]); 10] = [
+        (
+            root,
+            "python",
+            &["-m", "pytest", "-q", "food_chain_test.py"],
+        ),
+        (
+            root,
+            "python",
+            &["-m", "pytest", "-v", "file.py::Test::test_x"],
+        ),
+        (&src, "PYTHON.EXE", &["-m", "pytest", "-c", "pytest.ini"]),
+        (root, "cargo", &["build", "--offline"]),
+        (root, "node", &["--test", "test/receipt.test.js"]),
+        (root, "python", &["verify.py"]),
+        (&src, "python", &["-m", "py_compile", "main.py"]),
+        (&src, "python", &["../verify.py", "--quiet"]),
+        (&src, "node", &["verify.cjs", "--quiet"]),
+        (&src, "pytest", &["-q", "test.py"]),
+    ];
+    for (cwd, program, args) in cases {
+        let ask = json!({"scope": {"kind": "command"}, "args": {"cwd": cwd, "program": program, "args": args}});
+        assert!(command_inside(&ask, root, Approvals::Owner), "{ask}");
+    }
+}
+
+#[test]
+fn bench_owner_refuses_inline_code_shells_and_outside_paths() {
+    let work = task("Run the tests.", Duration::from_secs(5));
+    let root = &work.spec.workspace;
+    let outside = &work._root.0;
+    fs::write(outside.join("outside.py"), "").unwrap();
+    let cases: [(&Path, &str, &[&str]); 8] = [
+        (root, "python", &["-c", "print(1)"]),
+        (root, "node", &["-e", "1"]),
+        (root, "node", &["--test", "--eval=1"]),
+        (root, "node", &["--test", "--print", "1"]),
+        (root, "cmd", &["/c", "echo"]),
+        (root, "npm", &["test"]),
+        (outside, "cargo", &["test"]),
+        (root, "python", &["../outside.py"]),
+    ];
+    for (cwd, program, args) in cases {
+        let ask = json!({"scope": {"kind": "command"}, "args": {"cwd": cwd, "program": program, "args": args}});
+        assert!(!command_inside(&ask, root, Approvals::Owner), "{ask}");
+    }
 }
 
 struct Task {
@@ -73,6 +130,7 @@ fn task(prompt: &str, timeout: Duration) -> Task {
         tools: None,
         effort: Default::default(),
         mode: Default::default(),
+        approvals: Default::default(),
         ollama_port: None,
     };
     Task {
@@ -248,12 +306,15 @@ fn a_spec_is_read_from_json() {
     .unwrap();
     assert_eq!(s.timeout, Duration::from_secs(7));
     assert_eq!(s.max_lookups, None);
+    assert_eq!(s.approvals, Approvals::Strict);
     assert_eq!(s.ollama_addr(), SocketAddr::from(([127, 0, 0, 1], 11434)));
     assert!(Spec::from_json(&json!({"model": "m"})).is_err());
     let base = json!({"model": "m", "prompt": "p", "workspace": "w", "data_dir": "d", "out": "o"});
     let mut tapped = base.clone();
     tapped["ollama_port"] = json!(50123);
+    tapped["approvals"] = json!("owner");
     let s = Spec::from_json(&tapped).unwrap();
+    assert_eq!(s.approvals, Approvals::Owner);
     assert_eq!(s.ollama_addr(), SocketAddr::from(([127, 0, 0, 1], 50123)));
     for bad in [json!(0), json!(70000), json!("127.0.0.2:80")] {
         let mut v = base.clone();

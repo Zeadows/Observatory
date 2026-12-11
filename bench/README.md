@@ -30,6 +30,13 @@ your configured 9B-class bench tag and a fresh results directory outside the
 checkout. The measured commands use that same tag, Manual mode and the native
 Ollama API throughout. Python 3.11 or later is required.
 
+`--approvals owner` is the default. It answers Observatory's command approval
+prompts for supported Python, pytest, Node and Cargo test, check, build and run
+commands from the task workspace, including subfolders. `--approvals strict` uses
+the original fixed command list and requires the task root. Inline code and shell
+commands stay blocked. Compare runs with the same approval policy. Older runs
+count as strict.
+
 ```powershell
 $model = '<configured 9B bench tag>'
 $runRoot = '<absolute results directory outside the checkout>'

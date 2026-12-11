@@ -109,6 +109,49 @@ class CaptureTests(unittest.TestCase):
 
 
 class RunTests(unittest.TestCase):
+    def test_cli_approvals_reach_the_spec_manifest_result_and_report(self):
+        model = "fixture:latest"
+        task = bench.Task("x", "tool", "", None, 1, {}, False)
+        params = {"/api/tags": {"models": [{"name": model, "digest": "fixture-digest"}]},
+                  "/api/version": {"version": "fixture-version"}, "/api/show": {"parameters": ""}}
+        for flag, policy in (([], "owner"), (["--approvals", "strict"], "strict")):
+            with self.subTest(policy=policy), tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
+                root = pathlib.Path(tmp)
+                out = root / "out"
+                specs = []
+
+                def run_in_job(cmd, cwd, env, timeout, log):
+                    spec = json.loads(pathlib.Path(env["OBSERVATORY_BENCH_SPEC"]).read_text(encoding="utf-8"))
+                    specs.append(spec)
+                    pathlib.Path(spec["out"]).write_text('{"answer": "done"}', encoding="utf-8")
+                    return 0, [], 0, 0, ["192.0.2.1:443"], 1, {"192.0.2.1:443": ["python.exe"]}
+
+                with (patch("sys.argv", ["bench.py", "run", "--out", str(out), "--keep-loaded", *flag]),
+                      patch.object(bench, "WORK", root / "work"),
+                      patch.object(bench, "load_bench_models", return_value={model: ""}),
+                      patch.object(bench, "load_tasks", return_value=[task]),
+                      patch.object(bench, "ollama", side_effect=lambda path, *args, **kw: params[path]),
+                      patch.object(bench, "git", return_value="fixture-commit"),
+                      patch.object(bench.Observatory, "approvals", "owner"),
+                      patch.object(bench.Observatory, "build", return_value="runner"),
+                      patch.object(bench, "OllamaTap") as tap,
+                      patch.object(bench, "run_in_job", side_effect=run_in_job),
+                      patch.object(bench, "score", return_value=(True, [], {})),
+                      patch.object(bench, "VramSampler") as vram,
+                      contextlib.redirect_stdout(io.StringIO())):
+                    tap.return_value.port = 1234
+                    tap.return_value.close.return_value = []
+                    vram.return_value.stop.return_value = (None, None)
+                    self.assertEqual(bench.main(), 0)
+                self.assertEqual([spec["approvals"] for spec in specs], [policy])
+                manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["options"]["approvals"], policy)
+                result, = json.loads((out / "results.json").read_text(encoding="utf-8"))["results"]
+                self.assertEqual(result["approvals"], policy)
+                report = (out / "report.md").read_text(encoding="utf-8")
+                self.assertIn(f"Command approvals: `{policy}`.", report)
+                self.assertIn("- `192.0.2.1:443`: python.exe", report)
+
     def test_interleaving_swaps_first_arm_on_the_same_task_in_the_next_rep(self):
         order = [(task, rep, arm) for task, rep, arm, _ in
                  bench.task_order(["x", "y"], 2, "medium", "high")]
@@ -146,6 +189,7 @@ class RunTests(unittest.TestCase):
             manifest = bench.open_run(out, identity)
             self.assertIsNone(manifest["ended_at"])
             with (patch.object(bench, "WORK", root / "work"), patch.object(bench, "VramSampler") as vram,
+                  patch.object(bench.Observatory, "approvals", "strict"),
                   patch.dict(bench.HARNESSES, {"observatory": FakeRunner}),
                   patch.object(bench, "score", side_effect=score),
                   patch.object(bench, "ollama", side_effect=AssertionError("unexpected Ollama call")),
@@ -160,7 +204,13 @@ class RunTests(unittest.TestCase):
                 ("y", "medium"), ("y", "high"), ("z", "high"), ("z", "medium"),
             ])
             self.assertEqual(len(results), 12)
+            for result in results:
+                del result["approvals"]
+            bench.write_json(out / "results.json", {"results": results})
+            bench.write_report(out)
             self.assertEqual(bench.open_run(out, identity)["started_at"], manifest["started_at"])
+            strict_identity = {**identity, "options": {**options, "approvals": "strict"}}
+            self.assertEqual(bench.open_run(out, strict_identity)["started_at"], manifest["started_at"])
             with self.assertRaises(SystemExit):
                 bench.open_run(out, {**identity, "seed": 7})
             rows = json.loads((out / "summary.json").read_text(encoding="utf-8"))
@@ -169,7 +219,9 @@ class RunTests(unittest.TestCase):
             self.assertEqual(b["paired_vs_a"]["gains"], 3)
             self.assertEqual(b["avg_native_ttft_s"], 0.075)
             self.assertIsNone(b["avg_ollama_cached"])
-            self.assertIn("unavailable", (out / "report.md").read_text(encoding="utf-8"))
+            report = (out / "report.md").read_text(encoding="utf-8")
+            self.assertIn("unavailable", report)
+            self.assertIn("Command approvals: `strict`.", report)
             with patch("sys.argv", ["compare.py", str(out)]), contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(compare.main(), 0)
             self.assertIn("100.0 pp", output.getvalue())
@@ -181,9 +233,29 @@ class RunTests(unittest.TestCase):
                 bench.paired_run(a, b, manifest, {**manifest, "models": {model: "other"}}, key, 5)
             with self.assertRaisesRegex(ValueError, "task IDs"):
                 bench.paired_run(a, b, manifest, {**manifest, "task_ids": ["x"]}, key, 5)
+            with self.assertRaisesRegex(ValueError, r"approval policies differ \(strict vs owner\)"):
+                bench.paired_run(a, b, manifest, {**manifest, "options": {**options, "approvals": "owner"}}, key, 5)
             with self.assertRaisesRegex(ValueError, "API endpoint"):
                 bench.paired_run(a, [{**r, "tap_replies": [{"path": "/v1/chat/completions"}]} for r in b],
                                  manifest, manifest, key, 5)
+
+
+class NetworkTests(unittest.TestCase):
+    def test_netwatch_attributes_only_job_connections_and_keeps_unresolved_addresses(self):
+        connections = ("TCP 127.0.0.1:1234 127.0.0.1:11434 ESTABLISHED 31\n"
+                       "TCP 192.0.2.2:1234 192.0.2.1:443 ESTABLISHED 31\n"
+                       "TCP 192.0.2.2:1234 192.0.2.1:443 ESTABLISHED 32\n"
+                       "TCP 192.0.2.2:1234 192.0.2.3:443 ESTABLISHED 33\n"
+                       "TCP 192.0.2.2:1234 192.0.2.4:443 ESTABLISHED 99\n")
+        images = '"python.exe","31","Console","1","12,345 K"\n"node.exe","32"\n'
+        with patch.object(bench.winjob, "IS_WINDOWS", False):
+            watch = bench.NetWatch(Mock(**{"pids.return_value": [31, 32, 33]}))
+        with (patch.object(watch.stop_flag, "wait", side_effect=[False, True]) as wait,
+              patch.object(bench.subprocess, "run", side_effect=[Mock(stdout=connections), Mock(stdout=images)])):
+            watch._run()
+            wait.assert_called_with(1.0)
+        self.assertEqual(watch.stop(), (["192.0.2.1:443", "192.0.2.3:443"], 1,
+                                        {"192.0.2.1:443": ["node.exe", "python.exe"], "192.0.2.3:443": []}))
 
 
 class CodingTests(unittest.TestCase):
