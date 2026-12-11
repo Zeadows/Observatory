@@ -126,9 +126,13 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
       setHidden(body, id !== key);
       button.setAttribute('aria-pressed', String(id === key));
     }
-    loadedSource.want('models-library', active && id === 'installed' && reachable === true);
+    syncLoadedSource();
     if (active && id === 'downloads') readDisk();
     if (id === 'discover') discover.render();
+  }
+
+  function syncLoadedSource() {
+    loadedSource.want('models-library', active && tab === 'installed' && reachable === true);
   }
 
   async function readDisk() {
@@ -196,8 +200,9 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
     ]) {
       const value = el('dd');
       fields[key] = value;
-      facts.append(el('div', '', null));
-      facts.lastElementChild.append(el('dt', '', label), value);
+      const fact = el('div');
+      fact.append(el('dt', '', label), value);
+      facts.append(fact);
     }
     const caps = el('p', 'models-caps');
     const detailNote = el('p', 'models-muted');
@@ -274,6 +279,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
         : last ? `${last.tokensPerSec.toFixed(1)} tokens/s in your last reply`
           : measurement ? 'Generation speed unavailable' : 'Speed not measured';
       setText(card.result, measurement ? `${measured} · ${measuredPlacement(measurement)} · ${toolTestLabel(measurement.tool)}` : measured);
+      card.result.title = measurement?.testedAt ? `Tested ${new Date(measurement.testedAt).toLocaleString()}` : '';
       const mine = test?.name === model.name;
       setText(card.testButton, mine ? 'Cancel test' : 'Test on this PC');
       card.testButton.setAttribute('aria-label', mine ? `Cancel test of ${model.name}` : `Test ${model.name} on this PC`);
@@ -370,7 +376,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
           syncCards();
         }
       };
-      show(tab);
+      syncLoadedSource();
       syncCards();
       setHidden(start, reachable || reachable === null);
       setHidden(find, Boolean(names.size));
@@ -381,7 +387,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
       for (const card of cards.values()) card.node.remove();
       cards.clear();
       setText(inventoryStatus, `Could not read installed models. ${errorText(error)}`);
-      show(tab);
+      syncLoadedSource();
       discover.sync();
     } finally {
       reading = false;

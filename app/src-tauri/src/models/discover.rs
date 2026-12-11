@@ -284,9 +284,9 @@ fn ollama_choices(html: &str, name: &str, default_quant: Option<&str>) -> Vec<Ch
 
 fn display_size(text: &str) -> Option<u64> {
     let text = text.trim();
-    ["MB", "GB", "TB"]
+    ["KB", "MB", "GB", "TB"]
         .into_iter()
-        .zip([1e6, 1e9, 1e12])
+        .zip([1e3, 1e6, 1e9, 1e12])
         .find_map(|(unit, scale)| {
             let n = text.strip_suffix(unit)?.trim().parse::<f64>().ok()?;
             (n > 0.0 && n <= 1_000_000.0).then_some((n * scale).ceil() as u64)
@@ -486,4 +486,74 @@ fn quantization(input: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn public_ollama_markup_yields_only_library_names_and_local_tags() {
+        let search = r#"<a href="/library/outside">Outside results</a><div id="searchresults">
+            <a href="/library/sample">First</a><a href="/library/sample">Repeated</a>
+            <a href="/library/../escape">Bad</a><a href="https://example.org/library/bad">Off host</a>
+            <a href="/library/sample-cloud">Cloud</a></div>"#;
+        assert_eq!(ollama_names(search).unwrap(), ["sample"]);
+        assert!(ollama_names("<html><p>Unexpected markup</p></html>").is_err());
+        let tags = r#"<div class="group px-4 py-3"><a href="/library/sample:latest">latest</a>
+            <p>5.2GB</p></div><div class="group px-4 py-3"><a href="/library/sample:3b-q8_0">3B</a>
+            <p>950MB</p></div><div class="group px-4 py-3"><a href="/library/sample:123b-cloud">Cloud</a>
+            <p>100GB</p></div>"#;
+        let choices = ollama_choices(tags, "sample", Some("Q4_K_M"));
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].quant.as_deref(), Some("Q4_K_M"));
+        assert_eq!(choices[0].size_bytes, Some(5_200_000_000));
+        assert_eq!(choices[1].size_bytes, Some(950_000_000));
+        assert_eq!(choices[1].pull_name.as_deref(), Some("sample:3b-q8_0"));
+    }
+
+    #[test]
+    fn hugging_face_choices_use_exact_filenames_and_group_complete_shards() {
+        let files = [
+            json!({"type":"file","path":"sample-UD-IQ2_XXS.gguf","size":190}),
+            json!({"type":"file","path":"Q4_K_M/sample-Q4_K_M-00001-of-00002.gguf","size":300}),
+            json!({"type":"file","path":"Q4_K_M/sample-Q4_K_M-00002-of-00002.gguf","size":100}),
+            json!({"type":"file","path":"sample-Q8_0-00001-of-00003.gguf","size":200}),
+            json!({"type":"file","path":"mmproj-F16.gguf","size":20}),
+            json!({"type":"file","path":"<script>.gguf","size":20}),
+        ];
+        let result = hf_choices("hf.co/example/sample", &files, true);
+        assert_eq!(result.len(), 4);
+        assert_eq!(
+            result[0].pull_name.as_deref(),
+            Some("hf.co/example/sample:sample-UD-IQ2_XXS.gguf")
+        );
+        assert_eq!(result[0].quant.as_deref(), Some("UD-IQ2_XXS"));
+        assert!(result[1].pull_name.is_none());
+        assert!(result[2].sharded);
+        assert_eq!(result[2].size_bytes, Some(400));
+        assert!(result[2].pull_name.is_none());
+        assert!(result[3].sharded);
+        assert_eq!(result[3].size_bytes, None);
+        assert!(
+            hf_choices("hf.co/example/sample", &files, false)
+                .iter()
+                .all(|choice| choice.pull_name.is_none())
+        );
+    }
+
+    #[test]
+    fn card_data_only_exposes_declared_bounded_labels() {
+        let entry = json!({
+            "cardData":{"license":"apache-2.0","content_warning":"example warning"},
+            "gated": false,
+            "tags":["nsfw","license:other","unrelated"]
+        });
+        let result = hf_card(&entry, "hf.co/example/sample".into());
+        assert_eq!(result.licence.as_deref(), Some("apache-2.0"));
+        assert_eq!(result.warnings, ["NSFW", "example warning"]);
+        assert!(short_label(&"a".repeat(121)).is_none());
+        assert!(short_label("hidden\nwarning").is_none());
+    }
 }

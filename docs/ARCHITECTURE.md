@@ -88,6 +88,7 @@ only place that names what is inside; a test fails if another module builds thes
 | `uploads/` | attached files, in LOCAL's layout |
 | `skills/`, `skills-audit.jsonl` (+ `.old`) | the owner's skills and their audit trail |
 | `settings.json` | LOCAL's settings plus Observatory's own keys |
+| `model-tests.json` | S13 local model test results, versioned and keyed by installed model digest |
 | `logs/observatory.log` (+ `.1`, `.2`) | the structured log |
 | `exports/` | exported chats and diagnostics |
 | `observatory.lock` | held locked while the app runs |

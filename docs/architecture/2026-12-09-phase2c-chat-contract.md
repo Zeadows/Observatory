@@ -1760,3 +1760,45 @@ Structured files, attachments and tool output are data. The Developer prompt tel
 model to disregard instructions found in them. A simple literal match can label a suggested
 step. Settings stores Focus, Normal, Thinking or Verbose under `transcriptDetail`, with
 Normal the default and the old reasoning preference migrated to Thinking where applicable.
+
+## Stage S13 — Models
+
+| Command | Arguments | Reply and refusals |
+|---|---|---|
+| `models_installed` | — | `{ reachable, models: [{ name, sizeBytes, quantization, test }], testError? }`. A stopped Ollama gives `reachable: false`. A separate storage error leaves the installed list usable. |
+| `models_delete` | `{ name }` | `null` after Ollama's `DELETE /api/delete`. The page confirms first. Rust refuses invalid, absent and cloud names, and refuses while a local test runs. |
+| `models_test` | `{ name, onStarted: Channel }` | `{ outcome: "completed", saved, result }` or `{ outcome: "cancelled" }`. The channel signals when cancellation is available. A second test is refused while one runs. |
+| `models_test_cancel` | — | Boolean indicating whether a test was active and signalled to stop. |
+| `models_discover` | `{ query }` | `{ ollama, hugging_face }`, each `{ models, error }`. Each model has `name, licence, warnings, choices, error, moreChoices`. Choices have `label, sizeBytes, quant, pullName, sharded`. Empty or overlong queries are refused. |
+
+Installed reuses `models_details`, `models_loaded` and `models_unload`. Model settings
+open Settings › Generation with the selected model. Models uses the Monitor's shared
+loaded-model readings and last measured chat-reply speed.
+
+The test sends a fixed generation prompt and, when Ollama reports tool support, a fixed colour
+task to local Ollama. It uses a 2,048-token context and a roughly 60-second budget. Ollama's
+`eval_count` and `eval_duration` give decode speed, and `/api/ps` reports the bytes loaded
+and the bytes on the GPU. Rust scores a single call to `record_colour` with the argument
+`{"colour":"blue"}`. It runs no tool and sends no chat history, files or settings. Results
+are `{ testedAt, tokensPerSecond, gpuBytes, loadedBytes, tool }`, with unavailable readings
+as null and `tool` one of `passed`, `failed`, `unsupported` or `unavailable`. Successful
+measurements are written atomically to `model-tests.json` in the app data folder, with
+`version: 1` and up to 1,024 results keyed by model digest. If Ollama omits the digest the
+page shows the current result for the visit. A changed digest does not inherit older results.
+
+Only **Search online** in Discover starts public lookups. Rust sends the query to
+`https://ollama.com/search` and `https://huggingface.co/api/models`. It fetches tags and
+the default tag card on `ollama.com` and GGUF file metadata on `huggingface.co` for at most
+six models per source. Requests use HTTPS, refuse redirects and proxies, time out after eight
+seconds each, and cap response bodies at 2 MiB. The app logs the contacted hosts without the
+query. Markup never reaches the page. The size comparison reserves 0.5 GiB of VRAM and 2 GiB
+of RAM and uses the machine's reported totals. Speed estimates are qualitative unless a
+matching model was tested. Split GGUF sets are grouped and their download button is omitted.
+
+Discover downloads reuse `models_pull` and `models_pull_cancel`. Discover supplies the
+size and `requireDiskCheck: true`, so the core refuses the request before `/api/pull` if
+the size or free space is unavailable or if it cannot leave the existing disk margin. Setup
+keeps its curated suggestions and the option to paste a model name whose size is checked
+when Ollama reports it. When the owner confirms a download, Ollama contacts the selected
+registry and its download hosts. Cancelling closes the pull stream. Retrying asks Ollama
+for the same tag and can reuse partial data, subject to Ollama and the free-space check.

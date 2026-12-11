@@ -209,6 +209,9 @@ impl ModelLibrary {
         let deadline = Instant::now() + TEST_TIME;
         let client = self.client.clone().with_timeout(Duration::from_secs(4));
         check_model_name(name)?;
+        if cancel.is_cancelled() {
+            return Err("Model test cancelled.".into());
+        }
         let model = client
             .list_models()
             .map_err(|e| e.message)?
@@ -249,16 +252,17 @@ impl ModelLibrary {
                 cancel,
             )
             .map_err(|e| e.message)?;
-        let loaded = if cancel.is_cancelled() {
-            None
-        } else {
-            client
-                .clone()
-                .with_timeout(time_left(deadline)?.min(Duration::from_secs(4)))
-                .loaded_models()
-                .ok()
-                .and_then(|models| models.into_iter().find(|m| m.name == name))
-        };
+        let loaded = time_left(deadline)
+            .ok()
+            .filter(|_| !cancel.is_cancelled())
+            .and_then(|left| {
+                client
+                    .clone()
+                    .with_timeout(left.min(Duration::from_secs(4)))
+                    .loaded_models()
+                    .ok()
+            })
+            .and_then(|models| models.into_iter().find(|m| m.name == name));
         let tool = if details.tools {
             let schema = json!({"type":"function","function":{
                 "name":"record_colour",
@@ -317,5 +321,174 @@ fn score_tool(reply: &Value) -> ToolResult {
         ToolResult::Passed
     } else {
         ToolResult::Failed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        paths::AppPaths,
+        test_support::{FakeOllama, TempDir, done_line, json_reply},
+    };
+    use std::sync::{Arc, mpsc};
+
+    const NAME: &str = "sample:7b";
+    const DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn prepare(fake: &FakeOllama, dir: &TempDir) -> ModelLibrary {
+        std::fs::create_dir_all(&dir.0).unwrap();
+        ModelLibrary::new(
+            OllamaClient::new(fake.addr).unwrap(),
+            AppPaths::under(&dir.0).model_tests,
+        )
+    }
+
+    fn tags(digest: &str) -> Value {
+        json!({"models": [
+            {"name": NAME, "digest": digest, "size": 42},
+            {"name": "remote:cloud", "size": 1}
+        ]})
+    }
+
+    #[test]
+    fn quick_test_scores_and_persists_the_installed_revision() {
+        let dir = TempDir::new();
+        let current_digest = Arc::new(Mutex::new(DIGEST.to_owned()));
+        let digest = Arc::clone(&current_digest);
+        let fake = FakeOllama::start(move |req, socket| match req.path.as_str() {
+            "/api/tags" => json_reply(socket, 200, &tags(&digest.lock().unwrap())),
+            "/api/show" => json_reply(socket, 200, &json!({"capabilities":["tools","thinking"]})),
+            "/api/ps" => json_reply(
+                socket,
+                200,
+                &json!({"models":[
+                    {"name":NAME,"size":400,"size_vram":300}
+                ]}),
+            ),
+            "/api/chat" => {
+                let mut reply = done_line();
+                if req.body.get("tools").is_some() {
+                    reply["message"] = json!({"tool_calls":[{"function":{
+                        "name":"record_colour","arguments":{"colour":"blue"}
+                    }}]});
+                }
+                json_reply(socket, 200, &reply);
+            }
+            _ => panic!("unexpected fake Ollama path: {}", req.path),
+        });
+        let library = prepare(&fake, &dir);
+        let result = library.test(NAME, || {}).unwrap();
+        assert_eq!(result["outcome"], "completed");
+        assert_eq!(result["saved"], true);
+        assert_eq!(result["result"]["tokensPerSecond"], 50.0);
+        assert_eq!(result["result"]["gpuBytes"], 300);
+        assert_eq!(result["result"]["loadedBytes"], 400);
+        assert_eq!(result["result"]["tool"], "passed");
+        let bodies = fake.chat_bodies();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0]["stream"], false);
+        assert_eq!(bodies[0]["think"], false);
+        assert_eq!(bodies[1]["tools"][0]["function"]["name"], "record_colour");
+        let reloaded = prepare(&fake, &dir);
+        assert_eq!(reloaded.read_tests().unwrap().version, 1);
+        assert_eq!(
+            reloaded.installed().unwrap()["models"][0]["test"],
+            result["result"]
+        );
+        *current_digest.lock().unwrap() = "b".repeat(64);
+        assert_eq!(
+            reloaded.installed().unwrap()["models"],
+            json!([
+                {"name": NAME, "sizeBytes": 42, "quantization": null, "test": null}
+            ])
+        );
+    }
+
+    #[test]
+    fn cancellation_releases_the_library_and_does_not_save() {
+        let dir = TempDir::new();
+        let (notify, started) = mpsc::channel();
+        let (finish, hold) = mpsc::channel();
+        let hold = Mutex::new(hold);
+        let fake = FakeOllama::start(move |req, socket| match req.path.as_str() {
+            "/api/tags" => json_reply(socket, 200, &tags(DIGEST)),
+            "/api/show" => json_reply(socket, 200, &json!({})),
+            "/api/chat" => {
+                notify.send(()).unwrap();
+                let _ = hold.lock().unwrap().recv_timeout(Duration::from_secs(20));
+                json_reply(socket, 200, &done_line());
+            }
+            _ => panic!("unexpected fake Ollama path: {}", req.path),
+        });
+        let library = Arc::new(prepare(&fake, &dir));
+        let measuring = Arc::clone(&library);
+        let (send, done) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            send.send(measuring.test(NAME, || {})).unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(
+            library
+                .test(NAME, || {})
+                .unwrap_err()
+                .contains("already running")
+        );
+        assert!(
+            library
+                .delete(NAME)
+                .unwrap_err()
+                .contains("test is running")
+        );
+        assert!(library.cancel_test());
+        assert_eq!(
+            done.recv_timeout(Duration::from_secs(10)).unwrap().unwrap()["outcome"],
+            "cancelled"
+        );
+        let _ = finish.send(());
+        worker.join().unwrap();
+        assert!(!library.cancel_test());
+        assert!(!library.test_file.exists());
+    }
+
+    #[test]
+    fn delete_uses_only_the_installed_local_model_and_accepts_no_content() {
+        use std::io::Write;
+        let dir = TempDir::new();
+        let fake = FakeOllama::start(|req, socket| match req.path.as_str() {
+            "/api/tags" => json_reply(socket, 200, &tags(DIGEST)),
+            "/api/delete" => {
+                assert!(req.head.starts_with("DELETE /api/delete "));
+                assert_eq!(req.body, json!({"model":NAME}));
+                let _ = socket.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n");
+            }
+            _ => panic!("unexpected fake Ollama path: {}", req.path),
+        });
+        let library = prepare(&fake, &dir);
+        assert!(library.delete("../sample").is_err());
+        assert!(library.delete("remote:cloud").is_err());
+        library.delete(NAME).unwrap();
+        let calls = fake.requests.lock().unwrap();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(path, _)| path == "/api/delete")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_tool_name_in_text_or_the_wrong_arguments_do_not_pass() {
+        assert_eq!(
+            score_tool(&json!({"message":{"content":"record_colour blue"}})),
+            ToolResult::Failed
+        );
+        assert_eq!(
+            score_tool(&json!({"message":{"tool_calls":[{"function":{
+                "name":"record_colour","arguments":{"colour":"red"}
+            }}]}})),
+            ToolResult::Failed
+        );
     }
 }

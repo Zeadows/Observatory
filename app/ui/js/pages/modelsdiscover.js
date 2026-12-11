@@ -28,15 +28,19 @@ export function buildDiscover(panel, { api, downloadBlock, testedRate, download 
   let response = null;
   let memory = {};
 
-  function choiceRow(model, choice, source, alternative) {
-    const row = el('li', 'models-choice');
+  function choiceFacts(choice) {
     const size = bytesText(choice.sizeBytes, 'Size unknown');
     const fit = libraryFit(choice.sizeBytes, memory.gpu, memory.ram);
     const rate = testedRate(choice.pullName);
     const speed = rate ? `${rate.toFixed(1)} tokens/s in your local test` : fit.speed;
+    return `${size} · ${fit.label} · ${speed}`;
+  }
+
+  function choiceRow(model, choice, source, alternative) {
+    const row = el('li', 'models-choice');
     row.append(
       el('strong', '', choice.label),
-      el('p', 'models-muted', `${size} · ${fit.label} · ${speed}`),
+      el('p', 'models-muted', choiceFacts(choice)),
       el('p', 'models-muted', choice.quant ? `${choice.quant} · ${quantNote(choice.quant)}` : quantNote(null)),
     );
     if (choice.sharded) {
@@ -67,15 +71,17 @@ export function buildDiscover(panel, { api, downloadBlock, testedRate, download 
     if (model.error) card.append(el('p', 'models-error', model.error));
     else if (!choices.length) card.append(el('p', 'models-muted', 'No GGUF choices were found.'));
     else {
+      const featured = choices.find((choice) => choice.label === 'latest')
+        ?? choices.find((choice) => choice.quant === 'Q4_K_M' && !choice.sharded)
+        ?? choices[0];
+      card.append(el('p', 'models-muted', `${featured.quant ?? featured.label} · ${choiceFacts(featured)}`));
       const list = el('ul', 'models-choices');
       const alternative = model.choices.find((choice) => choice.pullName && !choice.sharded);
       list.append(...choices.map((choice) => choiceRow(model, choice, source, alternative)));
       const details = el('details', 'models-variants');
       details.dataset.model = model.name;
       details.dataset.source = source;
-      const sizes = choices.map((choice) => choice.sizeBytes).filter(Number.isFinite);
-      const size = sizes.length ? ` · from ${bytesText(Math.min(...sizes))}` : '';
-      details.append(el('summary', '', `${choices.length} ${choices.length === 1 ? 'choice' : 'choices'}${size}`), list);
+      details.append(el('summary', '', `${choices.length} ${choices.length === 1 ? 'choice' : 'choices'}`), list);
       if (model.moreChoices) details.append(el('p', 'models-muted', 'The catalog has additional choices.'));
       card.append(details);
     }

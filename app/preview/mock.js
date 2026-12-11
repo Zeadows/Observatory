@@ -169,6 +169,7 @@
     { name: 'llama3.2:3b', size_bytes: 2.0e9, family: 'llama', parameter_size: '3.2B', quantization: 'Q4_K_M' },
     { name: 'gemma3:12b', size_bytes: 8.1e9, family: 'gemma3', parameter_size: '12.2B', quantization: 'Q4_K_M' },
   ];
+  if (MODE === 'nomodels') MODELS.length = 0;
   const ANSWER = [
     '## Ownership in one picture\n\n',
     'Every value in Rust has **one owner**. When the owner goes out of scope, the value is *dropped* and its memory is freed.\n\n',
@@ -968,7 +969,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     switch (cmd) {
       case 'chat_models':
         if (MODE === 'offline') return { reachable: false, version: null, models: [], error: 'Connection refused at http://127.0.0.1:11434' };
-        return { reachable: true, version: '0.12.3', models: MODE === 'nomodels' ? [] : MODELS, error: null };
+        return { reachable: true, version: '0.12.3', models: MODELS, error: null };
       case 'chats_list': {
         await filesChat;
         const q = (a.query ?? '').trim().toLowerCase();
@@ -1148,7 +1149,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
       case 'models_installed':
         return {
           reachable: MODE !== 'offline',
-          models: ['offline', 'nomodels'].includes(MODE) ? [] : MODELS.map((model) => ({
+          models: MODE === 'offline' ? [] : MODELS.map((model) => ({
             name: model.name, sizeBytes: model.size_bytes, quantization: model.quantization,
             test: testResults.get(model.name) ?? null,
           })),
@@ -1312,6 +1313,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
           pullDone = () => resolve({ outcome: 'cancelled', name: a.name });
           let i = 0;
           const tick = () => {
+            if (!pullDone) return;
             if (i < steps.length) { ch?.onmessage?.(steps[i]); i += 1; setTimeout(tick, 120); return; }
             if (!has('pulling') && pullDone) {
               pullDone = null;
