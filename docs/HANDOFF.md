@@ -34,6 +34,43 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 ## Current status
 
+**Polish A: fixes from using 0.5.0 (2026-12-11, branch `polish-a`, not merged).**
+
+- **Game mode flicker, and models unloading after replies (one cause).** The graphics rule in
+  `game_mode_windows.rs` skipped only process names starting with `ollama`, but Ollama runs a
+  model in `llama-server.exe`. One one-second sample over 75% started Game mode during a reply;
+  `game_mode.rs` then unloaded every model when the reply's inference claim was released, and
+  two clear samples ended it. So each turn reloaded the model and the Local AI chip showed it
+  loaded only briefly. The Ollama server log showed an unload `/api/generate` after almost
+  every chat reply. Now the rule is in `game_mode.rs` (pure, tested with fake readings): it
+  never counts Observatory, Ollama and its runners, the desktop, taskbar or Windows' shell
+  programs; a maximised resizable window is not full screen; and `Steady` needs about 10 s of
+  continuous readings to start and 20 s clear to end. The `game-mode` event and
+  `telemetry_snapshot` carry the program that started it, shown in the notice and on the
+  Monitor (not logged). Chat requests never send `keep_alive`; only the embedding request
+  (`keep_alive: 0`, for the embedding model alone), Unload, Local AI Off, Game mode and the
+  quick test (for a model it loaded) unload anything.
+- **Loaded-model indicator and Unload.** The Local AI panel lists each loaded model with
+  "Unloads in …", Unload, and Unload all for two or more, through `models_unload` as on the
+  Models page and the Monitor. There is no reply check there either: `keep_alive: 0` marks the
+  model to unload and Ollama waits for the request it is answering. In a Coding reply with
+  several requests, an unload between two of them makes the next one load the model again. A
+  failed `/api/ps` check no longer reads as "No model is loaded".
+- **Custom instructions.** They were saved and sent in every request after saving, in Chat and
+  Coding, new and existing chats (checked in stored request records: part names and sizes
+  only). Replies from before the Save button was pressed had none. The weak part was framing:
+  in Coding with skills off they followed Observatory's own rules with no heading, and with
+  skills on the heading only claimed priority over skills. Whenever something else shares the
+  system message they now follow a lead line and their own heading (`OWN_LEAD`,
+  `OWN_HEADING` in `chat/service/request.rs`; about 60 more tokens, the same on every turn, so
+  the H5 prefix stays stable). What was sent has a "Your custom instructions" token row.
+- **Open:** the instructions box in Settings > General only saves with its Save button (or
+  Ctrl+Enter), unlike the switches around it, and text left unsaved gets no reminder.
+- **NOT TESTED:** the real app window (the panel was checked in the preview bundle), the
+  Windows detector against a real game, full-screen video or desktop, Ollama's wait for a
+  reply when unloading, whether a real model now follows the instructions better, and the
+  Linux build of these changes.
+
 **Where things stand (2026-12-11).**
 - **0.3.0 is published** (`docs/releases/v0.3.0.md`, tag `v0.3.0` on `08dd64b`). It includes S10, S11, S12a, S12b and H1–H3.
 - **Next:** go public. First remove the last personal values from the code (the LOCAL data
