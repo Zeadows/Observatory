@@ -111,7 +111,8 @@ class CaptureTests(unittest.TestCase):
 class RunTests(unittest.TestCase):
     def test_cli_approvals_reach_the_spec_manifest_result_and_report(self):
         model = "fixture:latest"
-        task = bench.Task("x", "tool", "", None, 1, {}, False)
+        task = bench.Task("x", "tool", "", None, 1, {"protected": ["test_created.py"]}, False)
+        last = "Last model response. " * 240
         params = {"/api/tags": {"models": [{"name": model, "digest": "fixture-digest"}]},
                   "/api/version": {"version": "fixture-version"}, "/api/show": {"parameters": ""}}
         for flag, policy in (([], "owner"), (["--approvals", "strict"], "strict")):
@@ -123,7 +124,17 @@ class RunTests(unittest.TestCase):
                 def run_in_job(cmd, cwd, env, timeout, log):
                     spec = json.loads(pathlib.Path(env["OBSERVATORY_BENCH_SPEC"]).read_text(encoding="utf-8"))
                     specs.append(spec)
-                    pathlib.Path(spec["out"]).write_text('{"answer": "done"}', encoding="utf-8")
+                    pathlib.Path(spec["out"]).write_text(
+                        json.dumps({"answer": "First answer. " + last, "stop_reason": "partial"}), encoding="utf-8")
+                    (pathlib.Path(spec["workspace"]) / "test_created.py").write_text("", encoding="utf-8")
+                    capture = [
+                        {"path": "/api/chat", "response": {"content": "First answer."}},
+                        {"path": "/api/chat", "response": {"content": last, "thinking": "final reasoning",
+                                                         "tool_calls": [], "stop": "stop"}},
+                        {"path": "/api/embed", "response": {"content": "ignore this"}},
+                    ]
+                    log.with_suffix(".capture.jsonl").write_text(
+                        "\n".join(map(json.dumps, capture)), encoding="utf-8")
                     return 0, [], 0, 0, ["192.0.2.1:443"], 1, {"192.0.2.1:443": ["python.exe"]}
 
                 with (patch("sys.argv", ["bench.py", "run", "--out", str(out), "--keep-loaded", *flag]),
@@ -131,6 +142,7 @@ class RunTests(unittest.TestCase):
                       patch.object(bench, "load_bench_models", return_value={model: ""}),
                       patch.object(bench, "load_tasks", return_value=[task]),
                       patch.object(bench, "ollama", side_effect=lambda path, *args, **kw: params[path]),
+                      patch.object(bench.os, "environ", {"OLLAMA_KV_CACHE_TYPE": "q8_0", "BENCH_SENTINEL": "ignored"}),
                       patch.object(bench, "git", return_value="fixture-commit"),
                       patch.object(bench.Observatory, "approvals", "owner"),
                       patch.object(bench.Observatory, "build", return_value="runner"),
@@ -146,11 +158,41 @@ class RunTests(unittest.TestCase):
                 self.assertEqual([spec["approvals"] for spec in specs], [policy])
                 manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
                 self.assertEqual(manifest["options"]["approvals"], policy)
+                self.assertEqual(manifest["ollama_env"], {
+                    "OLLAMA_KV_CACHE_TYPE": "q8_0", "OLLAMA_FLASH_ATTENTION": None,
+                    "OLLAMA_NUM_PARALLEL": None, "OLLAMA_CONTEXT_LENGTH": None})
                 result, = json.loads((out / "results.json").read_text(encoding="utf-8"))["results"]
                 self.assertEqual(result["approvals"], policy)
+                self.assertEqual(result["stop_reason"], "partial")
+                self.assertEqual(len(result["answer"]), 4000)
+                self.assertEqual(result["last_model_response"]["content"], last)
+                self.assertEqual(result["last_model_response"]["thinking"], "final reasoning")
+                self.assertEqual(result["protected_edits"], ["test_created.py"])
+                self.assertTrue(result["passed"])
                 report = (out / "report.md").read_text(encoding="utf-8")
                 self.assertIn(f"Command approvals: `{policy}`.", report)
                 self.assertIn("- `192.0.2.1:443`: python.exe", report)
+                self.assertIn('Ollama fixture-version', report)
+                self.assertIn('`OLLAMA_KV_CACHE_TYPE="q8_0"`', report)
+                self.assertIn("| partial | 1 |", report)
+
+    def test_protected_edits_include_changes_deletions_and_reverted_tool_edits(self):
+        with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
+            work = pathlib.Path(tmp)
+            for name in ("changed.py", "deleted.py", "reverted.py", "untouched.py"):
+                (work / name).write_text("original", encoding="utf-8")
+            before = bench.snapshot(work)
+            (work / "changed.py").write_text("changed", encoding="utf-8")
+            (work / "deleted.py").unlink()
+            (work / "created.py").touch()
+            after = bench.snapshot(work)
+            task = bench.Task("protected", "project", "", None, 1, {
+                "protected": ["changed.py", "deleted.py", "created.py", "reverted.py", "untouched.py"],
+            }, True)
+            steps = [{"change": {"path": str(work / name), "applied": applied, "kind": "modify"}}
+                     for name, applied in [("reverted.py", True), ("untouched.py", False)]]
+            self.assertEqual(bench.protected_edits(task, work, before, after, steps),
+                             ["changed.py", "created.py", "deleted.py", "reverted.py"])
 
     def test_interleaving_swaps_first_arm_on_the_same_task_in_the_next_rep(self):
         order = [(task, rep, arm) for task, rep, arm, _ in

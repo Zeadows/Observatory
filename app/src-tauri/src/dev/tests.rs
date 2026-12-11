@@ -701,10 +701,10 @@ fn developer_mode_offers_tools_runs_a_lookup_and_the_reply_keeps_what_was_read()
 }
 
 #[test]
-fn lookups_per_reply_are_limited_then_it_must_answer_without_tools() {
+fn lookups_per_reply_are_limited_without_changing_the_tools() {
     let p = project();
     let fake = tool_model(|body, s| {
-        if offers_reads(body) {
+        if !body["messages"].to_string().contains("all your lookups") {
             // A different lookup each time (H1 never runs the very same call twice).
             let n = body["messages"].as_array().map_or(0, Vec::len);
             stream_lines(
@@ -729,8 +729,11 @@ fn lookups_per_reply_are_limited_then_it_must_answer_without_tools() {
     assert_eq!(message["lookups"].as_array().unwrap().len(), 2);
     let bodies = fake.chat_bodies();
     assert_eq!(bodies.len(), 3);
-    // H2: reading is closed; only the write tools stay (changes have their own budget).
-    assert!(!offers_reads(&bodies[2]));
+    assert!(
+        bodies
+            .iter()
+            .all(|body| body["tools"] == bodies[0]["tools"])
+    );
     assert_eq!(message["content"], "Here is what I saw.");
 }
 
@@ -815,7 +818,7 @@ fn h4_plan_cut_off_at_token_limit_cannot_be_approved() {
 #[test]
 fn a_tool_call_after_the_limit_is_told_to_answer_and_never_run() {
     let p = project();
-    // The model keeps asking for lookups, even when no tools are offered.
+    // The model keeps asking for lookups after being told to give its final answer.
     let fake = tool_model(|_, s| {
         stream_lines(
             s,
@@ -834,13 +837,137 @@ fn a_tool_call_after_the_limit_is_told_to_answer_and_never_run() {
     );
     // The repeat limit ends the run early. Every attempt still counts toward the step cap.
     let bodies = fake.chat_bodies();
-    assert_eq!(bodies.len(), 5);
-    assert_eq!(message["agent"]["stepsUsed"], 5);
+    assert_eq!(bodies.len(), 4);
+    assert_eq!(message["agent"]["stepsUsed"], 4);
     assert_eq!(message["agent"]["stop"], "repeats");
-    assert!(bodies.last().unwrap().get("tools").is_none());
-    for b in &bodies[1..] {
-        assert!(!offers_reads(b));
-    }
+    assert!(
+        bodies
+            .iter()
+            .all(|body| body["tools"] == bodies[0]["tools"])
+    );
+    assert!(
+        bodies[3]["messages"]
+            .to_string()
+            .contains("No steps left: give your final answer now.")
+    );
+    assert_eq!(
+        message["request"]["rounds"][3]["results"][0]["status"],
+        "not run"
+    );
+}
+
+#[test]
+fn verification_keeps_tools_and_capped_round_text_and_appends_the_host_result() {
+    let p = project();
+    let rounds = std::sync::atomic::AtomicUsize::new(0);
+    let visible = format!(
+        "Looking at the evidence. {} Do not echo this tail.",
+        "x".repeat(1500)
+    );
+    let round_text = visible.clone();
+    let fake = tool_model(move |_, stream| {
+        let n = rounds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        match n {
+            0 => stream_lines(
+                stream,
+                &[
+                    json!({"message": {"role": "assistant", "content": round_text, "thinking": "Private reasoning"}}),
+                    tool_call_line(
+                        "edit_file",
+                        json!({"path": "README.md", "old_text": "Counts owls.", "new_text": "Counts owls each day."}),
+                    ),
+                ],
+            ),
+            1 => stream_lines(
+                stream,
+                &[json!({"message": {"role": "assistant", "content": "All tests passed."}})],
+            ),
+            _ => stream_lines(
+                stream,
+                &[
+                    json!({"message": {"role": "assistant", "content": "Everything passed."}}),
+                    tool_call_line(
+                        "write_file",
+                        json!({"path": "late.txt", "content": "Too late"}),
+                    ),
+                ],
+            ),
+        }
+    });
+    let data = TempDir::new();
+    crate::skills::store::seed_starters(&crate::paths::AppPaths::under(&data.0).skills).unwrap();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    svc.settings_store()
+        .update(|s| {
+            s.set("permissionMode", "accept-edits");
+        })
+        .unwrap();
+    let service = Arc::clone(&svc);
+    let (tx, rx) = mpsc::channel();
+    let mut chat = String::new();
+    svc.send(
+        None,
+        "Edit the readme and run `cargo test --locked --offline -- --include-ignored`.",
+        "qwen3:8b",
+        Box::new(move |event| {
+            if event["type"] == "start" {
+                chat = event["chat"]["id"].as_str().unwrap().to_owned();
+            }
+            if event["type"] == "lookup" && event["lookup"]["status"] == "asking" {
+                assert_eq!(
+                    event["lookup"]["args"]["args"],
+                    json!(["test", "--locked", "--offline", "--", "--include-ignored"])
+                );
+                service
+                    .answer_lookup_scoped(
+                        &chat,
+                        event["lookup"]["id"].as_str().unwrap(),
+                        crate::chat::service::Answer::Deny,
+                    )
+                    .unwrap();
+            }
+            tx.send(event).unwrap();
+        }),
+    )
+    .unwrap();
+    let events = until_saved(&rx);
+    let message = &events.last().unwrap()["message"];
+    let bodies = fake.chat_bodies();
+    assert_eq!(bodies.len(), 3);
+    assert!(
+        bodies[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["function"]["name"] == "load_skill")
+    );
+    assert!(
+        bodies
+            .iter()
+            .all(|body| body["tools"] == bodies[0]["tools"])
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event["type"] == "lookup" && event["lookup"]["status"] == "asking")
+    );
+    let echoed = bodies[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message.get("tool_calls").is_some())
+        .unwrap();
+    assert_eq!(echoed["content"], &visible[..1500]);
+    assert!(echoed.get("thinking").is_none());
+    assert_eq!(message["agent"]["stop"], "notVerified");
+    assert_eq!(message["request"]["agent"]["testStatus"], "notVerified");
+    let note = "Not verified: no tests ran after the last change.";
+    assert_eq!(message["agent"]["statusLine"], note);
+    let answer = message["content"].as_str().unwrap();
+    assert!(answer.starts_with(&visible) && answer.contains("All tests passed."));
+    assert!(answer.ends_with(&format!("Everything passed.\n\n{note}")));
+    assert!(!p.proj.join("late.txt").exists());
 }
 
 #[test]

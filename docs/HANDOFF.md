@@ -30,9 +30,16 @@ work used fixtures and fakes.
 10/10, agent 3/8, coding 11/30. Details and the proposed main run (coding and agent, Medium and
 High interleaved, about 3 hours) are in `docs/bench/2026-12-12-calibration.md`. Baseline before 5e done the same day
 (`docs/bench/2026-12-12-baseline.md`): agent 5/8, coding 10/30 with owner approvals; High vs Medium
-on agent +25 points (not significant); the outside connection is MSVC's `vctip.exe` telemetry. Next: 5e batch 1. 5e priorities from the
-data: step use (18 of 24 failures hit the ceiling), the completion gate (7 false success claims),
-and stall recovery. Polish D merged 2026-12-12; its 5e findings are in the ledger.
+on agent +25 points (not significant); the outside connection is MSVC's `vctip.exe` telemetry.
+The calibration's Independent review section corrects the initial step-ceiling and
+success-claim counts. Polish D merged 2026-12-12, and its 5e findings are in the ledger.
+
+**5e batch 1** updates the starter guidance and makes Coding report test evidence from
+after the last edit. Tool definitions stay stable when budgets close, and the next request
+keeps up to 1,500 characters of the model's visible text alongside its calls. The bench
+saves its four named Ollama environment settings, the host stop reason, the complete last
+captured reply and protected-test edits. The scoring rules are unchanged. The model
+benchmark has yet to be rerun.
 
 ## Done (audit stages 0–3)
 

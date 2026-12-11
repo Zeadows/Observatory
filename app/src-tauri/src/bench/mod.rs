@@ -415,7 +415,9 @@ pub fn report_of(message: &Value) -> Value {
         .unwrap_or(Value::Null);
     let stopped = tools.get("stopped").and_then(Value::as_str);
     let changes_used = tools.get("changesUsed").cloned().unwrap_or(Value::Null);
-    let budget_hit = stopped == Some("budget")
+    let stop_reason = message.pointer("/agent/stop");
+    let budget_hit = stop_reason == Some(&json!("outOfSteps"))
+        || stopped == Some("budget")
         || calls.iter().any(|c| {
             c["result_head"]
                 .as_str()
@@ -436,6 +438,7 @@ pub fn report_of(message: &Value) -> Value {
         "budget_hit": budget_hit,
         "thinking_rounds": thinking_rounds,
         "answer": message["content"].as_str().unwrap_or_default(),
+        "stop_reason": stop_reason,
         "thinking_chars": message["thinking"].as_str().map_or(0, |t| t.chars().count()),
         "stopped": message["stopped"].as_bool().unwrap_or(false),
         "error": error,

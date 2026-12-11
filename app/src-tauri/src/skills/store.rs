@@ -20,6 +20,7 @@ use crate::dev::policy::real_path;
 use crate::dev::tools::name_order;
 use crate::win_fs;
 use observatory_chats::write_atomic;
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -383,13 +384,12 @@ impl SkillStore {
         }
         let bytes = fs::read(&real).map_err(|e| ReadError::Refused(e.to_string()))?;
         let text = String::from_utf8_lossy(&bytes);
-        let text = text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned();
-        if js_len(&text) > max_chars {
+        if js_len(text.strip_prefix('\u{feff}').unwrap_or(&text)) > max_chars {
             return Err(ReadError::Refused(format!(
                 "is too long (max {max_chars} characters)"
             )));
         }
-        Ok(text)
+        Ok(text.into_owned())
     }
 
     /// `group/name/…` relative to the skills folder, with forward slashes.
@@ -487,7 +487,8 @@ impl SkillStore {
                         continue;
                     }
                 };
-                let parsed = match parse_skill_file(&text) {
+                let parsed = match parse_skill_file(text.strip_prefix('\u{feff}').unwrap_or(&text))
+                {
                     Ok(p) => p,
                     Err(e) => {
                         out.problems.push(Problem {
@@ -704,10 +705,16 @@ fn entries(dir: &Path) -> io::Result<Vec<(String, fs::Metadata)>> {
 
 // ---- LOCAL's starter skills ---------------------------------------------------------------
 
-/// `CORE.md` as LOCAL ships it (also what "Restore the original" writes back).
+/// Observatory's starter `CORE.md` (also what "Restore the original" writes back).
 pub const STARTER_CORE: &str = include_str!("../../starter-skills/CORE.md");
 
-/// LOCAL's starter skills (`app/skills`), copied into the repository unchanged.
+// The original seeded file and the text written by "Restore the original".
+const SHIPPED_CORE_HASHES: &[&str] = &[
+    "f8f31e9bda0cd15a17b432f3c534ef3122aea24fd9a35f52b5c25ac52684a01a",
+    "0318c103178751b4ad2e5657222066ec03adead9cf98eb3d51027b2956bfe03b",
+];
+
+/// The starter skills, originally copied from LOCAL's `app/skills`.
 pub const STARTERS: &[(&str, &str)] = &[
     ("CORE.md", STARTER_CORE),
     ("README.md", include_str!("../../starter-skills/README.md")),
@@ -741,11 +748,26 @@ pub const STARTERS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Creates `dir` with LOCAL's starter skills when it does not exist yet. An existing folder is
-/// never touched (the owner may have changed or deleted skills). Returns whether it seeded.
+/// Seeds a new skills folder or updates an unchanged copy of a shipped CORE.md.
+/// Returns whether a new folder was seeded.
 pub fn seed_starters(dir: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(dir) {
-        Ok(_) => return Ok(false),
+        Ok(_) => {
+            let store = SkillStore::new(dir);
+            let file = dir.join(CORE_FILE);
+            if let Ok(Some(root)) = store.root()
+                && let Ok(text) = store.read_md(&root, &file, MAX_CORE_CHARS)
+            {
+                let hash: String = Sha256::digest(text.as_bytes())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                if SHIPPED_CORE_HASHES.contains(&hash.as_str()) {
+                    write_atomic(&file, STARTER_CORE.as_bytes()).map_err(io::Error::other)?;
+                }
+            }
+            return Ok(false);
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }

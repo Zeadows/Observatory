@@ -12,7 +12,7 @@ import { renderMarkdown, LiveMarkdown } from './render.js';
 import { statsLine } from './chatfmt.js';
 import { liveStatusText } from './stream.js';
 import { replyTimeline } from './timelinefmt.js';
-import { unverifiedText } from './verifyfmt.js';
+import { answerWithSeparateCheckLine, unverifiedText } from './verifyfmt.js';
 import { chipsRow, LiveChips, lookupChip, changesBar } from './toolchips.js';
 import { commandSteps } from './commandsteps.js';
 import { openSentView } from './sentview.js';
@@ -476,7 +476,6 @@ export class ChatView {
       const counts = [count(agent.lookups, 'lookup'), count(agent.changes, 'change'), count(agent.commands, 'command attempt')].filter(Boolean);
       const end = agentStopText(agent.stop)
         ?? (agent.planReady ? 'Plan ready' : 'Run complete');
-      // A refused, stopped or failed check is said on its own line, in every transcript view.
       const unverified = unverifiedText(msg);
       if (unverified) el.append(div('agent-unverified', unverified));
       const shown = unverified && end === 'Run complete' ? 'Run ended' : end;
@@ -578,7 +577,7 @@ export class ChatView {
    */
   #replyFlow(el, msg) {
     const agent = msg.agent;
-    const blocks = replyTimeline(msg.content, msg.skills ?? [], msg.lookups ?? []);
+    const blocks = replyTimeline(answerWithSeparateCheckLine(msg), msg.skills ?? [], msg.lookups ?? []);
     const open = this.handlers.transcriptDetail?.() === 'verbose';
     const group = (label) => {
       const g = document.createElement('details');

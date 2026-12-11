@@ -25,6 +25,18 @@ fn tool_rounds(body: &Value) -> usize {
 }
 
 #[test]
+fn the_bench_keeps_the_hosts_stop_reason_and_counts_the_step_ceiling() {
+    let report = report_of(&json!({
+        "content": "The model's answer",
+        "agent": {"stop": "outOfSteps", "testStatus": "partial"},
+        "request": {"rounds": []},
+    }));
+    assert_eq!(report["stop_reason"], "outOfSteps");
+    assert_eq!(report["budget_hit"], true);
+    assert_eq!(report["agent"]["testStatus"], "partial");
+}
+
+#[test]
 fn bench_approves_supported_test_args_only_in_the_task_root() {
     let work = task("Run the tests.", Duration::from_secs(5));
     let root = &work.spec.workspace;

@@ -1,6 +1,4 @@
-// Whether a reply's checks (tests, builds, code checks) really ran and passed, so a reply never
-// reads as finished work while a check is waiting, refused or failed. It says nothing about a
-// reply that attempted no check: that judgement is the completion gate's (stage 5e).
+// Show the host's verdict for new replies and infer check state for older replies.
 // Pure: runs under `node --test`.
 
 import { commandLine } from './commandsteps.js';
@@ -41,6 +39,16 @@ export function checkName(command) {
   return line.length > 60 ? `${line.slice(0, 57)}…` : line;
 }
 
+/** A test-suite run (not a build or a lint): cargo test, pytest, node --test, npm test and the like. */
+function isTestRun(command) {
+  const { program, args } = words(command);
+  const p = String(program).toLowerCase().replace(/\.(exe|cmd)$/, '');
+  return (p === 'cargo' && args[0] === 'test') || p === 'pytest'
+    || (p === 'python' && args[0] === '-m' && ['pytest', 'unittest'].includes(args[1]))
+    || (p === 'node' && (args.includes('--test') || /test/i.test(String(args[0] ?? ''))))
+    || (['npm', 'pnpm', 'yarn'].includes(p) && args[0] === 'test') || (p === 'go' && args[0] === 'test');
+}
+
 function outcome(step) {
   const command = step.command;
   if (!command?.launched) return 'didn’t run';
@@ -53,12 +61,17 @@ function outcome(step) {
  * or cut off by the run's limit; '' otherwise. The last attempt of each check counts.
  */
 export function unverifiedText(msg) {
+  if (typeof msg?.agent?.statusLine === 'string') return msg.agent.statusLine;
+  // The host verified the latest full test run after the last change, so earlier test attempts
+  // no longer count; builds and other checks still do.
+  const testsVerified = msg?.agent?.testStatus === 'verified';
   const records = Array.isArray(msg?.agent?.verification) ? msg.agent.verification : [];
   const scheduled = new Set(records.filter((r) => r?.kind !== 'review').map((r) => r?.lookupId).filter(Boolean));
   const checks = new Map(); // command line and folder → { name, state }
   for (const step of Array.isArray(msg?.lookups) ? msg.lookups : []) {
     const command = step?.command;
     if (!command || !(scheduled.has(step.id) || isCheckCommand(command))) continue;
+    if (testsVerified && isTestRun(command)) continue;
     const cwd = String(command.cwd ?? '');
     const state = outcome(step);
     const { program, args } = words(command);
@@ -78,6 +91,15 @@ export function unverifiedText(msg) {
   if (!said.length) return '';
   const more = said.length > NAMED ? ` and ${said.length - NAMED} more` : '';
   return `Not verified: ${said.slice(0, NAMED).join(', ')}${more}`;
+}
+
+/** Display the saved check line outside the model's Markdown. */
+export function answerWithSeparateCheckLine(msg) {
+  const text = msg?.content ?? '';
+  const line = msg?.agent?.statusLine;
+  return typeof line === 'string' && line && text.endsWith(line)
+    ? text.slice(0, -line.length)
+    : text;
 }
 
 /** While a check waits for approval: "Not verified yet: cargo check hasn’t run"; else ''. */
