@@ -45,6 +45,44 @@ fn content(body: &Value) -> String {
 }
 
 #[test]
+fn workspace_context_and_tool_definitions_stay_byte_identical_across_steps() {
+    let p = project();
+    let fake = scripted_model(
+        vec![
+            ("read_file", json!({"path": "README.md"})),
+            ("list_folder", json!({"path": "."})),
+        ],
+        TOOL_CAPS,
+    );
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    let events = send(&svc, "Look up the README.");
+    let bodies = fake.chat_bodies();
+    assert_eq!(bodies.len(), 3);
+    let initial = bodies[0]["messages"].as_array().unwrap();
+    assert!(
+        initial[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Repository map")
+    );
+    let initial_bytes = serde_json::to_vec(&(initial, &bodies[0]["tools"])).unwrap();
+    for body in &bodies[1..] {
+        let messages = body["messages"].as_array().unwrap();
+        assert!(messages.len() > initial.len());
+        assert_eq!(
+            serde_json::to_vec(&(&messages[..initial.len()], &body["tools"])).unwrap(),
+            initial_bytes
+        );
+    }
+    assert_eq!(
+        events.last().unwrap()["message"]["request"]["rounds"][1]["stablePrefix"],
+        true
+    );
+}
+
+#[test]
 fn a_tool_we_lack_gets_one_plain_correction_and_the_model_may_look_again() {
     let p = project();
     let fake = scripted_model(

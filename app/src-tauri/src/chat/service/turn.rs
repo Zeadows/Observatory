@@ -143,7 +143,9 @@ impl ChatService {
                 }
             }
             skills.set_prompt_chars(base_chars);
-            context_record = Some(prompt.record);
+            let mut context = prompt.record;
+            context["systemBaseBytes"] = json!(context_start);
+            context_record = Some(context);
         }
         let summaries: Vec<Value> = active.iter().map(Active::to_json).collect();
         let mut described =
@@ -336,6 +338,8 @@ impl ChatService {
         let mut planning = None;
         let mut provenance = Vec::new();
         let mut current = std::mem::take(&mut run.request);
+        let initial_tools = current.get("tools").cloned();
+        let mut context_removed = false;
         // H1: corrections sent, calls already made (to spot repeats), and why lookups stopped.
         let mut checks = CallChecks {
             edits: run.setup.edits,
@@ -346,17 +350,6 @@ impl ChatService {
             sink(json!({"type": "agent_phase", "phase": "plan"}));
         }
         for round_no in 0usize.. {
-            if run.system_prompt.len() > run.context_start
-                && self.context_folders(&run.chat_id, &run.workspace_folders)
-                    != run.workspace_folders
-            {
-                run.system_prompt.truncate(run.context_start);
-                if let Some(message) = current["messages"].get_mut(0)
-                    && message["role"] == "system"
-                {
-                    message["content"] = json!(run.system_prompt);
-                }
-            }
             let inference = loop {
                 if !energy.wait(&self.game, &cancel, &mut sink) {
                     break None;
@@ -371,6 +364,18 @@ impl ChatService {
                 final_reason = FinishReason::Cancelled;
                 break;
             };
+            if run.system_prompt.len() > run.context_start
+                && self.context_folders(&run.chat_id, &run.workspace_folders)
+                    != run.workspace_folders
+            {
+                run.system_prompt.truncate(run.context_start);
+                context_removed = true;
+                if let Some(message) = current["messages"].get_mut(0)
+                    && message["role"] == "system"
+                {
+                    message["content"] = json!(run.system_prompt);
+                }
+            }
             let round_started = Instant::now();
             let round_text_from = content.len();
             let mut round = Round {
@@ -380,6 +385,9 @@ impl ChatService {
                     .map(|t| request_record::tool_names(t))
                     .unwrap_or_default(),
                 extra_messages: extra.len(),
+                stable_prefix: (run.setup.developer && round_no > 0)
+                    .then(|| !context_removed && initial_tools.as_ref() == current.get("tools")),
+                workspace_context_removed: context_removed,
                 // H1: each Developer-mode request's own thinking switch.
                 think: if run.setup.developer {
                     current.get("think").and_then(Value::as_bool)

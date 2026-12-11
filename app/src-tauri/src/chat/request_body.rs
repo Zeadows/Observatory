@@ -237,10 +237,20 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
         };
         // H1: a Developer-mode request keeps its own thinking switch in its round.
         let round_think = round.get("think").and_then(Value::as_bool);
+        let mut round_system = system_text.clone();
+        if round["workspaceContextRemoved"] == true
+            && let Some(base) = record
+                .pointer("/workspaceContext/systemBaseBytes")
+                .and_then(Value::as_u64)
+            && let Ok(base) = usize::try_from(base)
+            && round_system.is_char_boundary(base)
+        {
+            round_system.truncate(base);
+        }
         let mut body = build_chat_request(&ChatRequestInput {
             model: model.clone(),
             history: history.clone(),
-            system_prompt: Some(system_text.clone()),
+            system_prompt: Some(round_system),
             think: round_think.or(think).unwrap_or(false),
             supports_thinking: think.is_some(),
             options: options.clone(),

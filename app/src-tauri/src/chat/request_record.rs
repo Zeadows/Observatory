@@ -61,6 +61,8 @@ pub struct Round {
     pub think_level: Option<String>,
     pub peer_ip: Option<std::net::IpAddr>,
     pub approved_peer_ip: Option<std::net::IpAddr>,
+    pub stable_prefix: Option<bool>,
+    pub workspace_context_removed: bool,
 }
 
 impl Round {
@@ -103,6 +105,18 @@ impl Round {
         }
         if let Some(level) = &self.think_level {
             v["think"] = json!(level);
+        }
+        if let Some(kept) = self.stable_prefix {
+            v["stablePrefix"] = json!(kept);
+        }
+        if self.workspace_context_removed {
+            v["workspaceContextRemoved"] = json!(true);
+        }
+        if let Some(total) = s.prompt_total_tokens {
+            v["promptTotalTokens"] = json!(total);
+        }
+        if let Some(cached) = s.cached_prompt_tokens {
+            v["cachedPromptTokens"] = json!(cached);
         }
         if let (Some(think), Some(o)) = (self.think, v.as_object_mut()) {
             o.insert("think".into(), Value::Bool(think));
