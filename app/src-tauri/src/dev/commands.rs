@@ -262,8 +262,43 @@ impl Plan {
         let args: Vec<_> = self.args.iter().map(String::as_str).collect();
         let program = safety::name(&self.executable);
         let (runner, manifests): (&str, &[&str]) = match (program.as_str(), args.as_slice()) {
-            ("cargo", ["test" | "build", "--offline"])
-            | ("cargo", ["test" | "build", "--locked", "--offline"]) => ("cargo", &["Cargo.toml"]),
+            ("cargo", ["test" | "build" | "check", "--offline"])
+            | ("cargo", ["test" | "build" | "check", "--locked", "--offline"]) => {
+                ("cargo", &["Cargo.toml"])
+            }
+            ("node", [script, "--noEmit", "--pretty", "false"])
+                if *script == super::code_checks::LOCAL_TSC
+                    && super::code_checks::plain_file(
+                        &self.place.root,
+                        &self.place.abs.join(script),
+                    ) =>
+            {
+                ("typescript", &["tsconfig.json"])
+            }
+            ("node", ["--check", file])
+                if super::code_checks::source_file(
+                    &self.place.root,
+                    &self.place.abs,
+                    file,
+                    &["js", "mjs", "cjs"],
+                ) =>
+            {
+                ("node", &["package.json"])
+            }
+            (program, ["-I", "-S", "-m", "py_compile", files @ ..])
+                if program.starts_with("python")
+                    && !files.is_empty()
+                    && files.iter().all(|file| {
+                        super::code_checks::source_file(
+                            &self.place.root,
+                            &self.place.abs,
+                            file,
+                            &["py"],
+                        )
+                    }) =>
+            {
+                ("python", super::code_checks::PYTHON_MANIFESTS)
+            }
             ("npm", ["test"] | ["run", "test" | "build"]) => ("npm", &["package.json"]),
             ("pnpm", ["test"] | ["run", "test" | "build"]) => ("pnpm", &["package.json"]),
             ("yarn", ["test"] | ["run", "test" | "build"]) => ("yarn", &["package.json"]),
@@ -384,7 +419,7 @@ impl Plan {
     }
 }
 
-fn valid_args(args: &[String]) -> bool {
+pub(super) fn valid_args(args: &[String]) -> bool {
     args.len() <= 64
         && args.iter().map(String::len).sum::<usize>() <= 2048
         && !args

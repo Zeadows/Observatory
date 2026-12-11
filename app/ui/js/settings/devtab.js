@@ -76,7 +76,7 @@ export function buildDevTab(panel, settings, { details }) {
     } catch (err) { toast(errorText(err), { kind: 'error' }); }
     sync();
   });
-  const trust = card(panel, 'Trusted tests and builds', 'Auto runs recognised tests and builds in trusted projects. Project code can access files and the network.');
+  const trust = card(panel, 'Trusted project commands', 'Auto runs recognised tests, builds and code checks in trusted projects. Project code can access files and the network.');
   const trustList = el('ul', 'folder-list');
   trust.append(trustList);
   let trustKey = null;
@@ -176,13 +176,16 @@ export function buildDevTab(panel, settings, { details }) {
     if (saving || !settings.current) return;
     saving = true;
     sync();
+    let saved = false;
     try {
       await settings.save(changes);
+      saved = true;
     } catch (err) {
       toast(errorText(err), { kind: 'error' });
     }
     saving = false;
     sync();
+    return saved;
   }
 
   const commandSettings = buildCommandSettings(panel, settings, save);
@@ -198,6 +201,51 @@ export function buildDevTab(panel, settings, { details }) {
     .control.append(embedding, embeddingReset.el);
   embedding.addEventListener('change', () => save({ workspaceEmbeddingModel: embedding.value.trim() }));
   embedding.addEventListener('keydown', (event) => { if (event.key === 'Enter') embedding.blur(); });
+  const checkCard = card(panel, 'Fast code checks',
+    'Medium checks recent edits before the reply finishes. High checks after each edit batch. Low skips fast checks. Command permissions still apply.');
+  const checkMode = el('select', 'set-select');
+  checkMode.setAttribute('aria-label', 'Fast code check mode');
+  checkMode.append(new Option('Automatic', 'automatic'), new Option('Off', 'off'), new Option('Custom command', 'custom'));
+  let editingCheck = false;
+  const checkReset = resetButton('Reset fast code checks', () => {
+    editingCheck = false;
+    return save({ workspaceCodeCheck: null });
+  });
+  row(checkCard, 'Command to run', 'Automatic uses the project’s manifest and the files that changed.').control.append(checkMode, checkReset.el);
+  const checkProgram = el('input', 'set-input');
+  checkProgram.setAttribute('aria-label', 'Code check program');
+  checkProgram.placeholder = 'For example, cargo';
+  checkProgram.maxLength = 128;
+  const checkArgs = el('textarea', 'set-textarea');
+  checkArgs.setAttribute('aria-label', 'Code check arguments');
+  checkArgs.rows = 3;
+  checkArgs.maxLength = 2112;
+  checkArgs.placeholder = 'check\n--offline';
+  const programRow = row(checkCard, 'Program', 'Use the name of an installed program on PATH.');
+  programRow.control.append(checkProgram);
+  const argsRow = row(checkCard, 'Arguments', 'Enter one argument per line.');
+  argsRow.control.append(checkArgs);
+  const saveCheck = button('Save custom check', 'btn btn-small');
+  const checkActions = el('div', 'set-bar');
+  checkActions.append(saveCheck);
+  checkCard.append(checkActions);
+  checkMode.addEventListener('change', () => {
+    editingCheck = checkMode.value === 'custom';
+    if (editingCheck) {
+      sync();
+      checkProgram.focus();
+    } else {
+      void save({ workspaceCodeCheck: { mode: checkMode.value } });
+    }
+  });
+  for (const input of [checkProgram, checkArgs]) input.addEventListener('input', () => { editingCheck = true; });
+  saveCheck.addEventListener('click', async () => {
+    const args = checkArgs.value.split(/\r?\n/).filter((arg) => arg.length > 0);
+    if (await save({ workspaceCodeCheck: { mode: 'custom', program: checkProgram.value.trim(), args } })) {
+      editingCheck = false;
+      sync();
+    }
+  });
   let folderKey = null;
   function sync() {
     const s = settings.current;
@@ -276,6 +324,17 @@ export function buildDevTab(panel, settings, { details }) {
     embedding.disabled = !s || saving;
     embeddingReset.show(Boolean(s?.workspaceEmbeddingModel));
     embeddingReset.el.disabled = saving;
+    const check = s?.workspaceCodeCheck ?? { mode: 'automatic' };
+    if (!editingCheck) {
+      checkMode.value = check.mode;
+      checkProgram.value = check.program ?? '';
+      checkArgs.value = (check.args ?? []).join('\n');
+    }
+    const showCustom = checkMode.value === 'custom';
+    for (const item of [programRow.row, argsRow.row, checkActions]) setHidden(item, !showCustom);
+    for (const control of [checkMode, checkProgram, checkArgs, saveCheck]) control.disabled = !s || saving;
+    checkReset.show(check.mode !== 'automatic' || editingCheck);
+    checkReset.el.disabled = saving;
   }
 
   sync();

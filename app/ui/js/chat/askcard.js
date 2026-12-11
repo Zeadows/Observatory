@@ -37,7 +37,7 @@ export function askCard(lookup) {
   const head = el('div', 'ask-head');
   head.append(el('strong', null, change
     ? changeAskTitle(change, askToolLabel(lookup.tool))
-    : lookup.scope?.canTrustProject ? 'Trust this project to run its tests and builds?'
+    : lookup.scope?.canTrustProject ? 'Trust this project to run its tests, builds and code checks?'
       : command ? 'Allow this command?' : `Allow this lookup? ${askToolLabel(lookup.tool)}`));
   const rows = change ? changeAskRows(change) : command ? commandFacts(lookup.args) : askArgRows(lookup.args);
   const dl = el('dl', 'ask-args');

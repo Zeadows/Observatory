@@ -452,7 +452,7 @@ export class ChatView {
         group.append(commands);
       }
       for (const check of agent?.verification ?? []) {
-        group.append(div('set-help', check.summary ?? check.result?.head ?? 'Project test'));
+        group.append(div('set-help', check.summary ?? check.result?.head ?? (check.kind === 'codeCheck' ? 'Fast code check' : 'Project test')));
       }
       el.append(group);
     }

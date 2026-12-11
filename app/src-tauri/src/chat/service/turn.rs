@@ -11,7 +11,7 @@ use crate::applog;
 use crate::chat::context::{self, Active};
 use crate::chat::request_record::{self, RequestRecord, Round};
 use crate::dev::tools::{self as dev_tools, js_slice};
-use crate::dev::{commands, context as workspace_context, edits};
+use crate::dev::{code_checks, commands, context as workspace_context, edits, effort::Effort};
 use crate::events::EventKind;
 use crate::permissions::engine::{
     CallFacts, TOOL_TIMEOUT, Verdict, call_scope, evaluate, verdict_json,
@@ -331,6 +331,8 @@ impl ChatService {
         let mut last_change = 0;
         let mut changed_projects = std::collections::BTreeMap::<String, usize>::new();
         let mut verification = Vec::new();
+        let code_check = code_checks::Setting::read(&run.setup.settings);
+        let mut unchecked = std::collections::BTreeSet::new();
         let mut checked_revision = 0;
         let mut recovery_used = false;
         let mut review_done = false;
@@ -490,12 +492,27 @@ impl ChatService {
             }
             if calls.is_empty()
                 && !changed_projects.is_empty()
-                && (run.setup.agent.checks > 0 && checked_revision < last_change
+                && (!unchecked.is_empty()
+                    || run.setup.agent.checks > 0 && checked_revision < last_change
                     || run.setup.agent.review && !review_done)
             {
                 sink(json!({"type": "agent_phase", "phase": "verify"}));
                 let mut evidence = Vec::new();
-                let mut test_failed = false;
+                let mut test_failed = self.run_fast_checks(
+                    &run,
+                    &code_check,
+                    std::mem::take(&mut unchecked),
+                    &command_limits,
+                    (&mut calls_used, max_calls),
+                    (&mut commands_used, max_commands),
+                    &mut command_steps,
+                    &mut verification,
+                    &mut evidence,
+                    &mut lookups,
+                    &mut energy,
+                    &cancel,
+                    &mut sink,
+                );
                 if checked_revision < last_change && run.setup.agent.checks > 0 {
                     for (project, after) in &changed_projects {
                         let Some(args) = agent::test_command(project) else {
@@ -963,6 +980,12 @@ impl ChatService {
                             .filter_map(|key| outcome.result["change"][key].as_str())
                             .collect::<Vec<_>>();
                         self.workspace_context.invalidate(&paths);
+                        if run.setup.agent.level != Effort::Low
+                            && !matches!(code_check, code_checks::Setting::Off)
+                            && name != "create_folder"
+                        {
+                            unchecked.extend(paths.into_iter().map(std::path::PathBuf::from));
+                        }
                         last_change = lookups.len() + 1;
                         for root in &outcome.verdict.scope {
                             changed_projects.insert(root.clone(), last_change);
@@ -1180,6 +1203,31 @@ impl ChatService {
                 if is_known {
                     extra.push(json!({ "role": "tool", "tool_name": name, "content": agent::data(&output) }));
                     last_tool_message = Some(extra.len() - 1);
+                }
+            }
+            if run.setup.agent.level == Effort::High && !unchecked.is_empty() && !stopped {
+                sink(json!({"type": "agent_phase", "phase": "verify"}));
+                let mut evidence = Vec::new();
+                self.run_fast_checks(
+                    &run,
+                    &code_check,
+                    std::mem::take(&mut unchecked),
+                    &command_limits,
+                    (&mut calls_used, max_calls),
+                    (&mut commands_used, max_commands),
+                    &mut command_steps,
+                    &mut verification,
+                    &mut evidence,
+                    &mut lookups,
+                    &mut energy,
+                    &cancel,
+                    &mut sink,
+                );
+                if !evidence.is_empty() {
+                    extra.push(json!({"role": "user", "content": format!(
+                        "[Observatory] Fast checks after this edit batch. Fix diagnostics related to your changes and report anything unresolved. {}",
+                        agent::data(&evidence.join("\n"))
+                    )}));
                 }
             }
             // H1: whether the model still wants to look (it called a tool it was offered, or it
@@ -1476,6 +1524,75 @@ impl ChatService {
 }
 
 impl ChatService {
+    #[allow(clippy::too_many_arguments)]
+    fn run_fast_checks(
+        &self,
+        run: &TurnRun,
+        setting: &code_checks::Setting,
+        changed: std::collections::BTreeSet<std::path::PathBuf>,
+        command_limits: &Value,
+        calls: (&mut usize, usize),
+        commands: (&mut usize, usize),
+        command_steps: &mut usize,
+        verification: &mut Vec<Value>,
+        evidence: &mut Vec<String>,
+        lookups: &mut Vec<JsonValue>,
+        energy: &mut ReplyEnergy<'_>,
+        cancel: &CancelToken,
+        sink: &mut Sink,
+    ) -> bool {
+        if changed.is_empty() {
+            return false;
+        }
+        let mut failed = false;
+        let folders = self.workspace_now(&run.chat_id);
+        for check in code_checks::detect(setting, changed, &folders) {
+            let project = check.project;
+            let Some(args) = check.command else {
+                verification
+                    .push(json!({"kind": "codeCheck", "project": project, "summary": check.note}));
+                continue;
+            };
+            if cancel.is_cancelled() {
+                break;
+            }
+            if *calls.0 >= calls.1 || *commands.0 >= commands.1 {
+                let summary = "The run reached its limit before completing the fast code check.";
+                evidence.push(summary.to_owned());
+                verification
+                    .push(json!({"kind": "codeCheck", "project": project, "summary": summary}));
+                continue;
+            }
+            if !energy.wait(&self.game, cancel, sink) {
+                break;
+            }
+            let outcome = self.command_call(
+                &run.chat_id,
+                &args,
+                (*commands.0, commands.1),
+                command_limits,
+                false,
+                cancel,
+                sink,
+            );
+            *calls.0 += 1;
+            *commands.0 += 1;
+            *command_steps += 1;
+            failed |= outcome.launched && !outcome.lookup.as_object().is_some_and(agent::succeeded);
+            evidence.push(format!(
+                "Fast code check in {}\n{}",
+                project.display(),
+                js_slice(&outcome.model, 1800)
+            ));
+            verification.push(
+                json!({"kind": "codeCheck", "project": project, "lookupId": outcome.id,
+                "result": outcome.result, "permission": verdict_json(&outcome.verdict, &[])}),
+            );
+            lookups.push(outcome.lookup);
+        }
+        failed
+    }
+
     /// The permission engine's decision for one call, from the settings read now.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn decide(

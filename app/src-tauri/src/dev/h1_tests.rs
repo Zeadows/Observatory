@@ -83,6 +83,75 @@ fn workspace_context_and_tool_definitions_stay_byte_identical_across_steps() {
 }
 
 #[test]
+fn fast_code_checks_follow_effort_and_require_manual_approval() {
+    for (effort, expected_rounds) in [("low", None), ("medium", Some(2)), ("high", Some(1))] {
+        let p = project();
+        let fake = scripted_model(
+            vec![(
+                "write_file",
+                json!({"path": "src/new.js", "content": "const value = 2;\n"}),
+            )],
+            TOOL_CAPS,
+        );
+        let data = TempDir::new();
+        let svc = chat_service(&fake, &data);
+        developer_mode(&svc, &p, 10);
+        svc.settings_store()
+            .update(|settings| settings.set("effort", effort))
+            .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let start = svc
+            .send(
+                None,
+                "Add a JavaScript file.",
+                "qwen3:8b",
+                Box::new(move |event| {
+                    let _ = tx.send(event);
+                }),
+            )
+            .unwrap();
+        let chat = start["chat"]["id"].as_str().unwrap();
+        let write = until_asked(&rx);
+        assert_eq!(write["tool"], "write_file");
+        assert_eq!(
+            svc.answer_lookup(chat, write["id"].as_str().unwrap(), true),
+            Ok(true)
+        );
+        let mut checkpoint = None;
+        let saved = loop {
+            let event = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            if event["type"] == "saved" {
+                break event;
+            }
+            let step = &event["lookup"];
+            if step["tool"] == "run_command" && step["status"] == "asking" {
+                checkpoint = Some(fake.chat_bodies().len());
+                assert_eq!(step["args"]["program"], "node");
+                assert_eq!(step["args"]["args"][0], "--check");
+                assert_eq!(
+                    svc.answer_lookup(chat, step["id"].as_str().unwrap(), false),
+                    Ok(true)
+                );
+            }
+        };
+        assert_eq!(checkpoint, expected_rounds, "effort {effort}");
+        let records = saved["message"]["request"]["agent"]["verification"]
+            .as_array()
+            .unwrap();
+        let code_check = records.iter().find(|entry| entry["kind"] == "codeCheck");
+        assert_eq!(code_check.is_some(), expected_rounds.is_some());
+        if let Some(record) = code_check {
+            assert_eq!(record["permission"]["decision"], "deny");
+            assert!(
+                fake.chat_bodies()
+                    .iter()
+                    .any(|body| body["messages"].to_string().contains("Fast code check"))
+            );
+        }
+    }
+}
+
+#[test]
 fn a_tool_we_lack_gets_one_plain_correction_and_the_model_may_look_again() {
     let p = project();
     let fake = scripted_model(

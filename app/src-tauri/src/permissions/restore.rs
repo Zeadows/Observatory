@@ -154,7 +154,7 @@ pub fn diff(now: &Settings, then: &Settings) -> Diff {
     let restored = mode::trusted_projects(then);
     for project in restored.iter().filter(|p| !trusted.contains(p)) {
         d.raises
-            .push(format!("Trust tests and builds in {project}"));
+            .push(format!("Trust tests, builds and code checks in {project}"));
     }
     for project in trusted.iter().filter(|p| !restored.contains(p)) {
         d.lowers

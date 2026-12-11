@@ -159,6 +159,7 @@ mod tests {
             &p.backups,
             &p.restore,
             &p.downloads,
+            &p.workspace_embeddings,
             &p.model_tests,
         ] {
             assert_eq!(path.parent(), Some(p.data.as_path()), "{}", path.display());

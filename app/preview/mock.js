@@ -329,6 +329,7 @@
     maxLookups: has('sdev') ? 6 : 10,
     commandLimits: { seconds: 120, outputBytes: 8192, perReply: 20 },
     workspaceEmbeddingModel: '',
+    workspaceCodeCheck: { mode: 'automatic' },
     effort: 'medium', chatEffort: {}, transcriptDetail: 'normal',
     defaultPermissionMode: 'manual', trustedTestProjects: [],
     commandRules: [],
@@ -505,12 +506,13 @@
   }
   function saveSettings(changes) {
     for (const [k, v] of Object.entries(changes ?? {})) {
-      if (!['energyCostPerKwh', 'gameMode', 'gameModeUnload', 'remoteOllama', 'theme', 'systemPrompt', 'showReasoning', 'transcriptDetail', 'effort', 'model', 'mode', 'maxLookups', 'commandLimits', 'workspaceEmbeddingModel', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates', 'appearance'].includes(k)) return reject(`Unknown field: ${k}`);
+      if (!['energyCostPerKwh', 'gameMode', 'gameModeUnload', 'remoteOllama', 'theme', 'systemPrompt', 'showReasoning', 'transcriptDetail', 'effort', 'model', 'mode', 'maxLookups', 'commandLimits', 'workspaceEmbeddingModel', 'workspaceCodeCheck', 'askBeforeLookup', 'interface', 'modelsFolder', 'localDataFolder', 'localAi', 'setup', 'backupReminder', 'updates', 'appearance'].includes(k)) return reject(`Unknown field: ${k}`);
       if (k === 'localAi' && v?.allowUnsigned === true) return reject('Allowing an unsigned Ollama lets Observatory start a program it can’t confirm is Ollama’s, so it needs your confirmation: use the switch in Settings › General › Local AI.');
       if ((k === 'modelsFolder' || k === 'localDataFolder') && typeof v === 'string' && v.trim() && !/^[A-Za-z]:\\/.test(v.trim())) {
         return reject(k === 'modelsFolder' ? 'Use a full folder path, such as D:\\Ollama\\models' : 'Use a full folder path, such as C:\\Users\\me\\LOCAL\\data');
       }
       if (k === 'interface') settings.interface = { ...settings.interface, ...v };
+      else if (k === 'workspaceCodeCheck') settings.workspaceCodeCheck = v ?? { mode: 'automatic' };
       else if (k === 'localAi') settings.localAi = { ...settings.localAi, ...v };
       else if (k === 'remoteOllama') {
         if (v == null) settings.remoteOllama = null;

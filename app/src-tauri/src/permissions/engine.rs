@@ -475,13 +475,13 @@ pub fn command_verdict(
             (
                 Decision::Allow,
                 "trustedProject",
-                "Auto allows this test or build in a project you trust.",
+                "Auto allows this command in a project you trust.",
             )
         } else {
             (
                 Decision::Ask,
                 "trustProject",
-                "Trust this project to run its tests and builds?",
+                "Trust this project to run its tests, builds and code checks?",
             )
         }
     } else if crate::dev::commands::rules(settings)

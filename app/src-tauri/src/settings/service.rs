@@ -454,6 +454,10 @@ pub(crate) fn public_with_refused(settings: &Settings) -> Value {
         o.insert(commands::RULES.into(), json!(commands::rules(settings)));
         use crate::dev::context::{EMBEDDING_KEY, embedding_setting};
         o.insert(EMBEDDING_KEY.into(), json!(embedding_setting(settings)));
+        o.insert(
+            crate::dev::code_checks::KEY.into(),
+            crate::dev::code_checks::public(settings),
+        );
         use crate::dev::effort::{self, Effort};
         o.insert(
             effort::DEFAULT_KEY.into(),
@@ -657,6 +661,7 @@ impl SettingsService {
                 "maxLookups",
                 crate::dev::commands::LIMITS,
                 crate::dev::context::EMBEDDING_KEY,
+                crate::dev::code_checks::KEY,
                 ASK_BEFORE_LOOKUP,
                 // H2: how file changes are approved (a raise is refused here, see below).
                 crate::permissions::model::EDIT_APPROVAL_KEY,
@@ -677,6 +682,10 @@ impl SettingsService {
             ],
         )?;
         let mut changes: Vec<(&str, JsonValue)> = Vec::new();
+        let check_key = crate::dev::code_checks::KEY;
+        if let Some(value) = body.get(check_key) {
+            changes.push((check_key, crate::dev::code_checks::validate(value)?));
+        }
         let embedding_key = crate::dev::context::EMBEDDING_KEY;
         if let Some(value) = body.get(embedding_key) {
             let name = value
