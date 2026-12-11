@@ -182,7 +182,7 @@ export function modelTitle(info) {
   const shape = [info?.parameter_size, info?.quantization].filter(Boolean).join(' · ');
   return [modelLabel(info, { compact: true }), info?.family && `Family: ${info.family}`, shape && `Parameters: ${shape}`,
     sizeLabel(info?.size_bytes) && `Size: ${sizeLabel(info.size_bytes)}`,
-    info?.name?.startsWith('@remote:') && REMOTE_CODING_NOTICE]
+    remoteCodingNotice(info?.name)]
     .filter(Boolean).join('\n');
 }
 
@@ -199,7 +199,10 @@ export function selectedModelBlocker(catalog, model) {
   return catalog.models?.length ? 'Choose a model before sending.' : 'Install a model first';
 }
 
-export const REMOTE_CODING_NOTICE = 'Coding chats send the full paths of your workspace folders to this machine.';
+export function remoteCodingNotice(model) {
+  return model?.startsWith('@remote:')
+    ? 'Coding chats send the full paths of your workspace folders to this machine.' : '';
+}
 
 /** Index of the last message with `role`, or -1. */
 export function lastIndexOfRole(messages, role) {

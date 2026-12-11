@@ -2,16 +2,16 @@
 // their fit labels, the "can't reach Ollama" / "no models" banner, the model's details and its
 // thinking switch. The model picked here is also the default for new chats, as in LOCAL.
 
-import { modelLabel, modelTitle, modelDisplayName, chooseModel, errorText, ollamaStatus, selectedModelBlocker, REMOTE_CODING_NOTICE } from './chatfmt.js';
+import { modelLabel, modelTitle, modelDisplayName, chooseModel, errorText, ollamaStatus, selectedModelBlocker, remoteCodingNotice } from './chatfmt.js';
 import { previewShell } from './toolchips.js';
-import { el } from '../dom.js';
+import { el, setText } from '../dom.js';
 import { chatIcon } from './view.js';
 import { toast } from './dialog.js';
 import { setStatus } from '../shell.js';
 import { setHidden } from '../dom.js';
 
 export function startModelPicker(ctx) {
-  const { modelEl, bannerEl, thinkEl, thinkText } = ctx.dom;
+  const { modelEl, bannerEl, thinkEl, thinkText, destinationNoteEl } = ctx.dom;
   const { api, state, settings, details, tray, devBar, fit } = ctx;
 
   let modelsLoading = false;
@@ -70,8 +70,11 @@ export function startModelPicker(ctx) {
     modelEl.value = state.selectedModel ?? '';
     const info = list.find((m) => m.name === state.selectedModel);
     const infoFit = info ? fit.fitFor(info, settings.current) : null;
-    modelEl.title = [info ? modelTitle(info) : selected?.startsWith('@remote:')
-      ? REMOTE_CODING_NOTICE : 'Model for the next reply', infoFit?.tooltip].filter(Boolean).join('\n\n');
+    const notice = remoteCodingNotice(selected);
+    modelEl.title = [info ? modelTitle(info) : notice || 'Model for the next reply',
+      infoFit?.tooltip].filter(Boolean).join('\n\n');
+    setText(destinationNoteEl, notice);
+    setHidden(destinationNoteEl, !notice);
     setStatus('chat', ollamaStatus(state.models, { checkedAt: modelsCheckedAt }));
     renderBanner();
     ctx.syncEmpty();

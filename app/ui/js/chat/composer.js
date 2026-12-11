@@ -71,7 +71,8 @@ export function startComposer(ctx) {
       inputEl.placeholder = READ_ONLY_PLACEHOLDER;
       return;
     }
-    inputEl.placeholder = state.models.reachable === false ? 'Start Ollama to chat' : 'Message your local AI';
+    inputEl.placeholder = state.models.reachable === false ? 'Start Ollama to chat'
+      : state.selectedModel?.startsWith('@remote:') ? 'Message the selected model' : 'Message your local AI';
   }
 
   formEl.addEventListener('submit', (e) => {

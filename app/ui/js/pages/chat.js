@@ -92,6 +92,7 @@ export function startChat(tauri, settings) {
     titleEl: $('#chat-title'),
     renameBtn: $('#chat-rename'),
     modelEl: $('#chat-model'),
+    destinationNoteEl: $('#chat-destination-note'),
     bannerEl: $('#chat-banner'),
     scrollEl: $('#chat-scroll'),
     jumpEl: $('#chat-jump'),
