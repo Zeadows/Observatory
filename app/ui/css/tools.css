@@ -151,12 +151,12 @@
 .md-preview { color: var(--accent); }
 .md-preview:hover { color: var(--accent); background: var(--accent-soft); }
 
-/* ---- Composer: the folders bar above the message box (Developer mode) ---- */
-.dev-bar { display: grid; gap: 4px; margin-bottom: var(--s2); padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--r);
-  background: var(--surface); }
+/* ---- Composer: the Coding tools strip, joined to the top of the message box ---- */
+.dev-bar { display: grid; gap: 6px; padding: var(--s2) var(--composer-pad); border: 1px solid color-mix(in srgb, var(--coding) 65%, var(--border-field));
+  border-bottom: 0; border-radius: var(--r-composer) var(--r-composer) 0 0; background: color-mix(in srgb, var(--coding) 7%, var(--bg-composer)); }
 .dev-bar[hidden] { display: none; }
 .dev-bar-row { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
-.dev-bar-label { flex: none; font-size: var(--t-xs); font-weight: 600; color: var(--accent); }
+.dev-bar-label { flex: none; font-size: var(--t-xs); font-weight: 600; color: var(--coding); }
 .dev-folders { flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
 .dev-folder { display: inline-flex; align-items: center; gap: 4px; flex: none; max-width: 220px; padding: 1px 2px 1px 8px;
   border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); font-size: var(--t-xs); color: var(--text-2); }

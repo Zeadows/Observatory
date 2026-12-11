@@ -1,7 +1,8 @@
 // Developer mode on the Chat page, ported from LOCAL's public/js/developer.js: the permission
-// indicator in the chat header (S2b, permpicker.js), the bar above the message box (the folders the model
-// may read, add a folder, attach from them) and the browse dialog. Read-only: nothing here
-// writes to your folders. Folders are added by typing their path (no system dialog).
+// indicator (S2b, permpicker.js), the "Coding tools" strip above the message box (the permission
+// chip, the context meter and the folders the model may read), the mode badge in the chat header
+// and the browse dialog. Read-only: nothing here writes to your folders. Folders are added by
+// typing their path (no system dialog).
 //
 // Live-view rule: built once; `render()` only rewrites what changed (folder chips are
 // rebuilt only when the list of folders changes).
@@ -169,8 +170,10 @@ export function browseDialog(settings, tray) {
  * onChange() → the chat's permissions changed }. Returns { render(), setChat(id), refresh(),
  * chatSettings() }.
  *
- * S2b: the old Chat / Developer switch is now the chat's profile (permpicker.js). The bar shows
+ * S2b: the old Chat / Developer switch is now the chat's profile (permpicker.js). The strip shows
  * when the chat on screen may read files; showing it grants nothing (Rust decides each call).
+ * It then holds the Coding controls (permission chip, compact button, context meter), which sit
+ * in the message box's chip row in Chat Only.
  */
 export function startDevBar({ settings, formEl, headTools, tray, details, busy, onChange }) {
   const perms = startPermissions({
@@ -183,9 +186,40 @@ export function startDevBar({ settings, formEl, headTools, tray, details, busy, 
     },
   });
 
-  // ---- the bar above the message box -------------------------------------------------------
+  // ---- the Coding tools strip, on top of the message box ------------------------------------
   const bar = el('div', 'dev-bar');
   bar.hidden = true;
+  bar.setAttribute('role', 'group');
+  bar.setAttribute('aria-label', 'Coding tools');
+  const tools = el('div', 'dev-bar-row coding-tools');
+  const title = el('span', 'coding-title');
+  title.append(toolIcon('code'), el('span', null, 'Coding tools'));
+  tools.append(title);
+  const form = formEl;
+  const chat = form.closest('.chat-main');
+  const badge = form.ownerDocument.querySelector('#chat-mode');
+  const meter = form.querySelector('#chat-meter');
+  const compactSlot = form.querySelector('.chat-compact-slot');
+  const toolsEnd = form.querySelector('.composer-tools-end');
+  let coding = null;
+
+  /** The header badge, the page's look and where the Coding controls sit follow the profile. */
+  function showMode(next) {
+    const known = Boolean(perms.state());
+    setHidden(badge, !known);
+    if (next === coding) return;
+    coding = next;
+    chat.dataset.mode = next ? 'coding' : 'chat';
+    badge.dataset.mode = next ? 'coding' : 'chat';
+    badge.replaceChildren(toolIcon(next ? 'code' : 'chat'), el('span', null, next ? 'Coding' : 'Chat Only'));
+    badge.title = next ? 'Coding chat: the model has the Coding tools above the message box.'
+      : 'Chat Only: the model sees what you type and attach. No tools.';
+    if (next) tools.append(perms.chip, compactSlot, meter);
+    else {
+      headTools.append(perms.chip);
+      toolsEnd.prepend(meter, compactSlot);
+    }
+  }
   const head = el('div', 'dev-bar-row');
   const label = el('span', 'dev-bar-label', 'Can read:');
   const chips = el('div', 'dev-folders');
@@ -198,8 +232,8 @@ export function startDevBar({ settings, formEl, headTools, tray, details, busy, 
   head.append(label, chips, add, browse);
   const noteEl = el('p', 'dev-bar-note');
   noteEl.hidden = true;
-  bar.append(head, noteEl);
-  formEl.prepend(bar);
+  bar.append(tools, head, noteEl);
+  formEl.insertBefore(bar, formEl.querySelector('.composer-box'));
   add.addEventListener('click', async () => {
     const st = devState(perms.chatSettings(), null);
     if (st.folders.length + st.refused >= MAX_FOLDERS) {
@@ -228,6 +262,7 @@ export function startDevBar({ settings, formEl, headTools, tray, details, busy, 
   function render() {
     const s = perms.chatSettings();
     const st = devState(s, details());
+    showMode(st.developer);
     setHidden(bar, !st.developer);
     if (!st.developer) return;
     const key = `${st.refused}\n${st.folders.join('\n')}`;
