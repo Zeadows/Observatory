@@ -1,0 +1,141 @@
+// Polish D: a reply reads in the order it happened, chips keep their height, waiting steps are
+// worded by kind and answered once from the card or the approval bar, and a reply whose checks
+// did not run or pass never reads as finished work.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { replyTimeline } from '../js/chat/timelinefmt.js';
+import { newTurn, applyEvent, liveMessage, liveStatusText } from '../js/chat/stream.js';
+import { askKind, askTitle, pausedText } from '../js/chat/askfmt.js';
+import { askState } from '../js/chat/askstate.js';
+import { askAnnouncement } from '../js/announcefmt.js';
+import { unverifiedText, pendingCheckText, isCheckCommand } from '../js/chat/verifyfmt.js';
+
+const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+const shape = (blocks) => blocks.map((b) => (b.type === 'text'
+  ? b.text.trim() : `[${[...b.skills.map((s) => s.name), ...b.lookups.map((l) => l.id)].join(' ')}]`));
+
+test('text and steps alternate in the order they happened, grouped where no text came between', () => {
+  const content = 'First.\n\nSecond.\n\nLast.';
+  const lookups = [
+    { id: 'a', textAt: 6 }, { id: 'b', textAt: 6 },
+    { id: 'c', textAt: 17 }, { id: 'd', textAt: 17 },
+  ];
+  assert.deepEqual(shape(replyTimeline(content, [], lookups)), ['First.', '[a b]', 'Second.', '[c d]', 'Last.']);
+  // A round with no words of its own joins the group before it: only the blank line sits between.
+  const quiet = [{ id: 'a', textAt: 6 }, { id: 'b', textAt: 8 }];
+  assert.deepEqual(shape(replyTimeline('First.\n\nLast.', [], quiet)), ['First.', '[a b]', 'Last.']);
+  // A /name skill comes before any text; a step after the last words ends the reply.
+  const skills = [{ name: 'skill', textAt: 0 }];
+  assert.deepEqual(shape(replyTimeline('Done.', skills, [{ id: 'x', textAt: 5 }])), ['[skill]', 'Done.', '[x]']);
+  assert.deepEqual(shape(replyTimeline('', [], [])), ['']);
+});
+
+test('a reply saved before steps recorded their place is shown as it always was', () => {
+  assert.deepEqual(shape(replyTimeline('Text.', [], [{ id: 'a' }, { id: 'b', textAt: 2 }])), ['[a b]', 'Text.']);
+});
+
+test('while streaming, each step keeps the place it first appeared at', () => {
+  const turn = newTurn();
+  applyEvent(turn, { type: 'text_delta', text: 'Let me check.' });
+  applyEvent(turn, { type: 'lookup', lookup: { id: 'a', tool: 'read_file', status: 'running' } });
+  applyEvent(turn, { type: 'lookup', lookup: { id: 'a', tool: 'read_file', status: 'done' } });
+  applyEvent(turn, { type: 'text_delta', text: '\n\nNow the edit.' });
+  applyEvent(turn, { type: 'lookup', lookup: { id: 'b', tool: 'edit_file', status: 'asking', change: {} } });
+  assert.deepEqual(shape(replyTimeline(turn.content, turn.skills, turn.lookups)), ['Let me check.', '[a]', 'Now the edit.', '[b]']);
+  assert.equal(turn.lookups[0].textAt, 13);
+  assert.equal(liveMessage(turn).lookups[0].textAt, 13);
+});
+
+const change = (extra = {}) => ({
+  id: 'c1', tool: 'edit_file', status: 'asking', args: { path: 'Cargo.toml' }, scope: { kind: 'change' },
+  change: { kind: 'modify', path: 'C:\\proj\\Cargo.toml', diff: { added: 4, removed: 1 } }, ...extra,
+});
+const command = (args = ['check']) => ({
+  id: 'k1', tool: 'run_command', status: 'asking', args: { program: 'cargo', args }, scope: { kind: 'command' },
+});
+const lookup = { id: 'l1', tool: 'read_file', status: 'asking', args: { path: 'src/main.rs' }, scope: { kind: 'lookup' } };
+
+test('a waiting step is worded by what it is', () => {
+  assert.deepEqual([change(), command(), lookup].map(askKind), ['change', 'command', 'lookup']);
+  assert.equal(askTitle(change()), 'Edit Cargo.toml (+4 −1)');
+  assert.equal(askTitle(command()), 'Run cargo check');
+  assert.equal(askTitle(lookup), 'Read file src/main.rs');
+  assert.equal(pausedText(change()), 'Paused: allow or deny the change below');
+  assert.equal(pausedText(lookup), 'Paused: allow or deny the lookup below');
+  assert.equal(pausedText(command()), 'Paused for command approval');
+  const status = (l) => liveStatusText({ ...newTurn(), lookups: [l] });
+  assert.equal(status(change()), 'Paused: allow or deny the change below');
+  assert.equal(status(command()), 'Paused for command approval · Not verified yet: cargo check hasn’t run');
+  assert.equal(status(command(['add', 'egui'])), 'Paused for command approval');
+  assert.match(askAnnouncement('Edit Cargo.toml (+4 −1)', 'change'), /make a change: Edit Cargo\.toml/);
+  assert.match(askAnnouncement('Run cargo check', 'command'), /run a command/);
+});
+
+test('one answer acts once and reaches both the card and the bar', () => {
+  const state = askState({ ...change(), id: 'once', askedAt: new Date(0).toISOString(), timeoutSecs: 300 });
+  const card = [];
+  const bar = [];
+  state.subscribe(() => card.push([state.locked, state.status]));
+  state.subscribe(() => bar.push([state.locked, state.status]));
+  assert.match(state.timerText(0), /counts as Deny in 5:00/);
+  const sent = [];
+  assert.equal(state.answer('once', (d) => sent.push(d)), true);
+  assert.equal(state.answer('deny', (d) => sent.push(d)), false);
+  assert.equal(askState({ id: 'once' }), state);
+  assert.deepEqual(sent.map((d) => [d.lookupId, d.allow, d.scope]), [['once', true, 'once']]);
+  assert.deepEqual(card, bar);
+  assert.deepEqual(card.at(-1), [true, 'Allowed. Running it…']);
+  // An answer that did not go through can be given again.
+  sent[0].failed('The confirmation was declined.');
+  assert.equal(state.locked, false);
+  assert.equal(state.note, 'The confirmation was declined.');
+  assert.equal(state.answer('deny', (d) => sent.push(d)), true);
+  assert.deepEqual([sent[1].allow, sent[1].scope], [false, 'once']);
+  sent[1].stale();
+  assert.equal(state.timerText(), 'This change is no longer waiting.');
+});
+
+const ran = (args, exitCode, extra = {}) => ({
+  id: `${args.join('-')}-${exitCode}`,
+  tool: 'run_command',
+  command: { program: 'cargo', args, cwd: 'p', launched: exitCode !== null, exitCode, ...extra },
+});
+
+test('a refused, failed or cut-off check is said; a passing one is not', () => {
+  const msg = (...lookups) => ({ lookups, agent: { verification: [] } });
+  assert.equal(unverifiedText(msg(ran(['check'], null, { status: 'refused' }))), 'Not verified: cargo check didn’t run');
+  assert.equal(unverifiedText(msg(ran(['test'], 101))), 'Not verified: cargo test failed');
+  assert.equal(unverifiedText(msg(ran(['check'], null, { launched: true }))), 'Not verified: cargo check didn’t finish');
+  assert.equal(unverifiedText(msg(ran(['check'], 101), ran(['check'], 0))), '');
+  assert.equal(unverifiedText(msg(ran(['check'], 101), ran(['test'], 0))), '');
+  assert.equal(unverifiedText(msg(ran(['test'], 101), ran(['check'], 0))), 'Not verified: cargo test failed');
+  assert.equal(unverifiedText(msg(ran(['--version'], null))), ''); // not a check
+  assert.equal(unverifiedText(msg()), '');
+  // A check the owner set themselves counts because the harness scheduled it.
+  const own = { id: 'own', command: { program: 'make', args: ['verify'], launched: false } };
+  assert.equal(unverifiedText({ lookups: [own], agent: { verification: [{ kind: 'codeCheck', lookupId: 'own' }] } }),
+    'Not verified: make verify didn’t run');
+  assert.equal(unverifiedText({ agent: { verification: [{ kind: 'test', notRun: true }] } }),
+    'Not verified: the project tests didn’t run');
+  assert.equal(pendingCheckText(command(['build'])), 'Not verified yet: cargo build hasn’t run');
+  assert.equal(isCheckCommand({ program: 'npm.cmd', args: ['run', 'build'] }), true);
+  assert.equal(isCheckCommand({ program: 'python', args: ['-m', 'http.server'] }), false);
+});
+
+test('chips keep their own height and a waiting card is not laid out as a chip', () => {
+  assert.match(read('css/tools.css'), /\.tool-chips \{[^}]*align-items: flex-start/);
+  assert.doesNotMatch(read('css/features.css'), /\.ask-card \{[^}]*flex-basis/);
+  assert.match(read('js/chat/toolchips.js'), /l\.status === 'asking' \? this\.el : this\.row/);
+});
+
+test('the approval bar cannot approve by accident', () => {
+  const bar = read('js/chat/askbar.js');
+  assert.match(bar, /b\.type = 'button'/); // never the composer form's submit button
+  assert.doesNotMatch(bar, /allow\.focus|autofocus/);
+  assert.doesNotMatch(bar, /(document|window)\.addEventListener\('key/);
+  assert.match(bar, /e\.repeat/);
+  // Focus stays in the bar while its buttons are disabled, then goes back to the message box.
+  assert.match(bar, /bar\.contains\(document\.activeElement\)\) bar\.focus\(\);\s*askState/);
+});

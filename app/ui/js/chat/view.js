@@ -11,6 +11,8 @@ import { svgIcon } from '../icons.js';
 import { renderMarkdown, LiveMarkdown } from './render.js';
 import { statsLine } from './chatfmt.js';
 import { liveStatusText } from './stream.js';
+import { replyTimeline } from './timelinefmt.js';
+import { unverifiedText } from './verifyfmt.js';
 import { chipsRow, LiveChips, lookupChip, changesBar } from './toolchips.js';
 import { commandSteps } from './commandsteps.js';
 import { openSentView } from './sentview.js';
@@ -110,17 +112,22 @@ function typingDots() {
  * is called at most once per animation frame by the page.
  */
 export class LiveReply {
-  /** `onCancel()`: the Cancel button shown while the core waits to retry (S5, D16). */
-  constructor({ onCancel = null } = {}) {
+  /**
+   * `onCancel()`: the Cancel button shown while the core waits to retry (S5, D16).
+   * `onAsks()`: the steps waiting for approval changed (the approval bar follows them).
+   */
+  constructor({ onCancel = null, onAsks = null } = {}) {
     this.el = document.createElement('article');
     this.el.className = 'msg msg-assistant is-live';
     this.reasoning = reasoningBlock(true);
     this.reasoning.details.hidden = true;
     this.thinkingMd = new LiveMarkdown();
     this.reasoning.body.append(this.thinkingMd.el);
-    this.body = div('msg-body');
-    this.md = new LiveMarkdown();
-    this.body.append(this.md.el);
+    // The text and the steps it led to, in the order they happened.
+    this.flow = div('reply-flow');
+    this.blocks = [];
+    this.asks = [];
+    this.onAsks = onAsks;
     this.status = div('msg-status');
     this.dots = typingDots();
     this.note = document.createElement('span');
@@ -132,12 +139,38 @@ export class LiveReply {
     this.cancel.hidden = true;
     this.cancel.addEventListener('click', () => onCancel?.());
     this.status.append(this.dots, this.note, this.cancel);
-    this.chips = new LiveChips(); // skills loaded and lookups made while it writes (2d-3/4)
     this.compaction = div('set-help msg-context-note');
     this.compaction.setAttribute('role', 'status');
     this.compaction.hidden = true;
-    this.el.append(this.compaction, this.reasoning.details, this.chips.el, this.body, this.status);
+    this.el.append(this.compaction, this.reasoning.details, this.flow, this.status);
     this.collapsed = false;
+    this.#renderFlow({ content: '' });
+  }
+
+  /** Draws the blocks of text and steps; only the newest ones ever change. */
+  #renderFlow(turn) {
+    const blocks = replyTimeline(turn.content, turn.skills ?? [], turn.lookups ?? []);
+    blocks.forEach((block, i) => {
+      if (this.blocks[i] && this.blocks[i].type !== block.type) {
+        for (const old of this.blocks.splice(i)) old.el.remove();
+      }
+      let slot = this.blocks[i];
+      if (!slot) {
+        if (block.type === 'text') {
+          const md = new LiveMarkdown();
+          slot = { type: 'text', el: div('msg-body'), md };
+          slot.el.append(md.el);
+        } else {
+          const chips = new LiveChips(); // skills loaded and lookups made while it writes (2d-3/4)
+          slot = { type: 'steps', el: chips.el, chips };
+        }
+        this.blocks.push(slot);
+        this.flow.append(slot.el);
+      }
+      if (slot.type === 'text') slot.md.update(block.text);
+      else slot.chips.update(block);
+    });
+    for (const old of this.blocks.splice(blocks.length)) old.el.remove();
   }
 
   setId(id) {
@@ -158,9 +191,12 @@ export class LiveReply {
       this.reasoning.details.open = false;
       this.reasoning.label.textContent = 'Reasoning';
     }
-    this.chips.update(turn);
     if (turn.lookups?.length) this.el.dataset.readFiles = '1'; // links then ask first (03 F15)
-    this.md.update(turn.content);
+    this.#renderFlow(turn);
+    const asks = (turn.lookups ?? []).filter((l) => l.status === 'asking');
+    const changed = asks.map((l) => l.id).join() !== this.asks.map((l) => l.id).join();
+    this.asks = asks;
+    if (changed) this.onAsks?.();
     setHidden(this.compaction, !turn.compactionNote);
     setText(this.compaction, turn.compactionNote ?? '');
     const note = turn.compacting && !stopping ? 'Compacting older messages…' : liveStatusText(turn, { stopping, showReasoning });
@@ -414,61 +450,12 @@ export class ChatView {
       el.append(r.details);
     }
     if (msg.lookups?.length) el.dataset.readFiles = '1'; // links from here on ask first (03 F15)
-    const chips = chipsRow(msg);
-    const commands = commandSteps(msg.lookups);
-    const changes = changesBar(msg);
-    const agent = msg.agent;
-    if (chips || commands || changes || agent?.plan || agent?.verification?.length) {
-      const group = document.createElement('details');
-      group.className = 'agent-steps';
-      group.open = this.handlers.transcriptDetail?.() === 'verbose';
-      const count = (msg.lookups?.length ?? 0) + (msg.skills?.length ?? 0);
-      const heading = document.createElement('summary');
-      heading.textContent = count ? `${count} tool step${count === 1 ? '' : 's'}` : 'Run steps';
-      group.append(heading);
-      if (agent?.plan && !agent.planReady) {
-        const plan = document.createElement('details');
-        const summary = document.createElement('summary');
-        summary.textContent = 'Plan';
-        plan.append(summary, renderMarkdown(agent.plan));
-        group.append(plan);
-      }
-      if (chips) group.append(chips);
-      for (const step of msg.lookups ?? []) {
-        if (step.command) continue;
-        const raw = document.createElement('details');
-        raw.className = 'agent-raw-step';
-        raw.open = group.open;
-        const label = document.createElement('summary');
-        label.textContent = step.summary ?? step.tool;
-        const output = document.createElement('pre');
-        output.textContent = [
-          step.tool + ' ' + JSON.stringify(step.args), step.output, step.permission?.reason,
-          step.suggestedBy && 'Suggested by text in ' + step.suggestedBy,
-        ].filter(Boolean).join('\n\n');
-        raw.append(label, output);
-        group.append(raw);
-      }
-      if (changes) group.append(changes);
-      if (commands) {
-        if (group.open) {
-          commands.open = true;
-          for (const command of commands.querySelectorAll('.command-step')) command.open = true;
-        }
-        group.append(commands);
-      }
-      for (const check of agent?.verification ?? []) {
-        group.append(div('set-help', check.summary ?? check.result?.head ?? (check.kind === 'codeCheck' ? 'Fast code check' : 'Project test')));
-      }
-      el.append(group);
-    }
     // H5: one plain line when workspace context fell back (embedding search unavailable, or
     // the workspace too large to map in full). The core sends it at most once per chat.
     if (typeof msg.compactionNote === 'string' && msg.compactionNote) el.append(div('set-help msg-context-note', msg.compactionNote));
     if (typeof msg.contextNote === 'string' && msg.contextNote) el.append(div('set-help msg-context-note', msg.contextNote));
-    const body = div('msg-body');
-    if (msg.content) body.append(renderMarkdown(msg.content));
-    el.append(body);
+    const agent = msg.agent;
+    this.#replyFlow(el, msg);
     if (agent?.planReady && this.handlers.approvePlan) {
       const actions = div('agent-plan-actions');
       const approve = document.createElement('button');
@@ -489,7 +476,11 @@ export class ChatView {
       const counts = [count(agent.lookups, 'lookup'), count(agent.changes, 'change'), count(agent.commands, 'command attempt')].filter(Boolean);
       const end = agentStopText(agent.stop)
         ?? (agent.planReady ? 'Plan ready' : 'Run complete');
-      el.append(div('agent-summary set-help', [end, ...counts, elapsed].join(' · ')));
+      // A refused, stopped or failed check is said on its own line, in every transcript view.
+      const unverified = unverifiedText(msg);
+      if (unverified) el.append(div('agent-unverified', unverified));
+      const shown = unverified && end === 'Run complete' ? 'Run ended' : end;
+      el.append(div('agent-summary set-help', [shown, ...counts, elapsed].join(' · ')));
     }
 
     const status = div('msg-status');
@@ -578,6 +569,87 @@ export class ChatView {
     }
     el.append(actions);
     Object.assign(row, { el, regen, retry, fixes, actions, ver: null, verKey: '' });
+  }
+
+  /**
+   * The reply's text and steps in the order they happened. Steps with no text between them
+   * share one group; the plan, changes and checks join the only group, or follow the reply
+   * when there are several.
+   */
+  #replyFlow(el, msg) {
+    const agent = msg.agent;
+    const blocks = replyTimeline(msg.content, msg.skills ?? [], msg.lookups ?? []);
+    const open = this.handlers.transcriptDetail?.() === 'verbose';
+    const group = (label) => {
+      const g = document.createElement('details');
+      g.className = 'agent-steps';
+      g.open = open;
+      const heading = document.createElement('summary');
+      heading.textContent = label;
+      g.append(heading);
+      return g;
+    };
+    const groups = [];
+    for (const block of blocks) {
+      if (block.type === 'text') {
+        const body = div('msg-body');
+        if (block.text) body.append(renderMarkdown(block.text));
+        el.append(body);
+        continue;
+      }
+      const count = block.lookups.length + block.skills.length;
+      const g = group(`${count} tool step${count === 1 ? '' : 's'}`);
+      const chips = chipsRow({ ...msg, skills: block.skills, lookups: block.lookups });
+      if (chips) g.append(chips);
+      for (const step of block.lookups) {
+        if (step.command) continue;
+        const raw = document.createElement('details');
+        raw.className = 'agent-raw-step';
+        raw.open = open;
+        const label = document.createElement('summary');
+        label.textContent = step.summary ?? step.tool;
+        const output = document.createElement('pre');
+        output.textContent = [
+          step.tool + ' ' + JSON.stringify(step.args), step.output, step.permission?.reason,
+          step.suggestedBy && 'Suggested by text in ' + step.suggestedBy,
+        ].filter(Boolean).join('\n\n');
+        raw.append(label, output);
+        g.append(raw);
+      }
+      const commands = commandSteps(block.lookups);
+      if (commands) {
+        if (open) {
+          commands.open = true;
+          for (const command of commands.querySelectorAll('.command-step')) command.open = true;
+        }
+        g.append(commands);
+      }
+      groups.push(g);
+      el.append(g);
+    }
+
+    const extras = [];
+    if (agent?.plan && !agent.planReady) {
+      const plan = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = 'Plan';
+      plan.append(summary, renderMarkdown(agent.plan));
+      extras.push(plan);
+    }
+    const changes = changesBar(msg);
+    if (changes) extras.push(changes);
+    for (const check of agent?.verification ?? []) {
+      extras.push(div('set-help', check.summary ?? check.result?.head ?? (check.kind === 'codeCheck' ? 'Fast code check' : 'Project test')));
+    }
+    if (!extras.length) return;
+    if (groups.length === 1) {
+      groups[0].append(...extras);
+      return;
+    }
+    const summary = group(groups.length ? 'Changes and checks' : 'Run steps');
+    summary.append(...extras);
+    if (groups.length) el.append(summary);
+    else el.insertBefore(summary, el.querySelector(':scope > .msg-body'));
   }
 
   /**
@@ -855,7 +927,7 @@ export class ChatView {
   }
 
   startLive(options) {
-    this.live = new LiveReply(options);
+    this.live = new LiveReply({ ...options, onAsks: () => this.handlers.asksChanged?.(this) });
     this.liveEl = this.live.el;
     this.el.insertBefore(this.liveEl, this.retryRow);
     return this.live;
@@ -866,6 +938,7 @@ export class ChatView {
     this.liveEl?.remove();
     this.live = null;
     this.liveEl = null;
+    this.handlers.asksChanged?.(this);
   }
 
   /** Swaps the live reply for the stored message. `extra`: measured stats to show with it. */
@@ -880,6 +953,7 @@ export class ChatView {
     this.rows.push(row);
     this.chat.messages.push(msg);
     this.refresh();
+    this.handlers.asksChanged?.(this);
   }
 
   /**
@@ -892,9 +966,18 @@ export class ChatView {
     this.askingId = id;
     this.askingEl?.remove();
     this.askingEl = null;
-    if (!lookup || !this.waitingRow) return;
-    this.askingEl = lookupChip(lookup);
-    this.waitingRow.append(this.askingEl);
+    this.asking = null;
+    if (lookup && this.waitingRow) {
+      this.asking = lookup;
+      this.askingEl = lookupChip(lookup);
+      this.waitingRow.append(this.askingEl);
+    }
+    this.handlers.asksChanged?.(this);
+  }
+
+  /** The steps of this chat's reply that are waiting for Allow or Deny, oldest first. */
+  pendingAsks() {
+    return this.live?.asks ?? (this.asking ? [this.asking] : []);
   }
 
   // ---- editing one of your messages (S6a: any of them; the old one is kept as a version) ----

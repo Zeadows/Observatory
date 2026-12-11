@@ -42,6 +42,7 @@ import { startTurns } from '../chat/turns.js';
 import { startCompaction } from '../chat/compact.js';
 import { startComposer } from '../chat/composer.js';
 import { startReplyActions } from '../chat/replyactions.js';
+import { startAskBar } from '../chat/askbar.js';
 import { chatCommands } from '../chat/commands.js';
 import { $ } from '../dom.js';
 import { interfaceOf } from '../settings/interfacefmt.js';
@@ -214,6 +215,7 @@ export function startChat(tauri, settings) {
     // S6a: versions of a message, and windowed rendering of long chats.
     switchVersion: (view, shownId, otherId, dir) => ctx.switchVersion(view, shownId, otherId, dir),
     scroller: () => scrollEl,
+    asksChanged: (view) => { if (view === state.current) ctx.askBar?.sync(); },
     windowChanged: (view) => { if (view === state.current) ctx.find?.refresh({ quiet: true }); },
   };
 
@@ -251,6 +253,7 @@ export function startChat(tauri, settings) {
     ctx.markList();
     const ctl = turns.get(view);
     if (ctl) ctx.drawTurn(ctl);
+    ctx.askBar?.sync();
     if (atEnd) scrollToBottom();
     else scrollEl.scrollTop = view.scrollTop;
     updateJump();
@@ -342,6 +345,14 @@ export function startChat(tauri, settings) {
   Object.assign(ctx, startEmptyState(ctx));
   Object.assign(ctx, startTurns(ctx));
   Object.assign(ctx, startCompaction(ctx));
+
+  // A step waiting for approval is also shown just above the message box (chat/askbar.js).
+  ctx.askBar = startAskBar({
+    after: dom.destinationNoteEl,
+    scroller: scrollEl,
+    input: inputEl,
+    view: () => state.current,
+  });
 
   // The permission engine's ask card (chat/askcard.js) answers for the chat on screen: Deny,
   // Allow once, Allow for this chat, or Always for this folder (confirmed natively by Rust).

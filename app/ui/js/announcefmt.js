@@ -50,7 +50,11 @@ export function createTurnAnnouncements() {
 }
 
 /** What a permission ask card says when it appears (chat/askcard.js). */
-export function askAnnouncement(toolLabel) {
-  const what = toolLabel ? ` (${toolLabel})` : '';
-  return 'The model is asking to look something up' + what + '. Allow or deny it in the card under the reply.';
+export function askAnnouncement(what, kind = 'lookup') {
+  const asking = {
+    change: `make a change: ${what}`,
+    command: `run a command: ${what}`,
+    lookup: `look something up${what ? ` (${what})` : ''}`,
+  }[kind];
+  return `The model is asking to ${asking}. Allow or deny it above the message box, or in the card in the reply.`;
 }

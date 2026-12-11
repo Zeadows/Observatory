@@ -21,6 +21,8 @@
 //   'reject'   as 'send', but chat_send refuses (the question goes back into the box)
 //   'edit'     with 'open': open the editor on the last question
 //   'search'   type "rust" into the chat search
+//   'steps'    a Coding reply with text between its steps, waiting for an edit ('stepscmd': for
+//              `cargo check`; 'stepsdone': finished after that check was denied)
 //   'rename'   open the rename dialog for the newest chat
 //   'delete'   open the delete confirmation for the newest chat
 //   'scroll'   with 'open': scroll up (shows "Latest")
@@ -303,7 +305,7 @@
     systemPrompt: has('prompt') ? 'Answer in British English. Keep replies short unless I ask for detail.' : '',
     showReasoning: has('reasoning'),
     model: 'qwen3:8b',
-    mode: has('dev') || has('ask') ? 'developer' : 'chat',
+    mode: has('dev') || has('ask') || has('steps') || has('stepscmd') || has('stepsdone') ? 'developer' : 'chat',
     askBeforeLookup: has('askon') || has('ask'),
     interface: {
       textSize: has('large') ? 'large' : 'default',
@@ -770,8 +772,85 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     constructor() { this.onmessage = null; }
   }
 
+  // 'steps': text, a lookup, text, a change, a claim of success, then an approval.
+  function playSteps(c, ch, { userMessage, replacedId }) {
+    const assistantId = msgId();
+    const root = 'C:\\Users\\alex\\projects\\calculator';
+    const permission = { decision: 'allow', rule: 'profile', reason: 'the profile allows it', profile: 'coding', capability: 'read' };
+    const diff = (text, added, removed) => ({ text, added, removed, truncated: false, firstLine: 1 });
+    const parts = [
+      'This is a command-line calculator. To give it a window I will check what it depends on first.\n\nLet me check the `Cargo.toml`.',
+      'There is no GUI crate yet. I will replace `main.rs` with a small window:',
+      'The simple Rust GUI calculator is now set up.\n\n**What was done:**\n- `main.rs` draws the buttons and the display.\n- `Cargo.toml` gets the GUI dependency.',
+    ];
+    const read = { id: 'lkstep000000001', tool: 'read_file', args: { path: 'Cargo.toml' }, ok: true, path: `${root}\\Cargo.toml`,
+      summary: 'Cargo.toml (7 lines)', output: '[package]\nname = "calculator"\n', status: 'done', permission };
+    const main = { id: 'lkstep000000002', tool: 'write_file', args: { path: 'src/main.rs' }, ok: true, path: `${root}\\src\\main.rs`,
+      summary: 'Replaced main.rs (+111 −147)', output: 'Replaced main.rs.', status: 'done', permission,
+      change: { kind: 'modify', overwrite: true, path: `${root}\\src\\main.rs`, applied: true, undone: false, task: assistantId, steps: [1],
+        diff: diff('@@ -1,2 +1,2 @@\n-fn main() {}\n+fn main() { gui() }', 111, 147) } };
+    const cargo = { kind: 'modify', path: `${root}\\Cargo.toml`, to: null, overwrite: false, newFolders: [], note: null,
+      diff: diff('@@ -4,3 +4,6 @@\n edition = "2024"\n \n [dependencies]\n-rand = "0.9"\n+ratatui = "0.29"\n+crossterm = "0.28"\n+eframe = "0.31"\n+egui = "0.31"', 4, 1) };
+    const askedAt = iso(Date.now() - 12e3);
+    const done = has('stepsdone');
+    const useCommand = done || has('stepscmd');
+    const args = { program: 'cargo', args: ['check'], cwd: root, project: root, executable: 'C:\\cargo\\bin\\cargo.exe', environment: ['PATH'] };
+    const asking = useCommand
+      ? { id: 'lkstep000000003', tool: 'run_command', args, status: 'asking', askedAt, timeoutSecs: 300,
+        scope: { profile: 'coding', capability: 'execute', folders: [root], canAlways: false, canChat: false, kind: 'command', rule: 'command' } }
+      : { id: 'lkstep000000003', tool: 'edit_file', args: { path: 'Cargo.toml' }, change: cargo, status: 'asking', askedAt, timeoutSecs: 300,
+        scope: { profile: 'coding', capability: 'write', folders: [root], canAlways: false, canChat: false, canTask: true, kind: 'change', rule: 'askOnce' } };
+    const answered = (allow) => {
+      if (useCommand) {
+        const command = { ...args, status: allow ? 'exited' : 'refused', launched: allow, ...(allow ? { exitCode: 0, durationMs: 4200, stderr: 'Finished', stdout: '' } : {}) };
+        return { id: asking.id, tool: 'run_command', args, status: 'done', ok: allow, command, summary: allow ? 'Exited successfully' : 'Not run',
+          output: allow ? 'exit code 0' : 'Refused: you chose Deny', permission };
+      }
+      return { id: asking.id, tool: 'edit_file', args: asking.args, status: 'done', ok: allow, path: cargo.path, permission,
+        summary: allow ? 'Edited Cargo.toml (+4 −1)' : 'Not run: you chose Deny', output: allow ? 'Edited.' : 'Refused.',
+        change: { ...cargo, applied: allow, undone: false, task: assistantId, steps: allow ? [2] : [] } };
+    };
+    let content = '';
+    const lookups = [];
+    const send = (ev) => ch.onmessage(ev);
+    const say = (text) => { content += text; send({ type: 'text_delta', text }); };
+    const step = (lookup) => { lookups.push({ ...lookup, textAt: content.length }); send({ type: 'lookup', lookup }); };
+    const finish = (allow) => {
+      running.delete(c.id);
+      const last = answered(allow);
+      lookups.push({ ...last, textAt: content.length });
+      send({ type: 'lookup', lookup: last });
+      const stats = { done_reason: 'stop', prompt_tokens: 1412, output_tokens: 320, total_ms: 21400 };
+      send({ type: 'turn_finished', reason: 'completed', stats });
+      const message = { id: assistantId, role: 'assistant', content, thinking: '', model: c.model, createdAt: iso(Date.now()), stopped: false, error: null,
+        mode: 'developer', lookups, stats: { totalMs: 21400, contextLimit: 8192 },
+        agent: { mode: 'manual', totalMs: 21400, lookups: 1, changes: 1, commands: useCommand ? 1 : 0, stop: 'completed', planReady: false, verification: [] } };
+      c.messages.push(message);
+      setTimeout(() => send({ type: 'saved', message, chat: summary(c), versions: versionsOf(c) }), 20);
+    };
+    setTimeout(() => {
+      send({ type: 'start', chat: summary(c), userMessage, replacedId, assistantId, versions: versionsOf(c) });
+      say(parts[0]);
+      step(read);
+      say(`\n\n${parts[1]}`);
+      step(main);
+      say(`\n\n${parts[2]}`);
+      if (done) {
+        finish(false);
+        return;
+      }
+      send({ type: 'lookup', lookup: asking });
+      askWaiting = { chatId: c.id, id: asking.id, answer(allow) { askWaiting = null; finish(allow); } };
+      running.set(c.id, { cancel() { running.delete(c.id); } });
+    }, 1);
+  }
+
   // Plays the scripted stream on `ch`: start, reasoning, Markdown text, turn_finished, saved.
   function play(c, ch, { userMessage, replacedId }) {
+    if (has('steps') || has('stepscmd') || has('stepsdone')) {
+      playSteps(c, ch, { userMessage, replacedId });
+      return;
+    }
     const assistantId = msgId();
     const events = [{ type: 'start', chat: summary(c), userMessage, replacedId, assistantId, versions: versionsOf(c) }, { type: 'turn_started' }];
     if (has('retry') || has('retrywait')) {
@@ -1855,6 +1934,14 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         input.value = 'own';
         input.dispatchEvent(new Event('input'));
         input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      });
+    }
+    if (has('steps') || has('stepscmd') || has('stepsdone')) {
+      later(25, () => {
+        const input = document.querySelector('#chat-input');
+        input.value = 'simple rust gui calculator';
+        input.dispatchEvent(new Event('input'));
+        document.querySelector('#chat-send').click();
       });
     }
     if (has('ask')) {

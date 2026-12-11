@@ -6,8 +6,9 @@
 // in Rust before anything is saved. The countdown text is the only thing that changes while
 // it waits, once a second, and it stops when the card leaves the page.
 
-import { askToolLabel, askArgRows, secondsLeft, countdownText } from './askfmt.js';
-import { askScopeText, askScopeButtons, answeredText } from './permfmt.js';
+import { askToolLabel, askArgRows, askKind, askTitle, secondsLeft } from './askfmt.js';
+import { askScopeText, askScopeButtons } from './permfmt.js';
+import { askState } from './askstate.js';
 import { changeAskTitle, changeAskRows, diffCutText } from './difffmt.js';
 import { diffView } from './diffview.js';
 import { commandFacts, COMMAND_ACCESS } from './commandsteps.js';
@@ -25,7 +26,8 @@ export function askCard(lookup) {
   // S6b: said once per ask (the card is rebuilt on redraws), at once: the reply waits for it.
   if (lookup.id && !announcedAsks.has(lookup.id)) {
     announcedAsks.add(lookup.id);
-    announce(askAnnouncement(askToolLabel(lookup.tool)), { priority: 'assertive' });
+    const kind = askKind(lookup);
+    announce(askAnnouncement(kind === 'lookup' ? askToolLabel(lookup.tool) : askTitle(lookup), kind), { priority: 'assertive' });
   }
   // H2: a change shows what it would do (its diff) instead of the raw arguments.
   const change = lookup.change && typeof lookup.change === 'object' ? lookup.change : null;
@@ -71,67 +73,34 @@ export function askCard(lookup) {
   note.setAttribute('role', 'status');
   card.append(head, dl, ...extra, note, foot);
 
+  // The card and the bar above the message box share one state (askstate.js).
+  const state = askState(lookup);
+  const draw = () => {
+    for (const b of buttons) b.disabled = state.locked;
+    const t = state.timerText();
+    if (timer.textContent !== t) timer.textContent = t;
+    if (note.textContent !== state.note) note.textContent = state.note;
+    note.hidden = !state.note;
+  };
+  const unsubscribe = state.subscribe(draw);
+
   // Stops once the card has been on the page and left it, or when the time is up.
-  let iv = 0;
   let seen = false;
-  const tick = () => {
+  const iv = setInterval(() => {
     if (card.isConnected) seen = true;
     else if (seen) {
       clearInterval(iv);
+      unsubscribe();
       return;
     }
-    const left = secondsLeft(lookup.askedAt, lookup.timeoutSecs);
-    const t = countdownText(left);
-    if (timer.textContent !== t) timer.textContent = t;
-    if (left <= 0) clearInterval(iv); // the core counts it as Deny and says so
-  };
-  tick();
-  iv = setInterval(tick, 1000);
+    draw();
+    // The core counts it as Deny and says so.
+    if (secondsLeft(lookup.askedAt, lookup.timeoutSecs) <= 0) clearInterval(iv);
+  }, 1000);
 
-  const setDisabled = (v) => {
-    for (const b of buttons) b.disabled = v;
-  };
-  const answer = (scope) => {
-    const ok = scope !== 'deny';
-    setDisabled(true);
-    note.hidden = true;
-    // "Always" waits for the confirmation window; the countdown keeps running meanwhile.
-    if (scope === 'always') {
-      note.textContent = 'Waiting for your confirmation…';
-      note.hidden = false;
-    } else {
-      timer.textContent = answeredText(scope);
-      clearInterval(iv);
-    }
-    card.dispatchEvent(new CustomEvent('observatory:lookup-answer', {
-      bubbles: true,
-      detail: {
-        lookupId: lookup.id,
-        allow: ok,
-        scope: ok ? scope : 'once',
-        /** Called when the core said nothing was waiting any more. */
-        stale: () => {
-          clearInterval(iv);
-          note.hidden = true;
-          timer.textContent = 'This lookup is no longer waiting.';
-        },
-        /** Called once the core took the answer. */
-        done: () => {
-          clearInterval(iv);
-          note.hidden = true;
-          timer.textContent = answeredText(scope);
-        },
-        failed: (text) => {
-          note.textContent = text;
-          note.hidden = false;
-          setDisabled(false);
-          clearInterval(iv);
-          iv = setInterval(tick, 1000);
-          tick();
-        },
-      },
-    }));
-  };
+  const answer = (scope) => state.answer(scope, (detail) => {
+    card.dispatchEvent(new CustomEvent('observatory:lookup-answer', { bubbles: true, detail }));
+  });
   deny.addEventListener('click', () => answer('deny'));
   for (const b of allows) b.addEventListener('click', () => answer(b.dataset.scope));
   return card;

@@ -1,12 +1,49 @@
-// Words for the "Ask before each lookup" card. Pure: runs under `node --test`.
+// Words for a step that waits for approval: the card in the reply, the bar above the message box
+// and the status line. Pure: runs under `node --test`.
 
-import { TOOL_LABEL } from './toolfmt.js';
+import { TOOL_LABEL, baseName } from './toolfmt.js';
+import { changeCountsText } from './difffmt.js';
+import { commandLine } from './commandsteps.js';
 
 const ARG_LABEL = { path: 'Path', query: 'Text to find', pattern: 'File name pattern', max_results: 'At most' };
 
 /** The tool's plain name ("Read file"). */
 export function askToolLabel(tool) {
   return TOOL_LABEL[tool] || String(tool ?? 'Lookup');
+}
+
+/** What is waiting: 'change' (a file or folder), 'command' or 'lookup'. */
+export function askKind(lookup) {
+  if (lookup?.change || lookup?.scope?.kind === 'change') return 'change';
+  if (lookup?.scope?.kind === 'command' || lookup?.tool === 'run_command') return 'command';
+  return 'lookup';
+}
+
+const CHANGE_VERB = {
+  create: 'Create', modify: 'Edit', overwrite: 'Replace', mkdir: 'Create folder',
+  delete: 'Delete', rmdir: 'Delete folder', move: 'Move',
+};
+
+/** The waiting step in a few words: "Edit Cargo.toml (+4 −1)", "Run cargo check". */
+export function askTitle(lookup) {
+  const kind = askKind(lookup);
+  if (kind === 'command') return `Run ${commandLine(lookup.args)}`;
+  if (kind === 'change') {
+    const change = lookup.change ?? {};
+    const verb = CHANGE_VERB[change.overwrite ? 'overwrite' : change.kind] ?? askToolLabel(lookup.tool);
+    const name = baseName(change.path ?? lookup.args?.path ?? lookup.args?.from ?? '');
+    const counts = changeCountsText(change);
+    return [verb, name, counts ? `(${counts})` : ''].filter(Boolean).join(' ');
+  }
+  const what = lookup?.args?.path ?? lookup?.args?.query ?? lookup?.args?.pattern ?? '';
+  return [askToolLabel(lookup?.tool), String(what)].filter(Boolean).join(' ');
+}
+
+/** The reply's status line while it waits. */
+export function pausedText(lookup) {
+  const kind = askKind(lookup);
+  if (kind === 'command') return 'Paused for command approval';
+  return `Paused: allow or deny the ${kind} below`;
 }
 
 /** The arguments as [label, value] rows, in the order the model sent them. */
