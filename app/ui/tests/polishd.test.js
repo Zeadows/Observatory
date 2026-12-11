@@ -10,11 +10,28 @@ import { newTurn, applyEvent, liveMessage, liveStatusText } from '../js/chat/str
 import { askKind, askTitle, askWhere, pausedText } from '../js/chat/askfmt.js';
 import { askState } from '../js/chat/askstate.js';
 import { askAnnouncement } from '../js/announcefmt.js';
-import { unverifiedText, pendingCheckText, isCheckCommand } from '../js/chat/verifyfmt.js';
+import { answerWithSeparateCheckLine, unverifiedText, pendingCheckText, isCheckCommand } from '../js/chat/verifyfmt.js';
+import { agentStopText } from '../js/chat/sentfmt.js';
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const shape = (blocks) => blocks.map((b) => (b.type === 'text'
   ? b.text.trim() : `[${[...b.skills.map((s) => s.name), ...b.lookups.map((l) => l.id)].join(' ')}]`));
+
+test('saved host evidence takes precedence over older check attempts', () => {
+  const lookups = [{ command: { program: 'cargo', args: ['test'], launched: true, exitCode: 1 } }];
+  assert.equal(unverifiedText({ agent: { testStatus: 'verified' }, lookups }), '');
+  for (const [testStatus, statusLine] of [
+    ['failed', 'Not verified: the latest test run failed or did not finish.'],
+    ['partial', 'Partially verified: the tests that ran passed, but the full suite did not run.'],
+    ['notVerified', 'Not verified: no tests ran after the last change.'],
+  ]) {
+    assert.equal(unverifiedText({ agent: { testStatus, statusLine }, lookups }), statusLine);
+    const modelText = 'Unclosed Markdown fence\n```\nAll tests passed.\n\n';
+    assert.equal(answerWithSeparateCheckLine({ content: modelText + statusLine, agent: { statusLine } }), modelText);
+  }
+  assert.deepEqual(['verified', 'partial', 'notVerified', 'outOfSteps'].map(agentStopText),
+    ['Verified', 'Partially verified', 'Not verified', 'Out of steps']);
+});
 
 test('text and steps alternate in the order they happened, grouped where no text came between', () => {
   const content = 'First.\n\nSecond.\n\nLast.';

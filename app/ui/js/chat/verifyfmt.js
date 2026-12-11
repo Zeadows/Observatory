@@ -1,6 +1,4 @@
-// Whether a reply's checks (tests, builds, code checks) really ran and passed, so a reply never
-// reads as finished work while a check is waiting, refused or failed. It says nothing about a
-// reply that attempted no check: that judgement is the completion gate's (stage 5e).
+// Show the host's verdict for new replies and infer check state for older replies.
 // Pure: runs under `node --test`.
 
 import { commandLine } from './commandsteps.js';
@@ -53,6 +51,8 @@ function outcome(step) {
  * or cut off by the run's limit; '' otherwise. The last attempt of each check counts.
  */
 export function unverifiedText(msg) {
+  if (typeof msg?.agent?.statusLine === 'string') return msg.agent.statusLine;
+  if (msg?.agent?.testStatus === 'verified') return '';
   const records = Array.isArray(msg?.agent?.verification) ? msg.agent.verification : [];
   const scheduled = new Set(records.filter((r) => r?.kind !== 'review').map((r) => r?.lookupId).filter(Boolean));
   const checks = new Map(); // command line and folder → { name, state }
@@ -78,6 +78,15 @@ export function unverifiedText(msg) {
   if (!said.length) return '';
   const more = said.length > NAMED ? ` and ${said.length - NAMED} more` : '';
   return `Not verified: ${said.slice(0, NAMED).join(', ')}${more}`;
+}
+
+/** Display the saved check line outside the model's Markdown. */
+export function answerWithSeparateCheckLine(msg) {
+  const text = msg?.content ?? '';
+  const line = msg?.agent?.statusLine;
+  return typeof line === 'string' && line && text.endsWith(line)
+    ? text.slice(0, -line.length)
+    : text;
 }
 
 /** While a check waits for approval: "Not verified yet: cargo check hasn’t run"; else ''. */

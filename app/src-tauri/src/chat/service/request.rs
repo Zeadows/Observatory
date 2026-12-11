@@ -154,8 +154,8 @@ impl ChatService {
             &run.summaries,
             extra,
             dev_tools,
-            run.reads_open,
-            run.commands_open,
+            true,
+            true,
             skill_tool,
             round,
         )?;
@@ -183,8 +183,8 @@ pub(super) fn build_request(
     skill_tool: bool,
     round: usize,
 ) -> Result<Value, String> {
-    // H2: the read tools while lookups are left, the write tools whenever the chat may change
-    // files (Developer mode and a profile that grants Write).
+    // The tool definitions describe the capabilities at the start of the reply.
+    // The turn loop checks budgets and live permissions before it acts.
     let mut tools = Vec::new();
     if dev_tools && reads {
         tools.extend(dev_tools::tool_definitions());

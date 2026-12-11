@@ -815,8 +815,13 @@ fn repeated_identical_calls_are_not_run_and_then_lookups_stop() {
     let bodies = fake.chat_bodies();
     assert_eq!(bodies.len(), 4);
     assert!(content(&bodies[2]).starts_with("Not run: you already called list_folder"));
-    assert!(content(&bodies[3]).contains("Lookups stopped: the same lookup"));
-    assert!(bodies[3].get("tools").is_none(), "it must answer");
+    assert!(
+        bodies[3]["messages"]
+            .to_string()
+            .contains("Lookups stopped: the same lookup")
+    );
+    assert!(content(&bodies[3]).contains("give your final answer now"));
+    assert_eq!(bodies[3]["tools"], bodies[0]["tools"]);
     assert_eq!(message["request"]["tools"]["stopped"], "repeats");
     assert_eq!(message["request"]["tools"]["repeats"], 2);
 }
@@ -836,15 +841,20 @@ fn corrections_are_capped_per_reply() {
     assert_eq!(tools["stopped"], "corrections");
     let bodies = fake.chat_bodies();
     assert_eq!(bodies.len(), max + 2);
-    assert!(bodies.last().unwrap().get("tools").is_none());
-    assert!(content(bodies.last().unwrap()).contains("Lookups stopped after 3 tool calls"));
+    let final_body = bodies.last().unwrap();
+    assert_eq!(final_body["tools"], bodies[0]["tools"]);
+    assert!(
+        final_body["messages"]
+            .to_string()
+            .contains("Lookups stopped after 3 tool calls")
+    );
 }
 
 #[test]
 fn the_budget_warns_when_nearly_used_then_stops_with_a_reason() {
     let p = project();
     let fake = scripted_model(
-        (0..5)
+        (0..4)
             .map(|i| ("find_files", json!({"pattern": format!("x{i}")})))
             .collect(),
         TOOL_CAPS,
@@ -857,14 +867,18 @@ fn the_budget_warns_when_nearly_used_then_stops_with_a_reason() {
     let message = &events.last().unwrap()["message"];
     assert_eq!(message["request"]["tools"]["budget"], 3);
     let bodies = fake.chat_bodies();
-    assert_eq!(bodies.len(), 4);
+    assert_eq!(bodies.len(), 5);
     assert!(content(&bodies[1]).ends_with("[2 lookups left in this reply: plan to answer soon.]"));
     assert!(content(&bodies[2]).contains("1 lookup left"));
-    // H2: the lookups are used up but changes are left: reading closes, with a note, and only
-    // the write tools are offered.
+    // The next read is refused, even though the same tool definitions are sent.
     assert!(content(&bodies[3]).ends_with(&crate::chat::service::toolcheck::reads_closed_text(3)));
-    assert!(!offers_reads(&bodies[3]));
-    assert!(bodies[3].get("tools").is_some());
+    assert!(
+        bodies
+            .iter()
+            .all(|body| body["tools"] == bodies[0]["tools"])
+    );
+    assert!(content(&bodies[4]).contains("Lookup limit reached"));
+    assert_eq!(message["lookups"].as_array().unwrap().len(), 3);
     assert_eq!(message["request"]["tools"]["stopped"], Value::Null);
     assert_eq!(message["request"]["tools"]["changesUsed"], 0);
     assert!(
@@ -873,6 +887,39 @@ fn the_budget_warns_when_nearly_used_then_stops_with_a_reason() {
             .unwrap()
             .contains("You have 3 lookups and 20 changes for this reply.")
     );
+}
+
+#[test]
+fn the_step_ceiling_leaves_one_final_answer_with_the_same_tool_definitions() {
+    let p = project();
+    let fake = scripted_model(
+        vec![
+            ("read_file", json!({"path": "README.md"})),
+            ("read_file", json!({"path": "src/app.js"})),
+        ],
+        TOOL_CAPS,
+    );
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    svc.settings_store()
+        .update(|s| {
+            s.set(
+                "perModel",
+                JsonValue::from(json!({
+                    "qwen3:8b": {"effort": {"medium": {"steps": 1}}}
+                })),
+            )
+        })
+        .unwrap();
+    let events = send(&svc, "Look around");
+    let message = &events.last().unwrap()["message"];
+    assert_eq!(message["agent"]["stop"], "outOfSteps");
+    assert_eq!(message["lookups"].as_array().unwrap().len(), 1);
+    let bodies = fake.chat_bodies();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[1]["tools"], bodies[0]["tools"]);
+    assert!(content(&bodies[1]).contains("No steps left: give your final answer now."));
 }
 
 #[test]
@@ -905,14 +952,8 @@ fn command_budget_closes_and_explains_another_command_call() {
     let notice = "You have used all your commands for this reply (limit of 1).";
     assert!(content(&bodies[1]).contains(notice), "{}", bodies[1]);
     assert!(offers_reads(&bodies[1]));
-    assert!(
-        !bodies[1]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["function"]["name"] == "run_command")
-    );
-    assert_eq!(content(&bodies[2]), format!("[Observatory] {notice}"));
+    assert_eq!(bodies[1]["tools"], bodies[0]["tools"]);
+    assert_eq!(content(&bodies[2]), notice);
     let request = &events.last().unwrap()["message"]["request"];
     assert_eq!(request["tools"]["commandsUsed"], 1);
     assert_eq!(request["rounds"][1]["permissions"][0]["rule"], "limit");

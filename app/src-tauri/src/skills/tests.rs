@@ -894,7 +894,7 @@ fn load_skill_can_never_read_a_path_or_another_file() {
 }
 
 #[test]
-fn at_most_3_skills_per_reply_then_it_must_answer_without_tools() {
+fn at_most_3_skills_per_reply_even_when_the_tool_stays_listed() {
     let names = [
         "debugging",
         "python",
@@ -923,7 +923,18 @@ fn at_most_3_skills_per_reply_then_it_must_answer_without_tools() {
         .filter(|s| s["status"] == "loaded")
         .count();
     assert_eq!(loaded, 3);
-    assert!(env.bodies().last().unwrap().get("tools").is_none());
+    let bodies = env.bodies();
+    assert_eq!(bodies.len(), 4);
+    assert!(
+        bodies
+            .iter()
+            .all(|body| body["tools"] == bodies[0]["tools"])
+    );
+    assert!(
+        bodies[3]["messages"]
+            .to_string()
+            .contains("No steps left: give your final answer now.")
+    );
 }
 
 #[test]

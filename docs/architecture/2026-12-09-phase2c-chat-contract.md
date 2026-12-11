@@ -1674,6 +1674,20 @@ verification records and any detected source suggestions. The stop reason distin
 step and tool budget limits, repeated calls, exhausted corrections and a token cutoff from
 completion. Repeated calls to an unavailable tool end with a request for a final answer.
 
+Stage 5e adds `verified`, `partial`, `notVerified` and `outOfSteps` to `agent.stop`.
+The reply and the saved request include `agent.testStatus` when Coding changes files or
+attempts a recognised test. Its values are `verified`, `failed`, `partial` and
+`notVerified`. The latest test after the last applied change counts. A successful run
+that selects a subset or reports skipped tests is partial. When tests did not fully
+pass, `agent.statusLine` gives the host's explanation, also streamed and saved at the
+end of the reply. The transport's finish event keeps its existing meaning. Older
+records still use the same stop reasons and the page can infer their check state.
+
+Tool definitions stay the same when the loop reaches a budget, review or final answer.
+The host refuses calls when a budget runs out or it requests a final answer. Revocation
+can remove tools and still applies at the moment a call would run. An assistant tool
+message can include up to 1,500 UTF-16 units of visible text from that round.
+
 ### Permission mode
 
 - `permission_set_mode { chatId, mode, default }` selects Manual, Accept edits, Plan, Auto

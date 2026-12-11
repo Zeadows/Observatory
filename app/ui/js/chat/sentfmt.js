@@ -176,9 +176,10 @@ export function summaryLines(list) {
 
 export function agentStopText(stop) {
   return {
-    stepLimit: 'Step limit reached', budget: 'Tool budget exhausted',
+    stepLimit: 'Step limit reached', budget: 'Tool budget exhausted', outOfSteps: 'Out of steps',
     repeats: 'Stopped after repeated tool calls', corrections: 'Tool correction limit reached',
     maxTokens: 'Reply cut off at the token limit', stopped: 'Stopped', failed: 'Run failed',
+    verified: 'Verified', partial: 'Partially verified', notVerified: 'Not verified',
   }[stop];
 }
 
