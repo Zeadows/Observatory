@@ -72,6 +72,17 @@
   gap: var(--s3);
 }
 
+.models-default {
+  margin-left: var(--s2);
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: var(--t-xs);
+  font-weight: 400;
+  vertical-align: middle;
+}
+
 .models-facts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));

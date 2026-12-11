@@ -6,7 +6,7 @@ use observatory_ollama::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
@@ -184,7 +184,7 @@ impl ModelLibrary {
             }
             Err(e) => return Err(e.message),
         };
-        let tests = self.read_tests();
+        let tests = self.prune_tests(&models);
         let rows: Vec<_> = models
             .iter()
             .map(|model| {
@@ -205,6 +205,34 @@ impl ModelLibrary {
             "models": rows,
             "testError": tests.err().map(StoreError::message),
         }))
+    }
+
+    /// The saved tests, without those of models no longer installed (a deleted model, or an
+    /// older revision replaced by a new download). Under the operation lock, which a test's
+    /// save also holds, so a result being saved is never lost.
+    fn prune_tests(&self, models: &[ModelSummary]) -> Result<TestStore, StoreError> {
+        let _guard = self
+            .operation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut store = self.read_tests()?;
+        let installed: BTreeSet<&str> = models.iter().filter_map(model_key).collect();
+        let before = store.results.len();
+        store
+            .results
+            .retain(|key, _| installed.contains(key.as_str()));
+        if store.results.len() != before {
+            // Only tidying: a failed write leaves the old entries, which no row shows.
+            let _ = self.write_tests(&store);
+        }
+        Ok(store)
+    }
+
+    fn write_tests(&self, store: &TestStore) -> Result<(), String> {
+        let bytes =
+            serde_json::to_vec_pretty(store).map_err(|_| "Could not format the model test.")?;
+        write_atomic(&self.test_file, &bytes)
+            .map_err(|_| "Could not save the model test in the app data folder.".into())
     }
 
     pub fn delete(&self, name: &str) -> Result<(), String> {
@@ -312,10 +340,7 @@ impl ModelLibrary {
         {
             store.results.remove(&oldest);
         }
-        let bytes =
-            serde_json::to_vec_pretty(&store).map_err(|_| "Could not format the model test.")?;
-        write_atomic(&self.test_file, &bytes)
-            .map_err(|_| "Could not save the model test in the app data folder.".into())
+        self.write_tests(&store)
     }
 
     fn measure(
@@ -661,6 +686,30 @@ mod tests {
         assert_eq!(result["noDigest"], false);
         assert!(result["saveError"].as_str().is_some_and(|e| !e.is_empty()));
         assert_eq!(result["result"]["tokensPerSecond"], 50.0);
+    }
+
+    #[test]
+    fn reading_the_installed_list_prunes_tests_of_models_no_longer_installed() {
+        let dir = TempDir::new();
+        let fake = quick_fake();
+        let library = prepare(&fake, &dir);
+        let mut store = TestStore::empty();
+        let result = TestResult {
+            tested_at: "2026-12-11T00:00:00Z".into(),
+            tokens_per_second: Some(1.0),
+            gpu_bytes: None,
+            loaded_bytes: None,
+            context_tokens: None,
+            tool: ToolResult::Unsupported,
+        };
+        store.results.insert(format!("sha256:{DIGEST}"), result.clone());
+        store.results.insert(DIGEST.into(), result.clone());
+        store.results.insert("c".repeat(64), result);
+        library.write_tests(&store).unwrap();
+        let listed = library.installed().unwrap();
+        assert!(listed["models"][0]["test"].is_object());
+        let kept = library.read_tests().unwrap();
+        assert_eq!(kept.results.keys().collect::<Vec<_>>(), [DIGEST]);
     }
 
     #[test]

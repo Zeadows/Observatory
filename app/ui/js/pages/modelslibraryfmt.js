@@ -1,5 +1,6 @@
 import { OLLAMA_CONTEXT, ROUGH_KV_PER_TOKEN, WORKING_ALLOWANCE } from '../chat/fit.js';
 import { modelFit } from '../setup/setupfmt.js';
+import { loadedText } from '../settings/prefs.js';
 
 const RAM_ALLOWANCE = 2 * 1024 ** 3;
 const positive = (n) => Number.isFinite(n) && n > 0;
@@ -101,4 +102,13 @@ export function testedText(testedAt) {
   const at = new Date(testedAt ?? NaN);
   if (!testedAt || Number.isNaN(at.getTime())) return '';
   return `Tested ${at.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}`;
+}
+
+/**
+ * A card's Memory line: Settings' former "Loaded right now" text (graphics card share, context,
+ * when Ollama unloads it by itself) for a loaded model, else whether the check worked.
+ */
+export function memoryText(entry, state, now = Date.now()) {
+  if (entry) return loadedText(entry, now);
+  return state?.error ? 'Could not check' : state?.known ? 'Unloaded' : 'Checking…';
 }

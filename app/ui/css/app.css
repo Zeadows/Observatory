@@ -645,8 +645,6 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .loaded-row .dot-on { background: var(--ok); box-shadow: 0 0 0 3px rgb(87 214 141 / .15); flex: none; }
 .loaded-body { flex: 1; min-width: 0; }
 .loaded-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.loaded-row.is-default .loaded-name::after { content: "default"; margin-left: var(--s2); font-size: var(--t-xs); font-weight: 400; color: var(--accent);
-  border: 1px solid currentColor; border-radius: 999px; padding: 0 6px; }
 
 /* ---- Chat: attachments (2d-2) — composer tray, chips on messages, drop zone, preview ---- */
 .attach-btn svg.icon { stroke-width: 1.8; }

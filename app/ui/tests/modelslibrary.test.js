@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fitCheck, gpuMemory, OLLAMA_CONTEXT } from '../js/chat/fit.js';
 import { modelFit } from '../js/setup/setupfmt.js';
-import { deleteMessage, libraryFit, measuredPlacement, quantNote, testDoneText, testedText, variantNotes } from '../js/pages/modelslibraryfmt.js';
+import { deleteMessage, libraryFit, measuredPlacement, memoryText, quantNote, testDoneText, testedText, variantNotes } from '../js/pages/modelslibraryfmt.js';
 
 const GiB = 1024 ** 3;
 
@@ -65,4 +65,16 @@ test('the test date is plain visible text', () => {
   assert.equal(testedText(new Date(2026, 11, 11, 14, 3).toISOString()), 'Tested 11 Dec 2026, 14:03');
   assert.equal(testedText(null), '');
   assert.equal(testedText('not a date'), '');
+});
+
+test('a loaded model card says when Ollama will unload it by itself', () => {
+  const now = Date.parse('2026-12-11T12:00:00Z');
+  const entry = { name: 'sample:7b', sizeVram: 2e9, contextLength: 8192, expiresAt: '2026-12-11T12:04:00Z' };
+  const text = memoryText(entry, { known: true }, now);
+  assert.match(text, /^Loaded · /);
+  assert.match(text, /context 8,192/);
+  assert.match(text, /unloads by itself in about 4 min/);
+  assert.equal(memoryText(null, { known: true }), 'Unloaded');
+  assert.equal(memoryText(null, { known: true, error: 'x' }), 'Could not check');
+  assert.equal(memoryText(null, { known: false }), 'Checking…');
 });

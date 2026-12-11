@@ -5,7 +5,7 @@ import { errorText } from '../chat/chatfmt.js';
 import { effectiveProfile, lookupLimit, toolOverrides } from '../settings/toolprofilefmt.js';
 import { generationSpeed } from '../genspeed.js';
 import { buildDiscover } from './modelsdiscover.js';
-import { deleteMessage, measuredPlacement, testDoneText, testedText, toolTestLabel } from './modelslibraryfmt.js';
+import { deleteMessage, measuredPlacement, memoryText, testDoneText, testedText, toolTestLabel } from './modelslibraryfmt.js';
 
 const UNLOAD_MESSAGE = 'This frees the model’s memory. Ollama loads it again the next time an app uses it.';
 
@@ -193,6 +193,9 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
   function makeCard(model) {
     const node = el('article', 'models-card models-installed-card');
     const heading = el('h3', '', model.name);
+    const defaultBadge = el('span', 'models-default', 'Default model');
+    defaultBadge.title = 'New chats use this model (Settings › Model).';
+    heading.append(defaultBadge);
     const facts = el('dl', 'models-facts');
     const fields = {};
     for (const [key, label] of [
@@ -213,7 +216,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
     const unload = pageButton('Unload', 'btn btn-small');
     const prefs = pageButton('Model settings', 'btn btn-small');
     const del = pageButton('Delete', 'btn btn-small models-delete');
-    const card = { model, node, fields, caps, detailNote, result, testButton, unload, del };
+    const card = { model, node, fields, caps, detailNote, result, testButton, unload, del, defaultBadge };
     for (const [control, verb] of [[unload, 'Unload'], [prefs, 'Open model settings for'], [del, 'Delete']]) {
       control.setAttribute('aria-label', `${verb} ${model.name}`);
     }
@@ -274,8 +277,8 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
       const maximum = context ? `${context.toLocaleString()} tokens maximum` : '';
       setText(fields.context, [configured, maximum].filter(Boolean).join(' · ') || 'Unknown');
       setText(fields.quant, detail?.quantization ?? model.quantization ?? 'Unknown');
-      setText(fields.loaded, current ? `Loaded · ${bytesText(current.size, 'size unknown')}`
-        : state.error ? 'Could not check' : state.known ? 'Unloaded' : 'Checking…');
+      setText(fields.loaded, memoryText(current, state));
+      setHidden(card.defaultBadge, prefs?.model !== model.name);
       setText(fields.profile, profile ? `${profile.family.label}${profile.calling === 'off' ? ' · tools off' : ''}` : 'Unknown');
       setText(fields.effort, `${effort[0].toUpperCase()}${effort.slice(1)}${overrides ? ' · has model overrides' : ''}`);
       const capabilities = [['tools', 'Tools'], ['thinking', 'Thinking'], ['vision', 'Vision']]
