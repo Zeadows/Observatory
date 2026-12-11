@@ -1763,44 +1763,66 @@ Normal the default and the old reasoning preference migrated to Thinking where a
 
 ## Stage H5 — workspace context and fast code checks
 
-- Local Coding replies can start with a repository map and relevant workspace excerpts.
+- Local Coding replies can include a repository map and relevant workspace excerpts.
   The map lists paths and main declarations in Rust, Python, JavaScript, TypeScript and
   other languages with recognisable declarations. Each folder uses the text search walk
   and the file tools' checked handles. Protected names, hidden entries, links, oversized
   files and generated folders are excluded. Automatic context requires unrestricted read
-  approval for the folder's lookup tools. It is available for local model destinations.
+  approval for the folder's lookup tools, so it is skipped when lookups ask first, and it is
+  available only for local model destinations. A folder walk stops at 4,000 entries or 8 s;
+  a cut-short walk is recorded as `partial`, noted once per chat, and only adds to the
+  cache (it never replaces it). The walk runs without holding the cache lock.
 - Each workspace keeps a bounded in-memory index. Files are checked again for each reply.
   The index reparses changed files, and the edit tools invalidate affected paths immediately.
+  Binary or undecodable files are remembered by size and modified time, not read again.
   The cache keeps source chunks and keyword terms for the first 8 MiB of indexed source per
   workspace, with up to 64 excerpts per file. Existing `find_files`, `search_text` and
   `read_file` let the model look beyond the automatic slice.
 - Keyword matches are ranked by term rarity and path matches. If the configured local
   embedding model is installed, a bounded batch uses Ollama's `/api/embed` and combines
   vector similarity with keyword rank. The default uses the installed `nomic-embed-text`
-  if available. What was sent says when retrieval uses only keywords. Versioned vectors in
-  the app data folder are keyed by workspace, model digest and chunk content. The cache
+  if available. Requests send `truncate: true` (one over-long input is shortened, not the
+  batch failed) and `keep_alive: 0`. Cloud model names are refused in Settings and never
+  used. The model list is cached per chat for five minutes; after a failed or missing model
+  the chat uses keywords alone for five minutes. What was sent says when retrieval uses only
+  keywords, and the chat shows one plain line, once per chat, when embedding search is
+  unavailable. Versioned vectors in the app data folder are keyed by workspace, model digest
+  and chunk content, capped at 256 per folder with least-recently-used eviction. The cache
   can be rebuilt. A later reranker can reorder the fused results before excerpts are selected.
   SQLite FTS5 is a later option for a persistent keyword index.
-- Low, Medium and High grant up to 700, 1,700 and 3,400 bytes of source text and map entries
-  respectively, with a smaller allowance near the context limit. What was sent lists
-  sizes, excerpt paths and lines, and the reasons the excerpts matched. The map and
-  excerpts stay in the initial system message. Normal follow-up requests keep the same
-  system message, tool definitions and history, then append new messages. Tool availability
-  changes and read permission revocation can change the prefix. The record shows whether
-  the initial prefix stayed the same and reports prompt timing and Ollama's token counts.
-  Cached and total prompt counts appear separately when Ollama provides them.
+- Low, Medium and High grant about 700, 1,700 and 3,400 bytes of source text and map entries
+  respectively, with a smaller allowance near the context limit. The budgets are measured on
+  the raw text; the message as sent is a little larger (its label and the JSON escaping that
+  marks it as data), and the record's `sentChars` gives the size sent. What was sent lists
+  sizes, excerpt paths and lines, and the reasons the excerpts matched.
+- The map and excerpts go in one user-role message, marked as untrusted data, placed right
+  after the newest user message and before the reply's tool messages. The system message
+  never changes for it. So every request starts with the same bytes as the previous user
+  turn's requests up to and including that turn's user message (system message, tools and
+  history), and Ollama can reuse its cache across turns; within one reply, follow-up requests
+  keep the whole first request and append. An earlier turn's context message is not sent
+  again. Tool availability changes and read permission revocation (which removes the context
+  message from later requests) change the prefix. The record shows whether the first
+  request's prefix stayed the same and reports Ollama's prompt timing and `prompt_eval_count`
+  (native `/api/chat` reports evaluated prompt tokens, which drop when the cache is reused;
+  it has no separate cached-token count).
 - Low skips fast code checks. Medium schedules them when the model tries to finish with
   unchecked edits. High schedules them after each edit batch. Automatic detection chooses
-  offline Cargo checks, an installed project TypeScript compiler, isolated Python
-  compilation of changed sources, or Node syntax checks of changed JavaScript. The checks
+  offline Cargo checks, an installed project TypeScript compiler, Python compilation of
+  changed sources (`python -P -s -S -m py_compile`, Python 3.11+, with `PYTHONPYCACHEPREFIX`
+  under the app's temp folder so no `__pycache__` is written in the project), or Node syntax
+  checks of changed JavaScript. The checks
   use H3's command runner, budgets and approval rules. Manual asks unless an approval
-  applies. Auto can trust recognised checks in the project and runner already covered
-  by the trust rule. Diagnostics are sent to the model and recorded under Harness verification.
+  applies. Auto can trust recognised checks per project and runner: `typescript`, `python`
+  (py_compile), `javascript` (`node --check`) and `cargo`. `javascript` is separate from
+  `node` (`node --test`), so trusting the syntax check never trusts running the tests, and
+  an existing `node` grant does not cover the syntax check (it asks once). A legacy grant
+  saved without a runner still covers every runner, as before. Diagnostics are sent to the model and recorded under Harness verification.
 
 | Existing command | H5 additions |
 |---|---|
-| `settings_get` / `settings_save` | `workspaceEmbeddingModel` defaults to an empty string (automatic). Use an installed model name or `off` for keywords only. `workspaceCodeCheck` accepts `{mode: "automatic"}`, `{mode: "off"}`, or `{mode: "custom", program, args}`; null resets it to Automatic. Both settings have Reset controls in Developer. |
-| `chat_send` / edit / retry | The stored request may include `workspaceContext` with the budgets and selected excerpts. Rounds can include `stablePrefix`, `workspaceContextRemoved`, `promptTotalTokens` and `cachedPromptTokens`. Harness verification adds entries of kind `codeCheck`. |
+| `settings_get` / `settings_save` | `workspaceEmbeddingModel` defaults to an empty string (automatic). Use an installed model name or `off` (any case, stored as `off`) for keywords only; cloud names are refused. `workspaceCodeCheck` accepts `{mode: "automatic"}`, `{mode: "off"}`, or `{mode: "custom", program, args}`; null resets it to Automatic. Both settings have Reset controls in Developer. |
+| `chat_send` / edit / retry | The stored request may include `workspaceContext` with the budgets, `partial`, `sentChars`, the context `message` as sent and the selected excerpts. Rounds can include `stablePrefix` and `workspaceContextRemoved`. The saved reply may carry `contextNote`, a one-line note shown in the chat. Harness verification adds entries of kind `codeCheck`. |
 
 ## Stage S13 — Models
 

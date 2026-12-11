@@ -7,8 +7,9 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 **Merged**
 - H5 (2026-12-11): local Coding replies get a budgeted repository map and relevant excerpts
-  from keyword search and local embeddings. Requests keep a stable prompt prefix so Ollama can
-  reuse its cache, and Medium and High run fast code checks (for example `cargo check`) through
+  from keyword search and local embeddings, sent in a message after the newest user message so
+  the system message and earlier conversation stay byte-identical across turns and Ollama can
+  reuse its cache. Medium and High run fast code checks (for example `cargo check`) through
   the existing command permissions. Not yet benchmarked.
 
 **Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)

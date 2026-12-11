@@ -111,6 +111,9 @@ export function openSentView(msg, { requestBody = null } = {}) {
         ['Repository map', `${context.filesMapped} files · ${charsText(context.mapChars)}`],
         ['Relevant excerpts', charsText(context.excerptChars)],
       ];
+      // The budgets apply to the map and excerpt text; the message as sent adds its label and
+      // the escaping that marks it as data.
+      if (typeof context.sentChars === 'number') factsRows.push(['Message as sent', `${charsText(context.sentChars)} after the user's message`]);
       facts(workspace, factsRows);
     }
     if (context.excerpts?.length) {

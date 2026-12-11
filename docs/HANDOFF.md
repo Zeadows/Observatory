@@ -295,10 +295,27 @@ and tools. Settings › Developer has resettable controls for the embedding mode
 command. Low runs no fast checks, Medium checks when the model tries to finish with unchecked
 edits, and High checks after each edit batch. Every check is an ordinary command call: same
 safety floor, budgets and approvals (Manual asks; Auto's project trust now also covers
-`cargo check`, the project's own `tsc`, `node --check` and `python -I -S -m py_compile`).
-Details in the
+`cargo check`, the project's own `tsc`, `node --check` and `python -P -s -S -m py_compile`,
+each trusted under its own runner name). Details in the
 [chat contract](architecture/2026-12-09-phase2c-chat-contract.md#stage-h5--workspace-context-and-fast-code-checks).
 
+- **Prompt prefix:** the map and excerpts go in a data-marked message right after the newest
+  user message, never in the system message. The system message, tools and history up to the
+  previous user message are byte-identical from one user turn to the next (tested across two
+  turns), so Ollama can reuse its cache. Earlier turns' context messages are not re-sent.
+  "What was sent" shows Ollama's `prompt_eval_count` and timings; native `/api/chat` gives no
+  cached-token count, so none is claimed.
+- **Review fixes (2026-12-11):** `node --check` trusts as runner `javascript`, separate from
+  `node --test`; old `node` grants do not cover it. py_compile writes bytecode under
+  `%TEMP%\Observatory\pycache` (`PYTHONPYCACHEPREFIX`; `-I` was replaced by `-P -s -S` because
+  `-I` ignores that variable; needs Python 3.11+). Cut-short walks are recorded as partial and
+  merged into the cache; binary files are not re-read. Embedding failures pause embedding
+  search for the chat for five minutes, with one plain line in the chat; the model list is
+  cached per chat; cloud embedding names are refused. Vector eviction is least recently used.
+  `.tfvars`, service-account JSON and `wp-config.php` count as secret names.
+- **VRAM trade-off kept:** embedding requests use `keep_alive: 0`, so the embedding model is
+  unloaded right after each turn's batch and the chat model keeps the VRAM. The cost is a
+  reload on every turn that embeds (not measured yet).
 - **Built differently from the plan:** keyword search is an in-memory index per workspace, not
   SQLite FTS5 (FTS5 stays an option for a persistent index). No reranker model yet.
 - **Not built yet (left for a follow-up):** the context meter and "Compact now" button,
