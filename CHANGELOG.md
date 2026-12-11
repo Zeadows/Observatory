@@ -5,6 +5,16 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+**Polish A (fixes from using 0.5.0)**
+- Game mode no longer mistakes Observatory's own replies for a game: Ollama's
+  `llama-server.exe`, the desktop and Windows' own programs never count. It waits about 10 s
+  before starting and 20 s before ending, and its notice names the program that started it.
+- A model now stays loaded after a reply for Ollama's keep-alive time (Game mode was unloading
+  it each time).
+- The Local AI panel shows when each loaded model unloads, with Unload and Unload all.
+- Custom instructions are marked as yours in the request, and What was sent counts them
+  separately.
+
 **Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
 - S15, S16, then MCP plug-ins; harness stages for model routing, project memory, web search,
   sub-agents, browser use and computer use.

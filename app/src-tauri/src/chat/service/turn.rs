@@ -676,6 +676,7 @@ impl ChatService {
                         &current,
                         run.context_message.as_deref().map_or(0, js_len),
                         skill_system_chars,
+                        js_len(&run.setup.system_prompt),
                         per_token,
                     ),
                 ),
@@ -750,6 +751,7 @@ impl ChatService {
                         &current,
                         0,
                         skill_system_chars,
+                        js_len(&run.setup.system_prompt),
                         per_token,
                     ),
                 );

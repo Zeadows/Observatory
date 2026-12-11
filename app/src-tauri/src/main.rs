@@ -424,8 +424,8 @@ fn main() {
                     game.start(
                         Arc::clone(&services.settings),
                         client.clone(),
-                        move |status| {
-                            let _ = emitter.emit("game-mode", status);
+                        move |report| {
+                            let _ = emitter.emit("game-mode", report);
                         },
                     );
                 }

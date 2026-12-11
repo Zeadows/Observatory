@@ -429,3 +429,11 @@ test('compaction progress and its persisted token breakdown are available to the
     ['Workspace context', '0'], ['Attachments', '12'], ['Skills', '0'], ['Message formatting', '8'],
   ]);
 });
+
+test('What was sent lists the owner’s custom instructions as their own part', () => {
+  const tokenBreakdown = { system: 250, instructions: 21, tools: 900, history: 40, workspace: 0, attachments: 0, skills: 610, template: 8 };
+  const view = sentView({ rounds: [{ tokenBreakdown }] });
+  assert.deepEqual(view.rounds[0].tokenBreakdown.slice(0, 3), [
+    ['System instructions', '250'], ['Your custom instructions', '21'], ['Tool definitions', '900'],
+  ]);
+});

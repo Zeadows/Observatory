@@ -41,6 +41,8 @@ pub struct SampleDto {
     pub memory_source: &'static str,
     pub gpu: GpuDto,
     pub game_mode: crate::game_mode::Status,
+    /// The program that started Game mode (this session's last one).
+    pub game_trigger: Option<crate::game_mode::Trigger>,
 }
 
 /// GPU status and the first GPU's latest reading. Readings are `None` unless `state` is
@@ -91,7 +93,7 @@ impl SampleDto {
         s: &Snapshot,
         gpu: &GpuReader,
         now: Instant,
-        game_mode: crate::game_mode::Status,
+        game: &crate::game_mode::GameMode,
     ) -> Self {
         Self {
             cpu_percent: s.cpu_percent,
@@ -103,7 +105,8 @@ impl SampleDto {
             cpu_source: CPU_SOURCE,
             memory_source: MEMORY_SOURCE,
             gpu: GpuDto::new(s, gpu),
-            game_mode,
+            game_mode: game.status(),
+            game_trigger: game.trigger(),
         }
     }
 }
@@ -162,7 +165,7 @@ impl TelemetryBridge {
                     &reader.snapshot(),
                     &gpu_reader,
                     Instant::now(),
-                    game_status.status(),
+                    &game_status,
                 );
                 log_gpu_state(&last_gpu_state, &dto.gpu);
                 // A closed window is not an error worth stopping the sampler for.
@@ -240,7 +243,7 @@ pub fn telemetry_snapshot(bridge: State<'_, TelemetryBridge>) -> SampleDto {
         &bridge.reader.snapshot(),
         &bridge.gpu_reader,
         Instant::now(),
-        bridge.game.status(),
+        &bridge.game,
     )
 }
 

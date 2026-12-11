@@ -148,7 +148,7 @@ export function truncationText(flag) {
 
 function tokenBreakdownRows(breakdown) {
   return [
-    ['system', 'System instructions'], ['tools', 'Tool definitions'],
+    ['system', 'System instructions'], ['instructions', 'Your custom instructions'], ['tools', 'Tool definitions'],
     ['history', 'History'], ['workspace', 'Workspace context'],
     ['attachments', 'Attachments'], ['skills', 'Skills'], ['template', 'Message formatting'],
   ].filter(([key]) => num(breakdown?.[key])).map(([key, label]) => [label, fmt(breakdown[key])]);

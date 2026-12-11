@@ -143,6 +143,7 @@ impl Measured {
         request: &Value,
         workspace_chars: usize,
         skill_system_chars: usize,
+        custom_chars: usize,
         per_token: f64,
     ) -> Value {
         let skill_history_chars: usize = request["messages"]
@@ -156,9 +157,13 @@ impl Measured {
         let workspace = workspace_chars.min(self.history);
         let skill_history = skill_history_chars.min(self.history - workspace);
         let skill_system = skill_system_chars.min(self.system);
+        // The owner's own instructions sit in the system message; they are counted by
+        // themselves.
+        let custom = custom_chars.min(self.system - skill_system);
         let tokens = |chars| (chars as f64 / per_token).ceil() as u64;
         json!({
-            "system": tokens(self.system - skill_system),
+            "system": tokens(self.system - skill_system - custom),
+            "instructions": tokens(custom),
             "tools": tokens(self.tools),
             "history": tokens(self.history - workspace - skill_history),
             "workspace": tokens(workspace),

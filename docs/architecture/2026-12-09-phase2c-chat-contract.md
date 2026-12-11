@@ -1935,9 +1935,15 @@ for the same tag and can reuse partial data, subject to Ollama and the free-spac
   sample in an active interval, leaves the estimate unavailable. An optional price per kWh
   is applied at the rate saved for that reply.
 - Windows Game mode checks for a borderless foreground window covering a monitor, or a
-  reported GPU engine at or above 75% in another process. It excludes Observatory's windows
-  and its renderer and skips Ollama process names in GPU activity. It can detect full-screen
-  apps when Windows GPU Engine counters are unavailable. Linux reports unavailable.
+  reported GPU engine at or above 75% in another process. Neither rule ever counts
+  Observatory, Ollama (including its `llama-server.exe` runner), the desktop, the taskbar or
+  Windows' own shell programs; a maximised resizable window is not full screen. The condition
+  must hold on every one-second sample for about 10 s before Game mode starts, and stay clear
+  for about 20 s before it ends. The `game-mode` event is `{status, trigger}` and
+  `telemetry_snapshot` adds `game_trigger`; the trigger is `{program, reason}` (a file name,
+  and `full_screen` or `graphics`) for the current or last episode of this session. It is
+  shown in the notice and on the Monitor, and not written to the log. It can detect
+  full-screen apps when Windows GPU Engine counters are unavailable. Linux reports unavailable.
   Chat work pauses between model requests, tool steps and automatic checks, and resumes when
   activity clears. Stop remains available. Side Chat and the local model test refuse new work
   while active, including a recheck after acquiring the inference claim. Optional unload
