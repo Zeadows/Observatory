@@ -5,10 +5,6 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
-**Merged**
-- **S14** app menu, Library and Labs, GPU temperature and power with reply energy estimates,
-  Windows Game mode, and opt-in models on another Ollama machine.
-
 **Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
 - Harness stages H5–H11: context engine with code checks, model routing, project memory, web
   search and MCP, sub-agents, browser use, computer use.
@@ -18,10 +14,16 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 ## 0.4.0 (2026-12-11)
 
 The agent works through a job step by step, with five permission modes and three effort levels,
-and a new Models page finds, tests and downloads models. Notes: `docs/releases/v0.4.0.md`.
-The source is now public at https://github.com/Zeadows/Observatory.
+a new Models page finds, tests and downloads models, and the app gains a menu, Library and Labs
+pages, power and energy readings, Game mode and models on another computer. Notes:
+`docs/releases/v0.4.0.md`. The source is now public at https://github.com/Zeadows/Observatory.
 
 **Stages in 0.4.0**
+- S14 (2026-12-11): an app menu (File, Edit, View, Go, Help), a Library page (Skills moved there)
+  and a Labs page for experiments; GPU temperature and power in the Monitor with an energy
+  estimate per reply; Game mode on Windows pauses AI work while a game runs and can free graphics
+  memory; opt-in models on another Ollama machine, which never takes over a chat on its own and
+  asks before using an address outside the home network.
 - S13 (2026-12-11): a Models page for installed models, online search and downloads. Each model
   shows its abilities, context, memory and when it unloads, and has a one-minute local test of
   speed, GPU placement and tool calls that never interrupts a chat. Search asks ollama.com and
