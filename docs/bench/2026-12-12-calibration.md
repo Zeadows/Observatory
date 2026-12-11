@@ -52,6 +52,41 @@ customer). The patterns below overlap.
 The automatic classifier put 19 failures under "tests-failed", which hides the step ceiling.
 The step count is the better signal.
 
+## Second look: refused commands (added the same day)
+
+A closer read of every command changes the picture above. 40 of the 198 commands the model
+ran were refused, and 14 of the 24 failed agent and coding tasks had at least one refusal.
+In those tasks the model often worked without seeing its tests: python-pov and
+rust-scale-generator never got a test or build result at all.
+
+- **The bench's stand-in approvals are narrower than a person would be.** The bench approves
+  only a fixed list of test commands, run from the task folder. `pytest -q food_chain_test.py`,
+  a single named test, `cargo build --offline` and `node --test test/receipt.test.js` were
+  refused, though an owner would click Allow. This is a property of the bench, not of the
+  app, and it lowers the agent and coding scores.
+- **The model malformed commands in ways the harness could repair:**
+  - 12 commands repeated the program name in the arguments (`cargo` with `cargo test …`,
+    `node` with `node run-tests.mjs`).
+  - Several used a working folder of `repoepo`.
+  - Some had `include-ignored` without its dashes.
+  - One test run reached the 120-second command limit.
+
+So "steps, not knowledge" was too strong. Hitting the step ceiling is often the result of
+working blind after refusals, not only of the ceiling itself.
+
+Before the main run:
+
+1. Make the bench approve what an owner would plausibly approve: any test, check or build
+   command for the project's own toolchain, inside the task folder. Keep the strict list as a
+   separate, labelled setting so earlier results stay comparable.
+2. Re-run the calibration's agent and coding tasks once, to separate the bench's effect from
+   the harness's.
+
+For 5e, a cheap harness fix:
+
+3. Repair the common command mistakes before asking: a repeated program name, a doubled
+   project folder, a missing `--`. Say in the step record that the command was corrected.
+
 ## Network
 
 One task, rust-word-count, showed one HTTPS connection from inside the task's process tree,
@@ -61,8 +96,8 @@ test binary, or rustup. It needs tracing before the main run.
 
 ## What this means for 5e
 
-1. **Steps, not knowledge, end most coding attempts.** The model is often still making progress
-   when the reply's call ceiling stops it. Before raising the ceiling, use the steps better:
+1. **Steps run out, often after refused commands** (see the second look). Where the model
+   could run its tests, it was often still making progress when the call ceiling stopped it. Before raising the ceiling, use the steps better:
    trim old tool output, and let a run continue after a stopped reply under its existing budget.
 2. **Hard completion gate.** Seven failures claimed success. The final answer must not say
    "tests pass" unless the last recorded test run passed. Otherwise it should say what failed.
