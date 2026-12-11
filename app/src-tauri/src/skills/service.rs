@@ -11,10 +11,8 @@
 //! (skills on, every skill and group on), and the list carries `defaults.core`, the original
 //! CORE.md text the page offers to restore, and the folder the skills live in.
 
-use crate::chat::service::check_model_name;
-use crate::settings::service::{
-    body_object, boolean, model_for_settings, only_keys, resolve_setup,
-};
+use crate::remote_ollama;
+use crate::settings::service::{body_object, boolean, only_keys, resolve_setup};
 use crate::skills::session::{
     DEFAULT_CONTEXT, MAX_LOADS_PER_REPLY, PROMPT_HEADROOM, SKILL_SHARE, SkillAudit, SkillPrefs,
     build_index, is_turned_on, skill_prefs,
@@ -65,9 +63,8 @@ pub struct SkillsService {
     store: Arc<SkillStore>,
     audit: Arc<SkillAudit>,
     settings: Arc<SettingsStore>,
-    /// The loopback client directly, not `InferenceProvider`: the Skills page only reads the
-    /// current model's details (tool support, context size) to show what a reply would offer;
-    /// it never runs inference. Replies go through the chat service's provider (D21).
+    /// Local model client. The default model may resolve to the other Ollama machine.
+    /// The Skills page reads model details to size the budget without running inference.
     client: OllamaClient,
 }
 
@@ -108,11 +105,12 @@ impl SkillsService {
         // The current model decides whether load_skill is offered and how big the memory is.
         // Ollama not running: show the files anyway, with the default memory size.
         let (tool_support, context_limit) =
-            model_for_settings(&settings, || self.client.list_models())
+            remote_ollama::resolve_model(&self.settings, &settings, &self.client, "")
                 .ok()
-                .and_then(|model| {
-                    check_model_name(&model).ok()?;
-                    self.client.model_details(&model).ok()
+                .and_then(|(model, destination)| {
+                    let mut details = destination.details(&model).ok()?;
+                    details.name = model;
+                    Some(details)
                 })
                 .map(|details| {
                     let setup = resolve_setup(&settings, details);
