@@ -60,7 +60,7 @@ and split-file restrictions where available. Downloads share the setup's Ollama 
 check free space before starting a catalog download. The setup keeps its suggested first
 models and links to Discover. See the chat contract's “Stage S13” for details.
 Downloads have no separate pause: pausing is Cancel followed by Try download again, and Ollama
-keeps the parts already downloaded, so the retry resumes rather than starting over. The local
+keeps the parts already downloaded, so the retry can carry on from them. The local
 test refuses to start while a chat reply is running, sends no keep_alive, uses the model's saved
 context (else none), unloads a model it loaded, and records the context it measured at. A
 damaged `model-tests.json` is moved aside to `model-tests.json.bad` at the next save. Delete

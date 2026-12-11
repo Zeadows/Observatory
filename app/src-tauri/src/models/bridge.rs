@@ -6,8 +6,7 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime, State};
 
 const TASK: &str = "The model library task failed";
-const UNAVAILABLE: &str =
-    "The model library is unavailable because the app data folder could not be opened. Restart Observatory; the log file has the details.";
+const UNAVAILABLE: &str = "The model library is unavailable because the app data folder could not be opened. Restart Observatory; the log file has the details.";
 
 /// The model library, or a plain error when the app started without its data folder (then it
 /// was never set up, and asking Tauri for it directly would fail inside the command).

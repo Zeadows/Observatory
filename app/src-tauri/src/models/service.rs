@@ -324,8 +324,7 @@ impl ModelLibrary {
             match slot.as_ref() {
                 Some(Operation::Test(_)) => {
                     return Err(
-                        "A model test is running. Wait for it to finish or cancel it first."
-                            .into(),
+                        "A model test is running. Wait for it to finish or cancel it first.".into(),
                     );
                 }
                 Some(Operation::Delete) => {
@@ -426,8 +425,7 @@ impl ModelLibrary {
                 let bad = self.bad_file();
                 let _ = std::fs::remove_file(&bad);
                 std::fs::rename(&self.test_file, &bad).map_err(|_| {
-                    "The saved model tests were damaged and could not be moved aside."
-                        .to_owned()
+                    "The saved model tests were damaged and could not be moved aside.".to_owned()
                 })?;
                 TestStore::empty()
             }
@@ -707,12 +705,7 @@ mod tests {
         std::fs::create_dir_all(&dir.0).unwrap();
         let settings = Arc::new(SettingsStore::open(&dir.0).unwrap());
         settings
-            .update(|s| {
-                s.set(
-                    "perModel",
-                    json!({ NAME: {"options": {"num_ctx": 8192}} }),
-                )
-            })
+            .update(|s| s.set("perModel", json!({ NAME: {"options": {"num_ctx": 8192}} })))
             .unwrap();
         let busy = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let reply = Arc::clone(&busy);
@@ -805,7 +798,9 @@ mod tests {
             context_tokens: None,
             tool: ToolResult::Unsupported,
         };
-        store.results.insert(format!("sha256:{DIGEST}"), result.clone());
+        store
+            .results
+            .insert(format!("sha256:{DIGEST}"), result.clone());
         store.results.insert(DIGEST.into(), result.clone());
         store.results.insert("c".repeat(64), result);
         library.write_tests(&store).unwrap();
