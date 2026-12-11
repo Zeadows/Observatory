@@ -621,6 +621,8 @@ export class ChatView {
     const unanswered = Boolean(idle && msgs[lastIdx]?.role === 'user' && !msgs[lastIdx].pending && this.chat.id);
     setHidden(this.endBtn, !endIds);
     setHidden(this.getReplyBtn, !unanswered);
+    this.getReplyBtn.disabled = Boolean(this.handlers.modelBlocker());
+    this.editing?.sync();
     setHidden(this.retryRow, !(unanswered || endIds));
   }
 
@@ -629,7 +631,9 @@ export class ChatView {
     row.el.classList.toggle('is-last', last);
     this.#syncVersion(row, idle);
     if (!row.full) return;
-    for (const control of row.planControls ?? []) control.disabled = !idle || !last;
+    const blocker = this.handlers.modelBlocker();
+    for (const control of row.planControls ?? []) control.disabled = !idle || !last || Boolean(blocker);
+    for (const button of [row.regen, row.retry].filter(Boolean)) button.disabled = Boolean(blocker);
     // Edit needs a stored id (not the optimistic copy).
     setHidden(row.edit, !(idle && !row.msg.pending && this.chat.id));
     setHidden(row.regen, !(idle && last && this.chat.id));
@@ -923,18 +927,22 @@ export class ChatView {
     const parts = [...row.el.children];
     row.el.replaceChildren(box);
     row.el.classList.add('is-editing');
-    this.editing = { row, parts };
     ta.focus();
     ta.setSelectionRange(ta.value.length, ta.value.length);
     // As in LOCAL, a message with files may be sent with no text.
     const hasFiles = Boolean(msg.attachments?.length);
-    const sync = () => { save.disabled = !hasFiles && !ta.value.trim(); };
+    const sync = () => {
+      const blocker = this.handlers.modelBlocker();
+      save.disabled = Boolean(blocker) || (!hasFiles && !ta.value.trim());
+      save.title = blocker ?? '';
+    };
+    this.editing = { row, parts, sync };
     ta.addEventListener('input', sync);
     sync();
 
     const submit = () => {
       const text = ta.value.trim() ? ta.value : '';
-      if (!text && !hasFiles) return;
+      if (save.disabled || (!text && !hasFiles)) return;
       this.cancelEdit();
       this.handlers.edit(this, msg, text);
     };

@@ -381,11 +381,11 @@ export function startSettings(settings, {
   library.append(openModels);
 
   const remote = card(modelPanel, 'Ollama on another computer',
-    'Optional. Observatory sends chats, attachments and tool results to the machine running the selected model. Ollama has no login. Use a trusted home network. HTTP does not encrypt the connection.');
+    'Optional. Observatory sends chats, attachments and tool results to the machine running the selected model. Coding chats also send the full paths of your workspace folders. Ollama has no login. Use a trusted home network. HTTP does not encrypt the connection.');
   const remoteForm = el('form', 'set-card-form');
   remote.append(remoteForm);
   const addressRow = row(remoteForm, 'Ollama address',
-    'Enter an HTTP or HTTPS server address and port. Addresses outside private network ranges and hostnames other than localhost need your confirmation.');
+    'Enter an HTTP or HTTPS server address and port. Link-local addresses, public addresses and hostnames other than localhost need your confirmation.');
   addressRow.row.classList.add('set-row-wide');
   const address = el('input', 'set-select');
   address.type = 'url';

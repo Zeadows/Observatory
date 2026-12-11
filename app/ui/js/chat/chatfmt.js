@@ -181,21 +181,24 @@ export function modelLabel(info, { compact = false } = {}) {
 export function modelTitle(info) {
   const shape = [info?.parameter_size, info?.quantization].filter(Boolean).join(' · ');
   return [modelLabel(info, { compact: true }), info?.family && `Family: ${info.family}`, shape && `Parameters: ${shape}`,
-    sizeLabel(info?.size_bytes) && `Size: ${sizeLabel(info.size_bytes)}`]
+    sizeLabel(info?.size_bytes) && `Size: ${sizeLabel(info.size_bytes)}`,
+    info?.name?.startsWith('@remote:') && REMOTE_CODING_NOTICE]
     .filter(Boolean).join('\n');
 }
 
-/**
- * Which model the picker shows: the open chat's model when installed, else the saved choice,
- * else the first installed model. Null when nothing is installed.
- */
-export function chooseModel(models, { chatModel = null, saved = null, localEnabled = true } = {}) {
-  const names = (models ?? []).map((m) => m.name);
-  const kept = (id) => id && (names.includes(id) || id.startsWith('@remote:') || !localEnabled);
-  if (kept(chatModel)) return chatModel;
-  if (kept(saved)) return saved;
-  return names[0] ?? null;
+/** Keep the chosen destination even when its catalog is unavailable. */
+export function chooseModel(models, { chatModel = null, saved = null } = {}) {
+  return chatModel || saved || models?.[0]?.name || null;
 }
+
+export function selectedModelBlocker(catalog, model) {
+  if (catalog.reachable && catalog.models?.some((item) => item.name === model)) return null;
+  if (catalog.reachable === null) return 'Checking Ollama…';
+  if (model) return 'Choose an available model before sending.';
+  return catalog.reachable ? 'Install a model first' : 'Ollama is not running';
+}
+
+export const REMOTE_CODING_NOTICE = 'Coding chats send the full paths of your workspace folders to this machine.';
 
 /** Index of the last message with `role`, or -1. */
 export function lastIndexOfRole(messages, role) {

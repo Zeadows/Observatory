@@ -6,7 +6,7 @@
 // per animation frame, and not at all while the page or the window is hidden or another chat
 // is shown. It catches up when it becomes visible.
 
-import { errorText } from './chatfmt.js';
+import { errorText, selectedModelBlocker } from './chatfmt.js';
 import { newTurn, applyEvent, isLive, measuredFirstToken, liveMessage, unsavedMessage } from './stream.js';
 import { attachmentIds } from './attachfmt.js';
 import { toast } from './dialog.js';
@@ -255,7 +255,7 @@ export function startTurns(ctx) {
     if (view !== state.current || !chatId || view.readOnly || view.busy || turnClaimed(view)
       || !msg.agent?.planReady || view.rows.at(-1)?.msg.id !== msg.id
       || !['manual', 'accept-edits'].includes(mode)) return;
-    if (!model || !state.models.reachable) {
+    if (selectedModelBlocker(state.models, model)) {
       toast('Connect a model before approving this plan.', { kind: 'error' });
       return;
     }
@@ -264,6 +264,8 @@ export function startTurns(ctx) {
     ctx.renderComposer();
     try {
       await ctx.devBar.setMode(mode, chatId);
+      const blocker = selectedModelBlocker(state.models, model);
+      if (blocker) throw new Error(blocker);
       sendMessage(view, 'I approve the plan in the preceding reply. Carry it out and report what you verified.', [], model);
     } catch (err) {
       toast(errorText(err), { kind: 'error' });
@@ -302,8 +304,10 @@ export function startTurns(ctx) {
    */
   function editMessage(view, msg, text) {
     if (view.readOnly) return; // S1a: the buttons are hidden; the core would refuse anyway
-    if (turnClaimed(view) || view.busy || !view.chat.id || !state.selectedModel || !state.models.reachable) {
-      if (!state.models.reachable || !state.selectedModel) toast(ctx.sendBlocker() ?? 'Not available right now.', { kind: 'error' });
+    if (turnClaimed(view) || view.busy || !view.chat.id) return;
+    const blocker = selectedModelBlocker(state.models, state.selectedModel);
+    if (blocker) {
+      toast(blocker, { kind: 'error' });
       return;
     }
     const i = view.chat.messages.indexOf(msg);
@@ -324,8 +328,9 @@ export function startTurns(ctx) {
   function regenerate(view) {
     if (view.readOnly) return;
     if (turnClaimed(view) || view.busy || !view.chat.id) return;
-    if (!state.models.reachable || !state.selectedModel) {
-      toast(ctx.sendBlocker() ?? 'Not available right now.', { kind: 'error' });
+    const blocker = selectedModelBlocker(state.models, state.selectedModel);
+    if (blocker) {
+      toast(blocker, { kind: 'error' });
       return;
     }
     const before = view.chat.messages.slice();
