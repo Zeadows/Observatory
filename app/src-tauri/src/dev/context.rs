@@ -5,6 +5,7 @@ use super::{effort::Effort, tools};
 use observatory_ollama::CancelToken;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -16,8 +17,14 @@ const MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;
 
 pub(crate) struct Cache {
     workspaces: Mutex<HashMap<String, Workspace>>,
+    /// Bumped by every [`Cache::invalidate`], so a walk that overlapped an edit does not
+    /// write its possibly stale entries back.
+    generation: AtomicU64,
     embedding_dir: PathBuf,
     embedding_io: Mutex<()>,
+    /// Per chat: the cached model list, a pause after an embedding failure and which notes
+    /// were already shown.
+    chats: Mutex<HashMap<String, retrieval::ChatState>>,
 }
 
 #[derive(Default)]
@@ -25,27 +32,48 @@ struct Workspace {
     files: BTreeMap<PathBuf, Arc<Source>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Indexed {
+    /// Read, split into chunks and searched.
+    Text,
+    /// Read once and found to be binary or not decodable text: kept by size and modified
+    /// time so it is not read again every turn.
+    NotText,
+    /// Left out (the index budget was full); never read.
+    OverBudget,
+}
+
 pub(super) struct Source {
     path: PathBuf,
     label: String,
     modified: Option<SystemTime>,
     bytes: u64,
-    indexed: bool,
+    indexed: Indexed,
     chunks: Vec<retrieval::Chunk>,
     symbols: Vec<String>,
+}
+
+/// One workspace's files as seen now. `partial` when the walk stopped at its entry or time
+/// limit (or was cancelled) before it saw every file.
+pub(super) struct Snapshot {
+    pub files: Vec<Arc<Source>>,
+    pub partial: bool,
 }
 
 impl Cache {
     pub(crate) fn new(embedding_dir: PathBuf) -> Self {
         Self {
             workspaces: Mutex::default(),
+            generation: AtomicU64::new(0),
             embedding_dir,
             embedding_io: Mutex::default(),
+            chats: Mutex::default(),
         }
     }
 
     pub(crate) fn invalidate(&self, paths: &[&str]) {
         let mut workspaces = self.workspaces.lock().unwrap_or_else(|e| e.into_inner());
+        self.generation.fetch_add(1, Ordering::SeqCst);
         for workspace in workspaces.values_mut() {
             workspace.files.retain(|file, _| {
                 !paths
@@ -55,35 +83,48 @@ impl Cache {
         }
     }
 
-    pub(super) fn snapshot(&self, root: &str, cancel: &CancelToken) -> Vec<Arc<Source>> {
-        let mut workspaces = self.workspaces.lock().unwrap_or_else(|e| e.into_inner());
-        if workspaces.len() >= MAX_WORKSPACES && !workspaces.contains_key(root) {
-            workspaces.clear();
-        }
-        let workspace = workspaces.entry(root.to_owned()).or_default();
+    /// Walks `root` without holding the cache lock: copy the cached entries, walk and read
+    /// only what changed, then merge. A complete walk replaces the cached set (dropping
+    /// deleted files). A partial one only adds to it, so a cut-short walk never shrinks it.
+    pub(super) fn snapshot(&self, root: &str, cancel: &CancelToken) -> Snapshot {
+        let (previous, generation) = {
+            let mut workspaces = self.workspaces.lock().unwrap_or_else(|e| e.into_inner());
+            if workspaces.len() >= MAX_WORKSPACES && !workspaces.contains_key(root) {
+                workspaces.clear();
+            }
+            let files = workspaces
+                .get(root)
+                .map(|workspace| workspace.files.clone())
+                .unwrap_or_default();
+            (files, self.generation.load(Ordering::SeqCst))
+        };
+        let key = root;
         let root = Path::new(root);
         let mut files = BTreeMap::new();
         let mut indexed_bytes = 0;
-        for path in tools::context_files(root, cancel) {
+        let complete = tools::context_files(root, cancel, |path| {
             let Some(mut file) = tools::open_context_file(root, &path) else {
-                continue;
+                return;
             };
             let modified = file.file.metadata().and_then(|meta| meta.modified()).ok();
-            let label = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
             let bytes = file.size;
             let can_read = indexed_bytes + bytes as usize <= MAX_INDEX_BYTES;
-            let existing = workspace.files.get(&path).filter(|old| {
+            let existing = previous.get(&path).filter(|old| {
                 modified.is_some()
                     && old.modified == modified
                     && old.bytes == bytes
-                    && old.indexed
-                    && can_read
+                    && match old.indexed {
+                        Indexed::Text => can_read,
+                        Indexed::NotText => true,
+                        Indexed::OverBudget => !can_read,
+                    }
             });
             let source = existing.cloned().unwrap_or_else(|| {
+                let label = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
                 let text = can_read.then(|| tools::context_text(&mut file)).flatten();
                 let symbols = text
                     .as_deref()
@@ -96,18 +137,54 @@ impl Cache {
                     label,
                     modified,
                     bytes,
-                    indexed: text.is_some(),
+                    indexed: match (can_read, text.is_some()) {
+                        (_, true) => Indexed::Text,
+                        (true, false) => Indexed::NotText,
+                        (false, false) => Indexed::OverBudget,
+                    },
                     chunks,
                     symbols,
                 })
             });
-            if source.indexed {
+            if source.indexed == Indexed::Text {
                 indexed_bytes += bytes as usize;
             }
             files.insert(path, source);
+        });
+        {
+            let mut workspaces = self.workspaces.lock().unwrap_or_else(|e| e.into_inner());
+            if self.generation.load(Ordering::SeqCst) == generation {
+                if workspaces.len() >= MAX_WORKSPACES && !workspaces.contains_key(key) {
+                    workspaces.clear();
+                }
+                let workspace = workspaces.entry(key.to_owned()).or_default();
+                if complete {
+                    workspace.files.clone_from(&files);
+                } else {
+                    workspace.files.extend(files.clone());
+                }
+            }
         }
-        workspace.files = files;
-        workspace.files.values().cloned().collect()
+        Snapshot {
+            files: files.into_values().collect(),
+            partial: !complete,
+        }
+    }
+
+    #[cfg(test)]
+    fn cached_files(&self, root: &str) -> usize {
+        let workspaces = self.workspaces.lock().unwrap_or_else(|e| e.into_inner());
+        workspaces
+            .get(root)
+            .map_or(0, |workspace| workspace.files.len())
+    }
+
+    #[cfg(test)]
+    fn is_cached(&self, root: &str, path: &Path) -> bool {
+        let workspaces = self.workspaces.lock().unwrap_or_else(|e| e.into_inner());
+        workspaces
+            .get(root)
+            .is_some_and(|workspace| workspace.files.contains_key(path))
     }
 }
 
@@ -284,5 +361,29 @@ mod tests {
         ] {
             assert_eq!(symbols(Path::new(file), code), expected);
         }
+    }
+
+    /// H5: a binary file is read once and then kept by size and modified time, so it is not
+    /// read again on every turn; an unchanged text file is reused too.
+    #[test]
+    fn unchanged_binary_and_text_files_are_not_read_again() {
+        use crate::test_support::TempDir;
+        let root = TempDir::in_workspace();
+        std::fs::write(root.0.join("blob.bin"), [0u8, 1, 2, 3, 0, 9]).unwrap();
+        std::fs::write(root.0.join("lib.rs"), "pub fn owl() {}").unwrap();
+        let data = TempDir::new();
+        let cache = Cache::new(data.0.clone());
+        let key = root.0.to_string_lossy().into_owned();
+        let cancel = CancelToken::new();
+        let first = cache.snapshot(&key, &cancel);
+        let second = cache.snapshot(&key, &cancel);
+        assert!(!first.partial);
+        assert_eq!(first.files.len(), 2);
+        for (a, b) in first.files.iter().zip(&second.files) {
+            assert!(Arc::ptr_eq(a, b), "{} was rebuilt", a.label);
+        }
+        let blob = first.files.iter().find(|f| f.label == "blob.bin").unwrap();
+        assert!(blob.indexed == Indexed::NotText);
+        assert!(blob.chunks.is_empty());
     }
 }

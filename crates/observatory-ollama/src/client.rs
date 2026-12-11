@@ -127,7 +127,10 @@ impl OllamaClient {
         self.call("POST", path, Some(body), timeout, &CancelToken::new())
     }
 
-    /// Embedded workspace text stays on the loopback Ollama server.
+    /// Embedded workspace text stays on the loopback Ollama server. `truncate: true` lets
+    /// Ollama shorten one over-long input to the model's context instead of failing the
+    /// whole batch. `keep_alive: 0` unloads the embedding model right away, leaving the
+    /// VRAM to the chat model (at the cost of loading it again on the next turn).
     pub fn embed(
         &self,
         model: &str,
@@ -141,7 +144,7 @@ impl OllamaClient {
             ));
         }
         let body =
-            serde_json::json!({"model": model, "input": input, "truncate": false, "keep_alive": 0});
+            serde_json::json!({"model": model, "input": input, "truncate": true, "keep_alive": 0});
         let reply = self.call("POST", "/api/embed", Some(&body), self.timeout, cancel)?;
         let vectors: Vec<Vec<f32>> = serde_json::from_value(reply["embeddings"].clone())
             .map_err(|_| OllamaError::protocol("Ollama did not return embedding vectors"))?;

@@ -456,6 +456,9 @@ export class ChatView {
       }
       el.append(group);
     }
+    // H5: one plain line when workspace context fell back (embedding search unavailable, or
+    // the workspace too large to map in full). The core sends it at most once per chat.
+    if (typeof msg.contextNote === 'string' && msg.contextNote) el.append(div('set-help msg-context-note', msg.contextNote));
     const body = div('msg-body');
     if (msg.content) body.append(renderMarkdown(msg.content));
     el.append(body);

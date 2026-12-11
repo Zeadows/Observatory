@@ -154,6 +154,7 @@ impl ChatService {
             reads_open: true,
             commands_open: true,
             context_message: None,
+            context_note: None,
             workspace_folders: Vec::new(),
         };
         // Built up front so a refused request fails before streaming.
@@ -219,6 +220,7 @@ impl ChatService {
             &self.client,
             &folders,
             workspace_context::Query {
+                chat: &run.chat_id,
                 text: query,
                 allowance: budget,
                 model: workspace_context::embedding_setting(&setup.settings),
@@ -243,6 +245,7 @@ impl ChatService {
             run.context_message = Some(message);
         }
         run.record.workspace_context = Some(prompt.record);
+        run.context_note = prompt.chat_note;
         run.workspace_folders = folders;
     }
 
@@ -1517,6 +1520,9 @@ impl ChatService {
         if let Some(summary) = summary {
             message.set("agent", JsonValue::from(summary));
         }
+        if let Some(note) = run.context_note.take() {
+            message.set("contextNote", note);
+        }
         // The compact record (S1a): "What was sent" rebuilds the message list on demand.
         message.set("request", JsonValue::from(run.record.to_stored_value()));
         let to_save = message.clone();
@@ -1876,6 +1882,9 @@ pub(super) struct TurnRun {
     /// H5: the workspace context message sent after the newest user message (None when
     /// there is none, or after a read grant was revoked mid-reply).
     pub(super) context_message: Option<String>,
+    /// H5: a one-line note for the chat (embedding search unavailable, or the workspace
+    /// too large to map in full), at most once per chat for each reason.
+    pub(super) context_note: Option<String>,
     pub(super) workspace_folders: Vec<String>,
 }
 

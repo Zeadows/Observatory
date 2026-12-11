@@ -297,14 +297,27 @@ impl Iterator for Walk {
 }
 
 /// The context index uses the same bounded walk and checked file handles as text search.
-pub(super) fn context_files(root: &Path, cancel: &CancelToken) -> impl Iterator<Item = PathBuf> {
+/// Calls `visit` for each file and returns false when the walk stopped early (the entry or
+/// time limit, or a cancel), so the caller knows it saw only part of the folder.
+pub(super) fn context_files(
+    root: &Path,
+    cancel: &CancelToken,
+    mut visit: impl FnMut(PathBuf),
+) -> bool {
     let mut walk = Walk::new(root.to_path_buf(), cancel);
     walk.context = true;
-    walk.map_while(|entry| match entry {
-        Walked::File { full, .. } => Some(full),
-        Walked::Stop => None,
-    })
+    for entry in walk {
+        match entry {
+            Walked::File { full, .. } => visit(full),
+            Walked::Stop => return false,
+        }
+    }
+    true
 }
+
+/// The walk's entry limit, for tests of what a partial walk does.
+#[cfg(test)]
+pub(super) const CONTEXT_WALK_MAX_ENTRIES: usize = WALK_MAX_FILES;
 
 pub(super) fn open_context_file(root: &Path, path: &Path) -> Option<win_fs::Opened> {
     let opened = open_exact(path).ok()?;
