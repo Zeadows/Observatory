@@ -46,6 +46,7 @@
     "allow-models-loaded",
     "allow-models-unload",
     "allow-models-installed",
+    "allow-models-fit-save",
     "allow-models-delete",
     "allow-models-test",
     "allow-models-test-cancel",

@@ -5,6 +5,7 @@ import { errorText } from '../chat/chatfmt.js';
 import { effectiveProfile, lookupLimit, toolOverrides } from '../settings/toolprofilefmt.js';
 import { generationSpeed } from '../genspeed.js';
 import { buildDiscover } from './modelsdiscover.js';
+import { buildPcFit } from './pcfit.js';
 import { deleteMessage, measuredPlacement, memoryText, testDoneText, testedText, toolTestLabel } from './modelslibraryfmt.js';
 
 const UNLOAD_MESSAGE = 'This frees the model’s memory. Ollama loads it again the next time an app uses it.';
@@ -53,11 +54,20 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
   const start = pageButton('Turn on Local AI', 'btn btn-primary');
   const find = pageButton('Find a model', 'btn btn-primary');
   const actions = el('div', 'models-actions');
+  const fitPanel = buildPcFit({
+    async save(change) {
+      await api.saveFit(change);
+      await settings.load();
+    },
+    recheck: refreshInstalled,
+    runTest: (name, context) => runTest(cards.get(name), context),
+    cancelTest,
+  });
   actions.append(refresh, start, find);
   installed.append(
-    actions, inventoryStatus,
+    actions, inventoryStatus, testStatus, fitPanel.node,
     el('p', 'models-muted', 'The local test uses a fixed prompt and a synthetic tool call. It checks speed and GPU placement in about a minute, at the context saved for that model (else the model’s own). It won’t start while a chat reply is being written, and unloads the model again if the test loaded it.'),
-    testStatus, list,
+    list,
   );
   start.addEventListener('click', async () => {
     start.disabled = true;
@@ -109,6 +119,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
   let operation = null;
   let lastDownload = null;
   let requestedDownload = null;
+  let fitSnapshot = null;
   const cards = new Map();
   let installedOrder = []; // Ollama's order, which the chat picker's fallback follows
   const discover = buildDiscover(tabs.get('discover').body, {
@@ -221,16 +232,8 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
       control.setAttribute('aria-label', `${verb} ${model.displayName ?? model.name}`);
     }
     testButton.addEventListener('click', () => {
-      if (test?.name === model.name) {
-        test.cancelPending = true;
-        syncCards();
-        api.cancelModelTest().then((ok) => {
-          if (!ok && test?.name === model.name) test.cancelPending = false;
-        }).catch((error) => {
-          if (test?.name === model.name) test.cancelPending = false;
-          setText(testStatus, errorText(error));
-        }).finally(syncCards);
-      } else runTest(card);
+      if (test?.name === model.name) cancelTest();
+      else runTest(card);
     });
     unload.addEventListener('click', async () => {
       if (await confirmDialog({ title: `Unload ${model.name}?`, message: UNLOAD_MESSAGE, confirmLabel: 'Unload' })) {
@@ -308,17 +311,47 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
     }
   }
 
-  async function runTest(card) {
-    if (test || operation) return;
+  function syncFit() {
+    fitPanel.update({
+      snapshot: fitSnapshot && { ...fitSnapshot, gameEnabled: settings.current?.gameMode ?? fitSnapshot.gameEnabled },
+      cards: installedOrder.map((name) => {
+        const { model, detail } = cards.get(name);
+        return { model, detail, saved: settings.current?.perModel?.[name]?.options?.num_ctx };
+      }),
+      reading, blocked: Boolean(operation || test), test,
+    });
+  }
+
+  async function cancelTest() {
+    if (!test?.started || test.cancelPending) return;
+    const current = test;
+    current.cancelPending = true;
+    syncCards();
+    syncFit();
+    try {
+      if (!await api.cancelModelTest()) current.cancelPending = false;
+    } catch (error) {
+      current.cancelPending = false;
+      setText(testStatus, errorText(error));
+    } finally {
+      syncCards();
+      syncFit();
+    }
+  }
+
+  async function runTest(card, context = null) {
+    if (!card || test || operation) return;
     const { model } = card;
     test = { name: model.name, started: false, cancelPending: false };
     setText(testStatus, `Testing ${model.name} locally. This can take about a minute.`);
     syncCards();
+    syncFit();
     try {
       const reply = await api.testModel(model.name, () => {
         if (test?.name === model.name) test.started = true;
         syncCards();
-      });
+        syncFit();
+      }, context);
       if (reply.outcome === 'completed') {
         const entry = cards.get(model.name);
         if (entry) entry.model.test = reply.result;
@@ -329,6 +362,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
     } finally {
       test = null;
       syncCards();
+      syncFit();
       if (active) loadedSource.refresh();
     }
   }
@@ -337,6 +371,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
     if (operation || test) return;
     operation = name;
     syncCards();
+    syncFit();
     try {
       await run();
       toast(remove ? `${name} deleted.` : `${name} unloaded.`);
@@ -350,6 +385,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
     } finally {
       operation = null;
       syncCards();
+      syncFit();
     }
   }
 
@@ -359,10 +395,12 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
       return;
     }
     reading = true;
+    syncFit();
     refresh.disabled = true;
     setText(inventoryStatus, 'Reading installed models…');
     try {
       const reply = await api.installedModels();
+      fitSnapshot = reply.fit;
       reachable = reply.reachable;
       installedOrder = reply.models.map((model) => model.name);
       const names = new Set(installedOrder);
@@ -402,6 +440,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
       await Promise.all([readNext(), readNext(), readNext()]);
     } catch (error) {
       reachable = null;
+      fitSnapshot = null;
       installedOrder = [];
       for (const card of cards.values()) card.node.remove();
       cards.clear();
@@ -410,6 +449,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
       discover.sync();
     } finally {
       reading = false;
+      syncFit();
       refresh.disabled = false;
       if (refreshAgain && active) {
         refreshAgain = false;
@@ -419,7 +459,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
   }
 
   loadedSource.subscribe(() => { if (active && tab === 'installed') syncCards(); });
-  settings.onChange(() => { if (active) syncCards(); });
+  settings.onChange(() => { if (active) { syncCards(); syncFit(); } });
   window.addEventListener('observatory:models-changed', () => { if (active) refreshInstalled(); });
   setHidden(start, true);
   show(tab);

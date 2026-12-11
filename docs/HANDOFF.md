@@ -383,9 +383,48 @@ permission checks remain in force.
 - **NOT TESTED:** visible light/dark layouts, real Ollama summarisation quality and actual
   CPU placement, cache reuse, speed and graphics-memory residency. The real-Ollama bench
   was not run.
-- **Part 2b:** Fit to this PC, flash attention and KV cache settings, fitting context to
-  hardware, and the bench efficiency score. Actual CPU placement and cache reuse need real
-  Ollama measurements before being used in hardware recommendations.
+
+**H5 part 2b: Fit to this PC (branch `h5c-fit`).** Models > Installed keeps the hardware
+readings, estimates and the existing quick test beside the installed inventory. Monitor
+supplies GPU and physical-memory totals, sysinfo identifies the processor, and Ollama supplies
+the running version. A fingerprint over those readings and the sorted local inventory is
+compared against accepted fits once at start-up and on Models refresh. A change invites review.
+
+- **Server fit.** Apply saves a preset for the next start by Observatory's existing Ollama
+  supervisor. The four fixed variables select Flash Attention, Q8_0 KV cache, one loaded model,
+  and two minutes of keep-alive. The panel shows the settings to use in an external server's
+  own launch environment. Applying leaves the running server alone.
+- **Model fit.** The estimate subtracts the installed file size from GPU memory with 15% or
+  512 MiB reserved, whichever is larger. It divides the remaining bytes by KV-cache bytes
+  per token and caps the result at the model's `/api/show` context and the app's generation
+  limit. KV bytes per token are layers times KV heads times the sum of key and value head
+  widths times two for f16. Q8_0 counts 34 bytes per block of 32 values for each of the keys
+  and values when the current managed launch requested it. If the model needs system RAM,
+  the estimate permits a smaller context against combined budgets and explains the speed
+  cost. The estimate counts one request. See the [Ollama FAQ](https://docs.ollama.com/faq)
+  and [GGML block definitions](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-common.h).
+  Apply writes `num_ctx` to the existing generation options. Reset restores the prior context
+  and leaves other options intact. A manual context edit takes over from the accepted fit.
+- **Gaming and testing.** The gaming estimate reserves at least half the measured GPU for
+  other work and halves the normal context cap. The existing Game mode still pauses
+  inference and can unload models. A local chat queued during play uses the smaller accepted
+  context when it resumes. The quick test can run at the suggested context without saving
+  that context. It uses Ollama's generation speed and `/api/ps` placement, with older or
+  unmatched results labelled. Effort guidance is advisory.
+- **Bench.** The report and summary JSON divide graded passes by total input plus output
+  tokens in thousands, and by total wall seconds. Failed attempts count toward the cost.
+  The token score uses complete Ollama captures. Missing capture usage or zero denominators
+  yield a dash in the report.
+- **Deviations and limits.** The Monitor currently measures the first NVIDIA GPU. When the
+  necessary reading or attention metadata is unavailable, the panel cannot size that row.
+  The remote Ollama connection supplies model details and lacks a hardware reader, so its
+  rows explicitly show that a fit is unavailable. The external cache is assumed f16, and
+  whether each model actually supports Q8_0 on a managed launch is unverified. A quick test
+  measures speed and placement for a fixed prompt. It does not grade answer quality or
+  measure the effective cache quantization.
+- **NOT TESTED:** visible layouts, real Ollama startup and cache compatibility, actual GPU
+  placement or speed, real Game mode during play, and a live remote machine. The real-Ollama
+  bench was not run.
 
 **H4 agent loop, permission modes and effort (2026-12-11, branch `h4-agent`).**
 The Coding composer has one permission picker and a Low, Medium or High effort control.

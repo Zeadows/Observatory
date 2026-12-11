@@ -230,7 +230,7 @@ fn model_name(value: Option<&Value>) -> Result<String, String> {
     Ok(name.to_owned())
 }
 
-fn store_error(e: observatory_chats::ChatError) -> String {
+pub(crate) fn store_error(e: observatory_chats::ChatError) -> String {
     e.to_string()
 }
 
@@ -996,6 +996,9 @@ impl SettingsService {
                     None => {}
                 }
                 for (key, value) in options {
+                    if key == "num_ctx" {
+                        prefs.remove(crate::models::fit::MODEL);
+                    }
                     match value {
                         None => {
                             opts.remove(&key);

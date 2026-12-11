@@ -22,7 +22,7 @@ export const FIT_SHARE = 0.9;
 const positive = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
 
 /** KV-cache bytes per token from a model's shape, or null when the shape is not enough. */
-export function kvBytesPerToken(shape) {
+export function kvBytesPerToken(shape, cache = 'f16') {
   if (!shape || typeof shape !== 'object') return null;
   const { layers, heads, kvHeads, embedding, keyLength, valueLength } = shape;
   if (!positive(layers)) return null;
@@ -32,6 +32,10 @@ export function kvBytesPerToken(shape) {
   const k = positive(keyLength) ? keyLength : perHead;
   const v = positive(valueLength) ? valueLength : k;
   if (!positive(k) || !positive(v)) return null;
+  if (cache === 'q8_0') {
+    // GGML Q8_0 stores 32 values and a two-byte scale per block.
+    return layers * 34 * (Math.ceil(kv * k / 32) + Math.ceil(kv * v / 32));
+  }
   return layers * kv * (k + v) * 2;
 }
 

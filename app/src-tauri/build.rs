@@ -53,6 +53,7 @@ const COMMANDS: &[&str] = &[
     "models_unload",
     // S13: the model library, local tests, and explicit public catalog search.
     "models_installed",
+    "models_fit_save",
     "models_delete",
     "models_test",
     "models_test_cancel",

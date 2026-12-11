@@ -23,6 +23,15 @@ pub async fn models_installed(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
+pub async fn models_fit_save(app: AppHandle, change: super::fit::Change) -> Result<(), String> {
+    let library = applog::logged("models_fit_save", library(&app))?;
+    off_main(library, "models_fit_save", TASK, move |s| {
+        s.save_fit(change)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn models_delete(app: AppHandle, name: String) -> Result<(), String> {
     let library = applog::logged("models_delete", library(&app))?;
     off_main(library, "models_delete", TASK, move |s| s.delete(&name)).await
@@ -32,11 +41,12 @@ pub async fn models_delete(app: AppHandle, name: String) -> Result<(), String> {
 pub async fn models_test(
     app: AppHandle,
     name: String,
+    context: Option<u64>,
     on_started: Channel<bool>,
 ) -> Result<Value, String> {
     let library = applog::logged("models_test", library(&app))?;
     off_main(library, "models_test", TASK, move |s| {
-        s.test(&name, || {
+        s.test(&name, context, || {
             let _ = on_started.send(true);
         })
     })

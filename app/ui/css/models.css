@@ -72,6 +72,35 @@
   gap: var(--s3);
 }
 
+.models-pc-fit > summary {
+  cursor: pointer;
+  font-size: var(--t-lg);
+  font-weight: 600;
+}
+
+.models-fit-body, .models-fit-row {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.models-fit-body > button {
+  justify-self: start;
+}
+
+.models-fit-row {
+  padding-block: var(--s3);
+  border-top: 1px solid var(--border);
+}
+
+.models-fit-settings {
+  display: grid;
+  gap: var(--s2);
+  margin: 0;
+  padding-inline-start: var(--s4);
+  overflow-wrap: anywhere;
+}
+
 .models-default {
   margin-left: var(--s2);
   padding: 0 6px;

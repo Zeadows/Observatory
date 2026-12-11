@@ -777,6 +777,16 @@ impl ChatService {
         let wire_details = details.clone();
         details.name = model;
         let mut setup = resolve_setup(&settings, details);
+        // A local reply queued during play keeps the accepted smaller window when it resumes.
+        // Game mode's inference pause and unload policy still apply.
+        if !destination.remote
+            && crate::game_mode::enabled(&settings, crate::game_mode::ENABLED)
+            && self.game.status().active()
+            && let Some(context) =
+                crate::models::fit::gaming_context(&settings, &setup.details.name)
+        {
+            setup.options.insert("num_ctx".into(), json!(context));
+        }
         let mut limits = effective_context(&setup.options, &wire_details, None);
         if limits.source == ContextSource::Default {
             let loaded = destination.client().loaded_models_cancellable(cancel).ok();

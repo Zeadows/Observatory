@@ -47,11 +47,12 @@ export function settingsApi(tauri) {
     loaded: () => invoke('models_loaded'),
     unload: (name) => invoke('models_unload', { name }),
     installedModels: () => invoke('models_installed'),
+    saveFit: (change) => invoke('models_fit_save', { change }),
     deleteModel: (name) => invoke('models_delete', { name }),
-    testModel: (name, onEvent) => {
+    testModel: (name, onEvent, context = null) => {
       const onStarted = new tauri.core.Channel();
       onStarted.onmessage = onEvent;
-      return invoke('models_test', { name, onStarted });
+      return invoke('models_test', { name, onStarted, context });
     },
     cancelModelTest: () => invoke('models_test_cancel'),
     discoverModels: (query) => invoke('models_discover', { query }),
