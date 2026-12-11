@@ -66,7 +66,7 @@ export function loadedHint(loaded) {
 export function unloadedText(names, still) {
   const list = (items) => items.join(', ');
   return still.length
-    ? `Ollama is unloading ${list(still)}. A model that is answering unloads when its answer finishes.`
+    ? `Ollama is unloading ${list(still)}. A model that is answering unloads after its current step; if the reply has more steps, the next one loads it again.`
     : `${list(names)} unloaded.`;
 }
 
