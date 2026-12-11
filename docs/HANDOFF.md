@@ -32,6 +32,43 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 ## Current status
 
+**Polish C: second round of 0.5.0 feedback (2026-12-11, branch `polish-c`, not merged).**
+
+- **"Import from LOCAL" is removed. Do not restore it.** LOCAL was the owner's earlier app; the
+  owner said the import is redundant and nobody used it. Gone: the Settings > Data card, the
+  `import_pick_folder`, `import_preview`, `import_run` and `import_cancel` commands and their
+  permissions, the core's import code (`data/import.rs`, `data/smart_import.rs`, the chat and
+  upload stores' import paths) and the lookup of LOCAL's default folder. Observatory never
+  reads a LOCAL folder. Kept: chats imported earlier (ordinary chats, titles unchanged), the
+  `localDataFolder` settings key (so old settings and backups still load), settings migration,
+  backups (including restoring an older "pre-import" one) and Delete all chats.
+  `security_tests::the_removed_import_commands_stay_gone` checks it.
+- **Unsaved custom instructions.** The box says "Unsaved changes" and is outlined. Leaving
+  Settings, closing the window or restarting for an update asks first: Save, Discard or Keep
+  editing (`js/leaveguard.js`). For a window close the core holds it (`close_guard.rs`,
+  `close_guard_set` / `close_guard_close`, event `close-asked`). If the page never answers, the
+  next close goes through, so a broken page cannot trap the window.
+- **One fit verdict** (`modelVerdict` in `js/chat/fit.js`), the same words and colours in the
+  model picker and in Models > Fit to this PC:
+  1. When Fit to this PC can estimate a model (card, system memory and model shape read), the
+     picker uses that verdict: the model file plus the suggested context. It counts for the
+     applied fit, for any smaller context, and when no context is set (the tooltip then says
+     replies use the default until the suggestion is applied). "Won't fit" stays whatever
+     context is set.
+  2. With no estimate, or with a larger context of the owner's own (saved, or set in the
+     model), the shared `fitCheck` judges the file plus that context. The model's card in Fit
+     to this PC says so.
+- **Server preset rows** in Fit to this PC are no longer drawn as switches: each says Active
+  (the running server started with it), Not active (saved, not in effect) or Suggested.
+- **Embedding-only models** are also left out of Settings > Model and Generation and of the
+  default reply model the side chat uses (`model_for_settings`); the Models page keeps them.
+  The setup's "Model for new chats" list still shows every installed model.
+- **Unload wording** now says an answering model unloads after its current step, and a reply
+  with more steps loads it again.
+- **NOT TESTED:** the real app window (screens were checked in the preview bundle), the close
+  button, Alt+F4 and taskbar close against the running app, a real update restart, a real
+  Ollama (embedding models and the side chat), and the Linux build of these changes.
+
 **Polish A: fixes from using 0.5.0 (2026-12-11, branch `polish-a`, not merged).**
 
 - **Game mode flicker, and models unloading after replies (one cause).** The graphics rule in
@@ -62,8 +99,8 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
   system message they now follow a lead line and their own heading (`OWN_LEAD`,
   `OWN_HEADING` in `chat/service/request.rs`; about 60 more tokens, the same on every turn, so
   the H5 prefix stays stable). What was sent has a "Your custom instructions" token row.
-- **Open:** the instructions box in Settings > General only saves with its Save button (or
-  Ctrl+Enter), unlike the switches around it, and text left unsaved gets no reminder.
+- **Closed in Polish C:** the instructions box in Settings > General only saves with its Save
+  button (or Ctrl+Enter), and text left unsaved got no reminder.
 - **NOT TESTED:** the real app window (the panel was checked in the preview bundle), the
   Windows detector against a real game, full-screen video or desktop, Ollama's wait for a
   reply when unloading, whether a real model now follows the instructions better, and the
