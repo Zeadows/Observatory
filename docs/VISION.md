@@ -76,6 +76,15 @@ alternatives (Task Manager, terminal commands, scattered web UIs).
       CSP or the safety checks)
     - no option without a real use behind it
     - settings stay grouped and searchable rather than sprawling
+11. **Get the most out of local models, with no waste** (owner, 2026-12-11). Observatory aims
+    to make whatever model a user runs as capable as it can be: tools, knowledge, context and
+    checks that empower it, each offered as an option rather than forced on.
+    - Every token sent must earn its place. Keep prompts, tool lists and context lean: load
+      skills, tools and knowledge only when the task needs them, and keep the prompt start
+      stable so the model's cache is reused.
+    - Measure, don't assume. A feature that adds tokens or time shows its cost, and the bench
+      checks that it improves results rather than only adding bulk.
+    - The app itself stays light (principle 4).
 
 ## Access levels
 
