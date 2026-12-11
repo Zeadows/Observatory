@@ -1,45 +1,28 @@
-"""Compare two Observatory Bench runs.
+"""Compare two Observatory Bench runs or the arms of an interleaved run.
 
     python -I bench/compare.py <results>/<run A> <results>/<run B>
+    python -I bench/compare.py <results>/<interleaved run>
 
-Prints, per harness, model and suite, the pass rate, format errors, average time and tokens of
-A and B with the change, then every task whose result flipped. Between single runs a change of
-NOISE (2) tasks or fewer is marked "within noise"; repeated runs (`--repeat N`) show the
-change in passing runs. Reads only results.json files.
+Uses each task's all-repetitions result for the paired comparison.
 """
 
+import argparse
 import json
 import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from bench import NOISE, summary_rows  # noqa: E402
+from bench import fmt, paired_run, permission_denial, protocols, result_group, summary_rows  # noqa: E402
+from bench_stats import paired_text, reliability_text  # noqa: E402
 
 
-def load(path: str) -> list[dict]:
-    p = pathlib.Path(path)
-    if p.is_dir():
-        p = p / "results.json"
-    return json.loads(p.read_text(encoding="utf-8"))["results"]
-
-
-def delta(a, b, nd=1):
-    if a is None or b is None:
-        return "-"
-    d = b - a
-    return f"{'+' if d >= 0 else ''}{d:,.{nd}f}"
-
-
-def change(x, y) -> str:
-    """The pass-count change, marked when one run can't tell it from chance."""
-    if not x or not y:
-        return "-"
-    if x["tasks"] != y["tasks"]:
-        return "different tasks"
-    d = y["passed"] - x["passed"]
-    if x.get("repeats", 1) > 1 or y.get("repeats", 1) > 1:
-        return f"{d:+d} passing runs"
-    return f"{d:+d}" + (" (within noise)" if abs(d) <= NOISE else "")
+def load(path: pathlib.Path) -> tuple[list[dict], dict]:
+    results_file = path / "results.json" if path.is_dir() else path
+    manifest_file = results_file.with_name("manifest.json")
+    if not manifest_file.is_file():
+        raise ValueError(f"{path} has no manifest. A model digest and task IDs are required.")
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    return json.loads(results_file.read_text(encoding="utf-8"))["results"], manifest
 
 
 OWN_TOOLS = ("list_folder", "read_file", "search_text", "find_files", "load_skill")
@@ -58,7 +41,9 @@ def tool_metrics(results: list[dict]) -> dict:
         # The bench's `unknown_tool` is any call to a tool not offered in that request: a name
         # Observatory doesn't have, or one of its own tools called after lookups ended.
         for c in r.get("calls") or []:
-            if c.get("format_error") != "unknown_tool":
+            if c.get("format_error") != "unknown_tool" or permission_denial(
+                str(c.get("error") or c.get("result_head") or "")
+            ):
                 continue
             if c.get("name") in OWN_TOOLS:
                 m["after_end"] += 1
@@ -80,47 +65,79 @@ def tool_metrics(results: list[dict]) -> dict:
     return out
 
 
-def main() -> int:
-    if len(sys.argv) != 3:
-        print(__doc__)
-        return 2
-    a, b = load(sys.argv[1]), load(sys.argv[2])
-    ra = {(r["harness"], r["model"], r["suite"]): r for r in summary_rows(a)}
-    rb = {(r["harness"], r["model"], r["suite"]): r for r in summary_rows(b)}
-    print(f"A = {sys.argv[1]}\nB = {sys.argv[2]}\n")
-    print("| Harness | Model | Suite | Passed A | Passed B | Change | Format errors A -> B | Avg time A -> B (s) | Avg tokens out A -> B |")
-    print("|---|---|---|---|---|---|---|---|---|")
-    for key in sorted(set(ra) | set(rb)):
-        x, y = ra.get(key), rb.get(key)
-        pa = f"{x['passed']}/{x['tasks']}" if x else "-"
-        pb = f"{y['passed']}/{y['tasks']}" if y else "-"
-        fe = f"{x['format_errors'] if x else '-'} -> {y['format_errors'] if y else '-'}"
-        t = (f"{x['avg_wall_s']:.1f} -> {y['avg_wall_s']:.1f} ({delta(x['avg_wall_s'], y['avg_wall_s'])})"
-             if x and y else "-")
-        tok = (f"{x['avg_tokens_out'] or 0:,.0f} -> {y['avg_tokens_out'] or 0:,.0f}" if x and y else "-")
-        print(f"| {key[0]} | {key[1]} | {key[2]} | {pa} | {pb} | {change(x, y)} | {fe} | {t} | {tok} |")
-    print("\nTool use (H1): per task run, A -> B\n")
-    print("| Harness | Model | Suite | Calls to tools that don't exist | Calls after lookups ended | Answered without looking | Budget hits | Corrections | Avg prompt tokens |")
-    print("|---|---|---|---|---|---|---|---|---|")
-    ma, mb = tool_metrics(a), tool_metrics(b)
-    for key in sorted(set(ma) | set(mb)):
-        x, y = ma.get(key), mb.get(key)
+def groups(results: list[dict]) -> dict:
+    grouped: dict = {}
+    for result in results:
+        if result["suite"] != "probe":
+            grouped.setdefault(result_group(result)[:3], []).append(result)
+    return grouped
 
-        def both(k, fmt="{}"):
-            return f"{fmt.format(x[k]) if x else '-'} -> {fmt.format(y[k]) if y else '-'}"
-        print(f"| {key[0]} | {key[1]} | {key[2]} | {both('unknown_tool')} | {both('after_end')} | {both('no_look')} | "
-              f"{both('budget_hits')} | {both('corrections')} | {both('avg_tokens_in', '{:,.0f}')} |")
-    ta = {(r["harness"], r["model"], r["task"]): r for r in a}
-    tb = {(r["harness"], r["model"], r["task"]): r for r in b}
-    flips = [(k, ta[k]["passed"], tb[k]["passed"]) for k in sorted(set(ta) & set(tb))
-             if ta[k]["passed"] != tb[k]["passed"]]
-    print(f"\n{len(flips)} task(s) changed result:")
-    for (h, m, t), pa, pb in flips:
-        print(f"  {h} {m} {t}: {'pass' if pa else 'fail'} -> {'pass' if pb else 'fail'}")
-    only_a = sorted(set(ta) - set(tb))
-    only_b = sorted(set(tb) - set(ta))
-    if only_a or only_b:
-        print(f"\nonly in A: {len(only_a)} task runs; only in B: {len(only_b)}")
+
+def print_comparison(key: tuple, a: list[dict], b: list[dict], ma: dict, mb: dict, seed: int) -> None:
+    diff = paired_run(a, b, ma, mb, key, seed)
+    ra, = summary_rows(a)
+    rb, = summary_rows(b)
+    k = ra["repeats"]
+    print(f"\n{' / '.join(key)} ({next(iter(protocols(a)))}, {ma['models'][key[1]]})")
+    for label, row in (("A", ra), ("B", rb)):
+        variants = " / ".join(filter(None, (row["mode"], row["effort"])))
+        rates = ", ".join(f"r{r['rep']} {reliability_text(r)}" for r in row["pass_rates"])
+        print(f"  {label} {variants} pass^{k} {reliability_text(row['pass_k'])}")
+        print(f"    Pass rates {rates}")
+        errors = ", ".join(f"{name}={count}" for name, count in row["tool_error_kinds"].items()) or "none"
+        print(f"    Timeouts {row['timeouts']}, crashes {row['crashes']}, tool errors {errors}")
+        print(f"    Mean wall {fmt(row['avg_wall_s'], ' s', 2)}, "
+              f"first native token {fmt(row['avg_native_ttft_s'], ' s', 3)}, "
+              f"native follow-up first token {fmt(row['avg_native_followup_ttft_s'], ' s', 3)}, "
+              f"output {fmt(row['avg_ollama_out'])} tokens, "
+              f"{fmt(row['tokens_per_pass'])} tokens/pass, "
+              f"{fmt(row['seconds_per_pass'], nd=2)} s/pass")
+    print("  Paired change B minus A " + paired_text(diff))
+    flips = [f"{task} ({change})" for task, change in diff["flipped_tasks"].items()]
+    print("  Flips " + (", ".join(flips) or "none"))
+    print("  Tool use A -> B")
+    xa, xb = tool_metrics(a)[key], tool_metrics(b)[key]
+    for name, field in (("Unknown tools", "unknown_tool"), ("After lookups ended", "after_end"),
+                        ("No lookup on read-only task", "no_look"), ("Budget hits", "budget_hits"),
+                        ("Corrections", "corrections"), ("Mean prompt tokens", "avg_tokens_in")):
+        print(f"    {name} {fmt(xa[field])} -> {fmt(xb[field])}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("a", type=pathlib.Path)
+    parser.add_argument("b", type=pathlib.Path, nargs="?")
+    parser.add_argument("--seed", type=int, help="bootstrap seed (default: A's manifest seed)")
+    args = parser.parse_args()
+    try:
+        a, ma = load(args.a)
+        if args.b:
+            b, mb = load(args.b)
+        else:
+            if not ma.get("options", {}).get("against_effort"):
+                raise ValueError("a single input must be an interleaved A/B run")
+            mb, b = ma, [r for r in a if r.get("arm") == "B"]
+            a = [r for r in a if r.get("arm") == "A"]
+    except (OSError, ValueError, KeyError) as e:
+        parser.error(str(e))
+    seed = args.seed if args.seed is not None else ma["seed"]
+    print(f"A = {args.a} (Ollama {ma['ollama_version']})")
+    print(f"B = {args.b or args.a} (Ollama {mb['ollama_version']})")
+    ga, gb = groups(a), groups(b)
+    compared = 0
+    for key in sorted(ga.keys() | gb.keys()):
+        if key not in ga or key not in gb:
+            print(f"\n{' / '.join(key)} skipped: group missing from one side")
+            continue
+        try:
+            print_comparison(key, ga[key], gb[key], ma, mb, seed)
+        except ValueError as e:
+            print(f"\n{' / '.join(key)} skipped: {e}")
+        else:
+            compared += 1
+    if not compared:
+        print("\nNo eligible matched groups.")
+        return 1
     return 0
 
 

@@ -16,6 +16,8 @@ class EfficiencyTests(unittest.TestCase):
                                  self.run_result(False, 1000, 400, 3000)])
         self.assertEqual(checked["success_per_1000_tokens"], 0.5)
         self.assertEqual(checked["success_per_second"], 0.25)
+        self.assertEqual(checked["tokens_per_pass"], 2000)
+        self.assertEqual(checked["seconds_per_pass"], 4)
 
     def test_missing_partial_and_zero_denominators(self):
         failed = self.run_result(False, 50, 2, 500)
@@ -31,7 +33,8 @@ class EfficiencyTests(unittest.TestCase):
         self.assertEqual(row["success_per_second"], 0)
 
     def test_capture_marks_any_missing_request_usage(self):
-        records = [{"path": "/api/chat", "usage": {"prompt_eval_count": 45, "eval_count": 0}},
+        records = [{"path": "/api/chat", "usage": {"prompt_eval_count": 45, "eval_count": 0,
+                                                   "prompt_eval_cached_count": 0}},
                    {"path": "/v1/messages", "usage": {"input_tokens": 2, "cache_read_input_tokens": 3,
                                                        "output_tokens": 6}}]
         with tempfile.TemporaryDirectory() as tmp:
