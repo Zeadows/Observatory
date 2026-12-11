@@ -785,7 +785,10 @@ fn a_manual_context_survives_reapplying_and_resetting_a_fit() {
     };
     let context = || {
         let prefs = svc.get().unwrap()["perModel"][m].clone();
-        (prefs["options"]["num_ctx"].as_u64(), prefs["pcFit"].is_null())
+        (
+            prefs["options"]["num_ctx"].as_u64(),
+            prefs["pcFit"].is_null(),
+        )
     };
 
     manual(4096);
