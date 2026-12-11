@@ -66,6 +66,13 @@ html[data-maximized] .win-icon-restore { display: block; }
 .status-panel-title { margin: 0; font: 600 var(--t-md) var(--font); }
 .status-panel-detail, .status-panel-line { margin: 0; color: var(--text-2); }
 .status-panel-action { justify-self: start; }
+.status-panel-action[hidden], .status-panel-models[hidden] { display: none; }
+.status-panel-models { display: grid; gap: var(--s2); margin: 0; padding: 0; list-style: none; }
+.status-panel-model { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
+.status-panel-model-text { display: grid; min-width: 0; }
+.status-panel-model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-panel-model-until { color: var(--text-2); }
+.status-panel [aria-disabled="true"] { opacity: .6; cursor: progress; }
 .status-panel-links { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); padding-top: var(--s2); border-top: 1px solid var(--border); }
 .status-panel-link { padding: 0; font-size: var(--t-sm); }
 

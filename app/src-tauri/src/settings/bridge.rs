@@ -102,7 +102,7 @@ pub async fn models_unload(state: State<'_, SettingsState>, name: String) -> Res
         if unloaded {
             crate::events::global().record(
                 crate::events::EventKind::ModelUnload,
-                format!("{name} was unloaded from memory (Monitor › Loaded models)"),
+                format!("{name} was unloaded from memory"),
             );
         }
         Ok(unloaded)

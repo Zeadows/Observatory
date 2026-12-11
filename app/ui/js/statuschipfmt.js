@@ -4,6 +4,7 @@
 // Ollama has loaded (pages/loadedsource.js) while it runs. Pure: runs under `node --test`.
 
 import { localAiView } from './setup/setupfmt.js';
+import { untilUnloadText } from './pages/loadedfmt.js';
 
 /**
  * The chip for a Local AI status and the loaded-models state ({ known, models, error }).
@@ -14,9 +15,10 @@ import { localAiView } from './setup/setupfmt.js';
  * - dot: 'on' | 'busy' | 'off' | 'error' (css/shell.css colours it)
  * - hint: the model-loaded hint ("qwen3:8b", "2 models loaded") or ''
  * - name: the accessible name ("Local AI: Running, qwen3:8b loaded. Open the Local AI panel.")
- * - title: the tooltip, which says why (the reason when it failed)
+ * - title: the tooltip, which says why (the reason when it failed), and when each loaded model
+ *   unloads
  */
-export function statusChipView(status, loaded = null) {
+export function statusChipView(status, loaded = null, now = Date.now()) {
   if (!status || typeof status !== 'object') return null;
   const v = localAiView(status);
   let state;
@@ -37,8 +39,19 @@ export function statusChipView(status, loaded = null) {
     dot: v.dot,
     hint,
     name: `Local AI: ${said}. Open the Local AI panel.`,
-    title: state === 'failed' ? `Local AI could not start. ${status.reason ?? ''}`.trim() : v.title,
+    title: state === 'failed' ? `Local AI could not start. ${status.reason ?? ''}`.trim()
+      : [v.title, ...(state === 'running' ? loadedRows(loaded, now) : [])
+        .filter((row) => row.expires)
+        .map((row) => `${row.name}: ${row.until}`)].join('\n'),
   };
+}
+
+/** The loaded models as the panel lists them: [{ name, until, expires }], [] when unknown. */
+export function loadedRows(loaded, now = Date.now()) {
+  const models = loaded?.known && !loaded.error && Array.isArray(loaded.models) ? loaded.models : [];
+  return models
+    .map((m) => ({ name: String(m?.name ?? m?.model ?? ''), until: untilUnloadText(m?.expiresAt, now), expires: Boolean(m?.expiresAt) }))
+    .filter((row) => row.name);
 }
 
 /** "qwen3:8b" for one loaded model, "2 models loaded" for more, '' for none or unknown. */
@@ -49,11 +62,20 @@ export function loadedHint(loaded) {
   return `${models.length} models loaded`;
 }
 
+/** The toast after Unload: `still` are the names Ollama lists as loaded afterwards. */
+export function unloadedText(names, still) {
+  const list = (items) => items.join(', ');
+  return still.length
+    ? `Ollama is unloading ${list(still)}. A model that is answering unloads when its answer finishes.`
+    : `${list(names)} unloaded.`;
+}
+
 /**
- * The lines of the Local AI panel the chip opens: { heading, detail, loadedText, modelsText }.
- * `chat` is the Chat page's Ollama status (shell.statusOf('chat'): { state, text, title }).
+ * The lines of the Local AI panel the chip opens: { heading, detail, loadedText, rows,
+ * modelsText }. `rows` are the loaded models (loadedRows); `chat` is the Chat page's Ollama
+ * status (shell.statusOf('chat'): { state, text, title }).
  */
-export function statusPanelLines(status, loaded = null, chat = null) {
+export function statusPanelLines(status, loaded = null, chat = null, now = Date.now()) {
   const v = localAiView(status);
   const chip = statusChipView(status, loaded);
   const detail = status?.state === 'failed'
@@ -64,11 +86,15 @@ export function statusPanelLines(status, loaded = null, chat = null) {
     ? ''
     : !loaded?.known
       ? 'Checking what is loaded…'
-      : models.length
+      // A failed check says nothing about what is loaded, so don't claim nothing is.
+      : loaded.error
+        ? 'Couldn’t ask Ollama what is loaded. Trying again shortly.'
+        : models.length
         ? `Loaded now: ${models.map((m) => m?.name ?? m?.model).filter(Boolean).join(', ')}.`
         : 'No model is loaded. Ollama loads one when it is sent a message.';
   // The installed count comes from the Chat page's check ("Ollama · 3 models").
   const modelsText = chip?.state === 'running' && chat?.state === 'ok' ? `${chat.text.replace(/^Ollama · /, '')} installed.`
     : chip?.state === 'running' && chat?.state === 'warn' ? 'No models are installed yet.' : '';
-  return { heading: chip ? `Local AI: ${chip.label}` : 'Local AI', detail: detail ?? '', loadedText, modelsText };
+  const rows = chip?.state === 'running' ? loadedRows(loaded, now) : [];
+  return { heading: chip ? `Local AI: ${chip.label}` : 'Local AI', detail: detail ?? '', loadedText, rows, modelsText };
 }

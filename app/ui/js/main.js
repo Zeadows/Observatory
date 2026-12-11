@@ -215,6 +215,7 @@ async function start() {
   mountStatusChip(document.querySelector('#status-chip'), document.querySelector('#status-panel'), {
     localAi,
     loaded: loadedSource,
+    unload: (name) => settings.api.unload(name),
     openSetup,
     openSettings: () => navigate('settings', () => {
       document.querySelector('#settings-tab-general')?.click();

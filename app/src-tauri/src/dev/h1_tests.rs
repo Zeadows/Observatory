@@ -1033,6 +1033,20 @@ fn custom_instructions_reach_the_request_in_every_profile_for_new_and_existing_c
                 );
             }
         }
+        // A reply leaves the model loaded for Ollama's own keep-alive time: it sends no
+        // keep_alive and never follows up with an unload.
+        assert!(
+            bodies.iter().all(|b| b.get("keep_alive").is_none()),
+            "{profile}"
+        );
+        assert!(
+            fake.requests
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(path, _)| path != "/api/generate"),
+            "{profile}"
+        );
         // H5: the same system message on the chat's next turn, so Ollama can reuse its cache.
         assert_eq!(bodies[0]["messages"][0], bodies[1]["messages"][0]);
 

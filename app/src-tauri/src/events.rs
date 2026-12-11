@@ -27,7 +27,7 @@ const MAX_TEXT: usize = 300;
 pub enum EventKind {
     /// A reply had to load the model first (Ollama's `load_duration` was long).
     ModelLoad,
-    /// A model was unloaded from memory (Monitor › Loaded models).
+    /// The owner unloaded a model from memory.
     ModelUnload,
     /// A temporary failure before the stream started; the request was sent again.
     Retry,

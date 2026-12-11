@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { sidebarState, toggleLabel, FOLD_KEY } from '../js/sidebar.js';
-import { statusChipView, loadedHint, statusPanelLines } from '../js/statuschipfmt.js';
+import { statusChipView, loadedHint, statusPanelLines, unloadedText } from '../js/statuschipfmt.js';
 import { drawsOwnButtons, maxButtonLabel, MAX_HOVER_EVENT } from '../js/titlebar.js';
 import { autoTextScale, AUTO_FROM, AUTO_TO, AUTO_MAX, CHAT_WIDTHS, INTERFACE_DEFAULTS, interfaceOf } from '../js/settings/interfacefmt.js';
 import { badgeShown, pageById } from '../js/areas.js';
@@ -139,4 +139,37 @@ test('every area declares its design tokens, and every token exists', () => {
   const defined = new Set([...tokens.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
   const missing = AREAS.flatMap((a) => AREA_TOKENS[a].tokens.filter((t) => !defined.has(t)).map((t) => `${a}: ${t}`));
   assert.deepEqual(missing, []);
+});
+
+test('the panel lists each loaded model with when it unloads, and the chip tooltip too', () => {
+  const now = Date.parse('2026-01-01T00:00:00Z');
+  const loaded = { known: true, error: null, models: [
+    { name: 'qwen3:8b', expiresAt: '2026-01-01T00:04:10Z' },
+    { name: 'nomic-embed-text', expiresAt: null },
+  ] };
+  const lines = statusPanelLines({ state: 'on' }, loaded, null, now);
+  assert.deepEqual(lines.rows.map((r) => [r.name, r.until]), [
+    ['qwen3:8b', 'Unloads in 4 min 10 s'], ['nomic-embed-text', 'Unload time not known'],
+  ]);
+  assert.match(statusChipView({ state: 'on' }, loaded, now).title, /\nqwen3:8b: Unloads in 4 min 10 s$/);
+  assert.deepEqual(statusPanelLines({ state: 'off' }, loaded, null, now).rows, [], 'nothing is loaded while it is off');
+});
+
+test('a failed check never says that no model is loaded', () => {
+  const lines = statusPanelLines({ state: 'on' }, { known: true, models: [], error: 'timed out' });
+  assert.deepEqual(lines.rows, []);
+  assert.match(lines.loadedText, /^Couldn’t ask Ollama what is loaded/);
+});
+
+test('the Unload message is truthful while Ollama is still holding a model', () => {
+  assert.equal(unloadedText(['a', 'b'], []), 'a, b unloaded.');
+  assert.match(unloadedText(['a'], ['a']), /^Ollama is unloading a\. A model that is answering unloads when its answer finishes\.$/);
+});
+
+test('the Local AI panel unloads through the Models page command, one model or all', () => {
+  const chip = readFileSync(fileURLToPath(new URL('../js/statuschip.js', import.meta.url)), 'utf8');
+  const main = readFileSync(fileURLToPath(new URL('../js/main.js', import.meta.url)), 'utf8');
+  assert.match(main, /unload: \(name\) => settings\.api\.unload\(name\)/);
+  assert.match(chip, /Unload all/);
+  assert.doesNotMatch(chip, /invoke\(/);
 });
