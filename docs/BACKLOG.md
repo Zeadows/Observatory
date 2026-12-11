@@ -53,6 +53,8 @@ where it came from. Move an item out when a stage takes it on; delete it when it
 
 ## Known gaps
 
+- **Release script:** `publish-release.ps1 -Publish -LinuxDir` stops unless the signing key is set again, although `-Build` already signed everything. 0.4.0 was published with the `gh release create` line the dry run prints. Make `-Publish` reuse the existing `.sig` files without the key.
+
 - **Network drives:** the Linux network-folder check (`statvfs`, mount-table file system type)
   was never tried on real NFS or SMB mounts (HANDOFF, S9 not-tested list). A Windows
   network-drive gap was also noted during the S9 work; its details still need writing down here.
