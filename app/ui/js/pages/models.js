@@ -5,7 +5,7 @@ import { errorText } from '../chat/chatfmt.js';
 import { effectiveProfile, lookupLimit, toolOverrides } from '../settings/toolprofilefmt.js';
 import { generationSpeed } from '../genspeed.js';
 import { buildDiscover } from './modelsdiscover.js';
-import { measuredPlacement, toolTestLabel } from './modelslibraryfmt.js';
+import { measuredPlacement, testDoneText, toolTestLabel } from './modelslibraryfmt.js';
 
 const UNLOAD_MESSAGE = 'This frees the model’s memory. Ollama loads it again the next time an app uses it.';
 
@@ -56,7 +56,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
   actions.append(refresh, start, find);
   installed.append(
     actions, inventoryStatus,
-    el('p', 'models-muted', 'The local test uses a fixed prompt and a synthetic tool call. It checks speed and GPU placement in about a minute, at the context saved for that model (else the model’s own). It waits while a chat reply is being written, and unloads the model again if the test loaded it.'),
+    el('p', 'models-muted', 'The local test uses a fixed prompt and a synthetic tool call. It checks speed and GPU placement in about a minute, at the context saved for that model (else the model’s own). It won’t start while a chat reply is being written, and unloads the model again if the test loaded it.'),
     testStatus, list,
   );
   start.addEventListener('click', async () => {
@@ -304,8 +304,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
       if (reply.outcome === 'completed') {
         const entry = cards.get(model.name);
         if (entry) entry.model.test = reply.result;
-        setText(testStatus, reply.saved ? 'Local test complete. Result saved on this PC.'
-          : 'Local test complete. Ollama did not report a model digest, so the result is shown for this visit.');
+        setText(testStatus, testDoneText(reply));
       } else setText(testStatus, 'Local test cancelled.');
     } catch (error) {
       setText(testStatus, `The model test could not finish. ${errorText(error)}`);

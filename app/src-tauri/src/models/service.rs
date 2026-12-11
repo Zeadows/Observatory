@@ -51,6 +51,32 @@ struct TestStore {
     results: BTreeMap<String, TestResult>,
 }
 
+impl TestStore {
+    fn empty() -> Self {
+        Self {
+            version: TEST_VERSION,
+            results: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoreError {
+    /// The file could not be opened or read (permissions, a locked file).
+    Unreadable,
+    /// The file is too large, not valid JSON or another format: kept aside at the next save.
+    Damaged,
+}
+
+impl StoreError {
+    fn message(self) -> String {
+        match self {
+            Self::Unreadable => STORE_ERROR.into(),
+            Self::Damaged => "The saved model tests were damaged. They will be kept aside as model-tests.json.bad and a fresh list started at the next test.".into(),
+        }
+    }
+}
+
 pub struct ModelLibrary {
     client: OllamaClient,
     test_file: PathBuf,
@@ -123,29 +149,31 @@ impl ModelLibrary {
             .ok_or_else(|| "That local model is no longer installed. Refresh the list.".into())
     }
 
-    fn read_tests(&self) -> Result<TestStore, String> {
+    fn read_tests(&self) -> Result<TestStore, StoreError> {
         let file = match File::open(&self.test_file) {
             Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(TestStore {
-                    version: TEST_VERSION,
-                    results: BTreeMap::new(),
-                });
-            }
-            Err(_) => return Err(STORE_ERROR.into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(TestStore::empty()),
+            Err(_) => return Err(StoreError::Unreadable),
         };
         let mut bytes = Vec::new();
         file.take((MAX_STORE + 1) as u64)
             .read_to_end(&mut bytes)
-            .map_err(|_| STORE_ERROR)?;
+            .map_err(|_| StoreError::Unreadable)?;
         if bytes.len() > MAX_STORE {
-            return Err(STORE_ERROR.into());
+            return Err(StoreError::Damaged);
         }
-        let store: TestStore = serde_json::from_slice(&bytes).map_err(|_| STORE_ERROR)?;
+        let store: TestStore = serde_json::from_slice(&bytes).map_err(|_| StoreError::Damaged)?;
         if store.version != TEST_VERSION {
-            return Err("These model tests were saved in a different format.".into());
+            return Err(StoreError::Damaged);
         }
         Ok(store)
+    }
+
+    /// `model-tests.json.bad` beside the store: where a damaged store is kept for a look.
+    fn bad_file(&self) -> PathBuf {
+        let mut bad = self.test_file.clone().into_os_string();
+        bad.push(".bad");
+        PathBuf::from(bad)
     }
 
     pub fn installed(&self) -> Result<Value, String> {
@@ -172,7 +200,11 @@ impl ModelLibrary {
                 })
             })
             .collect();
-        Ok(json!({"reachable": true, "models": rows, "testError": tests.err()}))
+        Ok(json!({
+            "reachable": true,
+            "models": rows,
+            "testError": tests.err().map(StoreError::message),
+        }))
     }
 
     pub fn delete(&self, name: &str) -> Result<(), String> {
@@ -237,12 +269,17 @@ impl ModelLibrary {
         let result = if cancel.is_cancelled() {
             Ok(json!({"outcome": "cancelled"}))
         } else {
-            result.and_then(|(key, result)| {
-                let saved = key.is_some();
-                if let Some(key) = key {
-                    self.save_test(key, &result)?;
-                }
-                Ok(json!({"outcome": "completed", "result": result, "saved": saved}))
+            // A finished test is always returned; a save that failed only says so.
+            result.map(|(key, result)| {
+                let digest = key.is_some();
+                let save_error = key.and_then(|key| self.save_test(key, &result).err());
+                json!({
+                    "outcome": "completed",
+                    "result": result,
+                    "saved": digest && save_error.is_none(),
+                    "noDigest": !digest,
+                    "saveError": save_error,
+                })
             })
         };
         *slot = None;
@@ -250,7 +287,21 @@ impl ModelLibrary {
     }
 
     fn save_test(&self, key: String, result: &TestResult) -> Result<(), String> {
-        let mut store = self.read_tests()?;
+        let mut store = match self.read_tests() {
+            Ok(store) => store,
+            // A damaged or hand-edited store is kept aside (replacing an older one) and a
+            // fresh one started, so this result is not lost with it.
+            Err(StoreError::Damaged) => {
+                let bad = self.bad_file();
+                let _ = std::fs::remove_file(&bad);
+                std::fs::rename(&self.test_file, &bad).map_err(|_| {
+                    "The saved model tests were damaged and could not be moved aside."
+                        .to_owned()
+                })?;
+                TestStore::empty()
+            }
+            Err(error) => return Err(error.message()),
+        };
         store.results.insert(key, result.clone());
         if store.results.len() > MAX_RESULTS
             && let Some(oldest) = store
@@ -562,6 +613,54 @@ mod tests {
             .count();
         assert_eq!(unloads, 1, "the model the test loaded is unloaded again");
         assert!(!loaded.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    fn quick_fake() -> FakeOllama {
+        FakeOllama::start(|req, socket| match req.path.as_str() {
+            "/api/tags" => json_reply(socket, 200, &tags(DIGEST)),
+            "/api/show" => json_reply(socket, 200, &json!({})),
+            "/api/ps" => json_reply(socket, 200, &json!({"models":[{"name":NAME}]})),
+            "/api/chat" => json_reply(socket, 200, &done_line()),
+            _ => panic!("unexpected fake Ollama path: {}", req.path),
+        })
+    }
+
+    #[test]
+    fn a_damaged_test_store_is_moved_aside_and_the_finished_result_kept() {
+        let dir = TempDir::new();
+        let fake = quick_fake();
+        let library = prepare(&fake, &dir);
+        std::fs::write(&library.test_file, b"{ not json").unwrap();
+        std::fs::write(library.bad_file(), b"an older bad copy").unwrap();
+        let listed = library.installed().unwrap();
+        assert!(listed["testError"].as_str().unwrap().contains("damaged"));
+
+        let result = library.test(NAME, || {}).unwrap();
+        assert_eq!(result["outcome"], "completed");
+        assert_eq!(result["saved"], true);
+        assert_eq!(
+            std::fs::read(library.bad_file()).unwrap(),
+            b"{ not json",
+            "the damaged file replaces the older .bad copy"
+        );
+        let store = library.read_tests().unwrap();
+        assert_eq!(store.results.len(), 1);
+        assert_eq!(library.installed().unwrap()["testError"], Value::Null);
+    }
+
+    #[test]
+    fn a_failed_save_still_returns_the_finished_test() {
+        let dir = TempDir::new();
+        let fake = quick_fake();
+        let library = prepare(&fake, &dir);
+        // A folder where the store should be: it can be neither read nor replaced.
+        std::fs::create_dir_all(library.test_file.join("blocked")).unwrap();
+        let result = library.test(NAME, || {}).unwrap();
+        assert_eq!(result["outcome"], "completed");
+        assert_eq!(result["saved"], false);
+        assert_eq!(result["noDigest"], false);
+        assert!(result["saveError"].as_str().is_some_and(|e| !e.is_empty()));
+        assert_eq!(result["result"]["tokensPerSecond"], 50.0);
     }
 
     #[test]

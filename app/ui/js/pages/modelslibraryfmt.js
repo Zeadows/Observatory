@@ -58,3 +58,10 @@ export function measuredPlacement(result) {
   if (gpuBytes >= loadedBytes) return `Fully on the GPU${at}`;
   return `${Math.min(99, Math.round(100 * gpuBytes / loadedBytes))}% of loaded bytes on the GPU${at}`;
 }
+
+/** The status line after a finished test: saved, not saved (and why), or shown for this visit only. */
+export function testDoneText(reply) {
+  if (reply?.saved) return 'Local test complete. Result saved on this PC.';
+  if (reply?.saveError) return `Local test complete. The result is shown below but could not be saved: ${reply.saveError}`;
+  return 'Local test complete. Ollama did not report a model digest, so the result is shown for this visit.';
+}

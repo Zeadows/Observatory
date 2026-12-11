@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { libraryFit, measuredPlacement, quantNote, variantNotes } from '../js/pages/modelslibraryfmt.js';
+import { libraryFit, measuredPlacement, quantNote, testDoneText, variantNotes } from '../js/pages/modelslibraryfmt.js';
 
 const GiB = 1024 ** 3;
 
@@ -27,4 +27,10 @@ test('quantisation and labelled variants have distinct explanations', () => {
   assert.match(quantNote('F16'), /16-bit/);
   assert.equal(variantNotes('example-abliterated-heretic-distilled').length, 3);
   assert.deepEqual(variantNotes('example-7b'), []);
+});
+
+test('a finished test says plainly whether its result was saved', () => {
+  assert.match(testDoneText({ saved: true }), /saved on this PC/);
+  assert.match(testDoneText({ saved: false, saveError: 'The disk is full.' }), /could not be saved: The disk is full\./);
+  assert.match(testDoneText({ saved: false, noDigest: true }), /shown for this visit/);
 });
