@@ -325,9 +325,9 @@ fn path_fields_are_aliased_or_hidden() {
         "normal",
     );
     log.info(
-        "import",
-        "from LOCAL run",
-        &[("source", path(Path::new(r"C:\Apps\LOCAL\data")))],
+        "backup",
+        "written",
+        &[("source", path(Path::new(r"C:\Apps\Private\data")))],
     );
     let text = read(&log.file(0));
     assert!(text.contains(r"INFO app startup: version="), "{text}");
@@ -336,7 +336,7 @@ fn path_fields_are_aliased_or_hidden() {
         "{text}"
     );
     assert!(text.contains("source=<path>"), "{text}");
-    assert!(!text.contains("Apps\\LOCAL"), "{text}");
+    assert!(!text.contains("Apps\\Private"), "{text}");
 }
 
 #[test]

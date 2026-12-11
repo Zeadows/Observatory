@@ -328,27 +328,6 @@ impl ChatStore {
         moved
     }
 
-    /// Writes a new chat file with exactly `bytes`, under its lock. `false` (and nothing
-    /// written) when a chat with that id is already here.
-    pub fn insert_new(&self, id: &str, bytes: &[u8]) -> Result<bool> {
-        let file = self.file(id)?;
-        let _lock = self.locks.lock(id);
-        if fs::symlink_metadata(&file).is_ok() {
-            return Ok(false);
-        }
-        if bytes.len() as u64 > MAX_CHAT_FILE_BYTES {
-            return Err(ChatError::TooLarge {
-                path: file,
-                len: bytes.len() as u64,
-                versions: false,
-            });
-        }
-        let written = write_atomic(&file, bytes);
-        self.index.forget(id);
-        written?;
-        Ok(true)
-    }
-
     /// Chat ids with a file in the folder, in file-name order. Other files are ignored.
     fn all_ids(&self) -> Result<Vec<String>> {
         let entries = match fs::read_dir(&self.dir) {
@@ -534,104 +513,6 @@ impl ChatStore {
         newest_first(&mut results);
         Ok(Some(results))
     }
-
-    /// Copies LOCAL-format chat files from `source_dir` (a LOCAL `chats` folder) into this
-    /// store, byte for byte. Never changes the source. Chats already here are left alone, and
-    /// damaged files are skipped; the report lists both.
-    pub fn import_from(&self, source_dir: impl AsRef<Path>) -> Result<ImportReport> {
-        self.import_with(source_dir.as_ref(), false)
-    }
-
-    /// What [`Self::import_from`] would do, without writing anything: the same checks and the
-    /// same report, file by file. The source is only read.
-    pub fn import_dry_run(&self, source_dir: impl AsRef<Path>) -> Result<ImportReport> {
-        self.import_with(source_dir.as_ref(), true)
-    }
-
-    fn import_with(&self, source_dir: &Path, dry_run: bool) -> Result<ImportReport> {
-        check_import_folder(source_dir)?;
-        let entries = fs::read_dir(source_dir)
-            .map_err(|e| ChatError::io("read the folder to import from", source_dir, e))?;
-        let mut names: Vec<String> = Vec::new();
-        let mut report = ImportReport::default();
-        for entry in entries {
-            let entry = entry
-                .map_err(|e| ChatError::io("read the folder to import from", source_dir, e))?;
-            match entry.file_name().into_string() {
-                Ok(name) => names.push(name),
-                Err(name) => report.ignored.push(name.to_string_lossy().into_owned()),
-            }
-        }
-        names.sort();
-        for name in names {
-            let Some(id) = name.strip_suffix(".json").filter(|id| is_valid_chat_id(id)) else {
-                report.ignored.push(name);
-                continue;
-            };
-            let path = source_dir.join(&name);
-            let skip = |reason: String| SkippedFile {
-                file: name.clone(),
-                reason,
-            };
-            // Security review 2026-12-09: links are never followed, and size is capped.
-            if let Some(reason) = not_plain_file(&path) {
-                report.skipped_damaged.push(skip(reason));
-                continue;
-            }
-            let bytes = match read_capped(&path, MAX_CHAT_FILE_BYTES) {
-                Ok(bytes) => bytes,
-                Err(CappedError::TooBig(len)) => {
-                    report.skipped_damaged.push(skip(too_big_reason(len)));
-                    continue;
-                }
-                Err(CappedError::Io(e)) => {
-                    report
-                        .skipped_damaged
-                        .push(skip(format!("could not be read ({e})")));
-                    continue;
-                }
-            };
-            match local_v1::decode_chat(&bytes) {
-                Ok(chat) if chat.id() == id => {}
-                Ok(_) => {
-                    report.skipped_damaged.push(skip(
-                        "the id inside does not match the file name".to_owned(),
-                    ));
-                    continue;
-                }
-                Err(reason) => {
-                    report.skipped_damaged.push(skip(reason));
-                    continue;
-                }
-            }
-            let target = self.file(id)?;
-            let _lock = self.locks.lock(id);
-            if target.exists() {
-                report.skipped_existing.push(id.to_owned());
-                continue;
-            }
-            if !dry_run {
-                let written = write_atomic(&target, &bytes);
-                self.index.forget(id);
-                written?;
-            }
-            report.imported.push(id.to_owned());
-        }
-        Ok(report)
-    }
-}
-
-/// What [`ChatStore::import_from`] did, file by file.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ImportReport {
-    /// Ids copied into the store (in a dry run: the ids that would be copied).
-    pub imported: Vec<String>,
-    /// Ids already in the store, left as they were.
-    pub skipped_existing: Vec<String>,
-    /// Chat files that could not be read or are not valid chats.
-    pub skipped_damaged: Vec<SkippedFile>,
-    /// Files that are not chat files (other names, temporary files).
-    pub ignored: Vec<String>,
 }
 
 /// A chat file [`ChatStore::list`] had to leave out, and why.
@@ -665,12 +546,6 @@ pub(crate) fn unused_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SkippedFile {
-    pub file: String,
-    pub reason: String,
-}
-
 /// Newest `updatedAt` first. Equal times keep file-name order.
 fn newest_first(list: &mut [ChatSummary]) {
     list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
@@ -702,7 +577,7 @@ pub(crate) fn snippet(content: &str, q_lower: &str) -> Option<String> {
 pub const MAX_CHAT_FILE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// A symbolic link, a junction or any other reparse point. `meta` must come from
-/// `symlink_metadata`. Imports never follow one (the folder being read is not ours).
+/// `symlink_metadata`.
 pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -714,32 +589,6 @@ pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(not(windows))]
     {
         meta.file_type().is_symlink()
-    }
-}
-
-/// Refuses an import source folder that is itself a link.
-pub(crate) fn check_import_folder(source: &Path) -> Result<()> {
-    let meta = fs::symlink_metadata(source)
-        .map_err(|e| ChatError::io("read the folder to import from", source, e))?;
-    if is_link(&meta) {
-        return Err(ChatError::io(
-            "read the folder to import from",
-            source,
-            io::Error::other("it is a link (shortcut), and links are never followed"),
-        ));
-    }
-    Ok(())
-}
-
-/// Why a file in an import source is not a plain file (a link, a folder), if it is not.
-pub(crate) fn not_plain_file(path: &Path) -> Option<String> {
-    match fs::symlink_metadata(path) {
-        Err(e) => Some(format!("could not be read ({e})")),
-        Ok(m) if is_link(&m) => {
-            Some("it is a link (shortcut), and links are never followed".to_owned())
-        }
-        Ok(m) if !m.is_file() => Some("it is not a file".to_owned()),
-        Ok(_) => None,
     }
 }
 

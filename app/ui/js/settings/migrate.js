@@ -1,8 +1,8 @@
 // One-time move of two folder settings out of the page's localStorage into settings.json
-// (review stage S1b, decision D13). The Ollama models folder (Settings › Usage) and LOCAL's
-// data folder (Settings › Data) used to live only in localStorage, outside the data folder, so
-// no backup or reset reached them. Now the core keeps them (`modelsFolder`,
-// `localDataFolder`). At start-up an old value is saved once, unless the settings already hold
+// (review stage S1b, decision D13). The Ollama models folder (Settings › Usage) and the folder
+// of an import that has since been removed used to live only in localStorage, outside the data
+// folder, so no backup or reset reached them. Now the core keeps them (`modelsFolder`,
+// `localDataFolder`; nothing reads the second one's folder). At start-up an old value is saved once, unless the settings already hold
 // one. The old key is removed only when it is no longer needed: after a successful save, when
 // the settings already hold a value, or when the value is one the core would never accept. A
 // failed save keeps it, so the next start tries again.

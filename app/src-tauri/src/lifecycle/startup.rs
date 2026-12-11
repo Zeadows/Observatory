@@ -16,7 +16,6 @@
 use crate::applog::Logger;
 use crate::chat::bridge::ChatState;
 use crate::data::bridge::DataState;
-use crate::data::import::ImportService;
 use crate::data::manifest;
 use crate::data::picker::{ChosenFolders, FolderPicker};
 use crate::data::safety::{Safety, Stores};
@@ -381,7 +380,7 @@ impl Services {
             confirmer,
         )
         .map_err(failed)?;
-        // S3: one chat store, upload store and trash, shared by chat, import and backup.
+        // S3: one chat store, upload store and trash, shared by chat and backup.
         let service = chat.service();
         let (chats, uploads, trash) = service.shared();
         let (skills, audit) = service.skills_parts();
@@ -389,8 +388,8 @@ impl Services {
             Safety::new(
                 paths,
                 Stores {
-                    chats: Arc::clone(&chats),
-                    uploads: Arc::clone(&uploads),
+                    chats,
+                    uploads,
                     settings: Arc::clone(&settings),
                     skills,
                     audit,
@@ -425,16 +424,11 @@ impl Services {
             .with_side(side.service())
             .with_settings(Arc::clone(&settings))
             .with_chosen(chosen);
-        let import = ImportService::new(&paths.data, Arc::clone(&settings))
-            .map_err(failed)?
-            .with_stores(chats, uploads)
-            .with_safety(Arc::clone(&safety))
-            .with_logger(Arc::clone(logger));
         Ok(Self {
             chat,
             settings_state,
             side,
-            data: DataState::new(usage, import, safety, picker),
+            data: DataState::new(usage, safety),
             settings,
         })
     }

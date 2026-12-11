@@ -69,7 +69,7 @@ export function factRows(name, details, sizeBytes, est, { estReason = null, defa
   const about = new Map(aboutRows(name, details, sizeBytes, defaultModel).map(([k, text]) => [k, text]));
   const rows = FACT_LABELS.map((k) => [k, about.get(k), about.get(k) === 'unknown']);
   if (positive(details?.contextBudget)) {
-    rows.push(['Safe ceiling in LOCAL’s model plan', `${formatInt(details.contextBudget)} tokens (planned for 8 GB of graphics memory)`, false]);
+    rows.push(['Safe ceiling on record', `${formatInt(details.contextBudget)} tokens (Fit to this PC on the Models page checks your card)`, false]);
   }
   rows.push(['Fits on the graphics card (estimate)', estimateText(est, { reason: estReason }), !est]);
   return rows;

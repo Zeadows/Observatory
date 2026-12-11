@@ -224,14 +224,14 @@ test('the edge states say why there is no estimate', () => {
   assert.match(noEstimateReason({ gpu: CARD, size: null }), /how big the model file is/);
 });
 
-test('the facts are the Model tab’s, plus LOCAL’s plan and the estimate; unknown values are marked', () => {
+test('the facts are the Model tab’s, plus the recorded ceiling and the estimate; unknown values are marked', () => {
   const est = fitEstimate({ size: 5.2e9, shape: QWEN.shape, gpu: CARD, maxContext: QWEN.maxContext });
   const rows = factRows('qwen3:8b', QWEN, 5.2e9, est);
   assert.deepEqual(rows.map(([k]) => k), ['Size on disk', 'Parameters', 'Quantization', 'Max context (model)', 'Context set for this name',
-    'Safe ceiling in LOCAL’s model plan', 'Fits on the graphics card (estimate)']);
+    'Safe ceiling on record', 'Fits on the graphics card (estimate)']);
   assert.equal(rows[0][1], '4.8 GiB');
   assert.equal(rows[3][1], '40,960 tokens');
-  assert.equal(rows[5][1], '12,288 tokens (planned for 8 GB of graphics memory)');
+  assert.equal(rows[5][1], '12,288 tokens (Fit to this PC on the Models page checks your card)');
   const bare = factRows('x', {}, null, null, { estReason: 'Not known: the graphics card’s memory could not be read' });
   assert.deepEqual(bare.map(([, t, muted]) => [t, muted]), [
     ['unknown', true], ['unknown', true], ['unknown', true], ['unknown', true], ['none (Ollama’s default applies)', false],

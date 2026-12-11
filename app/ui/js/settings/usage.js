@@ -189,7 +189,7 @@ export function startUsageTab(panel, api, settings) {
     setText(measured, measuredText(u));
 
     const r = u.replies;
-    setText(tkSource, `Read from the statistics Ollama sent with each saved reply: ${formatInt(r.chat_files)} chat ${r.chat_files === 1 ? 'file' : 'files'} in ${r.folder}${r.damaged_files ? `, ${formatInt(r.damaged_files)} damaged ${r.damaged_files === 1 ? 'file' : 'files'} skipped` : ''}. Covers every saved chat, including imported ones.`);
+    setText(tkSource, `Read from the statistics Ollama sent with each saved reply: ${formatInt(r.chat_files)} chat ${r.chat_files === 1 ? 'file' : 'files'} in ${r.folder}${r.damaged_files ? `, ${formatInt(r.damaged_files)} damaged ${r.damaged_files === 1 ? 'file' : 'files'} skipped` : ''}. Covers every saved chat.`);
     if (!r.models.length) {
       tkBody.replaceChildren(el('p', 'set-help', 'No saved replies yet. Totals appear here after your first chat.'));
     } else {

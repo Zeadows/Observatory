@@ -1,39 +1,27 @@
-//! Settings > Usage and Settings > Data (import from LOCAL; S3: backup, restore, trash): thin
-//! Tauri commands over [`UsageService`], [`ImportService`] and [`Safety`]. Everything runs off
+//! Settings > Usage and Settings > Data (S3: backup, restore, trash): thin Tauri commands
+//! over [`UsageService`] and [`Safety`]. Everything runs off
 //! the main thread (folders are walked, files read, and the folder dialog blocks). Errors are
 //! logged by command name, never with content. No command takes a path for a backup, a
 //! restore or an export: Rust asks the folder picker.
 
 use crate::bridge_util::blocking;
-use crate::data::import::{ImportService, Winner};
-use crate::data::picker::{FolderPicker, Purpose, title_for};
 use crate::data::safety::Safety;
 use crate::data::usage::UsageService;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tauri::State;
-use tauri::ipc::Channel;
 
-/// Managed state: the usage and import services.
+/// Managed state: the usage and safety services.
 pub struct DataState {
     usage: Arc<UsageService>,
-    import: Arc<ImportService>,
     safety: Arc<Safety>,
-    picker: Arc<dyn FolderPicker>,
 }
 
 impl DataState {
-    pub fn new(
-        usage: UsageService,
-        import: ImportService,
-        safety: Arc<Safety>,
-        picker: Arc<dyn FolderPicker>,
-    ) -> Self {
+    pub fn new(usage: UsageService, safety: Arc<Safety>) -> Self {
         Self {
             usage: Arc::new(usage),
-            import: Arc::new(import),
             safety,
-            picker,
         }
     }
 }
@@ -46,64 +34,6 @@ const TASK: &str = "The task failed";
 pub async fn usage_get(state: State<'_, DataState>, fresh: bool) -> Result<Value, String> {
     let usage = Arc::clone(&state.usage);
     blocking("usage_get", TASK, move || usage.usage_saved(fresh)).await
-}
-
-/// The folder chosen in the native dialog, or None if cancelled.
-#[tauri::command]
-pub async fn import_pick_folder(state: State<'_, DataState>) -> Result<Option<String>, String> {
-    let picker = Arc::clone(&state.picker);
-    blocking("import_pick_folder", TASK, move || {
-        let purpose = Purpose::ImportLocal;
-        picker
-            .pick(purpose, title_for(purpose), None)
-            .map(|path| {
-                path.into_os_string()
-                    .into_string()
-                    .map_err(|_| "That folder path must be valid Unicode".to_owned())
-            })
-            .transpose()
-    })
-    .await
-}
-
-/// A dry run of the import from `path`: what would happen to each file and setting.
-#[tauri::command]
-pub async fn import_preview(
-    state: State<'_, DataState>,
-    path: String,
-    winner: String,
-) -> Result<Value, String> {
-    let import = Arc::clone(&state.import);
-    blocking("import_preview", TASK, move || {
-        import.preview(&path, Winner::parse(&winner)?)
-    })
-    .await
-}
-
-/// Imports from `path`; returns the same report as the dry run, for what was done. Through
-/// `onEvent` progress events (`{ type: "progress", phase, done, total }`) arrive meanwhile.
-#[tauri::command]
-pub async fn import_run(
-    state: State<'_, DataState>,
-    path: String,
-    winner: String,
-    on_event: Channel<Value>,
-) -> Result<Value, String> {
-    let import = Arc::clone(&state.import);
-    blocking("import_run", TASK, move || {
-        let winner = Winner::parse(&winner)?;
-        import.run_with(&path, winner, &mut |event| {
-            let _ = on_event.send(event);
-        })
-    })
-    .await
-}
-
-/// Asks a running import to stop after the chat it is on. `false` when none is running.
-#[tauri::command]
-pub async fn import_cancel(state: State<'_, DataState>) -> Result<bool, String> {
-    let import = Arc::clone(&state.import);
-    blocking("import_cancel", TASK, move || Ok(import.cancel())).await
 }
 
 // ---- S3: backup, restore and the trash -------------------------------------------------------

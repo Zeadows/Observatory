@@ -355,7 +355,7 @@ async function start() {
   });
   if (mode0 === 'wizard') setup.open('welcome');
   else if (mode0 === 'resume') setup.open();
-  // Once: the models folder and LOCAL's folder move from localStorage into settings.json.
+  // Once: the two folder settings move from localStorage into settings.json.
   let storage = null;
   try { storage = window.localStorage; } catch { /* no storage: nothing to move */ }
   await moveLocalStorageFolders(settings, storage).catch(() => []);

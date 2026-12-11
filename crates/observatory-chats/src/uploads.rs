@@ -798,10 +798,6 @@ fn remove_if_there(path: &Path) -> Result<()> {
     }
 }
 
-#[path = "uploads_import.rs"]
-mod import;
-pub use import::{UploadCandidate, UploadImportReport};
-
 #[cfg(test)]
 #[path = "uploads_tests.rs"]
 mod tests;

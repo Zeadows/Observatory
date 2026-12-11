@@ -183,19 +183,18 @@ const hasVram = (bytes) => finite(bytes) && bytes > 0;
 
 /**
  * The graphics memory the context warning compares against: this PC's card as the Monitor
- * reads it (`gpu.memory_total_bytes` of a telemetry sample), else the 8 GB LOCAL's model plan
- * sets aside for AI, saying so.
+ * reads it (`gpu.memory_total_bytes` of a telemetry sample). Without a reading it says so and
+ * points at Fit to this PC; it never assumes a card size.
  */
 export function vramPhrase(vramTotalBytes) {
   return hasVram(vramTotalBytes)
     ? `your graphics card’s ${bytesText(vramTotalBytes)} (as the Monitor reads it)`
-    : 'the 8 GB of graphics memory LOCAL’s model plan sets aside for AI (this PC’s card could not be read)';
+    : 'your graphics memory (this PC’s card could not be read, so check Fit to this PC on the Models page)';
 }
 
 /**
- * LOCAL's context warning for a num_ctx value: past the memory budget LOCAL's model plan
- * records, past the context the model was set up with, or different from it (Ollama then
- * reloads). `vramTotalBytes`: the graphics card's memory when the telemetry has it.
+ * The context warning for a num_ctx value: past the ceiling on record for the model, past the
+ * context the model was set up with, or different from it (Ollama then reloads). `vramTotalBytes`: the graphics card's memory when the telemetry has it.
  * Returns { text, warn } or null.
  */
 export function contextNote(value, details, vramTotalBytes = null) {
@@ -204,7 +203,7 @@ export function contextNote(value, details, vramTotalBytes = null) {
   const configured = details?.configuredContext;
   if (budget && value > budget) {
     const card = hasVram(vramTotalBytes) ? `; this PC’s card has ${bytesText(vramTotalBytes)}` : '';
-    msgs.push(`Past your memory budget: LOCAL’s model plan puts the safe ceiling for this model at about ${formatInt(budget)} tokens (planned for 8 GB of graphics memory for AI${card}). Above that it may spill into normal RAM and slow right down.`);
+    msgs.push(`Past your memory budget: the safe ceiling on record for this model is about ${formatInt(budget)} tokens${card}. Above that it may spill into normal RAM and slow right down. Fit to this PC on the Models page sizes the context for your card.`);
   } else if (!budget && configured && value > configured) {
     msgs.push(`There is no memory budget on record for this model. Going above the ${formatInt(configured)} tokens it was set up with may not fit in ${vramPhrase(vramTotalBytes)}.`);
   }

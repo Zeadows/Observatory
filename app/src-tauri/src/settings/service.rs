@@ -394,7 +394,7 @@ const FOLDER_SETTINGS: [(&str, &str, &str); 2] = [
     (MODELS_FOLDER_KEY, "Models folder", MODELS_FOLDER_EXAMPLE),
     (
         LOCAL_FOLDER_KEY,
-        "LOCAL’s data folder",
+        "The old import folder",
         LOCAL_FOLDER_EXAMPLE,
     ),
 ];

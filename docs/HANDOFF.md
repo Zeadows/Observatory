@@ -1,7 +1,5 @@
 # Handoff — Observatory Rust app
 
-Settings › Data opens with the saved LOCAL import folder or an empty field. Use **Choose folder…** or enter a path, then **Check first** to preview the import and remember the folder.
-
 With no saved model, Chat and Side Chat use the first installed local model in the Ollama list shown by Observatory. The fallback is not saved. With no installed model, the existing install prompt applies.
 
 Last updated 2026-12-11 (0.3.0 published; H4 merged, tag `milestone/rev-h4`). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
@@ -1877,7 +1875,8 @@ Residual risks left open:
 
 ### Rules that bind this work
 
-- LOCAL's folder is read-only: copy from it, never write to it (it is not under git).
+- Never read the owner's earlier app (LOCAL) or any LOCAL folder. The import from it was
+  removed in Polish C and is not to be restored.
 - The `final` reference pack (kept outside the repo, licence file missing) is read **only by Opus 4.6
   subagents**, which produce prose specs. The lead agent does not open it. No verbatim code
   from it enters this repo unless the owner produces the licence.

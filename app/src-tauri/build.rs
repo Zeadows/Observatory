@@ -73,12 +73,8 @@ const COMMANDS: &[&str] = &[
     "side_chat_stop",
     "preview_create",
     "usage_get",
-    "import_pick_folder",
-    "import_preview",
-    "import_run",
     "open_folder",
     // S3: import cancel, backup, restore and the trash (folders are picked in Rust)
-    "import_cancel",
     "backup_status",
     "backup_create",
     "restore_check",

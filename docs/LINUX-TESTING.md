@@ -123,7 +123,6 @@ This doesn't remove your chats and settings. To remove those too, delete the fol
   `/usr`, `/tmp`…), hidden folders (names starting with a dot, such as `~/.config`), whole
   drives under `/mnt` or `/media`, and network folders. Files and folders whose names start
   with a dot are never shown to the model.
-- **"Import from LOCAL"** is hidden: LOCAL is a Windows program.
 - **Only NVIDIA graphics cards** are measured. On other machines the graphics card simply
   isn't shown.
 - Observatory checks Ollama's program before starting it: it must belong to you or to the

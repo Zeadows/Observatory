@@ -66,19 +66,6 @@ export function settingsApi(tauri) {
     /** Disk space and per-model totals; `fresh` measures now. The models folder is the saved
      *  `modelsFolder` setting (Ollama's default when empty). */
     usage: (fresh) => invoke('usage_get', { fresh }),
-    /** { path, exists }: LOCAL's default data folder. Nothing inside it is read. */
-    importPickFolder: () => invoke('import_pick_folder'),
-    /** A dry run: what an import would do, file by file. `winner`: 'observatory' | 'local'. */
-    importPreview: (path, winner) => invoke('import_preview', { path, winner }),
-    /** Imports for real; resolves the same report. `onEvent` gets progress events
-     *  ({ type: 'progress', phase: 'backup' | 'chats' | 'uploads' | 'settings', done, total }). */
-    importRun: (path, winner, onEvent = () => {}) => {
-      const ch = new tauri.core.Channel();
-      ch.onmessage = onEvent;
-      return invoke('import_run', { path, winner, onEvent: ch });
-    },
-    /** Stops a running import after the chat it is on. Resolves whether one was running. */
-    importCancel: () => invoke('import_cancel'),
     // ---- S3: backup, restore and the trash (contract doc, section "Stage S3") ----
     /** { automaticBackups, pendingRestore, trashDays, emptyConfirm }. */
     backupStatus: () => invoke('backup_status'),

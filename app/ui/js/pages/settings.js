@@ -2,7 +2,7 @@
 // as an Observatory page with four tabs: General (custom instructions, about), Model
 // (default model and a link to Models), Generation (thinking and sampling per
 // model), Interface (settings/uitab.js), Developer (settings/devtab.js), Usage
-// (disk space and totals) and Data (import from LOCAL).
+// (disk space and totals) and Data (backups, trash, deleting chats).
 //
 // Live-view rule: every tab is built once; loading a model's details or a new settings object
 // only rewrites the text, values and states that changed.
@@ -10,7 +10,6 @@
 import { toast, confirmDialog } from '../chat/dialog.js';
 import { svgIcon } from '../icons.js';
 import { startUsageTab } from '../settings/usage.js';
-import { startDataTab } from '../settings/data.js';
 import { errorText, modelLabel, modelDisplayName } from '../chat/chatfmt.js';
 import {
   THEMES, MAX_PROMPT, FIELDS, thinkFor, optionsFor, recommended, recLine, formatOption,
@@ -52,7 +51,7 @@ const TABS = [
   { id: 'interface', label: 'Interface', icon: ['M3 5h18v12H3z', 'M8 21h8', 'M12 17v4'] },
   // 2d-3/4: settings/skillstab.js and settings/devtab.js
   { id: 'developer', label: 'Developer', icon: ['M8 8l-4 4 4 4', 'M16 8l4 4-4 4', 'M13.5 5l-3 14'] },
-  // 2d-5 (settings/usage.js, settings/data.js)
+  // 2d-5 (settings/usage.js); Data holds backups, trash and deleting chats
   { id: 'usage', label: 'Usage', icon: ['M4 20V10', 'M10 20V4', 'M16 20v-7', 'M22 20H2'] },
   { id: 'data', label: 'Data', icon: ['M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3Z', 'M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6', 'M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3'] },
 ];
@@ -524,7 +523,7 @@ export function startSettings(settings, {
   const detailErrors = new Map(); // model → why its details couldn't be read
 
   // The graphics card's memory as the Monitor reads it, for the context warning (null when
-  // there is no NVIDIA reading; the warning then says it falls back to LOCAL's 8 GB plan).
+  // there is no NVIDIA reading; the warning then says the card could not be read).
   // S10: the whole reading and what Ollama has loaded, for the fit estimate (chat/fit.js).
   let vramTotal = null;
   let gpuNow = null; // the telemetry sample's gpu, or null before the first read
@@ -762,13 +761,6 @@ export function startSettings(settings, {
 
   // ---- Usage and Data (2d-5): built by their own modules ------------------------------------
   const usageTab = startUsageTab(panels.get('usage'), api, settings);
-  const dataTab = startDataTab(panels.get('data'), api, {
-    settings,
-    onImported: () => {
-      settings.load();
-      window.dispatchEvent(new Event('observatory:chats-changed'));
-    },
-  });
   const backupCard = buildBackup(panels.get('data'), api); // S3: back up and restore
   localAiCard?.buildReminder(panels.get('data')); // S8a: the backup reminder
   const trashCard = buildTrash(panels.get('data'), api); // S3: deleted chats, kept 30 days
@@ -779,7 +771,6 @@ export function startSettings(settings, {
   function refreshTab() {
     if (tab === 'usage') usageTab.refresh();
     else if (tab === 'data') {
-      dataTab.refresh();
       backupCard.refresh();
       trashCard.refresh();
       dataHealth.refresh();
@@ -893,8 +884,6 @@ export function startSettings(settings, {
         route: 'settings', run: go('developer', () => devTab.focusFolders()) },
       { id: 'settings:usage', label: 'Settings: usage', hint: 'Disk space, and tokens and time per model',
         route: 'settings', run: go('usage') },
-      { id: 'settings:import', label: 'Settings: import from LOCAL', hint: 'Copy chats, attached files and settings from LOCAL',
-        route: 'settings', run: go('data') },
       { id: 'app:log-folder', label: 'Open log folder', hint: 'Show Observatory’s log files in Explorer',
         icon: ['M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2h9A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5Z'],
         run: () => openFolder(api, logDir) },

@@ -1,7 +1,6 @@
 // Run: node --test "app/ui/tests/*.test.js"  (Node built-ins only)
-// S3: Settings › Data › "Back up and restore" and "Trash", the smart import's report and
-// progress (settings/backupfmt.js, settings/datafmt.js), and that the new modules follow the
-// page rules (text nodes only, no inline styles, no path ever sent for a backup or restore).
+// S3: Settings › Data › "Back up and restore" and "Trash" (settings/backupfmt.js), and that
+// those modules follow the page rules (text nodes only, no inline styles, no path ever sent for a backup or restore).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -10,7 +9,6 @@ import {
   countsText, backupDoneText, storeRows, chatChanges, restoreHeadline, restoreChangesAnything,
   pendingText, daysLeftText, trashDetail, restoreAllText, trashExplain, keptAside,
 } from '../js/settings/backupfmt.js';
-import { partSummary, partFiles, progressText, runNotes, hasWork, settingsSummary } from '../js/settings/datafmt.js';
 
 const dir = fileURLToPath(new URL('../js/', import.meta.url));
 const read = (f) => readFileSync(`${dir}${f}`, 'utf8');
@@ -92,60 +90,8 @@ test('trash items show the days left, what they hold and the retention', () => {
   assert.match(trashExplain(30), /never replaces a chat that is here now/);
 });
 
-const SMART = {
-  folder: 'D:\\LOCAL\\chats', found: true, error: null,
-  new: [{ file: 'a.json', title: 'A' }],
-  identical: [{ file: 'b.json', title: 'B', reason: 'Already here: the same messages' }],
-  appended: [{ file: 'c.json', title: 'C', messages: 2, into: 'c', copy: false }, { file: 'e.json', title: 'E', messages: 1, into: 'x', copy: true }],
-  copies: [{ file: 'd.json', title: 'D', as: 'D (from LOCAL)', id: null }],
-  damaged: [{ file: 'f.json', reason: 'not valid JSON' }],
-  ignored: ['notes.txt'],
-  imported: ['a.json', 'c.json', 'e.json', 'd.json'],
-  existing: ['b.json'],
-  notDone: 0,
-};
-
-test('the smart import lists new, identical, appended, copied and damaged chats', () => {
-  assert.equal(partSummary(SMART, 'chats'),
-    '1 new · 2 with newer messages · 1 separate copy · 1 already here · 1 damaged · 1 other item ignored');
-  assert.match(partSummary({ ...SMART, notDone: 3 }, 'chats'), / · 3 not imported$/);
-  const dry = partFiles(SMART, true);
-  assert.deepEqual(dry.map((f) => [f.file, f.status]), [
-    ['a.json', 'imported'], ['c.json', 'appended'], ['e.json', 'appended'], ['d.json', 'copy'], ['b.json', 'existing'], ['f.json', 'damaged'], ['notes.txt', 'ignored'],
-  ]);
-  assert.equal(dry[1].reason, 'The chat here is the start of LOCAL’s: 2 newer messages will be added');
-  assert.equal(dry[2].reason, 'Imported before as a separate copy: 1 newer message will be added');
-  assert.equal(dry[3].reason, 'The chat here went another way: will be imported as a separate chat, “D (from LOCAL)”');
-  assert.equal(dry[4].reason, 'Already here: the same messages: left alone');
-  const done = partFiles(SMART, false);
-  assert.equal(done[0].reason, 'New: copied as it is');
-  assert.equal(done[1].reason, 'The chat here is the start of LOCAL’s: 2 newer messages added');
-  // Uploads keep the plain shape, with the copies made for separate chats.
-  const up = { found: true, imported: ['u1'], existing: [], damaged: [], unsent: [], ignored: [], copies: [{ id: 'u1', as: 'u2' }] };
-  assert.equal(partSummary(up, 'uploads'), '1 file · 0 already here · 1 copy for separate chats');
-  assert.equal(hasWork({ totals: { imported: 0 } }), false);
-});
-
-test('progress and the notes after an import', () => {
-  assert.equal(progressText(null), 'Working…');
-  assert.equal(progressText({ phase: 'backup', done: 0, total: 1 }), 'Backing up your data first…');
-  assert.equal(progressText({ phase: 'chats', done: 3, total: 1200 }), 'Chats: 3 of 1,200');
-  assert.equal(progressText({ phase: 'uploads', done: 5, total: 9 }), 'Attached files: 5 of 9');
-  assert.equal(progressText({ phase: 'settings', done: 9, total: 9 }), 'Settings…');
-  assert.deepEqual(runNotes({ cancelled: false, backup: null, chats: {} }), []);
-  const notes = runNotes({ cancelled: true, backup: 'pre-import-20261209-143205', chats: { notDone: 2 } });
-  assert.equal(notes[0].kind, 'warn');
-  assert.match(notes[0].text, /cancelled\. Every chat imported so far is complete; 2 chats were not imported/);
-  assert.deepEqual(notes[1], { kind: 'info', text: 'Your data was backed up first, to pre-import-20261209-143205 in the automatic backups folder.' });
-  assert.equal(runNotes({ chats: { error: 'x.json: disk full' } })[0].kind, 'error');
-  // A cancelled run never reached the settings: the line says so, not "changed".
-  assert.equal(settingsSummary({ found: true, skipped: 'The import was cancelled before the settings.', changes: [{ action: 'import' }] }, false),
-    'The import was cancelled before the settings. Nothing in your settings changed.');
-  assert.match(read('settings/data.js'), /settingsRows\(st, dry \|\| Boolean\(st\.skipped\)\)/);
-});
-
 test('the S3 modules build no HTML from text and no inline styles', () => {
-  for (const f of ['settings/backup.js', 'settings/trash.js', 'settings/backupfmt.js', 'settings/data.js', 'settings/datafmt.js', 'chat/exportdialog.js']) {
+  for (const f of ['settings/backup.js', 'settings/trash.js', 'settings/backupfmt.js', 'settings/datafmt.js', 'chat/exportdialog.js']) {
     const src = read(f);
     for (const bad of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'createContextualFragment', "setAttribute('style'", '.style.']) {
       assert.equal(src.includes(bad), false, `${f} uses ${bad}`);
@@ -161,7 +107,6 @@ test('backup, restore and export never send a path: the core opens the folder di
   assert.match(store, /restoreStage: \(manifest\) => invoke\('restore_stage', \{ manifest \}\)/);
   assert.match(read('settings/backup.js'), /api\.restoreStage\(r\.manifestSha256\)/);
   assert.match(store, /trashEmpty: \(confirm\) => invoke\('trash_empty', \{ confirm \}\)/);
-  assert.match(store, /invoke\('import_run', \{ path, winner, onEvent: ch \}\)/);
   const api = read('chat/api.js');
   assert.match(api, /choose \? \{ choose: true \} : \{\}/);
   for (const f of ['settings/backup.js', 'settings/trash.js']) {
@@ -189,7 +134,7 @@ test('the preview bundle and mock know the new modules and commands', () => {
   assert.ok(at('settings/trash.js') < at('pages/settings.js'));
   const mock = readFileSync(fileURLToPath(new URL('../../preview/mock.js', import.meta.url)), 'utf8');
   for (const c of ['backup_status', 'backup_create', 'restore_check', 'restore_stage', 'restore_cancel', 'trash_list', 'trash_restore',
-    'trash_delete', 'trash_restore_all', 'trash_empty', 'import_cancel']) {
+    'trash_delete', 'trash_restore_all', 'trash_empty']) {
     assert.match(mock, new RegExp(`case '${c}'`), c);
   }
 });

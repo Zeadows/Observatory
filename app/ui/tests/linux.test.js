@@ -92,14 +92,6 @@ test('Settings on Linux: the ownership check is explained; no unsigned or stop-o
   assert.match(card, /belong to you or to the system \(root\)/);
 });
 
-test('LOCAL import offers a folder picker with no saved folder on Linux', () => {
-  const data = read('js/settings/data.js');
-  assert.match(data, /button\('Choose folder…'\)/);
-  assert.match(data, /await api\.importPickFolder\(\)/);
-  assert.match(data, /pathInput\.value = settings\?\.current\?\.localDataFolder \?\? ''/);
-  assert.doesNotMatch(data, /isLinux|importDefaultPath/);
-});
-
 test('updates on Linux: told a version exists, the releases page opens, nothing downloads', () => {
   const linux = { canInstall: false, releasesPage: 'https://github.com/Zeadows/Observatory-releases/releases/latest', current: '0.1.0' };
   const win = { canInstall: true, current: '0.1.0' };

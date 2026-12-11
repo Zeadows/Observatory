@@ -18,7 +18,7 @@ ORDER = ['js/diag.js', 'js/platform.js', 'js/dom.js', 'js/popover.js', 'js/fitdo
          'js/chat/estimatefmt.js', 'js/chat/compactfmt.js', 'js/chat/msgwindow.js', 'js/chat/versionfmt.js', 'js/chat/view.js', 'js/chat/attachfmt.js', 'js/chat/pdftext.js', 'js/chat/attachments.js', 'js/chat/permpicker.js', 'js/chat/devbar.js',
          'js/chat/preview-allowlist.js', 'js/chat/preview-sanitize.js', 'js/chat/preview.js', 'js/chat/sidefmt.js', 'js/chat/side.js',
          'js/chat/findfmt.js', 'js/chat/find.js', 'js/chat/exportfmt.js', 'js/settings/paths.js', 'js/chat/exportdialog.js', 'js/chat/fit.js', 'js/chat/fitpicker.js',
-         'js/settings/datafmt.js', 'js/settings/ui.js', 'js/settings/usage.js', 'js/settings/data.js', 'js/settings/migrate.js',
+         'js/settings/datafmt.js', 'js/settings/ui.js', 'js/settings/usage.js', 'js/settings/migrate.js',
          'js/chat/virtualfmt.js', 'js/chat/list.js', 'js/chat/models.js', 'js/chat/meter.js', 'js/chat/emptystate.js', 'js/chat/turns.js', 'js/chat/compact.js',
          'js/chat/composer.js', 'js/chat/replyactions.js', 'js/chat/commands.js',
          'js/pages/chat.js', 'js/settings/skillstab.js', 'js/settings/commandcard.js', 'js/settings/devtab.js',
