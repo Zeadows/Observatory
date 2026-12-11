@@ -67,7 +67,8 @@ rust-scale-generator never got a test or build result at all.
 - **The model malformed commands in ways the harness could repair:**
   - 12 commands repeated the program name in the arguments (`cargo` with `cargo test …`,
     `node` with `node run-tests.mjs`).
-  - Several used a working folder of `repoepo`.
+  - Several used a working folder of `repo
+epo`.
   - Some had `include-ignored` without its dashes.
   - One test run reached the 120-second command limit.
 
@@ -86,6 +87,32 @@ For 5e, a cheap harness fix:
 
 3. Repair the common command mistakes before asking: a repeated program name, a doubled
    project folder, a missing `--`. Say in the step record that the command was corrected.
+
+## Other anomalies found in the captures (added the same day)
+
+- **Coding runs use the model's general sampling settings.** Observatory sends no sampling
+  settings, so the model file's defaults apply: temperature 1.0 and presence penalty 1.5. The
+  Qwen3.5 model card recommends temperature 0.6 and presence penalty 0.0 for precise coding
+  in thinking mode. A presence penalty discourages repeating tokens, and code repeats names
+  all the time. Not yet measured. An open Ollama issue (#14493, filed against an older version)
+  says Ollama ignores penalties for Qwen3.5, which needs checking on the current version.
+- **Long tasks reach the edge of the context window.** 34 requests in 7 coding tasks went over
+  24k of the 32k-token window, the largest at 30,456. All 7 tasks failed. Nothing was cut off
+  this time (no reply stopped for length), but a longer task would overflow. Trimming old tool
+  output (5e) addresses this.
+- **Every turn starts with a 3-second embedding step.** Project retrieval embeds the files
+  with `nomic-embed-text` on the CPU and unloads it straight away, about 2.9 s per task. That is
+  intended (it keeps graphics memory for the chat model), but it is a fixed cost on every
+  first reply, and in the bench it hides inside "first token".
+- **The harness's own errors are labelled as untrusted data.** "Not found" and "old_text was not
+  found" reach the model wrapped as `Untrusted data (JSON string): …`. That label is meant
+  for file and web content. Whether it confuses the model is not measured.
+- **One test command ran into the 120-second limit** (python-two-bucket, twice), most likely an
+  endless loop in the model's code. Each one cost two minutes of the task.
+- **The unexplained connection:** the address is an Akamai CDN node. Rebuilding and testing the
+  same exercise eight times in a watched job showed no connection, but those runs finished
+  before the 2-second sampler fired, so this is not conclusive. The bench now records which
+  process owns a non-loopback connection, so the next run will say.
 
 ## Network
 
