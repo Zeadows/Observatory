@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fitCheck, gpuMemory, OLLAMA_CONTEXT } from '../js/chat/fit.js';
 import { modelFit } from '../js/setup/setupfmt.js';
-import { deleteMessage, libraryFit, measuredPlacement, quantNote, testDoneText, variantNotes } from '../js/pages/modelslibraryfmt.js';
+import { deleteMessage, libraryFit, measuredPlacement, quantNote, testDoneText, testedText, variantNotes } from '../js/pages/modelslibraryfmt.js';
 
 const GiB = 1024 ** 3;
 
@@ -59,4 +59,10 @@ test('the delete dialog says when the model is the default or loaded, and what r
   const def = deleteMessage({ isDefault: true, fallback: 'other:1b' });
   assert.match(def, /your default model\. New chats will use the first installed model, other:1b/);
   assert.match(deleteMessage({ isDefault: true, fallback: null }), /no other model is installed/);
+});
+
+test('the test date is plain visible text', () => {
+  assert.equal(testedText(new Date(2026, 11, 11, 14, 3).toISOString()), 'Tested 11 Dec 2026, 14:03');
+  assert.equal(testedText(null), '');
+  assert.equal(testedText('not a date'), '');
 });

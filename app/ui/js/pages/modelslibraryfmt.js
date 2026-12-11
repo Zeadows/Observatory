@@ -95,3 +95,10 @@ export function deleteMessage({ isDefault = false, loaded = false, fallback = nu
   }
   return lines.join(' ');
 }
+
+/** "Tested 11 Dec 2026, 14:03" for a saved test's time, or '' when it has none. */
+export function testedText(testedAt) {
+  const at = new Date(testedAt ?? NaN);
+  if (!testedAt || Number.isNaN(at.getTime())) return '';
+  return `Tested ${at.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}`;
+}

@@ -5,7 +5,7 @@ import { errorText } from '../chat/chatfmt.js';
 import { effectiveProfile, lookupLimit, toolOverrides } from '../settings/toolprofilefmt.js';
 import { generationSpeed } from '../genspeed.js';
 import { buildDiscover } from './modelsdiscover.js';
-import { deleteMessage, measuredPlacement, testDoneText, toolTestLabel } from './modelslibraryfmt.js';
+import { deleteMessage, measuredPlacement, testDoneText, testedText, toolTestLabel } from './modelslibraryfmt.js';
 
 const UNLOAD_MESSAGE = 'This frees the model’s memory. Ollama loads it again the next time an app uses it.';
 
@@ -289,8 +289,9 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
         ? `${measurement.tokensPerSecond.toFixed(1)} tokens/s in local test`
         : last ? `${last.tokensPerSec.toFixed(1)} tokens/s in your last reply`
           : measurement ? 'Generation speed unavailable' : 'Speed not measured';
-      setText(card.result, measurement ? `${measured} · ${measuredPlacement(measurement)} · ${toolTestLabel(measurement.tool)}` : measured);
-      card.result.title = measurement?.testedAt ? `Tested ${new Date(measurement.testedAt).toLocaleString()}` : '';
+      setText(card.result, measurement
+        ? [measured, measuredPlacement(measurement), toolTestLabel(measurement.tool), testedText(measurement.testedAt)].filter(Boolean).join(' · ')
+        : measured);
       const mine = test?.name === model.name;
       setText(card.testButton, mine ? 'Cancel test' : 'Test on this PC');
       card.testButton.setAttribute('aria-label', mine ? `Cancel test of ${model.name}` : `Test ${model.name} on this PC`);
@@ -395,6 +396,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
       await Promise.all([readNext(), readNext(), readNext()]);
     } catch (error) {
       reachable = null;
+      installedOrder = [];
       for (const card of cards.values()) card.node.remove();
       cards.clear();
       setText(inventoryStatus, `Could not read installed models. ${errorText(error)}`);
