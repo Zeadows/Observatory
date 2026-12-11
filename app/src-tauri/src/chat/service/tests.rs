@@ -1204,13 +1204,22 @@ fn a_reply_queued_during_game_mode_resolves_its_context_when_it_is_sent() {
         svc.game.set_test_status(crate::game_mode::Status::Ready);
         until_saved(&rx);
         let bodies = fake.chat_bodies();
-        assert_eq!(bodies[0]["options"]["num_ctx"].as_f64(), Some(expected as f64));
+        assert_eq!(
+            bodies[0]["options"]["num_ctx"].as_f64(),
+            Some(expected as f64)
+        );
         let chat = stored_chat(&svc, start["chat"]["id"].as_str().unwrap());
         let request = &chat["messages"][1]["request"];
         assert_eq!(request["contextLimit"].as_u64(), Some(expected));
         assert_eq!(request["estimate"]["effective"].as_u64(), Some(expected));
-        assert_eq!(request["options"]["num_ctx"].as_f64(), Some(expected as f64));
-        assert_eq!(chat["messages"][1]["stats"]["contextLimit"].as_u64(), Some(expected));
+        assert_eq!(
+            request["options"]["num_ctx"].as_f64(),
+            Some(expected as f64)
+        );
+        assert_eq!(
+            chat["messages"][1]["stats"]["contextLimit"].as_u64(),
+            Some(expected)
+        );
     }
 }
 

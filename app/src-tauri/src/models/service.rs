@@ -213,12 +213,13 @@ impl ModelLibrary {
             .with_timeout(Duration::from_secs(4))
             .list_models()
             .ok();
-        fit.startup(models.as_deref(), &settings);
+        if let Some(store) = &self.settings {
+            fit.startup(models.as_deref(), store);
+        }
     }
 
     fn fit_snapshot(&self, models: Option<&[ModelSummary]>) -> Option<Value> {
-        let settings = self.settings.as_ref()?.get().ok()?;
-        Some(self.fit.as_ref()?.snapshot(models, &settings))
+        self.fit.as_ref()?.snapshot(models, self.settings.as_ref()?)
     }
 
     pub(crate) fn save_fit(&self, change: Change) -> Result<(), String> {

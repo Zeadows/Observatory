@@ -100,12 +100,9 @@ pub fn build(
         let output = crate::applog::global().map(|l| l.dir().join(OUTPUT_FILE));
         Launch::Find(Box::new(move || {
             detect::find_ollama(&find_env).map(|f| {
-                let fit = fit_settings
-                    .get()
-                    .is_ok_and(|s| crate::models::fit::pc_enabled(&s));
                 LaunchSpec::ollama_serve(f.exe)
                     .with_output(output.clone())
-                    .with_pc_fit(fit)
+                    .with_pc_fit(crate::models::fit::pc_enabled(&fit_settings))
             })
         }))
     };
