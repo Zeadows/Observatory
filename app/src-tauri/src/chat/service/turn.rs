@@ -1768,9 +1768,8 @@ impl ChatService {
                 sink(json!({ "type": "text_delta", "text": "\n\n" }));
             }
         }
-        let test_status = (run.setup.edits
-            && (last_change > 0 || requested_test.is_some() || agent::attempted_test(&lookups)))
-        .then(|| agent::test_status(&lookups, &changed_projects));
+        let test_status = (run.setup.edits && (last_change > 0 || agent::attempted_test(&lookups)))
+            .then(|| agent::test_status(&lookups, &changed_projects));
         let out_of_steps = calls_used >= max_calls || checks.stopped == Some(StopReason::Budget);
         let status_line = match test_status {
             Some(agent::TestStatus::NotVerified) if last_change == 0 => {
@@ -1890,8 +1889,9 @@ impl ChatService {
                 "stop": if stopped { "stopped" } else if error.is_some() { "failed" }
                     else if final_reason == FinishReason::MaxTokens { "maxTokens" }
                     else if out_of_steps { "outOfSteps" }
+                    else if let Some(reason) = checks.stopped { reason.id() }
                     else if let Some(status) = test_status { status.id() }
-                    else { checks.stopped.map_or("completed", StopReason::id) },
+                    else { "completed" },
                 "planReady": finished_plan, "plan": if finished_plan { Some(js_slice(&content, 6000)) } else { planning },
                 "verification": verification, "provenance": provenance,
             });

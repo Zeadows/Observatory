@@ -154,7 +154,11 @@ enum Suite {
 }
 
 fn test_form(program: &str, args: &[&str]) -> Option<(Suite, bool)> {
-    let program = program.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    // Bare program names only: a path such as `./pytest` could be a script the model wrote.
+    if program.contains(['/', '\\']) {
+        return None;
+    }
+    let program = program.to_ascii_lowercase();
     let program = program.trim_end_matches(".exe").trim_end_matches(".cmd");
     let all = |args: &[&str], allowed: &[&str]| args.iter().all(|arg| allowed.contains(arg));
     Some(match (program, args) {
@@ -226,6 +230,10 @@ fn command_form(command: &Value) -> Option<(Suite, bool)> {
 }
 
 fn skipped_tests(command: &Value) -> bool {
+    // Cut output can hide a "3 ignored" line, so a truncated run never counts as full.
+    if command["truncated"] == true || command["details"]["truncated"] == true {
+        return true;
+    }
     ["stdout", "stderr"]
         .iter()
         .filter_map(|key| command[*key].as_str())
@@ -261,7 +269,7 @@ impl TestStatus {
     pub(super) fn id(self) -> &'static str {
         match self {
             Self::Verified => "verified",
-            Self::Failed => "failed",
+            Self::Failed => "testsFailed",
             Self::Partial => "partial",
             Self::NotVerified => "notVerified",
         }
@@ -477,6 +485,22 @@ mod tests {
             assert_eq!(test_status(&steps, &projects), status);
             assert_eq!(test_passes(&steps, &requested), count);
         }
+    }
+
+    #[test]
+    fn cut_output_and_program_paths_never_verify() {
+        let root = TempDir::in_workspace();
+        let projects = [root.0.to_str().unwrap().to_owned()].into_iter().collect();
+        let cut = JsonValue::from(json!({
+            "command": {"program": "cargo", "args": ["test", "--offline"], "cwd": root.0,
+                        "launched": true, "exitCode": 0, "stdout": "test result: ok.",
+                        "truncated": true}
+        }));
+        assert_eq!(test_status(&[cut], &projects), TestStatus::Partial);
+        // A path such as `./pytest` may be a script the model wrote: not a test run at all.
+        let script = test_step("./pytest", &[], 0, &root.0, "1 passed");
+        assert!(!attempted_test(std::slice::from_ref(&script)));
+        assert_ne!(test_status(&[script], &projects), TestStatus::Verified);
     }
 
     #[test]

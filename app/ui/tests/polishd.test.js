@@ -21,7 +21,7 @@ test('saved host evidence takes precedence over older check attempts', () => {
   const lookups = [{ command: { program: 'cargo', args: ['test'], launched: true, exitCode: 1 } }];
   assert.equal(unverifiedText({ agent: { testStatus: 'verified' }, lookups }), '');
   for (const [testStatus, statusLine] of [
-    ['failed', 'Not verified: the latest test run failed or did not finish.'],
+    ['testsFailed', 'Not verified: the latest test run failed or did not finish.'],
     ['partial', 'Partially verified: the tests that ran passed, but the full suite did not run.'],
     ['notVerified', 'Not verified: no tests ran after the last change.'],
   ]) {

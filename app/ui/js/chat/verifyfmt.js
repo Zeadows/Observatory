@@ -39,6 +39,16 @@ export function checkName(command) {
   return line.length > 60 ? `${line.slice(0, 57)}…` : line;
 }
 
+/** A test-suite run (not a build or a lint): cargo test, pytest, node --test, npm test and the like. */
+function isTestRun(command) {
+  const { program, args } = words(command);
+  const p = String(program).toLowerCase().replace(/\.(exe|cmd)$/, '');
+  return (p === 'cargo' && args[0] === 'test') || p === 'pytest'
+    || (p === 'python' && args[0] === '-m' && ['pytest', 'unittest'].includes(args[1]))
+    || (p === 'node' && (args.includes('--test') || /test/i.test(String(args[0] ?? ''))))
+    || (['npm', 'pnpm', 'yarn'].includes(p) && args[0] === 'test') || (p === 'go' && args[0] === 'test');
+}
+
 function outcome(step) {
   const command = step.command;
   if (!command?.launched) return 'didn’t run';
@@ -52,13 +62,16 @@ function outcome(step) {
  */
 export function unverifiedText(msg) {
   if (typeof msg?.agent?.statusLine === 'string') return msg.agent.statusLine;
-  if (msg?.agent?.testStatus === 'verified') return '';
+  // The host verified the latest full test run after the last change, so earlier test attempts
+  // no longer count; builds and other checks still do.
+  const testsVerified = msg?.agent?.testStatus === 'verified';
   const records = Array.isArray(msg?.agent?.verification) ? msg.agent.verification : [];
   const scheduled = new Set(records.filter((r) => r?.kind !== 'review').map((r) => r?.lookupId).filter(Boolean));
   const checks = new Map(); // command line and folder → { name, state }
   for (const step of Array.isArray(msg?.lookups) ? msg.lookups : []) {
     const command = step?.command;
     if (!command || !(scheduled.has(step.id) || isCheckCommand(command))) continue;
+    if (testsVerified && isTestRun(command)) continue;
     const cwd = String(command.cwd ?? '');
     const state = outcome(step);
     const { program, args } = words(command);
