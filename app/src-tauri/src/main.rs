@@ -445,6 +445,7 @@ fn main() {
                         starter.start();
                     });
                 }
+                let model_claims = local_ai.claims();
                 app.manage(local_ai::bridge::LocalAiState::new(local_ai));
                 if let Some(paths) = &started_up.paths {
                     let chat = services.chat.service();
@@ -455,6 +456,7 @@ fn main() {
                             paths.model_tests.clone(),
                         )
                         .with_settings(Arc::clone(&services.settings))
+                        .with_claims(model_claims)
                         .with_reply_check(Box::new(move || chat.any_busy() || side.is_busy())),
                     ));
                 }

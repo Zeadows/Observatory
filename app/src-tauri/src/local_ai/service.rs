@@ -22,6 +22,7 @@ use super::install::{Installer, Outcome};
 use super::names;
 use super::supervisor::{Status, Supervisor};
 use crate::applog;
+use crate::models::service::{ClaimKind, ModelClaims};
 use observatory_chats::SettingsStore;
 use observatory_ollama::{CancelToken, OllamaClient, PullConfig, PullOutcome, PullTally};
 use serde_json::{Value, json};
@@ -41,6 +42,8 @@ pub struct LocalAiService {
     settings: Arc<SettingsStore>,
     env: Env,
     pull: Mutex<Option<(String, CancelToken)>>,
+    /// Shared with the Models page's delete, so a model is never deleted while it downloads.
+    claims: Arc<ModelClaims>,
     pull_config: PullConfig,
     /// S8b: the one-click install; `None` in the self-tests (no button is shown then).
     installer: Option<Installer>,
@@ -82,9 +85,15 @@ impl LocalAiService {
             settings,
             env,
             pull: Mutex::new(None),
+            claims: Arc::default(),
             pull_config: PullConfig::default(),
             installer: None,
         }
+    }
+
+    /// The download and delete claims, for the model library (`ModelLibrary::with_claims`).
+    pub fn claims(&self) -> Arc<ModelClaims> {
+        Arc::clone(&self.claims)
     }
 
     /// S8b: offers the one-click Ollama install.
@@ -214,6 +223,8 @@ impl LocalAiService {
         let mut too_big: Option<String> = None;
         let mut checked_total = 0u64;
         let cancel = CancelToken::new();
+        // Held to the end of the download: the model can't be deleted meanwhile.
+        let _claim = self.claims.claim(&name, ClaimKind::Download)?;
         {
             let mut slot = self.pull.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some((running, _)) = slot.as_ref() {

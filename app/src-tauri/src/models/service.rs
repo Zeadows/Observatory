@@ -77,11 +77,81 @@ impl StoreError {
     }
 }
 
+/// What holds the library's one operation slot.
+enum Operation {
+    Test(CancelToken),
+    Delete,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimKind {
+    Download,
+    Delete,
+}
+
+/// The models with a download or a delete in progress, shared by the download (local_ai) and
+/// the library's delete, so neither starts on a model while the other is at work on it.
+#[derive(Default)]
+pub struct ModelClaims(Mutex<BTreeMap<String, ClaimKind>>);
+
+/// Held while the download or delete runs; dropping it releases the model.
+pub struct Claim {
+    claims: Arc<ModelClaims>,
+    key: String,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.claims
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.key);
+    }
+}
+
+impl ModelClaims {
+    /// Claims `name` for `kind`, or says in plain words what is already happening to it.
+    pub fn claim(self: &Arc<Self>, name: &str, kind: ClaimKind) -> Result<Claim, String> {
+        let key = claim_key(name);
+        let mut claims = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(running) = claims.get(&key) {
+            return Err(match running {
+                ClaimKind::Download => format!(
+                    "{name} is downloading. Wait for the download to finish or cancel it, then try again."
+                ),
+                ClaimKind::Delete => {
+                    format!("{name} is being deleted. Try again when that finishes.")
+                }
+            });
+        }
+        claims.insert(key.clone(), kind);
+        Ok(Claim {
+            claims: Arc::clone(self),
+            key,
+        })
+    }
+}
+
+/// One spelling per model: Ollama's names ignore case, and a name without a tag is `:latest`.
+fn claim_key(name: &str) -> String {
+    let lower = name.trim().to_ascii_lowercase();
+    let last = lower.rsplit('/').next().unwrap_or(&lower);
+    if last.contains(':') {
+        lower
+    } else {
+        format!("{lower}:latest")
+    }
+}
+
 pub struct ModelLibrary {
     client: OllamaClient,
     test_file: PathBuf,
-    // Delete and test use the same slot, so a model cannot be removed during its test.
-    operation: Mutex<Option<CancelToken>>,
+    // Delete and test use the same slot, so a model cannot be removed during its test. The
+    // lock itself is held only to look at or change the slot, never during a request to Ollama.
+    operation: Mutex<Option<Operation>>,
+    /// Shared with downloads (local_ai), so a model is never deleted while it downloads.
+    claims: Arc<ModelClaims>,
     /// The saved per-model options, so the test uses the owner's context for that model.
     settings: Option<Arc<SettingsStore>>,
     replies_running: ReplyCheck,
@@ -93,9 +163,16 @@ impl ModelLibrary {
             client,
             test_file,
             operation: Mutex::new(None),
+            claims: Arc::default(),
             settings: None,
             replies_running: Box::new(|| false),
         }
+    }
+
+    /// Shares the download claims (`LocalAiService::claims`).
+    pub fn with_claims(mut self, claims: Arc<ModelClaims>) -> Self {
+        self.claims = claims;
+        self
     }
 
     pub fn with_settings(mut self, settings: Arc<SettingsStore>) -> Self {
@@ -236,17 +313,35 @@ impl ModelLibrary {
     }
 
     pub fn delete(&self, name: &str) -> Result<(), String> {
-        let slot = self
+        check_model_name(name)?;
+        // Held to the end: a download of this model can't start until the delete is done.
+        let _claim = self.claims.claim(name, ClaimKind::Delete)?;
+        {
+            let mut slot = self
+                .operation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match slot.as_ref() {
+                Some(Operation::Test(_)) => {
+                    return Err(
+                        "A model test is running. Wait for it to finish or cancel it first."
+                            .into(),
+                    );
+                }
+                Some(Operation::Delete) => {
+                    return Err("A model is being deleted. Wait for it to finish.".into());
+                }
+                None => *slot = Some(Operation::Delete),
+            }
+        }
+        let result = self
+            .installed_model(name)
+            .and_then(|_| self.client.delete_model(name).map_err(|e| e.message));
+        *self
             .operation
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if slot.is_some() {
-            return Err(
-                "A model test is running. Wait for it to finish or cancel it first.".into(),
-            );
-        }
-        self.installed_model(name)?;
-        self.client.delete_model(name).map_err(|e| e.message)
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        result
     }
 
     pub fn cancel_test(&self) -> bool {
@@ -254,10 +349,13 @@ impl ModelLibrary {
             .operation
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(cancel) = slot.as_ref() {
-            cancel.cancel();
+        match slot.as_ref() {
+            Some(Operation::Test(cancel)) => {
+                cancel.cancel();
+                true
+            }
+            _ => false,
         }
-        slot.is_some()
     }
 
     pub fn test(&self, name: &str, started: impl FnOnce()) -> Result<Value, String> {
@@ -270,10 +368,15 @@ impl ModelLibrary {
                 .operation
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if slot.is_some() {
-                return Err("A model test is already running.".into());
+            match slot.as_ref() {
+                Some(Operation::Test(_)) => {
+                    return Err("A model test is already running.".into());
+                }
+                Some(Operation::Delete) => {
+                    return Err("A model is being deleted. Test again when it finishes.".into());
+                }
+                None => *slot = Some(Operation::Test(cancel.clone())),
             }
-            *slot = Some(cancel.clone());
         }
         started();
         // A model the test loaded is unloaded again, so the test leaves memory as it found it.
@@ -783,6 +886,66 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn delete_is_refused_while_that_model_downloads_and_a_download_while_it_is_deleted() {
+        let dir = TempDir::new();
+        let fake = quick_fake();
+        let claims = Arc::new(ModelClaims::default());
+        let library = prepare(&fake, &dir).with_claims(Arc::clone(&claims));
+        // The pull names the model without its tag; Ollama lists it as `:latest`.
+        let download = claims.claim("Other", ClaimKind::Download).unwrap();
+        let refused = library.delete("other:latest").unwrap_err();
+        assert!(refused.contains("is downloading"), "{refused}");
+        // Claims are per model: another tag of the same name is a different model.
+        assert!(claims.claim("other:1b", ClaimKind::Download).is_ok());
+        drop(download);
+        let deleting = claims.claim(NAME, ClaimKind::Delete).unwrap();
+        let refused = claims.claim(NAME, ClaimKind::Download).err().unwrap();
+        assert!(refused.contains("being deleted"), "{refused}");
+        drop(deleting);
+        assert!(claims.claim(NAME, ClaimKind::Download).is_ok());
+        assert!(
+            !fake
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(path, _)| path == "/api/delete")
+        );
+    }
+
+    #[test]
+    fn a_slow_delete_does_not_hold_the_lock_but_still_blocks_a_test() {
+        let dir = TempDir::new();
+        let (notify, started) = mpsc::channel();
+        let (finish, hold) = mpsc::channel::<()>();
+        let hold = Mutex::new(hold);
+        let fake = FakeOllama::start(move |req, socket| match req.path.as_str() {
+            "/api/tags" => json_reply(socket, 200, &tags(DIGEST)),
+            "/api/delete" => {
+                notify.send(()).unwrap();
+                let _ = hold.lock().unwrap().recv_timeout(Duration::from_secs(20));
+                json_reply(socket, 200, &json!({}));
+            }
+            _ => panic!("unexpected fake Ollama path: {}", req.path),
+        });
+        let library = Arc::new(prepare(&fake, &dir));
+        let deleting = Arc::clone(&library);
+        let worker = std::thread::spawn(move || deleting.delete(NAME));
+        started.recv_timeout(Duration::from_secs(10)).unwrap();
+        // The slot is taken but its lock is free: these answer at once, not after the delete.
+        let asked = Instant::now();
+        assert!(!library.cancel_test());
+        let refused = library.test(NAME, || {}).unwrap_err();
+        assert!(refused.contains("being deleted"), "{refused}");
+        let again = library.delete(NAME).unwrap_err();
+        assert!(again.contains("being deleted"), "{again}");
+        assert!(asked.elapsed() < Duration::from_secs(10));
+        finish.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+        assert!(library.operation.lock().unwrap().is_none());
     }
 
     #[test]
