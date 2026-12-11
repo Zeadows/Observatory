@@ -1,4 +1,4 @@
-use crate::chat::service::check_model_name;
+use crate::chat::service::{check_model_name, graded_thinking};
 use observatory_chats::{now_iso, write_atomic};
 use observatory_ollama::{
     CancelToken, ChatRequestInput, ErrorKind, HistoryMessage, ModelSummary, OllamaClient,
@@ -239,6 +239,9 @@ impl ModelLibrary {
                 ..Default::default()
             });
             request["keep_alive"] = json!("2m");
+            if details.thinking && graded_thinking(&details) {
+                request["think"] = json!("low");
+            }
             request
         };
         let (_, speed) = client
@@ -358,7 +361,14 @@ mod tests {
         let digest = Arc::clone(&current_digest);
         let fake = FakeOllama::start(move |req, socket| match req.path.as_str() {
             "/api/tags" => json_reply(socket, 200, &tags(&digest.lock().unwrap())),
-            "/api/show" => json_reply(socket, 200, &json!({"capabilities":["tools","thinking"]})),
+            "/api/show" => json_reply(
+                socket,
+                200,
+                &json!({
+                    "capabilities":["tools","thinking"],
+                    "thinking_levels":["low","medium","high"]
+                }),
+            ),
             "/api/ps" => json_reply(
                 socket,
                 200,
@@ -388,7 +398,7 @@ mod tests {
         let bodies = fake.chat_bodies();
         assert_eq!(bodies.len(), 2);
         assert_eq!(bodies[0]["stream"], false);
-        assert_eq!(bodies[0]["think"], false);
+        assert_eq!(bodies[0]["think"], "low");
         assert_eq!(bodies[1]["tools"][0]["function"]["name"], "record_colour");
         let reloaded = prepare(&fake, &dir);
         assert_eq!(reloaded.read_tests().unwrap().version, 1);

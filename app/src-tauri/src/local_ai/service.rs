@@ -200,7 +200,7 @@ impl LocalAiService {
             .and_then(|f| detect::free_bytes(&f.path));
         if require_disk_check {
             if free.is_none() {
-                return Err("Could not check free space on the Ollama models drive. Check the folder in Settings › Usage.".into());
+                return Err("Could not check free space on the Ollama models drive. Check that Ollama's models folder is on a local drive and try again.".into());
             }
             if expected_bytes.is_none_or(|size| size == 0) {
                 return Err("The download size is unknown. Choose another model or tag.".into());
