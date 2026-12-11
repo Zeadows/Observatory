@@ -47,6 +47,10 @@ where it came from. Move an item out when a stage takes it on; delete it when it
 - **Faster replies (after H6, 2026-12-11):** speculative decoding with a small draft model (e.g. a 0.8B of the same
   family) or a model's own MTP files, often 1.5–2.5x faster with the same output. Ollama's support is limited, so
   this likely means an optional llama.cpp (`llama-server`, MIT) backend beside Ollama. Measure on the bench first.
+  - **Build it generally:** support any local engine that speaks the OpenAI API, so other engines come for free.
+  - **Low priority: Basalt** (jesdga95/basalt, MIT, about 5.8k stars, since October 2026). A fast engine for
+    mixture-of-experts models, but NVIDIA Blackwell only (RTX 50-series, DGX Spark), so not the owner's card.
+    Revisit if Blackwell users appear.
 - **Fewer broken tool calls (with H6):** check each tool call against its schema and, when it fails, give the model
   one shown repair try with the exact error. Small models gain the most.
 - **Workflows tab (owner-approved, after H4 and sub-agents):** build and save big multi-step agent
