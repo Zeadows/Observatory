@@ -315,4 +315,7 @@ test('the strip and the pop-out are styled for both themes, contrast themes and 
   assert.doesNotMatch(css.slice(css.indexOf('S10: the Monitor strip')), /animation|transition/, 'nothing moves');
   // S12a: the pop-out shows neither the sidebar nor the main window's top bar and buttons.
   assert.match(css, /html\[data-view="monitor"\] \.sidebar, html\[data-view="monitor"\] \.titlebar/);
+  // 0.5.1: the pop-out's grid has one area, so the hidden sidebar's column can't push the
+  // Monitor off to the right (in either sidebar position).
+  assert.match(css, /:root\[data-view="monitor"\]\[data-sidebar-side\] \.shell[^{]*\{[^}]*grid-template-areas: "main"/);
 });

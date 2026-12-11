@@ -394,7 +394,12 @@
 .set-inline-switch, .popout-ontop { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--t-sm); color: var(--text-2); cursor: pointer; white-space: nowrap; }
 
 /* ---- S10: the pop-out Monitor (js/popout.js): the same page, Monitor only, compact ---------- */
-html[data-view="monitor"] .shell { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr); }
+/* One area only: the main window's grid names a sidebar column and a top-bar row, and a hidden
+   sidebar still keeps its column, which pushed the Monitor off to the right. The second selector
+   outranks the "sidebar on the right" layout and the folded or overlay widths. */
+html[data-view="monitor"] .shell, :root[data-view="monitor"][data-sidebar-side] .shell,
+html[data-view="monitor"] .shell[data-sidebar] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "main"; }
 /* S12a: the sidebar and the top bar (with the main window's buttons) are the main window's. */
 html[data-view="monitor"] .sidebar, html[data-view="monitor"] .titlebar, html[data-view="monitor"] .setup-notice,
 html[data-view="monitor"] .page:not([data-page="monitor"]), html[data-view="monitor"] .monitor-popout-btn,
