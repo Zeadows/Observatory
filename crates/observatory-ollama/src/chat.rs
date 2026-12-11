@@ -375,6 +375,8 @@ pub const MAX_TIMEOUT_RETRIES: u32 = 1;
 /// The result of a turn, matching its `TurnFinished` event.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TurnOutcome {
+    /// One-based attempts whose body the transport accepted for sending.
+    pub sent_attempts: Vec<u32>,
     /// Whether a model request was attempted, including connection failures.
     pub attempted: bool,
     pub reason: FinishReason,
@@ -475,6 +477,22 @@ impl OllamaClient {
         request: &Value,
         cancel: &CancelToken,
         config: &StreamConfig,
+        on_event: impl FnMut(ChatEvent),
+    ) -> TurnOutcome {
+        self.stream_chat_attempts(
+            cancel,
+            config,
+            || serde_json::to_vec(request).expect("JSON values always serialise"),
+            on_event,
+        )
+    }
+
+    /// Prepares a fresh wire body after any retry delay, immediately before opening the request.
+    pub fn stream_chat_attempts(
+        &self,
+        cancel: &CancelToken,
+        config: &StreamConfig,
+        mut body_for_attempt: impl FnMut() -> Vec<u8>,
         mut on_event: impl FnMut(ChatEvent),
     ) -> TurnOutcome {
         on_event(ChatEvent::TurnStarted);
@@ -482,14 +500,16 @@ impl OllamaClient {
         let mut stats = TurnStats::default();
         let mut retries = Vec::new();
         let mut attempted = false;
+        let mut sent_attempts = Vec::new();
         let result = self.run_turn(
-            request,
+            &mut body_for_attempt,
             cancel,
             config,
             started,
             &mut stats,
             &mut retries,
             &mut attempted,
+            &mut sent_attempts,
             &mut on_event,
         );
         let (reason, error) = match result {
@@ -511,6 +531,7 @@ impl OllamaClient {
             stats: stats.clone(),
         });
         TurnOutcome {
+            sent_attempts,
             attempted,
             reason,
             stats,
@@ -527,6 +548,7 @@ impl OllamaClient {
         cancel: &CancelToken,
         config: &StreamConfig,
         attempted: &mut bool,
+        sent: &mut bool,
     ) -> Result<Conn> {
         let connection = self.connect(
             "POST",
@@ -539,6 +561,7 @@ impl OllamaClient {
             *attempted = true;
         }
         let mut conn = connection?;
+        *sent = true;
         let head = conn.read_head()?;
         if (200..300).contains(&head.status) {
             return Ok(conn);
@@ -552,23 +575,32 @@ impl OllamaClient {
     #[allow(clippy::too_many_arguments)] // private; its one caller owns every piece
     fn run_turn(
         &self,
-        request: &Value,
+        body_for_attempt: &mut impl FnMut() -> Vec<u8>,
         cancel: &CancelToken,
         config: &StreamConfig,
         started: Instant,
         stats: &mut TurnStats,
         retries: &mut Vec<RetryRecord>,
         attempted: &mut bool,
+        sent_attempts: &mut Vec<u32>,
         on_event: &mut impl FnMut(ChatEvent),
     ) -> Result<FinishReason> {
-        let body = serde_json::to_vec(request).expect("JSON values always serialise");
         let max_attempts = config.retry.max_attempts.clamp(1, MAX_ATTEMPTS);
         let mut attempt = 1;
         let mut timeout_retries = 0;
         // Only this loop retries, and it ends before the first streamed byte is read, so no
         // content or tool call can ever be received twice (D16).
         let mut conn = loop {
-            let error = match self.open_stream(&body, cancel, config, attempted) {
+            if cancel.is_cancelled() {
+                return Err(OllamaError::cancelled());
+            }
+            let body = body_for_attempt();
+            let mut sent = false;
+            let opened = self.open_stream(&body, cancel, config, attempted, &mut sent);
+            if sent {
+                sent_attempts.push(attempt);
+            }
+            let error = match opened {
                 Ok(conn) => break conn,
                 Err(e) => e,
             };

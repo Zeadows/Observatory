@@ -387,6 +387,7 @@ impl SideChatService {
         let inference = self.game.get().map(|game| game.inference());
         let outcome = if self.game_active() {
             TurnOutcome {
+                sent_attempts: Vec::new(),
                 attempted: false,
                 reason: FinishReason::Failed,
                 stats: Default::default(),
