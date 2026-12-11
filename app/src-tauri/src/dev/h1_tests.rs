@@ -127,6 +127,136 @@ fn workspace_context_and_tool_definitions_stay_byte_identical_across_steps_and_t
     );
 }
 
+fn sent_workspace_context(body: &Value) -> bool {
+    body["messages"].as_array().unwrap().iter().any(|m| {
+        m["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("Workspace context"))
+    })
+}
+
+/// H5: with "Ask before each lookup" on, nothing is read from the workspace before the owner
+/// answers, so no workspace context is sent.
+#[test]
+fn workspace_context_is_skipped_when_lookups_ask_first() {
+    let p = project();
+    let fake = asking_model();
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    let (rx, chat) = start_asking(&svc, &p);
+    let asked = until_asked(&rx);
+    assert_eq!(
+        svc.answer_lookup(&chat, asked["id"].as_str().unwrap(), false),
+        Ok(true)
+    );
+    let saved = until_saved(&rx);
+    let bodies = fake.chat_bodies();
+    assert!(!bodies.is_empty());
+    assert!(bodies[0].get("tools").is_some(), "Developer mode is on");
+    assert!(bodies.iter().all(|body| !sent_workspace_context(body)));
+    assert!(
+        saved.last().unwrap()["message"]["request"]
+            .get("workspaceContext")
+            .is_none()
+    );
+}
+
+/// H5: workspace text never goes to Ollama on another computer.
+#[test]
+fn workspace_context_is_skipped_for_a_remote_destination() {
+    let p = project();
+    let local = FakeOllama::start(|_, stream| {
+        json_reply(stream, 500, &json!({"error": "unexpected local request"}));
+    });
+    let remote = FakeOllama::start(|req, s| match req.path.as_str() {
+        "/api/tags" => json_reply(s, 200, &json!({"models": [{"name": "qwen3:8b"}]})),
+        "/api/show" => json_reply(s, 200, &show_reply_with(TOOL_CAPS)),
+        "/api/chat" => stream_lines(
+            s,
+            &[json!({"message": {"role": "assistant", "content": "Done."}})],
+        ),
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    });
+    let data = TempDir::new();
+    let svc = chat_service(&local, &data);
+    developer_mode(&svc, &p, 10);
+    let origin = format!("http://{}", remote.addr);
+    svc.settings_store()
+        .update(|settings| {
+            settings.set(
+                crate::remote_ollama::KEY,
+                JsonValue::from(json!({"address": origin, "only": true})),
+            );
+        })
+        .unwrap();
+    let listed = svc.models();
+    let model = listed.models[0].name.clone();
+    let (tx, rx) = mpsc::channel();
+    svc.send(
+        None,
+        "What is the magic number?",
+        &model,
+        Box::new(move |v| {
+            let _ = tx.send(v);
+        }),
+    )
+    .unwrap();
+    let saved = until_saved(&rx);
+    let bodies = remote.chat_bodies();
+    assert!(!bodies.is_empty());
+    assert!(bodies[0].get("tools").is_some(), "Developer mode is on");
+    assert!(bodies.iter().all(|body| !sent_workspace_context(body)));
+    let request = &saved.last().unwrap()["message"]["request"];
+    assert_eq!(request["destination"], origin);
+    assert!(request.get("workspaceContext").is_none());
+    assert!(local.requests.lock().unwrap().is_empty());
+}
+
+/// H5: when the read grant is revoked mid-reply, later requests leave the context out and
+/// the round says so.
+#[test]
+fn workspace_context_is_removed_after_a_read_grant_is_revoked() {
+    let p = project();
+    let store: Arc<std::sync::OnceLock<(Arc<observatory_chats::SettingsStore>, String)>> =
+        Arc::default();
+    let revoke = Arc::clone(&store);
+    let n = AtomicUsize::new(0);
+    let fake = FakeOllama::start(move |req, s| match req.path.as_str() {
+        "/api/show" => json_reply(s, 200, &show_reply_with(TOOL_CAPS)),
+        "/api/chat" => {
+            if n.fetch_add(1, Ordering::SeqCst) == 0 {
+                // The owner removes the folder while the first request is answered.
+                let (settings, folder) = revoke.get().unwrap();
+                folder_remove(settings, &json!({ "path": folder })).unwrap();
+                stream_lines(
+                    s,
+                    &[tool_call_line("read_file", json!({"path": "README.md"}))],
+                );
+            } else {
+                stream_lines(
+                    s,
+                    &[json!({"message": {"role": "assistant", "content": "Done."}})],
+                );
+            }
+        }
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    });
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    store
+        .set((svc.settings_store(), text(&p.proj)))
+        .unwrap_or_else(|_| unreachable!());
+    let events = send(&svc, "Look up the README.");
+    let bodies = fake.chat_bodies();
+    assert_eq!(bodies.len(), 2);
+    assert!(sent_workspace_context(&bodies[0]));
+    assert!(!sent_workspace_context(&bodies[1]));
+    let rounds = &events.last().unwrap()["message"]["request"]["rounds"];
+    assert_eq!(rounds[1]["workspaceContextRemoved"], true);
+    assert_eq!(rounds[1]["stablePrefix"], false);
+}
+
 #[test]
 fn fast_code_checks_follow_effort_and_require_manual_approval() {
     for (effort, expected_rounds) in [("low", None), ("medium", Some(2)), ("high", Some(1))] {
