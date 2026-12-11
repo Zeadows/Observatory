@@ -757,7 +757,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     release: has('updready') || has('updavail') ? RELEASE : null,
     received: 0, total: null, reason: null, checkedAt: has('updready') || has('updavail') ? new Date().toISOString() : null,
   };
-  const updateStatus = () => ({ ...update, mode: settings.updates.mode, disclosed: settings.updates.disclosed, current: '0.5.0', host: 'github.com' });
+  const updateStatus = () => ({ ...update, mode: settings.updates.mode, disclosed: settings.updates.disclosed, current: '0.5.1', host: 'github.com' });
   let updateCancel = null;
 
   // S8a: the Local AI state the mock reports (flags 'aioff', 'ainone', 'aiout', 'aifail').

@@ -2463,7 +2463,7 @@ dependencies = [
 
 [[package]]
 name = "observatory-app"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "gtk",
  "libc",
@@ -2486,7 +2486,7 @@ dependencies = [
 
 [[package]]
 name = "observatory-chats"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2494,7 +2494,7 @@ dependencies = [
 
 [[package]]
 name = "observatory-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "libc",
  "sysinfo",
@@ -2503,7 +2503,7 @@ dependencies = [
 
 [[package]]
 name = "observatory-ollama"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "serde",
  "serde_json",
