@@ -167,20 +167,24 @@ or every edit failed), `tests-failed` (it edited, the tests still fail), `gave-u
 without trying), `wrong-tool` (looked things up, answer wrong), else `unknown`. The report
 counts them per harness and model.
 
-A single run differs from the next by a task or two by chance, so the report and `compare.py`
-mark gaps of 2 tasks or fewer as **within noise**. Use `--repeat N` when a difference matters.
+The headline **pass^k** is the share of tasks that pass all k repetitions. Pass^k and
+each repetition's pass rate have Wilson 95% intervals using tasks as the unit. A
+missing repetition makes pass^k unavailable. Efficiency includes failed attempts
+in the token and time denominators. The report also breaks down classified tool
+errors by kind, excluding permission denials.
 
 ### Compare two runs
 
 ```
 python -I bench/compare.py <results>/<run A> <results>/<run B>
+python -I bench/compare.py <results>/<interleaved run>
 ```
 
-prints the pass rate, format errors, time and tokens of each harness, model and suite in A and
-B (small changes marked "within noise"), a tool-use table (H1: unknown-tool calls, read-only
-tasks answered with no tool call, runs whose lookups reached the budget, corrections sent,
-average prompt tokens), then every task whose result flipped. Every harness stage (H1 onwards) reports its before
-and after this way.
+prints the pass rates, tool errors, time and tokens in A and B. For matching task IDs,
+model digest, API endpoint and repetition count, it estimates the change in pass^k
+with a seeded task-pair bootstrap interval and reports the exact McNemar test on
+tasks whose result flipped. Run the two Observatory efforts in alternating order
+with `--effort A --against-effort B`. See the [harness check commands](../../bench/README.md#stage-5d-harness-check).
 
 ## Adding a task
 
@@ -222,12 +226,9 @@ and after this way.
   commit `7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f` by `bench/fetch_polyglot.py`, which checks
   the commit after the clone. Checked on 2026-12-10: **the repository has no licence file of its
   own** (GitHub reports none). Its README says every exercise comes from Exercism's language
-  tracks, is copyright Exercism, and is used under Exercism's open-source licences. Exercism's
-  `python`, `javascript` and `rust` tracks are **MIT** (GitHub's licence check; the JavaScript
-  exercise folders also carry the MIT text, "Copyright (c) 2021 Exercism"). Aider itself is
+  tracks, is copyright Exercism, and is used under Exercism's open-source licences. Aider itself is
   Apache-2.0, but that licence is not stated for the benchmark repository. Nothing from it is
-  committed here: it is downloaded into `bench/cache/` (gitignored) and the exercises are used
-  only as MIT-licensed Exercism material.
+  committed here: it is downloaded into `bench/cache/` (gitignored).
 - `bench/support/jest-shim.mjs` and `run-tests.mjs` are this project's own (MIT OR Apache-2.0):
   a small jest-compatible runner so the JavaScript exercises' `*.spec.js` files run on plain
   Node with no npm packages.
@@ -245,8 +246,11 @@ and after this way.
   tool calls plus one.
 - The report's tokens are Ollama's own counts from the capture: the whole prompt of every
   request (cache included) and the output, summed per task. The part reused from Ollama's
-  prompt cache is shown where the endpoint reports it; Ollama's native API, which Observatory
-  uses, doesn't.
+  prompt cache is shown where the endpoint reports it. The native API reports it as
+  `prompt_eval_cached_count`. An explicit zero is counted and an absent field is shown
+  as `unavailable`. Native time to first token comes from the first streamed output
+  at the tap and includes the load and prompt-evaluation time the caller experiences.
+  Ollama's total load, prompt-eval and eval timings stay in the capture.
 - Format errors are what each harness reports as a malformed call: Observatory's are classified
   from its own request record (unknown tool, arguments that aren't a JSON object, a required
   argument missing, a wrong type, arguments too big, or a tool call Ollama could not parse);
