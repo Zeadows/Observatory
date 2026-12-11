@@ -133,7 +133,7 @@ pub fn diff(now: &Settings, then: &Settings) -> Diff {
     use super::mode::{self, Mode};
     let (from, to) = (Mode::default_for(now), Mode::default_for(then));
     if from != to {
-        let text = format!("Default permission mode: {} ? {}", from.label(), to.label());
+        let text = format!("Default permission mode: {} → {}", from.label(), to.label());
         if to == Mode::Plan || from != Mode::Plan && to == Mode::Manual {
             d.lowers.push(text);
         } else {
