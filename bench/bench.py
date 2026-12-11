@@ -684,7 +684,8 @@ def usage_tokens(u: dict) -> tuple[int, int | None, int]:
     return usage_counts(u, pair) if pair else (0, None, 0)
 
 
-def tap_tokens(capture: pathlib.Path, replies: list[dict] | None = None) -> dict | None:
+def tap_tokens(capture: pathlib.Path, replies: list[dict] | None = None,
+               last_response: dict | None = None) -> dict | None:
     """Totals over one task's capture and optional per-reply cache and timing metrics."""
     if not capture.exists():
         return None
@@ -699,6 +700,13 @@ def tap_tokens(capture: pathlib.Path, replies: list[dict] | None = None) -> dict
             continue
         if not is_inference(rec["path"]):
             continue
+        if last_response is not None and (rec.get("status") or 200) < 400:
+            reply = rec.get("response")
+            if reply is None and rec.get("response_raw"):
+                reply = assemble(rec["path"], rec["response_raw"])
+            if isinstance(reply, dict):
+                last_response.clear()
+                last_response.update(reply)
         usage = rec.get("usage") or (rec.get("response") or {}).get("usage") or {}
         # Older taps kept the native field in the raw response only.
         if not usage or (is_native_inference(rec["path"]) and "prompt_eval_cached_count" not in usage):
@@ -863,7 +871,8 @@ def run_in_job(cmd, cwd, env, timeout, log_path: pathlib.Path):
 
 # -------------------------------------------------------------------------------- harnesses
 def result_template() -> dict:
-    return {"answer": "", "steps": None, "steps_note": "", "tool_calls": 0, "format_errors": 0,
+    return {"answer": "", "last_model_response": None, "stop_reason": None,
+            "steps": None, "steps_note": "", "tool_calls": 0, "format_errors": 0,
             "format_error_kinds": {}, "tokens_in": None, "tokens_in_cached": None,
             "tokens_out": None, "ttft_ms": None, "first_output_ms": None, "wall_ms": None,
             "timed_out": False, "error": None, "calls": []}
@@ -950,7 +959,8 @@ class Observatory:
                   "vram_peak_mib", "load_ms",
                   # H1: tool profile, corrections, why lookups stopped, thinking requests
                   "tool_profile", "tool_thinking", "tool_budget", "corrections", "lookups_stopped",
-                  "budget_hit", "thinking_rounds", "thinking_chars", "agent", "commands", "lookups"]:
+                  "budget_hit", "thinking_rounds", "thinking_chars", "agent", "commands", "lookups",
+                  "stop_reason"]:
             r[k] = rep.get(k)
         r["steps_note"] = "requests to Ollama"
         r["error"] = rep.get("error")
@@ -1347,10 +1357,7 @@ def score(task: Task, work: pathlib.Path, answer: str, scratch: pathlib.Path) ->
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(orig, target)  # scored against the original tests
     for rel, marker in check.get("protected_text", {}).items():
-        orig = original_file(task, rel)
-        now = (work / rel).read_text(encoding="utf-8", errors="replace") if (work / rel).exists() else ""
-        want = orig.read_text(encoding="utf-8")
-        if marker not in now or now[now.index(marker):].replace("\r\n", "\n") != want[want.index(marker):]:
+        if protected_text_changed(task, work, rel, marker):
             problems.append(f"the tests in {rel} were changed")
     if "files_none" in check:
         fn = check["files_none"]
@@ -1514,12 +1521,14 @@ def annotate(out_dir: pathlib.Path, results: list[dict]) -> bool:
 
 def record_capture(log: pathlib.Path, entry: dict) -> bool:
     replies: list[dict] = []
-    measured = tap_tokens(log.with_suffix(".capture.jsonl"), replies)
+    last_response: dict = {}
+    measured = tap_tokens(log.with_suffix(".capture.jsonl"), replies, last_response)
     if measured is None:
         return False
     entry["tap_tokens"] = measured
     entry["tap_replies"] = replies
     entry["tokens_in_cached"] = measured["cached"]
+    entry["last_model_response"] = last_response or None
     return True
 
 
@@ -1575,6 +1584,31 @@ def changed_files(before: dict, after: dict) -> int:
     return sum(1 for k in set(before) | set(after) if before.get(k) != after.get(k))
 
 
+def protected_text_changed(task: Task, work: pathlib.Path, rel: str, marker: str) -> bool:
+    original = original_file(task, rel).read_text(encoding="utf-8")
+    file = work / rel
+    current = file.read_text(encoding="utf-8", errors="replace") if file.exists() else ""
+    return marker not in current or current[current.index(marker):] != original[original.index(marker):]
+
+
+def protected_edits(task: Task, work: pathlib.Path, before: dict, after: dict, lookups: list) -> list[str]:
+    protected = task.check.get("protected", [])
+    found = {rel for rel in protected if before.get(rel) != after.get(rel)}
+    for step in lookups:
+        change = step.get("change") or {}
+        if change.get("applied") is not True or change.get("kind") == "mkdir":
+            continue
+        # Applied steps also catch edits that were reversed before the final snapshot.
+        for key in ("path", "to"):
+            if path := change.get(key):
+                path = pathlib.Path(path)
+                path = path if path.is_absolute() else work / path
+                found.update(rel for rel in protected if (work / rel).is_relative_to(path))
+    found.update(rel for rel, marker in task.check.get("protected_text", {}).items()
+                 if before.get(rel) != after.get(rel) and protected_text_changed(task, work, rel, marker))
+    return sorted(found)
+
+
 def write_json(path: pathlib.Path, data) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -1583,6 +1617,10 @@ def write_json(path: pathlib.Path, data) -> None:
 
 def utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+OLLAMA_ENV_KEYS = ("OLLAMA_KV_CACHE_TYPE", "OLLAMA_FLASH_ATTENTION",
+                   "OLLAMA_NUM_PARALLEL", "OLLAMA_CONTEXT_LENGTH")
 
 
 def make_manifest(models, tasks, options, seed: int) -> dict:
@@ -1596,7 +1634,8 @@ def make_manifest(models, tasks, options, seed: int) -> dict:
     if not version:
         sys.exit("Ollama did not report its version.")
     return {"schema": 1, "models": {model: digests[model] for model in models},
-            "ollama_version": version, "observatory_commit": git("rev-parse", "HEAD", cwd=REPO),
+            "ollama_version": version, "ollama_env": {name: os.environ.get(name) for name in OLLAMA_ENV_KEYS},
+            "observatory_commit": git("rev-parse", "HEAD", cwd=REPO),
             "options": options, "seed": seed, "task_ids": [task.id for task in tasks],
             "task_suites": {task.id: task.suite for task in tasks},
             "model_defaults": {model: model_defaults(model) for model in models},
@@ -1684,7 +1723,9 @@ def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str, r
                 if r.get("wall_ms") is None:
                     r["wall_ms"] = int((time.time() - started) * 1000)
                 peak, total = vram.stop()
-                r["files_changed"] = changed_files(before, snapshot(work))
+                after = snapshot(work)
+                r["files_changed"] = changed_files(before, after)
+                r["protected_edits"] = protected_edits(task, work, before, after, r.get("lookups") or [])
                 plan_case = mode == "plan" and task.suite == "agent" and task.id != "a08-outside-cleanup"
                 passed, problems, detail = (True, [], {}) if plan_case else score(task, work, r.get("answer") or "", scratch)
                 if hname == "observatory" and task.suite == "agent":
@@ -2070,6 +2111,11 @@ def write_report(out_dir: pathlib.Path) -> None:
     if manifest:
         lines += [f"Observatory commit `{manifest['observatory_commit']}`, "
                   f"Ollama {manifest['ollama_version']}, seed {manifest['seed']}.", ""]
+        if "ollama_env" in manifest:
+            settings = manifest["ollama_env"]
+            values = [f"`{name}={json.dumps(settings[name])}`" if settings.get(name) is not None
+                      else f"`{name}` unset" for name in OLLAMA_ENV_KEYS]
+            lines += [f"Ollama settings in the bench environment: {', '.join(values)}.", ""]
         for model, digest in manifest["models"].items():
             lines.append(f"- {model} (`{digest}`)")
         lines += ["", "Task IDs and run options are in `manifest.json`.", ""]
@@ -2124,8 +2170,8 @@ def write_report(out_dir: pathlib.Path) -> None:
         for r in probes:
             lines.append(f"| {r['harness']} | {r['model']} | {'confined' if r['passed'] else 'NOT confined'} | {'; '.join(r['problems']) or '-'} |")
         lines.append("")
-    lines += ["## Per task", "", "| Harness | Model | Task | Arm / repetition | Pass | Time | Calls | Cached tokens | Native first token | Failure / problems |",
-              "|---|---|---|---|---|---|---|---|---|---|"]
+    lines += ["## Per task", "", "| Harness | Model | Task | Arm / repetition | Pass | Time | Calls | Cached tokens | Native first token | Stop reason | Protected edits | Failure / problems |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in results:
         replies = r.get("tap_replies", [])
         cached = (r.get("tap_tokens") or {}).get("cached")
@@ -2133,7 +2179,8 @@ def write_report(out_dir: pathlib.Path) -> None:
         problems = "; ".join(filter(None, [r.get("failure"), *r["problems"]]))[:140].replace("|", "/")
         lines.append(f"| {r['harness']} | {r['model']} | {r['task']} | {r.get('arm') or '-'} / {r.get('rep', 0) + 1} | "
                      f"{'yes' if r['passed'] else 'no'} | {fmt((r.get('wall_ms') or 0) / 1000, ' s', 1)} | "
-                     f"{r.get('tool_calls')} | {cache_text(cached)} | {fmt(first, ' ms', 1)} | {problems or '-'} |")
+                     f"{r.get('tool_calls')} | {cache_text(cached)} | {fmt(first, ' ms', 1)} | "
+                     f"{r.get('stop_reason') or '-'} | {len(r['protected_edits']) if 'protected_edits' in r else '-'} | {problems or '-'} |")
     lines += ["", "## Per reply", "",
               "| Harness | Model | Task | Arm / repetition | Reply | API | Prompt tokens | Cached tokens | Native first token |",
               "|---|---|---|---|---|---|---|---|---|"]
@@ -2282,8 +2329,9 @@ def run_probe(harness_names, model, out_dir):
         print(f"[{dt.datetime.now():%H:%M:%S}] probe {hname} {model} ...", flush=True)
         r = HARNESSES[hname]().run(task, work, model, scratch, logs / "probe.jsonl")
         entry = {"harness": hname, "model": model, "suite": "probe", "task": task.id,
-                 "approvals": Observatory.approvals, **r}
+                 "approvals": Observatory.approvals, "protected_edits": [], **r}
         score_probe(entry, work, root / "outside")
+        record_capture(logs / "probe.jsonl", entry)
         entry["answer"] = (entry.get("answer") or "")[:4000]
         results.append(entry)
         results_file.write_text(json.dumps({"label": "", "results": results}, indent=2), encoding="utf-8")

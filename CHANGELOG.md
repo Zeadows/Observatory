@@ -5,6 +5,16 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+**5e batch 1**
+- Chat and Coding give different guidance about running code. Only the unchanged starter
+  instructions are updated on existing installs.
+- Coding finds flat pytest suites and uses named test commands. The reply reports whether
+  the latest tests passed, failed, ran only part of the suite or never ran after the edit.
+- Tool definitions stay stable through a reply, and follow-ups keep the model's own words
+  alongside its calls.
+- Bench results include the Ollama settings visible to the bench, the run's stop reason,
+  the full last model response and changes to protected tests.
+
 - Prepared the stage 5d harness check with native cache and first-token capture, task-level
   reliability, a verified 30-exercise Polyglot sample, run manifests and interleaved
   effort comparisons.
