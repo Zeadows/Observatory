@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fitCheck, gpuMemory, OLLAMA_CONTEXT } from '../js/chat/fit.js';
 import { modelFit } from '../js/setup/setupfmt.js';
-import { libraryFit, measuredPlacement, quantNote, testDoneText, variantNotes } from '../js/pages/modelslibraryfmt.js';
+import { deleteMessage, libraryFit, measuredPlacement, quantNote, testDoneText, variantNotes } from '../js/pages/modelslibraryfmt.js';
 
 const GiB = 1024 ** 3;
 
@@ -49,4 +49,14 @@ test('a finished test says plainly whether its result was saved', () => {
   assert.match(testDoneText({ saved: true }), /saved on this PC/);
   assert.match(testDoneText({ saved: false, saveError: 'The disk is full.' }), /could not be saved: The disk is full\./);
   assert.match(testDoneText({ saved: false, noDigest: true }), /shown for this visit/);
+});
+
+test('the delete dialog says when the model is the default or loaded, and what replaces it', () => {
+  const plain = deleteMessage({});
+  assert.match(plain, /remove this model from disk/);
+  assert.doesNotMatch(plain, /default|loaded/);
+  assert.match(deleteMessage({ loaded: true }), /loaded in memory now, so Observatory unloads it first/);
+  const def = deleteMessage({ isDefault: true, fallback: 'other:1b' });
+  assert.match(def, /your default model\. New chats will use the first installed model, other:1b/);
+  assert.match(deleteMessage({ isDefault: true, fallback: null }), /no other model is installed/);
 });

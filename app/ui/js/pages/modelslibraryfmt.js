@@ -79,3 +79,19 @@ export function testDoneText(reply) {
   if (reply?.saveError) return `Local test complete. The result is shown below but could not be saved: ${reply.saveError}`;
   return 'Local test complete. Ollama did not report a model digest, so the result is shown for this visit.';
 }
+
+/**
+ * The delete dialog's message. `isDefault`: it is the saved default model; `loaded`: Ollama has
+ * it in memory (it is unloaded first); `fallback`: the model new chats use instead (the first
+ * other installed model, as the chat picker chooses), or null when none is left.
+ */
+export function deleteMessage({ isDefault = false, loaded = false, fallback = null } = {}) {
+  const lines = ['Ollama will remove this model from disk. Existing chats are kept. Using this model again will require another download.'];
+  if (loaded) lines.push('It is loaded in memory now, so Observatory unloads it first.');
+  if (isDefault) {
+    lines.push(fallback
+      ? `It is your default model. New chats will use the first installed model, ${fallback}, until you choose another default in Settings.`
+      : 'It is your default model and no other model is installed, so new chats will have no model until you install one.');
+  }
+  return lines.join(' ');
+}

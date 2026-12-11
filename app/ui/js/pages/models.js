@@ -5,7 +5,7 @@ import { errorText } from '../chat/chatfmt.js';
 import { effectiveProfile, lookupLimit, toolOverrides } from '../settings/toolprofilefmt.js';
 import { generationSpeed } from '../genspeed.js';
 import { buildDiscover } from './modelsdiscover.js';
-import { measuredPlacement, testDoneText, toolTestLabel } from './modelslibraryfmt.js';
+import { deleteMessage, measuredPlacement, testDoneText, toolTestLabel } from './modelslibraryfmt.js';
 
 const UNLOAD_MESSAGE = 'This frees the model’s memory. Ollama loads it again the next time an app uses it.';
 
@@ -110,6 +110,7 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
   let lastDownload = null;
   let requestedDownload = null;
   const cards = new Map();
+  let installedOrder = []; // Ollama's order, which the chat picker's fallback follows
   const discover = buildDiscover(tabs.get('discover').body, {
     api,
     downloadBlock: () => reachable !== true ? 'Turn on Local AI from Installed to download a model.'
@@ -234,12 +235,22 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
       }
     });
     del.addEventListener('click', async () => {
+      // Ask Ollama first, so the dialog says truthfully whether the model is in memory.
+      const state = await loadedSource.refresh();
+      const loaded = Boolean(state?.models?.some((entry) => entry.name === model.name));
+      const isDefault = settings.current?.model === model.name;
+      const fallback = installedOrder.find((name) => name !== model.name) ?? null;
       if (await confirmDialog({
         title: `Delete ${model.name}?`,
-        message: 'Ollama will remove this model from disk. Existing chats are kept. Using this model again will require another download.',
+        message: deleteMessage({ isDefault, loaded, fallback }),
         confirmLabel: 'Delete model',
         danger: true,
-      })) mutate(model.name, () => api.deleteModel(model.name), true);
+      })) {
+        mutate(model.name, async () => {
+          if (loaded) await api.unload(model.name);
+          await api.deleteModel(model.name);
+        }, true);
+      }
     });
     prefs.addEventListener('click', () => openGeneration(model.name));
     row.append(testButton, prefs, unload, del);
@@ -346,7 +357,8 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
     try {
       const reply = await api.installedModels();
       reachable = reply.reachable;
-      const names = new Set(reply.models.map((model) => model.name));
+      installedOrder = reply.models.map((model) => model.name);
+      const names = new Set(installedOrder);
       for (const [name, card] of cards) {
         if (names.has(name)) continue;
         card.node.remove();
