@@ -6,7 +6,7 @@
 // else cannot approve: a new step ignores clicks for a moment, a held key does not repeat, and
 // focus left in the bar moves off the buttons when the next step arrives.
 
-import { askTitle } from './askfmt.js';
+import { askTitle, askWhere } from './askfmt.js';
 import { askScopeButtons } from './permfmt.js';
 import { askState } from './askstate.js';
 import { el, setText, setHidden } from '../dom.js';
@@ -27,10 +27,11 @@ export function startAskBar({ after, scroller, input, view }) {
   const title = el('strong', 'ask-bar-title');
   const count = el('span', 'ask-bar-count');
   const timer = el('span', 'ask-bar-timer num');
+  const where = el('span', 'ask-bar-where');
   const note = el('p', 'ask-note');
   note.setAttribute('role', 'status');
   const text = el('div', 'ask-bar-text');
-  text.append(title, count, timer);
+  text.append(title, count, timer, where);
   const button = (className, label) => {
     const b = el('button', className, label);
     b.type = 'button'; // inside the composer's form: never its submit button
@@ -112,10 +113,12 @@ export function startAskBar({ after, scroller, input, view }) {
     shownAt = Date.now();
     const [first] = askScopeButtons(next.tool, next.scope);
     setText(title, askTitle(next));
+    setText(where, askWhere(next));
+    setHidden(where, !askWhere(next));
     setText(allow, first.label);
     allow.title = first.title;
     allow.dataset.scope = first.scope;
-    bar.setAttribute('aria-label', `Waiting for your approval: ${askTitle(next)}`);
+    bar.setAttribute('aria-label', `Waiting for your approval: ${[askTitle(next), askWhere(next)].filter(Boolean).join(', ')}`);
     bar.hidden = false;
     unsubscribe = askState(next).subscribe(draw);
     timerId = setInterval(draw, 1000);

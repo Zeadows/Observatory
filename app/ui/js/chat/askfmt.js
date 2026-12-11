@@ -39,6 +39,19 @@ export function askTitle(lookup) {
   return [askToolLabel(lookup?.tool), String(what)].filter(Boolean).join(' ');
 }
 
+/**
+ * Where a waiting change lands, in full: the bar shows it under the title so a single click
+ * never approves something the title doesn't name (a move's destination, the folder). Commands
+ * and lookups show their full title instead, so this is '' for them.
+ */
+export function askWhere(lookup) {
+  if (askKind(lookup) !== 'change') return '';
+  const change = lookup.change ?? {};
+  const from = String(change.path ?? lookup.args?.path ?? lookup.args?.from ?? '');
+  const to = change.to ?? lookup.args?.to;
+  return to ? `${from} → ${to}` : from;
+}
+
 /** The reply's status line while it waits. */
 export function pausedText(lookup) {
   const kind = askKind(lookup);

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { replyTimeline } from '../js/chat/timelinefmt.js';
 import { newTurn, applyEvent, liveMessage, liveStatusText } from '../js/chat/stream.js';
-import { askKind, askTitle, pausedText } from '../js/chat/askfmt.js';
+import { askKind, askTitle, askWhere, pausedText } from '../js/chat/askfmt.js';
 import { askState } from '../js/chat/askstate.js';
 import { askAnnouncement } from '../js/announcefmt.js';
 import { unverifiedText, pendingCheckText, isCheckCommand } from '../js/chat/verifyfmt.js';
@@ -138,4 +138,12 @@ test('the approval bar cannot approve by accident', () => {
   assert.match(bar, /e\.repeat/);
   // Focus stays in the bar while its buttons are disabled, then goes back to the message box.
   assert.match(bar, /bar\.contains\(document\.activeElement\)\) bar\.focus\(\);\s*askState/);
+});
+
+test('the bar names exactly what Allow approves: the full path and a move destination', () => {
+  assert.equal(askWhere(change()), 'C:\\proj\\Cargo.toml');
+  const move = change({ tool: 'move_path', change: { kind: 'move', path: 'C:\\proj\\a.txt', to: 'C:\\proj\\old\\a.txt' } });
+  assert.equal(askWhere(move), 'C:\\proj\\a.txt → C:\\proj\\old\\a.txt');
+  assert.equal(askWhere(command()), '');
+  assert.doesNotMatch(read('css/features.css').match(/\.ask-bar-title \{[^}]*\}/)[0], /line-clamp/);
 });
