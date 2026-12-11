@@ -5,7 +5,23 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
-**Merged**
+**In progress**
+- S14: app menu, power and heat in the Monitor, game mode, models on another computer, and the
+  Library and Labs pages.
+
+**Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
+- Harness stages H5–H11: context engine with code checks, model routing, project memory, web
+  search and MCP, sub-agents, browser use, computer use.
+- Chat branching, knowledge collections, agent replay, Arena, quick-ask hotkey with background
+  jobs; later characters, voice, Workflows.
+
+## 0.4.0 (2026-12-11)
+
+The agent works through a job step by step, with five permission modes and three effort levels,
+and a new Models page finds, tests and downloads models. Notes: `docs/releases/v0.4.0.md`.
+The source is now public at https://github.com/Zeadows/Observatory.
+
+**Stages in 0.4.0**
 - S13 (2026-12-11): a Models page for installed models, online search and downloads. Each model
   shows its abilities, context, memory and when it unloads, and has a one-minute local test of
   speed, GPU placement and tool calls that never interrupts a chat. Search asks ollama.com and
@@ -16,14 +32,9 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   High check their work by running the project's tests. Replies show steps, counts, time and why
   a run stopped. The bigger test model passed 8 of 8 new agent tasks; the smaller one improved
   with higher effort.
-
-**In progress**
-- Going public: last personal values out of the code, then a fresh public repository.
-
-**Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
-- New Library and Labs pages; chat branching, knowledge collections, agent replay, Arena,
-  quick-ask hotkey, power and heat in the Monitor; later characters, voice, Workflows.
-- Harness stages H5–H8: context engine, model routing, project memory, web search and MCP.
+- Going public (2026-12-11): personal values removed from the code (the import folder is now
+  chosen by you; with no saved model, the first installed one is used), and the source moved to
+  a fresh public repository.
 
 ## 0.3.0 (2026-12-11)
 

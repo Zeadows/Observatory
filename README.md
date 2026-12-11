@@ -1,4 +1,4 @@
-# Observatory v0.3.0 (preview)
+# Observatory v0.4.0 (preview)
 
 Observatory is a local-first AI workstation for Windows. It chats with the models in your own
 [Ollama](https://ollama.com) and shows what your PC is doing while they run. Nothing leaves the
