@@ -60,9 +60,7 @@ export function cameBackRows(r) {
       ? `${r.peerIp} (was ${r.approvedPeerIp} at approval)` : r.peerIp]);
   }
   if (r.doneReason) rows.push(['Done reason', `${DONE_REASON[r.doneReason] || r.doneReason} (${r.doneReason})`]);
-  if (typeof r.promptTokens === 'number') rows.push([typeof r.promptTotalTokens === 'number' ? 'Reported prompt evaluations' : 'Prompt tokens', fmt(r.promptTokens)]);
-  if (typeof r.promptTotalTokens === 'number') rows.push(['Total prompt tokens', fmt(r.promptTotalTokens)]);
-  if (typeof r.cachedPromptTokens === 'number') rows.push(['Cached prompt tokens', fmt(r.cachedPromptTokens)]);
+  if (typeof r.promptTokens === 'number') rows.push(['Prompt tokens', fmt(r.promptTokens)]);
   if (typeof r.stablePrefix === 'boolean') rows.push(['Initial prompt and tools', r.stablePrefix ? 'Same as the first request' : 'Changed']);
   if (typeof r.outputTokens === 'number') rows.push(['Output tokens', fmt(r.outputTokens)]);
   if (typeof r.promptEvalMs === 'number') rows.push(['Reading the prompt', msText(r.promptEvalMs)]);

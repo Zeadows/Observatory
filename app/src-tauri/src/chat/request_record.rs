@@ -112,12 +112,6 @@ impl Round {
         if self.workspace_context_removed {
             v["workspaceContextRemoved"] = json!(true);
         }
-        if let Some(total) = s.prompt_total_tokens {
-            v["promptTotalTokens"] = json!(total);
-        }
-        if let Some(cached) = s.cached_prompt_tokens {
-            v["cachedPromptTokens"] = json!(cached);
-        }
         if let (Some(think), Some(o)) = (self.think, v.as_object_mut()) {
             o.insert("think".into(), Value::Bool(think));
         }
