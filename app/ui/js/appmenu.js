@@ -55,8 +55,10 @@ export function startAppMenu(settings) {
     trigger.setAttribute('aria-controls', popup.id);
     trigger.tabIndex = index === 0 ? 0 : -1;
     trigger.addEventListener('click', () => {
-      if (opened === index) close(true);
-      else open(index);
+      if (opened === index) {
+        previousFocus = null;
+        close(true);
+      } else open(index);
     });
     root.append(trigger);
     return trigger;
@@ -92,6 +94,7 @@ export function startAppMenu(settings) {
       item.append(el('span', '', label));
       if (keys) item.append(el('kbd', '', keys));
       item.addEventListener('click', () => {
+        previousFocus = null;
         close(true);
         run();
       });
@@ -101,11 +104,19 @@ export function startAppMenu(settings) {
     popup.hidden = false;
     (last ? popup.lastElementChild : popup.firstElementChild)?.focus();
   }
-  function exit() {
-    const hadPopup = opened >= 0;
-    close(true);
-    if (!hadPopup && previousFocus?.isConnected) previousFocus.focus();
-    if (!hadPopup) previousFocus = null;
+  function exit(index) {
+    const saved = previousFocus;
+    previousFocus = null;
+    close();
+    if (saved?.isConnected && saved !== document.body) saved.focus();
+    if (index >= 0 && (document.activeElement !== saved || saved === document.body)) {
+      focusTrigger(index);
+    }
+  }
+
+  function dismiss() {
+    previousFocus = null;
+    close();
   }
 
   root.addEventListener('keydown', (event) => {
@@ -117,9 +128,11 @@ export function startAppMenu(settings) {
       if (opened < 0) focusTrigger(next);
       else open(next);
     } else if (event.key === 'Escape') {
-      exit();
+      if (opened >= 0) close(true);
+      else exit(index);
       event.stopPropagation();
     } else if (event.key === 'Tab') {
+      previousFocus = null;
       close(true);
       return;
     } else if (event.key === 'Home' || event.key === 'End') {
@@ -137,17 +150,16 @@ export function startAppMenu(settings) {
     event.preventDefault();
   });
   root.addEventListener('focusout', (event) => {
-    if (event.relatedTarget && !root.contains(event.relatedTarget)) close();
+    if (event.relatedTarget && !root.contains(event.relatedTarget)) dismiss();
   });
   document.addEventListener('pointerdown', (event) => {
-    if (!root.contains(event.target)) close();
+    if (!root.contains(event.target)) dismiss();
   });
   document.addEventListener('keydown', (event) => {
     if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]')) return;
     if (event.key === 'F10' && !event.shiftKey && !event.altKey && !event.ctrlKey) {
       if (root.contains(document.activeElement)) {
-        close();
-        previousFocus?.focus();
+        exit(opened >= 0 ? opened : triggers.indexOf(document.activeElement));
       } else {
         previousFocus = document.activeElement;
         focusTrigger(0);

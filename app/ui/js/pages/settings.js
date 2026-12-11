@@ -38,6 +38,7 @@ import { buildUpdatesCard } from '../settings/updatescard.js';
 import { buildGenFacts } from '../settings/genfacts.js';
 import { buildEffortCard } from '../settings/effortcard.js';
 import { buildToolProfileCard } from '../settings/toolprofile.js';
+import { createCatalogRefresh, modelCatalogKey } from '../settings/store.js';
 import { fitEstimate, noEstimateReason, contextFitNote } from '../settings/genfactsfmt.js';
 
 const TAB_KEY = 'settings.tab';
@@ -91,7 +92,9 @@ export function startSettings(settings, {
 
   let active = false;
   let tab = savedTab() ?? DEFAULT_TAB;
-  let models = { reachable: null, models: [], error: null };
+  const emptyCatalog = { reachable: null, models: [], error: null };
+  let models = emptyCatalog;
+  let catalogKey = modelCatalogKey(settings.current);
   let modelsLoading = false;
   let requestedModel = null;
   let genModel = null; // the model the Generation tab shows
@@ -424,7 +427,7 @@ export function startSettings(settings, {
     resetRemote.sync(!config);
     address.disabled = sources.disabled = !s || addressSaving;
     saveRemote.disabled = !s || addressSaving || !address.value.trim()
-      || (config?.approved !== false && address.value.trim() === savedAddress && sources.value === savedSources);
+      || (config?.approved === true && address.value.trim() === savedAddress && sources.value === savedSources);
     setText(saveRemote, addressSaving ? 'Saving…' : config?.approved === false ? 'Confirm Ollama address' : 'Save Ollama address');
   }
   async function updateRemote(value) {
@@ -729,26 +732,27 @@ export function startSettings(settings, {
     showNote(genNote, ollamaProblem(), 'error');
   }
 
-  async function refreshModels() {
-    if (modelsLoading) return;
+  const { refresh: refreshModels, invalidate: invalidateModels } = createCatalogRefresh(async () => {
     modelsLoading = true;
     syncModelPanel();
     try {
       const r = await api.models();
-      models = {
+      return {
         reachable: Boolean(r?.reachable),
         models: Array.isArray(r?.models) ? r.models : [],
         error: r?.error ?? null,
         remoteError: r?.remote_error ?? null,
       };
     } catch (err) {
-      models = { reachable: false, models: [], error: errorText(err) };
+      return { reachable: false, models: [], error: errorText(err) };
     }
+  }, (catalog) => {
+    models = catalog;
     modelsLoading = false;
     syncModelPanel();
     syncGenPicker();
     refreshTab();
-  }
+  });
 
   // ---- Usage and Data (2d-5): built by their own modules ------------------------------------
   const usageTab = startUsageTab(panels.get('usage'), api, settings);
@@ -785,6 +789,16 @@ export function startSettings(settings, {
 
   // ---- settings changes (from here or from the Chat page) ---------------------------------
   function syncAll(s) {
+    const nextCatalogKey = modelCatalogKey(s);
+    const changedCatalog = nextCatalogKey !== catalogKey;
+    if (changedCatalog) {
+      catalogKey = nextCatalogKey;
+      invalidateModels();
+      models = emptyCatalog;
+      modelsLoading = false;
+      details.clear();
+      syncGenPicker();
+    }
     setHidden(problem, Boolean(s) || !settings.error);
     setText(problemText, settings.error ? `Couldn't read your settings: ${settings.error}` : '');
     if (s) {
@@ -807,6 +821,7 @@ export function startSettings(settings, {
     syncModelPanel();
     syncGeneration();
     devTab.sync();
+    if (changedCatalog && active) refreshModels();
   }
   settings.onChange(syncAll);
 

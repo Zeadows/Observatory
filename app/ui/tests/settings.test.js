@@ -11,6 +11,7 @@ import {
 import {
   contextUsage, contextLevel, shortTokens, meterText, meterLabel, bannerText, contextDetails, growthRows,
 } from '../js/chat/context.js';
+import { createCatalogRefresh, modelCatalogKey } from '../js/settings/store.js';
 import { linkForBrowser } from '../js/chat/chatfmt.js';
 import { newTurn, liveStatusText } from '../js/chat/stream.js';
 
@@ -172,4 +173,26 @@ test('hidden reasoning still says the model is thinking', () => {
   assert.equal(liveStatusText(turn, { showReasoning: true }), '');
   assert.match(liveStatusText(turn, { showReasoning: false }), /Thinking \(hidden; choose Thinking or Verbose in Settings/);
   assert.equal(liveStatusText(turn, { stopping: true, showReasoning: false }), 'Stopping…');
+});
+
+test('saving a new Ollama configuration replaces a pending catalog and discards its response', async () => {
+  const oldConfig = { remoteOllama: { address: 'http://first.test', only: false } };
+  const newConfig = { remoteOllama: { address: 'http://second.test', only: false } };
+  assert.notEqual(modelCatalogKey(oldConfig), modelCatalogKey(newConfig));
+  assert.notEqual(modelCatalogKey(newConfig), modelCatalogKey({
+    remoteOllama: { ...newConfig.remoteOllama, only: true },
+  }));
+  const pending = [];
+  const displayed = [];
+  const catalog = createCatalogRefresh(() => new Promise((resolve) => pending.push(resolve)),
+    (result) => displayed.push(result));
+  const old = catalog.refresh();
+  assert.equal(catalog.refresh(), old);
+  catalog.invalidate();
+  const next = catalog.refresh();
+  pending[1](['second machine']);
+  await next;
+  pending[0](['first machine']);
+  await old;
+  assert.deepEqual(displayed, [['second machine']]);
 });
