@@ -1,7 +1,8 @@
 import { el, setText } from '../dom.js';
 import { bytesText } from '../format.js';
 import { errorText } from '../chat/chatfmt.js';
-import { libraryFit, quantNote, variantNotes } from './modelslibraryfmt.js';
+import { FITTING, libraryFit, quantNote, variantNotes } from './modelslibraryfmt.js';
+import { OLLAMA_CONTEXT } from '../chat/fit.js';
 
 export function buildDiscover(panel, { api, downloadBlock, testedRate, download }) {
   const intro = el('p', 'models-muted', 'Searching sends your search words and IP address to ollama.com and huggingface.co. Opening this tab does not contact either site. Search online also fetches file sizes and model card labels.');
@@ -33,14 +34,21 @@ export function buildDiscover(panel, { api, downloadBlock, testedRate, download 
     const fit = libraryFit(choice.sizeBytes, memory.gpu, memory.ram);
     const rate = testedRate(choice.pullName);
     const speed = rate ? `${rate.toFixed(1)} tokens/s in your local test` : fit.speed;
-    return `${size} · ${fit.label} · ${speed}`;
+    return { text: `${size} · ${fit.label} · ${speed}`, tooltip: fit.check?.tooltip ?? '' };
+  }
+
+  function factsLine(choice, prefix = '') {
+    const facts = choiceFacts(choice);
+    const line = el('p', 'models-muted', prefix + facts.text);
+    if (facts.tooltip) line.title = facts.tooltip;
+    return line;
   }
 
   function choiceRow(model, choice, source, alternative) {
     const row = el('li', 'models-choice');
     row.append(
       el('strong', '', choice.label),
-      el('p', 'models-muted', choiceFacts(choice)),
+      factsLine(choice),
       el('p', 'models-muted', choice.quant ? `${choice.quant} · ${quantNote(choice.quant)}` : quantNote(null)),
     );
     if (choice.sharded) {
@@ -74,7 +82,7 @@ export function buildDiscover(panel, { api, downloadBlock, testedRate, download 
       const featured = choices.find((choice) => choice.label === 'latest')
         ?? choices.find((choice) => choice.quant === 'Q4_K_M' && !choice.sharded)
         ?? choices[0];
-      card.append(el('p', 'models-muted', `${featured.quant ?? featured.label} · ${choiceFacts(featured)}`));
+      card.append(factsLine(featured, `${featured.quant ?? featured.label} · `));
       const list = el('ul', 'models-choices');
       const alternative = model.choices.find((choice) => choice.pullName && !choice.sharded);
       list.append(...choices.map((choice) => choiceRow(model, choice, source, alternative)));
@@ -101,7 +109,7 @@ export function buildDiscover(panel, { api, downloadBlock, testedRate, download 
         const models = reply.models.map((model) => ({
           model,
           choices: model.choices.filter((choice) => !filter.checked
-            || ['gpu', 'ram'].includes(libraryFit(choice.sizeBytes, memory.gpu, memory.ram).id)),
+            || FITTING.has(libraryFit(choice.sizeBytes, memory.gpu, memory.ram).id)),
         })).filter(({ choices }) => !filter.checked || choices.length);
         if (!models.length) section.append(el('p', 'models-muted', filter.checked ? 'No matching choices with a known fit.' : 'No models matched this search.'));
         else section.append(...models.map(({ model, choices }) => renderModel(model, choices, source)));
@@ -127,8 +135,8 @@ export function buildDiscover(panel, { api, downloadBlock, testedRate, download 
         api.discoverModels(query),
         api.telemetry().catch(() => null),
       ]);
-      memory = { gpu: sample?.gpu?.state === 'running' ? sample.gpu.memory_total_bytes : null, ram: sample?.memory_total_bytes };
-      setText(estimate, `Fit uses file size and measured memory (${bytesText(memory.gpu, 'GPU memory unknown')}, ${bytesText(memory.ram, 'RAM unknown')}). It leaves some room for the app and system. Long chats and other apps can need more.`);
+      memory = { gpu: sample?.gpu?.state === 'running' ? sample.gpu : null, ram: sample?.memory_total_bytes };
+      setText(estimate, `Fit is an estimate made the same way as in setup: the file size, plus memory for a ${OLLAMA_CONTEXT.toLocaleString('en-GB')}-token context and some working room, against the whole graphics card (${bytesText(memory.gpu?.memory_total_bytes, 'GPU memory unknown')}) and then system memory (${bytesText(memory.ram, 'RAM unknown')}). Other loaded models, longer chats and other apps need more. Point at a fit for the sums.`);
       response = search;
       setText(note, 'Search complete. Choose a model to compare its files.');
       render();

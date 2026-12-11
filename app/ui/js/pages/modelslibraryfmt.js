@@ -1,18 +1,32 @@
-import { WORKING_ALLOWANCE } from '../chat/fit.js';
+import { OLLAMA_CONTEXT, ROUGH_KV_PER_TOKEN, WORKING_ALLOWANCE } from '../chat/fit.js';
+import { modelFit } from '../setup/setupfmt.js';
 
 const RAM_ALLOWANCE = 2 * 1024 ** 3;
 const positive = (n) => Number.isFinite(n) && n > 0;
 
+/**
+ * The fit of a catalogue file on this PC, judged exactly as the setup judges its suggestions
+ * (setupfmt.js modelFit → chat/fit.js fitCheck): the file, the context's memory at Ollama's
+ * default 4,096 tokens and the working allowance, against the whole graphics card (`gpu` is the
+ * telemetry sample's `gpu`). When it won't fit the card, system memory (`ram`, total bytes,
+ * less a 2 GiB allowance for the system) can take the rest, slower.
+ */
 export function libraryFit(size, gpu, ram) {
-  if (!positive(size)) return { id: 'unknown', label: 'Size unknown', speed: 'Speed unknown' };
-  const vram = positive(gpu) ? Math.max(0, gpu - WORKING_ALLOWANCE) : 0;
-  if (vram >= size) return { id: 'gpu', label: 'Fits on the GPU', speed: 'Likely faster on the GPU' };
-  if (!positive(ram)) return { id: 'unknown', label: 'Memory reading unavailable', speed: 'Speed unknown' };
-  if (vram + Math.max(0, ram - RAM_ALLOWANCE) >= size) {
-    return { id: 'ram', label: vram ? 'Fits with spill-over into RAM, slower' : 'Fits in RAM, slower', speed: 'Likely slower with system memory' };
+  if (!positive(size)) return { id: 'unknown', label: 'Size unknown', speed: 'Speed unknown', check: null };
+  const check = modelFit({ sizeBytes: size }, gpu);
+  if (check?.level === 'fits') return { id: 'gpu', label: 'Fits on the GPU', speed: 'Likely faster on the GPU', check };
+  if (check?.level === 'tight') return { id: 'tight', label: 'Tight on the GPU, may spill into RAM', speed: 'May run slower if it spills into system memory', check };
+  if (!positive(ram)) return { id: 'unknown', label: 'Memory reading unavailable', speed: 'Speed unknown', check };
+  const need = check?.need ?? size + ROUGH_KV_PER_TOKEN * OLLAMA_CONTEXT + WORKING_ALLOWANCE;
+  const card = check ? gpu.memory_total_bytes : 0;
+  if (card + Math.max(0, ram - RAM_ALLOWANCE) >= need) {
+    return { id: 'ram', label: card ? 'Fits with spill-over into RAM, slower' : 'Fits in RAM, slower', speed: 'Likely slower with system memory', check };
   }
-  return { id: 'too-large', label: 'Won’t fit on the memory measured', speed: 'Too large to estimate speed' };
+  return { id: 'too-large', label: 'Won’t fit on the memory measured', speed: 'Too large to estimate speed', check };
 }
+
+/** The fits the "Only show choices that fit this PC" filter keeps. */
+export const FITTING = new Set(['gpu', 'tight', 'ram']);
 
 export function quantNote(quant) {
   if (!quant) return 'Compression level unpublished.';

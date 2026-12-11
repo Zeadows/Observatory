@@ -1,16 +1,32 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { fitCheck, gpuMemory, OLLAMA_CONTEXT } from '../js/chat/fit.js';
+import { modelFit } from '../js/setup/setupfmt.js';
 import { libraryFit, measuredPlacement, quantNote, testDoneText, variantNotes } from '../js/pages/modelslibraryfmt.js';
 
 const GiB = 1024 ** 3;
 
-test('model fit accounts for GPU and RAM headroom and shows unknown readings honestly', () => {
-  assert.equal(libraryFit(7.5 * GiB, 8 * GiB, 16 * GiB).id, 'gpu');
-  assert.equal(libraryFit(8 * GiB, 8 * GiB, 16 * GiB).id, 'ram');
-  assert.equal(libraryFit(22 * GiB, 8 * GiB, 16 * GiB).id, 'too-large');
+test('model fit matches the setup and chat fit check, context allowance included', () => {
+  const card = (gib) => ({ memory_total_bytes: gib * GiB, memory_used_bytes: 5 * GiB });
+  // 7.5 GiB on an 8 GiB card no longer "fits": the 4,096-token context and working room count.
+  assert.equal(libraryFit(7.5 * GiB, card(8), 16 * GiB).id, 'ram');
+  assert.equal(libraryFit(5 * GiB, card(8), 16 * GiB).id, 'gpu');
+  assert.equal(libraryFit(6.5 * GiB, card(8), 16 * GiB).id, 'tight');
+  assert.equal(libraryFit(22 * GiB, card(8), 16 * GiB).id, 'too-large');
   assert.equal(libraryFit(3 * GiB, null, 8 * GiB).id, 'ram');
+  assert.equal(libraryFit(7 * GiB, null, 8 * GiB).id, 'too-large');
   assert.equal(libraryFit(3 * GiB, null, null).id, 'unknown');
-  assert.equal(libraryFit(null, 8 * GiB, 16 * GiB).id, 'unknown');
+  assert.equal(libraryFit(null, card(8), 16 * GiB).id, 'unknown');
+  for (const size of [2, 4, 6, 6.5, 7, 7.5, 9, 12].map((n) => n * GiB)) {
+    const setup = modelFit({ sizeBytes: size }, card(8));
+    const memory = gpuMemory({ ...card(8), memory_used_bytes: 0 });
+    const shared = fitCheck({ size, context: { tokens: OLLAMA_CONTEXT, source: 'x' }, memory });
+    const fit = libraryFit(size, card(8), 16 * GiB);
+    assert.equal(fit.check.level, setup.level);
+    assert.equal(fit.check.level, shared.level);
+    assert.equal(fit.id === 'gpu', setup.level === 'fits');
+    assert.equal(fit.id === 'tight', setup.level === 'tight');
+  }
 });
 
 test('measured placement distinguishes full GPU, spill-over, CPU and missing data', () => {
