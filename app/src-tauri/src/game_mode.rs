@@ -1,9 +1,7 @@
 //! Watches foreground/graphics activity independently of Monitor visibility.
-use crate::chat::service::Sink;
 use observatory_chats::{JsonValue, Settings, SettingsStore};
 use observatory_ollama::{CancelToken, OllamaClient};
 use serde::Serialize;
-use serde_json::json;
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, mpsc};
 use std::time::Duration;
 
@@ -119,13 +117,13 @@ impl GameMode {
         self.inference.read().unwrap_or_else(|err| err.into_inner())
     }
 
-    pub fn wait(&self, cancel: &CancelToken, sink: &mut Sink) -> bool {
+    pub fn wait(&self, cancel: &CancelToken, mut on_pause: impl FnMut(bool)) -> bool {
         if self.status().active() && !cancel.is_cancelled() {
-            sink(json!({ "type": "game_pause", "paused": true }));
+            on_pause(true);
             while self.status().active() && !cancel.is_cancelled() {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            sink(json!({ "type": "game_pause", "paused": false }));
+            on_pause(false);
         }
         !cancel.is_cancelled()
     }
@@ -257,6 +255,7 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn work_resumes_after_game_mode_clears() {
@@ -264,16 +263,15 @@ mod tests {
         game.update(Status::Active, &|_| {});
         let state = Arc::clone(&game);
         let mut events = Vec::new();
-        let mut sink: Sink = Box::new(move |event| {
-            let paused = event["paused"].as_bool().unwrap();
+        let on_pause = move |paused| {
             events.push(paused);
             if paused {
                 state.update(Status::Ready, &|_| {});
             } else {
                 assert_eq!(events, [true, false]);
             }
-        });
-        assert!(game.wait(&CancelToken::new(), &mut sink));
+        };
+        assert!(game.wait(&CancelToken::new(), on_pause));
     }
 
     #[test]
@@ -324,7 +322,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|r| r.path == "/api/generate")
+                .filter(|(path, _)| path == "/api/generate")
                 .count(),
             1
         );
@@ -337,15 +335,14 @@ mod tests {
         let cancel = CancelToken::new();
         let handle = cancel.clone();
         let mut events = Vec::new();
-        let mut sink: Sink = Box::new(move |event| {
-            let paused = event["paused"].as_bool().unwrap();
+        let on_pause = move |paused| {
             events.push(paused);
             if paused {
                 handle.cancel();
             } else {
                 assert_eq!(events, [true, false]);
             }
-        });
-        assert!(!game.wait(&cancel, &mut sink));
+        };
+        assert!(!game.wait(&cancel, on_pause));
     }
 }

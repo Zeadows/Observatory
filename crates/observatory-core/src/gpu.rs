@@ -138,6 +138,34 @@ impl EnergyPoint {
     }
 }
 
+/// Sums disjoint active intervals. A missing sample or a gap invalidates the estimate.
+#[derive(Default)]
+pub struct ActiveEnergy {
+    start: Option<Option<EnergyPoint>>,
+    watt_hours: Option<f64>,
+    missing_samples: bool,
+}
+
+impl ActiveEnergy {
+    pub fn begin(&mut self, point: Option<EnergyPoint>) {
+        self.start.get_or_insert(point);
+    }
+
+    pub fn end(&mut self, point: Option<EnergyPoint>) {
+        let Some(start) = self.start.take() else {
+            return;
+        };
+        match point.and_then(|end| end.watt_hours_since(start?)) {
+            Some(used) => self.watt_hours = Some(self.watt_hours.unwrap_or_default() + used),
+            None => self.missing_samples = true,
+        }
+    }
+
+    pub fn watt_hours(&self) -> Option<f64> {
+        self.watt_hours.filter(|_| !self.missing_samples)
+    }
+}
+
 #[derive(Default)]
 struct PowerIntegral {
     epoch: u64,
@@ -488,6 +516,31 @@ mod tests {
         assert_eq!(resumed.watt_hours_since(start), None);
         power.sample(now + Duration::from_secs(5), None);
         assert!(power.point(now + Duration::from_secs(5)).is_none());
+    }
+
+    #[test]
+    fn active_energy_excludes_pauses_and_requires_samples_in_every_active_interval() {
+        let now = Instant::now();
+        let at = |seconds| now + Duration::from_secs(seconds);
+        let mut power = PowerIntegral::default();
+        let mut energy = ActiveEnergy::default();
+        assert_eq!(energy.watt_hours(), None);
+
+        power.sample(at(0), Some(180.0));
+        energy.begin(power.point(at(0)));
+        energy.end(power.point(at(1)));
+        assert_eq!(energy.watt_hours(), Some(0.05));
+
+        // The pause may even span a gap. Only the active intervals need valid samples.
+        power.sample(at(12), Some(360.0));
+        energy.begin(power.point(at(12)));
+        energy.end(power.point(at(13)));
+        assert!((energy.watt_hours().unwrap() - 0.15).abs() < 1e-10);
+
+        energy.begin(power.point(at(13)));
+        power.sample(at(14), None);
+        energy.end(power.point(at(14)));
+        assert_eq!(energy.watt_hours(), None);
     }
 
     #[test]

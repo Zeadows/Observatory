@@ -20,13 +20,63 @@ use crate::permissions::model::Decision;
 use crate::settings::service::Setup;
 use crate::skills::session::{LOAD_SKILL, MAX_LOADS_PER_REPLY, SkillSession};
 use observatory_chats::{AssistantReply, JsonObject, JsonValue, Message, new_message_id, now_iso};
+use observatory_core::gpu::{ActiveEnergy, GpuReader};
 use observatory_ollama::{
-    ChatEvent, ContextLimits, ErrorKind, FinishReason, HistoryMessage, MAX_REPLY_BYTES,
-    OllamaError, SummarySpan, TurnOutcome, TurnStats, overflow_detail,
+    CancelToken, ChatEvent, ContextLimits, ErrorKind, FinishReason, HistoryMessage,
+    MAX_REPLY_BYTES, OllamaError, SummarySpan, TurnOutcome, TurnStats, overflow_detail,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+struct ReplyEnergy<'a> {
+    gpu: Option<&'a GpuReader>,
+    active: ActiveEnergy,
+    inferred: bool,
+}
+
+impl<'a> ReplyEnergy<'a> {
+    fn new(gpu: Option<&'a GpuReader>) -> Self {
+        Self {
+            gpu,
+            active: ActiveEnergy::default(),
+            inferred: false,
+        }
+    }
+
+    fn begin(&mut self) {
+        self.active
+            .begin(self.gpu.and_then(GpuReader::energy_point));
+    }
+
+    fn end(&mut self) {
+        self.active.end(self.gpu.and_then(GpuReader::energy_point));
+    }
+
+    fn wait(
+        &mut self,
+        game: &crate::game_mode::GameMode,
+        cancel: &CancelToken,
+        sink: &mut Sink,
+    ) -> bool {
+        game.wait(cancel, |paused| {
+            if paused {
+                self.end();
+                sink(json!({ "type": "game_pause", "paused": true }));
+            } else {
+                sink(json!({ "type": "game_pause", "paused": false }));
+                if self.inferred && !cancel.is_cancelled() {
+                    self.begin();
+                }
+            }
+        })
+    }
+
+    fn finish(mut self) -> Option<f64> {
+        self.end();
+        self.inferred.then(|| self.active.watt_hours()).flatten()
+    }
+}
 
 impl ChatService {
     /// Sends `start` (and any `/name` skill record), then streams and saves the reply on its
@@ -188,7 +238,7 @@ impl ChatService {
         let started = Instant::now();
         let gpu = self.gpu.get().filter(|_| !run.setup.destination().remote);
         let client = run.setup.destination().client().clone();
-        let energy_start = gpu.and_then(|reader| reader.energy_point());
+        let mut energy = ReplyEnergy::new(gpu);
         let cancel = guard.cancel.clone();
         let mut content = String::new();
         let mut thinking = String::new();
@@ -253,7 +303,7 @@ impl ChatService {
         }
         for round_no in 0usize.. {
             let inference = loop {
-                if !self.game.wait(&cancel, &mut sink) {
+                if !energy.wait(&self.game, &cancel, &mut sink) {
                     break None;
                 }
                 let claim = self.game.inference();
@@ -288,18 +338,27 @@ impl ChatService {
                 ..Round::default()
             };
             let mut calls: Vec<(String, Value)> = Vec::new();
+            energy.begin();
             let outcome =
                 client.stream_chat(&current, &cancel, &self.config, &mut |event| match event {
                     // One turn for the page, however many requests it takes.
                     ChatEvent::TurnStarted if round_no > 0 => {}
                     ChatEvent::TurnFinished { .. } => {}
                     ChatEvent::ToolCall { name, arguments } => {
+                        energy.inferred = true;
                         calls.push((name, arguments));
                     }
                     _ => {
                         match &event {
-                            ChatEvent::TextDelta { text } => content.push_str(text),
-                            ChatEvent::ReasoningDelta { text } => thinking.push_str(text),
+                            ChatEvent::TextDelta { text } => {
+                                energy.inferred = true;
+                                content.push_str(text);
+                            }
+                            ChatEvent::ReasoningDelta { text } => {
+                                energy.inferred = true;
+                                thinking.push_str(text);
+                            }
+                            ChatEvent::Usage { .. } => energy.inferred = true,
                             _ => {}
                         }
                         sink(serde_json::to_value(&event).unwrap_or(Value::Null));
@@ -385,7 +444,7 @@ impl ChatService {
                         for _ in passed..run.setup.agent.checks {
                             if calls_used >= max_calls
                                 || commands_used >= max_commands
-                                || !self.game.wait(&cancel, &mut sink)
+                                || !energy.wait(&self.game, &cancel, &mut sink)
                             {
                                 break;
                             }
@@ -564,7 +623,7 @@ impl ChatService {
             let skill_offered = offered.iter().any(|n| n == LOAD_SKILL);
             let changes_were_open = changes_used < max_changes;
             for (index, (name, args)) in calls.iter().enumerate() {
-                if !self.game.wait(&cancel, &mut sink) {
+                if !energy.wait(&self.game, &cancel, &mut sink) {
                     stopped = true;
                     break;
                 }
@@ -1197,8 +1256,7 @@ impl ChatService {
             .unwrap_or(Value::Null),
         );
         run.record.total_ms = millis(started);
-        let watt_hours =
-            energy_start.and_then(|start| gpu?.energy_point()?.watt_hours_since(start));
+        let watt_hours = energy.finish();
         let rate = crate::settings::service::energy_cost(&run.setup.settings);
         run.record.energy = Some(json!({
             "wattHours": watt_hours,

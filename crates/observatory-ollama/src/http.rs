@@ -80,17 +80,18 @@ impl Conn {
         if cancel.is_cancelled() {
             return Err(OllamaError::cancelled());
         }
-        let stream =
-            TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|e| match e.kind() {
+        let stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT.min(idle_limit)).map_err(
+            |e| match e.kind() {
                 IoKind::ConnectionRefused => {
                     OllamaError::new(ErrorKind::NotRunning, "Ollama is not running")
                 }
                 IoKind::TimedOut | IoKind::WouldBlock => OllamaError::timeout(),
                 _ => OllamaError::new(ErrorKind::Io, format!("Could not reach Ollama: {e}")),
-            })?;
+            },
+        )?;
         stream
             .set_read_timeout(Some(POLL))
-            .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(10))))
+            .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(10).min(idle_limit))))
             .and_then(|()| stream.set_nodelay(true))
             .map_err(io_error)?;
         let mut head = format!(
