@@ -289,12 +289,12 @@ impl ChatService {
             };
             let mut calls: Vec<(String, Value)> = Vec::new();
             let outcome =
-                client.stream_chat(&current, &cancel, &self.config, &mut |event| match &event {
+                client.stream_chat(&current, &cancel, &self.config, &mut |event| match event {
                     // One turn for the page, however many requests it takes.
                     ChatEvent::TurnStarted if round_no > 0 => {}
                     ChatEvent::TurnFinished { .. } => {}
                     ChatEvent::ToolCall { name, arguments } => {
-                        calls.push((name.clone(), arguments.clone()));
+                        calls.push((name, arguments));
                     }
                     _ => {
                         match &event {
@@ -1753,7 +1753,7 @@ pub(super) fn record_json(o: &JsonObject) -> Value {
 
 /// The most tool calls taken from one model response; the rest are dropped before anything is
 /// recorded or run.
-pub const MAX_TOOL_CALLS_PER_RESPONSE: usize = 10;
+pub use observatory_ollama::MAX_TOOL_CALLS_PER_RESPONSE;
 /// Extra calls one reply may make beyond its lookups and skill loads (unknown or refused names
 /// included), before every further call is dropped.
 const TOOL_CALL_SLACK: usize = 10;

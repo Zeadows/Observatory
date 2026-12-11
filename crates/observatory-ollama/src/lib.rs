@@ -31,8 +31,9 @@ mod pull;
 
 pub use chat::{
     ChatEvent, ChatRequestInput, FinishReason, HistoryMessage, MAX_ATTEMPTS, MAX_REPLY_BYTES,
-    MAX_TIMEOUT_RETRIES, OPTION_LIMITS, RetryPolicy, RetryRecord, StreamConfig, SummarySpan,
-    TurnOutcome, TurnStats, build_chat_request, filter_options, overflow_detail,
+    MAX_TIMEOUT_RETRIES, MAX_TOOL_CALLS_PER_RESPONSE, OPTION_LIMITS, RetryPolicy, RetryRecord,
+    StreamConfig, SummarySpan, TurnOutcome, TurnStats, build_chat_request, filter_options,
+    overflow_detail,
 };
 pub use client::{DEFAULT_ADDR, OllamaClient, SelfHostedTransport};
 pub use error::{ErrorKind, OllamaError, Result, grouped, overflow_text};
