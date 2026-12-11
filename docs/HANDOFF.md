@@ -288,6 +288,26 @@ decision: the AppImage's bundled GPL libraries libjbig0 and Dazzle-1.0 are a def
 any AppImage, doesn't need `system-libraries-linux.txt`, and points `latest.json`'s
 `linux-x86_64` at the `.deb` (Linux only announces; RELEASING.md section 14, ".deb only").
 
+**H5 workspace context and fast code checks (2026-12-11, branch `h5-context`).** Local Coding
+replies use a checked workspace map and budgeted excerpts found with keywords and local Ollama
+embeddings. What was sent shows what matched and whether requests kept the same initial prompt
+and tools. Settings › Developer has resettable controls for the embedding model and fast check
+command. Low runs no fast checks, Medium checks when the model tries to finish with unchecked
+edits, and High checks after each edit batch. Every check is an ordinary command call: same
+safety floor, budgets and approvals (Manual asks; Auto's project trust now also covers
+`cargo check`, the project's own `tsc`, `node --check` and `python -I -S -m py_compile`).
+Details in the
+[chat contract](architecture/2026-12-09-phase2c-chat-contract.md#stage-h5--workspace-context-and-fast-code-checks).
+
+- **Built differently from the plan:** keyword search is an in-memory index per workspace, not
+  SQLite FTS5 (FTS5 stays an option for a persistent index). No reranker model yet.
+- **Not built yet (left for a follow-up):** the context meter and "Compact now" button,
+  automatic compaction near the context limit, the optional KV cache setting for an Ollama that
+  Observatory starts, a language-server check, and reuse by knowledge collections (S16).
+- **NOT TESTED:** the real-Ollama bench for H5 was not run (a Medium run was started and
+  stopped before it finished), so there is no H5 bench write-up and no measured speed gain from
+  the stable prefix yet. Retrieval and checks are covered by unit tests with the fake Ollama only.
+
 **H4 agent loop, permission modes and effort (2026-12-11, branch `h4-agent`).**
 The Coding composer has one permission picker and a Low, Medium or High effort control.
 Manual is the default when no edit approval was previously saved. A saved “Allow in the
