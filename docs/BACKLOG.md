@@ -27,6 +27,9 @@ where it came from. Move an item out when a stage takes it on; delete it when it
 
 ## Planned features
 
+Engine picks per area (models, images, voice, documents, search, browser) are in
+`docs/architecture/2026-12-11-engine-choices.md`. Each stage re-checks its pick when it starts.
+
 - **Monitor in the tray:** a "keeps running" mode after the window closes (owner request after
   0.2.0; the strip and pop-out shipped in S10).
 - **Mermaid diagrams:** deferred (12.4.1 is about 131 MB unpacked). Revisit for a lighter
