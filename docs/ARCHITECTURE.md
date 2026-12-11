@@ -17,7 +17,7 @@ direction in [VISION.md](VISION.md); the command shapes in the
         permissions/  the one authority for tool calls     applog/  the log
         |
         +-- crates/observatory-chats   chats, settings and uploads on disk (LOCAL's format)
-        +-- crates/observatory-ollama  loopback-only Ollama client and the InferenceProvider
+        +-- crates/observatory-ollama  Ollama client and the InferenceProvider
         +-- crates/observatory-core    CPU/RAM sampler, history, readings, GPU, child processes
 ```
 
@@ -31,7 +31,7 @@ never know about the app or each other's callers. The repository root is a virtu
 | Crate | Job | Start reading |
 |---|---|---|
 | `crates/observatory-core` | Telemetry: the owned sampler thread, in-session history, display rules (dash for missing, GiB = 1024³), read-only NVIDIA readings from a supervised `nvidia-smi`, and `child.rs` (children in a kill-on-close job object). No GUI code. Its integration tests are in `tests/`. | [`lib.rs`](../crates/observatory-core/src/lib.rs) |
-| `crates/observatory-ollama` | A hand-written HTTP/1.1 client that refuses non-loopback addresses: models, streaming `/api/chat` as normalised events, cancel, timeouts, retries; the request body (`truncate: false`); the `InferenceProvider` trait | [`lib.rs`](../crates/observatory-ollama/src/lib.rs), [`provider.rs`](../crates/observatory-ollama/src/provider.rs) |
+| `crates/observatory-ollama` | A loopback HTTP/1.1 client with an opt-in transport for another Ollama machine: models, streaming `/api/chat` as normalised events, cancel, timeouts, retries; the request body (`truncate: false`); the `InferenceProvider` trait | [`lib.rs`](../crates/observatory-ollama/src/lib.rs), [`provider.rs`](../crates/observatory-ollama/src/provider.rs) |
 | `crates/observatory-chats` | Storage in LOCAL's byte-exact JSON format: chats, settings, uploads, the chat index, versions (`branches`), the LOCAL v1 layer; atomic, flushed writes | [`lib.rs`](../crates/observatory-chats/src/lib.rs) |
 | `app/src-tauri` (`observatory-app`) | The app: window, commands, services, permissions, log, self-tests, installer config | [`main.rs`](../app/src-tauri/src/main.rs) |
 
@@ -133,7 +133,7 @@ Web search and MCP are designed, not built:
 [`InferenceProvider`](../crates/observatory-ollama/src/provider.rs) (S5, D21) is what the chat
 needs from a model server: health, models, model details and context limits, loaded models, one
 streamed turn with cancel, unload. `OllamaProvider` is the only implementation, and
-`checked()` refuses any provider that is not local. It knows nothing about tools, permissions or
+`checked()` accepts loopback and explicitly configured self-hosted providers. The application validates and approves remote origins before supplying its Rust-side transport. It knows nothing about tools, permissions or
 storage. The chat service builds the request through it, estimates the context before sending,
 retries only temporary failures before the first byte (at most three, shown), and saves the
 stats.

@@ -20,13 +20,63 @@ use crate::permissions::model::Decision;
 use crate::settings::service::Setup;
 use crate::skills::session::{LOAD_SKILL, MAX_LOADS_PER_REPLY, SkillSession};
 use observatory_chats::{AssistantReply, JsonObject, JsonValue, Message, new_message_id, now_iso};
+use observatory_core::gpu::{ActiveEnergy, GpuReader};
 use observatory_ollama::{
-    ChatEvent, ContextLimits, ErrorKind, FinishReason, HistoryMessage, MAX_REPLY_BYTES,
-    OllamaError, SummarySpan, TurnOutcome, TurnStats, overflow_detail,
+    CancelToken, ChatEvent, ContextLimits, ErrorKind, FinishReason, HistoryMessage,
+    MAX_REPLY_BYTES, OllamaError, SummarySpan, TurnOutcome, TurnStats, overflow_detail,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+struct ReplyEnergy<'a> {
+    gpu: Option<&'a GpuReader>,
+    active: ActiveEnergy,
+    inferred: bool,
+}
+
+impl<'a> ReplyEnergy<'a> {
+    fn new(gpu: Option<&'a GpuReader>) -> Self {
+        Self {
+            gpu,
+            active: ActiveEnergy::default(),
+            inferred: false,
+        }
+    }
+
+    fn begin(&mut self) {
+        self.active
+            .begin(self.gpu.and_then(GpuReader::energy_point));
+    }
+
+    fn end(&mut self) {
+        self.active.end(self.gpu.and_then(GpuReader::energy_point));
+    }
+
+    fn wait(
+        &mut self,
+        game: &crate::game_mode::GameMode,
+        cancel: &CancelToken,
+        sink: &mut Sink,
+    ) -> bool {
+        game.wait(cancel, |paused| {
+            if paused {
+                self.end();
+                sink(json!({ "type": "game_pause", "paused": true }));
+            } else {
+                sink(json!({ "type": "game_pause", "paused": false }));
+                if self.inferred && !cancel.is_cancelled() {
+                    self.begin();
+                }
+            }
+        })
+    }
+
+    fn finish(mut self) -> Option<f64> {
+        self.end();
+        self.inferred.then(|| self.active.watt_hours()).flatten()
+    }
+}
 
 impl ChatService {
     /// Sends `start` (and any `/name` skill record), then streams and saves the reply on its
@@ -60,7 +110,8 @@ impl ChatService {
         request_record::mark_summarised(&mut described, &summaries);
         let record = RequestRecord {
             started_at: started_at.clone(),
-            model: setup.details.name.clone(),
+            model: setup.wire_model().to_owned(),
+            destination: Some(setup.destination().origin.clone()),
             // The first request's switch; H1 records each request's own in its round.
             think: setup.details.thinking.then_some(setup.think_at(0)),
             // H1: the model's tool profile, and later the corrections and why lookups stopped.
@@ -185,6 +236,9 @@ impl ChatService {
     /// without tools, so it must answer. Then the reply is saved.
     fn run_turn(&self, mut run: TurnRun, guard: TurnGuard, mut sink: Sink) {
         let started = Instant::now();
+        let gpu = self.gpu.get().filter(|_| !run.setup.destination().remote);
+        let client = run.setup.destination().client().clone();
+        let mut energy = ReplyEnergy::new(gpu);
         let cancel = guard.cancel.clone();
         let mut content = String::new();
         let mut thinking = String::new();
@@ -248,6 +302,20 @@ impl ChatService {
             sink(json!({"type": "agent_phase", "phase": "plan"}));
         }
         for round_no in 0usize.. {
+            let inference = loop {
+                if !energy.wait(&self.game, &cancel, &mut sink) {
+                    break None;
+                }
+                let claim = self.game.inference();
+                if !self.game.status().active() {
+                    break Some(claim);
+                }
+            };
+            let Some(inference) = inference else {
+                stopped = true;
+                final_reason = FinishReason::Cancelled;
+                break;
+            };
             let round_started = Instant::now();
             let round_text_from = content.len();
             let mut round = Round {
@@ -270,35 +338,43 @@ impl ChatService {
                 ..Round::default()
             };
             let mut calls: Vec<(String, Value)> = Vec::new();
-            let outcome = self.provider.chat_stream(
-                &current,
-                &cancel,
-                &self.config,
-                &mut |event| match &event {
+            energy.begin();
+            let outcome =
+                client.stream_chat(&current, &cancel, &self.config, &mut |event| match event {
                     // One turn for the page, however many requests it takes.
                     ChatEvent::TurnStarted if round_no > 0 => {}
                     ChatEvent::TurnFinished { .. } => {}
                     ChatEvent::ToolCall { name, arguments } => {
-                        calls.push((name.clone(), arguments.clone()));
+                        energy.inferred = true;
+                        calls.push((name, arguments));
                     }
                     _ => {
                         match &event {
-                            ChatEvent::TextDelta { text } => content.push_str(text),
-                            ChatEvent::ReasoningDelta { text } => thinking.push_str(text),
+                            ChatEvent::TextDelta { text } => {
+                                energy.inferred = true;
+                                content.push_str(text);
+                            }
+                            ChatEvent::ReasoningDelta { text } => {
+                                energy.inferred = true;
+                                thinking.push_str(text);
+                            }
+                            ChatEvent::Usage { .. } => energy.inferred = true,
                             _ => {}
                         }
                         sink(serde_json::to_value(&event).unwrap_or(Value::Null));
                     }
-                },
-            );
+                });
             self.log_turn(
                 &run.chat_id,
                 &run.setup.details.name,
                 round_started.elapsed().as_millis(),
                 &outcome,
             );
+            run.record.attempted |= outcome.attempted;
+            (round.peer_ip, round.approved_peer_ip) = run.setup.destination().take_peer();
             round.ms = millis(round_started);
             round.stats = Some(outcome.stats.clone());
+            drop(inference);
             round.finish = Some(outcome.reason);
             round.retries = outcome.retries.clone();
             // S5: the event log, and the truncation backstop on the first request.
@@ -368,7 +444,7 @@ impl ChatService {
                         for _ in passed..run.setup.agent.checks {
                             if calls_used >= max_calls
                                 || commands_used >= max_commands
-                                || cancel.is_cancelled()
+                                || !energy.wait(&self.game, &cancel, &mut sink)
                             {
                                 break;
                             }
@@ -547,7 +623,7 @@ impl ChatService {
             let skill_offered = offered.iter().any(|n| n == LOAD_SKILL);
             let changes_were_open = changes_used < max_changes;
             for (index, (name, args)) in calls.iter().enumerate() {
-                if cancel.is_cancelled() {
+                if !energy.wait(&self.game, &cancel, &mut sink) {
                     stopped = true;
                     break;
                 }
@@ -1180,6 +1256,12 @@ impl ChatService {
             .unwrap_or(Value::Null),
         );
         run.record.total_ms = millis(started);
+        let watt_hours = energy.finish();
+        let rate = crate::settings::service::energy_cost(&run.setup.settings);
+        run.record.energy = Some(json!({
+            "wattHours": watt_hours,
+            "cost": watt_hours.zip(rate).map(|(wh, per_kwh)| wh / 1000.0 * per_kwh),
+        }));
         run.record.extra = extra;
         // H1 (S6/D19 transparency): every correction sent, the repeats, and why lookups stopped.
         if let Some(Value::Object(o)) = run.record.tools.as_mut() {
@@ -1731,7 +1813,7 @@ pub(super) fn record_json(o: &JsonObject) -> Value {
 
 /// The most tool calls taken from one model response; the rest are dropped before anything is
 /// recorded or run.
-pub const MAX_TOOL_CALLS_PER_RESPONSE: usize = 10;
+pub use observatory_ollama::MAX_TOOL_CALLS_PER_RESPONSE;
 /// Extra calls one reply may make beyond its lookups and skill loads (unknown or refused names
 /// included), before every further call is dropped.
 const TOOL_CALL_SLACK: usize = 10;

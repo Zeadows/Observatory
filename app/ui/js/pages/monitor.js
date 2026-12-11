@@ -127,6 +127,8 @@ export async function startMonitor(tauri, { onError, autoReport = true }) {
     setCard(gpuCard, g.available ? sample.gpu.utilization_percent : null, g.gpuValue);
     setCard(vramCard, g.available ? vramPercent(sample.gpu) : null, g.vramValue);
     setText($('[data-detail]', gpuCard), g.gpuDetail);
+    setText($('#gpu-temperature'), g.temperature);
+    setText($('#gpu-power'), g.power);
     setText($('[data-detail]', vramCard), g.vramDetail);
     for (const card of [gpuCard, vramCard]) {
       card.classList.toggle('na', !g.available);

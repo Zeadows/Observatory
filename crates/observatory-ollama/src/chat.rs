@@ -28,9 +28,35 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::time::{Duration, Instant};
 
-/// The most text plus reasoning one streamed reply may carry (security review 2026-12-09):
-/// past it the turn ends with an error, so a runaway or hostile server can't fill memory.
+/// Combined text, reasoning and tool call payload limit for one streamed response.
 pub const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_TOOL_CALLS_PER_RESPONSE: usize = 10;
+
+struct ReplyBudget(usize);
+
+impl ReplyBudget {
+    fn take(&mut self, bytes: usize) -> Result<()> {
+        self.0 = self.0.checked_sub(bytes).ok_or_else(|| {
+            OllamaError::protocol(format!(
+                "The reply was stopped: it exceeded {} MB of text, reasoning and tool calls.",
+                MAX_REPLY_BYTES / (1024 * 1024)
+            ))
+        })?;
+        Ok(())
+    }
+}
+
+// Count encoded argument bytes without allocating a second copy of the arguments.
+impl std::io::Write for ReplyBudget {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.take(bytes.len()).map_err(std::io::Error::other)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 /// Generation options the app may send, with their allowed ranges: (name, min, max, integer).
 /// Anything else is dropped (fail closed). Same table as LOCAL's OPTION_LIMITS.
@@ -337,6 +363,8 @@ pub const MAX_TIMEOUT_RETRIES: u32 = 1;
 /// The result of a turn, matching its `TurnFinished` event.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TurnOutcome {
+    /// Whether a model request was attempted, including connection failures.
+    pub attempted: bool,
     pub reason: FinishReason,
     pub stats: TurnStats,
     /// Why the turn failed, when it did.
@@ -441,6 +469,7 @@ impl OllamaClient {
         let started = Instant::now();
         let mut stats = TurnStats::default();
         let mut retries = Vec::new();
+        let mut attempted = false;
         let result = self.run_turn(
             request,
             cancel,
@@ -448,6 +477,7 @@ impl OllamaClient {
             started,
             &mut stats,
             &mut retries,
+            &mut attempted,
             &mut on_event,
         );
         let (reason, error) = match result {
@@ -469,6 +499,7 @@ impl OllamaClient {
             stats: stats.clone(),
         });
         TurnOutcome {
+            attempted,
             reason,
             stats,
             error,
@@ -483,15 +514,19 @@ impl OllamaClient {
         body: &[u8],
         cancel: &CancelToken,
         config: &StreamConfig,
+        attempted: &mut bool,
     ) -> Result<Conn> {
-        let mut conn = Conn::send(
-            self.addr,
+        let connection = self.connect(
             "POST",
             "/api/chat",
             Some(body),
             cancel,
             config.first_byte_timeout,
-        )?;
+        );
+        if !matches!(&connection, Err(err) if err.kind == ErrorKind::Cancelled) {
+            *attempted = true;
+        }
+        let mut conn = connection?;
         let head = conn.read_head()?;
         if (200..300).contains(&head.status) {
             return Ok(conn);
@@ -511,6 +546,7 @@ impl OllamaClient {
         started: Instant,
         stats: &mut TurnStats,
         retries: &mut Vec<RetryRecord>,
+        attempted: &mut bool,
         on_event: &mut impl FnMut(ChatEvent),
     ) -> Result<FinishReason> {
         let body = serde_json::to_vec(request).expect("JSON values always serialise");
@@ -520,7 +556,7 @@ impl OllamaClient {
         // Only this loop retries, and it ends before the first streamed byte is read, so no
         // content or tool call can ever be received twice (D16).
         let mut conn = loop {
-            let error = match self.open_stream(&body, cancel, config) {
+            let error = match self.open_stream(&body, cancel, config, attempted) {
                 Ok(conn) => break conn,
                 Err(e) => e,
             };
@@ -566,8 +602,8 @@ impl OllamaClient {
         // A `Cell`, so the read loop below can see the final line arrive while `handle` holds
         // the closure (security review 2026-12-09: the turn ends at `done: true`).
         let finished: std::cell::Cell<Option<FinishReason>> = std::cell::Cell::new(None);
-        // Text and reasoning bytes so far, against MAX_REPLY_BYTES.
-        let mut reply_bytes = 0usize;
+        let mut budget = ReplyBudget(MAX_REPLY_BYTES);
+        let mut tool_calls = 0;
         let mut handle = |line: Value| -> Result<()> {
             if finished.get().is_some() {
                 return Ok(()); // nothing is expected after the final line
@@ -589,14 +625,9 @@ impl OllamaClient {
             };
             let thinking = text_of("thinking");
             let content = text_of("content");
-            reply_bytes +=
-                thinking.as_ref().map_or(0, String::len) + content.as_ref().map_or(0, String::len);
-            if reply_bytes > MAX_REPLY_BYTES {
-                return Err(OllamaError::protocol(format!(
-                    "The reply was stopped: it passed {} MB of text, more than any real answer",
-                    MAX_REPLY_BYTES / (1024 * 1024)
-                )));
-            }
+            budget.take(
+                thinking.as_ref().map_or(0, String::len) + content.as_ref().map_or(0, String::len),
+            )?;
             if (thinking.is_some() || content.is_some()) && stats.time_to_first_token_ms.is_none() {
                 stats.time_to_first_token_ms = Some(started.elapsed().as_millis() as u64);
             }
@@ -612,11 +643,21 @@ impl OllamaClient {
                 .into_iter()
                 .flatten()
             {
+                tool_calls += 1;
+                if tool_calls > MAX_TOOL_CALLS_PER_RESPONSE {
+                    return Err(OllamaError::protocol(format!(
+                        "The reply was stopped: it exceeded {MAX_TOOL_CALLS_PER_RESPONSE} tool calls."
+                    )));
+                }
                 let function = call.get("function").unwrap_or(call);
                 if let Some(name) = function.get("name").and_then(Value::as_str) {
+                    let arguments = function.get("arguments").unwrap_or(&Value::Null);
+                    budget.take(name.len())?;
+                    serde_json::to_writer(&mut budget, arguments)
+                        .map_err(|err| OllamaError::protocol(err.to_string()))?;
                     on_event(ChatEvent::ToolCall {
                         name: name.to_owned(),
-                        arguments: function.get("arguments").cloned().unwrap_or(Value::Null),
+                        arguments: arguments.clone(),
                     });
                 }
             }

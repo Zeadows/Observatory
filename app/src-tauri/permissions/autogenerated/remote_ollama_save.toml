@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-remote-ollama-save"
+description = "Enables the remote_ollama_save command without any pre-configured scope."
+commands.allow = ["remote_ollama_save"]
+
+[[permission]]
+identifier = "deny-remote-ollama-save"
+description = "Denies the remote_ollama_save command without any pre-configured scope."
+commands.deny = ["remote_ollama_save"]

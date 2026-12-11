@@ -5,9 +5,9 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
-**In progress**
-- S14: app menu, power and heat in the Monitor, game mode, models on another computer, and the
-  Library and Labs pages.
+**Merged**
+- **S14** app menu, Library and Labs, GPU temperature and power with reply energy estimates,
+  Windows Game mode, and opt-in models on another Ollama machine.
 
 **Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
 - Harness stages H5–H11: context engine with code checks, model routing, project memory, web

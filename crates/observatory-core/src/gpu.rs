@@ -96,7 +96,9 @@ pub fn parse_line(line: &str) -> Option<GpuLine> {
             temperature_c: number(temp)
                 .filter(|t| (-50.0..=150.0).contains(t))
                 .map(|t| t as f32),
-            power_watts: number(power).filter(|p| *p >= 0.0).map(|p| p as f32),
+            power_watts: number(power)
+                .filter(|p| (0.0..=f64::from(f32::MAX)).contains(p))
+                .map(|p| p as f32),
         },
     })
 }
@@ -122,7 +124,82 @@ pub struct GpuInfo {
     pub count: usize,
 }
 
+/// A point on the running GPU energy estimate. Points spanning a gap cannot be compared.
+#[derive(Clone, Copy)]
+pub struct EnergyPoint {
+    epoch: u64,
+    joules: f64,
+}
+
+impl EnergyPoint {
+    pub fn watt_hours_since(self, start: Self) -> Option<f64> {
+        (self.epoch == start.epoch && self.joules >= start.joules)
+            .then_some((self.joules - start.joules) / 3600.0)
+    }
+}
+
+/// Sums disjoint active intervals. A missing sample or a gap invalidates the estimate.
+#[derive(Default)]
+pub struct ActiveEnergy {
+    start: Option<Option<EnergyPoint>>,
+    watt_hours: Option<f64>,
+    missing_samples: bool,
+}
+
+impl ActiveEnergy {
+    pub fn begin(&mut self, point: Option<EnergyPoint>) {
+        self.start.get_or_insert(point);
+    }
+
+    pub fn end(&mut self, point: Option<EnergyPoint>) {
+        let Some(start) = self.start.take() else {
+            return;
+        };
+        match point.and_then(|end| end.watt_hours_since(start?)) {
+            Some(used) => self.watt_hours = Some(self.watt_hours.unwrap_or_default() + used),
+            None => self.missing_samples = true,
+        }
+    }
+
+    pub fn watt_hours(&self) -> Option<f64> {
+        self.watt_hours.filter(|_| !self.missing_samples)
+    }
+}
+
+#[derive(Default)]
+struct PowerIntegral {
+    epoch: u64,
+    joules: f64,
+    last: Option<(Instant, f64)>,
+}
+
+impl PowerIntegral {
+    fn point(&self, now: Instant) -> Option<EnergyPoint> {
+        let (at, watts) = self.last?;
+        let elapsed = now.saturating_duration_since(at);
+        (elapsed < GPU_STALE_AFTER).then_some(EnergyPoint {
+            epoch: self.epoch,
+            joules: self.joules + watts * elapsed.as_secs_f64(),
+        })
+    }
+
+    fn clear(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.joules = 0.0;
+        self.last = None;
+    }
+
+    fn sample(&mut self, now: Instant, watts: Option<f32>) {
+        match (self.point(now), watts) {
+            (Some(point), Some(_)) => self.joules = point.joules,
+            _ => self.clear(),
+        }
+        self.last = watts.map(|watts| (now, f64::from(watts)));
+    }
+}
+
 struct Shared {
+    power: PowerIntegral,
     info: GpuInfo,
     latest: Option<(Instant, GpuReading)>,
     /// The running nvidia-smi, kept here so `GpuMonitor::drop` can kill it.
@@ -147,6 +224,11 @@ impl GpuReader {
     pub fn latest(&self, now: Instant) -> Option<GpuReading> {
         let (at, reading) = lock(&self.shared).latest?;
         (now.saturating_duration_since(at) < GPU_STALE_AFTER).then_some(reading)
+    }
+
+    pub fn energy_point(&self) -> Option<EnergyPoint> {
+        let shared = lock(&self.shared);
+        shared.power.point(Instant::now())
     }
 
     pub fn info(&self) -> GpuInfo {
@@ -183,6 +265,7 @@ impl GpuMonitor {
     /// Starts the monitor with a custom command (tests use a fake GPU tool).
     pub fn start_with(make_command: impl Fn() -> Command + Send + 'static) -> Self {
         let shared = Arc::new(Mutex::new(Shared {
+            power: PowerIntegral::default(),
             info: GpuInfo {
                 state: GpuState::Starting,
                 name: None,
@@ -231,6 +314,7 @@ impl GpuMonitor {
         shared.paused = true;
         shared.pauses += 1;
         shared.latest = None;
+        shared.power.clear();
         if shared.info.state == GpuState::Running {
             shared.info.state = GpuState::Starting;
         }
@@ -357,6 +441,7 @@ fn run(shared: &Mutex<Shared>, stop: &Receiver<()>, make_command: &dyn Fn() -> C
             let mut s = lock(shared);
             s.info.state = GpuState::Unavailable(reason);
             s.latest = None;
+            s.power.clear();
         }
         if !wait_or_stop(stop, RESTART_DELAY) {
             return;
@@ -376,8 +461,10 @@ fn read_lines(shared: &Mutex<Shared>, out: impl io::Read) -> Option<String> {
                 max_index_seen = Some(max_index_seen.map_or(parsed.index, |m| m.max(parsed.index)));
                 let mut s = lock(shared);
                 s.info.count = max_index_seen.map_or(0, |m| m as usize + 1);
-                if parsed.index == 0 {
-                    s.latest = Some((Instant::now(), parsed.reading));
+                if parsed.index == 0 && !s.paused && !s.stopping {
+                    let now = Instant::now();
+                    s.power.sample(now, parsed.reading.power_watts);
+                    s.latest = Some((now, parsed.reading));
                     s.info.name = Some(parsed.name);
                     s.info.state = GpuState::Running;
                 }
@@ -413,6 +500,48 @@ mod tests {
     use super::*;
 
     const MIB: u64 = 1024 * 1024;
+
+    #[test]
+    fn integrates_board_power_and_refuses_gaps() {
+        let now = Instant::now();
+        let mut power = PowerIntegral::default();
+        power.sample(now, Some(180.0));
+        let start = power.point(now).unwrap();
+        power.sample(now + Duration::from_secs(1), Some(360.0));
+        let end = power.point(now + Duration::from_secs(2)).unwrap();
+        assert_eq!(end.watt_hours_since(start), Some(0.15));
+        assert!(power.point(now + Duration::from_secs(4)).is_none());
+        power.sample(now + Duration::from_secs(4), Some(360.0));
+        let resumed = power.point(now + Duration::from_secs(4)).unwrap();
+        assert_eq!(resumed.watt_hours_since(start), None);
+        power.sample(now + Duration::from_secs(5), None);
+        assert!(power.point(now + Duration::from_secs(5)).is_none());
+    }
+
+    #[test]
+    fn active_energy_excludes_pauses_and_requires_samples_in_every_active_interval() {
+        let now = Instant::now();
+        let at = |seconds| now + Duration::from_secs(seconds);
+        let mut power = PowerIntegral::default();
+        let mut energy = ActiveEnergy::default();
+        assert_eq!(energy.watt_hours(), None);
+
+        power.sample(at(0), Some(180.0));
+        energy.begin(power.point(at(0)));
+        energy.end(power.point(at(1)));
+        assert_eq!(energy.watt_hours(), Some(0.05));
+
+        // The pause may even span a gap. Only the active intervals need valid samples.
+        power.sample(at(12), Some(360.0));
+        energy.begin(power.point(at(12)));
+        energy.end(power.point(at(13)));
+        assert!((energy.watt_hours().unwrap() - 0.15).abs() < 1e-10);
+
+        energy.begin(power.point(at(13)));
+        power.sample(at(14), None);
+        energy.end(power.point(at(14)));
+        assert_eq!(energy.watt_hours(), None);
+    }
 
     #[test]
     fn parses_a_sample_nvidia_smi_line() {
@@ -475,6 +604,7 @@ mod tests {
     fn stale_readings_are_unavailable() {
         let reader = GpuReader {
             shared: Arc::new(Mutex::new(Shared {
+                power: PowerIntegral::default(),
                 info: GpuInfo {
                     state: GpuState::Running,
                     name: None,

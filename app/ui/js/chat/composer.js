@@ -2,6 +2,7 @@
 // (Settings › Interface), Up to edit the last message, and attaching files with the button,
 // paste or drag and drop (LOCAL's wiring; the tray itself is chat/attachments.js).
 
+import { selectedModelBlocker } from './chatfmt.js';
 import { chatIcon } from './view.js';
 import { isSendKey } from '../settings/interfacefmt.js';
 import { sendKeyNow } from '../settings/interface.js';
@@ -28,8 +29,8 @@ export function startComposer(ctx) {
     if (readOnly) return readOnly;
     if (ctx.approvingPlan()) return 'Approving the plan…';
     if (state.current && waiting.has(state.current)) return 'A reply is still being written in this chat';
-    if (!state.models.reachable) return state.models.reachable === null ? 'Checking Ollama…' : 'Ollama is not running';
-    if (!state.selectedModel) return 'Install a model first';
+    const modelBlocker = selectedModelBlocker(state.models, state.selectedModel);
+    if (modelBlocker) return modelBlocker;
     if (tray.reading) return 'Wait until the attached files have been read';
     if (!inputEl.value.trim() && !tray.ready().length) return 'Type a message first';
     // S5: over 100% of the model's memory (estimate) until "Send anyway" (chat/meter.js).
@@ -70,7 +71,8 @@ export function startComposer(ctx) {
       inputEl.placeholder = READ_ONLY_PLACEHOLDER;
       return;
     }
-    inputEl.placeholder = state.models.reachable === false ? 'Start Ollama to chat' : 'Message your local AI';
+    inputEl.placeholder = state.models.reachable === false ? 'Start Ollama to chat'
+      : state.selectedModel?.startsWith('@remote:') ? 'Message the selected model' : 'Message your local AI';
   }
 
   formEl.addEventListener('submit', (e) => {

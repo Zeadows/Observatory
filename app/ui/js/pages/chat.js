@@ -24,7 +24,7 @@
 // hidden or another chat is shown. It catches up when it becomes visible.
 
 import { chatApi } from '../chat/api.js';
-import { errorText } from '../chat/chatfmt.js';
+import { errorText, selectedModelBlocker } from '../chat/chatfmt.js';
 import { ChatView, chatIcon } from '../chat/view.js';
 import { AttachmentTray, sentChip, previewAttachment } from '../chat/attachments.js';
 import { toast } from '../chat/dialog.js';
@@ -92,6 +92,7 @@ export function startChat(tauri, settings) {
     titleEl: $('#chat-title'),
     renameBtn: $('#chat-rename'),
     modelEl: $('#chat-model'),
+    destinationNoteEl: $('#chat-destination-note'),
     bannerEl: $('#chat-banner'),
     scrollEl: $('#chat-scroll'),
     jumpEl: $('#chat-jump'),
@@ -197,6 +198,7 @@ export function startChat(tauri, settings) {
 
   const handlers = {
     copy: (text, button) => ctx.copyText(text, button),
+    modelBlocker: () => selectedModelBlocker(state.models, state.selectedModel),
     edit: (view, msg, text) => ctx.editMessage(view, msg, text),
     regenerate: (view) => ctx.regenerate(view),
     transcriptDetail: detail,

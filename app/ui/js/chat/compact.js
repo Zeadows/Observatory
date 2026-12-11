@@ -7,7 +7,7 @@
 
 import { previewShell } from './toolchips.js';
 import { toast, confirmDialog } from './dialog.js';
-import { errorText } from './chatfmt.js';
+import { modelDisplayName, errorText } from './chatfmt.js';
 import {
   rangeChoices, defaultRange, rangeProblem, rangeText, newChatDraft, MAX_SUMMARY_CHARS,
 } from './compactfmt.js';
@@ -83,7 +83,8 @@ export function startCompaction(ctx) {
     fields.append(from.wrap, to.wrap);
     const range = el('p', 'sent-sub num');
     range.setAttribute('role', 'status');
-    const who = el('p', 'sent-sub', `Written by ${model}, the model picked for this chat. Nothing is sent anywhere else.`);
+    const source = state.models.models.find((item) => item.name === model);
+    const who = el('p', 'sent-sub', 'The selected messages will be sent to ' + (source?.machine ?? 'Ollama on this computer') + '.');
     const status = el('p', 'sent-sub compact-status');
     status.setAttribute('role', 'status');
     status.hidden = true;
@@ -162,7 +163,8 @@ export function startCompaction(ctx) {
         const counts = [];
         if (typeof written.promptTokens === 'number') counts.push(`read ${written.promptTokens.toLocaleString('en-GB')} tokens`);
         if (typeof written.outputTokens === 'number') counts.push(`wrote ${written.outputTokens.toLocaleString('en-GB')}`);
-        setText(status, `Written by ${written.model ?? model}${counts.length ? ` (${counts.join(', ')})` : ''}. Read it, edit it if needed, then ${newChat ? 'put it in a new chat' : 'save it'}.`);
+        setText(status, `Written by ${modelDisplayName(written.model ?? model)}${counts.length ? ` (${counts.join(', ')})` : ''}. Read it, edit it if needed, then ${newChat ? 'put it in a new chat' : 'save it'}.`);
+        if (written.destination) setText(who, 'Sent to ' + written.destination + '.');
         if (written.truncatedReply) showProblem('The model stopped at its length limit, so the summary may end early. Edit it, or write it again.');
         ta.focus();
       } catch (err) {
@@ -224,7 +226,7 @@ export function startCompaction(ctx) {
   function summaryView(view, a, text) {
     const { dlg, body, close } = previewShell(
       `Summary of messages ${a.first + 1}–${a.last + 1}`,
-      `Sent in place of these messages${a.summary.model ? `; written by ${a.summary.model}` : ''}. The originals are kept in the chat.`,
+      `Sent in place of these messages${a.summary.model ? `; written by ${modelDisplayName(a.summary.model)}` : ''}. The originals are kept in the chat.`,
       { className: 'compact-dialog' },
     );
     const pre = el('pre', 'preview-text sent-pre', text ?? a.summary.text ?? '');

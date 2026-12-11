@@ -5,7 +5,7 @@
 
 use super::checks::{check_chat_id, store_error};
 use super::request::{Prepared, build_request};
-use super::{ChatService, NOT_FOUND, check_model_name, js_len};
+use super::{ChatService, NOT_FOUND, js_len};
 use crate::chat::context::{self, Active, MAX_SUMMARY_CHARS, SUMMARIES};
 use crate::events::EventKind;
 use crate::skills::session::{SkillSession, Where, prepare_skills};
@@ -174,7 +174,7 @@ impl ChatService {
             upload_service::expand_history(&self.uploads, &chat, false);
         let transcript = context::transcript(chat.messages(), &history, first, last);
         let request = self.provider.build_request(&ChatRequestInput {
-            model: setup.details.name.clone(),
+            model: setup.wire_model().to_owned(),
             history: vec![HistoryMessage {
                 role: "user".to_owned(),
                 content: transcript,
@@ -196,13 +196,20 @@ impl ChatService {
             ),
         );
         let mut text = String::new();
-        let outcome =
-            self.provider
-                .chat_stream(&request, &guard.cancel, &self.config, &mut |event| {
-                    if let ChatEvent::TextDelta { text: t } = event {
-                        text.push_str(&t);
-                    }
-                });
+        let _inference = self.game.inference();
+        if self.game.status().active() {
+            return Err("Game mode is active. Try summarising again when it ends.".into());
+        }
+        let outcome = setup.destination().client().stream_chat(
+            &request,
+            &guard.cancel,
+            &self.config,
+            &mut |event| {
+                if let ChatEvent::TextDelta { text: t } = event {
+                    text.push_str(&t);
+                }
+            },
+        );
         drop(guard);
         for r in &outcome.retries {
             self.events.record(
@@ -269,6 +276,7 @@ impl ChatService {
             "lastIndex": last,
             "count": last - first + 1,
             "model": model_name,
+            "destination": setup.destination().origin,
             "instructions": context::SUMMARY_INSTRUCTIONS,
             "promptTokens": outcome.stats.prompt_tokens,
             "outputTokens": outcome.stats.output_tokens,
@@ -289,7 +297,7 @@ impl ChatService {
     ) -> Result<Value, String> {
         check_chat_id(chat_id)?;
         if !model.is_empty() {
-            check_model_name(model)?;
+            crate::remote_ollama::check_model_id(model)?;
         }
         let text = text.trim();
         if text.is_empty() {

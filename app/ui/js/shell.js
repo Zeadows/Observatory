@@ -10,6 +10,15 @@ import { startSidebar } from './sidebar.js';
 
 const handlers = new Map();
 let current = null;
+let showLabs = true;
+
+export function setLabsVisible(visible) {
+  if (showLabs === visible) return;
+  showLabs = visible;
+  const link = document.querySelector('.side-link[data-route="labs"]');
+  if (link) link.hidden = !visible;
+  if (!visible && current === 'labs') navigate('monitor');
+}
 let actions = [];
 const afterNavigate = new Map(); // route -> one-shot callback (e.g. highlight a roadmap row)
 
@@ -24,6 +33,16 @@ export function addActions(list) {
 
 let chatSource = () => [];
 /** Where the palette gets chats to find by title (the Chat page's newest chats). */
+export function currentPage() {
+  return current;
+}
+
+export function runAction(id) {
+  const action = actions.find((item) => item.id === id);
+  if (action?.route) navigate(action.route, action.run);
+  else action?.run?.();
+}
+
 export function setChatSource(fn) {
   chatSource = fn;
 }
@@ -75,6 +94,7 @@ function renderStatus() {
 }
 
 export function navigate(id, then) {
+  if (id === 'labs' && !showLabs) return;
   if (then) afterNavigate.set(id, then);
   const hash = `#/${id}`;
   if (location.hash === hash) show(id);
@@ -139,7 +159,7 @@ function setupPalette() {
   let selected = 0;
 
   function render() {
-    items = paletteItems(input.value, actions, input.value.trim() ? chatSource() : []);
+    items = paletteItems(input.value, actions, input.value.trim() ? chatSource() : [], showLabs);
     selected = Math.min(selected, Math.max(0, items.length - 1));
     if (!items.length) {
       const empty = document.createElement('li');
@@ -200,7 +220,9 @@ function setupPalette() {
     const item = items[i];
     if (!item) return;
     dialog.close();
-    if (item.kind === 'action' || item.kind === 'chat') {
+    if (item.kind === 'action') {
+      runAction(item.id);
+    } else if (item.kind === 'chat') {
       // Page actions open their page first; app-wide ones (the theme) just run.
       if (item.route) navigate(item.route, item.run);
       else item.run?.();
@@ -259,6 +281,6 @@ export function startShell() {
     },
   });
   setupPalette();
-  window.addEventListener('hashchange', () => show(parseRoute(location.hash)));
-  show(parseRoute(location.hash));
+  window.addEventListener('hashchange', () => show(parseRoute(location.hash, showLabs)));
+  show(parseRoute(location.hash, showLabs));
 }

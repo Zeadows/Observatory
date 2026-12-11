@@ -4,6 +4,29 @@
 
 import { themeOf, THEME_IDS } from './prefs.js';
 
+export function modelCatalogKey(settings) {
+  const remote = settings?.remoteOllama;
+  return JSON.stringify([remote?.address, remote?.only === true, remote?.approved === false]);
+}
+
+/** Coalesce refreshes until the server configuration changes. Ignore invalidated responses. */
+export function createCatalogRefresh(load, receive) {
+  let current = null;
+  return {
+    invalidate() { current = null; },
+    refresh() {
+      if (current) return current;
+      const request = load().then((result) => {
+        if (current === request) receive(result);
+      }).finally(() => {
+        if (current === request) current = null;
+      });
+      current = request;
+      return request;
+    },
+  };
+}
+
 const THEME_KEY = 'observatory.theme';
 
 /** The settings and model commands. Rejections are plain-English strings from Rust. */
@@ -13,6 +36,7 @@ export function settingsApi(tauri) {
     get: () => invoke('settings_get'),
     /** A partial update ({ theme }, { systemPrompt }, ...); resolves the cleaned settings. */
     save: (changes) => invoke('settings_save', { changes }),
+    saveRemoteOllama: (config) => invoke('remote_ollama_save', { config }),
     /** { model, think?, options?, reset? }; resolves the cleaned settings. */
     saveModel: (prefs) => invoke('settings_save_model', { prefs }),
     /** { reachable, version, models: ModelInfo[], error }. */

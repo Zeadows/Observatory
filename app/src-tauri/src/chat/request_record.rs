@@ -59,6 +59,8 @@ pub struct Round {
     /// some requests only). `None` elsewhere, so other records are unchanged.
     pub think: Option<bool>,
     pub think_level: Option<String>,
+    pub peer_ip: Option<std::net::IpAddr>,
+    pub approved_peer_ip: Option<std::net::IpAddr>,
 }
 
 impl Round {
@@ -92,6 +94,12 @@ impl Round {
             && let Some(o) = v.as_object_mut()
         {
             o.insert("permissions".into(), Value::Array(self.permissions.clone()));
+        }
+        if let Some(ip) = self.peer_ip {
+            v["peerIp"] = json!(ip);
+        }
+        if let Some(ip) = self.approved_peer_ip {
+            v["approvedPeerIp"] = json!(ip);
         }
         if let Some(level) = &self.think_level {
             v["think"] = json!(level);
@@ -369,6 +377,8 @@ fn describe_attachment(a: &JsonValue, uploads: &UploadStore, vision: bool) -> Va
 pub struct RequestRecord {
     pub started_at: String,
     pub model: String,
+    pub destination: Option<String>,
+    pub attempted: bool,
     pub think: Option<bool>,
     pub options: Map<String, Value>,
     pub mode: String,
@@ -383,6 +393,7 @@ pub struct RequestRecord {
     pub history: Option<HistoryRef>,
     pub rounds: Vec<Round>,
     pub total_ms: u64,
+    pub energy: Option<Value>,
     pub context_limit: Option<u64>,
     /// Whether the model could see images (decides how image attachments were sent).
     pub vision: bool,
@@ -416,6 +427,13 @@ impl RequestRecord {
         }
         if let Some(agent) = &self.agent {
             v["agent"] = agent.clone();
+        }
+        if let Some(destination) = &self.destination {
+            v["destination"] = json!(destination);
+            v["requestAttempted"] = json!(self.attempted);
+        }
+        if let Some(energy) = &self.energy {
+            v["gpuEnergy"] = energy.clone();
         }
         if !self.commands.is_empty() {
             v["commands"] = json!(self.commands);
@@ -637,6 +655,9 @@ pub fn bounded(mut v: Value) -> Value {
             "slash",
             "estimate",
             "possibleTruncation",
+            "destination",
+            "requestAttempted",
+            "gpuEnergy",
             "commands",
             "agent",
         ];

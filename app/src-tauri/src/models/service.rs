@@ -145,6 +145,7 @@ fn claim_key(name: &str) -> String {
 }
 
 pub struct ModelLibrary {
+    game: Option<Arc<crate::game_mode::GameMode>>,
     client: OllamaClient,
     test_file: PathBuf,
     // Delete and test use the same slot, so a model cannot be removed during its test. The
@@ -160,6 +161,7 @@ pub struct ModelLibrary {
 impl ModelLibrary {
     pub fn new(client: OllamaClient, test_file: PathBuf) -> Self {
         Self {
+            game: None,
             client,
             test_file,
             operation: Mutex::new(None),
@@ -172,6 +174,11 @@ impl ModelLibrary {
     /// Shares the download claims (`LocalAiService::claims`).
     pub fn with_claims(mut self, claims: Arc<ModelClaims>) -> Self {
         self.claims = claims;
+        self
+    }
+
+    pub fn with_game_mode(mut self, game: Arc<crate::game_mode::GameMode>) -> Self {
+        self.game = Some(game);
         self
     }
 
@@ -254,15 +261,52 @@ impl ModelLibrary {
     }
 
     pub fn installed(&self) -> Result<Value, String> {
+        let config = self
+            .settings
+            .as_ref()
+            .and_then(|store| store.get().ok())
+            .and_then(|settings| crate::remote_ollama::Config::read(&settings));
+        let remote = self
+            .settings
+            .as_ref()
+            .zip(config.as_ref())
+            .map(|(store, config)| crate::remote_ollama::remote_catalog(store, config));
+        let other_reachable = remote.as_ref().is_some_and(Result::is_ok);
+        let mut remote_error = None;
+        let mut other = Vec::new();
+        match remote {
+            Some(Ok(models)) => other.extend(models.into_iter().map(|model| {
+                json!({
+                    "name": model.id, "displayName": model.info.name,
+                    "machine": model.machine, "remote": true, "sizeBytes": model.info.size,
+                    "quantization": model.info.quantization,
+                })
+            })),
+            Some(Err(err)) => remote_error = Some(err),
+            None => {}
+        }
+        if config.as_ref().is_some_and(|c| !c.includes_local()) {
+            return Ok(
+                json!({"reachable": other_reachable, "models": other, "remoteError": remote_error}),
+            );
+        }
         let models = match self.models() {
             Ok(models) => models,
             Err(e) if e.kind == ErrorKind::NotRunning => {
-                return Ok(json!({"reachable": false, "models": []}));
+                return Ok(
+                    json!({"reachable": other_reachable, "models": other, "remoteError": remote_error}),
+                );
+            }
+            Err(e) if config.is_some() => {
+                return Ok(json!({
+                    "reachable": other_reachable, "models": other, "remoteError": remote_error,
+                    "localError": e.message,
+                }));
             }
             Err(e) => return Err(e.message),
         };
         let tests = self.prune_tests(&models);
-        let rows: Vec<_> = models
+        let mut rows: Vec<_> = models
             .iter()
             .map(|model| {
                 let test = tests
@@ -272,14 +316,17 @@ impl ModelLibrary {
                 json!({
                     "name": model.name,
                     "sizeBytes": model.size,
+                    "machine": "This computer",
                     "quantization": model.quantization,
                     "test": test,
                 })
             })
             .collect();
+        rows.extend(other);
         Ok(json!({
             "reachable": true,
             "models": rows,
+            "remoteError": remote_error,
             "testError": tests.err().map(StoreError::message),
         }))
     }
@@ -358,6 +405,14 @@ impl ModelLibrary {
     }
 
     pub fn test(&self, name: &str, started: impl FnOnce()) -> Result<Value, String> {
+        let _inference = self.game.as_ref().map(|game| game.inference());
+        if self
+            .game
+            .as_ref()
+            .is_some_and(|game| game.status().active())
+        {
+            return Err("Game mode is active. Try the model test again when it ends.".to_owned());
+        }
         if (self.replies_running)() {
             return Err(REPLY_RUNNING.into());
         }
@@ -667,7 +722,7 @@ mod tests {
         assert_eq!(
             reloaded.installed().unwrap()["models"],
             json!([
-                {"name": NAME, "sizeBytes": 42, "quantization": null, "test": null}
+                {"name": NAME, "machine": "This computer", "sizeBytes": 42, "quantization": null, "test": null}
             ])
         );
     }

@@ -22,7 +22,9 @@ test('a running GPU shows usage, VRAM in GiB, temperature and power', () => {
   const v = gpuView(running);
   assert.equal(v.available, true);
   assert.equal(v.gpuValue, '37.0');
-  assert.equal(v.gpuDetail, 'Example 100 · 53 °C · 33 W');
+  assert.equal(v.gpuDetail, 'Example 100');
+  assert.equal(v.temperature, '53 °C');
+  assert.equal(v.power, '33 W');
   assert.equal(v.vramValue, '17.6');
   assert.equal(v.vramDetail, '1.8 of 10.0 GiB');
   assert.equal(v.title, 'NVIDIA GeForce Example 100');
@@ -39,7 +41,7 @@ test('unsupported fields are left out or dashed, never zero', () => {
 });
 
 test('more than one GPU says which one is shown', () => {
-  assert.equal(gpuView({ ...running, count: 2 }).gpuDetail, 'Example 100 (1 of 2) · 53 °C · 33 W');
+  assert.equal(gpuView({ ...running, count: 2 }).gpuDetail, 'Example 100 (1 of 2)');
 });
 
 test('starting and unavailable states explain themselves', () => {
@@ -50,5 +52,7 @@ test('starting and unavailable states explain themselves', () => {
   const missing = gpuView({ state: 'unavailable', reason: 'nvidia-smi was not found.' });
   assert.equal(missing.gpuValue, 'Unavailable');
   assert.equal(missing.gpuDetail, 'nvidia-smi was not found.');
+  assert.equal(missing.temperature, 'Not available');
+  assert.equal(missing.power, 'Not available');
   assert.equal(missing.vramValue, DASH);
 });

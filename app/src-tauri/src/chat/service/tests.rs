@@ -1066,10 +1066,104 @@ fn models_with_nothing_listening_is_unreachable_not_an_error() {
             reachable: false,
             version: None,
             models: Vec::new(),
+            remote_error: None,
             error: Some("Ollama is not running".to_owned()),
         }
     );
     eprintln!("MODELS {}", serde_json::to_string(&reply).unwrap());
+}
+
+#[test]
+fn remote_reply_uses_its_bound_server_and_records_the_destination() {
+    let local = FakeOllama::start(|_, stream| {
+        json_reply(stream, 500, &json!({"error": "unexpected local request"}));
+    });
+    let remote = FakeOllama::start(|req, stream| match req.path.as_str() {
+        "/api/tags" => json_reply(stream, 200, &json!({"models": [{"name": "qwen3:8b"}]})),
+        "/api/show" => json_reply(stream, 200, &show_reply(false)),
+        "/api/chat" => {
+            assert_eq!(req.body["model"], "qwen3:8b");
+            happy_chat(stream);
+        }
+        _ => json_reply(stream, 404, &json!({"error": "not found"})),
+    });
+    let dir = TempDir::new();
+    let svc = service(local.addr, &dir);
+    let origin = format!("http://{}", remote.addr);
+    svc.settings
+        .update(|settings| {
+            settings.set(
+                crate::remote_ollama::KEY,
+                JsonValue::from(json!({"address": origin, "only": true})),
+            );
+        })
+        .unwrap();
+    let listed = svc.models();
+    assert_eq!(listed.models.len(), 1);
+    let model = &listed.models[0].name;
+    assert_ne!(model, "qwen3:8b");
+    let (sink, rx) = channel();
+    let start = svc.send(None, "Test remote routing", model, sink).unwrap();
+    until_saved(&rx);
+    let chat_id = start["chat"]["id"].as_str().unwrap();
+    let chat = stored_chat(&svc, chat_id);
+    let reply = &chat["messages"][1];
+    assert_eq!(reply["request"]["destination"], origin);
+    assert_eq!(reply["request"]["requestAttempted"], true);
+    assert_eq!(
+        reply["request"]["rounds"][0]["peerIp"],
+        remote.addr.ip().to_string()
+    );
+    assert_eq!(reply["request"]["model"], "qwen3:8b");
+    assert_eq!(reply["request"]["gpuEnergy"]["wattHours"], Value::Null);
+    assert!(local.requests.lock().unwrap().is_empty());
+    svc.settings
+        .update(|settings| settings.set(crate::remote_ollama::KEY, JsonValue::Null))
+        .unwrap();
+    let (sink, _) = channel();
+    assert!(
+        svc.send(None, "Do not silently reroute", model, sink)
+            .unwrap_err()
+            .contains("Turn on Ollama on another computer")
+    );
+    assert!(local.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn stopping_a_reply_during_its_initial_game_pause_records_no_request_attempt() {
+    let fake = FakeOllama::start(|req, stream| match req.path.as_str() {
+        "/api/show" => json_reply(stream, 200, &show_reply(false)),
+        "/api/ps" => json_reply(stream, 200, &json!({"models": []})),
+        _ => panic!("Unexpected request: {}", req.path),
+    });
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    svc.game.set_test_status(crate::game_mode::Status::Active);
+    let (mut sink, rx) = channel();
+    let turn_service = svc.clone();
+    let mut chat_id = String::new();
+    let start = svc
+        .send(
+            None,
+            "Do not send this",
+            "qwen3:8b",
+            Box::new(move |event| {
+                if event["type"] == "start" {
+                    chat_id = event["chat"]["id"].as_str().unwrap().to_owned();
+                }
+                if event["type"] == "game_pause" && event["paused"] == true {
+                    assert!(turn_service.stop(&chat_id));
+                }
+                sink(event);
+            }),
+        )
+        .unwrap();
+    until_saved(&rx);
+    let chat = stored_chat(&svc, start["chat"]["id"].as_str().unwrap());
+    let request = &chat["messages"][1]["request"];
+    assert_eq!(request["requestAttempted"], false);
+    assert_eq!(request["gpuEnergy"]["wattHours"], Value::Null);
+    assert!(fake.chat_bodies().is_empty());
 }
 
 #[test]
@@ -1098,6 +1192,8 @@ fn models_lists_local_models_only() {
         [
             ModelInfo {
                 name: "llama3:8b".to_owned(),
+                display_name: None,
+                machine: Some("This computer".to_owned()),
                 size_bytes: None,
                 family: None,
                 parameter_size: None,
@@ -1105,6 +1201,8 @@ fn models_lists_local_models_only() {
             },
             ModelInfo {
                 name: "qwen3:8b".to_owned(),
+                display_name: None,
+                machine: Some("This computer".to_owned()),
                 size_bytes: Some(5_200_000_000),
                 family: Some("qwen3".to_owned()),
                 parameter_size: Some("8.2B".to_owned()),

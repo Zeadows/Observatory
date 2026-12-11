@@ -46,6 +46,9 @@ svg.icon { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-w
 .card.na .unit, .card.na .bar { visibility: hidden; }
 .detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card.na .detail { white-space: normal; }
+.gpu-physical { display: grid; gap: var(--s1); margin: var(--s2) 0 0; color: var(--muted); font-size: var(--t-sm); }
+.gpu-physical > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0 var(--s2); }
+.gpu-physical dd { margin: 0; color: var(--text); }
 .bar { height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
 .bar > i { display: block; height: 100%; border-radius: 3px; transform: scaleX(0); transform-origin: left; transition: transform var(--dur) var(--ease); }
 .detail { font-size: var(--t-sm); color: var(--muted); margin-top: auto; }
@@ -309,6 +312,7 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
   color: var(--text); font-size: var(--t-sm); }
 .chat-banner svg.icon { color: var(--warn); flex: none; }
 .chat-banner span { flex: 1; }
+.model-destination-note { margin: 0 0 var(--s2); color: var(--muted); font-size: var(--t-xs); }
 /* The context banner sits just above the message box, in the flow, never over a reply. */
 .composer > .context-banner { width: 100%; margin: 0 0 var(--s2); }
 
@@ -551,6 +555,7 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .settings-tab[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
 .settings-panels { display: grid; gap: var(--s4); min-width: 0; }
 .settings-panel { display: grid; gap: var(--s4); }
+.library-page, .labs-page { max-width: 780px; }
 .settings-problem { display: flex; align-items: center; gap: var(--s3); }
 .settings-problem span { flex: 1; }
 @media (max-width: 900px) {
@@ -735,4 +740,24 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
   .chart .area, .chart .band { display: none; }
   .btn, .icon-btn, .send-btn, .chart-fit, .suggestion, .tag { border: 1px solid ButtonText; }
   .btn:disabled, .send-btn:disabled { color: GrayText; border-color: GrayText; opacity: 1; }
+}
+
+/* Application menu */
+.app-menu { position: relative; display: flex; flex: none; align-items: center; }
+.app-menu-trigger, .app-menu-item { border: 0; background: transparent; color: var(--text); cursor: pointer; }
+.app-menu-trigger { border-radius: var(--r-sm); padding: var(--s1) var(--s2); font-size: var(--t-sm); }
+.app-menu-trigger:hover, .app-menu-trigger[aria-expanded="true"], .app-menu-item:hover, .app-menu-item:focus {
+  background: var(--bg-hover);
+}
+.app-menu-popup {
+  position: absolute; top: 100%; z-index: 30; min-width: 13rem; padding: var(--s1);
+  border: 1px solid var(--border); border-radius: var(--r); background: var(--surface);
+  box-shadow: var(--panel-shadow);
+}
+.app-menu-item { display: flex; justify-content: space-between; align-items: center; gap: var(--s3); width: 100%;
+  padding: var(--s2); border-radius: var(--r-sm); text-align: start; white-space: nowrap; }
+@media (max-width: 720px) {
+  .titlebar:has(.app-menu:not([hidden])) > :is(.app-mark, h1, .badge) { display: none; }
+  .app-menu-trigger { padding-inline: var(--s1); }
+  .app-menu-popup { inset-inline-start: 0 !important; }
 }

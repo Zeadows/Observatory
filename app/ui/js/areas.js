@@ -21,6 +21,16 @@ export const AREAS = [
     icon: ['M12 3l8 4.5v9L12 21l-8-4.5v-9z', 'M12 12l8-4.5M12 12v9M12 12L4 7.5'],
   },
   {
+    id: 'library', title: 'Library', status: 'implemented', phase: 4,
+    summary: 'Manage reusable skills, with space for knowledge and characters.',
+    icon: ['M5 4h4v16H5zM10 4h4v16h-4zM15 5l3.5-1 3 15.5-3.5 1z'],
+  },
+  {
+    id: 'labs', title: 'Labs', status: 'experimental', phase: 7,
+    summary: 'Experimental features and comparisons.',
+    icon: ['M9 3h6M10 3v6l-5 10a1 1 0 0 0 1 1.5h12A1 1 0 0 0 19 19l-5-10V3'],
+  },
+  {
     id: 'monitor', title: 'Monitor', status: 'implemented', phase: 1,
     summary: 'Live CPU, memory, GPU and VRAM with this session’s history.',
     icon: ['M3 12h4l3-7 4 14 3-7h4'],
@@ -29,16 +39,6 @@ export const AREAS = [
     id: 'agents', title: 'Agents', status: 'planned', phase: 5,
     summary: 'Run OpenCode and other agent tools under Observatory, with approvals you control and a visible process.',
     icon: ['M12 4.5a3.5 3.5 0 1 1 0 7a3.5 3.5 0 1 1 0-7z', 'M5 20c1-4 4-6 7-6s6 2 7 6'],
-  },
-  {
-    id: 'library', title: 'Library', status: 'planned', phase: 4,
-    summary: 'Prompts and tools in one place, with permissions that fail closed. Skills already work: see Settings › Skills.',
-    icon: ['M5 4h4v16H5zM10 4h4v16h-4zM15 5l3.5-1 3 15.5-3.5 1z'],
-  },
-  {
-    id: 'lab', title: 'Lab', status: 'planned', phase: 7,
-    summary: 'Benchmarks and experiments seeded from LOCAL’s test manifests; model introspection later.',
-    icon: ['M9 3h6M10 3v6l-5 10a1 1 0 0 0 1 1.5h12A1 1 0 0 0 19 19l-5-10V3'],
   },
   {
     id: 'create', title: 'Create', status: 'planned', phase: 8,
@@ -65,8 +65,8 @@ export const DEFAULT_ROUTE = 'monitor';
 const navigable = (a) => a.status === 'implemented' || a.status === 'experimental';
 
 /** Areas that get a sidebar link, in sidebar order (the name is from the old icon rail). */
-export function railAreas() {
-  return AREAS.filter(navigable);
+export function railAreas(showLabs = true) {
+  return AREAS.filter((area) => navigable(area) && (showLabs || area.id !== 'labs'));
 }
 
 /**
@@ -84,14 +84,14 @@ export function plannedAreas() {
 }
 
 /** Every page the router can show. */
-export function pages() {
-  return [...railAreas(), ROADMAP];
+export function pages(showLabs = true) {
+  return [...railAreas(showLabs), ROADMAP];
 }
 
 /** "#/monitor" → "monitor". Unknown or planned routes fall back to the default. */
-export function parseRoute(hash) {
+export function parseRoute(hash, showLabs = true) {
   const id = String(hash ?? '').replace(/^#\/?/, '').split(/[/?]/)[0].toLowerCase();
-  return pages().some((p) => p.id === id) ? id : DEFAULT_ROUTE;
+  return pages(showLabs).some((p) => p.id === id) ? id : DEFAULT_ROUTE;
 }
 
 export function pageById(id) {
@@ -193,10 +193,10 @@ function actionIcon(a) {
  * (`keys`: a shortcut such as "Ctrl+Shift+O", shown right-aligned). `chats` are the newest
  * chats ({ id, title, open }); they are listed only once something is typed, by title.
  */
-export function paletteItems(query, actions = [], chats = []) {
+export function paletteItems(query, actions = [], chats = [], showLabs = true) {
   const typed = String(query ?? '').trim() !== '';
   const entries = [
-    ...pages().map((p) => ({
+    ...pages(showLabs).map((p) => ({
       id: `go:${p.id}`, label: `Go to ${p.title}`, match: p.title, hint: p.summary, kind: 'go', route: p.id, icon: p.icon,
     })),
     ...actions.map((a) => ({ ...a, kind: 'action', icon: actionIcon(a) })),

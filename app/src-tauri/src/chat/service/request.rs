@@ -195,7 +195,7 @@ pub(super) fn build_request(
         tools.push(load_skill_definition(&skills.names()));
     }
     let mut request = provider.build_request(&ChatRequestInput {
-        model: setup.details.name.clone(),
+        model: setup.wire_model().to_owned(),
         history: history.to_vec(),
         system_prompt: Some(system_prompt.to_owned()),
         think: setup.think_at(round),

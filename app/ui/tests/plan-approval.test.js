@@ -13,7 +13,7 @@ function setup() {
   let saveMode;
   const modeSaved = new Promise((resolve) => { saveMode = resolve; });
   const calls = [];
-  const state = { current: view, selectedModel: 'model', models: { reachable: true } };
+  const state = { current: view, selectedModel: 'model', models: { reachable: true, models: [{ name: 'model' }, { name: 'another model' }] } };
   const ctx = {
     dom: { inputEl: { value: 'An unsent draft' } }, state, turns: new Map(), waiting: new Map(),
     devBar: { setMode(mode, chat) { calls.push(['mode', mode, chat]); return modeSaved; } },

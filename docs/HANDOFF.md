@@ -51,6 +51,19 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
   default; see `docs/bench/README.md`), never inside a worktree.
 - The stage sections below are history, newest first.
 
+**S14 shell and runtime.** Library now holds Skills, with placeholders for Knowledge and
+Characters. Labs can be hidden and is hidden by Beginner. The top bar provides File, Edit,
+View, Go and Help. Monitor shows board temperature and power where available. Reply details
+estimate active GPU energy and an optional cost, excluding Game mode pauses. On Windows,
+Game mode pauses chat work between steps and can unload local models with a short timeout per
+call while detection continues. Settings › Model can add another Ollama machine or use it
+for all chat model choices. Chat keeps an unavailable selection and waits for an explicit
+choice before switching machines. Coding chats send full workspace folder paths to the
+selected machine. What was sent records the intended server, whether the request was attempted
+and the remote peer IP when available. Public and link-local approvals now live in a
+machine-local file. Existing approvals from settings.json must be confirmed once in
+Settings › Model. See the chat contract's “Stage S14” for settings and network behavior.
+
 **S13 Models.** A sidebar page for installed models, Discover and Downloads. Installed shows
 Ollama's capabilities and context, live memory, speed, a link to the model's generation
 preferences, and confirmed deletion. The cancellable local test stores versioned measurements

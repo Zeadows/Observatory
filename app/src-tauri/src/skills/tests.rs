@@ -1638,3 +1638,45 @@ fn core_can_be_edited_and_the_change_applies_from_the_next_message() {
             .any(|e| e["action"] == "CORE.md edited")
     );
 }
+
+#[test]
+fn skills_budget_uses_the_selected_remote_models_details_and_options() {
+    let env = Env::new(false, |_, _| panic!("Skills must not run inference"));
+    let remote = FakeOllama::start(|req, stream| match req.path.as_str() {
+        "/api/tags" => json_reply(stream, 200, &json!({"models": [{"name": MODEL}]})),
+        "/api/show" => {
+            assert_eq!(req.body["model"], MODEL);
+            json_reply(stream, 200, &show_reply_with(&["completion", "tools"]));
+        }
+        _ => panic!("Unexpected remote request: {}", req.path),
+    });
+    env.set(|s| {
+        s.set(
+            crate::remote_ollama::KEY,
+            json!({
+                "address": format!("http://{}", remote.addr),
+                "only": true,
+            }),
+        )
+    });
+    let model = env.svc.models().models.remove(0).name;
+    env.set(|s| {
+        s.set("model", model.clone());
+        s.set(
+            "perModel",
+            json!({ model: { "options": { "num_ctx": 12288 } } }),
+        );
+    });
+    let listed = env.skills().list().unwrap();
+    assert_eq!(listed["limits"]["loadSkillTool"], true);
+    assert_eq!(listed["limits"]["contextLimit"], 12288);
+    assert!(env.fake.requests.lock().unwrap().is_empty());
+
+    env.set(|s| s.set(crate::remote_ollama::KEY, JsonValue::Null));
+    let fallback = env.skills().list().unwrap();
+    assert_eq!(fallback["limits"]["loadSkillTool"], false);
+    assert_eq!(
+        fallback["limits"]["contextLimit"],
+        crate::skills::session::DEFAULT_CONTEXT
+    );
+}

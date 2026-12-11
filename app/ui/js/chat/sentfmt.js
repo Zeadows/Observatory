@@ -55,6 +55,10 @@ const DONE_REASON = { stop: 'finished normally', length: 'hit the length limit',
 /** What came back for one request round: [label, value] pairs (empty when nothing was recorded). */
 export function cameBackRows(r) {
   const rows = [];
+  if (typeof r.peerIp === 'string') {
+    rows.push(['Connected IP', typeof r.approvedPeerIp === 'string'
+      ? `${r.peerIp} (was ${r.approvedPeerIp} at approval)` : r.peerIp]);
+  }
   if (r.doneReason) rows.push(['Done reason', `${DONE_REASON[r.doneReason] || r.doneReason} (${r.doneReason})`]);
   if (typeof r.promptTokens === 'number') rows.push(['Prompt tokens', fmt(r.promptTokens)]);
   if (typeof r.outputTokens === 'number') rows.push(['Output tokens', fmt(r.outputTokens)]);
@@ -164,6 +168,9 @@ export function agentStopText(stop) {
 /** The header facts: [label, value] pairs. */
 export function summaryRows(req) {
   const rows = [['Model', req.model || '?']];
+  if (typeof req.destination === 'string') {
+    rows.push([req.requestAttempted === false ? 'Would have gone to' : 'Sent to', req.destination]);
+  }
   const modeLabels = { manual: 'Manual', 'accept-edits': 'Accept edits', plan: 'Plan', auto: 'Auto', bypass: 'Bypass permissions' };
   const effortLabels = { low: 'Low', medium: 'Medium', high: 'High' };
   const agent = req.agent;
@@ -182,6 +189,13 @@ export function summaryRows(req) {
   const rounds = Array.isArray(req.rounds) ? req.rounds.length : 0;
   rows.push(['Requests', rounds === 1 ? '1 (no tools used)' : `${fmt(rounds)} (tools were used in between)`]);
   if (typeof req.totalMs === 'number') rows.push(['Total time', msText(req.totalMs)]);
+  if (req.gpuEnergy) {
+    const { wattHours, cost } = req.gpuEnergy;
+    rows.push(['GPU energy estimate', Number.isFinite(wattHours)
+      ? wattHours.toLocaleString(undefined, { maximumSignificantDigits: 3 }) + ' Wh (whole GPU)'
+      : 'Not available']);
+    if (Number.isFinite(cost)) rows.push(['Estimated electricity cost', cost.toLocaleString(undefined, { maximumSignificantDigits: 3 }) + ' at your saved rate']);
+  }
   rows.push(...toolUseRows(req.tools));
   return rows;
 }

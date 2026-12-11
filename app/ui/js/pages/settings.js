@@ -1,7 +1,7 @@
 // Settings page: LOCAL's Settings window (public/js/settings/{general,model,generation,ui}.js)
 // as an Observatory page with four tabs: General (custom instructions, about), Model
 // (default model and a link to Models), Generation (thinking and sampling per
-// model), Interface (settings/uitab.js), Skills and Developer (settings/skillstab.js, devtab.js), Usage
+// model), Interface (settings/uitab.js), Developer (settings/devtab.js), Usage
 // (disk space and totals) and Data (import from LOCAL).
 //
 // Live-view rule: every tab is built once; loading a model's details or a new settings object
@@ -11,7 +11,7 @@ import { toast, confirmDialog } from '../chat/dialog.js';
 import { svgIcon } from '../icons.js';
 import { startUsageTab } from '../settings/usage.js';
 import { startDataTab } from '../settings/data.js';
-import { errorText, modelLabel } from '../chat/chatfmt.js';
+import { errorText, modelLabel, modelDisplayName } from '../chat/chatfmt.js';
 import {
   THEMES, MAX_PROMPT, FIELDS, thinkFor, optionsFor, recommended, recLine, formatOption,
   inputBounds, cleanOptionInput, sameAsRecommended, contextNote, thinkingHelp,
@@ -19,8 +19,8 @@ import {
 import { button, card, row, toggle, note, showNote, resetButton } from '../settings/ui.js';
 import { $, el, setText, setHidden } from '../dom.js';
 import { pathButtons, openFolder } from '../settings/paths.js';
-import { buildSkillsTab } from '../settings/skillstab.js';
 import { buildDevTab } from '../settings/devtab.js';
+import { resetLine } from '../settings/resetrow.js';
 import { buildUiTab } from '../settings/uitab.js';
 import { buildAppearanceTab } from '../settings/appearancetab.js';
 import { buildProfilesTab } from '../settings/profilestab.js';
@@ -38,6 +38,7 @@ import { buildUpdatesCard } from '../settings/updatescard.js';
 import { buildGenFacts } from '../settings/genfacts.js';
 import { buildEffortCard } from '../settings/effortcard.js';
 import { buildToolProfileCard } from '../settings/toolprofile.js';
+import { createCatalogRefresh, modelCatalogKey } from '../settings/store.js';
 import { fitEstimate, noEstimateReason, contextFitNote } from '../settings/genfactsfmt.js';
 
 const TAB_KEY = 'settings.tab';
@@ -50,7 +51,6 @@ const TABS = [
   { id: 'profiles', label: 'Profiles', icon: ['M4 6h16', 'M4 12h16', 'M4 18h10', 'M18 16l2 2-2 2'] },
   { id: 'interface', label: 'Interface', icon: ['M3 5h18v12H3z', 'M8 21h8', 'M12 17v4'] },
   // 2d-3/4: settings/skillstab.js and settings/devtab.js
-  { id: 'skills', label: 'Skills', icon: ['M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5Z', 'M4 20.5A2.5 2.5 0 0 1 6.5 18H20v3H6.5A2.5 2.5 0 0 1 4 20.5Z'] },
   { id: 'developer', label: 'Developer', icon: ['M8 8l-4 4 4 4', 'M16 8l4 4-4 4', 'M13.5 5l-3 14'] },
   // 2d-5 (settings/usage.js, settings/data.js)
   { id: 'usage', label: 'Usage', icon: ['M4 20V10', 'M10 20V4', 'M16 20v-7', 'M22 20H2'] },
@@ -67,10 +67,10 @@ function savedTab() {
 /** Rebuilds a select's options only when the list of names changed. */
 function fillSelect(select, names, { label = (n) => n, missing = null, empty = 'No models installed' } = {}) {
   const want = [...(missing && !names.includes(missing) ? [missing] : []), ...names];
-  const key = want.join('\n') + (missing ?? '');
+  const key = JSON.stringify([want.map((name) => [name, label(name)]), missing]);
   if (select.dataset.key !== key) {
     select.dataset.key = key;
-    const options = want.map((n) => new Option(n === missing && !names.includes(n) ? `${n} (not found in Ollama)` : label(n), n));
+    const options = want.map((n) => new Option(n === missing && !names.includes(n) ? `${modelDisplayName(n)} (unavailable)` : label(n), n));
     if (!options.length) options.push(new Option(empty, ''));
     select.replaceChildren(...options);
   }
@@ -92,7 +92,9 @@ export function startSettings(settings, {
 
   let active = false;
   let tab = savedTab() ?? DEFAULT_TAB;
-  let models = { reachable: null, models: [], error: null };
+  const emptyCatalog = { reachable: null, models: [], error: null };
+  let models = emptyCatalog;
+  let catalogKey = modelCatalogKey(settings.current);
   let modelsLoading = false;
   let requestedModel = null;
   let genModel = null; // the model the Generation tab shows
@@ -164,7 +166,7 @@ export function startSettings(settings, {
   }
 
   // ---- Skills and Developer (their own modules) --------------------------------------------
-  const skillsTab = buildSkillsTab(panels.get('skills'), settings);
+
   const devTab = buildDevTab(panels.get('developer'), settings, {
     details: () => details.get(current()?.model) ?? null,
   });
@@ -185,6 +187,74 @@ export function startSettings(settings, {
 
   // ---- General: custom instructions ------------------------------------------------------
   const general = panels.get('general');
+  const skillsLink = card(general, 'Skills', 'Manage your skills and standing rules in Library.');
+  const openSkills = button('Open Skills in Library');
+  openSkills.addEventListener('click', () => navigate('library', () => document.querySelector('#library-skills-title')?.focus()));
+  skillsLink.append(openSkills);
+
+  const monitorPrefs = card(general, 'Monitor');
+  const gameSwitches = [
+    ['gameMode', 'Game mode', 'Pause chat work between steps when a full-screen app or heavy graphics activity is detected. Detection is available on Windows.'],
+    ['gameModeUnload', 'Unload models in Game mode', 'Free graphics memory after active model requests finish. Models load again when needed.'],
+  ].map(([key, label, description]) => {
+    const setting = row(monitorPrefs, label, description);
+    let saving = false;
+    const save = async (on) => {
+      saving = true;
+      sync(current());
+      try {
+        await settings.save({ [key]: on });
+      } catch (err) {
+        toast(errorText(err), { kind: 'error' });
+      } finally {
+        saving = false;
+        sync(current());
+      }
+    };
+    const control = toggle(label, save);
+    const reset = resetLine(label, 'On', () => save(true));
+    setting.text.append(reset.el);
+    setting.control.append(control.el);
+    function sync(s) {
+      control.input.checked = s?.[key] !== false;
+      control.input.disabled = !s || saving;
+      reset.sync(control.input.checked);
+    }
+    return sync;
+  });
+  const energyRow = row(monitorPrefs, 'Electricity price per kWh',
+    'Optional. Enter the rate in your local currency to estimate the cost of GPU energy used during a reply.');
+  const energyRate = el('input', 'set-number num');
+  energyRate.type = 'number';
+  energyRate.min = '0';
+  energyRate.max = '10000';
+  energyRate.step = 'any';
+  energyRate.placeholder = 'Off';
+  energyRate.setAttribute('aria-label', 'Electricity price per kWh');
+  energyRow.control.append(energyRate);
+  async function saveEnergyRate(value) {
+    energyRate.disabled = true;
+    try {
+      await settings.save({ energyCostPerKwh: value });
+    } catch (err) {
+      toast(errorText(err), { kind: 'error' });
+    } finally {
+      syncEnergyRate(current());
+    }
+  }
+  const energyReset = resetLine('electricity price', 'Off', () => saveEnergyRate(null));
+  energyRow.text.append(energyReset.el);
+  function syncEnergyRate(s) {
+    const rate = s?.energyCostPerKwh;
+    const valid = Number.isFinite(rate) && rate >= 0 && rate <= 10000;
+    if (document.activeElement !== energyRate) energyRate.value = valid ? String(rate) : '';
+    energyRate.disabled = !s;
+    energyReset.sync(!valid);
+  }
+  energyRate.addEventListener('change', () => {
+    if (!energyRate.reportValidity()) return;
+    saveEnergyRate(energyRate.value === '' ? null : energyRate.valueAsNumber);
+  });
   const ci = card(general, 'Custom instructions',
     'Sent to the model at the start of every chat as its system prompt. For example: "Answer in British English. Keep replies short."');
   const promptEl = el('textarea', 'set-textarea');
@@ -252,6 +322,8 @@ export function startSettings(settings, {
   // About: where the log lives, with Open folder (Explorer, through the core's folder check)
   // and Copy path.
   const aboutApp = card(general, 'About Observatory');
+  const aboutTitle = aboutApp.querySelector('h3');
+  aboutTitle.tabIndex = -1;
   const logRow = row(aboutApp, 'Log folder',
     'Start-ups, errors and how long each chat reply took are written here. Your messages and replies never are. Each file is capped at 1 MiB; the two older ones are kept.');
   logRow.row.classList.add('set-row-wide');
@@ -277,7 +349,7 @@ export function startSettings(settings, {
   // ---- Model: default model, about it, loaded models ------------------------------------------
   const modelPanel = panels.get('model');
   const pick = card(modelPanel, 'Model',
-    'Only models already on this PC are listed. Cloud models are never shown. Your choice applies from the next message.');
+    'Choose from the Ollama machines enabled below. Your choice applies from the next message.');
   const pickRow = row(pick, 'Model for new messages', 'New chats start with it. A chat you open keeps the model it last used.');
   pickRow.row.classList.add('set-row-wide');
   const modelSelect = el('select', 'set-select');
@@ -297,7 +369,7 @@ export function startSettings(settings, {
     modelSelect.disabled = true;
     try {
       await settings.save({ model: name });
-      toast(`New chats will use ${name}.`);
+      toast(`New chats will use ${modelDisplayName(name)}.`);
     } catch (err) {
       toast(errorText(err), { kind: 'error' });
     }
@@ -310,6 +382,79 @@ export function startSettings(settings, {
   const openModels = button('Open Models');
   openModels.addEventListener('click', () => navigate('models'));
   library.append(openModels);
+
+  const remote = card(modelPanel, 'Ollama on another computer',
+    'Optional. Observatory sends chats, attachments and tool results to the machine running the selected model. Coding chats also send the full paths of your workspace folders. Ollama has no login. Use a trusted home network. HTTP does not encrypt the connection.');
+  const remoteForm = el('form', 'set-card-form');
+  remote.append(remoteForm);
+  const addressRow = row(remoteForm, 'Ollama address',
+    'Enter an HTTP or HTTPS server address and port. Link-local addresses, public addresses and hostnames other than localhost need your confirmation.');
+  addressRow.row.classList.add('set-row-wide');
+  const address = el('input', 'set-select');
+  address.type = 'url';
+  address.required = true;
+  address.maxLength = 512;
+  address.placeholder = 'http://192.168.1.20:11434';
+  address.setAttribute('aria-label', 'Ollama address');
+  address.autocomplete = 'off';
+  address.spellcheck = false;
+  addressRow.control.append(address);
+  const onlyRow = row(remoteForm, 'Model sources', 'This setting applies to model selection for Chat and Side Chat.');
+  const sources = el('select', 'set-select');
+  sources.setAttribute('aria-label', 'Model sources');
+  sources.append(new Option('Both computers', 'both'), new Option('Only the other computer', 'remote'));
+  onlyRow.control.append(sources);
+  const remoteBar = el('div', 'set-bar');
+  const saveRemote = button('Save Ollama address', 'btn btn-primary');
+  saveRemote.type = 'submit';
+  const resetRemote = resetLine('Ollama on another computer', 'Off, this computer only', () => updateRemote(null));
+  remoteBar.append(resetRemote.el, saveRemote);
+  remoteForm.append(remoteBar);
+  const remoteNote = note(remote);
+  let addressSaving = false;
+  let savedAddress;
+  let savedSources;
+  function syncRemote(s) {
+    const config = s?.remoteOllama;
+    const nextAddress = config?.address ?? '';
+    const nextSources = config?.only ? 'remote' : 'both';
+    if (savedAddress !== nextAddress || savedSources !== nextSources) {
+      address.value = nextAddress;
+      sources.value = nextSources;
+    }
+    savedAddress = nextAddress;
+    savedSources = nextSources;
+    resetRemote.sync(!config);
+    address.disabled = sources.disabled = !s || addressSaving;
+    saveRemote.disabled = !s || addressSaving || !address.value.trim()
+      || (config?.approved === true && address.value.trim() === savedAddress && sources.value === savedSources);
+    setText(saveRemote, addressSaving ? 'Saving…' : config?.approved === false ? 'Confirm Ollama address' : 'Save Ollama address');
+  }
+  async function updateRemote(value) {
+    if (addressSaving) return;
+    addressSaving = true;
+    showNote(remoteNote, null);
+    syncRemote(current());
+    try {
+      settings.adopt(await api.saveRemoteOllama(value));
+      address.value = savedAddress;
+      sources.value = savedSources;
+      showNote(remoteNote, value ? 'Address saved. Choose a model to select which computer receives the next chat.' : 'Other computer turned off.');
+      window.dispatchEvent(new Event('observatory:models-changed'));
+    } catch (err) {
+      showNote(remoteNote, errorText(err), 'error');
+    } finally {
+      addressSaving = false;
+      syncRemote(current());
+    }
+  }
+  address.addEventListener('input', () => syncRemote(current()));
+  sources.addEventListener('change', () => syncRemote(current()));
+  remoteForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!saveRemote.disabled) updateRemote({ address: address.value.trim(), only: sources.value === 'remote' });
+  });
+  window.addEventListener('observatory:models-changed', () => { if (active) refreshModels(); });
 
   // ---- Generation: thinking and sampling for one model --------------------------------------
   const gen = panels.get('generation');
@@ -411,7 +556,7 @@ export function startSettings(settings, {
     return {
       size: models.models.find((m) => m.name === genModel)?.size_bytes ?? null,
       shape: d?.shape ?? null,
-      gpu: gpuNow,
+      gpu: genModel?.startsWith('@remote:') ? null : gpuNow,
       holding: loadedNow.find((l) => l.name === genModel)?.sizeVram ?? 0,
       maxContext: d?.maxContext ?? null,
     };
@@ -554,8 +699,9 @@ export function startSettings(settings, {
   const modelNames = () => models.models.map((m) => m.name);
 
   function ollamaProblem() {
+    if (models.remoteError) return models.remoteError;
     if (models.reachable === false) return `Couldn't reach Ollama${models.error ? `: ${models.error}` : ''}. Start Ollama, then try again.`;
-    if (models.reachable && !models.models.length) return 'No local models are installed. Open Models to find one that fits this PC.';
+    if (models.reachable && !models.models.length) return 'No models are installed on the enabled machines.';
     return null;
   }
 
@@ -586,25 +732,27 @@ export function startSettings(settings, {
     showNote(genNote, ollamaProblem(), 'error');
   }
 
-  async function refreshModels() {
-    if (modelsLoading) return;
+  const { refresh: refreshModels, invalidate: invalidateModels } = createCatalogRefresh(async () => {
     modelsLoading = true;
     syncModelPanel();
     try {
       const r = await api.models();
-      models = {
+      return {
         reachable: Boolean(r?.reachable),
         models: Array.isArray(r?.models) ? r.models : [],
         error: r?.error ?? null,
+        remoteError: r?.remote_error ?? null,
       };
     } catch (err) {
-      models = { reachable: false, models: [], error: errorText(err) };
+      return { reachable: false, models: [], error: errorText(err) };
     }
+  }, (catalog) => {
+    models = catalog;
     modelsLoading = false;
     syncModelPanel();
     syncGenPicker();
     refreshTab();
-  }
+  });
 
   // ---- Usage and Data (2d-5): built by their own modules ------------------------------------
   const usageTab = startUsageTab(panels.get('usage'), api, settings);
@@ -632,8 +780,6 @@ export function startSettings(settings, {
     } else if (tab === 'generation') {
       syncGeneration({ fetch: true });
       readVram();
-    } else if (tab === 'skills') {
-      skillsTab.refresh();
     } else if (tab === 'developer') {
       const name = current()?.model;
       if (name && !details.has(name) && models.reachable) loadDetails(name).then(devTab.sync, () => {});
@@ -643,6 +789,16 @@ export function startSettings(settings, {
 
   // ---- settings changes (from here or from the Chat page) ---------------------------------
   function syncAll(s) {
+    const nextCatalogKey = modelCatalogKey(s);
+    const changedCatalog = nextCatalogKey !== catalogKey;
+    if (changedCatalog) {
+      catalogKey = nextCatalogKey;
+      invalidateModels();
+      models = emptyCatalog;
+      modelsLoading = false;
+      details.clear();
+      syncGenPicker();
+    }
     setHidden(problem, Boolean(s) || !settings.error);
     setText(problemText, settings.error ? `Couldn't read your settings: ${settings.error}` : '');
     if (s) {
@@ -652,6 +808,9 @@ export function startSettings(settings, {
     promptEl.disabled = !s;
     syncPrompt();
     uiTab.sync();
+    syncEnergyRate(s);
+    syncRemote(s);
+    gameSwitches.forEach((sync) => sync(s));
     appearanceTab?.sync();
     profilesTab.sync();
     localAiCard?.sync();
@@ -661,8 +820,8 @@ export function startSettings(settings, {
     rulesCard.sync();
     syncModelPanel();
     syncGeneration();
-    skillsTab.sync();
     devTab.sync();
+    if (changedCatalog && active) refreshModels();
   }
   settings.onChange(syncAll);
 
@@ -713,6 +872,7 @@ export function startSettings(settings, {
       }
     },
     actions: [
+      { id: 'help:about', label: 'About Observatory', route: 'settings', run: go('general', () => aboutTitle.focus()) },
       { id: 'settings:search', label: 'Settings: search', hint: 'Find any setting by its name or description',
         route: 'settings', run: () => search.focus() },
       { id: 'settings:instructions', label: 'Settings: custom instructions', hint: 'The system prompt sent at the start of every chat',
@@ -721,10 +881,6 @@ export function startSettings(settings, {
         route: 'settings', run: go('model', () => modelSelect.focus()) },
       { id: 'settings:generation', label: 'Settings: thinking and generation', hint: 'Thinking, temperature, context window and more, per model',
         route: 'settings', run: go('generation', () => genSelect.focus()) },
-      { id: 'settings:skills', label: 'Settings: skills', hint: 'Switch skills on or off, edit CORE.md and your skills',
-        route: 'settings', run: go('skills', () => skillsTab.focusSwitch()) },
-      { id: 'settings:skill-add', label: 'Settings: add a skill', hint: 'Write a new skill the model can load',
-        route: 'settings', run: go('skills', () => skillsTab.addSkill()) },
       { id: 'settings:developer', label: 'Settings: Developer mode', hint: 'Chat or Developer mode, and how many lookups a reply may make',
         route: 'settings', run: go('developer', () => devTab.focusMode()) },
       { id: 'settings:folders', label: 'Settings: folders the model can read', hint: 'Add or remove the folders Developer mode may read',

@@ -2,19 +2,20 @@
 // their fit labels, the "can't reach Ollama" / "no models" banner, the model's details and its
 // thinking switch. The model picked here is also the default for new chats, as in LOCAL.
 
-import { modelLabel, modelTitle, chooseModel, errorText, ollamaStatus } from './chatfmt.js';
+import { modelLabel, modelTitle, modelDisplayName, chooseModel, errorText, ollamaStatus, selectedModelBlocker, remoteCodingNotice } from './chatfmt.js';
 import { previewShell } from './toolchips.js';
-import { el } from '../dom.js';
+import { el, setText } from '../dom.js';
 import { chatIcon } from './view.js';
 import { toast } from './dialog.js';
 import { setStatus } from '../shell.js';
 import { setHidden } from '../dom.js';
 
 export function startModelPicker(ctx) {
-  const { modelEl, bannerEl, thinkEl, thinkText } = ctx.dom;
+  const { modelEl, bannerEl, thinkEl, thinkText, destinationNoteEl } = ctx.dom;
   const { api, state, settings, details, tray, devBar, fit } = ctx;
 
   let modelsLoading = false;
+  let reloadModels = false;
   let modelsCheckedAt = null;
   let compact = false; // the conversation is narrow: names only in the picker
 
@@ -22,6 +23,15 @@ export function startModelPicker(ctx) {
     ctx.side?.sync();
     const list = state.models.models ?? [];
     const options = [];
+    const settingsReady = Boolean(settings.current || settings.error);
+    const selected = chooseModel(settingsReady ? list : [], {
+      chatModel: state.current?.model ?? state.current?.chat.model, saved: settings.current?.model,
+    });
+    if (selected && !list.some((model) => model.name === selected)) {
+      const unavailable = new Option(modelDisplayName(selected) + ' · unavailable', selected);
+      unavailable.disabled = true;
+      options.push(unavailable);
+    }
     if (modelsLoading && state.models.reachable === null) {
       options.push(new Option('Loading models…', ''));
     } else if (!state.models.reachable) {
@@ -29,6 +39,11 @@ export function startModelPicker(ctx) {
     } else if (!list.length) {
       options.push(new Option('No models installed', ''));
     } else {
+      if (!selected) {
+        const prompt = new Option(settingsReady ? 'Choose a model…' : 'Loading settings…', '');
+        prompt.disabled = true;
+        options.push(prompt);
+      }
       fit.refresh(list);
       for (const m of list) {
         // Will it fit on the graphics card? An estimate, with the sums in the tooltip.
@@ -44,21 +59,27 @@ export function startModelPicker(ctx) {
       modelEl.dataset.key = key;
       modelEl.replaceChildren(...options);
     }
-    modelEl.disabled = !list.length || !state.models.reachable;
+    modelEl.disabled = !settingsReady || !list.length || !state.models.reachable;
     // A status line instead of models ("No models installed") is short and must be read in full,
     // so the width caps meant for long model names do not apply to it (tools.css).
     modelEl.classList.toggle('is-status', !options.some((o) => o.value));
-    // The open chat's model, else the default model from Settings, else the first installed.
-    state.selectedModel = chooseModel(list, { chatModel: state.current?.model ?? state.current?.chat.model, saved: settings.current?.model });
-    if (state.selectedModel) modelEl.value = state.selectedModel;
+    // Once a draft has a choice, keep it even when one machine stops answering.
+    state.selectedModel = selected;
+    if (state.current && selected) state.current.model = selected;
+    state.current?.refresh();
+    modelEl.value = state.selectedModel ?? '';
     const info = list.find((m) => m.name === state.selectedModel);
     const infoFit = info ? fit.fitFor(info, settings.current) : null;
-    modelEl.title = info ? (infoFit ? `${modelTitle(info)}\n\n${infoFit.tooltip}` : modelTitle(info)) : 'Model for the next reply';
+    const notice = remoteCodingNotice(selected);
+    modelEl.title = [info ? modelTitle(info) : notice || 'Model for the next reply',
+      infoFit?.tooltip].filter(Boolean).join('\n\n');
+    setText(destinationNoteEl, notice);
+    setHidden(destinationNoteEl, !notice);
     setStatus('chat', ollamaStatus(state.models, { checkedAt: modelsCheckedAt }));
     renderBanner();
     ctx.syncEmpty();
     ctx.renderComposer();
-    loadDetails(state.selectedModel);
+    if (info) loadDetails(state.selectedModel);
     renderThink();
     ctx.renderMeter();
     tray.refresh();
@@ -156,9 +177,16 @@ export function startModelPicker(ctx) {
   function renderBanner() {
     let text = null;
     const noModels = Boolean(state.models.reachable && !state.models.models?.length);
-    if (state.models.reachable === false) {
-      text = "Can't reach Ollama, the program that runs the models. Turn on local AI, then try again.";
-      if (state.models.error) text += ` (${state.models.error})`;
+    const remoteIssue = state.models.remoteError ?? (settings.current?.remoteOllama?.only && noModels
+      ? 'No models are installed on the other Ollama machine.' : null);
+    const selectedUnavailable = state.selectedModel && state.models.reachable !== null
+      && selectedModelBlocker(state.models, state.selectedModel);
+    const localIssue = settings.current?.remoteOllama?.only !== true
+      && (state.models.error || (state.models.reachable === false && !remoteIssue))
+      ? ["Can't reach local Ollama. Turn on local AI, then try again.", state.models.error].filter(Boolean).join(' ')
+      : null;
+    if (localIssue || remoteIssue || selectedUnavailable) {
+      text = [localIssue, remoteIssue, selectedUnavailable].filter(Boolean).join(' ');
     } else if (noModels) {
       text = 'No local models are installed yet. The setup helps you pick one that fits this PC.';
     }
@@ -169,7 +197,7 @@ export function startModelPicker(ctx) {
     }
     const span = document.createElement('span');
     span.textContent = text;
-    const fix = noModels
+    const fix = !localIssue && (remoteIssue || selectedUnavailable) ? null : noModels && !localIssue
       ? bannerButton('Get a model…', () => window.dispatchEvent(new CustomEvent('observatory:open-setup', { detail: { step: 'model' } })), true)
       : bannerButton('Turn on local AI', () => window.dispatchEvent(new CustomEvent('observatory:local-ai-on')), true);
     const retry = document.createElement('button');
@@ -178,11 +206,11 @@ export function startModelPicker(ctx) {
     retry.textContent = modelsLoading ? 'Checking…' : 'Try again';
     retry.disabled = modelsLoading;
     retry.addEventListener('click', loadModels);
-    bannerEl.replaceChildren(chatIcon('alert', 'md'), span, fix, retry);
+    bannerEl.replaceChildren(chatIcon('alert', 'md'), span, ...(fix ? [fix] : []), retry);
   }
 
   async function loadModels() {
-    if (modelsLoading) return;
+    if (modelsLoading) { reloadModels = true; return; }
     modelsLoading = true;
     renderBanner();
     try {
@@ -192,6 +220,7 @@ export function startModelPicker(ctx) {
         version: result?.version ?? null,
         models: Array.isArray(result?.models) ? result.models : [],
         error: result?.error ?? null,
+        remoteError: result?.remote_error ?? null,
       };
     } catch (err) {
       state.models = { reachable: false, version: null, models: [], error: errorText(err) };
@@ -199,18 +228,17 @@ export function startModelPicker(ctx) {
     modelsCheckedAt = Date.now();
     modelsLoading = false;
     renderModels();
+    if (reloadModels) {
+      reloadModels = false;
+      loadModels();
+    }
   }
 
   modelEl.addEventListener('change', () => {
     state.selectedModel = modelEl.value || null;
     if (!state.selectedModel) return;
     if (state.current) state.current.model = state.selectedModel;
-    const info = state.models.models.find((m) => m.name === state.selectedModel);
-    modelEl.title = info ? modelTitle(info) : '';
-    loadDetails(state.selectedModel);
-    renderThink();
-    ctx.renderMeter();
-    tray.refresh();
+    renderModels();
     devBar.render();
     // As in LOCAL, the model picked here is the default for new chats too.
     if (settings.current && settings.current.model !== state.selectedModel) {

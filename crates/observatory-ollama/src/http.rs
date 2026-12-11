@@ -56,7 +56,7 @@ enum BodyState {
 
 /// One open request/response.
 pub(crate) struct Conn {
-    stream: TcpStream,
+    stream: Box<dyn Read + Send>,
     buf: Vec<u8>,
     pos: usize,
     cancel: CancelToken,
@@ -80,17 +80,18 @@ impl Conn {
         if cancel.is_cancelled() {
             return Err(OllamaError::cancelled());
         }
-        let stream =
-            TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|e| match e.kind() {
+        let stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT.min(idle_limit)).map_err(
+            |e| match e.kind() {
                 IoKind::ConnectionRefused => {
                     OllamaError::new(ErrorKind::NotRunning, "Ollama is not running")
                 }
                 IoKind::TimedOut | IoKind::WouldBlock => OllamaError::timeout(),
                 _ => OllamaError::new(ErrorKind::Io, format!("Could not reach Ollama: {e}")),
-            })?;
+            },
+        )?;
         stream
             .set_read_timeout(Some(POLL))
-            .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(10))))
+            .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(10).min(idle_limit))))
             .and_then(|()| stream.set_nodelay(true))
             .map_err(io_error)?;
         let mut head = format!(
@@ -103,7 +104,21 @@ impl Conn {
             ));
         }
         head.push_str("\r\n");
-        let mut conn = Self {
+        let mut stream = stream;
+        stream.write_all(head.as_bytes()).map_err(io_error)?;
+        if let Some(body) = body {
+            stream.write_all(body).map_err(io_error)?;
+        }
+        stream.flush().map_err(io_error)?;
+        Ok(Self::from_reader(Box::new(stream), cancel, idle_limit))
+    }
+
+    pub(crate) fn from_reader(
+        stream: Box<dyn Read + Send>,
+        cancel: &CancelToken,
+        idle_limit: Duration,
+    ) -> Self {
+        Self {
             stream,
             buf: Vec::with_capacity(8192),
             pos: 0,
@@ -111,13 +126,7 @@ impl Conn {
             idle_limit,
             deadline: None,
             body: None,
-        };
-        conn.stream.write_all(head.as_bytes()).map_err(io_error)?;
-        if let Some(body) = body {
-            conn.stream.write_all(body).map_err(io_error)?;
         }
-        conn.stream.flush().map_err(io_error)?;
-        Ok(conn)
     }
 
     /// Changes the longest wait for the next byte from now on.

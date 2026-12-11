@@ -8,7 +8,7 @@ import { windowLabel } from '../js/format.js';
 
 test('planned areas never appear as navigation', () => {
   for (const area of railAreas()) assert.notEqual(area.status, 'planned', area.id);
-  assert.deepEqual(railAreas().map((a) => a.id), ['chat', 'models', 'monitor', 'settings']);
+  assert.deepEqual(railAreas().map((a) => a.id), ['chat', 'models', 'library', 'labs', 'monitor', 'settings']);
   assert.ok(plannedAreas().every((a) => a.status === 'planned'));
   assert.equal(railAreas().length + plannedAreas().length, AREAS.length, 'every area is somewhere');
 });
@@ -82,9 +82,9 @@ test('palette drops scattered-letter hits and keeps word-anchored ones', () => {
 test('palette lists pages, page actions, then planned areas', () => {
   const actions = [{ id: 'monitor:window:60', label: 'Monitor: show last minute', route: 'monitor' }];
   const all = paletteItems('', actions);
-  assert.deepEqual(all.slice(0, 5).map((i) => i.id), ['go:chat', 'go:models', 'go:monitor', 'go:settings', 'go:roadmap']);
-  assert.equal(all[5].kind, 'action');
-  assert.ok(all.slice(6).every((i) => i.kind === 'planned' && i.route === 'roadmap'));
+  assert.deepEqual(all.slice(0, 7).map((i) => i.id), ['go:chat', 'go:models', 'go:library', 'go:labs', 'go:monitor', 'go:settings', 'go:roadmap']);
+  assert.equal(all[7].kind, 'action');
+  assert.ok(all.slice(8).every((i) => i.kind === 'planned' && i.route === 'roadmap'));
   assert.equal(paletteItems('chat', actions)[0].id, 'go:chat');
   assert.equal(paletteItems('models', actions)[0].id, 'go:models');
   assert.equal(paletteItems('last minute', actions)[0].id, 'monitor:window:60');
@@ -97,4 +97,12 @@ test('history window labels', () => {
   assert.equal(windowLabel(60), 'Last minute');
   assert.equal(windowLabel(300), 'Last 5 minutes');
   assert.equal(windowLabel(900), 'Last 15 minutes');
+});
+
+test('hidden Labs is excluded from navigation, routes and palette results', () => {
+  assert.ok(railAreas().some((area) => area.id === 'labs'));
+  assert.ok(!railAreas(false).some((area) => area.id === 'labs'));
+  assert.equal(parseRoute('#/labs'), 'labs');
+  assert.equal(parseRoute('#/labs', false), DEFAULT_ROUTE);
+  assert.ok(!paletteItems('labs', [], [], false).some((item) => item.route === 'labs'));
 });

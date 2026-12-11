@@ -2,10 +2,11 @@
 // `window.__TAURI__` commands and events allowed in capabilities/default.json.
 
 import './diag.js'; // first: listens for errors before any page code runs
-import { startShell, registerPage, addActions, setChatSource, navigate } from './shell.js';
+import { startShell, registerPage, addActions, setChatSource, navigate, setLabsVisible } from './shell.js';
 import { startMonitor } from './pages/monitor.js';
 import { startChat } from './pages/chat.js';
 import { startSettings } from './pages/settings.js';
+import { startLibrary, startLabs } from './pages/library.js';
 import { startModels } from './pages/models.js';
 import { settingsApi, createSettings, applyCachedTheme } from './settings/store.js';
 import { renderRoadmap } from './pages/roadmap.js';
@@ -20,6 +21,7 @@ import { plainError, failedTo } from './errorfmt.js';
 import { syncErrorDetails } from './errorview.js';
 import { createLocalAi } from './localai.js';
 import { mountStatusChip } from './statuschip.js';
+import { startAppMenu } from './appmenu.js';
 import { startTitlebar } from './titlebar.js';
 import { createSetup } from './setup/wizard.js';
 import { createPulls, mountPullIndicator } from './setup/pulls.js';
@@ -178,7 +180,10 @@ async function start() {
   // Settings and Chat first: they need no telemetry, so a Monitor failure must not take them
   // down. Loading the settings never throws (a failure is shown on the Settings page).
   const settings = createSettings(settingsApi(tauri));
-  settings.onChange((s) => { if (s) applyInterface(s); });
+  settings.onChange((s) => {
+    if (s) applyInterface(s);
+    setLabsVisible(interfaceOf(s).showLabs);
+  });
   // S12b: the custom theme and custom CSS (settings/appearanceapply.js), and the "Edit
   // appearance" mode. Safe mode (Shift held at start, or --safe-mode) keeps both off.
   let appearance = null;
@@ -276,6 +281,10 @@ async function start() {
   } catch (err) {
     showError(PAGE_FAILED('Chat', err), { reload: true });
   }
+  const library = startLibrary(settings);
+  registerPage('library', library);
+  addActions(library.actions);
+  startLabs(settings);
   let settingsPage = null;
   try {
     const page = startSettings(settings, {
@@ -302,6 +311,32 @@ async function start() {
   } catch (err) {
     showError(PAGE_FAILED('Models', err), { reload: true });
   }
+  startAppMenu(settings);
+  const gameNotice = document.querySelector('#game-notice');
+  const gameMonitor = document.querySelector('#game-monitor');
+  const showGameMode = (status) => {
+    const active = ['active', 'unloaded', 'unload_failed'].includes(status);
+    const detail = {
+      active: 'Game mode is active. Chat work pauses between steps and resumes automatically.',
+      unloaded: 'Game mode is active. Local models were unloaded. Paused work resumes automatically.',
+      unload_failed: 'Game mode is active. Some local models could not be unloaded. Paused work resumes automatically.',
+      ready: 'Game mode is ready.',
+      off: 'Game mode is off.',
+      unavailable: 'Game mode detection is not available on this system.',
+    }[status];
+    if (!detail) return;
+    if (gameNotice.textContent !== detail && active) gameNotice.textContent = detail;
+    gameNotice.hidden = !active;
+    if (gameMonitor.textContent !== detail) gameMonitor.textContent = detail;
+    gameMonitor.hidden = false;
+  };
+  let gameEventReceived = false;
+  Promise.resolve(tauri.event?.listen?.('game-mode', ({ payload }) => {
+    gameEventReceived = true;
+    showGameMode(payload);
+  })).then(() => settings.api.telemetry()).then((sample) => {
+    if (!gameEventReceived) showGameMode(sample.game_mode);
+  }).catch(() => {});
   await loaded;
   // S8a: on a first run the setup opens; a setup left open resumes; otherwise a notice offers it.
   const firstRun = status?.first_run === true;

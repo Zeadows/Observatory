@@ -264,3 +264,15 @@ test('the request inspector links harness verification to its command record', (
   ]);
   assert.deepEqual(sentView({ rounds: [{}] }).verification, []);
 });
+
+test('What was sent distinguishes an unattempted destination from a sent request', () => {
+  const destination = 'http://remote.test';
+  assert.deepEqual(summaryRows({ destination, requestAttempted: false })[1], ['Would have gone to', destination]);
+  assert.deepEqual(summaryRows({ destination, requestAttempted: true })[1], ['Sent to', destination]);
+  assert.deepEqual(summaryRows({ destination })[1], ['Sent to', destination]);
+});
+
+test('What was sent shows the connected peer and its IP at approval when it changed', () => {
+  const round = roundView({ peerIp: '192.0.2.5', approvedPeerIp: '192.0.2.4' }, 0, 1);
+  assert.deepEqual(round.cameBackCounts[0], ['Connected IP', '192.0.2.5 (was 192.0.2.4 at approval)']);
+});

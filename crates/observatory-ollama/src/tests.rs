@@ -229,6 +229,65 @@ fn tool_calls_become_events() {
 }
 
 #[test]
+fn streamed_tool_arguments_share_the_text_and_reasoning_budget() {
+    let (addr, server) = serve(vec![Box::new(|s| {
+        stream_head(s);
+        let text = "x".repeat(768 * 1024);
+        for _ in 0..2 {
+            chunk(
+                s,
+                &line(json!({"message": {"thinking": text, "content": "ok"}})),
+            );
+        }
+        for _ in 0..4 {
+            chunk(
+                s,
+                &line(json!({"message": {"tool_calls": [
+                    {"function": {"name": "read_file", "arguments": {"path": text}}}
+                ]}})),
+            );
+        }
+    })]);
+    let (outcome, events) = run(addr, &fast_config());
+    server.join().unwrap();
+    assert_eq!(outcome.reason, FinishReason::Failed);
+    assert!(outcome.error.unwrap().message.contains("4 MB"));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, ChatEvent::ToolCall { .. }))
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn streamed_tool_count_is_cumulative_and_rejects_the_overflow_before_emitting() {
+    let (addr, server) = serve(vec![Box::new(|s| {
+        stream_head(s);
+        for _ in 0..=MAX_TOOL_CALLS_PER_RESPONSE {
+            chunk(
+                s,
+                &line(json!({"message": {"tool_calls": [
+                    {"function": {"name": "read_file", "arguments": {"path": "a"}}}
+                ]}})),
+            );
+        }
+    })]);
+    let (outcome, events) = run(addr, &fast_config());
+    server.join().unwrap();
+    assert_eq!(outcome.reason, FinishReason::Failed);
+    assert!(outcome.error.unwrap().message.contains("10 tool calls"));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, ChatEvent::ToolCall { .. }))
+            .count(),
+        MAX_TOOL_CALLS_PER_RESPONSE
+    );
+}
+
+#[test]
 fn error_line_mid_stream_fails_the_turn_with_its_message() {
     let (addr, _s) = serve(vec![Box::new(|s| {
         stream_head(s);

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parseMarkdown, parseInline, safeHref } from '../js/chat/markdown.js';
 import {
   groupLabel, groupChats, summaryTime, normalizeStats, statsLine, seconds, rate, chooseModel,
-  modelLabel, sizeLabel, lastIndexOfRole, errorText, resultsLabel,
+  modelLabel, selectedModelBlocker, modelTitle, remoteCodingNotice, sizeLabel, lastIndexOfRole, errorText, resultsLabel,
 } from '../js/chat/chatfmt.js';
 import { newTurn, applyEvent, isLive, liveMessage, measuredFirstToken, liveStatusText } from '../js/chat/stream.js';
 
@@ -147,12 +147,17 @@ test('seconds and rate formatting', () => {
   assert.equal(rate(Infinity), null);
 });
 
-test('model picker: the chat\'s model if installed, else the saved one, else the first', () => {
+test('model picker keeps the chat selection or default when it is unavailable', () => {
   const models = [{ name: 'a' }, { name: 'b' }, { name: 'c' }];
   assert.equal(chooseModel(models, { chatModel: 'b', saved: 'c' }), 'b');
-  assert.equal(chooseModel(models, { chatModel: 'gone', saved: 'c' }), 'c');
-  assert.equal(chooseModel(models, { saved: 'gone' }), 'a');
-  assert.equal(chooseModel([], { saved: 'a' }), null);
+  assert.equal(chooseModel(models), 'a');
+  const remote = { name: '@remote:deadbeef:m' };
+  assert.equal(chooseModel([remote]), null);
+  assert.equal(chooseModel([remote, ...models]), 'a');
+  assert.match(selectedModelBlocker({ reachable: true, models: [remote] }, null), /Choose a model/);
+  assert.equal(chooseModel(models, { chatModel: 'gone', saved: 'c' }), 'gone');
+  assert.equal(chooseModel(models, { saved: 'gone' }), 'gone');
+  assert.equal(chooseModel([], { saved: 'a' }), 'a');
   assert.equal(modelLabel({ name: 'qwen3:8b', parameter_size: '8.2B', quantization: 'Q4_K_M' }), 'qwen3:8b  ·  8.2B · Q4_K_M');
   assert.equal(modelLabel({ name: 'x', parameter_size: null, quantization: null }), 'x');
   assert.equal(sizeLabel(5.2e9), '4.8 GiB');
@@ -253,4 +258,33 @@ test('chat code never uses HTML-string APIs or inline styles', () => {
   const html = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
   assert.ok(!/\sstyle=/.test(html), 'index.html has an inline style attribute');
   assert.ok(!/<script(?![^>]*\ssrc=)[^>]*>/.test(html), 'index.html has an inline script');
+});
+
+test('model choices keep duplicate names distinct and keep an unavailable remote choice explicit', () => {
+  const remote = '@remote:0123456789abcdef0123456789abcdef:example:latest';
+  const localInfo = { name: 'example:latest', machine: 'This computer' };
+  const remoteInfo = { name: remote, display_name: 'example:latest', machine: 'http://192.168.1.20:11434' };
+  assert.equal(modelLabel(localInfo), 'example:latest · This computer');
+  assert.equal(modelLabel(remoteInfo, { compact: true }), 'example:latest · http://192.168.1.20:11434');
+  assert.equal(chooseModel([localInfo, remoteInfo], { chatModel: remote }), remote);
+  assert.equal(chooseModel([localInfo], { chatModel: remote }), remote);
+  assert.equal(chooseModel([remoteInfo], { chatModel: localInfo.name, saved: remote }), localInfo.name);
+});
+
+test('an unavailable model blocks all reply actions even when another machine is reachable', () => {
+  const local = { name: 'same:latest' };
+  const remote = { name: '@remote:deadbeef:same:latest' };
+  for (const [missing, available] of [[local, remote], [remote, local]]) {
+    const selected = chooseModel([available], { chatModel: missing.name, saved: available.name });
+    assert.equal(selected, missing.name);
+    assert.match(selectedModelBlocker({ reachable: true, models: [available] }, selected), /Choose an available model/);
+    assert.equal(selectedModelBlocker({ reachable: true, models: [available] }, available.name), null);
+  }
+});
+
+test('the remote picker discloses Coding workspace paths', () => {
+  assert.match(modelTitle({ name: '@remote:deadbeef:same:latest' }), /full paths of your workspace folders/);
+  assert.doesNotMatch(modelTitle({ name: 'same:latest' }), /workspace folders/);
+  assert.match(remoteCodingNotice('@remote:deadbeef:same:latest'), /full paths of your workspace folders/);
+  assert.equal(remoteCodingNotice('same:latest'), '');
 });

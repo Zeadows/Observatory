@@ -12,7 +12,7 @@ use observatory_chats::SettingsStore;
 use observatory_ollama::OllamaClient;
 use serde_json::Value;
 use std::sync::Arc;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 /// Managed state: the one settings service of the app.
 pub struct SettingsState(Arc<SettingsService>);
@@ -49,6 +49,20 @@ pub async fn settings_save(
 ) -> Result<Value, String> {
     off_main(state.service(), "settings_save", TASK, move |s| {
         s.save(&changes)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remote_ollama_save(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    config: Value,
+) -> Result<Value, String> {
+    off_main(state.service(), "remote_ollama_save", TASK, move |s| {
+        use crate::permissions::confirm::{Confirmer, NativeConfirmer};
+        let confirmer = NativeConfirmer::new(app);
+        s.save_remote_ollama(&config, |prompt| confirmer.confirm(prompt))
     })
     .await
 }

@@ -61,6 +61,10 @@ export function applyEvent(turn, ev, now = 0) {
       break;
     case 'turn_started':
       break;
+    case 'game_pause':
+      turn.gamePaused = ev.paused === true;
+      changed.add('status');
+      break;
     case 'agent_phase':
       turn.agentPhase = ev.phase;
       changed.add('status');
@@ -210,6 +214,7 @@ export function liveStatusText(turn, { stopping = false, showReasoning = true } 
   // "Ask before each lookup": the reply is paused on the Allow / Deny card above.
   if (turn.lookups?.some((l) => l.tool === 'run_command' && l.status === 'asking')) return 'Paused for command approval';
   if (turn.lookups?.some((l) => l.status === 'asking')) return 'Paused: allow or deny the lookup above';
+  if (turn.gamePaused) return 'Paused for Game mode';
   if (turn.agentPhase === 'verify') return 'Verifying changes';
   if (turn.agentPhase === 'plan' && turn.phase === 'waiting') return 'Planning';
   if (turn.phase === 'reasoning') {

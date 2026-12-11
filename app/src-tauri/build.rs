@@ -45,6 +45,7 @@ const COMMANDS: &[&str] = &[
     "chat_move_aside",
     "settings_get",
     "settings_save",
+    "remote_ollama_save",
     "settings_save_model",
     "models_details",
     "models_loaded",

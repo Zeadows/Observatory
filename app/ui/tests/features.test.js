@@ -187,11 +187,11 @@ test('an empty chat still exports', () => {
 test('interface settings fill defaults and ignore odd values', () => {
   const s12b = { fontFamily: 'default', lineSpacing: 'default', sidebarSide: 'left', sidebarStart: 'remember', statusChip: 'right', stripPlace: 'top', motion: 'system',
     chipAttach: true, chipThinking: true, chipContext: true, chipModel: true, chipSideChat: true };
-  const on = { monitorStrip: false, renderMaths: true, colourCode: true, chatWidth: 'comfortable', ...s12b }; // S10, S11, S12a, S12b
+  const on = { monitorStrip: false, showLabs: true, renderMaths: true, colourCode: true, chatWidth: 'comfortable', ...s12b }; // S10, S11, S12a, S12b
   assert.deepEqual(interfaceOf({}), { textSize: 'default', density: 'comfortable', sendKey: 'enter', composerHint: true, sideChat: 'closed', ...on });
   assert.deepEqual(
     interfaceOf({ interface: { textSize: 'large', density: 'huge', sendKey: 'ctrl-enter', composerHint: false, sideChat: 'open', monitorStrip: true, renderMaths: false, colourCode: 'no', chatWidth: 'wide' } }),
-    { textSize: 'large', density: 'comfortable', sendKey: 'ctrl-enter', composerHint: false, sideChat: 'open', monitorStrip: true, renderMaths: false, colourCode: true, chatWidth: 'wide', ...s12b },
+    { textSize: 'large', density: 'comfortable', sendKey: 'ctrl-enter', composerHint: false, sideChat: 'open', monitorStrip: true, showLabs: true, renderMaths: false, colourCode: true, chatWidth: 'wide', ...s12b },
   );
   // S12a: the side chat is closed by default; an unknown value, and the old "remember", read as closed.
   assert.equal(interfaceOf({ interface: { sideChat: 'sometimes' } }).sideChat, 'closed');

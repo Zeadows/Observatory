@@ -15,7 +15,7 @@
 use crate::chat::LineSplitter;
 use crate::client::OllamaClient;
 use crate::error::{ErrorKind, OllamaError, Result};
-use crate::http::{CancelToken, Conn, MAX_BODY_BYTES, error_from_body};
+use crate::http::{CancelToken, MAX_BODY_BYTES, error_from_body};
 use crate::models::is_cloud_model;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -150,8 +150,7 @@ impl OllamaClient {
     ) -> Result<()> {
         let body = serde_json::to_vec(&json!({ "model": name, "stream": true }))
             .expect("JSON values always serialise");
-        let mut conn = Conn::send(
-            self.addr,
+        let mut conn = self.connect(
             "POST",
             "/api/pull",
             Some(&body),

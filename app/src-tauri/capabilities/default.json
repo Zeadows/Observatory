@@ -39,6 +39,7 @@
     "allow-chat-move-aside",
     "allow-settings-get",
     "allow-settings-save",
+    "allow-remote-ollama-save",
     "allow-settings-save-model",
     "allow-models-details",
     "allow-models-loaded",

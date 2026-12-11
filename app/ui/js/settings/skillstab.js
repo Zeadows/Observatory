@@ -1,4 +1,4 @@
-// Settings › Skills, ported from LOCAL's public/js/settings/skills.js: the master switch, what
+// Library › Skills, ported from LOCAL's public/js/settings/skills.js: the master switch, what
 // skills cost per message, CORE.md (view, edit, restore the original), every skill by group
 // with its switch, view, edit and delete, a "reset switches" button showing the default,
 // problems found in the skills folder and recent activity.

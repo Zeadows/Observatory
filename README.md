@@ -1,8 +1,11 @@
 # Observatory v0.4.0 (preview)
 
 Observatory is a local-first AI workstation for Windows. It chats with the models in your own
-[Ollama](https://ollama.com) and shows what your PC is doing while they run. Nothing leaves the
-machine: the app talks only to Ollama on `127.0.0.1`, and GPU telemetry is read-only.
+[Ollama](https://ollama.com) and shows what your PC is doing while they run. Chat uses Ollama on
+`127.0.0.1` by default. If you configure another Ollama machine in Settings › Model, chat
+requests for its models can include your messages, attachments and tool results. Ollama has no
+login and HTTP is unencrypted. The app asks before saving an address it cannot verify as local
+or private. GPU telemetry is read-only.
 Direction: `docs/VISION.md`. Plan: `docs/ROADMAP.md`. Current state and next steps:
 `docs/HANDOFF.md`. How it fits together: `docs/ARCHITECTURE.md`. Adding a command:
 `docs/ADDING-A-COMMAND.md`. Releases: `docs/RELEASING.md`.
@@ -16,9 +19,11 @@ The app is built with Tauri 2: a Rust core and a plain JavaScript page with no b
   Previews of HTML replies are sandboxed. "What was sent" shows the exact request behind any
   reply. Chats can be pinned, searched (Ctrl+F, Ctrl+Shift+F), exported as Markdown or JSON,
   and imported from LOCAL. They are stored in LOCAL's file format.
-- **Monitor** shows CPU, memory, GPU and VRAM over 1, 5 or 15 minutes, and lists the loaded
-  models.
-- **Settings** has these tabs: General, Model, Generation, Interface, Skills, Developer, Usage
+- **Monitor** shows CPU, memory, GPU and VRAM over 1, 5 or 15 minutes, lists loaded models and shows GPU temperature and power
+  when the driver reports them. Reply details include an estimate of board energy.
+- **Library** manages skills and standing instructions. **Labs** is optional and previews
+  experimental features.
+- **Settings** has these tabs: General, Model, Generation, Appearance, Profiles, Interface, Developer, Usage
   (disk space and per-model totals) and Data (import and delete).
 - **Ctrl+K** opens a command palette with every page, action and chat.
 
@@ -89,7 +94,7 @@ also add it to `ORDER` in `bundle.py`, with dependencies before the modules that
 | Path | What |
 |---|---|
 | `crates/observatory-core` | Telemetry: the sampler, readings, history and the GPU loop |
-| `crates/observatory-ollama` | A loopback-only Ollama client (discovery, streaming chat, unload) |
+| `crates/observatory-ollama` | Ollama discovery, streaming chat and unload, using loopback by default |
 | `crates/observatory-chats` | Chat, settings and upload storage in LOCAL's format |
 | `app/src-tauri/src` | The app's Rust core. There is one folder per area (`chat`, `side_chat`, `settings`, `skills`, `dev`, `preview`, `uploads`, `data`, `diag`, `telemetry`). Each has a thin `bridge.rs` for the Tauri commands, and the logic sits beside it with its tests (`service.rs` in most areas) |
 | `app/ui` | The page: `index.html`, `css/`, `js/` (`pages/` for each page, `chat/` and `settings/` for their parts, `dom.js` for the shared DOM helpers) and `tests/` |

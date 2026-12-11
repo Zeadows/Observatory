@@ -9,11 +9,11 @@
 //!
 //! The webview contract is `docs/architecture/2026-12-09-phase2c-chat-contract.md` (2d-1).
 
-use crate::chat::service::check_model_name;
 use crate::dev::model_profiles::{self, Calling, ToolProfile};
 use crate::paths::{
     LOCAL_FOLDER_EXAMPLE, LOCAL_FOLDER_KEY, MODELS_FOLDER_EXAMPLE, MODELS_FOLDER_KEY,
 };
+use crate::remote_ollama::{self, Destination, check_model_id};
 use crate::settings::appearance;
 use observatory_chats::{
     APPEARANCE, ASK_BEFORE_LOOKUP, BACKUP_REMINDER, BACKUP_REMINDERS, INTERFACE, INTERFACE_CHOICES,
@@ -61,6 +61,7 @@ pub struct Setup {
     pub agent: crate::dev::effort::Bundle,
     pub permission_mode: crate::permissions::mode::Mode,
     pub details: ModelDetails,
+    pub destination: Option<Destination>,
     /// The owner's own instructions, trimmed (LOCAL's `composeSystemPrompt` in chat mode).
     pub system_prompt: String,
     /// `prefs.think === true`: off unless turned on for this model.
@@ -87,6 +88,16 @@ pub struct Setup {
 }
 
 impl Setup {
+    pub fn wire_model(&self) -> &str {
+        remote_ollama::model_name(&self.details.name)
+    }
+
+    pub fn destination(&self) -> &Destination {
+        self.destination
+            .as_ref()
+            .expect("a routed setup has a destination")
+    }
+
     /// Whether this model can use the file tools: Ollama says it can call tools and its tool
     /// profile doesn't turn them off.
     pub fn can_call_tools(&self) -> bool {
@@ -153,6 +164,7 @@ pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
         options,
         context_limit,
         details,
+        destination: None,
     }
 }
 
@@ -214,7 +226,7 @@ fn model_name(value: Option<&Value>) -> Result<String, String> {
     let name = value
         .and_then(Value::as_str)
         .ok_or_else(|| "Invalid model name".to_owned())?;
-    check_model_name(name)?;
+    check_model_id(name)?;
     Ok(name.to_owned())
 }
 
@@ -246,6 +258,10 @@ pub(crate) fn interface_label(key: &str) -> &'static str {
         "sideChat" => "Side chat when Chat opens",
         "chatWidth" => "Chat width",
         "monitorStrip" => "Monitor strip on Chat",
+        "showLabs" => "Show Labs",
+        "labArena" => "Show Arena in Labs",
+        "labBench" => "Show Bench in Labs",
+        "labWorkflows" => "Show Workflows in Labs",
         "renderMaths" => "Render maths",
         "colourCode" => "Colour code",
         // S12b
@@ -348,8 +364,11 @@ fn setup_value(value: &Value) -> Result<JsonValue, String> {
     Ok(JsonValue::Object(out))
 }
 
-fn public(settings: &Settings) -> Value {
-    public_with_refused(settings)
+pub(crate) fn energy_cost(settings: &Settings) -> Option<f64> {
+    settings
+        .get("energyCostPerKwh")
+        .and_then(JsonValue::as_f64)
+        .filter(|value| (0.0..=10000.0).contains(value))
 }
 
 /// S12b: the stored `appearance` object as JSON (unchecked).
@@ -422,6 +441,14 @@ pub(crate) fn public_with_refused(settings: &Settings) -> Value {
             EDIT_APPROVAL_KEY.to_owned(),
             Value::from(EditApproval::from_settings(settings).id()),
         );
+        o.insert(
+            remote_ollama::KEY.into(),
+            remote_ollama::Config::public(settings),
+        );
+        o.insert("energyCostPerKwh".into(), json!(energy_cost(settings)));
+        for key in [crate::game_mode::ENABLED, crate::game_mode::UNLOAD] {
+            o.insert(key.into(), json!(crate::game_mode::enabled(settings, key)));
+        }
         use crate::dev::commands;
         o.insert(commands::LIMITS.into(), commands::settings_limits(settings));
         o.insert(commands::RULES.into(), json!(commands::rules(settings)));
@@ -569,11 +596,34 @@ impl SettingsService {
         self
     }
 
+    fn public(&self, settings: &Settings) -> Value {
+        let mut value = public_with_refused(settings);
+        if let Some(config) = remote_ollama::Config::read(settings) {
+            value[remote_ollama::KEY]["approved"] = json!(config.approved(&self.store));
+        }
+        value
+    }
+
+    pub fn save_remote_ollama(
+        &self,
+        value: &Value,
+        confirm: impl Fn(
+            &crate::permissions::confirm::ConfirmPrompt,
+        ) -> crate::permissions::confirm::Confirmation,
+    ) -> Result<Value, String> {
+        let settings = remote_ollama::save(&self.store, value, confirm)?;
+        Ok(self.public(&settings))
+    }
+
     /// The cleaned settings, in LOCAL's shape. When something is wrong with `settings.json`
     /// itself (S1a), `fileState` says what: `{readOnly, problem, setAside}` (see
     /// [`file_state_json`]). It is left out when the file is fine.
     pub fn get(&self) -> Result<Value, String> {
-        let mut v = self.store.get().map(|s| public(&s)).map_err(store_error)?;
+        let mut v = self
+            .store
+            .get()
+            .map(|s| self.public(&s))
+            .map_err(store_error)?;
         if let Some(state) = self.file_state()?
             && let Some(o) = v.as_object_mut()
         {
@@ -618,9 +668,27 @@ impl SettingsService {
                 UPDATES,
                 // S12b: the custom theme, custom CSS, saved themes and profiles.
                 APPEARANCE,
+                "energyCostPerKwh",
+                crate::game_mode::ENABLED,
+                crate::game_mode::UNLOAD,
             ],
         )?;
         let mut changes: Vec<(&str, JsonValue)> = Vec::new();
+        for (key, label) in [
+            (crate::game_mode::ENABLED, "Game mode"),
+            (crate::game_mode::UNLOAD, "Unload models in Game mode"),
+        ] {
+            if let Some(value) = body.get(key) {
+                boolean(value, label)?;
+                changes.push((key, value.clone().into()));
+            }
+        }
+        if let Some(rate) = body.get("energyCostPerKwh") {
+            if !rate.is_null() {
+                number(rate, "Electricity price per kWh", 0.0, 10000.0, false)?;
+            }
+            changes.push(("energyCostPerKwh", rate.clone().into()));
+        }
         for (key, allowed) in [
             (
                 crate::dev::effort::DEFAULT_KEY,
@@ -699,8 +767,8 @@ impl SettingsService {
         }
         if body.contains_key("model") {
             let name = model_name(body.get("model"))?;
-            // Must exist locally and not be a cloud model.
-            self.client.model_details(&name).map_err(|e| e.message)?;
+            let settings = self.store.get().map_err(store_error)?;
+            Destination::from_id(&self.store, &settings, &self.client, &name)?.details(&name)?;
             changes.push(("model", name.into()));
         }
         // S2b (03 F4): this command may only keep or lower permissions. Checked against the
@@ -754,7 +822,7 @@ impl SettingsService {
             })
             .map_err(store_error)?;
         refused?;
-        Ok(public(&settings))
+        Ok(self.public(&settings))
     }
 
     /// LOCAL's `POST /api/settings/model`: one model's thinking switch and generation options.
@@ -912,7 +980,7 @@ impl SettingsService {
                 per.insert(model, prefs);
             })
             .map_err(store_error)?;
-        Ok(public(&settings))
+        Ok(self.public(&settings))
     }
 
     // ---- S12b: profiles and theme or profile files ----------------------------------------
@@ -969,9 +1037,10 @@ impl SettingsService {
 
     /// LOCAL's `/api/models/details`: what the Model and Generation sections show.
     pub fn model_details(&self, name: &str) -> Result<Value, String> {
-        check_model_name(name)?;
-        let details = self.client.model_details(name).map_err(|e| e.message)?;
         let settings = self.store.get().map_err(store_error)?;
+        let destination = Destination::from_id(&self.store, &settings, &self.client, name)?;
+        let mut details = destination.details(name)?;
+        details.name = name.to_owned();
         let mut value = details_json(&details);
         let setup = resolve_setup(&settings, details);
         value["effortLevels"] = json!(
@@ -1011,8 +1080,12 @@ impl SettingsService {
 
     /// LOCAL's `/api/models/unload`: frees one model's memory. Never loads anything.
     pub fn unload(&self, name: &str) -> Result<bool, String> {
-        check_model_name(name)?;
-        self.client.unload_model(name).map_err(|e| e.message)?;
+        let settings = self.store.get().map_err(store_error)?;
+        let destination = Destination::from_id(&self.store, &settings, &self.client, name)?;
+        destination
+            .client()
+            .unload_model(remote_ollama::model_name(name))
+            .map_err(|e| e.message)?;
         Ok(true)
     }
 }

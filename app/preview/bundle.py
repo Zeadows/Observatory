@@ -10,7 +10,7 @@
 # rejects them. Not part of the app: nothing here is bundled into the exe.
 import base64, re, sys
 ui, mock, out, mode = sys.argv[1:5]
-route = sys.argv[5] if len(sys.argv) > 5 else ''
+route = sys.argv[5] if len(sys.argv) > 5 else ('library' if 'sskills' in mode.split('+') else '')
 ORDER = ['js/diag.js', 'js/platform.js', 'js/dom.js', 'js/errorfmt.js', 'js/errorview.js', 'js/announce.js', 'js/announcefmt.js', 'js/startup.js', 'js/format.js', 'js/chartmath.js', 'js/chart.js', 'js/areas.js', 'js/appearance.js', 'js/icons.js', 'js/pages/roadmap.js',
          'js/sidebar.js', 'js/shell.js', 'js/pages/monitor.js',
          'js/chat/markdown.js', 'js/chat/codefmt.js', 'js/chat/richtext.js', 'js/chat/chatfmt.js', 'js/genspeed.js', 'js/chat/context.js', 'js/settings/prefs.js', 'js/settings/store.js', 'js/settings/interfacefmt.js', 'js/settings/interface.js', 'js/settings/appearancefmt.js', 'js/settings/appearanceapply.js', 'js/shortcuts.js', 'js/chat/stream.js', 'js/chat/api.js', 'js/chat/render.js',
@@ -22,9 +22,9 @@ ORDER = ['js/diag.js', 'js/platform.js', 'js/dom.js', 'js/errorfmt.js', 'js/erro
          'js/chat/virtualfmt.js', 'js/chat/list.js', 'js/chat/models.js', 'js/chat/meter.js', 'js/chat/emptystate.js', 'js/chat/turns.js', 'js/chat/compact.js',
          'js/chat/composer.js', 'js/chat/replyactions.js', 'js/chat/commands.js',
          'js/pages/chat.js', 'js/settings/skillstab.js', 'js/settings/commandcard.js', 'js/settings/devtab.js',
-         'js/settings/resetrow.js', 'js/settings/uitab.js', 'js/settings/appearancetab.js', 'js/settings/profilestab.js', 'js/editmodefmt.js', 'js/editmode.js', 'js/settings/askcard.js', 'js/settings/editcard.js', 'js/settings/permrules.js', 'js/settings/chatdata.js', 'js/settings/datahealthfmt.js', 'js/settings/datahealth.js',
+         'js/settings/resetrow.js', 'js/pages/library.js', 'js/settings/uitab.js', 'js/settings/appearancetab.js', 'js/settings/profilestab.js', 'js/editmodefmt.js', 'js/editmode.js', 'js/settings/askcard.js', 'js/settings/editcard.js', 'js/settings/permrules.js', 'js/settings/chatdata.js', 'js/settings/datahealthfmt.js', 'js/settings/datahealth.js',
          'js/settings/backupfmt.js', 'js/settings/backup.js', 'js/settings/trash.js', 'js/settings/searchfmt.js', 'js/settings/search.js',
-         'js/setup/links.js', 'js/setup/catalog.js', 'js/setup/modelref.js', 'js/setup/setupfmt.js', 'js/setup/pulls.js', 'js/localai.js', 'js/statuschipfmt.js', 'js/statuschip.js', 'js/titlebar.js', 'js/setup/tour.js', 'js/updatesfmt.js', 'js/setup/wizard.js', 'js/setup/notices.js', 'js/settings/localaicard.js',
+         'js/setup/links.js', 'js/setup/catalog.js', 'js/setup/modelref.js', 'js/setup/setupfmt.js', 'js/setup/pulls.js', 'js/localai.js', 'js/statuschipfmt.js', 'js/statuschip.js', 'js/titlebar.js', 'js/appmenu.js', 'js/setup/tour.js', 'js/updatesfmt.js', 'js/setup/wizard.js', 'js/setup/notices.js', 'js/settings/localaicard.js',
          'js/updates.js', 'js/settings/updatescard.js',
          'js/settings/genfactsfmt.js', 'js/settings/genfacts.js', 'js/settings/toolprofilefmt.js', 'js/settings/toolprofile.js', 'js/settings/effortcard.js', 'js/pages/settings.js',
          'js/pages/loadedfmt.js', 'js/pages/loadedsource.js', 'js/pages/loadedcard.js', 'js/pages/eventsfmt.js', 'js/pages/eventscard.js',
@@ -41,7 +41,7 @@ for f in ORDER:
     s = re.sub(r'^import\s*\{([\s\S]*?)\}\s*from\s*[\'"][^\'"]+[\'"];', lambda m: 'const {' + m.group(1) + '} = M;', s, flags=re.M)
     names = re.findall(r'^export\s+(?:async\s+)?(?:function|const|let|class)\s+([A-Za-z_$][\w$]*)', s, flags=re.M)
     s = re.sub(r'^export\s+', '', s, flags=re.M)
-    s = s.replace('show(parseRoute(location.hash));', 'show(parseRoute(window.__MOCK_HASH__ ?? location.hash));')
+    s = s.replace('show(parseRoute(location.hash, showLabs));', 'show(parseRoute(window.__MOCK_HASH__ ?? location.hash, showLabs));')
     s = s.replace('isMonitorWindow(search = location.search)', 'isMonitorWindow(search = window.__MOCK_SEARCH__ ?? location.search)')  # S10: +popout
     # pdf.js cannot run in the preview: mock.js stands in for the module and its worker, and the
     # page's own extraction code (page loop, limits, progress) runs against it.
