@@ -28,8 +28,9 @@ work used fixtures and fakes.
 
 **Calibration done 2026-12-12** (Medium, one repetition, 82 minutes): tool 19/20, project
 10/10, agent 3/8, coding 11/30. Details and the proposed main run (coding and agent, Medium and
-High interleaved, about 3 hours) are in `docs/bench/2026-12-12-calibration.md`. Next: trace the one
-unexplained HTTPS connection (rust-word-count), then the main run or 5e. 5e priorities from the
+High interleaved, about 3 hours) are in `docs/bench/2026-12-12-calibration.md`. Baseline before 5e done the same day
+(`docs/bench/2026-12-12-baseline.md`): agent 5/8, coding 10/30 with owner approvals; High vs Medium
+on agent +25 points (not significant); the outside connection is MSVC's `vctip.exe` telemetry. Next: 5e batch 1. 5e priorities from the
 data: step use (18 of 24 failures hit the ceiling), the completion gate (7 false success claims),
 and stall recovery. Polish D merged 2026-12-12; its 5e findings are in the ledger.
 
