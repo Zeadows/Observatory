@@ -2,7 +2,7 @@
 
 With no saved model, Chat and Side Chat use the first installed local model in the Ollama list shown by Observatory that can chat (embedding-only models are passed over). The fallback is not saved. With no installed model, the existing install prompt applies.
 
-Last updated 2026-12-11 (0.3.0 published; H4 merged, tag `milestone/rev-h4`). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
+Last updated 2026-12-12 (0.5.1 published; Polish D merged; harness check calibrated). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
 history, tags and branches (`phase0-tauri-spike`, `master` and others below) are in the private
 `Zeadows/Observatory-archive`. Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
@@ -24,7 +24,14 @@ Polyglot sample verifies dependency-free exercises before inference.
 
 Use the [bench commands](../bench/README.md#stage-5d-harness-check) and the
 [report template](bench/harness-check-template.md) for the GPU run. The tooling
-work used fixtures and fakes. Calibration and the live measurements are pending.
+work used fixtures and fakes.
+
+**Calibration done 2026-12-12** (Medium, one repetition, 82 minutes): tool 19/20, project
+10/10, agent 3/8, coding 11/30. Details and the proposed main run (coding and agent, Medium and
+High interleaved, about 3 hours) are in `docs/bench/2026-12-12-calibration.md`. Next: trace the one
+unexplained HTTPS connection (rust-word-count), then the main run or 5e. 5e priorities from the
+data: step use (18 of 24 failures hit the ceiling), the completion gate (7 false success claims),
+and stall recovery. Polish D merged 2026-12-12; its 5e findings are in the ledger.
 
 ## Done (audit stages 0–3)
 

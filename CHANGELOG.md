@@ -8,6 +8,9 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 - Prepared the stage 5d harness check with native cache and first-token capture, task-level
   reliability, a verified 30-exercise Polyglot sample, run manifests and interleaved
   effort comparisons.
+- Ran the harness check calibration (Medium, one repetition, 82 minutes): tool 19/20, project
+  10/10, agent 3/8, coding 11/30. Most coding failures hit the step ceiling; seven claimed
+  success over failing tests. Report: `docs/bench/2026-12-12-calibration.md`.
 
 **Polish D**
 - A reply reads in the order it happened: text, the steps it led to, then the next text.

@@ -1,0 +1,80 @@
+# Stage 5d harness check: calibration, 2026-12-12
+
+One repetition of all four suites at Medium effort, to measure how long a full run takes
+before planning the main run. This is a calibration, not the comparison the template
+asks for: there is no High arm and only one repetition, so pass^1 is reported and no
+paired statistics are given. Raw results, captures and transcripts are in the bench's
+results folder, outside the repo.
+
+- Observatory commit `ac308ed39083d5501c09f71f83a2814c32358075`, Ollama 0.40.21, native `/api/chat`.
+- Model: Qwen3.5 9B at 32k context (`bench-qwen3.5-9b:32k`, digest `2872f35f2b99…`).
+- Manual permissions with the bench's scoped approvals, Medium effort, seed 5.
+- Polyglot pin `7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f`. 30 exercises chosen with seed 5;
+  each one's reference solution passes and its stub fails (`verify-coding`). Four first
+  picks were rejected by that check and replaced.
+- The run took **82 minutes**. The coding suite accounts for about 68 of them.
+
+## Results
+
+| Suite | Pass^1 (Wilson 95%) | Avg time | Avg requests | Prompt tokens per task (cached) | First token: all replies / follow-ups |
+|---|---|---:|---:|---|---|
+| Tool (20) | 19/20, 95% (76–99%) | 10.5 s | 1.6 | 5,484 (2,200, 40%) | 3.0 s / 0.45 s |
+| Project (10) | 10/10, 100% (72–100%) | 15.2 s | 4.0 | 11,860 (6,958, 59%) | 1.5 s / 0.47 s |
+| Agent (8) | 3/8, 38% (14–69%) | 33.0 s | 10.6 | 50,239 (34,557, 69%) | 1.1 s / 0.75 s |
+| Coding (30) | 11/30, 37% (22–55%) | 135.3 s | 17.7 | 207,921 (157,316, 76%) | 2.0 s / 1.8 s |
+
+Every task's first reply includes loading the model (about 3.7 s), because the bench starts each
+task fresh. Coding by language: Python 2/10, JavaScript 7/10, Rust 2/10.
+
+Agent results match H4's 9B Medium result (3/8). H4's 9B High result was 12/16.
+
+## Cache reuse
+
+Ollama reported its cached prompt tokens on every reply. Within a task, each follow-up
+request reused almost the whole previous prompt, so only the new tool result was processed.
+Follow-up first-token times were 0.1–1.8 s, against about 4.6 s for a task's first reply,
+which includes the model load. That makes "faster follow-up replies" measured for the cache,
+but not for High against Medium. The High-versus-Medium question needs the paired run.
+
+## Why tasks failed
+
+There were 25 failures: 24 in agent and coding, plus one tool task (t16 named the wrong
+customer). The patterns below overlap.
+
+| Pattern | Tasks | What happened |
+|---|---:|---|
+| Ran out of steps | 18 of 24 | Stopped at 18–20 tool calls, the Medium ceiling for one reply, often mid-fix ("Let me fix this:"). |
+| Claimed success over failing tests | 7 | a02, python-sgf-parsing, javascript-bowling, rust-wordy, rust-two-bucket, rust-parallel-letter-frequency, rust-ocr-numbers: the final answer says the tests pass or the code is correct, but the scorer's tests fail. |
+| Stopped mid-intention | 1 clear case | a01 ended after only 3 calls with "Let me run the pytest to see the failure:". rust-forth and rust-scale-generator also ended mid-sentence, but at the step ceiling. |
+| Malformed tool calls | 3 | Two missing arguments and one unknown tool, each recovered by a correction. |
+| Rust ignored tests | at least 1 | rust-nucleotide-codons believed `#[ignore]` tests could not be run, although the prompt names `-- --include-ignored`. |
+
+The automatic classifier put 19 failures under "tests-failed", which hides the step ceiling.
+The step count is the better signal.
+
+## Network
+
+One task, rust-word-count, showed one HTTPS connection from inside the task's process tree,
+to a CDN address. The task passed, and its only command was `cargo test --locked --offline`.
+The cause is not yet known: it could be Windows checking a certificate for a newly built
+test binary, or rustup. It needs tracing before the main run.
+
+## What this means for 5e
+
+1. **Steps, not knowledge, end most coding attempts.** The model is often still making progress
+   when the reply's call ceiling stops it. Before raising the ceiling, use the steps better:
+   trim old tool output, and let a run continue after a stopped reply under its existing budget.
+2. **Hard completion gate.** Seven failures claimed success. The final answer must not say
+   "tests pass" unless the last recorded test run passed. Otherwise it should say what failed.
+3. **Stall recovery.** A reply that ends announcing a tool call it never made should get one nudge
+   to make the call.
+4. Tool tasks and project tasks are near the ceiling at 9B. Further gains there are small.
+
+## Proposed main run
+
+The documented full plan (612 attempts) would take well over a day at this pace. Proposed:
+
+- Coding and agent only, Medium and High once each, interleaved by task (76 attempts, about 3 hours).
+  That answers whether High's larger effort helps, with paired statistics.
+- Tool and project: one more Medium repetition only if 5e changes touch them.
+- Re-run the same set after each 5e change, as the regression check.
