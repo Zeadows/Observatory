@@ -98,55 +98,13 @@ impl ChatService {
         let started_at = now_iso();
         let Prepared {
             history,
-            mut system_prompt,
-            mut base_chars,
-            mut parts,
+            system_prompt,
+            base_chars,
+            parts,
             active,
             spans,
         } = self.prepare(&chat, &setup, &mut skills, setup.details.vision);
         let context_start = system_prompt.len();
-        let workspace_folders = if setup.developer && !setup.destination().remote {
-            self.context_folders(chat.id(), &setup.folders)
-        } else {
-            Vec::new()
-        };
-        let mut context_record = None;
-        if !workspace_folders.is_empty() {
-            let budget =
-                workspace_context::budget(setup.agent.level, setup.context_limit, base_chars);
-            let query = history
-                .iter()
-                .rev()
-                .find(|message| message.role == "user")
-                .map_or("", |message| message.content.as_str());
-            let prompt = workspace_context::workspace_prompt(
-                &self.workspace_context,
-                &self.client,
-                &workspace_folders,
-                query,
-                budget,
-                workspace_context::embedding_setting(&setup.settings),
-                &guard.cancel,
-            );
-            for (label, text) in [
-                ("Repository map", prompt.map),
-                ("Relevant workspace excerpts", prompt.excerpts),
-            ] {
-                if !text.is_empty() {
-                    let block = format!(
-                        "\n\n{label} selected for this request. {}",
-                        agent::data(&text)
-                    );
-                    base_chars += js_len(&block);
-                    parts.push((label.to_owned(), js_len(&block)));
-                    system_prompt.push_str(&block);
-                }
-            }
-            skills.set_prompt_chars(base_chars);
-            let mut context = prompt.record;
-            context["systemBaseBytes"] = json!(context_start);
-            context_record = Some(context);
-        }
         let summaries: Vec<Value> = active.iter().map(Active::to_json).collect();
         let mut described =
             request_record::describe_messages(&chat, &history, &self.uploads, setup.details.vision);
@@ -168,7 +126,6 @@ impl ChatService {
             mode: if setup.developer { "developer" } else { "chat" }.to_owned(),
             system_text: system_prompt.clone(),
             system_parts: parts,
-            workspace_context: context_record,
             system_note: skills.trimmed().map(str::to_owned),
             messages: described,
             // Stored instead of the list above, so the chat file grows linearly (S1a, F1).
@@ -197,7 +154,7 @@ impl ChatService {
             reads_open: true,
             commands_open: true,
             context_start,
-            workspace_folders,
+            workspace_folders: Vec::new(),
         };
         // Built up front so a refused request fails before streaming.
         run.request = self.make_request(&run, &[], dev, skill_tool, 0)?;
@@ -232,9 +189,64 @@ impl ChatService {
         let service = Arc::clone(self);
         std::thread::Builder::new()
             .name("chat-turn".to_owned())
-            .spawn(move || service.run_turn(run, guard, sink))
+            .spawn(move || service.run_turn(run, guard, sink, chat, active, limits))
             .map_err(|e| format!("Could not start the reply: {e}"))?;
         Ok(start)
+    }
+
+    /// Do the workspace I/O on the cancellable worker, after Game mode releases the
+    /// inference claim. Freeze the result before the first chat request.
+    fn add_workspace_context(&self, run: &mut TurnRun, cancel: &CancelToken) {
+        let setup = &run.setup;
+        if !setup.developer || setup.destination().remote {
+            return;
+        }
+        let folders = self.context_folders(&run.chat_id, &setup.folders);
+        if folders.is_empty() {
+            return;
+        }
+        let budget =
+            workspace_context::budget(setup.agent.level, setup.context_limit, run.base_chars);
+        let query = run
+            .history
+            .iter()
+            .rev()
+            .find(|message| message.role == "user")
+            .map_or("", |message| message.content.as_str());
+        let still_allowed = || self.context_folders(&run.chat_id, &folders) == folders;
+        let mut prompt = workspace_context::workspace_prompt(
+            &self.workspace_context,
+            &self.client,
+            &folders,
+            workspace_context::Query {
+                text: query,
+                allowance: budget,
+                model: workspace_context::embedding_setting(&setup.settings),
+            },
+            cancel,
+            still_allowed,
+        );
+        for (label, text) in [
+            ("Repository map", prompt.map),
+            ("Relevant workspace excerpts", prompt.excerpts),
+        ] {
+            if !text.is_empty() {
+                let block = format!(
+                    "\n\n{label} selected for this request. {}",
+                    agent::data(&text)
+                );
+                run.base_chars += js_len(&block);
+                run.record
+                    .system_parts
+                    .push((label.to_owned(), js_len(&block)));
+                run.system_prompt.push_str(&block);
+            }
+        }
+        run.skills.set_prompt_chars(run.base_chars);
+        prompt.record["systemBaseBytes"] = json!(run.context_start);
+        run.record.workspace_context = Some(prompt.record);
+        run.record.system_text.clone_from(&run.system_prompt);
+        run.workspace_folders = folders;
     }
 
     /// One log line per request: ids, how it ended, timings and token counts. Never the text
@@ -280,7 +292,15 @@ impl ChatService {
     /// LOCAL's `generate` from the first request: ask, run any read-only lookups or skill loads
     /// the model requests, ask again, until it answers. After the limits it is asked once more
     /// without tools, so it must answer. Then the reply is saved.
-    fn run_turn(&self, mut run: TurnRun, guard: TurnGuard, mut sink: Sink) {
+    fn run_turn(
+        &self,
+        mut run: TurnRun,
+        guard: TurnGuard,
+        mut sink: Sink,
+        chat: observatory_chats::Chat,
+        active: Vec<Active>,
+        limits: ContextLimits,
+    ) {
         let started = Instant::now();
         let gpu = self.gpu.get().filter(|_| !run.setup.destination().remote);
         let client = run.setup.destination().client().clone();
@@ -340,6 +360,7 @@ impl ChatService {
         let mut planning = None;
         let mut provenance = Vec::new();
         let mut current = std::mem::take(&mut run.request);
+        let mut estimate_inputs = Some((chat, active, limits));
         let initial_tools = current.get("tools").cloned();
         let mut context_removed = false;
         // H1: corrections sent, calls already made (to spot repeats), and why lookups stopped.
@@ -366,17 +387,34 @@ impl ChatService {
                 final_reason = FinishReason::Cancelled;
                 break;
             };
-            if run.system_prompt.len() > run.context_start
+            if round_no == 0 {
+                self.add_workspace_context(&mut run, &cancel);
+                if cancel.is_cancelled() {
+                    stopped = true;
+                    final_reason = FinishReason::Cancelled;
+                    break;
+                }
+            }
+            let revoked = run.system_prompt.len() > run.context_start
                 && self.context_folders(&run.chat_id, &run.workspace_folders)
-                    != run.workspace_folders
-            {
+                    != run.workspace_folders;
+            if revoked {
                 run.system_prompt.truncate(run.context_start);
                 context_removed = true;
-                if let Some(message) = current["messages"].get_mut(0)
-                    && message["role"] == "system"
-                {
-                    message["content"] = json!(run.system_prompt);
-                }
+            }
+            if (revoked || (round_no == 0 && run.record.workspace_context.is_some()))
+                && let Some(message) = current["messages"].get_mut(0)
+                && message["role"] == "system"
+            {
+                message["content"] = json!(run.system_prompt);
+            }
+            if let Some((chat, active, limits)) = estimate_inputs.take()
+                && run.record.workspace_context.is_some()
+            {
+                let estimate =
+                    self.estimate_of(&chat, &run.history, &current, &active, &run.setup, limits);
+                run.estimated_tokens = estimate.get("tokens").and_then(Value::as_u64);
+                run.record.estimate = Some(estimate);
             }
             let round_started = Instant::now();
             let round_text_from = content.len();

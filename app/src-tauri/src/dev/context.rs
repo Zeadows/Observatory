@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 mod retrieval;
-pub(crate) use retrieval::{EMBEDDING_KEY, embedding_setting, workspace_prompt};
+pub(crate) use retrieval::{EMBEDDING_KEY, Query, embedding_setting, workspace_prompt};
 
 const MAX_WORKSPACES: usize = 8;
 const MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;

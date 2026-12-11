@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
-use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -94,6 +93,7 @@ pub(super) fn chunks(path: &str, text: &str) -> Vec<Chunk> {
 }
 
 struct Match<'a> {
+    index: usize,
     workspace: usize,
     file: &'a Source,
     chunk: &'a Chunk,
@@ -133,6 +133,7 @@ fn keyword<'a>(query: &str, files: &[(&'a Source, usize)]) -> Vec<Match<'a>> {
                     .map(|t| weight(t))
                     .sum::<usize>();
             matches.push(Match {
+                index: matches.len(),
                 workspace,
                 file,
                 chunk,
@@ -153,24 +154,24 @@ fn rank(matches: &mut Vec<Match<'_>>) {
         .filter_map(|m| {
             m.semantic
                 .filter(|s| *s >= 0.45)
-                .map(|score| (m.chunk.key.as_str(), score))
+                .map(|score| (m.index, score))
         })
         .collect();
     semantic.sort_by(|a, b| b.1.total_cmp(&a.1));
     let semantic: BTreeMap<_, _> = semantic
         .into_iter()
         .enumerate()
-        .map(|(i, (key, _))| (key.to_owned(), i))
+        .map(|(i, (index, _))| (index, i))
         .collect();
     let lexical: BTreeMap<_, _> = matches
         .iter()
         .filter(|m| m.keyword > 0)
         .enumerate()
-        .map(|(i, m)| (m.chunk.key.clone(), i))
+        .map(|(i, m)| (m.index, i))
         .collect();
     let score = |m: &Match<'_>| {
-        lexical.get(&m.chunk.key).map_or(0, |i| 6000 / (12 + i))
-            + semantic.get(&m.chunk.key).map_or(0, |i| 5000 / (12 + i))
+        lexical.get(&m.index).map_or(0, |i| 6000 / (12 + i))
+            + semantic.get(&m.index).map_or(0, |i| 5000 / (12 + i))
     };
     matches.retain(|m| score(m) > 0);
     matches.sort_by_key(|m| std::cmp::Reverse(score(m)));
@@ -201,11 +202,11 @@ struct Stored {
 
 impl Stored {
     fn load(path: &Path, model: &str) -> Self {
-        let loaded: Option<Self> = File::open(path).ok().and_then(|file| {
-            if file.metadata().ok()?.len() > MAX_CACHE_BYTES {
+        let loaded: Option<Self> = crate::dev::policy::open_exact(path).ok().and_then(|file| {
+            if file.dir || file.links != 1 || file.size > MAX_CACHE_BYTES {
                 return None;
             }
-            serde_json::from_reader(BufReader::new(file.take(MAX_CACHE_BYTES))).ok()
+            serde_json::from_reader(BufReader::new(file.file.take(MAX_CACHE_BYTES))).ok()
         });
         loaded
             .filter(|store| store.version == VERSION && store.model == model)
@@ -246,7 +247,12 @@ fn add_semantic(
         .list_models()
         .map_err(|_| "Could not list local embedding models. Used keyword search.")?
         .into_iter()
-        .find(|m| m.name == name || m.name.strip_suffix(":latest") == Some(name))
+        .find(|m| {
+            m.name == name
+                || m.name.strip_suffix(":latest") == Some(name)
+                || (setting.is_empty()
+                    && m.name.split_once(':').is_some_and(|(stem, _)| stem == name))
+        })
         .ok_or("The embedding model is not installed. Used keyword search.")?;
     let identity = model
         .digest
@@ -265,13 +271,16 @@ fn add_semantic(
     let mut missing = Vec::new();
     let mut sampled = HashSet::new();
     for (i, m) in matches.iter().enumerate() {
+        if missing.len() >= 24 {
+            break;
+        }
         if cached[m.workspace]
             .as_ref()
             .is_some_and(|store| store.vectors.contains_key(&m.chunk.key))
         {
             continue;
         }
-        if (missing.len() < 8 || sampled.insert(&m.file.path)) && missing.len() < 24 {
+        if missing.len() < 8 || sampled.insert(&m.file.path) {
             sampled.insert(&m.file.path);
             missing.push(i);
         }
@@ -314,7 +323,9 @@ fn add_semantic(
     }
     if let Some(identity) = identity {
         let _io = cache.embedding_io.lock().unwrap_or_else(|e| e.into_inner());
-        if std::fs::create_dir_all(&cache.embedding_dir).is_ok() {
+        if std::fs::create_dir_all(&cache.embedding_dir).is_ok()
+            && crate::dev::policy::open_exact(&cache.embedding_dir).is_ok_and(|dir| dir.dir)
+        {
             for (workspace, (path, new)) in paths.iter().zip(additions).enumerate() {
                 let mut store = Stored::load(path, &identity);
                 let current: HashSet<_> = matches
@@ -349,27 +360,43 @@ pub(crate) struct Prompt {
     pub record: Value,
 }
 
+pub(crate) struct Query<'a> {
+    pub text: &'a str,
+    pub allowance: usize,
+    pub model: &'a str,
+}
+
 pub(crate) fn workspace_prompt(
     cache: &Cache,
     client: &OllamaClient,
     folders: &[String],
-    query: &str,
-    allowance: usize,
-    setting: &str,
+    query: Query<'_>,
     cancel: &CancelToken,
+    allowed: impl FnOnce() -> bool,
 ) -> Prompt {
+    let Query {
+        text: query,
+        allowance,
+        model,
+    } = query;
+    let empty = |note: &str| Prompt {
+        map: String::new(),
+        excerpts: String::new(),
+        record: json!({"note": note, "budget": allowance}),
+    };
     if allowance < 100 {
-        return Prompt {
-            map: String::new(),
-            excerpts: String::new(),
-            record: json!({"note": "There was too little room for workspace context.", "budget": allowance}),
-        };
+        return empty("There was too little room for workspace context.");
     }
     let folders = &folders[..folders.len().min(MAX_WORKSPACES)];
     let workspaces: Vec<_> = folders
         .iter()
         .map(|root| cache.snapshot(root, cancel))
         .collect();
+    if cancel.is_cancelled() || !allowed() {
+        return empty(
+            "Workspace context was skipped because the run stopped or read approval changed.",
+        );
+    }
     let indexed: Vec<_> = workspaces
         .iter()
         .enumerate()
@@ -388,7 +415,7 @@ pub(crate) fn workspace_prompt(
     } else if matches.is_empty() || query.trim().is_empty() || cancel.is_cancelled() {
         "No workspace text was available for retrieval.".to_owned()
     } else {
-        add_semantic(cache, client, folders, &mut matches, query, setting, cancel)
+        add_semantic(cache, client, folders, &mut matches, query, model, cancel)
             .unwrap_or_else(str::to_owned)
     };
     rank(&mut matches);
@@ -459,8 +486,20 @@ mod tests {
         let client = OllamaClient::new(fake.addr).unwrap();
         let folders = [root.0.to_string_lossy().into_owned()];
         let cancel = CancelToken::new();
-        let prompt =
-            |query| workspace_prompt(&cache, &client, &folders, query, 1700, "off", &cancel);
+        let prompt = |text| {
+            workspace_prompt(
+                &cache,
+                &client,
+                &folders,
+                Query {
+                    text,
+                    allowance: 1700,
+                    model: "off",
+                },
+                &cancel,
+                || true,
+            )
+        };
         let first = prompt("apple");
         assert_eq!(first.map, "router.rs: route_apple\n");
         assert!(first.excerpts.contains("route_apple"));
@@ -497,7 +536,20 @@ mod tests {
         let client = OllamaClient::new(fake.addr).unwrap();
         let folders = [root.0.to_string_lossy().into_owned()];
         let cancel = CancelToken::new();
-        let prompt = || workspace_prompt(&cache, &client, &folders, "classify", 1700, "", &cancel);
+        let prompt = || {
+            workspace_prompt(
+                &cache,
+                &client,
+                &folders,
+                Query {
+                    text: "classify",
+                    allowance: 1700,
+                    model: "",
+                },
+                &cancel,
+                || true,
+            )
+        };
         assert!(prompt().excerpts.contains("recognize"));
         let stored = cache_path(&cache, &folders[0]);
         assert_eq!(
