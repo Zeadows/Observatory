@@ -3,7 +3,7 @@ import pathlib
 import tempfile
 import unittest
 
-from bench import summary_rows, tap_tokens
+from bench import summary_rows, tap_tokens, usage_tokens
 
 
 class EfficiencyTests(unittest.TestCase):
@@ -41,6 +41,39 @@ class EfficiencyTests(unittest.TestCase):
             records.append({"path": "/api/chat", "usage": {"prompt_eval_count": 2}})
             capture.write_text("\n".join(map(json.dumps, records)), encoding="utf-8")
             self.assertFalse(tap_tokens(capture)["complete"])
+
+    def test_one_schema_feeds_both_the_check_and_the_count(self):
+        # A stray native field beside a complete OpenAI pair must not hide the OpenAI counts.
+        mixed = {"eval_count": 5, "prompt_tokens": 100, "completion_tokens": 20}
+        self.assertEqual(usage_tokens(mixed), (100, 0, 20))
+        # Two complete pairs: the larger one, never the smaller.
+        both = {"prompt_eval_count": 3, "eval_count": 1, "prompt_tokens": 100, "completion_tokens": 20}
+        self.assertEqual(usage_tokens(both), (100, 0, 20))
+        cases = [(mixed, True, 120), (both, True, 120),
+                 # Halves of two schemas are not one complete count.
+                 ({"prompt_eval_count": 8, "completion_tokens": 20}, False, 8),
+                 ({"input_tokens": 2, "output_tokens": 6, "cache_read_input_tokens": "3"}, False, 8)]
+        for usage, complete, total in cases:
+            with self.subTest(usage=usage), tempfile.TemporaryDirectory() as tmp:
+                capture = pathlib.Path(tmp) / "fake.jsonl"
+                capture.write_text(json.dumps({"path": "/api/chat", "usage": usage}), encoding="utf-8")
+                counted = tap_tokens(capture)
+                self.assertEqual(counted["complete"], complete)
+                self.assertEqual(counted["prompt"] + counted["out"], total)
+
+    def test_an_invalid_or_truncated_record_makes_the_group_incomplete(self):
+        good = json.dumps({"path": "/api/chat", "usage": {"prompt_eval_count": 45, "eval_count": 5}})
+        for damaged in (good[:30], "not json", "12", '{"usage": {}}'):
+            with self.subTest(damaged=damaged), tempfile.TemporaryDirectory() as tmp:
+                capture = pathlib.Path(tmp) / "fake.jsonl"
+                capture.write_text(f"{good}\n{damaged}\n", encoding="utf-8")
+                counted = tap_tokens(capture)
+                self.assertFalse(counted["complete"])
+                broken = self.run_result(True, 0, 0, 1000)
+                broken["tap_tokens"] = counted
+                row, = summary_rows([self.run_result(True, 500, 100, 1000), broken])
+                self.assertIsNone(row["success_per_1000_tokens"])
+                self.assertEqual(row["success_per_second"], 1.0)
 
 
 if __name__ == "__main__":

@@ -535,24 +535,54 @@ class OllamaTap:
         return len(sums), sum(x[0] for x in sums), sum(x[2] for x in sums)
 
 
+# Native Ollama, OpenAI chat completions, and OpenAI responses / Anthropic messages.
+USAGE_SCHEMAS = (("prompt_eval_count", "eval_count"), ("prompt_tokens", "completion_tokens"),
+                 ("input_tokens", "output_tokens"))
+
+
+def usage_schema(u: dict) -> tuple[str, str] | None:
+    """The one (prompt, output) pair of fields a reply's counts are read from. A complete pair
+    wins over a partial one; of several complete pairs, the largest, so nothing is undercounted."""
+    complete = [pair for pair in USAGE_SCHEMAS if all(nonnegative_int(u.get(k)) for k in pair)]
+    if complete:
+        return max(complete, key=lambda pair: usage_counts(u, pair)[0] + usage_counts(u, pair)[2])
+    return next((pair for pair in USAGE_SCHEMAS if any(k in u for k in pair)), None)
+
+
+def usage_counts(u: dict, pair: tuple[str, str]) -> tuple[int, int | None, int]:
+    prompt, output = (u.get(k) if nonnegative_int(u.get(k)) else 0 for k in pair)
+    cached = None
+    if pair[0] == "prompt_tokens":
+        cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+    elif pair[0] == "input_tokens":
+        details = u.get("input_tokens_details")
+        if isinstance(details, dict):
+            cached = details.get("cached_tokens") or 0
+        else:  # Anthropic's input_tokens leave out what was read from the cache.
+            read = u.get("cache_read_input_tokens")
+            cached = read if nonnegative_int(read) else 0
+            prompt += cached
+    return prompt, cached, output
+
+
+def usage_complete(u: dict) -> bool:
+    """Whether every field that feeds this reply's token total is a count."""
+    pair = usage_schema(u)
+    if pair is None or not all(nonnegative_int(u.get(k)) for k in pair):
+        return False
+    added = pair[0] == "input_tokens" and not isinstance(u.get("input_tokens_details"), dict)
+    return not (added and u.get("cache_read_input_tokens") is not None
+                and not nonnegative_int(u["cache_read_input_tokens"]))
+
+
 def usage_tokens(u: dict) -> tuple[int, int | None, int]:
     """(prompt tokens in total, of which reused from Ollama's cache or None when not reported,
     output tokens) from one reply's usage, whichever endpoint. Checked on Ollama 0.40.21: the
     native API's prompt_eval_count is the whole prompt (cached part included); the OpenAI
     endpoints' prompt/input tokens include the cached ones; Anthropic's input_tokens exclude them."""
     u = u or {}
-    if not u:
-        return 0, None, 0
-    if "prompt_eval_count" in u or "eval_count" in u:
-        return u.get("prompt_eval_count") or 0, None, u.get("eval_count") or 0
-    if "prompt_tokens" in u:
-        cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
-        return u.get("prompt_tokens") or 0, cached, u.get("completion_tokens") or 0
-    details = u.get("input_tokens_details")
-    if isinstance(details, dict):
-        return u.get("input_tokens") or 0, details.get("cached_tokens") or 0, u.get("output_tokens") or 0
-    cached = u.get("cache_read_input_tokens") or 0
-    return (u.get("input_tokens") or 0) + cached, cached, u.get("output_tokens") or 0
+    pair = usage_schema(u)
+    return usage_counts(u, pair) if pair else (0, None, 0)
 
 
 def tap_tokens(capture: pathlib.Path) -> dict | None:
@@ -561,14 +591,16 @@ def tap_tokens(capture: pathlib.Path) -> dict | None:
         return None
     out = {"requests": 0, "prompt": 0, "cached": None, "out": 0, "complete": True}
     for rec in read_jsonl(capture):
-        if not is_inference(rec.get("path", "")):
+        # A truncated or damaged line is a request whose counts are unknown.
+        if not isinstance(rec, dict) or not isinstance(rec.get("path"), str):
+            out["complete"] = False
+            continue
+        if not is_inference(rec["path"]):
             continue
         usage = rec.get("usage") or (rec.get("response") or {}).get("usage") or {}
         if usage == {} and rec.get("response") is not None:
             usage = assemble(rec["path"], rec.get("response_raw") or "")["usage"]
-        pairs = (("prompt_eval_count", "eval_count"), ("prompt_tokens", "completion_tokens"),
-                 ("input_tokens", "output_tokens"))
-        out["complete"] &= any(all(nonnegative_int(usage.get(key)) for key in pair) for pair in pairs)
+        out["complete"] &= usage_complete(usage)
         n, c, o = usage_tokens(usage)
         out["requests"] += 1
         out["prompt"] += n
