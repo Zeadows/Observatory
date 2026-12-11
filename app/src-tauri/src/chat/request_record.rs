@@ -378,6 +378,7 @@ pub struct RequestRecord {
     pub started_at: String,
     pub model: String,
     pub destination: Option<String>,
+    pub attempted: bool,
     pub think: Option<bool>,
     pub options: Map<String, Value>,
     pub mode: String,
@@ -429,6 +430,7 @@ impl RequestRecord {
         }
         if let Some(destination) = &self.destination {
             v["destination"] = json!(destination);
+            v["requestAttempted"] = json!(self.attempted);
         }
         if let Some(energy) = &self.energy {
             v["gpuEnergy"] = energy.clone();
@@ -654,6 +656,7 @@ pub fn bounded(mut v: Value) -> Value {
             "estimate",
             "possibleTruncation",
             "destination",
+            "requestAttempted",
             "gpuEnergy",
             "commands",
             "agent",

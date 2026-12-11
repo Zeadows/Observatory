@@ -168,7 +168,9 @@ export function agentStopText(stop) {
 /** The header facts: [label, value] pairs. */
 export function summaryRows(req) {
   const rows = [['Model', req.model || '?']];
-  if (typeof req.destination === 'string') rows.push(['Sent to', req.destination]);
+  if (typeof req.destination === 'string') {
+    rows.push([req.requestAttempted === false ? 'Would have gone to' : 'Sent to', req.destination]);
+  }
   const modeLabels = { manual: 'Manual', 'accept-edits': 'Accept edits', plan: 'Plan', auto: 'Auto', bypass: 'Bypass permissions' };
   const effortLabels = { low: 'Low', medium: 'Medium', high: 'High' };
   const agent = req.agent;

@@ -1109,6 +1109,7 @@ fn remote_reply_uses_its_bound_server_and_records_the_destination() {
     let chat = stored_chat(&svc, chat_id);
     let reply = &chat["messages"][1];
     assert_eq!(reply["request"]["destination"], origin);
+    assert_eq!(reply["request"]["requestAttempted"], true);
     assert_eq!(
         reply["request"]["rounds"][0]["peerIp"],
         remote.addr.ip().to_string()
@@ -1126,6 +1127,43 @@ fn remote_reply_uses_its_bound_server_and_records_the_destination() {
             .contains("Turn on Ollama on another computer")
     );
     assert!(local.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn stopping_a_reply_during_its_initial_game_pause_records_no_request_attempt() {
+    let fake = FakeOllama::start(|req, stream| match req.path.as_str() {
+        "/api/show" => json_reply(stream, 200, &show_reply(false)),
+        "/api/ps" => json_reply(stream, 200, &json!({"models": []})),
+        _ => panic!("Unexpected request: {}", req.path),
+    });
+    let dir = TempDir::new();
+    let svc = service(fake.addr, &dir);
+    svc.game.set_test_status(crate::game_mode::Status::Active);
+    let (mut sink, rx) = channel();
+    let turn_service = svc.clone();
+    let mut chat_id = String::new();
+    let start = svc
+        .send(
+            None,
+            "Do not send this",
+            "qwen3:8b",
+            Box::new(move |event| {
+                if event["type"] == "start" {
+                    chat_id = event["chat"]["id"].as_str().unwrap().to_owned();
+                }
+                if event["type"] == "game_pause" && event["paused"] == true {
+                    assert!(turn_service.stop(&chat_id));
+                }
+                sink(event);
+            }),
+        )
+        .unwrap();
+    until_saved(&rx);
+    let chat = stored_chat(&svc, start["chat"]["id"].as_str().unwrap());
+    let request = &chat["messages"][1]["request"];
+    assert_eq!(request["requestAttempted"], false);
+    assert_eq!(request["gpuEnergy"]["wattHours"], Value::Null);
+    assert!(fake.chat_bodies().is_empty());
 }
 
 #[test]

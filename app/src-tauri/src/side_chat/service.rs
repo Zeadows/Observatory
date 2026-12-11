@@ -387,6 +387,7 @@ impl SideChatService {
         let inference = self.game.get().map(|game| game.inference());
         let outcome = if self.game_active() {
             TurnOutcome {
+                attempted: false,
                 reason: FinishReason::Failed,
                 stats: Default::default(),
                 error: Some(OllamaError::new(ErrorKind::Protocol, GAME_ACTIVE)),
