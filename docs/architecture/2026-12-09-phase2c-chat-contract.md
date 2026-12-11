@@ -123,7 +123,7 @@ that is never overwritten; see "S1a: storage integrity" at the end.
 |---|---|---|---|
 | `settings_get` | none | Settings | storage failure |
 | `settings_save` | `{ changes: { theme?, systemPrompt?, showReasoning?, model?, mode?, maxLookups? } }` | Settings | "Unknown field: X", "Theme must be one of: system, dark, light", "Custom instructions is too long (max 20000 characters)", "Show reasoning must be true or false", "Lookups per reply must be between 1 and 50", "Invalid model name", a model that is not installed (asks Ollama) |
-| `settings_save_model` | `{ prefs: { model, think?, options?, reset? } }` | Settings | "options must be an object", "Unknown option: X", a value out of range; `null` for an option clears it; `reset: true` clears every option and keeps `think` |
+| `settings_save_model` | `{ prefs: { model, think?, options?, reset?, pinned? } }` (`pinned: true` keeps the model at the top of the Chat page's picker, `false` removes it; `reset` leaves it) | Settings | "options must be an object", "Unknown option: X", a value out of range; `null` for an option clears it; `reset: true` clears every option and keeps `think` |
 | `models_details` | `{ name }` | `{ name, family, parameterSize, quantization, format, maxContext, configuredContext, parameters, capabilities, vision, tools, thinking, knownSha256, contextBudget, cardDefaults, note }` (camelCase, as LOCAL) | Ollama off, no such model |
 | `models_loaded` | none | `[{ name, size, sizeVram, contextLength, expiresAt }]` | Ollama off |
 | `models_unload` | `{ name }` | `true` | Ollama off, invalid name. Unloads only; nothing here ever loads a model |
