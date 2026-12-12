@@ -19,6 +19,8 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   whole-file write of the same file is in the request, so a small edit never removes the only full
   copy. What was sent records the retirements. If context fills during a reply, I retry once when
   I can free space.
+- Measured with two repetitions: no replies cut off by a full context (6 before), and no change in
+  pass rate (34 of 76 attempts, 37 before, within noise). Report: `docs/bench/2026-12-12-after-5e-batch2.md`.
 
 **5e batch 1**
 - Chat and Coding give different guidance about running code. Only the unchanged starter

@@ -44,7 +44,9 @@ captured reply and protected-test edits. The scoring rules are unchanged. Rerun 
 **5e batch 2 merged 2026-12-12** (diagnosis in private notes: whole-file churn, 42 refusals from a repeated program
 name, 21 of 27 failures untested after the last edit, six cut-offs from a full context): command preflight, a
 three-step test reserve, a rewrite note and payload retirement near capacity with a `contextFull` stop.
-**Next:** rerun the harness check (same settings as after batch 1, two repetitions) once the GPU is free.
+Measured the same day (`docs/bench/2026-12-12-after-5e-batch2.md`): no context cut-offs (6 before), but no pass
+gain (34 of 76 attempts against 37, within noise); running out of steps is still the main failure.
+**Next:** measure the step budget as a variable, correct `repo/` prefixes in lookups, and run a stronger model.
 
 ## Done (audit stages 0–3)
 
