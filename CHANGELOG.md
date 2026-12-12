@@ -39,7 +39,7 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## 0.5.1 (2026-12-11)
 
-Fixes and polish from the owner's first use of 0.5.0. Notes: `docs/releases/v0.5.1.md`.
+Fixes and polish from my first use of 0.5.0. Notes: `docs/releases/v0.5.1.md`.
 
 **Polish C**
 - Removed "Import from LOCAL" (Settings › Data). LOCAL was an earlier app, the import was
