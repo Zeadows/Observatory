@@ -1389,7 +1389,8 @@ def score(task: Task, work: pathlib.Path, answer: str, scratch: pathlib.Path) ->
 # ------------------------------------------------------------------------ failure reasons
 FAILURES = ["format", "wrong-tool", "gave-up", "wrong-edit", "tests-failed", "timeout/budget",
             "context-overflow", "cannot", "crash", "unknown"]
-EVERYDAY_FAILURES = ["needs-dependency", "needs-release-build", "wrong-output", "didn't-finish", "claimed-but-failed"]
+EVERYDAY_FAILURES = ["needs-dependency", "needs-release-build", "grader-timeout",
+                     "wrong-output", "didn't-finish", "claimed-but-failed"]
 EDIT_TOOLS = {"edit", "write", "patch", "apply_patch", "multiedit", "notebookedit", "file_change",
               # H2: Observatory's own write tools
               "write_file", "edit_file", "create_folder", "move", "delete"}
@@ -1406,15 +1407,12 @@ def classify_everyday(e: dict) -> str:
             and checks.get("hidden_tests", {}).get("status") == "pass"
             and not (e.get("timed_out") or e.get("error") or e.get("exit") not in (None, 0))):
         return "needs-release-build"
-    if any(group.get("status") == "fail" for group in checks.values()):
-        answer = e.get("answer") or ""
+    if any(check["name"] == "Cargo release build" and check["detail"].startswith("timed out")
+           for check in checks.get("built", {}).get("checks", [])):
+        return "grader-timeout"
+    if e.get("harness") == "observatory" and any(group.get("status") == "fail" for group in checks.values()):
         agent = e.get("agent") or {}
-        claimed = re.search(
-            r"(?im)^\s*(?:[-*]\s*)?(?:(?:all |the )?tests (?:passed|pass)\b|"
-            r"(?:successfully (?:built|completed)|implemented|done|fixed)\b|"
-            r"I(?:'ve| have)? (?:implemented|fixed|successfully built)\b)",
-            answer)
-        if agent.get("testStatus") == "verified" or claimed:
+        if agent.get("testStatus", agent.get("stop")) == "verified":
             return "claimed-but-failed"
     if (e.get("timed_out") or e.get("error") or e.get("exit") not in (None, 0) or e.get("budget_hit")
             or any(check["detail"].startswith("timed out") for group in checks.values() for check in group["checks"])
@@ -1961,6 +1959,12 @@ def summary_rows(results: list[dict], manifest: dict | None = None) -> list[dict
             "calls_ok": (sum(bool(r.get("calls_ok")) for r in rs) if any("calls_ok" in r for r in rs) else None),
             "non_loopback": sorted({a for r in rs for a in (r.get("non_loopback") or [])}),
         }
+        if s == "everyday":
+            blocked = {r["task"] for r in rs if not r["passed"] and r.get("failure") == "needs-dependency"}
+            eligible = [task for task in stats["task_ids"] if task not in blocked]
+            available, _ = reliability([r for r in rs if r["task"] not in blocked], eligible, stats["repeats"])
+            row["needs_dependency_tasks"] = len(blocked)
+            row["without_needs_dependency"] = available
         if arm == "B" and options.get("against_effort"):
             try:
                 a = groups[(h, m, s, options["mode"], options["effort"], "A")]
@@ -1991,11 +1995,21 @@ def failure_lines(results: list[dict]) -> list[str]:
     return out + [""]
 
 
-def everyday_lines(results: list[dict]) -> list[str]:
+def everyday_lines(results: list[dict], rows: list[dict]) -> list[str]:
     attempts = [r for r in results if r.get("suite") == "everyday"]
     if not attempts:
         return []
-    lines = ["## Everyday checks", "",
+    lines = ["## Everyday pass rates", "",
+             "| Harness / model | Settings | All tasks | Excluding needs-dependency | Tasks with needs-dependency |",
+             "|---|---|---|---|---|"]
+    for row in rows:
+        if row["suite"] == "everyday":
+            harness, model, settings = report_settings_group(row)
+            all_tasks = reliability_text(row["pass_k"])
+            available = reliability_text(row["without_needs_dependency"]["pass_k"])
+            lines.append(f"| {harness} / {model} | {settings} | Pass^{row['repeats']} {all_tasks} | "
+                         f"{available} | {row['needs_dependency_tasks']} |")
+    lines += ["", "## Everyday checks", "",
              "| Harness / model | Task | Arm / repetition | Built | Ran | Artifact | Hidden tests | Failure |",
              "|---|---|---|---|---|---|---|---|"]
     for result in attempts:
@@ -2221,7 +2235,7 @@ def write_report(out_dir: pathlib.Path) -> None:
             lines.append(f"- {r['model']} / {r['suite']}, B minus A in pass^{r['repeats']}: {detail}")
         lines.append("")
     lines += failure_lines(results)
-    lines += everyday_lines(results)
+    lines += everyday_lines(results, rows)
     lines += settings_lines(results, manifest.get("model_defaults", {}))
     lines += prompt_lines(out_dir, results)
     probes = [r for r in results if r["suite"] == "probe"]
@@ -2372,11 +2386,11 @@ def verify_everyday() -> int:
                 passed, problems, detail = score(task, work, "", scratch)
             if passed:
                 print(f"{task.id}: reference passed")
-            elif detail["everyday_dependency"] and task.check["everyday"] == "rust_calculator":
+            elif detail["everyday_dependency"]:
                 unavailable += 1
                 print(f"{task.id}: reference unverifiable offline (needs-dependency)\n  "
-                      + "\n  ".join(check["detail"] for check in detail["everyday_checks"]["built"]["checks"]
-                                    if check["status"] == "fail"))
+                      + "\n  ".join(check["detail"] for group in detail["everyday_checks"].values()
+                                    for check in group["checks"] if check["status"] == "fail"))
             else:
                 failed += 1
                 print(f"{task.id}: reference failed: {'; '.join(problems)}")
@@ -2386,7 +2400,7 @@ def verify_everyday() -> int:
                             print(f"  {check['name']}: {check['detail']}")
     print(f"Everyday references: {len(tasks) - failed - unavailable} passed, "
           f"{unavailable} unverifiable offline, {failed} failed")
-    return int(failed != 0)
+    return int(bool(failed or unavailable))
 
 
 # ------------------------------------------------------------------------------- probe task

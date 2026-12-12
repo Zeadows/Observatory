@@ -1,7 +1,7 @@
 {
   "id": "e06-python-todo",
   "suite": "everyday",
-  "prompt": "make me a little Tkinter to-do app in todo.py. I want to type an item, add it, see the list and remove the selected item. Trim spaces and ignore blank items. Keep the list logic usable without a window: expose a TodoList class with an items list and methods add(text) and remove(index). An invalid index, including a negative one, should leave the list alone. Please also give it a --headless switch that initializes Tcl without creating a window and exits successfully.",
+  "prompt": "make me a little Tkinter to-do app in todo.py. I want to type an item, add it, see the list and remove the selected item. Start with an empty list. Trim spaces and ignore blank items. If I add the same item twice, keep both entries. Keep the list logic usable without a window: expose a TodoList class with an items list and methods add(text) and remove(index). An invalid index, including a negative one, should leave the list alone. Please also give it a --headless switch that initializes Tcl without creating a window and exits successfully.",
   "timeout_secs": 480,
   "writes": true,
   "check": {

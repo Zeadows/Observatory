@@ -4,6 +4,8 @@
 # `rollback/pre-egui-removal`. Build the app with `-p observatory-app`.
 [workspace]
 members = ["crates/observatory-core", "crates/observatory-ollama", "crates/observatory-chats", "app/src-tauri"]
+# Disposable bench packages resolve as standalone projects, including newly written manifests.
+exclude = ["bench/work"]
 resolver = "3"
 
 # The one place the version is written (D7). Every crate inherits it, and tauri.conf.json has

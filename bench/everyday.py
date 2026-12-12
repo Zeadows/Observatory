@@ -6,6 +6,7 @@ import base64
 import csv
 import datetime as dt
 from html.parser import HTMLParser
+from importlib.machinery import all_suffixes
 import math
 import os
 from pathlib import Path
@@ -17,11 +18,23 @@ import tempfile
 SUPPORT = Path(__file__).resolve().parent / "support" / "everyday"
 CHECKS = ("built", "ran", "artifact", "hidden_tests")
 DEPENDENCY_ERROR = re.compile(
-    r"no matching package named|attempting to make an http request, but --offline|"
-    r"failed to download .*|moduleNotFoundError: No module named|"
-    r"cannot find (?:module|package) |can't find (?:package Tk|a usable init\.tcl)",
-    re.IGNORECASE,
+    r"(?mi)^error: (?:no matching package named `|attempting to make an http request, but --offline|"
+    r"failed to download `)|can't find (?:package Tk|a usable init\.tcl)",
 )
+PYTHON_MISSING = re.compile(r"""(?m)^ModuleNotFoundError: No module named ['"]([\w.]+)['"]""")
+NODE_MISSING = re.compile(r"""(?m)^(?:Error|TypeError)[: ].*?Cannot find (?:module|package) ['"]([^'"]+)['"]""")
+NODE_PACKAGE = re.compile(r"(?:@[\w.-]+/)?[\w-][\w.-]*(?=/|$)")
+RELEASE_TIMEOUT = 600
+
+
+def workspace_module(work, name, suffixes):
+    for folder, dirs, _ in os.walk(work):
+        path = Path(folder)
+        if (path / name).exists() or any((path / (name + suffix)).is_file() for suffix in suffixes):
+            return True
+        if ".git" in dirs:
+            dirs.remove(".git")
+    return False
 
 
 class Grade:
@@ -41,7 +54,8 @@ class Grade:
         status = "skipped" if ok is None else ("pass" if ok else "fail")
         self.checks[group].append({"name": name, "status": status, "detail": detail})
         if ok is False:
-            self.problems.append(f"{name}: {detail}" if detail else name)
+            problem = f"{name}: {detail}" if detail else name
+            self.problems.append(problem if len(problem) <= 300 else problem[:297] + "...")
         return ok
 
     def command(self, group, name, args, expected=None, timeout=20, dependency=True):
@@ -58,11 +72,33 @@ class Grade:
             ok = code == 0
         else:
             ok = code is not None and bool(expected(code, stdout.strip(), stderr.strip()))
-        self.dependency |= bool(dependency and not ok and code not in (0, None) and DEPENDENCY_ERROR.search(output))
+        if dependency and not ok and code not in (0, None):
+            self.dependency |= self.missing_dependency(output, log)
         detail = "timed out" if code is None else f"exit {code}"
         if output:
             detail += f"\n{output[-1500:]}"
         return self.check(group, name, ok, detail)
+
+    def missing_dependency(self, output, log):
+        if DEPENDENCY_ERROR.search(output):
+            return True
+        for name in PYTHON_MISSING.findall(output):
+            root = name.split(".", 1)[0]
+            if root and root not in sys.stdlib_module_names and not workspace_module(self.work, root, all_suffixes()):
+                return True
+        for name in NODE_MISSING.findall(output):
+            package = NODE_PACKAGE.match(name)
+            if not package or workspace_module(self.work, package.group(), (".js", ".cjs", ".mjs", ".json", ".node")):
+                continue
+            try:
+                code, lines, *_ = self.run(
+                    ["node", "-p", "require('node:module').isBuiltin(process.argv[1])", "--", name],
+                    str(self.work), self.env, 10, log.with_suffix(".builtin.txt"))
+            except OSError:
+                continue
+            if code == 0 and "".join(line for _, line in lines).strip() == "false":
+                return True
+        return False
 
     def files(self, *names):
         return all([self.check("artifact", name, (self.work / name).is_file(), "required file")
@@ -318,21 +354,27 @@ def web_homepage(g):
         projects = page.section_text("projects")
         g.check("hidden_tests", "Both projects", "birdhouse" in projects and "desk lamp" in projects)
         g.check("hidden_tests", "Contact mail link", any(
-            section == "contact" and tag == "a" and attrs.get("href") == "mailto:alex@example.com"
+            section == "contact" and tag == "a" and (attrs.get("href") or "").partition("?")[0] == "mailto:alex@example.com"
             for section, tag, attrs in page.nodes))
 
 
 def cargo_hidden(g, name, *flags):
     folder = g.work / "tests"
+    created = not folder.exists()
     folder.mkdir(exist_ok=True)
-    with tempfile.NamedTemporaryFile(prefix="observatory_hidden_", suffix=".rs", dir=folder, delete=False) as temp:
-        temp.write((SUPPORT / f"{name}.rs").read_bytes())
-    path = Path(temp.name)
+    path = None
     try:
+        with tempfile.NamedTemporaryFile(prefix="observatory_hidden_", suffix=".rs", dir=folder, delete=False) as temp:
+            path = Path(temp.name)
+            temp.write((SUPPORT / f"{name}.rs").read_bytes())
         g.command("hidden_tests", "Independent Rust tests",
-                  ["cargo", "test", "--locked", "--offline", *flags, "--test", path.stem], timeout=120)
+                  ["cargo", "test", "--locked", "--offline", *flags, "--test", path.stem],
+                  timeout=RELEASE_TIMEOUT if "--release" in flags else 120)
     finally:
-        path.unlink()
+        if path is not None:
+            path.unlink(missing_ok=True)
+        if created and folder.is_dir() and not any(folder.iterdir()):
+            folder.rmdir()
 
 
 def calculator_cases(g, exe):
@@ -369,6 +411,26 @@ def duration_cases(g, exe):
         g.command("hidden_tests", f"Reject {value}", [exe, value], exits_with_error)
 
 
+def executable_signature(path):
+    with path.open("rb") as stream:
+        magic = stream.read(4)
+        if magic.startswith(b"MZ"):
+            stream.seek(0x3C)
+            pointer = stream.read(4)
+            if len(pointer) == 4:
+                offset = int.from_bytes(pointer, "little")
+                if offset >= 0x40:
+                    stream.seek(offset)
+                    if stream.read(4) == b"PE\0\0":
+                        return magic[:2] + b"PE\0\0"
+        elif magic in (b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
+                        b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+                        b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+                        b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"):
+            return magic
+    return None
+
+
 def rust_task(g, name, exercise, release=False):
     if release:
         g.skip("ran", "Desktop window start has no headless mode. Math runs in independent Rust tests.")
@@ -390,7 +452,8 @@ def rust_task(g, name, exercise, release=False):
             return
     flags = ["--release"] if release else []
     built = g.command("built", f"Cargo {profile} build",
-                      ["cargo", "build", "--locked", "--offline", *flags], timeout=180)
+                      ["cargo", "build", "--locked", "--offline", *flags],
+                      timeout=RELEASE_TIMEOUT if release else 180)
     if not built:
         g.skip("hidden_tests", "Cargo build failed")
         if not release:
@@ -403,8 +466,9 @@ def rust_task(g, name, exercise, release=False):
             g.check("artifact", f"Delivered target/release/{exe_name}", not g.release_missing,
                     "A release executable must already exist in the attempt workspace")
             if not g.release_missing:
-                with exe.open("rb") as built_file, delivered.open("rb") as delivered_file:
-                    g.check("artifact", "Delivered executable format", built_file.read(2) == delivered_file.read(2))
+                signature = executable_signature(exe)
+                g.check("artifact", "Delivered executable format",
+                        signature is not None and signature == executable_signature(delivered))
         exercise(g, str(exe))
 
 

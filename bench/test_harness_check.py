@@ -4,6 +4,7 @@ import io
 import json
 import pathlib
 import socket
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -314,16 +315,76 @@ class EverydayTests(unittest.TestCase):
             self.assertFalse(passed)
             self.assertEqual([detail["everyday_checks"][key]["status"] for key in bench.everyday.CHECKS],
                              ["pass", "fail", "pass", "pass"])
-            entry = {"suite": task.suite, "passed": passed, **detail}
-            self.assertEqual(bench.classify_failure(entry), "wrong-output")
-            self.assertEqual(bench.classify_failure({**entry, "answer": answer}), "claimed-but-failed")
-            self.assertEqual(bench.classify_failure({**entry, "agent": {"testStatus": "verified"}}),
-                             "claimed-but-failed")
-            self.assertEqual(bench.classify_failure({**entry, "answer": "Not verified: no tests ran."}),
-                             "wrong-output")
+            entry = {"suite": task.suite, "harness": "observatory", "passed": passed, "answer": answer, **detail}
+            for agent in ({}, {"testStatus": "partial"}, {"stop": "completed"}):
+                self.assertEqual(bench.classify_failure({**entry, "agent": agent}), "wrong-output")
+            for agent in ({"testStatus": "verified"}, {"stop": "verified"}):
+                self.assertEqual(bench.classify_failure({**entry, "agent": agent}), "claimed-but-failed")
+                self.assertEqual(bench.classify_failure({**entry, "harness": "codex", "agent": agent}),
+                                 "wrong-output")
             source = task.src.parent / "reference" / "receipt.py"
             (work / "receipt.py").write_bytes(source.read_bytes())
             self.assertTrue(bench.score(task, work, "", scratch)[0])
+
+    def test_model_manifest_resolves_without_a_workspace_table(self):
+        task = self.task("e02-rust-word-count")
+        bench.WORK.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=bench.WORK) as tmp:
+            scratch = pathlib.Path(tmp)
+            work = scratch / "repo"
+            bench.materialise(task, work)
+            (work / "src").mkdir()
+            (work / "src" / "main.rs").write_text("fn main() {}", encoding="utf-8")
+            manifest = work / "Cargo.toml"
+            manifest.write_text('[package]\nname = "wordcount"\nversion = "0.1.0"\nedition = "2021"\n',
+                                encoding="utf-8")
+            before = manifest.read_bytes()
+            result = subprocess.run(["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1"],
+                                    cwd=work, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            metadata = json.loads(result.stdout)
+            self.assertEqual(pathlib.Path(metadata["workspace_root"]), work.resolve())
+            self.assertEqual(manifest.read_bytes(), before)
+
+    def test_missing_dependency_requires_an_external_module(self):
+        cases = [
+            ("ModuleNotFoundError: No module named 'bench_uncached_package'", True),
+            ("ModuleNotFoundError: No module named 'utils'", False),
+            ("ModuleNotFoundError: No module named 'utils.helpers'", False),
+            ("ModuleNotFoundError: No module named 'email.mime'", False),
+            ("Error: Cannot find module './lib.js'", False),
+            ("Error: Cannot find module './missing.js'", False),
+            ("Error: Cannot find module 'lib.js'", False),
+            ("Error: Cannot find module 'fs/promises'", False),
+            ("Error: Cannot find module 'node:fs'", False),
+            ("Error: Cannot find module 'bench-uncached-package'", True),
+            ("Error [ERR_MODULE_NOT_FOUND]: Cannot find package '@example/missing' imported from /app/main.js", True),
+        ]
+        with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
+            scratch = pathlib.Path(tmp)
+            work = scratch / "repo"
+            (work / "src").mkdir(parents=True)
+            (work / "src" / "utils.py").touch()
+            (work / "lib.js").touch()
+            env = bench.base_env(scratch / "check-home")
+            for diagnostic, expected in cases:
+                with self.subTest(diagnostic=diagnostic):
+                    def run(cmd, cwd, env, timeout, log):
+                        if cmd == ["fixture"]:
+                            log.with_suffix(".stderr.txt").write_text(diagnostic, encoding="utf-8")
+                            return 1, []
+                        return bench.run_in_job(cmd, cwd, env, timeout, log)
+
+                    grade = bench.everyday.Grade(work, scratch, run, env)
+                    self.assertFalse(grade.command("ran", "Run fixture", ["fixture"]))
+                    self.assertEqual(grade.result()[2]["everyday_dependency"], expected)
+
+    def test_failure_problems_keep_short_details(self):
+        grade = bench.everyday.Grade(bench.HERE, bench.HERE, None, {})
+        grade.check("built", "Build", False, "x" * 500)
+        self.assertEqual(len(grade.problems[0]), 300)
+        self.assertTrue(grade.problems[0].endswith("..."))
+        self.assertEqual(len(grade.checks["built"][0]["detail"]), 500)
 
     def test_offline_resolution_failure_is_distinct_from_missing_deliverable(self):
         task = self.task("e01-rust-calculator")
@@ -358,14 +419,19 @@ class EverydayTests(unittest.TestCase):
             for name in ("Cargo.toml", "Cargo.lock"):
                 (work / name).touch()
 
+            binary = bytearray(b"MZ" + bytes(126) + b"PE\0\0") if bench.winjob.IS_WINDOWS else b"\x7fELF"
+            if bench.winjob.IS_WINDOWS:
+                binary[0x3C:0x40] = (128).to_bytes(4, "little")
+
             def offline_cargo(cmd, cwd, env, timeout, log):
+                self.assertGreaterEqual(timeout, 600)
                 self.assertIn("--release", cmd)
                 self.assertIn("--locked", cmd)
                 self.assertIn("--offline", cmd)
                 if cmd[1] == "build":
                     dest = pathlib.Path(env["CARGO_TARGET_DIR"]) / "release"
                     dest.mkdir(parents=True, exist_ok=True)
-                    (dest / exe).write_bytes(b"fixture executable")
+                    (dest / exe).write_bytes(binary)
                 else:
                     self.assertEqual(cmd[1], "test")
                     self.assertTrue((work / "tests" / f"{cmd[-1]}.rs").is_file())
@@ -378,9 +444,26 @@ class EverydayTests(unittest.TestCase):
                 self.assertEqual(bench.classify_failure({"suite": task.suite, **detail}), "needs-release-build")
                 delivered = work / "target" / "release" / exe
                 delivered.parent.mkdir(parents=True)
-                delivered.write_bytes(b"fixture executable")
+                delivered.write_bytes(binary)
                 self.assertTrue(bench.score(task, work, "", scratch)[0])
-            self.assertFalse(list((work / "tests").glob("observatory_hidden_*.rs")))
+                self.assertFalse((work / "tests").exists())
+                (work / "tests").mkdir()
+                for malformed in (b"MZ", binary[:-1], binary[:-4] + b"BAD!"):
+                    with self.subTest(malformed=malformed):
+                        delivered.write_bytes(malformed)
+                        self.assertFalse(bench.score(task, work, "", scratch)[0])
+                self.assertEqual(list((work / "tests").iterdir()), [])
+
+            def slow_build(cmd, cwd, env, timeout, log):
+                self.assertEqual(cmd[1], "build")
+                self.assertGreaterEqual(timeout, 600)
+                log.with_suffix(".stderr.txt").touch()
+                return None, []
+
+            with patch.object(bench, "run_in_job", side_effect=slow_build):
+                passed, _, detail = bench.score(task, work, "", scratch)
+            self.assertFalse(passed)
+            self.assertEqual(bench.classify_failure({"suite": task.suite, **detail}), "grader-timeout")
 
     def test_unittest_discovery_without_tests_is_a_failure(self):
         task = self.task("e07-python-expenses")
@@ -396,10 +479,29 @@ class EverydayTests(unittest.TestCase):
                          if check["name"] == "Run submitted unittest tests"]
             self.assertEqual(authored["status"], "fail")
 
+    def test_everyday_pass_rates_exclude_a_task_blocked_in_any_repetition(self):
+        results = [
+            {"harness": "observatory", "model": "m", "suite": "everyday", "task": task,
+             "rep": rep, "passed": task == "a" or rep == 0,
+             "failure": "needs-dependency" if task == "b" and rep == 1 else None}
+            for task in ("a", "b") for rep in range(2)
+        ]
+        row, = bench.summary_rows(results, {})
+        self.assertEqual(row["pass_k"]["rate"], 0.5)
+        self.assertEqual(row["without_needs_dependency"]["pass_k"]["rate"], 1.0)
+        self.assertEqual(row["needs_dependency_tasks"], 1)
+        report = "\n".join(bench.everyday_lines(results, [row]))
+        for result in ("Pass^2 1/2 (50.0%", "1/1 (100.0%", " | 1 |"):
+            self.assertIn(result, report)
+        blocked = [r for r in results if r["task"] == "b"]
+        row, = bench.summary_rows(blocked, {})
+        self.assertIsNone(row["without_needs_dependency"]["pass_k"])
+
     def test_cli_repeats_reports_and_compares_everyday_attempts(self):
         model = "fixture:latest"
         task = self.task("e09-web-homepage")
         reference = (task.src.parent / "reference" / "index.html").read_bytes()
+        reference = reference.replace(b"mailto:alex@example.com", b"mailto:alex@example.com?subject=Hello")
         params = {"/api/tags": {"models": [{"name": model, "digest": "fixture-digest"}]},
                   "/api/version": {"version": "fixture-version"}, "/api/show": {"parameters": ""}}
 
