@@ -41,7 +41,10 @@ saves its four named Ollama environment settings, the host stop reason, the comp
 captured reply and protected-test edits. The scoring rules are unchanged. Rerun on 2026-12-12 with two repetitions
 (`docs/bench/2026-12-12-after-5e-batch1.md`): agent 7/8 in both (baseline 5/8), coding 12 and 11 of 30
 (baseline 10), no run marked verified while failing, cache reuse 86%. 27 of 40 failures ran out of steps.
-**Next: 5e batch 2** (step use, and the six token-limit cut-offs).
+**5e batch 2 merged 2026-12-12** (diagnosis in private notes: whole-file churn, 42 refusals from a repeated program
+name, 21 of 27 failures untested after the last edit, six cut-offs from a full context): command preflight, a
+three-step test reserve, a rewrite note and payload retirement near capacity with a `contextFull` stop.
+**Next:** rerun the harness check (same settings as after batch 1, two repetitions) once the GPU is free.
 
 ## Done (audit stages 0–3)
 
