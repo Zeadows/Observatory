@@ -31,6 +31,97 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const FINAL_ANSWER: &str = "No steps left: give your final answer now.";
+const FINAL_CHECK_STEPS: usize = 3;
+const FINAL_CHECK_COMMANDS: usize = 2;
+
+#[cfg(test)]
+mod reserve_tests {
+    use super::*;
+
+    #[test]
+    fn reserve_names_the_requested_flags_and_protects_the_last_command() {
+        let mut test =
+            agent::requested_test("Run `cargo test --locked --offline -- --include-ignored`.")
+                .unwrap();
+        test["cwd"] = json!(".");
+        let note = final_check_note(3, std::slice::from_ref(&test));
+        assert!(
+            note.contains("3 steps left. Run `cargo test --locked --offline -- --include-ignored`")
+        );
+        let check = json!({"program": "cargo", "args": ["check"]});
+        let status = json!({"program": "git", "args": ["status"]});
+        assert!(reserved_command_note(true, 1, true, &test).is_none());
+        assert!(reserved_command_note(true, 2, true, &check).is_none());
+        assert!(reserved_command_note(true, 1, true, &check).is_some());
+        assert!(reserved_command_note(false, 2, true, &status).is_some());
+        assert!(reserved_command_note(false, 2, false, &status).is_none());
+    }
+}
+
+fn pending_final_tests(
+    lookups: &[JsonValue],
+    projects: &std::collections::BTreeSet<String>,
+    requested: Option<&Value>,
+) -> Option<Vec<Value>> {
+    let requested = requested.filter(|_| projects.len() == 1);
+    let mut pending = Vec::new();
+    let mut unknown = false;
+    for project in projects {
+        match agent::test_command(project, requested) {
+            Some(test) if !agent::ran_requested_test(lookups, &test) => pending.push(test),
+            Some(_) => {}
+            None => {
+                unknown |= agent::test_status(
+                    lookups,
+                    &std::collections::BTreeSet::from([project.clone()]),
+                ) != agent::TestStatus::Verified
+            }
+        }
+    }
+    (unknown || !pending.is_empty()).then_some(pending)
+}
+
+fn final_check_note(left: usize, tests: &[Value]) -> String {
+    let steps = if left == 1 { "step" } else { "steps" };
+    let commands = tests
+        .iter()
+        .filter_map(|test| {
+            let program = test["program"].as_str()?;
+            let args = test["args"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>();
+            Some(format!("`{program} {}` in {}", args.join(" "), test["cwd"]))
+        })
+        .collect::<Vec<_>>();
+    let command = if commands.is_empty() {
+        "the requested test command".to_owned()
+    } else {
+        commands.join("; ")
+    };
+    format!(
+        "You have {left} {steps} left. Run {command} now. If it fails, make a focused repair and rerun the tests."
+    )
+}
+
+fn reserved_command_note(
+    in_reserve: bool,
+    left: usize,
+    protect: bool,
+    args: &Value,
+) -> Option<String> {
+    if agent::is_test(args) {
+        return None;
+    }
+    let check = agent::is_check(args);
+    if protect && left == 1 || !check && (in_reserve || protect && left <= FINAL_CHECK_COMMANDS) {
+        return Some(
+            "The remaining command slots are for verification. Run the requested tests.".into(),
+        );
+    }
+    None
+}
 const TOOL_ROUND_TEXT_MAX: usize = 1500;
 
 struct ReplyEnergy<'a> {
@@ -494,6 +585,7 @@ impl ChatService {
         let mut final_only = false;
         let mut reads_open = true;
         let mut commands_open = true;
+        let mut reserve_revision = 0;
         let mut last_change = 0;
         let mut changed_projects = std::collections::BTreeSet::<String>::new();
         let mut verification = Vec::new();
@@ -836,7 +928,19 @@ impl ChatService {
                 failure = overflow_detail(e).map(|detail| ("context_overflow", detail));
             }
             // Security review 2026-12-09: capped before anything is recorded or run.
-            let dropped = limit_tool_calls(&mut calls, &mut calls_used, max_calls);
+            let steps_before_round = calls_used;
+            let reserve_start = max_calls.saturating_sub(FINAL_CHECK_STEPS);
+            let batch_limit = if run.setup.edits
+                && calls_used < reserve_start
+                && (calls.iter().any(|(name, _)| edits::is_write_tool(name))
+                    || pending_final_tests(&lookups, &changed_projects, requested_test.as_ref())
+                        .is_some())
+            {
+                reserve_start
+            } else {
+                max_calls
+            };
+            let dropped = limit_tool_calls(&mut calls, &mut calls_used, batch_limit);
             round.tool_calls = calls
                 .iter()
                 .map(|(n, a)| request_record::call_value(n, a))
@@ -881,13 +985,23 @@ impl ChatService {
             {
                 sink(json!({"type": "agent_phase", "phase": "verify"}));
                 let mut evidence = Vec::new();
+                let pending =
+                    pending_final_tests(&lookups, &changed_projects, requested_test.as_ref())
+                        .is_some()
+                        && run.setup.agent.checks > 0;
                 let mut test_failed = self.run_fast_checks(
                     &run,
                     &code_check,
                     std::mem::take(&mut unchecked),
                     &command_limits,
-                    (&mut calls_used, max_calls),
-                    (&mut commands_used, max_commands),
+                    (
+                        &mut calls_used,
+                        max_calls.saturating_sub(usize::from(pending)),
+                    ),
+                    (
+                        &mut commands_used,
+                        max_commands.saturating_sub(usize::from(pending)),
+                    ),
                     &mut command_steps,
                     &mut verification,
                     &mut evidence,
@@ -1174,6 +1288,16 @@ impl ChatService {
                 // S2b: decided now, from the settings as they are now, right before it would run:
                 // a profile or folder change made while the reply runs applies to this call.
                 let is_change = edits::is_write_tool(name);
+                let steps_left = max_calls.saturating_sub(steps_before_round + index);
+                let in_reserve = steps_left <= FINAL_CHECK_STEPS
+                    && last_change > 0
+                    && (reserve_revision > 0
+                        || pending_final_tests(
+                            &lookups,
+                            &changed_projects,
+                            requested_test.as_ref(),
+                        )
+                        .is_some());
                 let mut verdict = if name == commands::NAME {
                     self.decide(
                         &run.chat_id,
@@ -1223,8 +1347,39 @@ impl ChatService {
                     );
                     continue;
                 }
-                if verdict.rule == "limit" && (name == commands::NAME || is_change) {
-                    let text = if name == commands::NAME {
+                let reserved = if in_reserve && name != commands::NAME && !is_change {
+                    Some("The remaining steps are for tests and focused repairs. Use the file contents already returned.".to_owned())
+                } else if name == commands::NAME && run.setup.edits && commands_used < max_commands
+                {
+                    let left = max_commands - commands_used;
+                    let protect = left <= FINAL_CHECK_COMMANDS
+                        && if last_change > 0 {
+                            pending_final_tests(
+                                &lookups,
+                                &changed_projects,
+                                requested_test.as_ref(),
+                            )
+                            .is_some()
+                        } else {
+                            max_commands > 1
+                                && command_folders.iter().any(|root| {
+                                    agent::test_command(root, requested_test.as_ref()).is_some()
+                                })
+                        };
+                    reserved_command_note(in_reserve, left, protect, args)
+                } else {
+                    None
+                };
+                if reserved.is_some()
+                    || verdict.rule == "limit" && (name == commands::NAME || is_change)
+                {
+                    let text = if let Some(note) = reserved {
+                        verdict.decision = Decision::Deny;
+                        verdict.rule = "finalCheckReserve";
+                        verdict.reason = note.clone();
+                        checks.seen.remove(&toolcheck::call_key(name, args));
+                        note
+                    } else if name == commands::NAME {
                         toolcheck::budget_closed_text("commands", max_commands)
                     } else {
                         toolcheck::budget_closed_text("changes", max_changes)
@@ -1359,7 +1514,7 @@ impl ChatService {
                 if is_change && run.setup.edits && offered.contains(name) {
                     // H2: a change: decided, planned, asked about, made with its checkpoint.
                     let source = agent::source(name, args, &lookups);
-                    let mut outcome = self.change_call(
+                    let outcome = self.change_call(
                         &run,
                         name,
                         args,
@@ -1367,9 +1522,38 @@ impl ChatService {
                         verdict,
                         (changes_used, max_changes),
                         &mut task_folders,
+                        |plan| (in_reserve && plan.whole_file).then(|| (
+                            "finalCheckReserve",
+                            "The remaining steps are for tests and focused repairs. Run the tests or use a smaller edit.".into(),
+                        )),
                         &cancel,
                         &mut sink,
                     );
+                    let mut outcome = match outcome {
+                        Ok(outcome) => outcome,
+                        Err((verdict, text)) => {
+                            checks.seen.remove(&toolcheck::call_key(name, args));
+                            self.note_decision(
+                                &mut round,
+                                &run.chat_id,
+                                name,
+                                None,
+                                &verdict,
+                                None,
+                                &limits,
+                                false,
+                            );
+                            round.results.push(request_record::result_value(
+                                name,
+                                ("check", verdict.rule),
+                                "not run",
+                                &text,
+                            ));
+                            extra.push(json!({"role": "tool", "tool_name": name, "content": text}));
+                            last_tool_message = Some(extra.len() - 1);
+                            continue;
+                        }
+                    };
                     changes_used += 1;
                     self.note_decision(
                         &mut round,
@@ -1612,7 +1796,12 @@ impl ChatService {
                     last_tool_message = Some(extra.len() - 1);
                 }
             }
-            if run.setup.agent.level == Effort::High && !unchecked.is_empty() && !stopped {
+            if run.setup.agent.level == Effort::High
+                && !unchecked.is_empty()
+                && !stopped
+                && calls_used < max_calls.saturating_sub(FINAL_CHECK_STEPS)
+                && commands_used < max_commands.saturating_sub(FINAL_CHECK_COMMANDS)
+            {
                 sink(json!({"type": "agent_phase", "phase": "verify"}));
                 let mut evidence = Vec::new();
                 self.run_fast_checks(
@@ -1620,8 +1809,11 @@ impl ChatService {
                     &code_check,
                     std::mem::take(&mut unchecked),
                     &command_limits,
-                    (&mut calls_used, max_calls),
-                    (&mut commands_used, max_commands),
+                    (&mut calls_used, max_calls.saturating_sub(FINAL_CHECK_STEPS)),
+                    (
+                        &mut commands_used,
+                        max_commands.saturating_sub(FINAL_CHECK_COMMANDS),
+                    ),
                     &mut command_steps,
                     &mut verification,
                     &mut evidence,
@@ -1640,6 +1832,15 @@ impl ChatService {
             // H1: whether the model still wants to look (it called a tool it was offered, or it
             // was corrected), and if lookups stop now, why; else a reminder when few are left.
             let wants_more = known_count > 0 || !notes.is_empty() || checks.over_cap;
+            let steps_left = max_calls - calls_used;
+            if (1..=FINAL_CHECK_STEPS).contains(&steps_left)
+                && last_change > reserve_revision
+                && let Some(tests) =
+                    pending_final_tests(&lookups, &changed_projects, requested_test.as_ref())
+            {
+                reserve_revision = last_change;
+                notes.push(final_check_note(steps_left, &tests));
+            }
             let repeat_limit = checks.repeats >= toolcheck::MAX_REPEATS;
             let mut budget_notes = Vec::new();
             if run.setup.developer
