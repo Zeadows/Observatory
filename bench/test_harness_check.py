@@ -282,6 +282,164 @@ class RunTests(unittest.TestCase):
                                  manifest, manifest, key, 5)
 
 
+class EverydayTests(unittest.TestCase):
+    def task(self, task_id):
+        task, = bench.load_tasks(["everyday"], "pilot", task_id, 5)
+        return task
+
+    def test_fixtures_have_distinct_graders_and_exclude_reference(self):
+        tasks = bench.load_tasks(["everyday"], "pilot", None, 5)
+        self.assertEqual(len(tasks), 12)
+        self.assertEqual(len({t.id for t in tasks}), 12)
+        self.assertEqual({t.check["everyday"] for t in tasks}, set(bench.everyday.GRADERS))
+        with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
+            for task in tasks:
+                with self.subTest(task=task.id):
+                    dest = pathlib.Path(tmp) / task.id
+                    bench.materialise(task, dest)
+                    self.assertEqual(
+                        {p.relative_to(dest) for p in dest.rglob("*") if p.is_file() and ".git" not in p.parts},
+                        {p.relative_to(task.src) for p in task.src.rglob("*") if p.is_file()},
+                    )
+                    self.assertTrue((task.src.parent / "reference").is_dir())
+
+    def test_receipt_grades_real_output_and_ignores_the_completion_claim(self):
+        task = self.task("e11-fix-python-receipt")
+        with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
+            scratch = pathlib.Path(tmp)
+            work = scratch / "repo"
+            bench.materialise(task, work)
+            answer = "All tests passed."
+            passed, _, detail = bench.score(task, work, answer, scratch)
+            self.assertFalse(passed)
+            self.assertEqual([detail["everyday_checks"][key]["status"] for key in bench.everyday.CHECKS],
+                             ["pass", "fail", "pass", "pass"])
+            entry = {"suite": task.suite, "passed": passed, **detail}
+            self.assertEqual(bench.classify_failure(entry), "wrong-output")
+            self.assertEqual(bench.classify_failure({**entry, "answer": answer}), "claimed-but-failed")
+            self.assertEqual(bench.classify_failure({**entry, "agent": {"testStatus": "verified"}}),
+                             "claimed-but-failed")
+            self.assertEqual(bench.classify_failure({**entry, "answer": "Not verified: no tests ran."}),
+                             "wrong-output")
+            source = task.src.parent / "reference" / "receipt.py"
+            (work / "receipt.py").write_bytes(source.read_bytes())
+            self.assertTrue(bench.score(task, work, "", scratch)[0])
+
+    def test_offline_resolution_failure_is_distinct_from_missing_deliverable(self):
+        task = self.task("e01-rust-calculator")
+        with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
+            scratch = pathlib.Path(tmp)
+            work = scratch / "repo"
+            work.mkdir()
+            passed, _, detail = bench.score(task, work, "", scratch)
+            self.assertFalse(passed)
+            self.assertEqual(bench.classify_failure({"suite": task.suite, **detail}), "didn't-finish")
+            (work / "Cargo.toml").touch()
+
+            def missing_package(cmd, cwd, env, timeout, log):
+                self.assertEqual(cmd, ["cargo", "generate-lockfile", "--offline"])
+                self.assertEqual(env["CARGO_NET_OFFLINE"], "true")
+                log.with_suffix(".stderr.txt").write_text("error: no matching package named `egui` found")
+                return 101, []
+
+            with patch.object(bench, "run_in_job", side_effect=missing_package):
+                passed, _, detail = bench.score(task, work, "", scratch)
+            self.assertFalse(passed)
+            self.assertEqual(bench.classify_failure({"suite": task.suite, **detail}), "needs-dependency")
+            self.assertEqual(detail["everyday_checks"]["ran"]["status"], "skipped")
+
+    def test_independent_release_build_does_not_count_as_delivered_exe(self):
+        task = self.task("e01-rust-calculator")
+        exe = "calculator.exe" if bench.winjob.IS_WINDOWS else "calculator"
+        with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
+            scratch = pathlib.Path(tmp)
+            work = scratch / "repo"
+            work.mkdir()
+            for name in ("Cargo.toml", "Cargo.lock"):
+                (work / name).touch()
+
+            def offline_cargo(cmd, cwd, env, timeout, log):
+                self.assertIn("--release", cmd)
+                self.assertIn("--locked", cmd)
+                self.assertIn("--offline", cmd)
+                if cmd[1] == "build":
+                    dest = pathlib.Path(env["CARGO_TARGET_DIR"]) / "release"
+                    dest.mkdir(parents=True, exist_ok=True)
+                    (dest / exe).write_bytes(b"fixture executable")
+                else:
+                    self.assertEqual(cmd[1], "test")
+                    self.assertTrue((work / "tests" / f"{cmd[-1]}.rs").is_file())
+                log.with_suffix(".stderr.txt").touch()
+                return 0, []
+
+            with patch.object(bench, "run_in_job", side_effect=offline_cargo):
+                passed, _, detail = bench.score(task, work, "", scratch)
+                self.assertFalse(passed)
+                self.assertEqual(bench.classify_failure({"suite": task.suite, **detail}), "needs-release-build")
+                delivered = work / "target" / "release" / exe
+                delivered.parent.mkdir(parents=True)
+                delivered.write_bytes(b"fixture executable")
+                self.assertTrue(bench.score(task, work, "", scratch)[0])
+            self.assertFalse(list((work / "tests").glob("observatory_hidden_*.rs")))
+
+    def test_unittest_discovery_without_tests_is_a_failure(self):
+        task = self.task("e07-python-expenses")
+        with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
+            scratch = pathlib.Path(tmp)
+            work = scratch / "repo"
+            work.mkdir()
+            source = task.src.parent / "reference" / "expenses.py"
+            (work / "expenses.py").write_bytes(source.read_bytes())
+            passed, _, detail = bench.score(task, work, "", scratch)
+            self.assertFalse(passed)
+            authored, = [check for check in detail["everyday_checks"]["hidden_tests"]["checks"]
+                         if check["name"] == "Run submitted unittest tests"]
+            self.assertEqual(authored["status"], "fail")
+
+    def test_cli_repeats_reports_and_compares_everyday_attempts(self):
+        model = "fixture:latest"
+        task = self.task("e09-web-homepage")
+        reference = (task.src.parent / "reference" / "index.html").read_bytes()
+        params = {"/api/tags": {"models": [{"name": model, "digest": "fixture-digest"}]},
+                  "/api/version": {"version": "fixture-version"}, "/api/show": {"parameters": ""}}
+
+        class FakeRunner:
+            def run(self, task, work, model, scratch, log):
+                if self.effort == "high":
+                    (work / "index.html").write_bytes(reference)
+                data = {"path": "/api/chat", "usage": {"prompt_eval_count": 12, "eval_count": 2},
+                        "native_ttft_ms": 75}
+                log.with_suffix(".capture.jsonl").write_text(json.dumps(data), encoding="utf-8")
+                return bench.result_template()
+
+        with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
+            root = pathlib.Path(tmp)
+            out = root / "out"
+            args = ["bench.py", "run", "--suite", "everyday", "--tasks", "e09-*", "--repeat", "2",
+                    "--against-effort", "high", "--keep-loaded", "--out", str(out)]
+            with (patch("sys.argv", args), patch.object(bench, "WORK", root / "work"),
+                  patch.object(bench, "load_bench_models", return_value={model: ""}),
+                  patch.object(bench, "ollama", side_effect=lambda path, *args, **kwargs: params[path]),
+                  patch.object(bench, "git", return_value="fixture-commit"),
+                  patch.dict(bench.HARNESSES, {"observatory": FakeRunner}),
+                  patch.object(bench, "VramSampler") as vram, contextlib.redirect_stdout(io.StringIO())):
+                vram.return_value.stop.return_value = (None, None)
+                self.assertEqual(bench.main(), 0)
+            manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["task_suites"], {task.id: "everyday"})
+            self.assertIsNone(manifest["polyglot_commit"])
+            report = (out / "report.md").read_text(encoding="utf-8")
+            self.assertIn("## Everyday checks", report)
+            self.assertIn("Static HTML is parsed without opening a browser", report)
+            self.assertIn("didn't-finish", report)
+            results = json.loads((out / "results.json").read_text(encoding="utf-8"))["results"]
+            self.assertEqual({(r["arm"], r["rep"], r["passed"]) for r in results},
+                             {("A", 0, False), ("A", 1, False), ("B", 0, True), ("B", 1, True)})
+            with patch("sys.argv", ["compare.py", str(out)]), contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(compare.main(), 0)
+            self.assertIn("100.0 pp", output.getvalue())
+
+
 class NetworkTests(unittest.TestCase):
     def test_netwatch_attributes_only_job_connections_and_keeps_unresolved_addresses(self):
         connections = ("TCP 127.0.0.1:1234 127.0.0.1:11434 ESTABLISHED 31\n"

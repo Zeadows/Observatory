@@ -5,6 +5,8 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+- I measure everyday Coding with 12 plain-English tasks, independent offline grading and per-check results.
+
 **5e batch 2**
 - In Coding, I correct common command formatting mistakes and show the original and corrected
   command in approvals and results, written as plain commands. A change that only fixes a

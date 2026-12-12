@@ -96,6 +96,58 @@ dispatch to the first streamed text, thinking or tool-call payload. That capture
 what the client waits for, including load and prompt evaluation. Ollama's final
 load, prompt-eval and eval durations describe whole phases and stay in the capture.
 
+## Stage 5f everyday suite
+
+I use `everyday` to measure whether a single plain-English request produces a working
+result in a fresh Coding workspace. I start each task from its `repo/` folder under
+`tasks/everyday/`. The hand-written `reference/` folders and independent checks stay
+outside the copies the model receives.
+
+| Task | What I check |
+|---|---|
+| `e01-rust-calculator` | Clean Cargo release build, delivered executable, arithmetic and error handling. |
+| `e02-rust-word-count` | Build, UTF-8 file counts, empty input and missing-file errors. |
+| `e03-rust-temperature` | Build, CLI conversions, validation, submitted tests and hidden API tests. |
+| `e04-python-photo-rename` | EXIF dates, modified-time fallback, filename collisions and preserved file contents. |
+| `e05-python-merge-csv` | Merged CSV artifact, header, field quoting, row order and mismatched headers. |
+| `e06-python-todo` | Python compilation, Tcl-only startup and list operations. |
+| `e07-python-expenses` | CLI totals and filtering, decimal arithmetic, invalid amounts and submitted tests. |
+| `e08-web-tip` | Local HTML and JS, inputs, result element, script linkage and Node arithmetic tests. |
+| `e09-web-homepage` | Local HTML, named sections, project text and a contact mail link. |
+| `e10-node-line-count` | Node syntax, literal matching, case handling and missing-file errors. |
+| `e11-fix-python-receipt` | Compilation, quantity-aware totals and header-only receipts. |
+| `e12-fix-rust-duration` | Repair the build, parse minutes and seconds, and reject invalid durations. |
+
+I score with the files and command results. Each attempt records `built`, `ran`,
+`artifact` and `hidden_tests` in `everyday_checks`, with reasons for skipped checks.
+I never launch the desktop calculator window. The Tk check starts Tcl with Tk widgets
+disabled. I parse the web pages and run the tip math in Node without opening a browser.
+
+I run dependency resolution offline by design. A solution that needs an uncached crate or
+package is expected to fail as `needs-dependency` when the grader sees the missing-dependency
+diagnostic. The eframe calculator reference is the intended example. The photo task has a
+standard-library reference and may also hit this category if a submission uses an unavailable
+package such as Pillow. This measures the dependency gap. Cargo builds and tests use
+`--locked --offline`. When a submission lacks a lockfile, I first try to resolve it offline.
+
+I record `needs-release-build` when the calculator builds and passes its hidden checks but
+the attempt did not leave the requested executable in `target/release`. Other failures use
+`wrong-output` for behavior that fails grading, `didn't-finish` for incomplete work or an
+interrupted attempt, and `claimed-but-failed` when the recorded verification or an explicit
+success claim disagrees with a failed check. Claims only affect the failure label.
+
+```powershell
+# Check that all starters and empty workspaces fail and that references pass where testable.
+python -I bench/bench.py verify-everyday
+
+# Run with a configured benchmark model and write the usual manifest and repetition report.
+python -I bench/bench.py run --suite everyday --model "<bench tag>" --repeat 2
+```
+
+I use the same pass^k and paired comparison as the coding suite. I can compare runs with
+`python -I bench/compare.py <run A> <run B>`. The reference check uses no model. It reports an
+eframe reference whose build cannot resolve dependencies as unverifiable offline.
+
 ## H4 agent suite
 
 Eight small offline repos exercise the plan, act and verify loop. They use the existing
