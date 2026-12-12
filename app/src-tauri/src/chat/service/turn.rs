@@ -920,7 +920,7 @@ impl ChatService {
                             }
                             let outcome = self.command_call(
                                 &run.chat_id,
-                                &args,
+                                (&args, &args),
                                 (commands_used, max_commands),
                                 &command_limits,
                                 false,
@@ -1076,12 +1076,13 @@ impl ChatService {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
+            let command_folders = self.workspace_now(&run.chat_id);
             let prechecks: Vec<Option<Pre>> = calls
                 .iter()
                 .map(|(name, raw)| {
                     run.setup
                         .developer
-                        .then(|| checks.pre(name, raw, &offered, &offered_defs))
+                        .then(|| checks.pre(name, raw, &offered, &offered_defs, &command_folders))
                 })
                 .collect();
             let calls: Vec<(String, Value)> = calls
@@ -1108,6 +1109,7 @@ impl ChatService {
             let skill_offered = offered.iter().any(|n| n == LOAD_SKILL);
             let changes_were_open = changes_used < max_changes;
             for (index, (name, args)) in calls.iter().enumerate() {
+                let original = args;
                 if !energy.wait(&self.game, &cancel, &mut sink) {
                     stopped = true;
                     break;
@@ -1314,7 +1316,7 @@ impl ChatService {
                     let source = agent::source(name, args, &lookups);
                     let mut outcome = self.command_call(
                         &run.chat_id,
-                        args,
+                        (args, original),
                         (commands_used, max_commands),
                         &command_limits,
                         run.setup.permission_mode == crate::permissions::mode::Mode::Plan,
@@ -2076,7 +2078,7 @@ impl ChatService {
             }
             let outcome = self.command_call(
                 &run.chat_id,
-                &args,
+                (&args, &args),
                 (*commands.0, commands.1),
                 command_limits,
                 false,
@@ -2650,6 +2652,7 @@ impl CallChecks {
         raw: &Value,
         offered: &[String],
         defs: &[Value],
+        command_folders: &[String],
     ) -> Pre {
         let is_developer_tool = |name: &str| {
             dev_tools::TOOL_NAMES.contains(&name)
@@ -2685,6 +2688,11 @@ impl CallChecks {
                 Pre::Correct { kind, text }
             }
             Check::Run(args) => {
+                let args = if name == commands::NAME {
+                    commands::preflight(command_folders, args)
+                } else {
+                    args
+                };
                 if self.seen.insert(toolcheck::call_key(name, &args)) {
                     Pre::Normal(args)
                 } else {

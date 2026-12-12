@@ -41,6 +41,88 @@ fn fixture(name: &str) -> String {
 }
 
 #[test]
+fn preflight_corrects_only_explicit_argv_forms() {
+    for (program, args, expected) in [
+        (
+            "python",
+            vec!["python.exe", "pytest", "-q"],
+            vec!["-m", "pytest", "-q"],
+        ),
+        (
+            "python",
+            vec!["python", "-c", "print(1)"],
+            vec!["-c", "print(1)"],
+        ),
+        (
+            "node",
+            vec!["node run-tests.mjs"],
+            vec!["node run-tests.mjs"],
+        ),
+        (
+            "cargo.exe",
+            vec!["cargo", "test", "--ignored", "--offline"],
+            vec!["test", "--offline", "--", "--ignored"],
+        ),
+        (
+            "cargo",
+            vec!["test", "-- --include-ignored"],
+            vec!["test", "--", "--include-ignored"],
+        ),
+        (
+            "cargo",
+            vec!["test", "--include-ignored", "--", "--nocapture"],
+            vec!["test", "--", "--include-ignored", "--nocapture"],
+        ),
+        (
+            "cargo",
+            vec!["check", "-- --include-ignored"],
+            vec!["check", "-- --include-ignored"],
+        ),
+    ] {
+        let normalized = preflight(&[], json!({"program": program, "args": args, "cwd": "."}));
+        assert_eq!(normalized["args"], json!(expected));
+        if normalized["args"][0] == "-c" {
+            assert!(inline_code(
+                Path::new(program),
+                &expected.into_iter().map(str::to_owned).collect::<Vec<_>>()
+            ));
+        }
+    }
+}
+
+#[test]
+fn preflight_only_corrects_a_missing_unambiguous_root_prefix() {
+    let dir = temp();
+    let root = dir.0.join("repo");
+    let second = dir.0.join("other").join("repo");
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::create_dir_all(second.join("tests")).unwrap();
+    let folders = [
+        root.to_str().unwrap().to_owned(),
+        second.to_str().unwrap().to_owned(),
+    ];
+    let call = |cwd: &str| json!({"program": "cargo", "args": ["test"], "cwd": cwd});
+    assert_eq!(preflight(&folders[..1], call("repo"))["cwd"], json!(root));
+    assert_eq!(
+        preflight(&folders[..1], call("repo/tests"))["cwd"],
+        json!(root.join("tests"))
+    );
+    assert_eq!(preflight(&folders, call("repo/tests")), call("repo/tests"));
+    assert!(
+        working_folder(&folders, &call("repo/tests"))
+            .unwrap_err()
+            .contains("`.`")
+    );
+    std::fs::write(root.join("repo"), "").unwrap();
+    assert_eq!(preflight(&folders[..1], call("repo")), call("repo"));
+    assert!(
+        working_folder(&folders[..1], &call("repo"))
+            .unwrap_err()
+            .contains("`.`")
+    );
+}
+
+#[test]
 fn command_caps_and_environment_are_validated() {
     assert_eq!(validate_limits(&Value::Null).unwrap(), limits(None));
     for bad in [
