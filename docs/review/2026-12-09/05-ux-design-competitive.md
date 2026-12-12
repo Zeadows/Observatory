@@ -132,19 +132,19 @@ text and for UI parts such as focus rings.
 | A5 | Low | **Reduced motion is partly honoured.** `--dur` drops to 0 and the typing and pulse animations stop. But "jump to latest" uses `behavior:'smooth'` regardless (`pages/chat.js:342`). | code |
 | A6 | Low | **Some targets are below 24 px:** the Fit toggle (20 px) and the chat-list hover actions. Icon buttons are 32 px and rail items 40 px, which is fine. | `app.css:77,195` |
 | A7 | Info | **Esc and focus trapping:** all 13 dialogs are native `<dialog>` with `showModal()`, so Esc closes them and focus is trapped by the browser. Not tested live. | grep `showModal` |
-| A8 | Info | **Scaling:** Tauri's `minWidth: 800, minHeight: 500` are logical pixels, so at 125 % and 150 % the CSS viewport is still at least 800×500 and the layout breakpoints hold. Not tested on a real scaled display. The tightest case is 800×500 with Larger text and the side chat open. With Large text plus the side chat it is usable but leaves about 200 px of thread. With Larger text, the header plus composer plus footer will leave less, so rendering that case is a must-do in the owner's real-window check. | `chat_h500` |
+| A8 | Info | **Scaling:** Tauri's `minWidth: 800, minHeight: 500` are logical pixels, so at 125 % and 150 % the CSS viewport is still at least 800×500 and the layout breakpoints hold. Not tested on a real scaled display. The tightest case is 800×500 with Larger text and the side chat open. With Large text plus the side chat it is usable but leaves about 200 px of thread. With Larger text, the header plus composer plus footer will leave less, so rendering that case is a must-do in my real-window check. | `chat_h500` |
 
 ---
 
 ## Feature-gap table
 
-Value is to *this owner*: a local-first power user who wants transparency and ownership.
+I prioritise transparency and ownership in a local-first app.
 Effort: S ≤ 1 day, M ≤ 1 week, L > 1 week. Competitor facts come from their official docs or
 changelogs (December 2026) unless marked *(unv.)*.
 
 | Area | Feature | Who has it | Observatory | Value | Effort |
 |---|---|---|---|---|---|
-| Model management | Browse and download models in-app | LM Studio, Jan, Msty | None (terminal `ollama pull`) | Medium (L3 action; needs the owner's decision) | M |
+| Model management | Browse and download models in-app | LM Studio, Jan, Msty | None (terminal `ollama pull`) | Medium (L3 action; needs my decision) | M |
 | | Fit estimate before choosing | Jan ("fits your machine"), LM Studio | **Yes** (Fits / Tight / Won't fit from live free VRAM) | — | done |
 | | Loaded models with VRAM, auto-unload timer, unload | LM Studio Developer tab | **Yes** (Monitor and Settings) | — | done (move it up, M1) |
 | | Per-model presets | LM Studio, Jan, Open WebUI Model Builder | Per-model options and thinking | Medium: named presets ("Precise", "Creative") | S–M |
@@ -155,12 +155,12 @@ changelogs (December 2026) unless marked *(unv.)*.
 | | Edit any message, versions with ‹ 1/2 › | Open WebUI, Jan (0.8.3), Msty, ChatGPT | Last message only; destructive | **High** (C1) | L |
 | | Fork from a message / branch map | Open WebUI, Msty, t3.chat | None | Medium | M after versions |
 | | Temporary / unsaved chat | Open WebUI `/temporary`; side chat is similar | Side chat only | Low | S |
-| | Export all / backup and restore | LM Studio (plain JSON on disk) | Per-chat MD/JSON only | High (owner rule: no LOCAL import without backup/restore) | M |
+| | Export all / backup and restore | LM Studio (plain JSON on disk) | Per-chat MD/JSON only | High (my rule: no LOCAL import without backup/restore) | M |
 | Prompt library | Saved prompts / slash prompts with variables | Open WebUI, Raycast AI Commands, Msty | Skills (`/name`) and custom instructions | Medium: "/" autocomplete over skills plus a few saved prompts | M |
 | | Personas / assistants | Jan, Msty, Raycast Presets | None | Low–Medium | M |
 | RAG / knowledge | Attach files | all | **Yes** (images, text, PDF text, exact text shown) | — | done |
 | | Knowledge collections with citations | Open WebUI, Msty Knowledge Stacks, Jan (citation cards) | None; whole text is sent | Medium (bounded by local context) | L |
-| Multi-model | Side-by-side compare | Msty Split Chat (prompt sync), Open WebUI (plus Arena), LM Studio split view | None | **High**: this owner runs 25 models; pairs with Lab/benchmarks | M |
+| Multi-model | Side-by-side compare | Msty Split Chat (prompt sync), Open WebUI (plus Arena), LM Studio split view | None | **High**: I run 25 models; pairs with Lab/benchmarks | M |
 | Agent / tool UX | MCP | LM Studio, Jan, Open WebUI, Msty, Claude, Raycast, OpenCode | None (built-in read-only lookups) | Medium (Phase 4) | L |
 | | Inline tool timeline | Jan (0.8.3), Claude | Tool chips and "What was sent" | — | done |
 | | HTML/SVG preview | Jan (0.8.3) | **Yes** (sandboxed) | — | done |
@@ -173,7 +173,7 @@ changelogs (December 2026) unless marked *(unv.)*.
 | | Hardware + inference correlation | **nobody** | Monitor plus per-reply tok/s, in separate places | **High differentiator** | M |
 | Local-first / privacy | Offline, no telemetry | Jan (opt-in analytics), LM Studio, Msty *(unv.)* | **Yes, by principle** (loopback-only, CSP) | — | done |
 | | Local API server for other apps | LM Studio, Jan | None (out of scope) | Low | — |
-| Polish | Global quick-ask hotkey / companion window | ChatGPT (Alt+Space), Claude Quick Entry, Raycast | None | Medium (system-wide hotkey; needs the owner's decision) | M |
+| Polish | Global quick-ask hotkey / companion window | ChatGPT (Alt+Space), Claude Quick Entry, Raycast | None | Medium (system-wide hotkey; needs my decision) | M |
 | | Command palette | OpenCode, Raycast | **Yes** | — | done |
 
 ---
@@ -205,7 +205,7 @@ the dots on this one machine:
    what they mean to the user (R3). Competitors don't do this, and it builds trust.
 
 Don't copy: Channels, Notes, Arena Elo, cloud sync, an app store for MCP servers, or the
-built-in model download before L3 is approved. None of these serves a single-owner local
+built-in model download before L3 is approved. None of these serves a single-user local
 workstation now.
 
 ---
@@ -233,9 +233,9 @@ bundle, plus the real window where stated.
 | 14 | **Narrow-window behaviour** (C2, C5, T1). Below about 1100 px with the side chat open, fold the chat list automatically. Show the side chat's model. Add fade edges to the scrolling Settings tabs. | S | The 1280 render with side chat shows the full meter text, and the 800 Settings render shows a scroll cue. |
 | 15 | **Radio-group keyboard consistency** (A4) and smooth scroll gated by reduced motion (A5). Extract one shared `segmented()` helper. | S | Arrow keys move the selection in all five radio groups; a Node test covers the helper. |
 
-Not recommended now: model downloads in-app (L3, needs the owner's decision), MCP (Phase 4),
-RAG collections (L), a global hotkey (system-wide; ask the owner first), tags (low value at
-this owner's chat volume once folders or search exist).
+Not recommended now: model downloads in-app (L3, needs my decision), MCP (Phase 4),
+RAG collections (L), a global hotkey (system-wide; needs my approval first), tags (low value at
+my chat volume once folders or search exist).
 
 ### Competitor sources
 

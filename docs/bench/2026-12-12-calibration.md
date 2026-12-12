@@ -62,7 +62,7 @@ rust-scale-generator never got a test or build result at all.
 - **The bench's stand-in approvals are narrower than a person would be.** The bench approves
   only a fixed list of test commands, run from the task folder. `pytest -q food_chain_test.py`,
   a single named test, `cargo build --offline` and `node --test test/receipt.test.js` were
-  refused, though an owner would click Allow. This is a property of the bench, not of the
+  refused, though I would click Allow. This is a property of the bench, not of the
   app, and it lowers the agent and coding scores.
 - **The model malformed commands in ways the harness could repair:**
   - 12 commands repeated the program name in the arguments (`cargo` with `cargo test …`,
@@ -77,7 +77,7 @@ working blind after refusals, not only of the ceiling itself.
 
 Before the main run:
 
-1. Make the bench approve what an owner would plausibly approve: any test, check or build
+1. Make the bench approve what a user would plausibly approve: any test, check or build
    command for the project's own toolchain, inside the task folder. Keep the strict list as a
    separate, labelled setting so earlier results stay comparable.
 2. Re-run the calibration's agent and coding tasks once, to separate the bench's effect from

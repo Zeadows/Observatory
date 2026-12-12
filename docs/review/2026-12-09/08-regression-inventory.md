@@ -279,5 +279,5 @@ Highest-value additions (each closes several PARTIAL/NONE rows):
 
 Copy, Copy code, Copy link, Copy path; drag-and-drop and paste of a file; the delete,
 delete-all and reset confirmations; the Version row; the jump-to-latest button; the shortcuts
-dialog; chart keyboard navigation; Sources line; Settings load-failure message. Each needs the
-owner's real-window check in Stage 6 until a test exists.
+dialog; chart keyboard navigation; Sources line; Settings load-failure message. Each needs my
+real-window check in Stage 6 until a test exists.

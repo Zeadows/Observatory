@@ -147,10 +147,10 @@ Each stage is one small packet with one writer, with acceptance tests written **
 | **0. Guard rails** | `.gitattributes` (LF, no BOM), `.editorconfig`, one `cargo fmt` commit, `src/lib.rs` split with `main.rs` as a thin launcher, no behaviour change | new config files, `src/lib.rs`, `src/main.rs` | Same 7 tests pass; fmt/clippy clean |
 | **1. Sampler lifecycle** | Fix F1, F7, F8, F10, F11 | `src/telemetry.rs`, its tests | New tests: drop joins within 100 ms; worker stops after drop; reader handle survives owner drop without stopping anything; no cloneable stopper; first sample ≥ 200 ms after start |
 | **2. Live wiring** | Fix F2, F3; true offline `new` | `app.rs`, `main.rs` | Test: app built with a fake snapshot source renders "42.5 %"; test that main's construction path keeps receiving samples for 3 s (port of probe 2); offline `new` spawns no sampler |
-| **3. Telemetry display** | F4, F5, F9, F12 | `pages/observe.rs`, new `format.rs` | Unit tests for formatting and stale logic; render-text tests for the Mission Control and Hardware cards, the dash for unavailable values and the stale label; owner does a manual visual check |
+| **3. Telemetry display** | F4, F5, F9, F12 | `pages/observe.rs`, new `format.rs` | Unit tests for formatting and stale logic; render-text tests for the Mission Control and Hardware cards, the dash for unavailable values and the stale label; I do a manual visual check |
 | **4. Honest placeholders** | F6, F13, F18; README/title/footer wording | `pages/*.rs`, `README.md` | Test that walks all 49 screens and asserts zero enabled buttons without a handler (inspect `WidgetInfo` or the AccessKit output); Integrations shows the four "Not connected" cards |
 | **5. Catalogue typing** | F17 | `navigation.rs`, `pages/mod.rs` | Route tests unchanged and passing; `unreachable!` removed |
-| **6. Release hygiene** | LICENSE choice, `license` field, third-party notices; optionally `cargo vendor` for fully offline clones | `LICENSE`, `Cargo.toml` | Owner decides the licence; `cargo-about`/`cargo-deny` only if the owner approves installing them |
+| **6. Release hygiene** | LICENSE choice, `license` field, third-party notices; optionally `cargo vendor` for fully offline clones | `LICENSE`, `Cargo.toml` | I decide the licence and whether to install `cargo-about`/`cargo-deny` |
 
 Stages 1→2→3 are the critical path for working telemetry. Stage 4 can run in parallel in its own worktree. Stages 5–6 wait.
 
@@ -181,4 +181,4 @@ probe_4_offline_constructor_spawns_thread
   memory_total_bytes: Some(34249510912) ...
 ```
 
-Not verified: the GUI was not launched (owner rule: no desktop windows), so visual layout claims (F12, F18) come from code reading and rendered-text probes, not screenshots. Linux and macOS behaviour was not tested.
+Not verified: the GUI was not launched (my rule: no desktop windows), so visual layout claims (F12, F18) come from code reading and rendered-text probes, not screenshots. Linux and macOS behaviour was not tested.

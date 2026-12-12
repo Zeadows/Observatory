@@ -1,6 +1,6 @@
 # Observatory installer checklist (Windows Sandbox)
 
-For the owner to run by hand (decision D23). Agents never start Windows Sandbox, enable
+For me to run by hand (decision D23). Agents never start Windows Sandbox, enable
 Windows features or run the installer. Everything inside the Sandbox is thrown away when its
 window closes, so closing and reopening it gives a clean PC again.
 

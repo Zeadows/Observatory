@@ -1,6 +1,6 @@
 # Unified architecture review: Observatory + LOCAL
 
-*2026-12-08 · branch `unified-architecture` · status: **recommendation awaiting the owner's
+*2026-12-08 · branch `unified-architecture` · status: **recommendation awaiting my
 decision**. Amended the same day by `2026-12-08-providers-and-harnesses.md` (interchangeable
 inference providers and agent harnesses); where they differ, the addendum wins. Nothing in either project has been migrated, and no dependency or security
 boundary has been added.*
@@ -54,7 +54,7 @@ under git, so it was treated as read-only.
 - Server: about 4,200 lines over 36 modules.
 - Tests: 152 automated tests with a fake Ollama, plus manual scripts.
 
-**Accepted by the owner, polished and working:**
+**Accepted by me, polished and working:**
 - Streaming chat: stop, edit the last message, regenerate, reasoning view, per-reply stats.
 - Chat history with search and rename.
 - Model list, details, loaded models and unload; per-model sampling and context settings.
@@ -102,7 +102,7 @@ Weighting each requirement against each option:
 | Workflow/node graphs (agents, ComfyUI) | Crates exist (e.g. egui-snarl), less mature | Either | Mature permissive libraries, or SVG/canvas |
 | Activation and attention heatmaps, large charts | Very good: GPU painter or custom wgpu | Either | Very good: canvas/WebGL/WebGPU |
 | Live monitoring at low cost | Best: one process, repaint on data | Mixed | Good: Rust samples and pushes events; the webview redraws only changed elements |
-| Visual quality and typography (owner priority) | egui's own text rasteriser and immediate-mode look; styling possible but limited (no CSS layout, little motion) | Two visual languages side by side | Full CSS: system fonts with ClearType/DirectWrite, grid/flex layout, motion; LOCAL's design system already exists |
+| Visual quality and typography (my priority) | egui's own text rasteriser and immediate-mode look; styling possible but limited (no CSS layout, little motion) | Two visual languages side by side | Full CSS: system fonts with ClearType/DirectWrite, grid/flex layout, motion; LOCAL's design system already exists |
 | Accessibility (screen readers, keyboard) | AccessKit, workable but young | Mixed | Mature (ARIA); LOCAL already uses it |
 | Memory and CPU | Lowest (single process; inferred, not measured here) | Highest of the egui options | Higher: WebView2 is Chromium-based and multi-process. Public numbers are unreliable ([Tauri issue #5889](https://github.com/tauri-apps/tauri/issues/5889) reports Electron-like usage) and **must be measured** |
 | Security surface | Smallest: no web content | Both surfaces, plus native/web glue | Web content inside a capability-checked IPC sandbox. **Removes** LOCAL's open HTTP port and token-in-page weakness |
@@ -122,8 +122,7 @@ and media, *is* those panels.
 A has the best footprint and the smallest attack surface, and it is what exists. But the
 finished product is dominated by rich content: long formatted transcripts, previews,
 galleries, video, audio, graphs. For each of these the web platform is mature and egui is
-not. A would also discard the owner's most finished and accepted work, LOCAL's UI. The
-owner has also set visual quality as a priority, and that is where egui is weakest.
+not. A would also discard my most finished and accepted work, LOCAL's UI. I also prioritise visual quality, and that is where egui is weakest.
 
 ## 4. Recommendation
 
@@ -150,8 +149,8 @@ owner has also set visual quality as a priority, and that is where egui is weake
 4. **The egui UI is retired once the new shell reaches parity.**
    - The egui code stays on `master` and on `telemetry-stages-0-3` as the preserved working
      version.
-   - LOCAL keeps running unchanged until the unified app reaches chat parity and the owner
-     accepts it.
+   - LOCAL keeps running unchanged until the unified app reaches chat parity and I
+     accept it.
 
 **Confidence:** high on the direction. It is **not yet verified** for memory
 use, offline build behaviour, or WebView2's handling of the preview-isolation headers. Phase
@@ -197,7 +196,7 @@ neither.
 | Skills store, session budget, audit log | LOCAL | **Translate** → Rust | |
 | Tool loop (bounded lookups) and `permissions/tools.js` | LOCAL | **Translate** → Rust | Becomes the unified permission system |
 | HTML preview sandbox | LOCAL | **Translate** | Served from its own custom-protocol origin; re-run the isolation test in WebView2 |
-| Usage monitor (`nvidia-smi`, `reg.exe` query) | LOCAL | **Replace** | Use Observatory's sampler. GPU via `nvidia-smi` needs the owner to lift the GPU hold; the env-var read conflicts with the "never read environment variables" principle |
+| Usage monitor (`nvidia-smi`, `reg.exe` query) | LOCAL | **Replace** | Use Observatory's sampler. GPU via `nvidia-smi` needs me to lift the GPU hold; the env-var read conflicts with the "never read environment variables" principle |
 | Start/Stop `.cmd`, `runtime.json` | LOCAL | **Replace** | App lifecycle. Never quit Ollama for all clients (T3 and OpenCode share it) |
 | Hardcoded `KNOWN_MODELS` | LOCAL | **Replace** | Use `/api/show` metadata plus user notes |
 | Benchmark scripts and raw results (`Manifests/tests`) | LOCAL | **Reuse** as data format | Seed of Laboratory → Inference Lab |
@@ -211,7 +210,7 @@ neither.
 
 ## 6. Visual design direction
 
-The owner wants it to *look good*. This is the design brief the new shell will be built and
+Visual quality is a priority. This is the design brief the new shell will be built and
 reviewed against. It is grounded in LOCAL's accepted styling and common practice for
 data-dense dark interfaces.
 
@@ -268,17 +267,17 @@ reusable as the shell's starting markup.
 | Phase | Goal | Exit evidence |
 |---|---|---|
 | **0. Spike** (isolated branch) | Approved one-time fetch of Tauri 2, then `cargo vendor`; minimal window running Observatory's sampler with a live CPU chart | Offline `--locked` build; **measured** idle and active RAM/CPU summed over all WebView2 processes vs the egui build; WebView2 preview-isolation test; CSP and capabilities enforced |
-| **1. Shell and design system** | Icon rail, routing, tokens, themes, command palette; Monitor area at parity with today's Hardware/History | Screens reviewed at both sizes; sampler lifecycle tests still pass; owner visual acceptance |
-| **2. Chat parity** | Rust Ollama client behind a one-implementation `ChatProvider` trait; Observatory-owned thread records carrying source, model and usage; the normalised turn/event vocabulary over a Tauri Channel (addendum D2, D3); storage in v1 format; LOCAL's chat UI, sidebar, settings and attachments; import of existing chats | LOCAL's behavioural tests ported and passing; side-by-side manual check against LOCAL; owner accepts, then LOCAL is retired |
+| **1. Shell and design system** | Icon rail, routing, tokens, themes, command palette; Monitor area at parity with today's Hardware/History | Screens reviewed at both sizes; sampler lifecycle tests still pass; my visual acceptance |
+| **2. Chat parity** | Rust Ollama client behind a one-implementation `ChatProvider` trait; Observatory-owned thread records carrying source, model and usage; the normalised turn/event vocabulary over a Tauri Channel (addendum D2, D3); storage in v1 format; LOCAL's chat UI, sidebar, settings and attachments; import of existing chats | LOCAL's behavioural tests ported and passing; side-by-side manual check against LOCAL; I accept the result before LOCAL is retired |
 | **3. Models and inference telemetry** | Discovery, details, loaded/unload, per-model settings; capability records from `/api/show`; `/api/ps` memory per model; per-turn tokens, time to first token and tokens per second in Monitor | Fake-Ollama tests plus a live read-only check |
 | **4. Tools, skills, permissions** | Unified permission system able to present external approval requests later; developer file tools; skills | Ported policy tests (paths, symlinks, secret names) |
-| **5. OpenCode via ACP** (first harness) | `opencode acp` spawned and supervised by the Rust core (Windows Job Object); prompt, stream, cancel, approvals; threads badged by source; process visible in Monitor | Owner decisions first (ACP crate, OpenCode permission config, network opt-outs); cancel and kill-on-exit tests; Experimental until accepted |
+| **5. OpenCode via ACP** (first harness) | `opencode acp` spawned and supervised by the Rust core (Windows Job Object); prompt, stream, cancel, approvals; threads badged by source; process visible in Monitor | My decisions first (ACP crate, OpenCode permission config, network opt-outs); cancel and kill-on-exit tests; Experimental until accepted |
 | **6. Monitoring+** | Processes, ports/services, saved history | Storage decision made first |
 | **7. Agents, traces, experiments** | Harness session lists, tool-call traces, benchmark runner seeded from `Manifests/tests`; further ACP harnesses | |
 | **8. Create** | ComfyUI queue and gallery (read-only, then actions), media playback | Action-level approvals (L3) |
 | **9. Introspection** | Research spike: what activations/logits can be obtained locally, and at what cost | Feasibility report before any build |
 
-## 8. Decisions needed from the owner
+## 8. Decisions needed from me
 
 1. **Architecture:** approve C (recommended), or choose A, or ask for the Phase 0 spike first
    and decide on measured numbers. (Running the spike needs decision 2.)

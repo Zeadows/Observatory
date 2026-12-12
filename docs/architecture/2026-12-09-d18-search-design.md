@@ -1,8 +1,8 @@
 # D18: web search and retrieval (design, 2026-12-09)
 
 Status: **design only.** Nothing here is built. No crate is added, no setting exists and no
-code path reaches the network. The owner deferred D18 for 0.1.0 and asked for this design
-(`docs/review/2026-12-09/decisions.md`, D18). Building it later needs the owner's approval of
+code path reaches the network. I deferred D18 for 0.1.0. This is the design
+(`docs/review/2026-12-09/decisions.md`, D18). Building it later needs my approval of
 the open questions at the end, and of any new crate.
 
 What D18 requires:
@@ -63,9 +63,9 @@ Two model tools sit on top: `web_search { query }` and `web_fetch { url }`. Both
 `Scope::Host(<destination host>)`.
 
 **Backends, in order:**
-1. **SearXNG, self-hosted (preferred).** The owner runs it (on this PC or the home network)
+1. **SearXNG, self-hosted (preferred).** I run it (on this PC or the home network)
    and types its address. Observatory calls `GET /search?q=…&format=json`. SearXNG then queries
-   public engines itself, so the owner should know their query still reaches those engines
+   public engines itself, so I should know my query still reaches those engines
    through it; the settings text says so.
 2. **Nothing else at first.** A commercial search API (Brave, Kagi, Bing and so on) would need
    an API key, which means storing a credential. That is a separate decision (open question 3).
@@ -93,7 +93,7 @@ Two model tools sit on top: `web_search { query }` and `web_fetch { url }`. Both
   searx.home.lan…" or "Fetching example.org…". A reply that used the web carries a "Used the
   web" badge listing the hosts contacted.
 - **Never implicit.** No prefetching, no link previews, no favicon fetches, no update checks,
-  no telemetry. Only a model tool call (allowed by the engine) or an explicit owner action
+  no telemetry. Only a model tool call (allowed by the engine) or an explicit action I take
   makes a request.
 
 ## 4. SSRF and DNS rebinding protection
@@ -115,7 +115,7 @@ may open a network connection; a source-level test (like the existing
    - CGNAT `100.64/10`, unspecified, broadcast, multicast, documentation and benchmarking ranges
    - IPv4-mapped or IPv4-compatible IPv6 forms of any of the above, NAT64 `64:ff9b::/96` with
      an embedded private address, and 6to4 or Teredo forms that embed one
-   **unless** the host is exactly the SearXNG host the owner configured, and the address is
+   **unless** the host is exactly the SearXNG host I configured, and the address is
    the one they confirmed (see "Configured host" below).
 3. **Pin.** Connect to the checked IP address itself, and send the original host name only in
    the `Host` header and TLS SNI, so a second DNS answer can never be used (the rebinding
@@ -128,7 +128,7 @@ may open a network connection; a source-level test (like the existing
    for a page and 256 KiB for search JSON, decompressed size counted, cancel checked between
    reads (the same `CancelToken` the turn uses).
 
-**Configured host.** When the owner saves a SearXNG address, Rust resolves it, shows the
+**Configured host.** When I save a SearXNG address, Rust resolves it, shows the
 addresses in the native confirmation ("searx.home.lan resolves to 192.168.1.20, a private
 address on your network. Allow Observatory to send searches there?"), and stores the host and
 the confirmed address. Later requests to that host must still resolve to the confirmed
@@ -256,7 +256,7 @@ All headless, against local fakes; no test touches the internet.
   confirmer proves the allowed path).
 - **Source-level:** only `web/net.rs` opens sockets to non-loopback hosts.
 
-## 10. Candidate crates (options only; each needs the owner's approval)
+## 10. Candidate crates (options only; each needs my approval)
 
 Observatory has no HTTPS client today. A hand-written HTTP/1.1 client like the Ollama one is
 reasonable for plain HTTP to a local SearXNG, but **TLS must not be hand-written**. Options,
@@ -276,7 +276,7 @@ licences read from each crate's `Cargo.toml` in the local cargo registry or from
 None is added by this note. Recommendation for when D18 is scheduled: `ureq` with `rustls` and
 `rustls-platform-verifier`, after an advisory check.
 
-## 11. Open questions for the owner
+## 11. Open questions for me
 
 1. **SearXNG only at first?** The design assumes yes: no built-in public search engine.
 2. **Plain HTTP to a local SearXNG?** Most home SearXNG installs have no certificate. Allow
@@ -286,7 +286,7 @@ None is added by this note. Recommendation for when D18 is scheduled: `ureq` wit
 4. **"Always allow this host"** rules for the web, or session approvals only (the design's
    default)?
 5. **Can a web profile be the default for new chats,** or must each chat opt in?
-6. **A configured proxy** (for owners behind one), or never any proxy?
+6. **A configured proxy** (for users behind one), or never any proxy?
 7. **`web_fetch` at all,** or search snippets only in the first version (smaller attack
    surface)?
 8. **The "web then read asks again" rule** may feel heavy in Coding + Web. Keep it strict?

@@ -2,14 +2,12 @@
 
 *2026-12-09, stage S7b. Branch `worktree-agent-aeaa3d539ec25371e` from `phase0-tauri-spike` at
 `f2778a7` (S1a, S1b, S2a, S2b, S3, S4, S5, S6a, S6b merged), then with S7a (`4beebac`: docs,
-design notes for D18 and D20, the owner-approved removal of the egui app) merged in as `0c911d6`.
+design notes for D18 and D20, the egui app removal I approved) merged in as `0c911d6`.
 The gate and the self-tests were re-run on the merged code; the store, Markdown and UI
 measurements in 11 were taken just before the merge, on code that S7a did not change.*
 
-The owner's rules for this report: *"Report each requirement as PASS, FAIL, BLOCKED or NOT
-TESTED, supported by evidence. Never claim successful verification without performing it."* and
-*"Clearly distinguish automated verification, manual verification, unresolved defects and
-untested assumptions."*
+Each requirement is marked PASS, FAIL, BLOCKED or NOT TESTED, with evidence for checks performed.
+The report distinguishes automated checks, manual checks, unresolved defects and untested assumptions.
 
 **Words used**
 - **PASS (auto)**: a test, the gate or a self-test proved it, and it was run again in this stage.
@@ -39,7 +37,7 @@ B8 and D7 were FAIL (open) when S7b wrote this report; the lead then made the 0.
 artefacts (version bump `9f455ee`, installer, checksums, notes), so both are now PASS with the
 Sandbox run NOT TESTED.
 **No functional defect was found in this stage.** Five of report 04's performance targets are
-still missed (section 5, items 4–8). Open questions for the owner are in section 6.
+still missed (section 5, items 4–8). Open questions for me are in section 6.
 
 Automated evidence in this stage (`scripts/check.ps1`, "All checks passed", full log in the gate
 section at the end): fmt, clippy `-D warnings`, **574 Rust tests passed / 0 failed / 5 ignored**
@@ -60,7 +58,7 @@ third-party files up to date, installer data-safety test 40 passed / 0 failed / 
 | B5 | Reviewed and improved source | PASS (auto) | gate | 9 stages merged, each with gate + independent review + fixes (ledger) | — |
 | B6 | Repairs and enhancements | PASS (auto) + NOT TESTED (manual) | gate | Sections 3–4 | Real window, Sandbox, live Ollama |
 | B7 | Automated regression tests and manual checklist | PASS (auto) | gate | `10-regression-run.md` (88 feature rows, 77 commands); section 7 checklist | 8 rows manual only |
-| B8 | Versioned installer, checksum, release notes | PASS + NOT TESTED (Sandbox) | auto + doc | Version 0.1.0 (`9f455ee`); `Observatory_0.1.0_x64-setup.exe`, 7,138,655 bytes, SHA-256 `6ce27412…990093` in `SHA256SUMS.txt`; `check-installer.ps1` all passed; data-safety 40/0/2; full gate passed on `9f455ee`; notes in `docs/releases/v0.1.0.md` | The installer has not been run (Sandbox checklist, owner) |
+| B8 | Versioned installer, checksum, release notes | PASS + NOT TESTED (Sandbox) | auto + doc | Version 0.1.0 (`9f455ee`); `Observatory_0.1.0_x64-setup.exe`, 7,138,655 bytes, SHA-256 `6ce27412…990093` in `SHA256SUMS.txt`; `check-installer.ps1` all passed; data-safety 40/0/2; full gate passed on `9f455ee`; notes in `docs/releases/v0.1.0.md` | The installer has not been run (my Sandbox checklist) |
 | B9 | Architecture and maintenance documentation | PASS (doc) | doc | Merged with S7a and read in this stage: `docs/ARCHITECTURE.md`, `docs/ADDING-A-COMMAND.md`, `docs/RELEASING.md`, the chat contract, the D18/D20 design notes, `docs/architecture/2026-12-09-egui-retirement.md` | — |
 | B10 | Remaining limitations and future work | PASS (doc) | — | Sections 5, 6, 8 of this report; HANDOFF "Not done yet" | — |
 
@@ -68,7 +66,7 @@ third-party files up to date, installer data-safety test 40 passed / 0 failed / 
 
 | # | Finding | Status | Kind | Evidence | Remaining defects or limits |
 |---|---|---|---|---|---|
-| F1 | Long chats break at ~850 messages (quadratic records) | PASS | auto | `chat::request_record::tests::growth_is_linear_not_quadratic`, `a_3000_message_chat_stays_under_10_mib_and_opens_fast`; `durability_tests::a_save_that_would_pass_the_read_limit_is_refused_and_the_file_is_unchanged`; re-measure: a 3,000-message chat is 10 MiB and opens (11) | System prompt and tool definitions still stored per record (linear). Versions can grow a chat to the 32 MiB cap: the save is then refused with a plain message; deleting versions is not built (owner decision, section 6) |
+| F1 | Long chats break at ~850 messages (quadratic records) | PASS | auto | `chat::request_record::tests::growth_is_linear_not_quadratic`, `a_3000_message_chat_stays_under_10_mib_and_opens_fast`; `durability_tests::a_save_that_would_pass_the_read_limit_is_refused_and_the_file_is_unchanged`; re-measure: a 3,000-message chat is 10 MiB and opens (11) | System prompt and tool definitions still stored per record (linear). Versions can grow a chat to the 32 MiB cap: the save is then refused with a plain message; deleting versions is not built (my decision, section 6) |
 | F2 | No single-instance guard | PASS + NOT TESTED (manual) | auto | `lifecycle::instance::tests` (3), `lifecycle::lock::tests` (4, across two processes), `lifecycle::startup::tests::a_second_start_on_the_same_folder_is_refused_while_the_first_runs` | Second launch focusing the real window: Sandbox §3 |
 | F3 | Upgrade offers "delete data" | PASS + NOT TESTED (manual) | auto | `scripts/test-installer-safety.ps1` 40/0/2 today, incl. "upgrade (in place), even with /DELETEAPPDATA: nothing deleted" | Real installer runs: Sandbox §4–6, §8, §11. Protects upgrades *from* the first build that carries the hook |
 | F4 | No backup or restore; deletes permanent | PASS + NOT TESTED (manual) | auto | `data::backup`, `data::restore` (crash at every step, commit point, tamper), `data::trash`, `data::manifest` tests; `backup.test.js` (11) | Native folder picker and the restart-applied restore never run in a real window |
@@ -92,7 +90,7 @@ third-party files up to date, installer data-safety test 40 passed / 0 failed / 
 | F22 | Install folder `%LOCALAPPDATA%\Observatory` | PASS (decision) | doc | D4 ruling: kept, because silent installs can't be moved reliably (RELEASING §8) | — |
 | Low | Unsigned builds; version in six places; no tags/checksums; paths in log; link exfiltration; TOCTOU | PASS except signing | auto | `release_tests::version_is_written_once_in_the_workspace`; `applog::tests::owner_folders_become_aliases_…`; `security.test.js` outbound-link question; `dev::service::tests::a_folder_swapped_for_a_junction_between_check_and_read_is_refused`, `a_file_replaced_by_a_hard_link_after_the_check_is_refused_by_its_handle` | Unsigned by decision (D7). Release tags `v*` not yet made (B8) |
 
-## 4. Owner decisions D1–D23 and the general instruction
+## 4. My decisions D1–D23 and the general instruction
 
 | # | Decision (short) | Status | Kind | Evidence | Remaining |
 |---|---|---|---|---|---|
@@ -107,10 +105,10 @@ third-party files up to date, installer data-safety test 40 passed / 0 failed / 
 | D8 | No tray/autostart; closing ends owned processes only | PASS | auto | no tray or autostart code; `lifecycle::shutdown::tests` (3); `child::tests::closing_the_job_kills_its_processes`; check after the self-tests: no `nvidia-smi.exe` left (11) | Real window close: manual |
 | D9 | Versioned backups, chosen destination, consistent, dry run, pre-restore backup, staged, rollback, no credentials | PASS + NOT TESTED (manual) | auto | `data::backup`, `data::restore`, `data::picker`, `data::safety` tests; `backup.test.js › "backup, restore and export never send a path"` | Native picker; a restore through a real restart. No credential store exists, unknown files are left out by the allow-list |
 | D10 | 30-day trash, restore one/all, delete, empty, attachments | PASS | auto | `data::trash` tests, `s3_tests::a_chat_and_its_uploads_move_out_and_back_byte_for_byte`, `s6a_tests::trash_and_restore_keep_every_version_byte_for_byte`; `backup.test.js` trash (2) | Look in a real window |
-| D11 | Smart import: skip identical, append prefix, diverged as copies, preview, no duplicates on repeat | PASS | auto | smart-import tests (above); `import_dry_run_reports_without_writing`; `backup.test.js › "the smart import lists new, identical, appended, copied and damaged"` | **Real LOCAL import is the owner's last step** |
+| D11 | Smart import: skip identical, append prefix, diverged as copies, preview, no duplicates on repeat | PASS | auto | smart-import tests (above); `import_dry_run_reports_without_writing`; `backup.test.js › "the smart import lists new, identical, appended, copied and damaged"` | **Real LOCAL import is my last step** |
 | D12 | LOCAL v1 layer, unknown fields kept, round trip | PASS | auto | `local_v1::tests` (11) incl. byte-for-byte round trips, unknown fields, summaries, versions | The real LOCAL app reading Observatory-written files: NOT TESTED |
 | D13 | Keep data location; central paths; user picks backup/export destinations | PASS + NOT TESTED (manual) | auto | `paths::tests::no_other_module_builds_observatory_paths` (3 tests); export/backup through the Rust-side picker | Native picker |
-| D14 | One bounded local Ollama experiment | PASS | manual, done by the lead with the owner's approval | `09-d14-context-experiment.md` (Ollama 0.40.21, llama3.1:8b, 10 requests) | — |
+| D14 | One bounded local Ollama experiment | PASS | manual, done by the lead with my approval | `09-d14-context-experiment.md` (Ollama 0.40.21, llama3.1:8b, 10 requests) | — |
 | D15 | Manual compaction; originals kept; show context, reply room, summaries, excluded; warn; never discard silently | PASS + NOT TESTED (live) | auto | `chat::context::tests` (8); `s5_tests::a_summary_round_trip_never_touches_the_original_messages`; `context.test.js` (meter, 85 % warning, hold above 100 %, ranges) | Chat templates accepting the summary as a user message (S5 live check) |
 | D16 | ≤ 3 visible retries, backoff, temporary failures only, cancel, manual retry, no duplicate message or tool call | PASS + NOT TESTED (live) + **open question** | auto | retry tests (above); `retry_after_a_failure_resends_the_same_turn_without_a_second_question`; `a_stream_cut_after_content_is_never_retried` (so no tool round is retried automatically) | Manual **Retry** after a reply that failed during a tool round regenerates it, so the model may call tools again (each call re-checked by the engine). See section 6 |
 | D17 | Four profiles, enforced in Rust at execution, explicit scopes, R/W/X separate, session approvals, default deny, no self-raise | PASS + NOT TESTED (manual) | auto | `permissions::tests` incl. `nothing_inside_a_chat_file_tool_output_or_a_skill_can_raise_a_profile`, `new_chats_default_to_chat_only_and_never_get_tools`, `revoking_mid_reply_refuses_the_next_call`; ST lookup through the engine | Only read exists; web profiles are greyed out; no shell tool exists, so nothing claims folder-limited execution. Dialog in a real window |
@@ -119,7 +117,7 @@ third-party files up to date, installer data-safety test 40 passed / 0 failed / 
 | D20 | Local MCP design, approvals per server/tool, no remote | PASS (doc) | doc | `docs/architecture/2026-12-09-d20-mcp-design.md` (read): nothing configured automatically, no remote servers, verified executable and minimal environment, time limits, cancel and clean-up, per-tool approvals through the S2b engine, logging and "What was sent", test plan | A design only: no MCP code exists in 0.1.0 |
 | D21 | Minimal provider trait, Ollama only | PASS | auto | provider tests (F12) | — |
 | D22 | GitHub Actions, SHA-pinned, minimal permissions, synthetic only, matching local commands | PASS | auto | `.github/workflows/ci.yml`: actions pinned by full SHA (checkout, setup-node, cache), `contents: read`; `scripts/check.ps1` is the local match | Ran and passed on GitHub: run 48242732517 on `6214a09` (the lead pushed; agents did not). Earlier failing runs were fixed at the cause: growth checks instead of wall-clock limits in three tests, and stable ordinal sorts in `update-third-party.ps1` |
-| D23 | Sandbox `.wsb` and full checklist for the owner | PASS (kit) / NOT TESTED (run) | doc | `tools/sandbox/` (`.wsb`, `CHECKLIST.md` §0–11, fixtures, `prepare-kit.ps1`, per-step commands); covers fresh install, duplicate launch, upgrade, downgrade, reinstall, silent, damaged data, uninstall kept/removed, junction safety | The owner runs it |
+| D23 | Sandbox `.wsb` and full checklist for me | PASS (kit) / NOT TESTED (run) | doc | `tools/sandbox/` (`.wsb`, `CHECKLIST.md` §0–11, fixtures, `prepare-kit.ps1`, per-step commands); covers fresh install, duplicate launch, upgrade, downgrade, reinstall, silent, damaged data, uninstall kept/removed, junction safety | I run it |
 | G | Amend, don't stack; priorities P0–P5; stages with rollback points and a ledger; no release before the gates pass; keep automated, manual, defects and assumptions apart | PASS (doc) | doc | ledger (9 rows, tags `milestone/rev-*` exist today), this report's sections | Release not declared (section 10) |
 
 The "keep it" items of 00-plan §1 (loopback-only Ollama, permissions in Rust, strict CSP and no
@@ -131,7 +129,7 @@ preview isolation probe, `local_v1::tests`, the third-party check) passed today.
 ## 5. Unresolved defects
 
 **None found in S7b.** Every test passed; no measurement showed a regression that breaks a
-requirement. Items that behave as designed but that the owner may call defects:
+requirement. Items that behave as designed but that I may call defects:
 
 1. **Writing many new chats is about 2× slower than in report 04** (store-level import into an
    empty store: 1,000 chats 3.0 s vs 1.7 s; 20,000 chats 72 s vs 37.5 s) because every file is
@@ -164,7 +162,7 @@ deleted; the out-of-memory reply card has no "See VRAM / Unload" buttons; radio 
 arrow keys; the Usage folder walk has no cap or cancel; connection resets are not retried;
 the Skills page memory display uses the model setting, not the effective context.
 
-## 6. Open questions for the owner (not defects until ruled on)
+## 6. Open questions for me (not defects until ruled on)
 
 1. **D16 and manual Retry.** Automatic retries never repeat a tool call. A *manual* Retry after a
    reply failed mid tool round regenerates the reply, so the model may ask for the same lookups
@@ -222,7 +220,7 @@ setting.
 - **Security tests** ran and passed today: `security_tests`, `permissions::tests`,
   `worker_csp::tests`, `applog::tests`, `dev::` path policy, `security.test.js`,
   `markdown.test.js` adversarial corpus, chat self-test isolation, worker CSP and canary probes.
-- **For the owner**: run `cargo install cargo-audit` (or `cargo-deny`) once online, then
+- **For me**: run `cargo install cargo-audit` (or `cargo-deny`) once online, then
   `cargo audit` in the repo; read GHSA-hq66-cqwq-w95j for pdf.js once (06).
 
 ## 9. Competitor assessment (report 05) status
@@ -249,7 +247,7 @@ Already ahead in 05 and still ahead: "What was sent" (now also per version, with
 permissions and a timeline), the VRAM fit check, the loaded-models view (now near the top of
 the Monitor), loopback-only privacy.
 
-## 10. The owner's manual checklist
+## 10. My manual checklist
 
 Do these in order. Write PASS / FAIL / NOT TESTED for each; nothing from item 2 on has been done
 by any agent.
@@ -292,15 +290,14 @@ by any agent.
 
 ## 11. Release-readiness statement
 
-**Observatory 0.1.0 is ready for owner verification. It is not release-ready.**
+**Observatory 0.1.0 is ready for my verification. It is not release-ready.**
 
 The automated gates have genuinely passed: the full local gate on the release commit `9f455ee`,
 the installer checks, and GitHub Actions (run 48242732517). The 0.1.0 installer, its checksum and
-its release notes exist (B8, D7). The release gates that are the owner's have not been run: the
+its release notes exist (B8, D7). My manual release checks are still pending: the
 Windows Sandbox checklist, the real-window checks, the screen-reader and high-contrast checks and
-the live Ollama check are all NOT TESTED. Per the owner's rule, *"Do not declare Observatory
-release-ready until the required verification gates have genuinely passed"*, the release can be
-declared only after checklist items 2–5 in section 10 pass (item 1, the release build, is done).
+the live Ollama check are all NOT TESTED. I will mark the release ready only after checklist
+items 2–5 in section 10 pass. Item 1, the release build, is done.
 
 ## Gate evidence
 

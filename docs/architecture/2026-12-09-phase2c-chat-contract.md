@@ -208,7 +208,7 @@ is made from the text or, when it is empty, the file names. `chat_edit` takes no
 in LOCAL: the edited message keeps its files and may then have empty text. `chat_delete` removes
 the chat's uploads.
 
-### PDFs (the owner's decision and security conditions: `docs/HANDOFF.md`)
+### PDFs (my decision and security conditions: `docs/HANDOFF.md`)
 
 The page reads a PDF's text before uploading it (`app/ui/js/chat/pdftext.js`) with pdf.js
 6.5.438, vendored in `app/ui/vendor/pdfjs/` (`pdf.min.mjs`, `pdf.worker.min.mjs`, `cmaps/`, the
@@ -254,7 +254,7 @@ error (unchanged since 2c).
 
 ## Phase 2d-5: side chat, HTML preview, Usage (added 2026-12-09)
 
-The import from LOCAL (the owner's earlier app) was **removed in Polish C** (redundant and unused): its commands, report and rules are gone. Do not restore it.
+The import from LOCAL (my earlier app) was **removed in Polish C** (redundant and unused): its commands, report and rules are gone. Do not restore it.
 
 New commands (in `build.rs` and `capabilities/default.json`; errors go through `applog::logged`,
 which logs the command name and the error, never content).
@@ -667,8 +667,8 @@ report's `idle.telemetry_paused` says so.
 ### Self-tests
 
 Both self-tests (plain and chat) now use a temporary data folder, a temporary WebView profile
-and the fake Ollama, and skip the single-instance plugin, so they never touch the owner's data
-and run while the owner's app is open.
+and the fake Ollama, and skip the single-instance plugin, so they never touch my data
+and run while my app is open.
 
 ### UI rules (added)
 
@@ -683,7 +683,7 @@ and run while the owner's app is open.
 
 ## Stage S3: data safety (added 2026-12-09)
 
-Review stage S3 (owner decisions D2, D3, D9–D13 in `docs/review/2026-12-09/decisions.md`). Rust:
+Review stage S3 (my decisions D2, D3, D9–D13 in `docs/review/2026-12-09/decisions.md`). Rust:
 `app/src-tauri/src/data/` (`layout`, `manifest`, `backup`, `restore`, `trash`, `picker`,
 `safety`), store primitives in `crates/observatory-chats` (`ChatStore::with_chat_lock /
 move_out / move_in / ids`, `UploadStore::with_lock / take_for_chat / put_back / has`). New crates: `sha2`
@@ -793,7 +793,7 @@ name, refuses with the reason and the entry stays.
 
 ### Smart import (D11)
 
-The import from LOCAL (the owner's earlier app) was **removed in Polish C** (redundant and unused): its commands, report and rules are gone. Do not restore it. Chats it brought in are ordinary chats, including titles ending "(from
+The import from LOCAL (my earlier app) was **removed in Polish C** (redundant and unused): its commands, report and rules are gone. Do not restore it. Chats it brought in are ordinary chats, including titles ending "(from
 LOCAL)"; their `importedFrom` key is kept like any other unknown key. Old `pre-import`
 automatic backups stay in the backups folder and can still be restored.
 
@@ -812,7 +812,7 @@ Decisions D3, D3a and D17; review 03 R4/F4/R5/R6, 05 rec. 8. Rust in
 `app/src-tauri/src/permissions/` (`model`, `engine`, `rules`, `confirm`, `grant`, `service`,
 `bridge`). The engine is the only authority for tool execution: every tool call is decided in
 Rust when it runs, against the current settings and the chat's current profile. The page shows
-state and sends the owner's choices; it never decides.
+state and sends my choices; it never decides.
 
 ### Model
 
@@ -901,11 +901,11 @@ Saved rules live in the settings key `permissionRules` (at most 100).
   commit point, the permission settings in use just before the restore are written back into
   the restored `settings.json`. Lowering needs no dialog.
 
-### Owner-driven folder actions (F12)
+### Manual folder actions (F12)
 
 `dev_browse`, `dev_attach` and `dev_pdf_bytes` don't check the chat's profile, on purpose: they
-are the owner's "Attach from folders" actions, not model tools. No model output can call them;
-the file goes into the composer as a normal attachment the owner sees and sends. They read only
+are my "Attach from folders" actions, not model tools. No model output can call them;
+the file goes into the composer as a normal attachment I see and send. They read only
 inside the workspace folders, with the same checked, link-refusing reads as the tools.
 
 ### Stream and records (added)
@@ -1295,7 +1295,7 @@ installer URL from `latest.json` and checks its minisign signature against the p
 `tauri.conf.json` (key ID `FED2AEFFE05C5DF1`) before anything is kept.
 
 **When:** a few seconds after start-up, once, only when `updates.mode` is not `off` *and*
-`updates.disclosed` is true (the owner has been shown what a check sends). `download` mode also
+`updates.disclosed` is true (I have been shown what a check sends). `download` mode also
 downloads what it finds; neither mode installs without "Restart and update". Off means no
 request at all (test `off_makes_no_request_at_all`).
 
@@ -1568,7 +1568,7 @@ can be undone. Branch `h2-edits`.
   `change.undone` / `change.undoneSteps`). Refused while a reply is running (page side), when
   everything was already undone, and per step when the file changed since (SHA-256 differs),
   is gone, a later step touched it, or it is outside the workspace folders now. Not decided by
-  the permission engine (it is the owner's own action).
+  the permission engine (it is my action).
 - `permission_set_edit_approval { approval, chatId? }` saves `editApproval`; a looser value
   needs the same confirm as other permission raises (refused through `settings_save`).
 
@@ -1890,7 +1890,7 @@ Discover downloads reuse `models_pull` and `models_pull_cancel`. Discover suppli
 size and `requireDiskCheck: true`, so the core refuses the request before `/api/pull` if
 the size or free space is unavailable or if it cannot leave the existing disk margin. Setup
 keeps its curated suggestions and the option to paste a model name whose size is checked
-when Ollama reports it. When the owner confirms a download, Ollama contacts the selected
+when Ollama reports it. When I confirm a download, Ollama contacts the selected
 registry and its download hosts. Cancelling closes the pull stream. Retrying asks Ollama
 for the same tag and can reuse partial data, subject to Ollama and the free-space check.
 
