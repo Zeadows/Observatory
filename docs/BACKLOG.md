@@ -57,7 +57,7 @@ Engine picks per area (models, images, voice, documents, search, browser) are in
       model fitting on the GPU.
     - "Fit to this PC" could suggest the engine per model.
   - **Low priority: Basalt** (jesdga95/basalt, MIT, about 5.8k stars, since October 2026). A fast engine for
-    mixture-of-experts models, but NVIDIA Blackwell only (RTX 50-series, DGX Spark), so not my card.
+    mixture-of-experts models, but NVIDIA Blackwell only (RTX 50-series, DGX Spark); check the card generation before relying on it.
     Revisit if Blackwell users appear.
 - **Fewer broken tool calls (with H6):** check each tool call against its schema and, when it fails, give the model
   one shown repair try with the exact error. Small models gain the most.
