@@ -12,7 +12,9 @@ use crate::chat::context::{self, Active};
 use crate::chat::request_body;
 use crate::chat::request_record::{self, RequestRecord, Round};
 use crate::dev::tools::{self as dev_tools, js_slice};
-use crate::dev::{code_checks, commands, context as workspace_context, edits, effort::Effort};
+use crate::dev::{
+    code_checks, commands, context as workspace_context, edits, effort::Effort, policy,
+};
 use crate::events::EventKind;
 use crate::permissions::engine::{
     CallFacts, TOOL_TIMEOUT, Verdict, call_scope, evaluate, verdict_json,
@@ -27,6 +29,7 @@ use observatory_ollama::{
     MAX_REPLY_BYTES, OllamaError, SummarySpan, TurnOutcome, TurnStats, overflow_detail,
 };
 use serde_json::{Value, json};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -124,7 +127,7 @@ mod reserve_tests {
             std::slice::from_ref(&def),
             &[],
         ) {
-            Pre::Preflight { args, original } => {
+            Pre::Preflight { args, original, .. } => {
                 assert_eq!(original["args"], json!(["node", "other.mjs"]));
                 assert_eq!(original["seconds"], 40);
                 assert_eq!(args["args"], json!(["other.mjs"]));
@@ -1377,7 +1380,9 @@ impl ChatService {
                     calls_used,
                     max_calls,
                 );
-                let command_folders = if name == commands::NAME {
+                let workspace = if name == commands::NAME
+                    || run.setup.developer && offered.contains(name) && path_target(name).is_some()
+                {
                     self.workspace_now(&run.chat_id)
                 } else {
                     Vec::new()
@@ -1385,14 +1390,18 @@ impl ChatService {
                 let pre = run
                     .setup
                     .developer
-                    .then(|| checks.pre(name, raw, &offered, &offered_defs, &command_folders));
+                    .then(|| checks.pre(name, raw, &offered, &offered_defs, &workspace));
                 // A checked call runs with its arguments as checked ("40" read as 40).
-                // A preflight fix runs the corrected command and shows what the model sent
-                // (as checked, so a type-only change like "40" to 40 is not a correction).
+                // A preflight fix runs the corrected arguments and keeps the model's original.
                 let (args, original): (&Value, &Value) = match &pre {
                     Some(Pre::Normal(a)) => (a, a),
-                    Some(Pre::Preflight { args, original }) => (args, original),
+                    Some(Pre::Preflight { args, original, .. }) => (args, original),
+                    Some(Pre::Repeat { args, .. }) => (args, args),
                     _ => (&original, &original),
+                };
+                let correction = match &pre {
+                    Some(Pre::Preflight { path, .. } | Pre::Repeat { path, .. }) => path.as_ref(),
+                    _ => None,
                 };
                 if name == LOAD_SKILL {
                     // Decided by the engine too (a skill is text: allowed when offered).
@@ -1483,6 +1492,20 @@ impl ChatService {
                         &[],
                     )
                 };
+                if let Some(correction) = correction {
+                    correction.keep_scope(&mut verdict);
+                }
+                if let Some(Pre::RefusedPath(reason)) = &pre
+                    && (verdict.decision != Decision::Deny || verdict.rule == "outsideWorkspace")
+                {
+                    verdict.decision = Decision::Deny;
+                    verdict.rule = "outsideWorkspace";
+                    verdict.reason = reason.clone();
+                }
+                if verdict.rule == "outsideWorkspace" && path_target(name).is_some() {
+                    verdict.reason.push(' ');
+                    verdict.reason.push_str(policy::WORKSPACE_ROOT_HINT);
+                }
                 if !run.setup.developer {
                     // No file tools were offered in this reply: chat mode never runs a file tool,
                     // whatever the model asks for (and the model is not answered).
@@ -1516,7 +1539,7 @@ impl ChatService {
                         } else {
                             max_commands > 1
                                 && requested_test.as_ref().is_some_and(|requested| {
-                                    command_folders.iter().any(|root| {
+                                    workspace.iter().any(|root| {
                                         agent::test_command(root, Some(requested)).is_some_and(
                                             |test| !agent::ran_requested_test(&lookups, &test),
                                         )
@@ -1534,7 +1557,7 @@ impl ChatService {
                         verdict.decision = Decision::Deny;
                         verdict.rule = "finalCheckReserve";
                         verdict.reason = note.clone();
-                        checks.seen.remove(&toolcheck::call_key(name, args));
+                        checks.seen.remove(&lookup_call_key(&workspace, name, args));
                         note
                     } else if name == commands::NAME {
                         toolcheck::budget_closed_text("commands", max_commands)
@@ -1570,7 +1593,9 @@ impl ChatService {
                 // refusal is what the model must hear).
                 let fix = match &pre {
                     Some(Pre::Correct { kind, text }) => Some((false, *kind, text.clone())),
-                    Some(Pre::Repeat(text)) => Some((true, "repeat", text.clone())),
+                    Some(Pre::Repeat { .. }) => {
+                        Some((true, "repeat", toolcheck::repeat_text(name)))
+                    }
                     _ => None,
                 };
                 if let Some((repeat, kind, text)) = fix
@@ -1580,7 +1605,10 @@ impl ChatService {
                             && !repeat
                             && verdict.rule == "outsideWorkspace"))
                 {
-                    let text = toolcheck::bounded(text);
+                    let text = toolcheck::bounded(match correction {
+                        Some(correction) => correction.annotate(name, false, text),
+                        None => text,
+                    });
                     let not_run = Verdict {
                         decision: Decision::Deny,
                         rule: if repeat { "repeat" } else { "invalidCall" },
@@ -1678,7 +1706,7 @@ impl ChatService {
                     let outcome = self.change_call(
                         &run,
                         name,
-                        args,
+                        (args, correction),
                         true,
                         verdict,
                         (changes_used, max_changes),
@@ -1806,9 +1834,12 @@ impl ChatService {
                     };
                     let chat_id = run.chat_id.clone();
                     let still_allowed = || {
-                        self.decide(&chat_id, name, args, true, 0, usize::MAX, false, &[])
-                            .decision
-                            != Decision::Deny
+                        let mut fresh =
+                            self.decide(&chat_id, name, args, true, 0, usize::MAX, false, &[]);
+                        if let Some(correction) = correction {
+                            correction.keep_scope(&mut fresh);
+                        }
+                        fresh.decision != Decision::Deny
                     };
                     match self.ask_lookup(
                         &run.chat_id,
@@ -1824,7 +1855,7 @@ impl ChatService {
                         Ok(given) => {
                             answer = Some(given.id());
                             // Decided again after the wait: a revocation meanwhile still wins.
-                            let again = self.decide(
+                            let mut again = self.decide(
                                 &run.chat_id,
                                 name,
                                 args,
@@ -1834,6 +1865,9 @@ impl ChatService {
                                 false,
                                 &[],
                             );
+                            if let Some(correction) = correction {
+                                correction.keep_scope(&mut again);
+                            }
                             verdict = if again.decision == Decision::Deny {
                                 again
                             } else {
@@ -1867,16 +1901,23 @@ impl ChatService {
                 let output = if let Some(refusal) = asked_refusal {
                     // "Ask before each lookup": not allowed, no answer in time, or stopped.
                     let mut lookup = ask::refused_lookup(&id, name, args, &refusal);
+                    let output = if let Some(correction) = correction {
+                        let output = correction.annotate(name, false, refusal.output.to_owned());
+                        lookup.insert("output", output.as_str());
+                        output
+                    } else {
+                        refusal.output.to_owned()
+                    };
                     lookup.insert("permission", JsonValue::from(verdict_json(&verdict, &[])));
                     sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
                     round.results.push(request_record::result_value(
                         name,
                         ("lookupId", &id),
                         "refused",
-                        refusal.output,
+                        &output,
                     ));
                     lookups.push(JsonValue::Object(lookup));
-                    refusal.output.to_owned()
+                    output
                 } else if matches!(verdict.rule, "notOffered" | "limit") {
                     // Over the limit, or not offered in this request: never run.
                     let text = format!(
@@ -1946,6 +1987,11 @@ impl ChatService {
                             TOOL_TIMEOUT.as_secs()
                         );
                     }
+                    let ok = result.get("ok").and_then(JsonValue::as_bool) == Some(true);
+                    let full_read = name == "read_file" && ok && context::is_full_read(&output);
+                    if let Some(correction) = correction {
+                        output = correction.annotate(name, ok && !timed_out, output);
+                    }
                     let mut lookup = JsonObject::new();
                     lookup.insert("id", id.as_str());
                     for (k, v) in result.iter() {
@@ -1958,7 +2004,6 @@ impl ChatService {
                     lookup.insert("status", "done");
                     lookup.insert("permission", JsonValue::from(verdict_json(&verdict, &[])));
                     sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
-                    let ok = result.get("ok").and_then(JsonValue::as_bool) == Some(true);
                     if is_known
                         && name == "read_file"
                         && ok
@@ -1966,7 +2011,7 @@ impl ChatService {
                         && let Some(path) = result.get("path").and_then(JsonValue::as_str)
                     {
                         replay.remember(path, extra.len(), extra.len(), None);
-                        if context::is_full_read(&output) {
+                        if full_read {
                             replay.full_copy(path, extra.len());
                         }
                     }
@@ -3016,13 +3061,86 @@ pub(crate) fn limit_tool_calls(
 pub(super) enum Pre {
     /// Decided and run as usual, with these (checked) arguments.
     Normal(Value),
-    /// A command whose known argv slip was fixed before approval. Runs as `args`, which the
-    /// person and the model see next to the `original` as checked.
-    Preflight { args: Value, original: Value },
+    /// A command or path corrected before approval.
+    Preflight {
+        args: Value,
+        original: Value,
+        path: Option<PathCorrection>,
+    },
+    /// A redundant workspace prefix had no safe interpretation.
+    RefusedPath(String),
     /// Not run: a correction goes back instead (`kind` is the format-error kind).
     Correct { kind: &'static str, text: String },
     /// Not run: the same call was already made in this reply.
-    Repeat(String),
+    Repeat {
+        args: Value,
+        path: Option<PathCorrection>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PathCorrection {
+    original: String,
+    root: String,
+}
+
+impl PathCorrection {
+    pub(super) fn keep_scope(&self, verdict: &mut Verdict) {
+        if verdict.decision != Decision::Deny
+            && !matches!(verdict.scope.as_slice(), [root] if policy::same_folder_text(root, &self.root))
+        {
+            verdict.decision = Decision::Deny;
+            verdict.rule = "workspaceChanged";
+            verdict.reason = "The workspace folder for the corrected path changed.".into();
+        }
+    }
+
+    pub(super) fn annotate(&self, name: &str, ok: bool, output: String) -> String {
+        let root = Path::new(&self.root)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        let mut parts = Path::new(&self.original).components();
+        parts.next();
+        let relative = parts.as_path().to_string_lossy();
+        let relative = if relative.is_empty() { "." } else { &relative };
+        let verb = match (name, ok) {
+            ("read_file", true) => "read",
+            ("list_folder", true) => "listed",
+            ("search_text" | "find_files", true) => "searched",
+            ("write_file", true) => "written",
+            ("edit_file", true) => "edited",
+            _ => "resolved",
+        };
+        format!(
+            "Note: `{}` was {verb} as `{relative}`. The workspace root is `{root}`, and paths are relative to it.\n{output}",
+            self.original,
+        )
+    }
+}
+
+fn path_target(name: &str) -> Option<policy::PathTarget> {
+    use policy::PathTarget;
+    match name {
+        "read_file" => Some(PathTarget::File),
+        "list_folder" | "search_text" | "find_files" => Some(PathTarget::Folder),
+        "edit_file" => Some(PathTarget::Edit),
+        "write_file" => Some(PathTarget::Write),
+        _ => None,
+    }
+}
+
+fn lookup_call_key(workspace: &[String], name: &str, args: &Value) -> String {
+    if dev_tools::TOOL_NAMES.contains(&name)
+        && let Some(path) = args["path"].as_str().filter(|p| !p.trim().is_empty())
+        && (path.trim() != "." || workspace.len() == 1 || name == "list_folder")
+        && let Ok(place) = policy::resolve_allowed(workspace, path)
+    {
+        let mut args = args.clone();
+        args["path"] = json!(policy::key(&place.abs));
+        return toolcheck::call_key(name, &args);
+    }
+    toolcheck::call_key(name, args)
 }
 
 /// One reply's call checks: the corrections sent, the calls made so far (to spot repeats),
@@ -3064,7 +3182,7 @@ impl CallChecks {
         raw: &Value,
         offered: &[String],
         defs: &[Value],
-        command_folders: &[String],
+        workspace: &[String],
     ) -> Pre {
         let is_developer_tool = |name: &str| {
             dev_tools::TOOL_NAMES.contains(&name)
@@ -3100,20 +3218,37 @@ impl CallChecks {
                 Pre::Correct { kind, text }
             }
             Check::Run(args) => {
-                let (args, original) = if name == commands::NAME {
-                    let corrected = commands::preflight(command_folders, args.clone());
-                    (corrected, Some(args))
-                } else {
-                    (args, None)
-                };
-                if self.seen.insert(toolcheck::call_key(name, &args)) {
-                    match original.filter(|original| *original != args) {
-                        Some(original) => Pre::Preflight { args, original },
-                        None => Pre::Normal(args),
+                let original = args;
+                let mut args = original.clone();
+                let mut path = None;
+                if name == commands::NAME {
+                    args = commands::preflight(workspace, args);
+                } else if let (Some(target), Some(requested)) =
+                    (path_target(name), original["path"].as_str())
+                {
+                    match policy::redundant_root(workspace, requested, target) {
+                        Ok(Some(place)) => {
+                            args["path"] = json!(place.abs);
+                            path = Some(PathCorrection {
+                                original: requested.to_owned(),
+                                root: place.root.to_string_lossy().into_owned(),
+                            });
+                        }
+                        Ok(None) => {}
+                        Err(refused) => return Pre::RefusedPath(refused.0),
+                    }
+                }
+                if !self.seen.insert(lookup_call_key(workspace, name, &args)) {
+                    self.repeats += 1;
+                    Pre::Repeat { args, path }
+                } else if args != original {
+                    Pre::Preflight {
+                        args,
+                        original,
+                        path,
                     }
                 } else {
-                    self.repeats += 1;
-                    Pre::Repeat(toolcheck::repeat_text(name))
+                    Pre::Normal(args)
                 }
             }
         }

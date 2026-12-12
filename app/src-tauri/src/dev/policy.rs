@@ -584,6 +584,7 @@ pub fn resolve_allowed(folders: &[String], requested: &str) -> Result<Allowed, R
             .map(|f| norm(&Path::new(f).join(req)))
             .collect()
     };
+    let single_candidate = candidates.len() == 1;
     let mut found: Option<Allowed> = None;
     let mut first: Option<Allowed> = None;
     for c in candidates {
@@ -594,7 +595,8 @@ pub fn resolve_allowed(folders: &[String], requested: &str) -> Result<Allowed, R
             abs: c.clone(),
             root: PathBuf::from(r),
         };
-        if fs::symlink_metadata(&c).is_ok() {
+        // With a single candidate, let the component walk check it before probing the leaf.
+        if single_candidate || fs::symlink_metadata(&c).is_ok() {
             found = Some(pick);
             break;
         }
@@ -853,6 +855,94 @@ pub enum Place {
     New(NewPlace),
 }
 
+pub(crate) const WORKSPACE_ROOT_HINT: &str =
+    "`.` names the workspace root. Use a path relative to it.";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathTarget {
+    Folder,
+    File,
+    Edit,
+    Write,
+}
+
+/// Strip one redundant workspace name only when the original is missing in every root.
+/// Return an absolute path so the normal resolver cannot pick a different workspace.
+pub(crate) fn redundant_root(
+    folders: &[String],
+    requested: &str,
+    target: PathTarget,
+) -> Result<Option<Allowed>, Refused> {
+    let mut parts = Path::new(requested).components();
+    let Some(Component::Normal(first)) = parts.next() else {
+        return Ok(None);
+    };
+    let tail = parts.as_path();
+    if !tail.components().all(|p| matches!(p, Component::Normal(_))) {
+        return Ok(None);
+    }
+    let mut matching = folders
+        .iter()
+        .filter(|root| Path::new(root).file_name() == Some(first));
+    let Some(root) = matching.next() else {
+        return Ok(None);
+    };
+    for folder in folders {
+        let only = std::slice::from_ref(folder);
+        let Ok(Place::New(original)) = resolve_place(only, requested) else {
+            return Ok(None);
+        };
+        let missing = original.base.join(&original.missing[0]);
+        if !matches!(fs::symlink_metadata(missing), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            || matches!(target, PathTarget::Edit | PathTarget::Write) && original.missing.len() == 1
+        {
+            return Ok(None);
+        }
+    }
+    if matching.next().is_some() {
+        return Err(Refused::new(
+            "Refused: more than one workspace folder matches that leading name.",
+        ));
+    }
+
+    let candidate = Path::new(root).join(tail);
+    let Some(text) = candidate.to_str() else {
+        return Ok(None);
+    };
+    let mut folder = target == PathTarget::Folder;
+    let (place, open_at) = match resolve_allowed(folders, text) {
+        Ok(place) => (place.clone(), place),
+        Err(e) if !e.0.starts_with("Not found:") => return Err(e),
+        Err(_) if target != PathTarget::Write => return Ok(None),
+        Err(_) => match resolve_place(folders, text)? {
+            Place::New(new) if new.missing.len() == 1 => {
+                folder = true;
+                (
+                    Allowed {
+                        abs: new.abs,
+                        root: new.root.clone(),
+                    },
+                    Allowed {
+                        abs: new.base,
+                        root: new.root,
+                    },
+                )
+            }
+            _ => return Ok(None),
+        },
+    };
+    if key(&place.root) != key(Path::new(root)) {
+        return Err(Refused::new(
+            "Refused: the corrected path belongs to a different workspace folder.",
+        ));
+    }
+    match open_allowed(&open_at) {
+        Ok(opened) if opened.dir == folder => Ok(Some(place)),
+        Ok(_) | Err(OpenFail::Io(_)) => Ok(None),
+        Err(OpenFail::Refused(e)) => Err(e),
+    }
+}
+
 /// H2: [`resolve_allowed`] for a path that may not exist yet. The same text rules apply (no
 /// network, device or stream names, no 8.3 short names, inside one allowed folder); every
 /// folder that exists on the way is checked as a read would check it, and every missing name
@@ -894,12 +984,14 @@ pub fn resolve_place(folders: &[String], requested: &str) -> Result<Place, Refus
                 .map(|r| (c, PathBuf::from(r)))
         })
         .collect();
-    let Some((abs, root)) = inside
-        .iter()
-        .find(|(c, _)| c.parent().is_some_and(|p| fs::symlink_metadata(p).is_ok()))
-        .or(inside.first())
-        .cloned()
-    else {
+    let preferred = if inside.len() > 1 {
+        inside
+            .iter()
+            .find(|(c, _)| c.parent().is_some_and(|p| fs::symlink_metadata(p).is_ok()))
+    } else {
+        None
+    };
+    let Some((abs, root)) = preferred.or(inside.first()).cloned() else {
         return Err(Refused::new(format!(
             "Refused: {requested} is outside the allowed folders."
         )));

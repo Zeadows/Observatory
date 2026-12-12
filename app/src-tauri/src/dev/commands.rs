@@ -13,7 +13,7 @@ use observatory_chats::{JsonValue, Settings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::ffi::{OsStr, OsString};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 pub const NAME: &str = "run_command";
 pub const RULES: &str = "commandRules";
@@ -265,47 +265,17 @@ pub fn preflight(folders: &[String], args: Value) -> Value {
         argv = cargo;
     }
     let argv = json!(argv);
-    let cwd = args["cwd"]
-        .as_str()
-        .and_then(|cwd| redundant_root(folders, cwd));
+    let cwd = args["cwd"].as_str().and_then(|cwd| {
+        policy::redundant_root(folders, cwd, policy::PathTarget::Folder)
+            .ok()
+            .flatten()
+    });
     let mut args = args;
     args["args"] = argv;
     if let Some(cwd) = cwd {
-        args["cwd"] = json!(cwd);
+        args["cwd"] = json!(cwd.abs);
     }
     args
-}
-
-fn redundant_root(folders: &[String], cwd: &str) -> Option<PathBuf> {
-    let path = Path::new(cwd);
-    let mut parts = path.components();
-    let Component::Normal(first) = parts.next()? else {
-        return None;
-    };
-    let tail = parts.as_path();
-    if !parts.all(|part| matches!(part, Component::Normal(_))) {
-        return None;
-    }
-    // A real path, inaccessible path or policy refusal must never select another folder.
-    if !folders.iter().all(|root| {
-        let in_root = std::slice::from_ref(root);
-        matches!(std::fs::symlink_metadata(Path::new(root).join(path)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-            && policy::resolve_allowed(in_root, cwd).is_err_and(|e| e.0.starts_with("Not found:"))
-            && matches!(policy::resolve_place(in_root, cwd), Ok(policy::Place::New(_)))
-    }) {
-        return None;
-    }
-    let mut matching = folders
-        .iter()
-        .filter(|root| Path::new(root).file_name() == Some(first));
-    let root = matching.next()?;
-    if matching.next().is_some() {
-        return None;
-    }
-    let corrected = Path::new(root).join(tail);
-    let place = policy::resolve_allowed(folders, corrected.to_str()?).ok()?;
-    (policy::key(&place.root) == policy::key(Path::new(root)) && checked_folder(&place).is_ok())
-        .then_some(place.abs)
 }
 
 pub fn working_folder(folders: &[String], args: &Value) -> Result<Allowed, String> {
