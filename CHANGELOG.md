@@ -14,6 +14,9 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   alongside its calls.
 - Bench results include the Ollama settings visible to the bench, the run's stop reason,
   the full last model response and changes to protected tests.
+- Measured with two repetitions: agent 7/8 both times (baseline 5/8), coding 12 and 11 of 30
+  (baseline 10). No run was marked verified while failing, and 86% of prompt tokens came from
+  Ollama's cache. Report: `docs/bench/2026-12-12-after-5e-batch1.md`.
 
 - Prepared the stage 5d harness check with native cache and first-token capture, task-level
   reliability, a verified 30-exercise Polyglot sample, run manifests and interleaved
