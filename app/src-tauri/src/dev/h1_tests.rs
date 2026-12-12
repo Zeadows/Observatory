@@ -725,6 +725,68 @@ fn fast_code_checks_follow_effort_and_require_manual_approval() {
 }
 
 #[test]
+fn a_whole_rewrite_gets_one_note_and_the_identical_retry_can_apply() {
+    let p = project();
+    let path = "README.md";
+    let first = (
+        "write_file",
+        json!({"path": path, "content": "First revision\n"}),
+    );
+    let retry = (
+        "write_file",
+        json!({"path": path, "content": "Second revision\n"}),
+    );
+    let fake = scripted_model(vec![first, retry.clone(), retry], TOOL_CAPS);
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    svc.settings_store()
+        .update(|settings| {
+            settings.set(
+                crate::dev::code_checks::KEY,
+                JsonValue::from(json!({"mode": "off"})),
+            )
+        })
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let start = svc
+        .send(
+            None,
+            "Update the README.",
+            "qwen3:8b",
+            Box::new(move |event| {
+                let _ = tx.send(event);
+            }),
+        )
+        .unwrap();
+    let chat = start["chat"]["id"].as_str().unwrap();
+    let mut approvals = Vec::new();
+    let saved = loop {
+        let event = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        if event["type"] == "saved" {
+            break event;
+        }
+        let lookup = &event["lookup"];
+        if lookup["status"] == "asking" {
+            let write = lookup["tool"] == "write_file";
+            if write {
+                approvals.push(fake.chat_bodies().len());
+            }
+            assert_eq!(
+                svc.answer_lookup(chat, lookup["id"].as_str().unwrap(), write),
+                Ok(true)
+            );
+        }
+    };
+    assert_eq!(approvals, [1, 3]);
+    let bodies = fake.chat_bodies();
+    assert!(content(&bodies[2]).contains("without testing"));
+    assert!(content(&bodies[3]).contains("Replaced the whole"));
+    assert_eq!(saved["message"]["request"]["tools"]["changesUsed"], 2);
+    assert_eq!(saved["message"]["request"]["tools"]["repeats"], 0);
+}
+
+#[test]
 fn a_tool_we_lack_gets_one_plain_correction_and_the_model_may_look_again() {
     let p = project();
     let fake = scripted_model(

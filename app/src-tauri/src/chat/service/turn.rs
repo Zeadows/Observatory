@@ -34,6 +34,39 @@ const FINAL_ANSWER: &str = "No steps left: give your final answer now.";
 const FINAL_CHECK_STEPS: usize = 3;
 const FINAL_CHECK_COMMANDS: usize = 2;
 
+#[derive(Default)]
+struct WholeRewrites {
+    since_check: std::collections::HashSet<String>,
+    warned: std::collections::HashSet<String>,
+}
+
+impl WholeRewrites {
+    fn applied(&mut self, path: String) {
+        self.since_check.insert(path);
+    }
+
+    fn hold(&mut self, path: &str) -> bool {
+        self.since_check.contains(path) && self.warned.insert(path.to_owned())
+    }
+
+    fn checked(&mut self) {
+        self.since_check.clear();
+    }
+
+    fn scheduled_checks(&mut self, steps: &[JsonValue]) {
+        if steps.iter().any(|step| {
+            step.as_object()
+                .and_then(|step| step.get("command"))
+                .and_then(JsonValue::as_object)
+                .and_then(|command| command.get("launched"))
+                .and_then(JsonValue::as_bool)
+                == Some(true)
+        }) {
+            self.checked();
+        }
+    }
+}
+
 #[cfg(test)]
 mod reserve_tests {
     use super::*;
@@ -586,6 +619,7 @@ impl ChatService {
         let mut reads_open = true;
         let mut commands_open = true;
         let mut reserve_revision = 0;
+        let mut whole_rewrites = WholeRewrites::default();
         let mut last_change = 0;
         let mut changed_projects = std::collections::BTreeSet::<String>::new();
         let mut verification = Vec::new();
@@ -985,6 +1019,7 @@ impl ChatService {
             {
                 sink(json!({"type": "agent_phase", "phase": "verify"}));
                 let mut evidence = Vec::new();
+                let check_start = lookups.len();
                 let pending =
                     pending_final_tests(&lookups, &changed_projects, requested_test.as_ref())
                         .is_some()
@@ -1068,6 +1103,7 @@ impl ChatService {
                     }
                     checked_revision = last_change;
                 }
+                whole_rewrites.scheduled_checks(&lookups[check_start..]);
                 if cancel.is_cancelled() {
                     run.record.rounds.push(round);
                     stopped = true;
@@ -1190,19 +1226,6 @@ impl ChatService {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            let command_folders = self.workspace_now(&run.chat_id);
-            let prechecks: Vec<Option<Pre>> = calls
-                .iter()
-                .map(|(name, raw)| {
-                    run.setup
-                        .developer
-                        .then(|| checks.pre(name, raw, &offered, &offered_defs, &command_folders))
-                })
-                .collect();
-            let calls: Vec<(String, Value)> = calls
-                .into_iter()
-                .map(|(name, args)| (name, parse_arguments(args)))
-                .collect();
             // Corrections for tools that don't exist go back as one note after this round's
             // tool results (a tool message may only name a tool that exists).
             let mut notes: Vec<String> = Vec::new();
@@ -1216,14 +1239,14 @@ impl ChatService {
                 extra.push(json!({
                     "role": "assistant",
                     "content": round_text,
-                    "tool_calls": known.iter().map(|(name, args)| json!({ "function": { "name": name, "arguments": args } })).collect::<Vec<_>>(),
+                    "tool_calls": known.iter().map(|(name, args)| json!({ "function": { "name": name, "arguments": parse_arguments(args.clone()) } })).collect::<Vec<_>>(),
                 }));
             }
             let known_count = known.len();
             let skill_offered = offered.iter().any(|n| n == LOAD_SKILL);
             let changes_were_open = changes_used < max_changes;
-            for (index, (name, args)) in calls.iter().enumerate() {
-                let original = args;
+            for (index, (name, raw)) in calls.iter().enumerate() {
+                let original = parse_arguments(raw.clone());
                 if !energy.wait(&self.game, &cancel, &mut sink) {
                     stopped = true;
                     break;
@@ -1234,11 +1257,19 @@ impl ChatService {
                     calls_used,
                     max_calls,
                 );
-                let pre = prechecks.get(index).cloned().flatten();
+                let command_folders = if name == commands::NAME {
+                    self.workspace_now(&run.chat_id)
+                } else {
+                    Vec::new()
+                };
+                let pre = run
+                    .setup
+                    .developer
+                    .then(|| checks.pre(name, raw, &offered, &offered_defs, &command_folders));
                 // A checked call runs with its arguments as checked ("40" read as 40).
                 let args: &Value = match &pre {
                     Some(Pre::Normal(a)) => a,
-                    _ => args,
+                    _ => &original,
                 };
                 if name == LOAD_SKILL {
                     // Decided by the engine too (a skill is text: allowed when offered).
@@ -1471,7 +1502,7 @@ impl ChatService {
                     let source = agent::source(name, args, &lookups);
                     let mut outcome = self.command_call(
                         &run.chat_id,
-                        (args, original),
+                        (args, &original),
                         (commands_used, max_commands),
                         &command_limits,
                         run.setup.permission_mode == crate::permissions::mode::Mode::Plan,
@@ -1492,6 +1523,9 @@ impl ChatService {
                     );
                     if outcome.launched {
                         checks.forget_file_calls();
+                        if agent::is_test(args) || agent::is_check(args) {
+                            whole_rewrites.checked();
+                        }
                     }
                     if let Some(source) = source {
                         if let JsonValue::Object(step) = &mut outcome.lookup {
@@ -1514,6 +1548,7 @@ impl ChatService {
                 if is_change && run.setup.edits && offered.contains(name) {
                     // H2: a change: decided, planned, asked about, made with its checkpoint.
                     let source = agent::source(name, args, &lookups);
+                    let mut whole_path = None;
                     let outcome = self.change_call(
                         &run,
                         name,
@@ -1522,10 +1557,26 @@ impl ChatService {
                         verdict,
                         (changes_used, max_changes),
                         &mut task_folders,
-                        |plan| (in_reserve && plan.whole_file).then(|| (
-                            "finalCheckReserve",
-                            "The remaining steps are for tests and focused repairs. Run the tests or use a smaller edit.".into(),
-                        )),
+                        |plan| {
+                            if !plan.whole_file {
+                                return None;
+                            }
+                            if in_reserve {
+                                return Some((
+                                    "finalCheckReserve",
+                                    "The remaining steps are for tests and focused repairs. Run the tests or use a smaller edit.".into(),
+                                ));
+                            }
+                            let key = crate::dev::policy::key(std::path::Path::new(&plan.path));
+                            if whole_rewrites.hold(&key) {
+                                return Some((
+                                    "wholeFileRewrite",
+                                    format!("You already rewrote {} without testing. Run the tests or make a focused edit. Repeat this call if the full replacement is needed.", plan.path),
+                                ));
+                            }
+                            whole_path = Some(key);
+                            None
+                        },
                         &cancel,
                         &mut sink,
                     );
@@ -1566,6 +1617,9 @@ impl ChatService {
                         false,
                     );
                     if outcome.changed {
+                        if let Some(path) = whole_path {
+                            whole_rewrites.applied(path);
+                        }
                         let paths = ["path", "to"]
                             .into_iter()
                             .filter_map(|key| outcome.result["change"][key].as_str())
@@ -1804,6 +1858,7 @@ impl ChatService {
             {
                 sink(json!({"type": "agent_phase", "phase": "verify"}));
                 let mut evidence = Vec::new();
+                let check_start = lookups.len();
                 self.run_fast_checks(
                     &run,
                     &code_check,
@@ -1822,6 +1877,7 @@ impl ChatService {
                     &cancel,
                     &mut sink,
                 );
+                whole_rewrites.scheduled_checks(&lookups[check_start..]);
                 if !evidence.is_empty() {
                     extra.push(json!({"role": "user", "content": format!(
                         "[Observatory] Fast checks after this edit batch. Fix diagnostics related to your changes and report anything unresolved. {}",
