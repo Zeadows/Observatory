@@ -38,8 +38,10 @@ success-claim counts. Polish D merged 2026-12-12, and its 5e findings are in the
 after the last edit. Tool definitions stay stable when budgets close, and the next request
 keeps up to 1,500 characters of the model's visible text alongside its calls. The bench
 saves its four named Ollama environment settings, the host stop reason, the complete last
-captured reply and protected-test edits. The scoring rules are unchanged. The model
-benchmark has yet to be rerun.
+captured reply and protected-test edits. The scoring rules are unchanged. Rerun on 2026-12-12 with two repetitions
+(`docs/bench/2026-12-12-after-5e-batch1.md`): agent 7/8 in both (baseline 5/8), coding 12 and 11 of 30
+(baseline 10), no run marked verified while failing, cache reuse 86%. 27 of 40 failures ran out of steps.
+**Next: 5e batch 2** (step use, and the six token-limit cut-offs).
 
 ## Done (audit stages 0–3)
 
