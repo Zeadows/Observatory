@@ -48,6 +48,10 @@ Measured the same day (`docs/bench/2026-12-12-after-5e-batch2.md`): no context c
 gain (34 of 76 attempts against 37, within noise); running out of steps is still the main failure.
 **Next:** measure the step budget as a variable, correct `repo/` prefixes in lookups, and run a stronger model.
 
+**In flight (2026-12-13):**
+- Experiments run from `private-notes/checklists/harness-experiments-2026-12-13.ps1`. `after-5e2-high` (9B, High effort) is finished, but its timings are skewed by builds that ran at the same time. `after-5e2-qwen4` is partway through. The bench resumes: rerun the script and it skips finished keys. Then compare both against `after-5e2` with `bench/compare.py` and write the report.
+- Two branches are reviewed and waiting to merge after the runs: `t3/lookup-path-correction` (5cbc914) and `t3/everyday-bench-suite` (3d41983, the "everyday tasks" suite). After merging, run the full gate, then do a first everyday run with `--suite everyday --repeat 2`.
+
 ## Done (audit stages 0–3)
 
 | Stage | Commit subject | Fixes |
