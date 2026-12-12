@@ -1,6 +1,6 @@
 # D14: what the installed Ollama does when a prompt overflows the context
 
-Date: 2026-12-09. Owner-approved, bounded, local only (127.0.0.1:11434). Synthetic text only. This tests finding F1 and recommendation R1.1 in `03-providers-agents-security.md`.
+Date: 2026-12-09. Approved, bounded, local only (127.0.0.1:11434). Synthetic text only. This tests finding F1 and recommendation R1.1 in `03-providers-agents-security.md`.
 
 ## Short answer
 

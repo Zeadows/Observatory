@@ -3,7 +3,7 @@
 This is a reference, not a commitment. Every stage re-checks its pick when it starts, because
 projects change.
 
-The rules come from VISION principles 4 and 11 and the owner's decision to integrate rather
+The rules come from VISION principles 4 and 11 and my decision to integrate rather
 than rebuild:
 - a light default
 - stronger engines as options

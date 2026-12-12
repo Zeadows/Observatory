@@ -81,7 +81,7 @@ incomplete, and I cannot rule out an advisory I did not see. Run `cargo audit` (
 CVE-2024-4367 class) and GHSA-hq66-cqwq-w95j (2026-07-28, "arbitrary JavaScript execution upon
 opening a malicious PDF"). HANDOFF says 6.5.438 is past both, citing CVE-2026-16633 fixed in
 6.2.108. I did not confirm that mapping from the advisory text (the page showed no version
-ranges), so the owner should read GHSA-hq66-cqwq-w95j once. Mitigations in the code (text only,
+ranges), so I should read GHSA-hq66-cqwq-w95j once. Mitigations in the code (text only,
 `isEvalSupported: false`, worker with no IPC access, no `unsafe-eval`) reduce the exposure whatever
 the version.
 
@@ -171,17 +171,17 @@ that cover its sampler live in the root egui crate (see Finding 3).
 | 2 | Medium | **Licence texts are not shipped, and the notices promise they are.** The installer carries only the list. MPL-2.0 text (5 crates), the BSD, Unicode and Zlib texts and the per-crate copyright lines are missing. Also no pdf.js `LICENSE` as a readable install file. Fix before the first distribution. |
 | 3 | Medium | **Core telemetry tests live in the egui crate being removed.** About 30 tests cover `observatory-core`'s sampler, readings and history. Removing the root crate silently deletes them, which the retirement plan itself warns about (its Stage 2 fixes this). The freeze means this is a real risk if anyone skips the order. |
 | 4 | Medium | **The command lists can drift.** A command lives in three places (`generate_handler!`, `COMMANDS` in `build.rs`, `capabilities/default.json`). Today all 51 agree (I checked), but no test enforces it. A missing entry fails at runtime, in the webview, not at build or test time. |
-| 5 | Medium | **Errors are plain `String` across the app crate** (about 150 `Result<_, String>` lines). Tests compare exact text. `bridge_util.rs` is the single crossing point, so it is the right place to start, but a typed error enum would touch every service. The owner already deferred this; it stays a maintainability debt. Typed errors exist only inside `observatory-chats` (`ChatError`), `observatory-ollama` (`ErrorKind`) and two private enums. |
+| 5 | Medium | **Errors are plain `String` across the app crate** (about 150 `Result<_, String>` lines). Tests compare exact text. `bridge_util.rs` is the single crossing point, so it is the right place to start, but a typed error enum would touch every service. I deferred this. It stays a maintainability debt. Typed errors exist only inside `observatory-chats` (`ChatError`), `observatory-ollama` (`ErrorKind`) and two private enums. |
 | 6 | Medium | **Several modules are over 600 lines (non-test):** `pages/settings.js` 758, `skills/store.rs` 749, `skills/session.rs` 723, `data/import.rs` 705, `dev/tools.rs` 702, `chat/service/turn.rs` 662, `dev/policy.rs` 613; `observatory-chats/uploads.rs` 597 is close. None is a tangle (each has one purpose) but `turn.rs` (the tool loop) and `dev/policy.rs` (the path policy) are the security-critical ones and the hardest to review. Large test files (`skills/tests.rs` 1,615, `chat/service/tests.rs` 1,348, `security_tests.rs` 1,053) are acceptable. |
 | 7 | Medium | **The 185-test app suite takes about 76 s**, which slows the gate and any CI. Likely cause is real-clock timeouts in the fake-Ollama tests; not investigated. |
-| 8 | Low | **Stale docs.** HANDOFF lines 136, 158 and 183 say the 2d-3/4, review and clean-up work is "branch `worktree-agent-…`, not yet merged". Those branches no longer exist and the work is on the current branch (tags `milestone/phase2d34-skills-dev`, `review-features`, `code-cleanup`). The 2c/2d sections use the old file names (`chat_service.rs`, `skills_store.rs`; the clean-up note maps them). The "Conventions for the next agent" block describes the frozen egui app. ROADMAP's phase table shows Phase 3 and 4 as "planned" while skills, tools and permissions shipped in 2d, and its history rows cite 279 Rust and 92 UI tests against the current 321 and 134. HANDOFF's own "Rules" says no `Co-Authored-By` lines, which conflicts with the harness's default attribution; the owner's rule wins. |
+| 8 | Low | **Stale docs.** HANDOFF lines 136, 158 and 183 say the 2d-3/4, review and clean-up work is "branch `worktree-agent-…`, not yet merged". Those branches no longer exist and the work is on the current branch (tags `milestone/phase2d34-skills-dev`, `review-features`, `code-cleanup`). The 2c/2d sections use the old file names (`chat_service.rs`, `skills_store.rs`; the clean-up note maps them). The "Conventions for the next agent" block describes the frozen egui app. ROADMAP's phase table shows Phase 3 and 4 as "planned" while skills, tools and permissions shipped in 2d, and its history rows cite 279 Rust and 92 UI tests against the current 321 and 134. HANDOFF's own "Rules" says no `Co-Authored-By` lines, which conflicts with the harness's default attribution; my rule wins. |
 | 9 | Low | **Test files ship in the app.** `frontendDist` is `app/ui`, so `app/ui/tests` (about 150 KiB, including fixtures) is embedded in the exe. Already known in HANDOFF; harmless but untidy. |
 | 10 | Low | **Duplicated logic between JS and Rust** is deliberate in places and unguarded: the preview allow-list (`preview-allowlist.js` vs `preview/check.rs`, with a shared JSON fixture `preview-allowlist.json` that is a good pattern), the size formatter (page `bytesText` vs Rust "MiB" messages), skill and group name rules, the 40-megapixel and file-type limits. Only the preview list has a cross-check test. |
 | 11 | Low | **`chat/` and `settings/` JS folders are mutually dependent** (see the map). Shared helpers (`dialog.js`, `chatfmt.js`, `toolfmt.js`) belong in a common folder such as `js/ui/`. Two `askcard.js` files with different jobs (`chat/` 71 lines and `settings/` 40 lines) are easy to confuse. |
 | 12 | Low | **The preview bundler needs a hand-kept `ORDER` list**, and a missing export becomes `undefined` in preview but a hard failure in the real WebView (HANDOFF "Lesson"). A cheap static check that every import name is exported would catch this without the self-test. |
 | 13 | Low | **Build environment is implicit.** No `rust-toolchain.toml`, no `rust-version`, no `deny.toml`. `eframe`, `sysinfo` and `tauri` are pinned with `=`, which is good for stability but means advisory fixes in transitive crates need a conscious `cargo update`. |
 | 14 | Info | **Weak-copyleft crates (MPL-2.0) are used unmodified.** No action beyond shipping the licence text (Finding 2). |
-| 15 | Info | **Egui retirement plan** is sound and ordered (freeze, move the core tests, remove, regenerate notices). Two observations: Stage 3 says to remove `Cargo.lock` entries via `cargo update --workspace --offline`; verify this works offline before relying on it. It also needs the "pre-removal tag" and the owner's say-so, which are rightly gated. Nothing in the plan has started, and README and the plan agree on that. |
+| 15 | Info | **Egui retirement plan** is sound and ordered (freeze, move the core tests, remove, regenerate notices). Two observations: Stage 3 says to remove `Cargo.lock` entries via `cargo update --workspace --offline`; verify this works offline before relying on it. It also needs the "pre-removal tag" and my approval, which are rightly gated. Nothing in the plan has started, and README and the plan agree on that. |
 
 Dead code: no `TODO`/`FIXME`, and one `allow(dead_code)` (test-only helper in `fake_ollama.rs`). About
 53 non-test `unwrap()`/`expect(` calls exist in the app and crates; worth a pass for panics that
@@ -204,7 +204,7 @@ Each with effort (S under 2 h, M half a day, L more) and an acceptance test.
    in under 15 minutes, and the scheduled job reports no new advisory.
 2. **Ship the full licence texts and the copyright lines** (Finding 2). Effort M. Generate
    `THIRD-PARTY-LICENSES` from `cargo about` or `cargo-bundle-licenses` (permissively licensed
-   tools; run them outside the repo, owner approves the install) and add the file plus
+   tools; run them outside the repo, I approve the install) and add the file plus
    `app/ui/vendor/pdfjs/LICENSE` and the `cmaps/LICENSE` to `bundle.resources`. Acceptance: an
    installed copy has every crate's licence text, the MPL-2.0 text and the pdf.js licence as
    readable files; notices say where the MPL source can be obtained.
@@ -237,7 +237,7 @@ Each with effort (S under 2 h, M half a day, L more) and an acceptance test.
     `frontendDist` (for example to `app/tests`) and update the README and the test command.
     Acceptance: the exe contains no `tests/` assets and `node --test` still runs.
 11. **Pin the toolchain** (Finding 13). Effort S. Add `rust-toolchain.toml` (channel 1.100.1 or the
-    version the owner accepts) and `rust-version` in the app crate. Acceptance: a fresh clone builds with
+    version I accept) and `rust-version` in the app crate. Acceptance: a fresh clone builds with
     the same compiler as the gate.
 12. **Static import check for the page** (Finding 12). Effort S. A Node test that parses every
     `import { a, b } from './x.js'` and asserts each name is exported by `x.js`. Acceptance:
@@ -262,7 +262,7 @@ Each with effort (S under 2 h, M half a day, L more) and an acceptance test.
   run the audit; `cargo tauri build --bundles nsis -- --locked --offline` from `app/src-tauri`;
   record the installer size and SHA-256; tag `milestone/...` or `v0.x.y`; keep the previous
   installer as the rollback; note that the installer is unsigned (SmartScreen will warn) and that
-  signing needs a certificate, which is an owner decision. Acceptance: a person who has never seen
+  signing needs a certificate, which needs my approval. Acceptance: a person who has never seen
   the repo can produce an installer and the matching notices.
 - **Update** `docs/HANDOFF.md` (Recommendation 9) and `README.md` (link the three new docs and
   mention CI once it exists). The README is otherwise accurate against the code: build commands,

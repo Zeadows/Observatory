@@ -52,7 +52,7 @@ cited tests were **renamed or replaced** by later stages, each with a stronger s
 used to live in the root (egui) crate are in `crates/observatory-core/tests/` (readings 7,
 sampler_lifecycle 8, telemetry_contract 5, telemetry_units 4, history 6; 30 in all). Rows below
 cite them there, and they ran and passed in the merged gate. The tests of the egui screens went
-with the egui app, whose removal the owner approved; that is not counted as a regression.
+with the egui app, whose removal I approved; that is not counted as a regression.
 
 ## 1. Monitor
 
@@ -139,7 +139,7 @@ with the egui app, whose removal the owner approved; that is not counted as a re
 | Skills: switches, CORE.md, your skills, audit, starters | PASS + NOT TESTED (manual) | `skills::` tests (45+); `tools.test.js` skills (4) | CORE.md "Restore the original" button |
 | Developer: folders, lookups limit, ask before each lookup, saved permissions | PASS | `dev::` folder tests; `security_tests::stored_folders_are_checked_again_…`, `import_cannot_allow_a_network_share`; `permissions::tests` rule list/reset; `security.test.js › "Settings › Developer names stored folders…"`; `tools.test.js`; `permissions.test.js › "saved rules"` | — |
 | Usage: disk space, models folder, per-model totals, side chat counts | PASS + NOT TESTED (manual) | `data::usage::tests` (6 incl. `network_folders_are_refused_before_any_access`, `the_models_folder_saved_in_the_settings_is_the_one_measured`); `side_chat::…finished_side_replies_are_counted…`; `data.test.js` (4); `polish.test.js` sizes (3) | Side chat counts card shows after a side reply |
-| Data: LOCAL folder, conflicts, dry run, smart import, progress, cancel | PASS | `data::import::tests` (incl. `a_network_folder_is_refused_for_import`, `only_a_real_local_folder_is_accepted`); smart import tests; `tests::import_*` (2); `uploads` import tests; `security_tests` import tests (4); `data.test.js` (3); `backup.test.js` smart import and progress (2) | Real LOCAL import is last on the owner's list (below) |
+| Data: LOCAL folder, conflicts, dry run, smart import, progress, cancel | PASS | `data::import::tests` (incl. `a_network_folder_is_refused_for_import`, `only_a_real_local_folder_is_accepted`); smart import tests; `tests::import_*` (2); `uploads` import tests; `security_tests` import tests (4); `data.test.js` (3); `backup.test.js` smart import and progress (2) | Real LOCAL import is last on my list (below) |
 | Data: back up, restore (dry run, staged, rollback), trash | PASS + NOT TESTED (manual) | `data::backup::tests`, `data::restore::tests`, `data::trash`, `data::manifest`, `data::safety`, `data::picker::tests` (see `cargo test -- --list`); `permissions` restore tests (2); `backup.test.js` (11) | Choose a backup folder in the native picker; run a restore through a restart |
 | Delete all chats (type DELETE ALL; to trash) | PASS + NOT TESTED (manual) | `pin_export_and_delete_all`, `delete_all_waits_for_a_running_reply`; `backup.test.js › "emptying the trash needs the words typed"` | The typed DELETE ALL dialog |
 | Settings tabs, last tab remembered, search | PASS + NOT TESTED (manual) | `settingssearch.test.js` (9); ST (page renders) | Restart: the last tab opens |

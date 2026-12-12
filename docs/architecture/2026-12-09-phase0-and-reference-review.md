@@ -4,7 +4,7 @@
 `2026-12-08-unified-architecture-review.md` and `2026-12-08-providers-and-harnesses.md`.
 Detailed clean-room specs for phases 2–5: `research/2026-12-09-harness-patterns-spec.md`.*
 
-## 1. Owner decisions (2026-12-09)
+## 1. My decisions (2026-12-09)
 
 Approved: the unified architecture and migration roadmap; **Tauri 2, vanilla JavaScript (no
 build step), Rust backend, localhost-only Ollama, read-only GPU telemetry**, subject to the
@@ -40,8 +40,7 @@ Three sources were reviewed for patterns. None of their code is built, run or co
 - **goose 1.62.0** (Apache-2.0, Rust): the most directly useful.
 - **oi-kit-inference 0.1.0** (MIT/Apache-2.0, ~975k lines, native MLX/CUDA build).
 - **`final` reference pack**: analysis docs plus TypeScript excerpts derived from a
-  proprietary agent CLI. It ships with no licence file. The owner says a licence exists but
-  is lost. Until it is produced, it is used **for behavioural analysis only**: Opus 4.6
+  proprietary agent CLI. It ships with no licence file. The licence has been reported as lost. Until it is produced, it is used **for behavioural analysis only**: Opus 4.6
   subagents read it, and their output is prose specifications. No verbatim code enters this
   repository, and every adopted pattern is cross-checked against an open-licensed
   implementation (goose, Codex, OpenCode).
@@ -99,7 +98,7 @@ Three sources were reviewed for patterns. None of their code is built, run or co
   capabilities fail closed, `None` never 0, one shared cancellation token, TTFT separate
   from decode rate.
 
-## 4. Still needing the owner (unchanged from the addendum)
+## 4. My remaining decisions (unchanged from the addendum)
 
 Phase 5 only: which ACP crate (or a small hand-written client), OpenCode's permission config,
 and its network opt-outs. Stage 6 licence choice for this repository.

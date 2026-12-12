@@ -3,7 +3,7 @@
 Things deliberately left for later, so nothing lives only in an agent's memory. Each item says
 where it came from. Move an item out when a stage takes it on; delete it when it is done.
 
-## Waiting on the owner
+## Waiting for my decision
 
 - **GitHub Actions stopped running jobs (2026-12-11):** "recent account payments have failed or your
   spending limit needs to be increased" (Billing & plans). Until it's fixed, every push shows as
@@ -14,30 +14,27 @@ where it came from. Move an item out when a stage takes it on; delete it when it
   Appearance editor, Shift-at-start-up safe mode and the theme import/export dialogs (S12b),
   the Tool use card (H1).
 - **Esc in "Edit appearance":** it keeps the edits today; Cancel discards. The S12b review
-  thought most people expect Esc to cancel. Owner to choose.
+  thought most people expect Esc to cancel. I still need to choose.
 - **Thinking switch vs the 9B's "plan" profile (H1):** with Thinking off, the 9B still thinks on
-  the first request in Developer mode, because its profile can only turn thinking on. Owner to
-  confirm that is wanted.
+  the first request in Developer mode, because its profile can only turn thinking on. I still need to confirm that behaviour.
 - **AppImage:** withheld from 0.2.0 because it bundles GPL libraries (libjbig0, Dazzle-1.0).
   Decide whether to ship it with source offers, rebuild without them, or stay `.deb` only.
 
 - **Should backups include the undo checkpoints folder? (H2)** Not decided.
 - **H2 Coding profile:** existing Coding chats now offer write tools (asking before each edit).
-  Owner to confirm.
+  I still need to confirm.
 
 ## Planned features
 
 Engine picks per area (models, images, voice, documents, search, browser) are in
 `docs/architecture/2026-12-11-engine-choices.md`. Each stage re-checks its pick when it starts.
 
-- **Monitor in the tray:** a "keeps running" mode after the window closes (owner request after
-  0.2.0; the strip and pop-out shipped in S10).
+- **Monitor in the tray:** a "keeps running" mode after the window closes (after 0.2.0; the strip and pop-out shipped in S10).
 - **Mermaid diagrams:** deferred (12.4.1 is about 131 MB unpacked). Revisit for a lighter
   option or a lazy, sandboxed load.
 - **Web search (D18) and MCP (D20):** open questions in `docs/review/2026-12-09/decisions.md`;
   they become harness stage H8.
-- **Offline library (ZIM archives such as Wikipedia, Stack Overflow, iFixit), owner request
-  2026-12-11:** let agents search and cite a folder of Kiwix `.zim` files.
+- **Offline library (ZIM archives such as Wikipedia, Stack Overflow, iFixit), 2026-12-11:** let agents search and cite a folder of Kiwix `.zim` files.
   - **Off by default.** It is switched on per chat or per agent, so small models don't carry extra
     tools.
   - **Easy to set up.** The user picks a folder in Settings.
@@ -60,13 +57,13 @@ Engine picks per area (models, images, voice, documents, search, browser) are in
       model fitting on the GPU.
     - "Fit to this PC" could suggest the engine per model.
   - **Low priority: Basalt** (jesdga95/basalt, MIT, about 5.8k stars, since October 2026). A fast engine for
-    mixture-of-experts models, but NVIDIA Blackwell only (RTX 50-series, DGX Spark), so not the owner's card.
+    mixture-of-experts models, but NVIDIA Blackwell only (RTX 50-series, DGX Spark), so not my card.
     Revisit if Blackwell users appear.
 - **Fewer broken tool calls (with H6):** check each tool call against its schema and, when it fails, give the model
   one shown repair try with the exact error. Small models gain the most.
-- **Workflows tab (owner-approved, after H4 and sub-agents):** build and save big multi-step agent
+- **Workflows tab (approved, after H4 and sub-agents):** build and save big multi-step agent
   jobs as connected boxes, like ComfyUI (the Ultracode idea).
-  - **Design direction (owner, 2026-12-11): Observatory is the conductor, not a rebuild.** Never
+  - **Design direction (2026-12-11): Observatory is the conductor, not a rebuild.** Never
     re-create what a mature open-source tool already does well. Integrate it as an optional box.
   - **AI boxes:** prompt a model, run an agent, search knowledge, check with a vision model, loop,
     branch, ask the user to approve.
@@ -101,8 +98,7 @@ Engine picks per area (models, images, voice, documents, search, browser) are in
   projector) and whether it passed an offline check.
 - **OCR for knowledge collections:** read scanned PDFs and images with a dedicated OCR engine
   (for example Tesseract, Apache-2.0) instead of relying on a vision model.
-- **Further out:** local fine-tuning so a small model matches the user's style. Owner decision
-  2026-12-11: training, distilling and abliterating stay with existing open-source tools outside
+- **Further out:** local fine-tuning so a small model matches the user's style. I decided on 2026-12-11 that training, distilling and abliterating stay with existing open-source tools outside
   Observatory for now; revisit later. Also further out: using Observatory from a phone on the home network (off by
   default, with a login). Placed in `docs/architecture/2026-12-10-roadmap-and-placement.md`,
   along with the nearer ideas from 2026-12-11.
@@ -138,7 +134,7 @@ Engine picks per area (models, images, voice, documents, search, browser) are in
   - it has no accessible name
 - **S12b:**
   - edit mode shows nothing while safe mode is on, though edits still save
-  - the owner's own custom CSS can hide the permission chip (files can't carry CSS)
+  - my custom CSS can hide the permission chip (files can't carry CSS)
   - the pop-out Monitor follows the theme preset only
 - **H1:**
   - correction slots are counted before the permission engine's verdict

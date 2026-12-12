@@ -10,7 +10,7 @@ model-generated content and the Rust core.
 How this was checked: I read the code listed under each heading and the five design documents
 named in the brief, grepped the whole tree for network, process, HTML-sink and permission code,
 and ran both test suites (results in §1.7). I did not contact the real Ollama, open a window,
-read the owner's data or log, or run the app.
+read my data or log, or run the app.
 
 ---
 
@@ -23,7 +23,7 @@ read the owner's data or log, or run the app.
 | Loopback only | **Verified.** `OllamaClient::new` refuses any address that is not `is_loopback()` (127.0.0.0/8, ::1). The only production construction is `default_local()` (127.0.0.1:11434). The other is the self-test's in-process fake on `127.0.0.1:0`. No setting, env var or command changes the address. Plain HTTP/1.1 over `std::net`: no TLS, no proxy support, no DNS, and redirects are refused. `reqwest`/`hyper` are in `Cargo.lock` but not in the build graph (`cargo tree -i reqwest` finds nothing). | `client.rs:22-33`, `main.rs:174-177`, `http.rs:236-242` |
 | Discovery | `/api/version`, `/api/tags` (cloud models are filtered out by tag suffix or `remote_host`/`remote_model`), `/api/show` (capabilities, context, shape; cloud models refused), `/api/ps`. | `models.rs:10-21, 172, 190-233` |
 | Unload | `/api/generate` with `keep_alive: 0`. The name is checked against the name rule only. | `models.rs:253-260`, `settings/service.rs:490` |
-| Pull, push, create, delete | **None.** No `/api/pull`, `/api/push`, `/api/create`, `/api/delete` or `/api/copy` anywhere in Rust or JS. Nothing downloads a model. The no-models banner only offers to copy `ollama pull llama3.2` for the owner to run in a terminal. | grep; `ui/js/chat/models.js:117-151` |
+| Pull, push, create, delete | **None.** No `/api/pull`, `/api/push`, `/api/create`, `/api/delete` or `/api/copy` anywhere in Rust or JS. Nothing downloads a model. The no-models banner only offers to copy `ollama pull llama3.2` for me to run in a terminal. | grep; `ui/js/chat/models.js:117-151` |
 | No silent cloud | Every turn runs `resolve_model` → `model_details`, which refuses cloud models, so a cloud name typed or imported into `settings.model` cannot be used. The side chat and `settings_save` do the same. | `chat/service/mod.rs:342-350`, `side_chat/service.rs:231-236`, `settings/service.rs:359-363` |
 | Streaming chat | `/api/chat` with `stream: true`. It has a 120 s first-byte timeout, a 60 s stall timeout, a 16 MiB line cap, a 4 MiB reply cap, stops at `done: true`, checks cancel every 100 ms, and uses a 3 s connect timeout. One-shot calls have a real 15 s overall deadline. | `chat.rs:245-252`, `http.rs:20-23, 63-66` |
 | Retry | Up to **10 attempts** on HTTP 429/500/503 before the stream starts. The delay starts at 2 s and grows ×1.5 to a 15 s cap, about 100 s in all. **Nothing is emitted while it retries**, and the retries are not in the request record (finding F2). | `chat.rs:206-223, 360-385` |
@@ -46,7 +46,7 @@ core never sends one (F2).
 | Area | State | Evidence |
 |---|---|---|
 | Context meter | Backward-looking. It shows the last stored reply's real `promptTokens + outputTokens` against its `contextLimit` (else the model's configured `num_ctx`). It turns amber at 60 % and red at 85 %, and from 75 % a banner offers a new chat. A details dialog shows growth per reply. | `ui/js/chat/meter.js`, `chat/context.js` |
-| Limit used | `contextLimit` = the `num_ctx` sent (card defaults, then the owner's option), else `/api/show`'s `parameters.num_ctx`, else **unknown**. When nothing sets `num_ctx`, Ollama picks its own default, which the app neither knows nor shows. | `settings/service.rs:115-119` |
+| Limit used | `contextLimit` = the `num_ctx` sent (card defaults, then my option), else `/api/show`'s `parameters.num_ctx`, else **unknown**. When nothing sets `num_ctx`, Ollama picks its own default, which the app neither knows nor shows. | `settings/service.rs:115-119` |
 | Pre-send estimate | **None** for the main chat. The skills budget uses characters (35 % of the context), and the side chat trims the main chat's copy to about half the context with `CHARS_PER_TOKEN`. | `side_chat/service.rs:165-175`, `skills/session.rs` |
 | Trimming or compaction | **None** in the main chat. The full history goes every turn. The request does not set Ollama's `truncate` (I did not check whether the installed Ollama version supports it). I believe Ollama keeps the system prompt and newest message and drops the oldest messages when a prompt exceeds `num_ctx`, without saying so, but this was not tested against the installed version. Only an outright refusal is turned into LOCAL's "too long for the model's memory" text (finding F1). | `chat.rs:110`; `turn.rs:failure_text` |
 | Capabilities | Read from `/api/show` `capabilities` (`vision`, `tools`, `thinking`), never guessed from the name. `think` is only sent to thinking models. Tools are only offered to `tools` models. Images become a text note for non-vision models. | `models.rs:206-231`, `settings/service.rs:124` |
@@ -107,7 +107,7 @@ is acceptable while no untrusted script can run in the main frame.
 | Links | `<a>` without `href`. The address is kept in `data-href` and opened only on a click through `open_external`. The real host is shown when the words name another host. Markdown images are **never loaded**: they render as `[image: …]` links, so there is no zero-click beacon. |
 | HTML preview | Sanitised in the page, re-checked in Rust, served on its own origin (`http://preview.localhost`) with `sandbox; default-src 'none'; script-src 'none'` and frame-only GETs, a 30-minute life, and an `<iframe sandbox="">`. One documented caveat: WebView2 injects `__TAURI__` into every frame, but the self-test proves that a script-capable frame on that origin cannot invoke commands. |
 | Tool calls | At most 10 per response, a total per reply, a 64-character name cap and an 8 KiB argument cap. Unknown names count against the limit. Only offered tools run. |
-| Tool output → model | Bounded (6,000 characters per read, 40 search hits, 100 find hits, 200 list entries). **Prompt injection from file contents is possible and expected.** Its only way out of the machine is a link the owner clicks (F15). |
+| Tool output → model | Bounded (6,000 characters per read, 40 search hits, 100 find hits, 200 list entries). **Prompt injection from file contents is possible and expected.** Its only way out of the machine is a link I click (F15). |
 
 ### 1.6 Filesystem, network and logs
 
@@ -123,7 +123,7 @@ is acceptable while no untrusted script can run in the main frame.
 - **Logs.** No message text is logged: `log_turn` writes ids, timings and counts, and the chat
   self-test asserts this. **But** `applog::logged` writes the full error string of every failed
   command, and those strings can hold local paths (`Not found: D:\…`, folder refusal reasons),
-  `/name` skill names typed by the owner, and import paths. `log_ui_error` writes the page's
+  `/name` skill names I typed, and import paths. `log_ui_error` writes the page's
   exception messages verbatim (up to the cap). See F10.
 
 ### 1.7 Tests run
@@ -150,17 +150,17 @@ findings are about transparency or about readiness for the next phases.
 | F2 | Medium | **Silent retries.** Up to 10 attempts (about 100 s) on 429, 500 or 503. Nothing is streamed, none of it is in the request record, and the UI's existing "busy, trying again" notice is never triggered. A 500 is also Ollama's answer to a failed model load (for example out of memory), so the app may ask Ollama to load the same model ten times. This breaks principle 9 ("no silent retries"). | No attacker. It happens when Ollama is busy or a model cannot load. |
 | F3 | Medium (design debt) | **No provider boundary.** There is no `ChatProvider` trait. The Ollama wire format runs through the permission check, the request record and the request rebuild. The thread or turn `source` (D2) and the approval event type (D3) from the approved addendum do not exist. A second provider (LM Studio, llama.cpp) or a harness would need edits in about 6 modules. | n/a |
 | F4 | Medium (design, latent) | **Authority can be raised from the webview without confirmation.** One `settings_save {mode:"developer"}` plus `dev_folder_add` turns on file reading, and `settings_save {askBeforeLookup:false}` removes the approval prompt. Rust checks the *values* but not that a person chose them. | Needs script running in the main frame. Today there is no HTML sink, the CSP is strict and previews are isolated, so it is **not exploitable now**. It becomes relevant once MCP or web content or harness output is rendered, or a webview bug appears. |
-| F5 | Medium | **The pdf.js worker has no CSP** (residual risk from HANDOFF). Tauri adds its CSP only to HTML responses. A worker whose script came from a same-origin URL is governed by its own response's CSP, so it can `fetch()` any address and open WebSockets. It has no Tauri bridge (no invoke key). | Needs code execution inside pdf.js from a hostile PDF (a CVE-2024-4367-class bug; that one is closed by `isEvalSupported:false`, and fonts and wasm are off), and the owner must attach that PDF. Impact: the PDF's text, and possibly the worker's other inputs, sent out over the network. |
-| F6 | Low now, **High once a write tool exists** | **TOCTOU between check and read.** `resolve_allowed` walks the path with `symlink_metadata` and returns `abs`. Then `fs::metadata(&abs)` (follows links), `hard_link_count` (`File::open` follows links) and `fs::read(&abs)` re-open the path by name (`tools.rs:389-404`, `491-497`; `service.rs:183-200`). A component swapped for a junction in that window is followed. | Needs a process already running as the owner that writes into an allowed folder at the right moment. Such a process could read the target itself, so today the gain is small. With write or exec tools this becomes a write outside the project. |
+| F5 | Medium | **The pdf.js worker has no CSP** (residual risk from HANDOFF). Tauri adds its CSP only to HTML responses. A worker whose script came from a same-origin URL is governed by its own response's CSP, so it can `fetch()` any address and open WebSockets. It has no Tauri bridge (no invoke key). | Needs code execution inside pdf.js from a hostile PDF (a CVE-2024-4367-class bug; that one is closed by `isEvalSupported:false`, and fonts and wasm are off), and I must attach that PDF. Impact: the PDF's text, and possibly the worker's other inputs, sent out over the network. |
+| F6 | Low now, **High once a write tool exists** | **TOCTOU between check and read.** `resolve_allowed` walks the path with `symlink_metadata` and returns `abs`. Then `fs::metadata(&abs)` (follows links), `hard_link_count` (`File::open` follows links) and `fs::read(&abs)` re-open the path by name (`tools.rs:389-404`, `491-497`; `service.rs:183-200`). A component swapped for a junction in that window is followed. | Needs a process already running under my OS account that writes into an allowed folder at the right moment. Such a process could read the target itself, so today the gain is small. With write or exec tools this becomes a write outside the project. |
 | F7 | Low | **Refused folders still appear as chips** (HANDOFF residual). Worse, `devState` decides whether Developer mode is on from the *stored* list (`toolfmt.js:209-221`), while Rust decides from the *usable* list. If every stored folder is refused, the bar says Developer mode with N folders, but the core answers as a normal chat. | No attacker. This is misleading UI. |
 | F8 | Low | **File-symlink import tests skip without the privilege** (HANDOFF residual) and only `println!` that they did. A regression in link handling for files could pass CI unnoticed. Junctions are tested. | n/a |
-| F9 | Low | **Permission changes do not reach a running reply.** `Setup` is a snapshot at turn start. Switching to Chat mode, removing a folder or turning Ask on mid-reply has no effect until the next reply, which can be up to `maxLookups + 3` rounds later, or 5 minutes for a waiting ask. | Needs the owner to revoke while a reply runs. |
-| F10 | Low | **Logs hold paths and some owner-typed names.** The HANDOFF claim "never content" is true for message text, but command error strings with paths, folder names and `/name` names are logged verbatim, and so are UI exception messages. A shared log file would reveal the folder layout and project names. | Needs the owner to share the log. |
+| F9 | Low | **Permission changes do not reach a running reply.** `Setup` is a snapshot at turn start. Switching to Chat mode, removing a folder or turning Ask on mid-reply has no effect until the next reply, which can be up to `maxLookups + 3` rounds later, or 5 minutes for a waiting ask. | Needs me to revoke while a reply runs. |
+| F10 | Low | **Logs hold paths and some user-entered names.** The HANDOFF claim "never content" is true for message text, but command error strings with paths, folder names and `/name` names are logged verbatim, and so are UI exception messages. A shared log file would reveal the folder layout and project names. | Needs me to share the log. |
 | F11 | Low | **The refusal text is misleading.** A known tool that was not offered in this request gets "Lookup limit reached (N per reply)" even when the limit was not reached (`turn.rs:328-339`). | n/a |
-| F12 | Low (design) | **Visibility and execution share one list.** `allowedFolders` means both "the model may read" and "the owner may browse and attach". `dev_browse`, `dev_attach` and `dev_pdf_bytes` work in Chat mode. This is fine today (the owner is acting), but the permission profiles below need the two separated. | n/a |
+| F12 | Low (design) | **Visibility and execution share one list.** `allowedFolders` means both "the model may read" and "I may browse and attach". `dev_browse`, `dev_attach` and `dev_pdf_bytes` work in Chat mode. This is fine today (I am acting), but the permission profiles below need the two separated. | n/a |
 | F13 | Low | **The side chat skips the final request check and keeps no record.** It never builds tools, but there is no `assert_request_allowed` as defence in depth, and no "What was sent" record (it reports only `sawMainChat`). | n/a |
 | F14 | Low (needs verification) | **Unverified outbound traffic and process lookup.** WebView2's own outbound traffic (SmartScreen reputation checks, the Edge update service) was not measured. `nvidia-smi` is started by bare name, and Windows looks first in the application's directory, which is user-writable under a per-user NSIS install. Both are outside this review's core scope. | A planted `nvidia-smi.exe` needs write access to the install folder (same user). |
-| F15 | Low–Medium | **Prompt-injection link exfiltration.** A file read by a lookup (or an attached file) can tell the model to write a link that carries secrets it has read in the query string. One click by the owner sends them. The deceptive-link check compares only hosts. The full address is in the tooltip only. | Needs a hostile file in an allowed folder or an attachment, plus one click. This is the only exfiltration path found. |
+| F15 | Low–Medium | **Prompt-injection link exfiltration.** A file read by a lookup (or an attached file) can tell the model to write a link that carries secrets it has read in the query string. One click by me sends them. The deceptive-link check compares only hosts. The full address is in the tooltip only. | Needs a hostile file in an allowed folder or an attachment, plus one click. This is the only exfiltration path found. |
 
 Things that held up and need no action: loopback-only, no pulls, no cloud models, no HTML
 sinks, the preview isolation, the `open_external` grammar, the exact match between the command
@@ -177,7 +177,7 @@ tests.
 
 ### R1. Make context honest, then compact (fixes F1). **Now → Phase 3**
 
-1. *Measure first (0.25 d, needs the owner's OK).* Send one over-long prompt to a small
+1. *Measure first (0.25 d, needs my approval).* Send one over-long prompt to a small
    installed model to see whether the installed Ollama drops messages without saying so, and
    whether it accepts `truncate: false`. Record the version.
 2. *Show the limit and estimate (1 d).* After `resolve_setup`, when `num_ctx` is unknown,
@@ -256,10 +256,10 @@ pub trait ChatProvider: Send + Sync {
   (D2).
 - **The second provider** is an OpenAI-compatible server (LM Studio on `:1234`, llama.cpp
   `llama-server` on `:8080`). It reuses `http.rs` with loopback-only addresses, a per-provider
-  port the owner types, SSE parsing and no API key. Capabilities come from `/v1/models` plus
-  owner-set switches (vision, tools), because those servers do not report them. Until set,
+  port I type, SSE parsing and no API key. Capabilities come from `/v1/models` plus
+  switches I set (vision, tools), because those servers do not report them. Until set,
   they show as "unknown", never assumed.
-- **Rules that stay in code:** `Locality::Cloud` providers do not exist until an owner decision
+- **Rules that stay in code:** `Locality::Cloud` providers do not exist until I approve them
   (keyring credentials, an allow-listed host, a "leaves this PC" badge on every message). A
   failed local provider is an error, never a fallback to another provider. There is no code
   path that pulls or downloads a model, and a test greps for `/api/pull`, `/v1/models/download`
@@ -272,7 +272,7 @@ existing chat-service tests against both fakes; a locality-badge test; a "no fal
 
 ### R4. Permission profiles enforced in Rust (fixes F4, F9, F12; prepares Phase 4/5). **Phase 4, 4–6 d for the core**
 
-**Model.** Separate *visibility* (what the owner can see or browse), *capability* (what tools
+**Model.** Separate *visibility* (what I can see or browse), *capability* (what tools
 exist for the model) and *decision* (deny, ask or allow per call):
 
 ```
@@ -314,7 +314,7 @@ Built-in profiles, each with a visible default and a reset:
   Each tool call checks that the generation has not changed, and if it has, re-decides
   against the new state. A revocation cancels any approval waiting under the old state.
 - **Visibility vs execution (F12):** `dev_browse` and `dev_attach` check `scope.roots` (what
-  the owner may see). The model's tools check `profile.tools[class]` **and** scope. Developer
+  I may see). The model's tools check `profile.tools[class]` **and** scope. Developer
   mode as a *view* (devbar, lookups shown) only shows things. Execution comes from the profile.
 - **Execution limits:** per reply, calls (today's caps), rounds, total wall clock (new: 10 min
   default), bytes returned per tool. Per tool: timeout, and for exec later a Job Object with
@@ -348,7 +348,7 @@ a child's request; budget exhaustion is shared.
 - **MCP servers** (Observatory as MCP *client*): each server is a provider of tools under the
   class `mcp:<server>/<tool>`. They are started from Rust only (stdio, Job Object, no shell,
   an environment allow-list, working directory set to scope). Their tools are listed in Settings
-  with **Deny by default**, so the owner enables tools one by one. Their output is treated as
+  with **Deny by default**, so I enable tools one by one. Their output is treated as
   untrusted model input and capped (R4 limits). An MCP server may be marked
   "may use network", which only the Coding + web profile can allow. No remote (HTTP/SSE) MCP
   servers until a decision on L4.
@@ -357,7 +357,7 @@ a child's request; budget exhaustion is shared.
   presents `session/request_permission` through the **same** approval card and engine (class
   `harness:opencode`, and the profile decides whether its requests may even be asked), (c)
   maps the ACP stop reasons to `turn_finished`, and (d) badges the thread `harness:opencode`
-  and "may use network". The owner decides the OpenCode permission configuration before it is
+  and "may use network". I decide the OpenCode permission configuration before it is
   enabled. Observatory never passes MCP servers to a harness without an explicit per-server
   grant.
 
@@ -452,7 +452,7 @@ contains a marker string, and assert the marker is absent.
 
 ---
 
-## 4. Owner decisions
+## 4. My decisions
 
 1. **Live context check (R1.1).** May an agent send one long, throwaway prompt to a small
    installed model to measure how Ollama handles overflow? This is the only way to confirm

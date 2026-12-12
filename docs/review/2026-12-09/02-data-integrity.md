@@ -63,7 +63,7 @@ These are all safe today:
 
 ### Damaged files
 
-| Store | List / scan | Open | Surfaced to the owner |
+| Store | List / scan | Open | Surfaced to me |
 |---|---|---|---|
 | Chats | skipped silently (`store.rs:224-234`) | error "The chat file … is damaged" (`error.rs:47`) | only as a count on Settings › Usage (`usage.rs:180`, `usage.js:198`) |
 | Settings | reads as defaults (`settings.rs:410-415`) | the next save moves the file to `settings.damaged.json`, **overwriting** any earlier one | no |
@@ -133,7 +133,7 @@ Settings › Usage parses every file again (`usage.rs:158-180`).
 | # | Severity | Finding |
 |---|---|---|
 | D1 | **High** | **No single-instance guard.** Two app processes each have their own chat and settings locks. Proven: 198 of 400 concurrent chat updates were silently lost. Two processes can also run a turn in the same chat at once (the `running` map is per process), and the later save drops the other reply. Settings saves from two processes overwrite each other. Skills seeding and log rotation can also collide. |
-| D2 | **High** | **No backup, no restore, and irreversible bulk deletes.** "Delete all chats" (`extras.rs:130-141`) and chat delete (`mod.rs:302-309`) remove chats and their sent uploads permanently, with no snapshot. If the owner moves to Observatory and LOCAL is retired, there is no second copy of the history. |
+| D2 | **High** | **No backup, no restore, and irreversible bulk deletes.** "Delete all chats" (`extras.rs:130-141`) and chat delete (`mod.rs:302-309`) remove chats and their sent uploads permanently, with no snapshot. If I move to Observatory and LOCAL is retired, there is no second copy of the history. |
 | D3 | **High** | **No version check anywhere.** A file from a newer Observatory (or a future LOCAL) is read as v1 and rewritten. Settings lose fields on the first save (proven). Chats are rewritten on pin, rename or a turn. There is no migration framework and no pre-migration snapshot. |
 | D4 | Medium | **No fsync.** `write_atomic` renames a file that has not been flushed (`store.rs:509`). A process crash is safe. After a power cut or a BSOD, NTFS can keep the rename but lose the data, leaving a chat empty or zero-filled. It then counts as "damaged" and drops out of the list silently. |
 | D5 | Medium | **Damaged chats are invisible.** They are skipped in the list, with only a count on the Usage tab. Nothing names them, there is no "move aside" and no recovery. A damaged `settings.json` silently becomes the defaults. The set-aside copy is overwritten by the next damage (proven). Damaged upload descriptions are skipped without notice. |
@@ -158,10 +158,10 @@ only, unless the text says otherwise.
 - **What:** at start-up, before any store opens, open `<data>/.observatory.lock` and call
   `std::fs::File::try_lock()`. It has been stable since Rust 1.89 (toolchain 1.100.1); on
   Windows it uses `LockFileEx`, and the OS releases it when the process dies. On failure, the
-  second process exits (log line; optional message, see Owner decisions). The chat self-test
+  second process exits (log line; optional message, see My decisions). The chat self-test
   uses its own temporary data folder, so it is unaffected.
 - **Dependencies:** none. `tauri-plugin-single-instance`, which also focuses the existing
-  window, would be a new crate and needs owner approval.
+  window, would be a new crate and needs my approval.
 - **Risks:** a stale lock cannot happen, because the OS frees it on exit. Network drives honour
   byte-range locks inconsistently (relevant only with R8).
 - **Acceptance:** a second launch never opens stores. The log says why.
@@ -227,7 +227,7 @@ only, unless the text says otherwise.
 - **Dependencies:** R1, R5 (snapshot format).
 - **Risks:** the folder swap is two renames. A crash between them is handled on the next start,
   because staging and snapshot folders are recognisable by name. LOCAL compatibility: never bump
-  a chat's own `version` field without an owner decision.
+  a chat's own `version` field without my approval.
 - **Acceptance:** a v2 chat or settings file is byte-identical after any app action, and a
   failed migration leaves the data byte-identical to the snapshot.
 - **Tests:** T6 and T7.
@@ -238,17 +238,17 @@ only, unless the text says otherwise.
   data layout plus `manifest.json`:
   `{format:"observatory-backup", formatVersion:1, createdAt, app, stores:{…versions},
   files:[{path, bytes, sha256}], excluded:[…]}`. A folder is easy to inspect (principle 9), and
-  the owner can zip it with Explorer.
+  I can zip it with Explorer.
 - **Hashing:** `sha2` is in `Cargo.lock` only as a build/proc-macro dependency of
   `tauri-codegen` (`cargo tree -e normal -i sha2`). Making it a runtime dependency means a new
   direct dependency (needs approval, though it is already in the offline cache; RustCrypto,
   MIT/Apache). Two crate-free alternatives: Windows CNG (`BCryptHash` via a raw
   `extern "system"` on `bcrypt.dll`), or a ~120-line SHA-256 checked against NIST vectors.
-  The owner chooses.
+  I choose.
 - **Zip:** no `zip` crate is present. `flate2` and `crc32fast` exist only through
   `tauri-codegen`/`png`. Writing a zip is feasible by hand (stored entries plus CRC-32), but
   reading one safely for restore (zip-slip, bombs, duplicate names) is where the risk lies.
-  Recommendation: folder first, zip later only if the owner wants a single file.
+  Recommendation: folder first, zip later only if I want a single file.
 - **Include:** `chats/`, `uploads/` (sent and unsent), `settings.json`,
   `settings.damaged*.json`, `skills/`, `skills-audit*.jsonl`, `observatory-data.json`.
 - **Exclude:** `*.tmp`, `skills.seeding`, `backups/` (no recursion), the R1 lock file, the
@@ -261,7 +261,7 @@ only, unless the text says otherwise.
 - **Destination:** a user-chosen folder. There is no dialog plugin, so this means a typed path
   checked like the import path, or a default `<Documents>\Observatory backups`. Refuse a
   destination inside the data folder.
-- **Risks:** a backup of sensitive chats, unencrypted, wherever the owner puts it. Say so in
+- **Risks:** a backup of sensitive chats, unencrypted, wherever I put it. Say so in
   the UI.
 - **Acceptance:** every included file appears in the manifest with a matching hash. A
   re-verify command checks a backup. The report lists counts, sizes and what was excluded.
@@ -308,7 +308,7 @@ only, unless the text says otherwise.
 ### R8. Soft delete for chats (D2). Effort S
 
 - **What:** delete and "Delete all" move files to `<data>/trash/<time>/`, with an "Undo" toast
-  and an automatic purge after N days. Owner decision; the alternative is the Windows Recycle
+  and an automatic purge after N days. I need to decide whether to do this or use the Windows Recycle
   Bin through `SHFileOperationW` FFI.
 - **Tests:** delete, then undo, gives byte-identical files.
 
@@ -335,7 +335,7 @@ only, unless the text says otherwise.
   one `read_dir` plus metadata and re-parses only files whose `(mtime, len)` changed. The store
   updates it on every write. Delete the file to rebuild it. An index that is corrupt or newer
   than expected is ignored and rebuilt. Search stays a full scan for now, run off-thread and
-  cancellable (a full-text index would be SQLite FTS: a new crate, owner decision).
+  cancellable (a full-text index would be SQLite FTS: a new crate, my decision).
 - **Risks:** mtime resolution and clock changes, handled by also comparing `len`. The index is
   never the source of truth.
 - **Acceptance:** a warm list of 2,000 chats in under 50 ms (today about 0.5 s). Results are
@@ -348,7 +348,7 @@ only, unless the text says otherwise.
 - **How it would work:** a pointer file stays in the default folder
   (`%APPDATA%\com.zead.observatory\location.json`), because settings live in the data folder
   itself. Moving the data means: copy, verify by manifest (R5 code), switch the pointer, keep
-  the old copy until the owner confirms. A separate location for uploads needs one source of
+  the old copy until I confirm. A separate location for uploads needs one source of
   truth: today the uploads path is derived from the data folder in `ChatService::new`
   (`mod.rs:170-171`) and `ImportService::new`.
 - **Risks:** `open_folder` and the dev path policy assume the data folder; the move must be
@@ -385,7 +385,7 @@ Existing coverage that is good: concurrent appends and settings updates within o
 R1 → R3 → R7 → R4 (guard part) → R5 → R6 → R9 → R10 → R8. R2 goes along with R1. R11 is
 deferred.
 
-## Owner decisions
+## My decisions
 
 1. **Second launch behaviour:** exit silently with a log line (no new crate), or use
    `tauri-plugin-single-instance` to focus the open window (new crate, needs your approval and

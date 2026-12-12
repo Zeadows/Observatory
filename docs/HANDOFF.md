@@ -29,7 +29,7 @@ work used fixtures and fakes.
 **Calibration done 2026-12-12** (Medium, one repetition, 82 minutes): tool 19/20, project
 10/10, agent 3/8, coding 11/30. Details and the proposed main run (coding and agent, Medium and
 High interleaved, about 3 hours) are in `docs/bench/2026-12-12-calibration.md`. Baseline before 5e done the same day
-(`docs/bench/2026-12-12-baseline.md`): agent 5/8, coding 10/30 with owner approvals; High vs Medium
+(`docs/bench/2026-12-12-baseline.md`): agent 5/8, coding 10/30 with approvals under the `owner` policy; High vs Medium
 on agent +25 points (not significant); the outside connection is MSVC's `vctip.exe` telemetry.
 The calibration's Independent review section corrects the initial step-ceiling and
 success-claim counts. Polish D merged 2026-12-12, and its 5e findings are in the ledger.
@@ -92,16 +92,15 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
   3. A run that changed files and attempted no check is not flagged.
   4. A command refused because the command budget is used up leaves no step record, so the
      reply cannot show it.
-  5. Nothing compares the code with its dependencies (the owner's chat wrote egui code and
-     added ratatui).
+  5. Nothing compares the code with its dependencies (a generated change used egui code and added ratatui).
 - **NOT TESTED:** the real app window, a real Ollama and model, a real screen reader, Focus
   transcript by eye, and the Linux build. Screens, clicks and keys were checked headlessly in
   the preview bundle with mock data.
 
 **Polish C: second round of 0.5.0 feedback (2026-12-11, branch `polish-c`, not merged).**
 
-- **"Import from LOCAL" is removed. Do not restore it.** LOCAL was the owner's earlier app; the
-  owner said the import is redundant and nobody used it. Gone: the Settings > Data card, the
+- **"Import from LOCAL" is removed. Do not restore it.** LOCAL was my earlier app.
+  The import was redundant and unused. Gone: the Settings > Data card, the
   `import_pick_folder`, `import_preview`, `import_run` and `import_cancel` commands and their
   permissions, the core's import code (`data/import.rs`, `data/smart_import.rs`, the chat and
   upload stores' import paths) and the lookup of LOCAL's default folder. Observatory never
@@ -121,7 +120,7 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
      applied fit, for any smaller context, and when no context is set (the tooltip then says
      replies use the default until the suggestion is applied). "Won't fit" stays whatever
      context is set.
-  2. With no estimate, or with a larger context of the owner's own (saved, or set in the
+  2. With no estimate, or with a larger context I chose (saved, or set in the
      model), the shared `fitCheck` judges the file plus that context. The model's card in Fit
      to this PC says so.
 - **Server preset rows** in Fit to this PC are no longer drawn as switches: each says Active
@@ -184,12 +183,12 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
   modes with Manual as the default, and Low, Medium and High effort. The reply shows the
   work and checks attempted. See the [H4 benchmark](bench/2026-12-11-h4.md) and the
   [chat contract](architecture/2026-12-09-phase2c-chat-contract.md#stage-h4--agent-loop-permissions-and-effort).
-- **Sub-agents run on Codex** `gpt-6.2-sol`, medium reasoning (the owner's choice).
+- **Sub-agents run on Codex** `gpt-6.2-sol`, medium reasoning (my choice).
 - **Bench output goes to** `observatory-bench-results` next to the main checkout (the bench's
   default; see `docs/bench/README.md`), never inside a worktree.
 - The stage sections below are history, newest first.
 
-**Polish B: the owner's interface feedback on 0.5.0 (branch `polish-b`, not merged).**
+**Polish B: my interface feedback on 0.5.0 (branch `polish-b`, not merged).**
 - **One popover** (`ui/js/popover.js`) serves the permission, effort and model pickers: opens
   below its chip or above when there is no room, closes on a pick, Esc, outside click, focus
   leaving or a page change. Without a search box focus moves along the options and number keys
@@ -229,8 +228,8 @@ Settings › Model. See the chat contract's “Stage S14” for settings and net
 **S13 Models.** A sidebar page for installed models, Discover and Downloads. Installed shows
 Ollama's capabilities and context, live memory, speed, a link to the model's generation
 preferences, and confirmed deletion. The cancellable local test stores versioned measurements
-in the app data folder. Discover sends a search to Ollama and Hugging Face only when the
-owner submits it. It explains quantisation, estimates memory fit, and shows card labels
+in the app data folder. Discover sends a search to Ollama and Hugging Face only when I
+submit it. It explains quantisation, estimates memory fit, and shows card labels
 and split-file restrictions where available. Downloads share the setup's Ollama pull and
 check free space before starting a catalog download. The setup keeps its suggested first
 models and links to Discover. See the chat contract's “Stage S13” for details.
@@ -280,7 +279,7 @@ no new JS libraries, no new page permission. Contract: "Stage S12b" in
   rename, delete. Ctrl+K: "Profile: <name>" for the built-ins. **Profiles never include
   permission keys** (`mode`, `allowedFolders`, `maxLookups`, `askBeforeLookup`), `localAi`,
   `updates`, the model or custom instructions; Rust refuses them in saves and files.
-- **Decisions for the owner:** permission keys left out of profiles entirely (not "included
+- **Decisions:** permission keys left out of profiles entirely (not "included
   but confirmed"); Esc in edit mode keeps the changes; the preset names extend the stored
   `theme` key (LOCAL only knew system/dark/light); the permission chip can't be hidden; the
   Monitor strip switch shows on both Interface and Appearance; the pop-out Monitor follows the
@@ -364,7 +363,7 @@ and light, 1280 and 2560 wide): `docs/review/2026-12-09/s12a-shots/`.
   dark theme passes. Rust: `window_frame` geometry and token-agreement tests, the capability
   test, the `chatWidth` / `sideChat` settings tests. The self-tests' selectors follow the new
   layout (`#sidebar-toggle`, `#status-chip`).
-- **Decisions for the owner:** the chip says "Local AI · Running" (not "Ollama"); the model
+- **Decisions:** the chip says "Local AI · Running" (not "Ollama"); the model
   picker is borderless in the chip row; the "remember" side-chat choice was dropped (session
   memory instead); Developer mode's folder bar stays above the message box (not a chip); the
   automatic text growth curve above; the snap overlay also maximises while a dialog is open
@@ -444,8 +443,7 @@ advisories checked, and the SHA-256 of every shipped file (a node test re-checks
   helpers and the event are tested, the CSS Highlight drawing is not); the delay from one heavy
   KaTeX expression on a slow machine; the installer size delta (estimated, not measured).
 
-**0.2.0 published (2026-12-10)** on https://github.com/Zeadows/Observatory-releases/releases/tag/v0.2.0 after the owner's go-ahead: Windows installer (sha256 `488af4da...`), `.deb` (sha256 `3b734196...`), both `.sig`, `latest.json` (windows-x86_64 and linux-x86_64) and `SHA256SUMS.txt`; the AppImage is not published (GPL question deferred). Source tag `v0.2.0` on `5c8b53c`. Notes `docs/releases/v0.2.0.md`. The key reached the CLI only through the two environment variables, from `request_secret` files; no agent opened the key file. Next: the owner's friend tests the `.deb` on Ubuntu (`docs/LINUX-TESTING.md`); the owner's own checks (Sandbox checklist, live Ollama, a real update to a later version) are still open. **0.2.0 ships the `.deb` only** (owner's
-decision: the AppImage's bundled GPL libraries libjbig0 and Dazzle-1.0 are a deferred question).
+**0.2.0 published (2026-12-10)** on <https://github.com/Zeadows/Observatory-releases/releases/tag/v0.2.0>: Windows installer (sha256 `488af4da...`), `.deb` (sha256 `3b734196...`), both `.sig`, `latest.json` (windows-x86_64 and linux-x86_64) and `SHA256SUMS.txt`; the AppImage is not published (GPL question deferred). Source tag `v0.2.0` on `5c8b53c`. Notes `docs/releases/v0.2.0.md`. The key reached the CLI only through the two environment variables, from `request_secret` files; no agent opened the key file. Next: my friend tests the `.deb` on Ubuntu (`docs/LINUX-TESTING.md`); my checks (Sandbox checklist, live Ollama, a real update to a later version) are still open. **0.2.0 ships the `.deb` only.** The question of the AppImage's bundled GPL libraries libjbig0 and Dazzle-1.0 is deferred.
 `publish-release.ps1 -LinuxDir <folder> -NoAppImage` attaches and signs only the `.deb`, ignores
 any AppImage, doesn't need `system-libraries-linux.txt`, and points `latest.json`'s
 `linux-x86_64` at the `.deb` (Linux only announces; RELEASING.md section 14, ".deb only").
@@ -581,7 +579,7 @@ not installed. There is no background polling.
 - **Gaming and testing.** The gaming estimate reserves at least half the measured GPU for
   other work and halves the normal context cap. A reply resolves its context when it is sent,
   so one queued during Game mode goes out with the regular context saved at that moment, and
-  its context limit, workspace budget and compaction threshold follow. **Open for the owner:**
+  its context limit, workspace budget and compaction threshold follow. **Open for me:**
   Game mode holds every chat request while a game is active, so the "while gaming" size is
   only used if a game is detected at the instant of sending, which the pause normally
   prevents. Using it for real would mean letting replies run during play. The quick test can
@@ -623,7 +621,7 @@ under Manual. Chat Only continues to gate workspace tools.
   Approve plan claims the continuation before changing mode. Read-only chats and replies
   cut off by the token limit cannot be approved.
 - **Auto** uses the Rust permission rules. Recognised tests and builds ask once per project
-  directory and runner. Settings › Developer lists trusted projects and lets the owner revoke
+  directory and runner. Settings › Developer lists trusted projects and lets me revoke
   them. Auto asks before broad folder moves. All modes check move descendants for protected
   paths and links.
   **Bypass** uses a native confirmation for the chat, shows a red indicator and banner, and
@@ -697,8 +695,7 @@ Qwen4 8/20; fixed prompt 1,625 to 2,219 tokens). Contract: "Stage H2" in
   each change or deletion and every step with the SHA-256 it left. Capped at 256 MB and 300
   replies (200 steps each); the oldest are pruned. Undo (`chat_undo`, the reply's "Changes" row
   and each change chip) goes newest first and refuses a step when the file changed since, is
-  gone, a later step touched it, or it is outside the workspace folders now. Undo is the
-  owner's own action, so the engine doesn't decide it.
+  gone, a later step touched it, or it is outside the workspace folders now. I trigger Undo myself, so the engine doesn't decide it.
 - Separate change budget: 20 changes per reply (`MAX_CHANGES_PER_REPLY`) next to the
   profile's lookups; when lookups run out, reads close but changes stay open with a note.
   The run-tool correction now tells the model it can't run tests and should re-read instead.
@@ -777,8 +774,7 @@ licences: `docs/bench/README.md`; first results: `docs/bench/2026-12-10-pilot.md
   `unknown_tool`) and sometimes answers without looking. Observatory sends `think: false`; the
   others let the model think. Next: H1 onwards report before/after with `bench/compare.py`.
 
-**S10 Monitor while chatting (2026-12-10, branch `s10-monitor`, not merged).** Owner's
-request after 0.2.0. Commits: `cbd1322` (core: pop-out window, its capability, the strip
+**S10 Monitor while chatting (2026-12-10, branch `s10-monitor`, not merged).** This follows 0.2.0. Commits: `cbd1322` (core: pop-out window, its capability, the strip
 switch) and the next commit on the branch (page, tests, docs). Shapes: contract doc, "Stage S10".
 - **Settings › Generation** shows "About <model>" under the context limit: the Model tab's
   facts (same labels, `aboutRows`), LOCAL's plan ceiling, "Fits on the graphics card
@@ -946,7 +942,7 @@ signature and installer tests, the Windows-spelling path tests, the release-of-a
 each with Linux equivalents where the behaviour exists. The AppImage carries GPL-licensed
 files besides the LGPL ones: `libjbig0` (jbigkit, GPL-2.0-or-later, pulled in by libtiff) and
 the `Dazzle-1.0` type data (libdazzle, GPL-3.0-or-later), plus GPL-or-other dual licences; see
-`THIRD-PARTY-SYSTEM-LIBRARIES-linux.md` (owner decision whether to keep them).
+`THIRD-PARTY-SYSTEM-LIBRARIES-linux.md` (I still need to decide whether to keep them).
 
 **NOT TESTED** (no Linux desktop here; CI is headless):
 - the real window on a Linux desktop (layout, fonts, WebKitGTK rendering, CSP and the pdf.js
@@ -958,7 +954,7 @@ the `Dazzle-1.0` type data (libdazzle, GPL-3.0-or-later), plus GPL-or-other dual
 - a real Ollama on Linux: the systemd service, `systemctl`, the ownership check against the
   installed `/usr/local/bin/ollama`, the service's models folder, a real download;
 - `statvfs` and the mount-table network check on real network mounts (NFS, SMB);
-- the update check against the real GitHub release; signing a real AppImage with the owner's
+- the update check against the real GitHub release; signing a real AppImage with my
   key (the CLI call was tried with a throwaway key; the release-script test uses a stand-in);
 - Wayland (CI used X11 under xvfb);
 - Developer mode on a real Linux desktop (CI ran its tests and the chat self-test's lookup in
@@ -994,7 +990,7 @@ steps: `docs/RELEASING.md` section 13.
   test checks). Endpoint `https://github.com/Zeadows/Observatory-releases/releases/latest/download/latest.json`,
   public key ID `FED2AEFFE05C5DF1`. Setting `updates.mode`: **Check and ask** (default),
   **Check, download and ask to restart**, **Off**; `updates.disclosed`. A check runs 5 s after
-  start-up only when not Off *and* the owner has been told what a check sends (setup's
+  start-up only when not Off *and* I have been told what a check sends (setup's
   Preferences step, or a one-time notice at the top, or choosing in Settings). "Check for updates
   now" works in every mode. The release notes dialog (version, date, notes as text) comes before
   Download and before Restart and update. A check sends one GET with `User-Agent:
@@ -1003,8 +999,8 @@ steps: `docs/RELEASING.md` section 13.
 - **Installing an update** uses NSIS update mode (`/P /R /UPDATE`): no uninstaller, no "Delete
   app data" box, data folder untouched, Observatory restarts. Our orderly shutdown runs first
   (`orderly_shutdown`, once). Details: RELEASING.md section 13.
-- **Release tooling:** `scripts/publish-release.ps1` (dry run by default; `-Build` signs with the
-  owner's `TAURI_SIGNING_PRIVATE_KEY_PATH`/`_PASSWORD` through the release-only overlay
+- **Release tooling:** `scripts/publish-release.ps1` (dry run by default; `-Build` signs with
+  my `TAURI_SIGNING_PRIVATE_KEY_PATH`/`_PASSWORD` through the release-only overlay
   `app/src-tauri/tauri.updater.conf.json`; `-Publish` alone runs `gh release create`).
   `scripts/test-publish-release.ps1` joins the gate. The normal config has no
   `createUpdaterArtifacts`, so keyless builds and the gate work unchanged.
@@ -1057,7 +1053,7 @@ steps: `docs/RELEASING.md` section 13.
      under the same load plus a concurrent release build. No retry added.
 - **Choices made by the agent:** the setup shows the update choice as the same three-way list
   as Settings (not a two-way toggle), with what a check sends under it; showing that step counts
-  as telling the owner. Choosing a mode in Settings also counts. Reset of the mode leaves
+  as showing me what is sent. Choosing a mode in Settings also counts. Reset of the mode leaves
   `disclosed` as it is. A download or install that failed keeps the release so it can be tried
   again.
 - **Known limits:** the publish script can't check the `.sig` against the public key (no
@@ -1068,7 +1064,7 @@ steps: `docs/RELEASING.md` section 13.
   notice takes effect from the next start (no check right away).
 - **NOT TESTED:** the real Ollama installer download and run (stand-ins only: a local plain-HTTP
   test server, allowed in test builds only, and signed Microsoft binaries), a real update from GitHub (stand-in server with a
-  throwaway key), a real signed release build with the owner's key, `-Publish`, the NSIS update
+  throwaway key), a real signed release build with my key, `-Publish`, the NSIS update
   install on a real PC, the real window, a screen reader. Gate (`scripts/check.ps1`, no key) after the review fixes: all passed; 655 Rust tests (7 ignored), 306 UI tests, both self-tests, data-safety 40/0/2, publish-release dry run 36 checks; `check-installer.ps1` passed on a keyless installer build.
 
 **S8a setup wizard and Local AI On/Off (2026-12-09, branch `worktree-agent-a877d8a7137ca8c66`,
@@ -1140,37 +1136,36 @@ self-test), `37a7a5e` (the UI), `d89bea6` (docs), then the review-fix commits.
 - **NOT TESTED:** the real Ollama (start, stop, a real pull), the real window, a screen
   reader, the installer. Tests used a fake Ollama and a stand-in program only.
 
-**2026-12-09: S8a first-run setup merged (tag `milestone/rev-s8a`); S8b then waited on the
-owner (since built, above).** S8b (one-click Ollama install via `curl.exe` plus an Authenticode check pinned to
+**2026-12-09: S8a first-run setup merged (tag `milestone/rev-s8a`); S8b then waited for my inputs (since built, above).** S8b (one-click Ollama install via `curl.exe` plus an Authenticode check pinned to
 "Ollama Inc." for both the downloaded installer and the `ollama.exe` that On starts; updates via
 `tauri-plugin-updater` from a public releases-only repo, check then ask) needs two things from
-the owner first: the update signing key (`cargo tauri signer generate -w
-"%USERPROFILE%\.tauri\observatory-updater.key"`, the owner keeps the private key; agents read only
+me first: the update signing key (`cargo tauri signer generate -w
+"%USERPROFILE%\.tauri\observatory-updater.key"`, I keep the private key; agents read only
 the `.pub`) and the public repo's name (suggested `Zeadows/Observatory-releases`). A Linux build
 (.deb/.AppImage) is a later stage: never built or tested on Linux yet. The 0.1.0 installer
 predates S8a; a new installer is built with S8b.
 
-**Earlier: 0.1.0 built; waiting for the owner's checks.** Every stage of the
+**Earlier: 0.1.0 built; waiting for my checks.** Every stage of the
 comprehensive review (S1a to S7b) is merged, gated and tagged; see the ledger
 `docs/review/2026-12-09/ledger.md` and the final report `docs/review/2026-12-09/12-final-report.md`.
 Version 0.1.0 (`9f455ee`): installer `target/release/bundle/nsis/Observatory_0.1.0_x64-setup.exe`
 (7,138,655 bytes, SHA-256 `6ce27412c0a59d2cae8bd17412663f019b2ef22e8ff4afa494b1bcbe3e990093`, in
 `SHA256SUMS.txt` next to it), notes `docs/releases/v0.1.0.md`. Full gate, installer checks and
-GitHub Actions all pass. **Status: ready for owner verification, not release-ready.** Next, in
+GitHub Actions all pass. **Status: ready for my verification, not release-ready.** Next, in
 order (final report section 10): `tools/sandbox/prepare-kit.ps1` and the Sandbox checklist, the
-real-window checks, screen reader and contrast, the S5 live Ollama check (needs the owner's
-go-ahead), `cargo audit` once online, and the real LOCAL import last. The `v0.1.0` tag is not made
-or pushed: only the owner tags and publishes releases (RELEASING §7). Open owner questions: the
+real-window checks, screen reader and contrast, the S5 live Ollama check (needs my
+approval), `cargo audit` once online, and the real LOCAL import last. The `v0.1.0` tag is not made
+or pushed: only I tag and publish releases (RELEASING §7). My open questions: the
 D18 and D20 lists in the design notes, and whether to add a way to delete old message versions.
 
-**Earlier: comprehensive review under way.** The owner asked for a full review,
+**Earlier: comprehensive review under way.** The programme covers a full review,
 repair and enhancement programme (lifecycle/installer, data integrity, providers/agents/security,
 performance/observability, UX/competitors, dependencies/architecture). Stage 1 is discovery
 only: six read-only reviewers write `docs/review/2026-12-09/01..06-*.md`; the lead then writes
-`docs/review/2026-12-09/00-plan.md` and presents it to the owner BEFORE any substantial change.
-Rules from the owner for this programme: per-user install kept; no real LOCAL import until
+`docs/review/2026-12-09/00-plan.md` and presents it to me BEFORE any substantial change.
+My rules for this programme: per-user install kept; no real LOCAL import until
 backup/restore/migration tests pass; new crates (e.g. tauri-plugin-single-instance) need
-review and the owner's approval; report every requirement as PASS/FAIL/BLOCKED/NOT TESTED
+review and my approval; report every requirement as PASS/FAIL/BLOCKED/NOT TESTED
 with evidence.
 
 **S1a storage integrity (2026-12-09, merged, tag `milestone/rev-s1a`).**
@@ -1219,7 +1214,7 @@ Decisions D1, D8 and D13; contract doc section "Stage S1b".
 - **Idle CPU** (30 s idle, share of one core, process tree): before S1b chat self-test 0.89 %
   (a second run 2.13 %); after, chat self-test 0.73 % shown / 0.47 % paused; plain self-test
   9.98 % shown (Monitor drawing) / 2.28 % paused. Single runs, WebView noise is large.
-- **Needs the owner (not checkable headlessly):** double-launch focus in a real session,
+- **My real-session checks:** double-launch focus in a real session,
   pausing on a real minimise/restore, and the fatal error page in a real window.
 
 **2026-12-09: Stage S7a (documentation, design notes, egui retirement) built in a worktree,
@@ -1242,13 +1237,13 @@ not merged.** Plan section 7, Wave 5; D18, D20, D7. No new crates or npm package
   refreshed with `cargo update --workspace --offline`, no version changed). Shipped list 248 →
   247 crates (`libm` left; it came in only through a feature the egui crate unified).
   `release_tests.rs` now checks every workspace member read from the manifest. CI and
-  `check.ps1` needed no change. **Owner note:** the retirement plan gated stage 3 on the
-  owner's acceptance of the Tauri Monitor in the real window; it was done on the lead's
-  instruction for the release stage and is one revertible commit.
+  `check.ps1` needed no change. **Note:** the retirement plan gated stage 3 on my
+  acceptance of the Tauri Monitor in the real window; it was done on the lead's
+  decision for the release stage and is one revertible commit.
 - **RELEASING.md** corrected: the version test now covers every workspace member; the virtual
   root needs `-p observatory-app`; the offline-installer checksum step (`checksums.ps1`
   replaces `SHA256SUMS.txt`, so the second line is added by hand).
-- **Open for the owner:** D18 questions (SearXNG only, plain HTTP to a home SearXNG, a paid
+- **Open for me:** D18 questions (SearXNG only, plain HTTP to a home SearXNG, a paid
   search API with a key, "always allow" for hosts, a web default profile, proxies, `web_fetch`
   at all, the strict web-then-read rule) and D20 questions (Read and Network tools only at
   first, per-tool allow, scripts and package runners, secrets in the environment, `rmcp` or
@@ -1276,8 +1271,8 @@ in `4a6ef9c` with no conflicts.
   Summaries apply only while their messages are shown. Trash, restore and backups move whole
   files. Smart import (D11) compares LOCAL with every version, so switching versions here never
   makes LOCAL's copy look new, and an old version is never imported twice; files of hidden
-  versions come along in a copy. Why: duplicates are worse than a missed import, and the
-  owner's history is all kept either way.
+  versions come along in a copy. Why: duplicates are worse than a missed import, and my
+  history is all kept either way.
 - **UI.** Virtualised chat list (`chat/list.js`, `virtualfmt.js`): only rows near the view are
   drawn; list roles with set size and position, one tab stop, Arrow/Home/End/Page keys, F2,
   Delete; scroll and focus kept across updates. Windowed messages (`chat/view.js`,
@@ -1300,7 +1295,7 @@ in `4a6ef9c` with no conflicts.
     limit for one chat. Start a new chat to carry on. Nothing in this chat was changed.";
     "…to save more…" when the chat has no versions). `insert_new` (imports) refuses too.
     **Deleting versions is not built:** it would be the first way to delete part of a chat, so
-    it needs the owner's say (a confirm, and whether it goes to the trash). Until then the
+    I need to confirm deletion and decide whether files go to the trash. Until then the
     answer is a new chat.
   - *Hidden old reply.* A regenerate that never produced a reply (the app closed mid-way) left
     the old reply as a child of the last message with nothing shown in its place.
@@ -1484,7 +1479,7 @@ packages. S6a (chat list, transcript, branching) ran in parallel in another work
   2. Never show raw error objects, Rust or JS error text, codes, stack lines or internal
      names: pass errors through `plainError` / `errorText` / `failedTo`.
   3. No paths the log would alias: profile folders show as `%USERPROFILE%`, `%APPDATA%`,
-     `%LOCALAPPDATA%`, `%TEMP%`. Paths the owner chose and asked to see (log folder, backup
+     `%LOCALAPPDATA%`, `%TEMP%`. The visible paths I selected (log folder, backup
      folder, What was sent) stay as they are.
   4. "Couldn't …" for failures, "context" for the model's window (never "memory", which means
      RAM or VRAM here), sentence case, no exclamation marks, keys written `Ctrl+F`.
@@ -1497,7 +1492,7 @@ packages. S6a (chat list, transcript, branching) ran in parallel in another work
   Chat offline, no models, empty chat, error card, overflow actions, ask card, delete dialog at
   800×500; Settings load failure (banner with Try again), search no-matches, every tab at
   800×500 with Large text; Roadmap. Details in the S6b report.
-- **NOT TESTED (owner):** the look and feel in the real window; a real screen reader (NVDA or
+- **My checks still pending:** the look and feel in the real window; a real screen reader (NVDA or
   Narrator) hearing the announcements once each; a real Windows contrast theme; real 200 %
   display scaling; the real Windows reduced-motion setting. Screenshots come from headless Edge
   over the preview bundle (`app/preview/bundle.py` + `mock.js`), not WebView2.
@@ -1538,10 +1533,10 @@ Decisions D4–D7, D22, D23. Full write-up: `docs/RELEASING.md` (section 8 is th
   made by `build.rs` on every build (plain `cargo build` too); `app/ui/tests` stays where it is.
 - **D22 CI:** `.github/workflows/ci.yml` (windows-latest, rustc 1.100.1 via `RUSTUP_TOOLCHAIN`,
   actions pinned by SHA, `contents: read`). Not pushed, never run. No `rust-toolchain.toml`: it would
-  make every local offline build fail until the owner installs a toolchain named `1.100.1` (§1).
+  make every local offline build fail until I install a toolchain named `1.100.1` (§1).
   Local equivalent: `scripts/check.ps1`.
 - **D23:** `tools/sandbox/` (`observatory-test.wsb`, `CHECKLIST.md`, synthetic `fixtures/`,
-  `prepare-kit.ps1`, `commands/`). The owner runs it; nothing was started. Every command step of the
+  `prepare-kit.ps1`, `commands/`). I run it; nothing was started. Every command step of the
   checklist is a double-click `.cmd` in the kit's `commands\` folder (the Sandbox has no clipboard).
 
 **2026-12-09: S4 review fixes** (coordinator's verdict: merge after these).
@@ -1590,7 +1585,7 @@ mapping). Rust in `app/src-tauri/src/permissions/`; tests in `permissions/tests.
   version (no new crate). (2) Restore lists permission differences and keeps the current ones
   unless the raise is confirmed (`permissions/restore.rs`, `data/restore.rs`, `data/safety.rs`).
   (3) The LOCAL import no longer adds folders; it lists them. (4) Dialog text sanitised.
-  (5) Dialogs serialised. F12: `dev_browse`/`dev_attach` stay owner-driven (documented in the
+  (5) Dialogs serialised. F12: `dev_browse`/`dev_attach` stay manual (documented in the
   contract doc and `dev/bridge.rs`).
 - **Ask card** answers: Deny / Allow once / Allow for this chat / Always for this folder.
   Saved rules: settings key `permissionRules`, listed in Settings › Developer › Saved
@@ -1599,7 +1594,7 @@ mapping). Rust in `app/src-tauri/src/permissions/`; tests in `permissions/tests.
 - **Limits and audit.** 20 s per-tool timeout (cooperative cancel), per-reply caps unchanged;
   each decision (decision, rule, reason, profile, scope folders, answer, limits) goes in the
   round's `permissions` record, shown in "What was sent", and in a `permissions decision:` log
-  line without paths or contents. The chat self-test now seeds an old Developer-mode owner
+  line without paths or contents. The chat self-test now seeds an existing Developer-mode user
   (`mode` developer + one workspace folder beside the exe, deleted at exit) and checks a
   `read_file` lookup end to end through the engine.
 - **Grant** type for future subagents (narrow-only, property-tested); not used yet.
@@ -1616,7 +1611,7 @@ mapping). Rust in `app/src-tauri/src/permissions/`; tests in `permissions/tests.
 Decisions D2, D3, D9–D13; contract doc section "Stage S3". Rust in `app/src-tauri/src/data/`
 (`layout`, `manifest`, `backup`, `restore`, `trash`, `smart_import`, `picker`, `safety`), store
 primitives in `crates/observatory-chats` (`store.rs`, `uploads.rs`, `uploads_import.rs`).
-- **Crates.** `sha2 = "=0.11.3"` (D2) and `tauri-plugin-dialog = "=2.9.0"` (D3; owner approved
+- **Crates.** `sha2 = "=0.11.3"` (D2) and `tauri-plugin-dialog = "=2.9.0"` (D3; I approved
   its rfd, tauri-plugin-fs, tauri-plugin and objc2-uniform-type-identifiers dependencies). The
   dialog is used from Rust only; tauri-plugin-fs is not registered; capabilities grant no
   `dialog:` or `fs:` permission (a test checks this and that build.rs, main.rs and the
@@ -1656,7 +1651,7 @@ primitives in `crates/observatory-chats` (`store.rs`, `uploads.rs`, `uploads_imp
   running after 3 s. Merged S4; THIRD-PARTY-LICENSES.txt regenerated with
   `scripts/update-third-party.ps1`.
 
-**2026-12-09: unified app under way.** The owner approved the unified architecture (Tauri 2,
+**2026-12-09: unified app under way.** I approved the unified architecture (Tauri 2,
 vanilla JS with no build step, Rust backend, localhost-only Ollama, read-only GPU telemetry)
 and autonomous implementation, provided the originals are preserved, every milestone gets
 a rollback tag and every milestone is verified. Decision record and Phase 0 measurements:
@@ -1666,14 +1661,14 @@ phases 2–5: `docs/architecture/research/2026-12-09-harness-patterns-spec.md`. 
 
 Phase 0 is **done**: `crates/observatory-core` (telemetry, readings, history, gpu, child) is
 shared by the egui app (root crate) and the new Tauri app (`app/`). **Phase 1 is built**
-and waits only for the owner's visual acceptance:
+and waits only for my visual acceptance:
 - read-only GPU/VRAM telemetry (one supervised `nvidia-smi -lms 1000` loop)
 - the shell: rail built from `js/areas.js`, hash routes, a Roadmap page listing planned areas
   (they are never navigation), a Ctrl+K command palette
 - Monitor with a 1/5/15-minute history window (parity with the egui History page)
 - drawing paused while a page or the window is hidden
-- **charts redesigned after owner feedback** (2026-12-09: "can't tell the value without
-  guessing", no hover, 15 min looked like a hairy band). `js/chart.js` is now a `TimeChart`
+- **Charts redesigned** (2026-12-09). The old charts lacked exact values and hover details,
+  and the 15-minute view was hard to read. `js/chart.js` is now a `TimeChart`
   drawn at real pixel size; dense history is bucketed to ~2 px (`js/chartmath.js`, tested):
   mean line plus a faint min–max band, so spikes survive. Hover, touch or arrow keys scrub a
   crosshair shared by all four charts; the chart under the pointer shows a tooltip (value,
@@ -1682,7 +1677,7 @@ and waits only for the owner's visual acceptance:
   the readings (labels then stay visible; saved in `localStorage` `monitor.fitCharts`). A
   dashed "Observatory started" marker explains the empty left part when the session is
   younger than the window. Research behind it: section 1 of
-  `docs/architecture/research/2026-12-10-ai-console-ux-research.md`. Waiting for the owner's
+  `docs/architecture/research/2026-12-10-ai-console-ux-research.md`. Waiting for my
   feel check. Deferred from that research: hovered value in the card header, a "View as
   table" toggle, a visible stale-edge marker.
 
@@ -1708,7 +1703,7 @@ and waits only for the owner's visual acceptance:
   (logic, tested against a fake Ollama) + `chat_bridge.rs` (thin commands). Chats live in
   `%APPDATA%\com.zead.observatory\chats`. UI: `app/ui/js/chat/*` + `pages/chat.js`, ported
   from LOCAL's `app\public`. **Not yet tried against the real Ollama** (tests never chat
-  with it): the owner does the first real conversation. Known follow-ups: stored stats only
+  with it): I run the first live chat. Known follow-ups: stored stats only
   have LOCAL's keys, so time to first token and tokens/s show only live (add them as extra
   stored keys); `chat_get` has no `busy` flag, so a reply still running in a chat you left is
   only shown by the list's dot; thinking is sent as off (LOCAL's default) until settings
@@ -1753,7 +1748,7 @@ and waits only for the owner's visual acceptance:
   - **Import:** `import_service.rs` + `data_bridge.rs` handle dry run, run and the per-file
     report. LOCAL's folder is only read, never written, and only after a button press. The
     import is idempotent. UI: `settings/data.js` and `settings/datafmt.js`.
-  - **Testing limits:** not yet tried in the real window by the owner. Import was tested on
+  - **Testing limits:** not yet tried in the real window by me. Import was tested on
     fixtures only, never on LOCAL's real data. Preview flags: `+side`, `+sideask`, `+sidemid`,
     `+htmlprev`, `+susage`, `+sdata`, `+dryrun`, `+imported`, `+nochats`.
 - **2d-3 skills and 2d-4 Developer mode built** (branch `worktree-agent-a28e6e74559bb0d9e`,
@@ -1858,7 +1853,7 @@ and waits only for the owner's visual acceptance:
   developer tools, side chat, HTML preview. Split into 2d-1 settings (+ 2c follow-ups),
   2d-2 attachments, 2d-3 skills, 2d-4 developer mode, 2d-5 side chat / HTML preview / usage /
   import from LOCAL.
-- **PDF decision (owner, 2026-12-09, verified):** bundle pdf.js (`pdfjs-dist` 6.5.438,
+- **PDF decision (2026-12-09, verified):** bundle pdf.js (`pdfjs-dist` 6.5.438,
   Apache-2.0, the copy LOCAL already uses; copy it from LOCAL's `app\node_modules\pdfjs-dist`,
   only the files needed for text extraction, plus its LICENSE). Why: battle-tested, same results
   as LOCAL, no Rust crate. Rust options were weaker: lopdf has no text extraction, pdf-extract
@@ -1978,18 +1973,18 @@ Residual risks left open:
 
 ### Rules that bind this work
 
-- Never read the owner's earlier app (LOCAL) or any LOCAL folder. The import from it was
+- Never read my earlier app (LOCAL) or any LOCAL folder. The import from it was
   removed in Polish C and is not to be restored.
 - The `final` reference pack (kept outside the repo, licence file missing) is read **only by Opus 4.6
   subagents**, which produce prose specs. The lead agent does not open it. No verbatim code
-  from it enters this repo unless the owner produces the licence.
+  from it enters this repo unless I produce the licence.
 - Downloaded projects (goose, oi-kit, final) are never built or run.
 - Never read `~/.config/opencode` or any credentials/`.env`.
 - Never open the app window; use the headless self-test.
 - Remote: public https://github.com/Zeadows/Observatory, branch `main` (since 2026-12-11; the
   full earlier history is in the private `Zeadows/Observatory-archive`). Pushing milestone work
-  there is approved. Force-pushing needs the owner's explicit say-so.
-- Credits go only to "zead" (owner, 2026-12-09): no `Co-Authored-By: Claude` or "Generated
+  there is approved. Force-pushing needs my explicit approval.
+- Credits go only to "zead" (2026-12-09): no `Co-Authored-By: Claude` or "Generated
   with Claude Code" lines in commits or PRs, whatever a tool suggests. History was rewritten
   on 2026-12-09 to remove them, so every hash and tag changed. A pre-rewrite bundle is kept
   outside the repo.
@@ -2009,8 +2004,8 @@ OBSERVATORY_SELFTEST_OUT=<scratch>/st.json OBSERVATORY_SELFTEST_IDLE_SECS=30 tar
 The self-test keeps the window hidden, exits 0 after the page reports real values, and
 writes page text (including the GPU card), time to data, per-process memory and idle CPU.
 
-**Chat self-test** (the real app, real WebView, a real chat turn, no real Ollama and none of the
-owner's data). Same command plus `OBSERVATORY_SELFTEST_CHAT=1`; it is only honoured together with
+**Chat self-test** (the real app, real WebView, a real chat turn, no real Ollama and none of
+my data). Same command plus `OBSERVATORY_SELFTEST_CHAT=1`; it is only honoured together with
 `OBSERVATORY_SELFTEST_OUT`:
 
 ```
@@ -2056,7 +2051,7 @@ Current baseline (Phase 1, GPU on): data in 2.4 s, ~224 MiB private (nvidia-smi 
 6.8–7.9 % of one core idle (7.4 % after the chart redesign).
 Preview the UI without the app: `python -I app/preview/bundle.py app/ui app/preview/mock.js
 <out.html> <mode>`; modes `live|empty|nogpu`, optionally `+15` (15-min window), `+fit`,
-`+hover` (scripted crosshair). The release exe is locked while the owner has the app open:
+`+hover` (scripted crosshair). The release exe is locked while I have the app open:
 ask them to close it rather than building elsewhere. After a run, no `nvidia-smi.exe` may remain (check with
 `Get-CimInstance Win32_Process -Filter "Name='nvidia-smi.exe'"`). WebView2 prints a harmless
 "Failed to unregister class Chrome_WidgetWin_0" on exit.
@@ -2096,18 +2091,17 @@ New preview flags: `+longtitle`, `+palrust`, `+palempty`.
 ### Earlier history
 
 2026-12-08: Stages 4 and 5, `docs/VISION.md`, `docs/ROADMAP.md` and M1 (in-session history)
-were committed on `telemetry-stages-0-3`. The owner then decided Observatory absorbs LOCAL;
+were committed on `telemetry-stages-0-3`. I then decided Observatory absorbs LOCAL;
 the review and addendum on `unified-architecture` were approved on 2026-12-09.
 
 ## Not done yet
 
-- **Owner requests after 0.2.0 (2026-12-10):**
+- **Planned changes after 0.2.0 (2026-12-10):**
   1. **Monitor while chatting:** built in S10 on branch `s10-monitor` (strip and pop-out; see
      Current status), not merged. **Still open:** a monitor that keeps running on its own when
      Observatory's main window is closed (tray mode), a later stage.
   2. **Model facts on the Generation tab:** built in S10 (same branch).
-- **Stage 6 done 2026-12-09:** MIT OR Apache-2.0, copyright "zead" (the owner wants all
-  and only credits to "zead"; the repo stays private for now). `THIRD-PARTY-NOTICES.md` lists
+- **Stage 6 done 2026-12-09:** MIT OR Apache-2.0, copyright "zead" (all credits go to "zead"; the repo stays private for now). `THIRD-PARTY-NOTICES.md` lists
   the shipped crates (generated from `cargo metadata --filter-platform x86_64-pc-windows-msvc`,
   normal deps of observatory-app) and pdf.js. Since S4 `scripts/update-third-party.ps1` regenerates it
   and `THIRD-PARTY-LICENSES.txt` (full texts, shipped by the installer). Remote: private
@@ -2118,7 +2112,7 @@ the review and addendum on `unified-architecture` were approved on 2026-12-09.
   per-user, publisher zead, ships LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-NOTICES.md). Not installed
   or run by an agent. S4 rebuilt it with the hooks and THIRD-PARTY-LICENSES.txt (see the S4 entry);
   since the review fixes it embeds the WebView2 bootstrapper (6.18 MiB).
-- **S5 live check (owner, one bounded session against the real Ollama):** that streaming
+- **S5 live check (one bounded session against the real Ollama):** that streaming
   `/api/chat` honours `truncate: false` (a 400, not a silent cut, for an oversized chat); the
   exact 400 wording still parses; `/api/ps` reports `context_length` for a loaded model; what a
   busy Ollama really returns (503 body? 429?) and that a cold start ("connection refused" while
@@ -2126,7 +2120,7 @@ the review and addendum on `unified-architecture` were approved on 2026-12-09.
   few models (the 30 % backstop must not fire on normal replies); that chat templates accept
   the summary as a user message; Ollama's default context on the installed version (4096
   assumed).
-- **Waiting on the owner:** the first chat against the real Ollama, and a look at the real window
+- **My remaining checks:** the first chat against the real Ollama, and a look at the real window
   (every screen since Phase 2 was checked only in the preview bundle and the hidden self-tests).
 - **Small leftovers:** some width `@media` rules still overlap the width classes; typed errors in Rust (start from
   `bridge_util.rs`); chat-list index after import (item 8); reply branching; Monitor

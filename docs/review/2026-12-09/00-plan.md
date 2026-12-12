@@ -132,7 +132,7 @@ temp dirs only. The real LOCAL archive is not imported until Stage 3 passes.
 | 3.3 | **Restore**: validate + dry-run report, applied on next start after a snapshot of the current data | Corrupted-backup test is refused with a clear reason |
 | 3.4 | **Trash**: deleted chats go to Observatory's own trash for 30 days; "Delete all" requires the existing typed confirmation and also goes to trash | Restore-from-trash test |
 | 3.5 | **Import hardening**: dry-run report (new / same / differs / damaged), "differs" handled by keeping both, progress, cancel, free-space check, automatic backup before import | 20,000-chat synthetic import cancels cleanly and shows progress |
-| 3.6 | **Installer verification** in Windows Sandbox: fresh install, reinstall, upgrade, downgrade, shortcuts, icon, Add/Remove entry, uninstall with/without the box | Checklist with screenshots (needs the owner's OK to run Sandbox, or the owner runs it) |
+| 3.6 | **Installer verification** in Windows Sandbox: fresh install, reinstall, upgrade, downgrade, shortcuts, icon, Add/Remove entry, uninstall with/without the box | Checklist with screenshots (needs my approval to run Sandbox, or I run it) |
 | 3.7 | **Release plumbing**: one version source (workspace version, none in `tauri.conf.json`), `docs/RELEASING.md`, `vX.Y.Z` tags, `SHA256SUMS.txt`, release notes; full licence texts and pdf.js licence in the installer; tests excluded from the bundle | Generated installer shows the Cargo version; licence files present in the install dir |
 
 ### Stage 4: providers, context, permissions foundation, observability, engineering
@@ -151,7 +151,7 @@ temp dirs only. The real LOCAL archive is not imported until Stage 3 passes.
 | # | Work | Acceptance |
 |---|---|---|
 | 5.1 | Focus ring 2 px solid + forced-colours rule; light-theme tokens and the danger button to ≥ 4.5:1 | Contrast script passes for every token in both themes |
-| 5.2 | Screen reader: status line not live; "Reply finished / failed" announced | Code review + Narrator check by the owner |
+| 5.2 | Screen reader: status line not live; "Reply finished / failed" announced | Code review + Narrator check by me |
 | 5.3 | Monitor: Loaded models near the top; wide layout above 1600 px; chart empty states; Fit disabled when empty | Preview renders at 1280, 1600, 2560 |
 | 5.4 | **Branching** on edit and regenerate (‹ 1/2 ›), any user message editable, "What was sent" per version | Old answers always reachable; tests |
 | 5.5 | Actionable errors (out of memory → "See VRAM", "Unload other models…"); wording pass ("context", "Fits in VRAM"); narrow-window behaviour; settings search; radio-group keyboard consistency | Preview renders + Node tests |
@@ -162,14 +162,14 @@ temp dirs only. The real LOCAL archive is not imported until Stage 3 passes.
 Full gate, both self-tests, the performance benchmarks re-run against Stage 1 numbers,
 installer built and verified (3.6), `SHA256SUMS.txt`, release notes, architecture overview,
 "how to add a command" and "how to release" docs, and a final requirement table with
-PASS / FAIL / BLOCKED / NOT TESTED and evidence. Then the owner's real-window check, and only
+PASS / FAIL / BLOCKED / NOT TESTED and evidence. Then my real-window check, and only
 after that the import of the real LOCAL archive (with the automatic pre-import backup).
 
 **Dependencies between stages**: 2.1 and 2.2 first (data loss). 3.1 (manifest/migrations)
 before 3.2–3.5 and before 4.4's index. 4.3 before any write tool, web access, MCP or subagent.
 5.4 (branching) after 2.1 (record format) and 3.1 (migration). Release after everything.
 
-## 5. Decisions for the owner (lead's recommendation first)
+## 5. Decisions for me (lead's recommendation first)
 
 | # | Decision | Recommendation |
 |---|---|---|
@@ -186,7 +186,7 @@ before 3.2–3.5 and before 4.4's index. 4.3 before any write tool, web access, 
 | D11 | Import when LOCAL has a newer copy of an imported chat | **Keep both** (LOCAL's as a new chat), reported in the dry run |
 | D12 | Chat files stay LOCAL `version:1` with additive keys | **Confirm** |
 | D13 | Custom data / attachment location | **Defer** |
-| D14 | One throwaway long prompt to a small installed Ollama model to confirm context overflow | **Approve** (or the owner runs it) |
+| D14 | One throwaway long prompt to a small installed Ollama model to confirm context overflow | **Approve** (or I run it) |
 | D15 | Compaction | **Manual only**, visible and undoable |
 | D16 | Retries | **At most 3, shown live** |
 | D17 | Permission profiles: Chat only (default), Chat + web, Coding, Coding + web | **Approve** the model; web profiles stay unavailable until a web backend is chosen |
@@ -195,7 +195,7 @@ before 3.2–3.5 and before 4.4's index. 4.3 before any write tool, web access, 
 | D20 | MCP | **Stdio only, every tool off by default, no remote MCP**, Phase 4 |
 | D21 | Second provider (LM Studio / llama.cpp, loopback only) | **Later**; the interface lands now |
 | D22 | GitHub Actions on the private repo (uses free private-repo minutes) | **Approve** |
-| D23 | Windows Sandbox for installer tests (opens a Sandbox window) | **Owner runs it** from a checklist, or approves an agent doing it at a time the owner chooses |
+| D23 | Windows Sandbox for installer tests (opens a Sandbox window) | **I run it** from a checklist, or I approve an agent doing it at a time I choose |
 
 ## 6. Requirement status at the end of Stage 1
 
@@ -212,9 +212,9 @@ before 3.2–3.5 and before 4.4's index. 4.3 before any write tool, web access, 
 | Architecture and maintenance documentation | NOT TESTED | Stage 6 |
 | Remaining limitations and future work | NOT TESTED | Stage 6 |
 
-## 7. Amended sequence (after the owner's decisions, the gap review 07, the regression inventory 08 and the D14 experiment 09)
+## 7. Amended sequence (after my decisions, the gap review 07, the regression inventory 08 and the D14 experiment 09)
 
-The owner's rulings are in `decisions.md` and override section 5 where they differ. Each stage
+My rulings are in `decisions.md` and override section 5 where they differ. Each stage
 is built in its own worktree, passes the full gate and both self-tests, has its diff reviewed
 independently, gets merged and tagged `milestone/rev-<stage>`, and is entered in `ledger.md`.
 Stages in the same wave own separate files and run in parallel.
@@ -296,5 +296,5 @@ Stages in the same wave own separate files and run in parallel.
   - installer 0.1.0 with checksums and notes
   - the final PASS / FAIL / BLOCKED / NOT TESTED report
 
-The owner then runs the Sandbox checklist and the real-window check. The real LOCAL import comes
-only after S3's backup, restore and migration tests pass and the owner has checked the app.
+I then run the Sandbox checklist and the real-window check. The real LOCAL import comes
+only after S3's backup, restore and migration tests pass and I have checked the app.

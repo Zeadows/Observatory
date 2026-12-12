@@ -86,7 +86,7 @@ only place that names what is inside; a test fails if another module builds thes
 | `chats/<id>.json` | one file per chat |
 | `chat-index.json` | the chat list cache (S6a); rebuilt whenever missing, damaged or stale |
 | `uploads/` | attached files, in LOCAL's layout |
-| `skills/`, `skills-audit.jsonl` (+ `.old`) | the owner's skills and their audit trail |
+| `skills/`, `skills-audit.jsonl` (+ `.old`) | my skills and their audit trail |
 | `settings.json` | LOCAL's settings plus Observatory's own keys |
 | `model-tests.json` | S13 local model test results, versioned and keyed by installed model digest |
 | `logs/observatory.log` (+ `.1`, `.2`) | the structured log |
@@ -149,8 +149,8 @@ same check.
 
 [`updates/`](../app/src-tauri/src/updates/mod.rs) (S8b) checks GitHub for a newer Observatory
 through `tauri-plugin-updater`, from Rust only (the page has no `updater:*` permission), by the
-`updates.mode` setting, and installs a minisign-verified installer in NSIS update mode after the
-owner says so. What a check sends is in the module docs and the contract's "Stage S8b".
+`updates.mode` setting, and installs a minisign-verified installer in NSIS update mode after
+I approve it. What a check sends is in the module docs and the contract's "Stage S8b".
 
 ## The event log and the log file
 

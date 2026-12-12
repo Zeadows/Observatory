@@ -5,7 +5,7 @@
 
 ## Direction change (2026-12-08)
 
-The owner decided Observatory will absorb the LOCAL web chat app and become one all-in-one
+I decided Observatory will absorb the LOCAL web chat app and become one all-in-one
 workstation. The architecture review
 (`docs/architecture/2026-12-08-unified-architecture-review.md`) recommends a unified Tauri 2
 app with a Rust core, with its own phased plan. As amended by
@@ -25,11 +25,11 @@ saved history, agent activity, alerts) is folded into the phases.
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Tauri spike: Monitor page over observatory-core, self-test, measurements | **done** (tag `milestone/phase0-tauri`) |
-| 1 | Shell and design system (rail, routes, status badges), Monitor parity with egui Hardware/History, GPU via nvidia-smi, pause when minimised | **built** (tags `milestone/phase1-gpu`, `milestone/phase1-shell`); awaiting owner visual acceptance. Egui parity **closed**: the egui app was retired in S7a (2026-12-09; tag `rollback/pre-egui-removal`) |
-| 2 | Chat parity with LOCAL: frontend migrated, Rust Ollama client (native `/api/chat`, retry, stall timeout, cancel), atomic JSON thread storage, normalised events | **built**: 2a Ollama client, 2b storage, 2c chat, 2d-1 settings, 2d-2 attachments, 2d-3/4 skills + Developer mode + "What was sent", 2d-5 side chat / HTML preview / usage / import (tags `milestone/phase2*`); awaiting the owner's real-window check, a security break-it review and the final product review |
+| 1 | Shell and design system (rail, routes, status badges), Monitor parity with egui Hardware/History, GPU via nvidia-smi, pause when minimised | **built** (tags `milestone/phase1-gpu`, `milestone/phase1-shell`); awaiting my visual acceptance. Egui parity **closed**: the egui app was retired in S7a (2026-12-09; tag `rollback/pre-egui-removal`) |
+| 2 | Chat parity with LOCAL: frontend migrated, Rust Ollama client (native `/api/chat`, retry, stall timeout, cancel), atomic JSON thread storage, normalised events | **built**: 2a Ollama client, 2b storage, 2c chat, 2d-1 settings, 2d-2 attachments, 2d-3/4 skills + Developer mode + "What was sent", 2d-5 side chat / HTML preview / usage / import (tags `milestone/phase2*`); awaiting my real-window check, a security break-it review and the final product review |
 | 3 | Models and inference telemetry (`/api/show` capabilities, TTFT, tok/s, p50/p95) | planned. From the final review (2026-12-09): reply branching on edit/regenerate with ‹ 1/2 › arrows; Monitor temperature and power history, shared GPU memory, CSV export once history is saved |
 | 4 | Tools, skills, permissions (fail-closed, deny > ask > allow) | planned |
-| 5 | OpenCode via ACP (Job Object supervision) | planned, needs owner decisions |
+| 5 | OpenCode via ACP (Job Object supervision) | planned, needs my decisions |
 
 ## How the sequence was chosen
 
@@ -38,7 +38,7 @@ saved history, agent activity, alerts) is folded into the phases.
 3. Build a shared foundation only when the milestone in hand needs it and the next one
    will reuse it.
 4. Anything that widens access, adds a dependency that is not already cached, writes to
-   disk, or touches GPU waits for the owner's decision (marked **Decision**).
+   disk, or touches GPU waits for my decision (marked **Decision**).
 
 ## Milestones
 
@@ -106,7 +106,7 @@ catalogues. Then, much later and one at a time: L3 actions and the Laboratory.
 ## On hold
 
 - ~~GPU / VRAM telemetry~~: approved 2026-12-09 as read-only (`nvidia-smi`), Phase 1.
-- **Stage 6 licence and third-party notices** — owner decision, deferred.
+- **Stage 6 licence and third-party notices** — my decision, deferred.
 - **Major architectural changes** — e.g. a plugin system, async runtime, database engine.
 
 ## Progress log
@@ -115,9 +115,9 @@ catalogues. Then, much later and one at a time: L3 actions and the Laboratory.
 |---|---|---|
 | 2026-12-08 | M0 | Stages 4 and 5 committed; 46 tests pass |
 | 2026-12-08 | M1 | Session history, Hardware trends, History page (Experimental); 54 tests |
-| 2026-12-08 | — | Architecture review and shell mockup; awaiting owner decision |
-| 2026-12-08 | — | Providers/harnesses addendum (T3 Code, OpenCode, ACP, Codex); awaiting owner review |
-| 2026-12-09 | — | Owner approved unified architecture; goose, oi-kit and reference-pack reviews; clean-room harness spec |
+| 2026-12-08 | — | Architecture review and shell mockup; awaiting my decision |
+| 2026-12-08 | — | Providers/harnesses addendum (T3 Code, OpenCode, ACP, Codex); awaiting my review |
+| 2026-12-09 | — | I approved the unified architecture; goose, oi-kit and reference-pack reviews; clean-room harness spec |
 | 2026-12-09 | Phase 0 | Tauri Monitor page live; 195 MiB private, 6–7 % of one core idle, data in 2.4 s; core crate split |
 | 2026-12-09 | Phase 1 (part) | GPU + VRAM live via supervised nvidia-smi loop (job object, no orphans on crash); 63 Rust + 15 UI tests; ~224 MiB, 6.8–7.9 % of one core idle |
 | 2026-12-09 | Phase 1 | Shell: rail from area registry, Roadmap page, Ctrl+K palette, 1/5/15-min Monitor window; 21 UI + 63 Rust tests; idle unchanged |

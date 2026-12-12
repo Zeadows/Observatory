@@ -1,7 +1,7 @@
 # Addendum: inference providers and agent harnesses
 
 *2026-12-08 · amends `2026-12-08-unified-architecture-review.md` · status: **recommendation
-awaiting the owner's review**. Research only: official repositories and docs were read on the
+awaiting my review**. Research only: official repositories and docs were read on the
 web; nothing was cloned, downloaded, executed or added as a dependency.*
 
 ## 1. Question and short answer
@@ -158,7 +158,7 @@ Just enough that adding a harness later is additive.
 | Risk | Mitigation |
 |---|---|
 | **ACP v2 is in preview** and may churn | Target v1; the SDK negotiates the version per connection |
-| **OpenCode's defaults are permissive.** Everything is allowed except `.env` reads, including editing outside the project. Under ACP, only "ask" rules reach Observatory | Before enabling it, owner decision on writing an OpenCode permission config (ask for edit, shell, outside-directory access). Until then, OpenCode is labelled Experimental and offered only on projects the owner picks |
+| **OpenCode's defaults are permissive.** Everything is allowed except `.env` reads, including editing outside the project. Under ACP, only "ask" rules reach Observatory | Before enabling it, I need to decide whether to write an OpenCode permission config (ask for edit, shell, outside-directory access). Until then, OpenCode is labelled Experimental and offered only on projects I pick |
 | **OpenCode and Codex make outbound calls by default** (model catalogue, update checks, sharing, Codex analytics), which conflicts with offline-first | Observatory starts the harness with documented opt-out switches (to be confirmed for OpenCode V2) and shows the harness as "may use network" |
 | **Harness credentials are stored in plaintext** in their own files | Observatory never reads those locations; this is recorded in the permissions page |
 | **Orphaned child processes on Windows** after a crash or cancel | Put harness processes in a Windows Job Object so they die with Observatory; test kill-on-exit and cancel during a tool call |
@@ -174,5 +174,5 @@ Just enough that adding a harness later is additive.
   approval requests can later be presented by the same UI.
 - **New Phase 5: OpenCode via ACP**, after Phases 1–4 are accepted. The old Phases 5–8 shift
   by one.
-- **New owner decisions** for Phase 5, asked at that time: the ACP crate dependency, writing
+- **My remaining decisions for Phase 5:** the ACP crate dependency, writing
   an OpenCode permission config, and the network opt-out policy for harnesses.

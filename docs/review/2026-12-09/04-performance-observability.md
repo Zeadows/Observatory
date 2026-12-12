@@ -40,7 +40,7 @@ will be slower.
 (already up to date). I ran the **chat self-test** three times with
 `OBSERVATORY_SELFTEST_CHAT=1 OBSERVATORY_SELFTEST_IDLE_SECS=30`. That mode uses a temporary
 data dir, its own WebView profile and the in-process fake Ollama. I did **not** run the plain
-self-test. It opens the owner's real app data dir, and at start-up `ChatState::open` deletes
+self-test. It opens my real app data dir, and at start-up `ChatState::open` deletes
 unsent uploads older than a day and may create the skills folder there (see F9). That breaks
 the rule "don't touch real app data". So the Monitor-visible idle figure below is the
 HANDOFF's earlier number, not mine.
@@ -170,7 +170,7 @@ chat file grows quadratically: 0.7 MiB at 100 messages, 11 MiB at 500, 27 MiB at
 33 MiB at 900. Above 32 MiB, `read_chat` returns `Damaged`. From then on `chat_get` fails, the
 chat drops out of `list`, and the next reply's `store.update` fails, so the reply is lost
 ("Could not save the reply" goes only to the log and stderr). Nothing on disk is deleted, but
-to the owner the chat is gone. Before the limit, every save already rewrites up to 27 MiB
+to me the chat is gone. Before the limit, every save already rewrites up to 27 MiB
 (about 0.4 s and 300 MiB of memory per save at 800 messages).
 
 **F2 — High. `list` and `search` read and parse every chat, holding all of them in memory.**
@@ -214,7 +214,7 @@ told (`turn.rs:489–497`; the sink is never called on `Err`).
 **F9 — Medium (test reliability). The plain self-test is not hermetic.** It uses the real
 `app_data_dir`. At start-up, `ChatState::open` runs `clean_unsent()` (deletes) and
 `seed_starters()` (creates) there, the WebView uses the real profile, and the Chat page lists
-the owner's real chats. HANDOFF says the plain self-test "never writes them". That holds for
+my real chats. HANDOFF says the plain self-test "never writes them". That holds for
 chats, not for uploads or skills.
 
 **F10 — Low. The chat self-test cannot measure scale.** The data dir comes from
@@ -344,7 +344,7 @@ message in each record.**
 
 **R7 (fixes F7) — S.**
 - **Approach.** A single-instance guard: a named mutex `Local\com.zead.observatory`, or
-  `tauri-plugin-single-instance` (a new crate, so the owner decides). The second launch focuses
+  `tauri-plugin-single-instance` (a new crate, so I decide). The second launch focuses
   the first window and exits. The self-test modes skip the guard.
 - **Acceptance.** Launching twice leaves one app process and one nvidia-smi.
 - **Measurement.** A process count (`Get-CimInstance`) after a double launch, in a scripted

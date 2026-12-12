@@ -8,13 +8,13 @@ removed).*
 
 ## Purpose
 
-Observatory is the owner's **single, all-in-one local AI workstation**: one cohesive desktop
+Observatory is my **single, all-in-one local AI workstation**: one cohesive desktop
 application through which they can converse with local models, and **observe, understand,
 configure, manage and eventually operate** their whole local AI ecosystem: the workstation's
 hardware, the model runtimes, the agents and harnesses doing work, creative tools, the
 supporting services, and the history of all of it.
 
-On 2026-12-08 it absorbed the owner's separate web chat dashboard (LOCAL, "My Local AI"):
+On 2026-12-08 it absorbed my separate web chat dashboard (LOCAL, "My Local AI"):
 its accepted chat experience, safety rules and design work are now part of Observatory rather
 than a second product. LOCAL itself is retired, and the import from it was removed on
 2026-12-11. The finished app provides: a
@@ -32,7 +32,7 @@ integrates agent harnesses; it does not become an agent framework itself.
 
 How it will be built is set out in
 `docs/architecture/2026-12-08-unified-architecture-review.md` (recommendation: one Tauri 2
-app with a Rust core, awaiting the owner's decision).
+app with a Rust core, awaiting my decision).
 
 It should be a genuinely useful daily tool, not a dashboard that looks busy. A page earns
 its place by answering a real question ("what is using my RAM right now?", "which models
@@ -55,7 +55,7 @@ alternatives (Task Manager, terminal commands, scattered web UIs).
    app should be something you can leave open all day without noticing its cost.
 5. **Private by default.** Read the minimum needed. Never read credentials, environment
    variables or process command lines. Content that may be sensitive (agent transcripts,
-   prompts) is only read after the owner opts in to that source.
+   prompts) is only read after I opt in to that source.
 6. **Modular, not over-built.** Shared foundations (background workers, freshness rules,
    formatting, status badges, charts) are built when a second user of them is in sight, not
    for hypothetical futures. Few dependencies, all permissively licensed.
@@ -64,7 +64,7 @@ alternatives (Task Manager, terminal commands, scattered web UIs).
    screen reviewed from real renders at small and large window sizes.
 8. **Verified, not claimed.** A feature is done when tests pass *and* its real behaviour has
    been checked. Reports say what was verified and what was not.
-9. **Transparent first** (owner, 2026-12-09). Nothing happens behind the owner's back. The app
+9. **Transparent first** (2026-12-09). Nothing happens behind my back. The app
    can always show what it did and why:
    - exactly what was sent to a model (system prompt, history, options, attachment text,
      skills, lookups) and what came back, including timings and token counts
@@ -72,7 +72,7 @@ alternatives (Task Manager, terminal commands, scattered web UIs).
    - which setting caused a behaviour
    Defaults are explained where they are chosen. No hidden prompts, no silent retries or
    fallbacks: a retry, a trimmed history or a skipped file is shown.
-10. **Fully customisable, within reason** (owner, 2026-12-09). The owner can shape the app:
+10. **Fully customisable, within reason** (2026-12-09). I can shape the app:
     theme and density, which pages and panels show, prompts, per-model options, keyboard
     shortcuts, and the defaults for new chats. Every setting has a visible default and a
     reset. "Within reason" means:
@@ -80,7 +80,7 @@ alternatives (Task Manager, terminal commands, scattered web UIs).
       CSP or the safety checks)
     - no option without a real use behind it
     - settings stay grouped and searchable rather than sprawling
-11. **Get the most out of local models, with no waste** (owner, 2026-12-11). Observatory aims
+11. **Get the most out of local models, with no waste** (2026-12-11). Observatory aims
     to make whatever model a user runs as capable as it can be: tools, knowledge, context and
     checks that empower it, each offered as an option rather than forced on.
     - Every token sent must earn its place. Keep prompts, tool lists and context lean: load
@@ -100,13 +100,13 @@ alternatives (Task Manager, terminal commands, scattered web UIs).
 
 ## Access levels
 
-Each step up widens what the app touches, so each new step needs the owner's approval.
+Each step up widens what the app touches, so each new step needs my approval.
 
 | Level | What the app may do | Examples | Status |
 |---|---|---|---|
 | L0 | Read local OS information | CPU, RAM, processes, listening ports | **In use** (CPU/RAM) |
 | L1 | HTTP to known services on `127.0.0.1` only | Ollama, Prometheus, ComfyUI APIs | Proposed (LOCAL already does this for Ollama) |
-| L2 | Read local files the owner points it at | agent session logs, model folders | Future, per-source opt-in |
+| L2 | Read local files I point it at | agent session logs, model folders | Future, per-source opt-in |
 | L3 | Perform actions with explicit confirmation | start/stop a service, load a model | Future |
 | L4 | Talk to other machines | remote hosts on the Machines page | Future |
 

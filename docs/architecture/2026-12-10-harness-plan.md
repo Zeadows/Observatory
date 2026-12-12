@@ -1,6 +1,6 @@
 # Observatory's own harness: plan (2026-12-10)
 
-**Goal (owner, 2026-12-10):** Observatory gets its own agent harness that competes with the
+**Goal (2026-12-10):** Observatory gets its own agent harness that competes with the
 frontier tools (Claude Code, Codex, OpenCode) on its own, with local models. Bringing those
 tools in as agents is a later stage, not this plan.
 
@@ -36,7 +36,7 @@ harness quality than large ones.
    context chosen, not dumped.
 4. **Safety is never traded for capability.** Every new power (write, run, web) goes through
    the permission engine, is shown before it happens, and can be undone. Transparency: the
-   user can see every prompt, tool call, result and diff (owner principles 9–10).
+   user can see every prompt, tool call, result and diff (VISION principles 9–10).
 5. **Local first.** Nothing leaves the PC unless the user turns on a feature that says it does.
 
 ## Stages
@@ -62,7 +62,7 @@ Each stage is a normal review stage: worktree agent, review, gate, merge, ledger
 - Reference harnesses, same models: OpenCode and Codex (installed locally) run with the
   same local model on the same tasks, each with its **own isolated config folder** (real user
   configs are never read or changed).
-- Runs only on the owner's say-so, because it loads the real Ollama.
+- I approve each run because it loads the real Ollama.
 
 ### H1. Reliable tool calls
 
@@ -140,7 +140,7 @@ Each stage is a normal review stage: worktree agent, review, gate, merge, ledger
 - Web search (D18 design) and MCP servers (D20 design), both off by default, both through the
   permission engine, both shown in the request record.
 
-### Later stages (owner request 2026-12-11: support whatever local models can do)
+### Later stages (2026-12-11)
 
 Observatory should grow with local models. Each feature below checks what the chosen model can do
 (tools, vision, context size) and what the hardware fits. If they fall short, the feature says
@@ -163,17 +163,17 @@ Each stage gets its own bench suite, so progress can be measured as models impro
   action are always shown. It needs a vision model that is good with screens.
 - Hosting Claude Code, Codex and OpenCode as agents through ACP (Phase 5).
 
-New libraries (for example a browser driver) need owner approval when each stage starts.
+New libraries (for example a browser driver) need my approval when each stage starts.
 
-## Related owner requests (not harness, already planned)
+## Related planned work (not harness, already planned)
 
 - **App profiles:** whole-app presets across every setting (for example "Beginner", "Coder",
   "Writer", "Low power"), switchable in one click, savable and exportable, each with reset.
   Part of the settings and UI work.
 
-## Owner reference screenshots (2026-12-10)
+## My reference screenshots (2026-12-10)
 
-The owner shared screenshots of another desktop agent app as inspiration. They are patterns to
+The reference screenshots are from another desktop agent app. They are patterns to
 learn from, built in Observatory's own look and words, not copied. Where each one fits:
 
 - **Changes list (H2):**
@@ -238,7 +238,7 @@ search, a shortcuts list and Ctrl+K exist; an app menu and transcript detail lev
 - **Settings grouped with dividers:** a "Your setup" group (custom instructions, memory, the
   settings file) above the feature groups.
 
-Third set: effort and permission modes. **Superseded by the owner's decision.** Effort is Low,
+Third set: effort and permission modes. **Superseded by my decision.** Effort is Low,
 Medium and High, and permissions get all five Claude Code modes. The design is in
 `2026-12-10-effort-and-permissions.md`. The text below is the earlier proposal, kept for
 history.
@@ -271,7 +271,7 @@ history.
   - **"Auto",** where the model judges the risk itself. A small local model is not a reliable
     judge of its own risk. A rule-based version (allow-listed commands, plus edits that can be
     undone) can come later.
-  - **"Bypass permissions",** because the owner's rule is that safety is never weakened.
+  - **"Bypass permissions",** because my rule is that safety is never weakened.
 - **Ultracode-style big runs: later.** These would become a Workflows tab where multi-step agent
   runs are built and saved as graphs, like ComfyUI. They come after H4 (the agent loop) and after
   sub-agents.
@@ -283,7 +283,7 @@ history.
 3. The UI stage (title bar, sidebar, composer, personalisation, app profiles).
 4. H1 → H2 → H3 → H4, each measured on the bench; then H5–H8.
 
-## Owner decisions (2026-12-10)
+## My decisions (2026-12-10)
 
 1. H0 starts now, in parallel with the UI work.
 2. The Aider polyglot exercises (Apache-2.0; Exercism, MIT) may be downloaded for the coding

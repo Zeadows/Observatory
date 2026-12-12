@@ -2,8 +2,8 @@
 
 How a version of Observatory is built, checked and published (decision D7: manual, versioned
 releases with SHA-256 checksums, release notes, a dependency inventory and documented build
-steps; unsigned, for private use only). Nothing here is automatic: the owner decides when a
-release happens, and only the owner pushes tags.
+steps; unsigned, for private use only). Nothing here is automatic: I decide when a
+release happens, and only I push tags.
 
 ## 1. Prerequisites
 
@@ -19,7 +19,7 @@ release happens, and only the owner pushes tags.
 Versions recorded on 2026-12-09. The Tauri CLI is a global install (`~/.cargo/bin`), not pinned
 by the repository. A different CLI can produce a different installer and can break the
 installer hooks (section 8), so check `cargo tauri --version` before every release build.
-Installing a specific version is the owner's call:
+Installing a specific version is my decision:
 `cargo install tauri-cli --version 2.13.0 --locked` (needs the network).
 
 **Toolchain pin.** CI installs exactly rustc 1.100.1 (`RUSTUP_TOOLCHAIN` in
@@ -27,7 +27,7 @@ Installing a specific version is the owner's call:
 deliberately no `rust-toolchain.toml` yet: rustup treats `1.100.1` as a toolchain separate from the
 installed `stable` (which is 1.100.1 today), so the file would make every local cargo command
 either fail ("toolchain is not installed") or download about 300 MB, which breaks the offline
-gate. To adopt it, the owner runs once
+gate. To adopt it, I run once
 `rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy`, then adds:
 
 ```toml
@@ -158,7 +158,7 @@ table for a new source package). The job also writes the exact versions to
 3. Tag the release commit: `git tag -a vX.Y.Z -m "Observatory X.Y.Z"`. Release tags are `v*`;
    `milestone/*` tags stay for review stages.
 4. Keep the installer and `SHA256SUMS.txt` together. Pushing the tag or publishing the files
-   happens only when the owner says so.
+   happens only when I approve it.
 
 ## 8. Installer design (read before changing `app/src-tauri/nsis/`)
 
@@ -306,7 +306,7 @@ Never tag or publish a test build.
 
 ## 11. Before wider distribution (prepare only; nothing is set up)
 
-Today's builds are unsigned and for the owner's own PC. Before anyone else gets a copy:
+Today's builds are unsigned and for my PC. Before anyone else gets a copy:
 
 **Authenticode signing.** Unsigned downloads trigger SmartScreen ("Windows protected your PC"),
 and Smart App Control can block them. Options: an OV code-signing certificate from a CA
@@ -353,14 +353,14 @@ prefer a release at least two weeks old, and change the SHA and the comment toge
 Observatory checks `https://github.com/Zeadows/Observatory-releases/releases/latest/download/latest.json`
 (`app/src-tauri/src/updates/mod.rs` `ENDPOINT`) and installs only an installer whose minisign
 signature matches the public key in `tauri.conf.json` (`plugins.updater.pubkey`, key ID
-`FED2AEFFE05C5DF1`). The private key is the owner's alone: agents never read, copy or print it.
+`FED2AEFFE05C5DF1`). The private key is mine alone: agents never read, copy or print it.
 **Losing it means installed copies can never update again** (they would need a manual install
 of a build with a new key). Keep a backup of the key file and its password somewhere safe.
 
 The page never talks to the plugin (no `updater:*` permission); Observatory's own `updates_*`
 commands do, from Rust.
 
-### What the owner does at release time
+### What I do at release time
 
 1. Do sections 2 (version), 3 (gate) and 7.1 (release notes `docs/releases/vX.Y.Z.md`, with a
    `## What changed` section: its text becomes the notes shown in the app before installing).
@@ -437,7 +437,7 @@ update carries this check, because only installers built with `-Build` (S8b onwa
 
 `cargo tauri signer generate -w <new key file>`; put the new public key in `tauri.conf.json` and
 `updates/mod.rs` (`PUBKEY`; a test checks they match); release. Copies with the old key cannot
-verify the new release: their owners must install it by hand once.
+verify the new release: users must install it by hand once.
 
 ## 14. Linux packages (S9)
 
@@ -446,7 +446,7 @@ x86_64 distribution with glibc 2.35 or newer, built on Ubuntu 22.04). Neither is
 has no Authenticode equivalent that a desktop checks, so `SHA256SUMS.txt` is how a download is
 checked. They are built only by CI's Linux job (an agent's Windows PC can't build them).
 
-### What the owner does at release time
+### What I do at release time
 
 1. Push the release commit and wait for CI to be green on both jobs.
 2. Download the Linux job's artifact:

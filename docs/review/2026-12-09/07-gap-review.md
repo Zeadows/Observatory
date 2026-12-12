@@ -134,7 +134,7 @@ F15. No new item.
 | IPC origin and capability scope | `capabilities/default.json`: `"windows": ["main"]`, no `webviews`, no `remote` block, only `core:event:default` plus the 51 app commands. A script-capable frame on `preview.localhost` cannot invoke (chat self-test: "the preview frame could call the core", `selftest_preview.rs:146`) | Sound; the proof runs only in the chat self-test, not in `cargo test` |
 | Devtools / remote debugging | No `devtools` feature, no `additionalBrowserArgs` | Sound (debug builds have devtools, as Tauri does by default) |
 | Outbound from Rust | Ollama client accepts only loopback (`only_loopback_addresses_are_accepted`), redirects refused (`redirects_are_refused`); no HTTP client crate in the tree (`Cargo.toml` of all four crates). Processes: `explorer.exe` from `%SystemRoot%` (`external.rs:133-142`), `nvidia-smi` by name (03 F14) | Sound |
-| **UNC paths** | `check_folder` accepts any absolute path (`data/usage.rs:249-263`), including `\\host\share`; `measure` then walks it (`usage.rs:44-69`). The LOCAL import path is likewise owner-typed. Windows authenticates to the SMB host (NTLM) on first access. The page is the only source, so this needs the owner's typing or a compromised page (03 F4) | **Gap (G4)** |
+| **UNC paths** | `check_folder` accepts any absolute path (`data/usage.rs:249-263`), including `\\host\share`; `measure` then walks it (`usage.rs:44-69`). The LOCAL import path is likewise entered by me. Windows authenticates to the SMB host (NTLM) on first access. The page is the only source, so this needs my typing or a compromised page (03 F4) | **Gap (G4)** |
 | Outbound from the page | CSP `connect-src ipc: http://ipc.localhost`, no remote origins (`tauri.conf.json`); grep of `app/ui` finds no remote URL except XML namespaces. pdf.js worker has no CSP (03 F5). WebView2's own traffic not measured (03 F14) | Known |
 | Telemetry | None. No analytics, crash reporter or update check | Sound |
 
@@ -165,7 +165,7 @@ F15. No new item.
    headers are recorded as `Authorization: <set>`. A test greps every output path for a canary
    token.
 5. **Backups** (Stage 3.2) list which providers had a credential, not the value; restore asks
-   the owner to re-enter.
+   me to re-enter.
 6. Use `getrandom` for any nonce or token the app itself generates.
 
 **Acceptance:** a unit test with a fake store proves the value never appears in settings,
@@ -193,7 +193,7 @@ and Fit (`pages/settings.js:49`, `chat/list.js:218`, `chat/side.js:22`, `pages/m
 | **Empty-state screen** | stored mode only; stored folders for the text; ignores refused folders and tool support | `chat/emptystate.js:65-79` |
 | "What was sent" | the record's `mode`, written by Rust | `chat/sentfmt.js:72` (correct) |
 
-**Path resolution (the owner wants it centralised).** The data dir is resolved once
+**Path resolution (I want it centralised).** The data dir is resolved once
 (`main.rs:146-149`), but every sub-path is rebuilt where it is used:
 
 | Path | Computed at |
@@ -331,7 +331,7 @@ Measured with the scratch probe (temp folders) and read from code:
 **R-G8 (P2). Self-test code out of the shipped surface, or explicitly accepted.**
 - Either a `selftest` Cargo feature (on for the self-test build) compiling out `fake_ollama`,
   the canary and the env-var gate, or a documented decision to keep it (it binds loopback only
-  and needs the owner's environment). Recommend the feature, once CI builds both variants.
+  and needs my environment). Recommend the feature, once CI builds both variants.
 - **Acceptance:** `cargo build --release` without the feature contains no `TcpListener`
   symbol use (checked by a grep test over `diag/` cfg attributes); both self-tests still pass.
 

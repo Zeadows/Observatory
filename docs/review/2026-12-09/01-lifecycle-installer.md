@@ -199,7 +199,7 @@ The installer and the app were not run. Ollama was not contacted.
 |---|---|---|
 | F1 | **high** | **No single-instance guard.** Two processes share `%APPDATA%\com.zead.observatory`. Chat, settings and skill updates are read-modify-write under in-process locks only, so the last writer silently wins (lost messages, lost settings changes). Two nvidia-smi loops, interleaved log rotation, a first-run race on `skills.seeding`. Reaching it is easy: Start menu plus desktop shortcut, the installer's "Run Observatory" while the app is open, or a double-click. |
 | F2 | **high** | **Upgrades open the old uninstaller with "Delete the application data" one click away.** On an upgrade or downgrade the default radio is "Uninstall before installing"; the old `uninstall.exe` runs in GUI mode without `/UPDATE`, showing the confirm page with the box. Ticking it during an upgrade deletes every chat. The uninstaller that runs is the one shipped with the *installed* version, so a fix only protects upgrades *from* the first build that carries it. |
-| F3 | **medium** | **"Delete app data" follows links.** NSIS `RMDir /r` recursion (`myDelete` in `Source/exehead/util.c`) recurses into any entry reported as `FILE_ATTRIBUTE_DIRECTORY` and has no `FILE_ATTRIBUTE_REPARSE_POINT` check (read from source via the web, not tested). If the owner ever turns `chats` or `uploads` (or the whole `com.zead.observatory` folder) into a junction to another drive, a common way to move data, the box deletes the files **in the target**. The app itself never creates links, and import refuses them, but nothing stops a user-made one. Otherwise the two paths are fixed constants and cannot reach other folders. |
+| F3 | **medium** | **"Delete app data" follows links.** NSIS `RMDir /r` recursion (`myDelete` in `Source/exehead/util.c`) recurses into any entry reported as `FILE_ATTRIBUTE_DIRECTORY` and has no `FILE_ATTRIBUTE_REPARSE_POINT` check (read from source via the web, not tested). If I ever turn `chats` or `uploads` (or the whole `com.zead.observatory` folder) into a junction to another drive, a common way to move data, the box deletes the files **in the target**. The app itself never creates links, and import refuses them, but nothing stops a user-made one. Otherwise the two paths are fixed constants and cannot reach other folders. |
 | F4 | **medium** | **Closing the window loses a reply that is still streaming.** The `chat-turn` thread is detached and saves only at the end (`turn.rs:127-129`, `:475`); there is no close or exit handler (`main.rs:245-253`). Stop already saves partial text with `stopped: true`; exit does not. Also the installer's force-kill (Restart Manager) on upgrade has the same effect. |
 | F5 | **medium** | **Start-up failures are silent.** A setup error panics in Tauri's event loop; the release build has no console, and errors before `Logger::open` (`main.rs:148-151`) are not logged. The user sees nothing happen. |
 | F6 | **medium** | **Default install folder is `%LOCALAPPDATA%\Observatory`,** not the Windows convention `%LOCALAPPDATA%\Programs\Observatory` (FOLDERID_UserProgramFiles). Cosmetic but visible in the folder tree; Tauri has no config key, only a hook trick (GUI only) or a full custom template. Previous-location reuse means a later change only affects new installs unless migrated. |
@@ -207,7 +207,7 @@ The installer and the app were not run. Ollama was not contacted.
 | F8 | **low** | **Stale `*.json.<hex>.tmp` files are never cleaned** after a crash or kill between write and rename; they count toward Usage and sit beside chats forever. |
 | F9 | **low** | **No `fsync` before rename** in `write_atomic`. On power loss NTFS can keep the rename while the data blocks were not flushed, leaving a zero-filled or empty chat file, which the list then shows as damaged. LOCAL behaves the same, so this is parity, not a regression. |
 | F10 | **low** | **Docs claim a shutdown that never happens.** `telemetry/bridge.rs:3-4` and `:118-119` say the sampler stops and joins and nvidia-smi is killed by drop order at exit; in reality `std::process::exit` skips drops and the Job Object does the killing. Harmless today, misleading for the next agent. |
-| F11 | **low** | **Unsigned builds.** Downloaded copies (Mark of the Web) get SmartScreen "Windows protected your PC" (More info, Run anyway); Windows 11 Smart App Control in enforcement mode can block unsigned apps outright. Locally built copies have no Mark of the Web, so the owner is not affected today. |
+| F11 | **low** | **Unsigned builds.** Downloaded copies (Mark of the Web) get SmartScreen "Windows protected your PC" (More info, Run anyway); Windows 11 Smart App Control in enforcement mode can block unsigned apps outright. Locally built copies have no Mark of the Web, so I am not affected today. |
 | F12 | **low** | **Version in six hand-edited places;** installer version (tauri.conf.json) and shown version (Cargo) can drift. No tags, release notes or checksums. |
 | F13 | **low** | **Build tooling not pinned.** `cargo-tauri` is a global install; a different CLI/bundler version changes the generated installer (and would break a custom template). Nothing records which CLI built a release. |
 | F14 | **low** | **Uninstall text is vague.** "Delete the application data" does not say it means every chat, upload, skill and setting, and that it cannot be undone. |
@@ -240,7 +240,7 @@ crash (Job Object), except for the documented microsecond window in `child.rs:11
 - RustSec: no advisory. `rustsec.org/packages/tauri-plugin-single-instance.html` returns 404
   (RustSec only has pages for crates with advisories); OSV search showed no results. Re-run
   `cargo audit` once the crate is fetched, if `cargo-audit` is available (it is not installed
-  now; installing it is the owner's call).
+  now; installing it is my decision).
 - How it works on Windows (plugin source, `platform_impl/windows.rs`): a named mutex
   `"{identifier}-sim"` (`com.zead.observatory-sim`, session-local namespace), a hidden message
   window `"{identifier}-sic"/"-siw"`. A second instance finds that window (40 x 25 ms), calls
@@ -270,10 +270,10 @@ cleanup after crashes.
 crate, and the hand-rolled version that also focuses the window is the same code written again.
 
 - **Effort:** small (half a day with tests and docs).
-- **Dependencies:** owner approval for one new crate and one online `cargo fetch`; update
+- **Dependencies:** my approval for one new crate and one online `cargo fetch`; update
   `THIRD-PARTY-NOTICES.md`.
 - **Design notes:** register first on the builder, only when **not** in self-test mode
-  (otherwise a self-test run while the owner's app is open would exit at once as a "second
+  (otherwise a self-test run while my app is open would exit at once as a "second
   instance"; the chat self-test uses temp data anyway). Callback: `unminimize()`, `show()`,
   `set_focus()` on `"main"`, and one log line ("second launch: focused the window"). Ignore the
   forwarded args (none are used today); never log them.
@@ -286,7 +286,7 @@ crate, and the hand-rolled version that also focuses the window is the same code
   unchanged.
 - **Verify:** headless where possible: start a normal instance hidden via the self-test is not
   enough (self-test skips the plugin), so add a Rust test around the callback's focus function
-  and ask the **owner** to double-launch once. Check `Get-CimInstance Win32_Process -Filter
+  and ask me to double-launch once. Check `Get-CimInstance Win32_Process -Filter
   "Name='observatory-app.exe'"` shows one process and one `nvidia-smi.exe`.
 
 ### R2. Make upgrades data-safe (fixes F2, F14; part of F3)
@@ -300,7 +300,7 @@ Use `installerHooks` plus a custom English language file, not a full template:
    delete if either data folder is, or contains, a reparse point (walk with `FindFirst`/
    `GetFileAttributesW & 0x400`), clearing `$DeleteAppDataCheckboxState` and telling the user
    which link it found. This runs before the template's `RmDir /r` in the same section (F3).
-3. Owner decision: make upgrades skip the uninstall step. The bundler has no switch for the
+3. My decision: make upgrades skip the uninstall step. The bundler has no switch for the
    default radio; options are (a) leave the default and rely on the clearer text, (b) a custom
    template that defaults to "Do not uninstall" on upgrade, or (c) always ship upgrades as
    `/UPDATE`-style (only possible through the updater plugin or a documented command line).
@@ -313,12 +313,12 @@ Use `installerHooks` plus a custom English language file, not a full template:
 - **Acceptance:** upgrade path shows the new text; with a junction under `chats` pointing at a
   scratch folder, ticking the box deletes nothing outside `%APPDATA%\com.zead.observatory` and
   explains why; without links, behaviour is unchanged.
-- **Verify:** only in a throwaway Windows VM or Windows Sandbox (never on the owner's desktop),
+- **Verify:** only in a throwaway Windows VM or Windows Sandbox (never on my desktop),
   install 0.0.1, create test chats, install 0.0.2, exercise both radio choices and the box with
   and without a junction. Agents may read the generated `installer.nsi` to confirm the hook is
   included.
 
-### R3. Install to `%LOCALAPPDATA%\Programs\Observatory` (fixes F6), if the owner wants it
+### R3. Install to `%LOCALAPPDATA%\Programs\Observatory` (fixes F6), if I want it
 
 Two workable ways with tauri-bundler 2.11:
 
@@ -380,7 +380,7 @@ byte-identical to LOCAL. Cost: a few ms per save on SSD.
 - **Effort:** tiny. **Acceptance:** all existing store tests pass; byte-identical output tests
   unchanged. **Verify:** `cargo test -p observatory-chats`.
 
-### R7. WebView2 offline option (F7), owner decision
+### R7. WebView2 offline option (F7), my decision
 
 | Mode | Added size | Needs internet at install | Notes |
 |---|---|---|---|
@@ -390,7 +390,7 @@ byte-identical to LOCAL. Cost: a few ms per save on SSD.
 | `fixedRuntime` | ~180 MB | no | Pinned runtime shipped with the app; **we** must ship WebView2 security updates; not recommended |
 | `skip` | 0 | no | App fails to start without WebView2 |
 
-Recommendation: keep `downloadBootstrapper` for the owner's own machine (Windows 11 always has
+Recommendation: keep `downloadBootstrapper` for my machine (Windows 11 always has
 WebView2, so no download happens). If an offline machine is ever a target, build a second
 "offline" installer with `offlineInstaller`. The bundler downloads that file once at build time
 into `%LOCALAPPDATA%\tauri`, so the first such build is online. Set
@@ -403,12 +403,12 @@ into `%LOCALAPPDATA%\tauri`, so the first such build is online. Set
   `tauri.conf.json`** so Tauri falls back to the app crate's Cargo version (documented in
   tauri-utils 2.11). One place to bump; installer and About show the same number. Add a test
   that `tauri.conf.json` has no `version` key (or that it equals `CARGO_PKG_VERSION`).
-- A release checklist in `docs/RELEASING.md` (owner-approved doc): bump version, update
+- A release checklist in `docs/RELEASING.md` (guide I approved): bump version, update
   `THIRD-PARTY-NOTICES.md`, build with the pinned CLI, run the gates and both self-tests,
   `Get-FileHash -Algorithm SHA256` into `SHA256SUMS.txt`, release notes in
   `docs/releases/vX.Y.Z.md`, tag `vX.Y.Z` (separate from `milestone/*` tags).
 - Pin the CLI by recording its version in the checklist and checking
-  `cargo tauri --version` before a release build (installing a specific version is the owner's
+  `cargo tauri --version` before a release build (installing a specific version is my
   call, since it is a global install).
 
 - **Effort:** small. **Acceptance:** one version string in the repo (besides the lockfile and
@@ -453,13 +453,13 @@ Later, only if the app is distributed beyond this PC:
 - **Risks:** an invisible app still costs ~224 MiB and ~7 % of one core plus nvidia-smi;
   "close" no longer means exit (surprising, and conflicts with the installer's force-kill and
   with R4); tray menus are new UI to keep accessible; autostart contradicts "nothing happens
-  behind the owner's back" unless clearly shown.
+  behind my back" unless clearly shown.
 - **Recommendation:** not now. If added later: off by default, a Settings › General toggle with
   default and reset, single instance (R1) is a prerequisite, and telemetry pauses while hidden.
 
 ---
 
-## 4. Decisions the owner must make
+## 4. Decisions I must make
 
 1. **Single instance:** approve `tauri-plugin-single-instance` 2.5.5 (one new crate, Apache-2.0
    OR MIT, one online `cargo fetch`) or prefer the hand-rolled mutex (no new crate, more unsafe

@@ -1,6 +1,6 @@
 # Effort levels and permission modes: design (2026-12-10)
 
-## Owner decisions
+## My decisions
 
 - Effort has three levels: **Low, Medium, High**.
 - Permissions offer **the same five modes as Claude Code**: Manual, Accept edits, Plan, Auto, Bypass
@@ -40,7 +40,7 @@ here is a starting point that the bench must confirm or change, following plan p
 
 Effort is one control, in the model chip next to the message box, set per chat with a default in
 Settings. Each level is a bundle of harness settings. Settings › Generation shows exactly what the
-current level changes, and every part can be overridden per model (owner principles 9 and 10).
+current level changes, and every part can be overridden per model (VISION principles 9 and 10).
 
 | | Low | Medium (default) | High |
 |---|---|---|---|
@@ -85,7 +85,7 @@ Rules:
    - The summariser is the helper model if one is loaded, otherwise the main model.
    - The full text always stays in the chat and the request record; only what is *sent* is
      shortened.
-6. **The context meter** (owner screenshot):
+6. **The context meter** (my screenshot):
    - a bar split into fixed prompt, tools, memory, retrieved, messages and free space
    - how much room is left before compaction
    - a "Compact now" button
@@ -167,7 +167,7 @@ The mode is set per chat; the default is in Settings.
 4. **An optional helper-model check** (H6) can turn an "allow" into an "ask", never the
    reverse. The decision and its reason show on the step.
 
-**Bypass guardrails.** The owner chose to offer this mode; these limits keep the hard floor:
+**Bypass guardrails.** I chose to offer this mode. These limits keep the hard floor:
 
 - Turning it on needs a confirmation from Rust, each time, per chat.
 - It is never the default, and no profile, imported settings file or model can turn it on.
@@ -194,9 +194,9 @@ The mode is set per chat; the default is in Settings.
 | **H5** (context engine) | Per-level context sizes, retrieval with embeddings, compaction, the context meter, and KV cache compression for an Ollama that Observatory started itself. |
 | **H6** (models working together) | Helper models where the bench shows a win, Auto's optional helper-model check, routing, and draft-model use. |
 
-## Owner approval (2026-12-10)
+## My approval (2026-12-10)
 
-- The owner approved this design as written.
+- I approved this design as written.
 - **Manual is the default mode.**
 - **The Bypass guardrails are accepted:** confirm on each switch, it ends on restart, the
   never-allowed list applies.

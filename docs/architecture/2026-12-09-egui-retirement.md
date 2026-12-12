@@ -8,7 +8,7 @@ The plan below is kept as it was written.
 
 ## Why
 
-The Tauri app (`app/`) replaces the egui app. The owner approved this in the unified
+The Tauri app (`app/`) replaces the egui app. I approved this in the unified
 architecture review (`2026-12-08-unified-architecture-review.md` and the phase 0 record
 `2026-12-09-phase0-and-reference-review.md`). Monitor already covers what the egui pages
 showed: CPU, RAM, GPU and VRAM, 1/5/15-minute history, and charts you can hover. Keeping the
@@ -65,7 +65,7 @@ The egui app is frozen from this date:
 3. Run the full gate. The workspace total stays the same, because the tests moved and none
    were deleted.
 
-## Stage 3: remove the member (one commit, after the owner says so)
+## Stage 3: remove the member (one commit, after I approve it)
 
 1. Tag the commit before removal, for example `rollback/pre-egui-removal`.
 2. Turn the root `Cargo.toml` into a virtual workspace manifest:
@@ -104,15 +104,15 @@ The egui app is frozen from this date:
   egui app. With a virtual manifest it fails with "a bin target must be available". That is
   the intended signal. README already documents `-p observatory-app`.
 
-## Decision needed from the owner
+## Decision needed from me
 
 Stage 2 needs no decision. It only moves tests, and it can happen in any clean-up. Stage 3
-deletes the app the owner used before. Do it only after the owner has accepted the Tauri
-Monitor in the real window (HANDOFF: "awaiting owner visual acceptance").
+deletes the app I used before. Do it only after I have accepted the Tauri
+Monitor in the real window (HANDOFF: "awaiting my visual acceptance").
 
 ## Outcome (S7a, 2026-12-09)
 
-**Owner condition.** Stage 3 was gated on the owner's acceptance of the Tauri Monitor in the
+**Manual acceptance gate.** Stage 3 was gated on my acceptance of the Tauri Monitor in the
 real window. S7a carried it out on the lead's instruction for the 0.1.0 release stage; the
 removal is one commit on top of the tag `rollback/pre-egui-removal`, so it can be reverted
 alone.
