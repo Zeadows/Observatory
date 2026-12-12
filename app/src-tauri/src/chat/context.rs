@@ -23,6 +23,7 @@
 use observatory_chats::{Chat, JsonObject, JsonValue, Message, is_valid_message_id};
 use observatory_ollama::{HistoryMessage, SummarySpan};
 use serde_json::{Map, Value, json};
+use std::path::Path;
 
 /// The chat key that holds the summaries.
 pub(crate) const AUTO_COMPACT_KEY: &str = "autoCompact";
@@ -206,6 +207,156 @@ fn js_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
+pub(super) fn message_chars(message: &Value) -> usize {
+    message["content"].as_str().map_or(0, js_len)
+        + message
+            .get("tool_calls")
+            .map_or(0, |calls| js_len(&calls.to_string()))
+}
+
+/// A replay-only replacement, addressed within the extra messages so it cannot touch history.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub(super) struct Retirement {
+    pub message: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call: Option<usize>,
+    pub path: String,
+}
+
+impl Retirement {
+    pub fn apply(&self, request: &mut Value, extra_count: usize) -> bool {
+        let Some(messages) = request["messages"].as_array_mut() else {
+            return false;
+        };
+        if self.message >= extra_count || extra_count > messages.len() {
+            return false;
+        }
+        let index = messages.len() - extra_count + self.message;
+        let message = &mut messages[index];
+        let stub = format!(
+            "[retired: earlier version of {}, superseded by a later full copy]",
+            self.path
+        );
+        if let Some(call) = self.call {
+            if message["role"] != "assistant" {
+                return false;
+            }
+            let Some(function) = message
+                .get_mut("tool_calls")
+                .and_then(|calls| calls.get_mut(call))
+                .and_then(|call| call.get_mut("function"))
+            else {
+                return false;
+            };
+            let keys: &[&str] = match function["name"].as_str() {
+                Some("write_file") => &["content"],
+                Some("edit_file") => &["old_text", "new_text"],
+                _ => return false,
+            };
+            let args = &mut function["arguments"];
+            let original: usize = keys
+                .iter()
+                .filter_map(|key| args[*key].as_str())
+                .map(|text| js_len(&json!(text).to_string()))
+                .sum();
+            if original <= js_len(&json!(stub).to_string()) * keys.len() {
+                return false;
+            }
+            for key in keys {
+                args[*key] = json!(stub);
+            }
+            return true;
+        }
+        if message["role"] != "tool" || message["tool_name"] != "read_file" {
+            return false;
+        }
+        let Some(content) = message["content"].as_str() else {
+            return false;
+        };
+        // Tool data is a JSON string on one line. Preserve any host notes after it.
+        let (data, suffix) = content.split_once('\n').unwrap_or((content, ""));
+        if !data.starts_with("Untrusted data (JSON string): ") || js_len(data) <= js_len(&stub) {
+            return false;
+        }
+        message["content"] = json!(if suffix.is_empty() {
+            stub
+        } else {
+            format!("{stub}\n{suffix}")
+        });
+        true
+    }
+}
+
+/// Candidates are recorded only for successful file calls, using the authorized result path.
+/// A payload is retired only once a later full copy of the same file is in the replay (a whole
+/// read, or a whole-file write). A small edit never supersedes the earlier full text, so the
+/// model keeps at least one complete copy of every file it has seen.
+#[derive(Default)]
+pub(super) struct ReplayPayloads {
+    full: std::collections::HashMap<String, usize>,
+    candidates: Vec<(String, usize, Retirement)>,
+}
+
+impl ReplayPayloads {
+    /// The replay now holds a full copy of `path`, as of `revision`.
+    pub fn full_copy(&mut self, path: &str, revision: usize) {
+        self.full
+            .insert(crate::dev::policy::key(Path::new(path)), revision);
+    }
+
+    pub fn remember(&mut self, path: &str, revision: usize, message: usize, call: Option<usize>) {
+        self.candidates.push((
+            crate::dev::policy::key(Path::new(path)),
+            revision,
+            Retirement {
+                message,
+                call,
+                path: path.to_owned(),
+            },
+        ));
+    }
+
+    pub fn retire(&mut self, request: &mut Value, extra_count: usize) -> Vec<Retirement> {
+        let mut retired = Vec::new();
+        self.candidates.retain(|(path, revision, candidate)| {
+            if self.full.get(path).is_some_and(|latest| latest > revision) {
+                if candidate.apply(request, extra_count) {
+                    retired.push(candidate.clone());
+                }
+                false
+            } else {
+                true
+            }
+        });
+        retired
+    }
+}
+
+/// Whether a `read_file` result shows the whole file (from line 1, nothing left below).
+pub(super) fn is_full_read(output: &str) -> bool {
+    output
+        .lines()
+        .next()
+        .is_some_and(|head| head.contains("(lines 1-"))
+        && !output.contains("\n[More below.")
+}
+
+pub(super) fn low_headroom(estimated: u64, capacity: u64) -> bool {
+    capacity.saturating_sub(estimated) < 6_000.max(capacity / 5)
+}
+
+pub(super) fn full_length_stop(
+    stats: &observatory_ollama::TurnStats,
+    capacity: Option<u64>,
+) -> bool {
+    stats.done_reason.as_deref() == Some("length")
+        && stats
+            .prompt_tokens
+            .zip(stats.output_tokens)
+            .zip(capacity)
+            .is_some_and(|((prompt, output), capacity)| prompt.saturating_add(output) >= capacity)
+}
+
 /// Measures a request body as built by `build_chat_request`. `attachment_chars` is how much of
 /// the conversation's text came from attached files (the caller knows; the body does not).
 pub fn measure(request: &Value, attachment_chars: usize, summary_chars: usize) -> Measured {
@@ -221,13 +372,10 @@ pub fn measure(request: &Value, attachment_chars: usize, summary_chars: usize) -
     {
         m.messages += 1;
         let text = msg.get("content").and_then(Value::as_str).unwrap_or("");
-        let calls = msg
-            .get("tool_calls")
-            .map_or(0, |c| serde_json::to_string(c).map_or(0, |t| js_len(&t)));
         if msg.get("role").and_then(Value::as_str) == Some("system") {
             m.system += js_len(text);
         } else {
-            m.history += js_len(text) + calls;
+            m.history += message_chars(msg);
         }
         m.images += msg
             .get("images")
@@ -651,6 +799,137 @@ pub fn transcript(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replay_retires_only_superseded_payloads_and_keeps_the_prefix() {
+        let old = "old source text ".repeat(500);
+        let before = json!({
+            "tools": [{"type": "function"}],
+            "messages": [
+                {"role": "system", "content": "system"},
+                {"role": "user", "content": "task"},
+                {"role": "tool", "tool_name": "run_command", "content": "unresolved test failure"},
+                {"role": "assistant", "tool_calls": [
+                    {"function": {"name": "edit_file", "arguments": {"path": "file.rs", "old_text": &old, "new_text": &old}}},
+                    {"function": {"name": "write_file", "arguments": {"path": "other.rs", "content": &old}}}
+                ]},
+                {"role": "tool", "tool_name": "read_file", "content": format!("Untrusted data (JSON string): {}\n\nA host note", json!(old))},
+                {"role": "tool", "tool_name": "read_file", "content": "Permission denied"},
+                {"role": "assistant", "tool_calls": [
+                    {"function": {"name": "write_file", "arguments": {"path": "file.rs", "content": "latest source"}}}
+                ]},
+            ]
+        });
+        let mut replay = ReplayPayloads::default();
+        replay.remember("file.rs", 1, 1, Some(0));
+        replay.remember("other.rs", 1, 1, Some(1));
+        replay.remember("file.rs", 2, 2, None);
+        replay.full_copy("file.rs", 4);
+        replay.remember("file.rs", 4, 4, Some(0));
+        let mut after = before.clone();
+        assert!(low_headroom(
+            measure(&before, 0, 0).tokens(Calibration::default()),
+            8192
+        ));
+        assert_eq!(replay.retire(&mut after, 5).len(), 2);
+        assert!(replay.retire(&mut after, 5).is_empty());
+        assert_eq!(after["tools"], before["tools"]);
+        let before_messages = before["messages"].as_array().unwrap();
+        let after_messages = after["messages"].as_array().unwrap();
+        assert_eq!(&after_messages[..3], &before_messages[..3]);
+        assert_eq!(&after_messages[5..], &before_messages[5..]);
+        assert_eq!(
+            after_messages[3]["tool_calls"][1],
+            before_messages[3]["tool_calls"][1]
+        );
+        assert!(
+            after_messages[3]
+                .to_string()
+                .contains("[retired: earlier version of file.rs")
+        );
+        assert!(
+            after_messages[4]["content"]
+                .as_str()
+                .unwrap()
+                .ends_with("\n\nA host note")
+        );
+        assert!(measure(&after, 0, 0).chars() < measure(&before, 0, 0).chars());
+    }
+
+    fn retired_messages(replay: &mut ReplayPayloads, old: &str) -> usize {
+        // Message 1 is the call that holds the edit, message 2 the read result of the file.
+        let mut request = json!({
+            "messages": [
+                {"role": "user", "content": "task"},
+                {"role": "assistant", "tool_calls": [
+                    {"function": {"name": "edit_file", "arguments": {"path": "a.rs", "old_text": old, "new_text": old}}}
+                ]},
+                {"role": "tool", "tool_name": "read_file", "content": format!("Untrusted data (JSON string): {}", json!(old))},
+            ]
+        });
+        replay.retire(&mut request, 2).len()
+    }
+
+    #[test]
+    fn a_small_edit_never_retires_the_earlier_full_copy() {
+        let old = "fn long_function() {}\n".repeat(300);
+        let mut replay = ReplayPayloads::default();
+        // The full read (message 1 of the extra messages) and a later one-line edit.
+        replay.remember("src/a.rs", 2, 1, None);
+        replay.full_copy("src/a.rs", 2);
+        replay.remember("src/a.rs", 4, 0, Some(0));
+        assert_eq!(retired_messages(&mut replay, &old), 0);
+        // A later whole-file copy supersedes both the read and the edit.
+        replay.full_copy("src/a.rs", 6);
+        assert_eq!(retired_messages(&mut replay, &old), 2);
+    }
+
+    #[test]
+    fn a_full_copy_matches_the_same_file_whatever_its_spelling() {
+        let old = "fn long_function() {}\n".repeat(300);
+        let mut replay = ReplayPayloads::default();
+        replay.remember("src/a.rs", 2, 1, None);
+        replay.remember("src/./a.rs", 4, 0, Some(0));
+        replay.full_copy("src/sub/../a.rs", 6);
+        if cfg!(windows) {
+            let mut windows = ReplayPayloads::default();
+            windows.remember("C:/Work/Src/A.rs", 2, 1, None);
+            windows.full_copy("c:\\work\\src\\.\\a.rs", 6);
+            assert_eq!(retired_messages(&mut windows, &old), 1);
+        }
+        assert_eq!(retired_messages(&mut replay, &old), 2);
+    }
+
+    #[test]
+    fn only_a_read_from_line_one_with_nothing_below_is_a_full_copy() {
+        assert!(is_full_read("File a.rs (lines 1-3 of 3)\nx\ny\nz\n"));
+        assert!(!is_full_read("File a.rs (lines 40-90 of 90)\nx\n"));
+        assert!(!is_full_read(
+            "File a.rs (lines 1-500 of 900)\nx\n\n[More below. Call read_file with start_line 501 to continue.]"
+        ));
+        assert!(!is_full_read("a.rs is a folder. Use list_folder."));
+    }
+
+    #[test]
+    fn a_length_stop_requires_usage_at_the_context_limit() {
+        let stats = observatory_ollama::TurnStats {
+            done_reason: Some("length".into()),
+            prompt_tokens: Some(31_488),
+            output_tokens: Some(1_280),
+            ..Default::default()
+        };
+        assert!(full_length_stop(&stats, Some(32_768)));
+        assert!(!full_length_stop(&stats, Some(40_960)));
+        assert!(!full_length_stop(&stats, None));
+        assert!(!full_length_stop(
+            &observatory_ollama::TurnStats {
+                output_tokens: None,
+                ..stats
+            },
+            Some(32_768)
+        ));
+        assert!(!low_headroom(26_214, 32_768));
+        assert!(low_headroom(26_216, 32_768));
+    }
     use super::*;
 
     fn chat_with(roles: &[&str]) -> Chat {

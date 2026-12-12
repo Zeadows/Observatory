@@ -13,6 +13,25 @@ import { askAnnouncement } from '../js/announcefmt.js';
 import { answerWithSeparateCheckLine, unverifiedText, pendingCheckText, isCheckCommand } from '../js/chat/verifyfmt.js';
 import { agentStopText } from '../js/chat/sentfmt.js';
 
+test('a full context has its own stop text', () => {
+  assert.match(agentStopText('contextFull'), /context filled/);
+  assert.notEqual(agentStopText('contextFull'), agentStopText('maxTokens'));
+});
+
+test('a context retry rewinds only the clipped round', () => {
+  const turn = newTurn();
+  applyEvent(turn, { type: 'text_delta', text: 'First round 🦉' });
+  applyEvent(turn, { type: 'reasoning_delta', text: 'Earlier reasoning' });
+  applyEvent(turn, { type: 'text_delta', text: ' clipped response' });
+  applyEvent(turn, { type: 'reasoning_delta', text: ' clipped reasoning' });
+  applyEvent(turn, {
+    type: 'round_rewind', textChars: 'First round 🦉'.length, thinkingChars: 'Earlier reasoning'.length,
+  });
+  assert.equal(turn.content, 'First round 🦉');
+  assert.equal(turn.thinking, 'Earlier reasoning');
+  assert.equal(turn.phase, 'waiting');
+});
+
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const shape = (blocks) => blocks.map((b) => (b.type === 'text'
   ? b.text.trim() : `[${[...b.skills.map((s) => s.name), ...b.lookups.map((l) => l.id)].join(' ')}]`));

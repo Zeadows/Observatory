@@ -13,7 +13,7 @@ use observatory_chats::{JsonValue, Settings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub const NAME: &str = "run_command";
 pub const RULES: &str = "commandRules";
@@ -184,12 +184,145 @@ fn resolve_program(program: &str, path: &OsStr) -> Result<PathBuf, String> {
     Err(format!("Program {program} was not found on PATH."))
 }
 
+/// A command as plain text, the way the model and the person read it. Arguments with spaces or
+/// no text are quoted, so a single argument like `node run-tests.mjs` stays visible as one.
+pub fn describe(command: &Value) -> String {
+    let word = |text: &str| {
+        if text.is_empty() || text.contains(char::is_whitespace) || text.contains('"') {
+            format!("{text:?}")
+        } else {
+            text.to_owned()
+        }
+    };
+    let mut parts = vec![word(command["program"].as_str().unwrap_or_default())];
+    parts.extend(
+        command["args"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(word),
+    );
+    let mut text = parts.join(" ");
+    if let Some(cwd) = command["cwd"].as_str() {
+        text.push_str(&format!(" (in {cwd})"));
+    }
+    text
+}
+
+/// Correct only known argv forms. The result still goes through regular command checks.
+pub fn preflight(folders: &[String], args: Value) -> Value {
+    let Some(program) = args["program"].as_str() else {
+        return args;
+    };
+    let Some(mut argv) = args["args"]
+        .as_array()
+        .and_then(|items| items.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+    else {
+        return args;
+    };
+    if program.is_empty() || program.contains(['/', '\\', ':']) {
+        return args;
+    }
+    let bare = program.strip_suffix(".exe").unwrap_or(program);
+    if argv
+        .first()
+        .is_some_and(|arg| *arg == program || arg.strip_suffix(".exe").unwrap_or(arg) == bare)
+    {
+        argv.remove(0);
+        // `python python` has nothing left to run. Leave it for the regular checks to refuse.
+        if argv.is_empty() {
+            return args;
+        }
+    }
+    if bare == "python" && argv.first() == Some(&"pytest") {
+        argv.insert(0, "-m");
+    }
+    if bare == "cargo" && argv.first() == Some(&"test") {
+        let mut cargo = vec!["test"];
+        let mut libtest = Vec::new();
+        let mut separated = false;
+        for arg in argv.into_iter().skip(1) {
+            match (separated, arg) {
+                (false, "--") => separated = true,
+                (false, "-- --include-ignored") => {
+                    separated = true;
+                    libtest.push("--include-ignored");
+                }
+                (false, "-- --ignored") => {
+                    separated = true;
+                    libtest.push("--ignored");
+                }
+                (false, "--include-ignored" | "--ignored") => libtest.push(arg),
+                (false, _) => cargo.push(arg),
+                (true, _) => libtest.push(arg),
+            }
+        }
+        if separated || !libtest.is_empty() {
+            cargo.push("--");
+            cargo.extend(libtest);
+        }
+        argv = cargo;
+    }
+    let argv = json!(argv);
+    let cwd = args["cwd"]
+        .as_str()
+        .and_then(|cwd| redundant_root(folders, cwd));
+    let mut args = args;
+    args["args"] = argv;
+    if let Some(cwd) = cwd {
+        args["cwd"] = json!(cwd);
+    }
+    args
+}
+
+fn redundant_root(folders: &[String], cwd: &str) -> Option<PathBuf> {
+    let path = Path::new(cwd);
+    let mut parts = path.components();
+    let Component::Normal(first) = parts.next()? else {
+        return None;
+    };
+    let tail = parts.as_path();
+    if !parts.all(|part| matches!(part, Component::Normal(_))) {
+        return None;
+    }
+    // A real path, inaccessible path or policy refusal must never select another folder.
+    if !folders.iter().all(|root| {
+        let in_root = std::slice::from_ref(root);
+        matches!(std::fs::symlink_metadata(Path::new(root).join(path)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            && policy::resolve_allowed(in_root, cwd).is_err_and(|e| e.0.starts_with("Not found:"))
+            && matches!(policy::resolve_place(in_root, cwd), Ok(policy::Place::New(_)))
+    }) {
+        return None;
+    }
+    let mut matching = folders
+        .iter()
+        .filter(|root| Path::new(root).file_name() == Some(first));
+    let root = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
+    let corrected = Path::new(root).join(tail);
+    let place = policy::resolve_allowed(folders, corrected.to_str()?).ok()?;
+    (policy::key(&place.root) == policy::key(Path::new(root)) && checked_folder(&place).is_ok())
+        .then_some(place.abs)
+}
+
 pub fn working_folder(folders: &[String], args: &Value) -> Result<Allowed, String> {
     let cwd = args["cwd"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .ok_or("Give the working folder as text.")?;
-    policy::resolve_allowed(folders, cwd).map_err(|e| e.0)
+    let place = policy::resolve_allowed(folders, cwd).map_err(|e| {
+        format!(
+            "{} Use `.` for the workspace root, or give an existing workspace folder.",
+            e.0
+        )
+    })?;
+    if std::fs::symlink_metadata(&place.abs).is_ok_and(|metadata| !metadata.is_dir()) {
+        return Err("The working path must be a folder. Use `.` for the workspace root.".into());
+    }
+    Ok(place)
 }
 
 fn checked_folder(place: &Allowed) -> Result<Opened, String> {

@@ -65,6 +65,8 @@ pub struct Round {
     pub workspace_context_removed: bool,
     pub workspace_context_attempts: Vec<(u32, bool)>,
     pub token_breakdown: Option<Value>,
+    pub(super) retired: Vec<super::context::Retirement>,
+    pub context_full: bool,
 }
 
 impl Round {
@@ -113,6 +115,12 @@ impl Round {
         }
         if let Some(breakdown) = &self.token_breakdown {
             v["tokenBreakdown"] = breakdown.clone();
+        }
+        if !self.retired.is_empty() {
+            v["retired"] = json!(self.retired);
+        }
+        if self.context_full {
+            v["finish"] = json!("context full");
         }
         if self.workspace_context_removed {
             v["workspaceContextRemoved"] = json!(true);
@@ -430,7 +438,7 @@ pub struct RequestRecord {
     /// Every tool definition offered in any round, once each, as sent.
     pub tool_defs: Vec<Value>,
     /// The tool calls and results sent back, all rounds (round N sent the first
-    /// `extraMessages` of them).
+    /// `extraMessages` of them, with any retirements recorded in its rounds applied for replay).
     pub extra: Vec<Value>,
     /// S5: the pre-send estimate of the first request (tokens, parts, method, the effective
     /// context and the reply allowance).

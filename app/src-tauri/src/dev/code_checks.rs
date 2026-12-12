@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub(crate) const KEY: &str = "workspaceCodeCheck";
-pub(super) const LOCAL_TSC: &str = "node_modules/typescript/bin/tsc";
+pub(crate) const LOCAL_TSC: &str = "node_modules/typescript/bin/tsc";
 pub(super) const PYTHON_MANIFESTS: &[&str] =
     &["pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini"];
 /// `py_compile` without the working folder on `sys.path` (`-P`, Python 3.11+), user site

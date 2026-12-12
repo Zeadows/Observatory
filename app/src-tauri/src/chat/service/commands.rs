@@ -22,7 +22,7 @@ impl ChatService {
     pub(super) fn command_call(
         &self,
         chat: &str,
-        args: &Value,
+        (args, original): (&Value, &Value),
         budget: (usize, usize),
         limits: &Value,
         read_only: bool,
@@ -72,7 +72,7 @@ impl ChatService {
         let mut lookup = JsonObject::new();
         lookup.insert("id", id.as_str());
         lookup.insert("tool", NAME);
-        lookup.insert("args", JsonValue::from(args.clone()));
+        lookup.insert("args", JsonValue::from(original.clone()));
         lookup.insert("at", now_iso());
         let mut answer = None;
         let mut launched = false;
@@ -91,6 +91,9 @@ impl ChatService {
                 }
             };
             command = plan.details();
+            if args != original {
+                command["original"] = original.clone();
+            }
             verdict = decide(Some(&plan)).0;
             // Owner mode answers asks in the bench runner. Still check commands the engine
             // would launch without asking.
@@ -222,6 +225,16 @@ impl ChatService {
         if !command.is_object() {
             command = json!({});
         }
+        let model = if args != original {
+            command["original"] = original.clone();
+            format!(
+                "Original: {}\nCorrected: {}\n{model}",
+                commands::describe(original),
+                commands::describe(args),
+            )
+        } else {
+            model
+        };
         command["status"] = json!(status);
         if status == "refused" {
             command["error"] = json!(verdict.reason);

@@ -110,6 +110,14 @@ export function applyEvent(turn, ev, now = 0) {
       }
       changed.add('text');
       break;
+    case 'round_rewind':
+      turn.content = turn.content.slice(0, ev.textChars);
+      turn.thinking = turn.thinking.slice(0, ev.thinkingChars);
+      turn.phase = 'waiting';
+      changed.add('text');
+      changed.add('thinking');
+      changed.add('status');
+      break;
     case 'skill':
       if (!ev.skill || typeof ev.skill !== 'object') break;
       // Where in the text this happened, so the reply reads in order (timelinefmt.js).

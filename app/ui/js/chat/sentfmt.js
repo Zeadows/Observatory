@@ -62,6 +62,7 @@ export function cameBackRows(r) {
   if (r.doneReason) rows.push(['Done reason', `${DONE_REASON[r.doneReason] || r.doneReason} (${r.doneReason})`]);
   if (typeof r.promptTokens === 'number') rows.push(['Prompt tokens', fmt(r.promptTokens)]);
   if (typeof r.stablePrefix === 'boolean') rows.push(['Initial prompt and tools', r.stablePrefix ? 'Same as the first request' : 'Changed']);
+  if (r.retired?.length) rows.push(['Retired file payloads', String(r.retired.length)]);
   if (typeof r.outputTokens === 'number') rows.push(['Output tokens', fmt(r.outputTokens)]);
   if (typeof r.promptEvalMs === 'number') rows.push(['Reading the prompt', msText(r.promptEvalMs)]);
   if (typeof r.evalMs === 'number') rows.push(['Writing the reply', msText(r.evalMs)]);
@@ -178,7 +179,8 @@ export function agentStopText(stop) {
   return {
     stepLimit: 'Step limit reached', budget: 'Tool budget exhausted', outOfSteps: 'Out of steps',
     repeats: 'Stopped after repeated tool calls', corrections: 'Tool correction limit reached',
-    maxTokens: 'Reply cut off at the token limit', stopped: 'Stopped', failed: 'Run failed',
+    maxTokens: 'Reply cut off at the token limit', contextFull: 'Reply cut off because the context filled',
+    stopped: 'Stopped', failed: 'Run failed',
     testsFailed: 'Tests failed', verified: 'Verified', partial: 'Partially verified', notVerified: 'Not verified',
   }[stop];
 }

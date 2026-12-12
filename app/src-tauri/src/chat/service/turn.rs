@@ -31,6 +31,173 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const FINAL_ANSWER: &str = "No steps left: give your final answer now.";
+const FINAL_CHECK_STEPS: usize = 3;
+const FINAL_CHECK_COMMANDS: usize = 2;
+
+#[derive(Default)]
+struct WholeRewrites {
+    since_check: std::collections::HashSet<String>,
+    warned: std::collections::HashSet<String>,
+}
+
+impl WholeRewrites {
+    fn applied(&mut self, path: String) {
+        self.since_check.insert(path);
+    }
+
+    fn hold(&mut self, path: &str) -> bool {
+        self.since_check.contains(path) && self.warned.insert(path.to_owned())
+    }
+
+    fn checked(&mut self) {
+        self.since_check.clear();
+    }
+
+    fn scheduled_checks(&mut self, steps: &[JsonValue]) {
+        if steps.iter().any(|step| {
+            step.as_object()
+                .and_then(|step| step.get("command"))
+                .and_then(JsonValue::as_object)
+                .and_then(|command| command.get("launched"))
+                .and_then(JsonValue::as_bool)
+                == Some(true)
+        }) {
+            self.checked();
+        }
+    }
+}
+
+#[cfg(test)]
+mod reserve_tests {
+    use super::*;
+
+    #[test]
+    fn reserve_names_the_requested_flags_and_protects_the_last_command() {
+        let mut test =
+            agent::requested_test("Run `cargo test --locked --offline -- --include-ignored`.")
+                .unwrap();
+        test["cwd"] = json!(".");
+        let note = final_check_note(3, std::slice::from_ref(&test));
+        assert!(
+            note.contains("3 steps left. Run `cargo test --locked --offline -- --include-ignored`")
+        );
+        let check = json!({"program": "cargo", "args": ["check"]});
+        let status = json!({"program": "git", "args": ["status"]});
+        assert!(reserved_command_note(true, 1, true, &test).is_none());
+        assert!(reserved_command_note(true, 2, true, &check).is_none());
+        assert!(reserved_command_note(true, 1, true, &check).is_some());
+        assert!(reserved_command_note(false, 2, true, &status).is_some());
+        assert!(reserved_command_note(false, 2, false, &status).is_none());
+    }
+
+    #[test]
+    fn a_type_only_coercion_is_not_a_command_correction() {
+        let def = json!({"type": "function", "function": {
+            "name": "run_command", "description": "Run a command.",
+            "parameters": {"type": "object", "properties": {
+                "program": {"type": "string"},
+                "args": {"type": "array", "items": {"type": "string"}},
+                "cwd": {"type": "string"},
+                "seconds": {"type": "integer"},
+            }, "required": ["program", "args", "cwd"]},
+        }});
+        let offered = ["run_command".to_owned()];
+        let mut checks = CallChecks::default();
+        let call =
+            |args: Value| json!({"program": "node", "args": args, "cwd": ".", "seconds": "40"});
+        // "40" read as 40 is the same command, so nothing is shown as corrected.
+        match checks.pre(
+            "run_command",
+            &call(json!(["run-tests.mjs"])),
+            &offered,
+            std::slice::from_ref(&def),
+            &[],
+        ) {
+            Pre::Normal(args) => assert_eq!(args["seconds"], 40),
+            other => panic!("{other:?}"),
+        }
+        // A real fix still shows the command as checked beside the corrected one.
+        match checks.pre(
+            "run_command",
+            &call(json!(["node", "other.mjs"])),
+            &offered,
+            std::slice::from_ref(&def),
+            &[],
+        ) {
+            Pre::Preflight { args, original } => {
+                assert_eq!(original["args"], json!(["node", "other.mjs"]));
+                assert_eq!(original["seconds"], 40);
+                assert_eq!(args["args"], json!(["other.mjs"]));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn pending_final_tests(
+    lookups: &[JsonValue],
+    projects: &std::collections::BTreeSet<String>,
+    requested: Option<&Value>,
+) -> Option<Vec<Value>> {
+    let requested = requested.filter(|_| projects.len() == 1);
+    let mut pending = Vec::new();
+    let mut unknown = false;
+    for project in projects {
+        match agent::test_command(project, requested) {
+            Some(test) if !agent::ran_requested_test(lookups, &test) => pending.push(test),
+            Some(_) => {}
+            None => {
+                unknown |= agent::test_status(
+                    lookups,
+                    &std::collections::BTreeSet::from([project.clone()]),
+                ) != agent::TestStatus::Verified
+            }
+        }
+    }
+    (unknown || !pending.is_empty()).then_some(pending)
+}
+
+fn final_check_note(left: usize, tests: &[Value]) -> String {
+    let steps = if left == 1 { "step" } else { "steps" };
+    let commands = tests
+        .iter()
+        .filter_map(|test| {
+            let program = test["program"].as_str()?;
+            let args = test["args"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>();
+            Some(format!("`{program} {}` in {}", args.join(" "), test["cwd"]))
+        })
+        .collect::<Vec<_>>();
+    let command = if commands.is_empty() {
+        "the requested test command".to_owned()
+    } else {
+        commands.join("; ")
+    };
+    format!(
+        "You have {left} {steps} left. Run {command} now. If it fails, make a focused repair and rerun the tests."
+    )
+}
+
+fn reserved_command_note(
+    in_reserve: bool,
+    left: usize,
+    protect: bool,
+    args: &Value,
+) -> Option<String> {
+    if agent::is_test(args) {
+        return None;
+    }
+    let check = agent::is_check(args);
+    if protect && left == 1 || !check && (in_reserve || protect && left <= FINAL_CHECK_COMMANDS) {
+        return Some(
+            "The remaining command slots are for verification. Run the requested tests.".into(),
+        );
+    }
+    None
+}
 const TOOL_ROUND_TEXT_MAX: usize = 1500;
 
 struct ReplyEnergy<'a> {
@@ -447,6 +614,10 @@ impl ChatService {
         // How many steps and skill records existed when each round's text ended, and its length.
         let mut marks: Vec<(usize, usize, usize)> = Vec::new();
         let mut extra: Vec<Value> = Vec::new();
+        let mut replay = context::ReplayPayloads::default();
+        let mut retry_retirements = Vec::new();
+        let mut context_retry_used = false;
+        let mut context_full = false;
         let mut last_good: Option<TurnStats> = None;
         let mut stopped = false;
         let mut error: Option<String> = None;
@@ -494,6 +665,8 @@ impl ChatService {
         let mut final_only = false;
         let mut reads_open = true;
         let mut commands_open = true;
+        let mut reserve_revision = 0;
+        let mut whole_rewrites = WholeRewrites::default();
         let mut last_change = 0;
         let mut changed_projects = std::collections::BTreeSet::<String>::new();
         let mut verification = Vec::new();
@@ -693,11 +866,36 @@ impl ChatService {
                 run.record.estimate = Some(estimate);
             }
             self.remove_revoked_tools(&run, &mut current);
+            for prior in &run.record.rounds {
+                for retirement in &prior.retired {
+                    retirement.apply(&mut current, extra.len());
+                }
+            }
+            let mut retired = std::mem::take(&mut retry_retirements);
+            if run.setup.context_limit.is_some_and(|capacity| {
+                let estimate =
+                    context::measure(&current, attachment_chars, 0).tokens(context::Calibration {
+                        chars_per_token: per_token,
+                        ..context::Calibration::default()
+                    });
+                context::low_headroom(estimate, capacity)
+            }) {
+                retired.extend(replay.retire(&mut current, extra.len()));
+            }
+            let original_chars = chars_of_extra(&extra);
+            let replayed_chars = current["messages"]
+                .as_array()
+                .map_or(original_chars, |messages| {
+                    chars_of_extra(&messages[messages.len().saturating_sub(extra.len())..])
+                });
+            let retired_chars = original_chars.saturating_sub(replayed_chars);
             let round_started = Instant::now();
             let round_text_from = content.len();
+            let round_thinking_from = thinking.len();
             let mut round = Round {
                 tools_offered: offered_names(&current),
                 extra_messages: extra.len(),
+                retired,
                 stable_prefix: if round_no == 0 && run.record.compaction.is_some() {
                     Some(false)
                 } else {
@@ -811,7 +1009,7 @@ impl ChatService {
                 }
             }
             run.skills
-                .set_prompt_chars(run.prompt_chars() + chars_of_extra(&extra));
+                .set_prompt_chars(run.prompt_chars() + replayed_chars);
             self.log_turn(
                 &run.chat_id,
                 &run.setup.details.name,
@@ -835,12 +1033,65 @@ impl ChatService {
             if let Some(e) = &outcome.error {
                 failure = overflow_detail(e).map(|detail| ("context_overflow", detail));
             }
+            context_full = outcome.reason == FinishReason::MaxTokens
+                && context::full_length_stop(&outcome.stats, run.setup.context_limit);
+            round.context_full = context_full;
+            if context_full {
+                round.tool_calls = calls
+                    .iter()
+                    .take(MAX_TOOL_CALLS_PER_RESPONSE)
+                    .map(|(name, args)| request_record::call_value(name, args))
+                    .collect();
+                calls.clear();
+                if !context_retry_used
+                    && !cancel.is_cancelled()
+                    && content.len() + thinking.len() <= MAX_REPLY_BYTES
+                {
+                    retry_retirements = replay.retire(&mut current, extra.len());
+                }
+                if !retry_retirements.is_empty() {
+                    context_retry_used = true;
+                    round.results.push(request_record::result_value(
+                        "(tool calls)", ("limit", "not run"), "not run",
+                        "Context filled during generation. Retrying with older file payloads retired. Calls from the clipped reply were discarded.",
+                    ));
+                    content.truncate(round_text_from);
+                    thinking.truncate(round_thinking_from);
+                    marks.pop();
+                    sink(json!({
+                        "type": "round_rewind",
+                        "textChars": js_len(&content),
+                        "thinkingChars": js_len(&thinking),
+                    }));
+                    run.record.rounds.push(round);
+                    continue;
+                }
+            }
             // Security review 2026-12-09: capped before anything is recorded or run.
-            let dropped = limit_tool_calls(&mut calls, &mut calls_used, max_calls);
-            round.tool_calls = calls
-                .iter()
-                .map(|(n, a)| request_record::call_value(n, a))
-                .collect();
+            let steps_before_round = calls_used;
+            let reserve_start = max_calls.saturating_sub(FINAL_CHECK_STEPS);
+            let batch_limit = if run.setup.edits
+                && calls_used < reserve_start
+                && (calls.iter().any(|(name, _)| edits::is_write_tool(name))
+                    || pending_final_tests(&lookups, &changed_projects, requested_test.as_ref())
+                        .is_some())
+            {
+                reserve_start
+            } else {
+                max_calls
+            };
+            let dropped = limit_tool_calls(&mut calls, &mut calls_used, batch_limit);
+            if !context_full {
+                round.tool_calls = calls
+                    .iter()
+                    .map(|(n, a)| request_record::call_value(n, a))
+                    .collect();
+            } else if !round.tool_calls.is_empty() {
+                round.results.push(request_record::result_value(
+                    "(tool calls)", ("limit", "not run"), "not run",
+                    "Context filled during generation. Calls from the clipped reply were discarded.",
+                ));
+            }
             if dropped > 0 {
                 round.results.push(dropped_calls_result(dropped));
             }
@@ -881,13 +1132,24 @@ impl ChatService {
             {
                 sink(json!({"type": "agent_phase", "phase": "verify"}));
                 let mut evidence = Vec::new();
+                let check_start = lookups.len();
+                let pending =
+                    pending_final_tests(&lookups, &changed_projects, requested_test.as_ref())
+                        .is_some()
+                        && run.setup.agent.checks > 0;
                 let mut test_failed = self.run_fast_checks(
                     &run,
                     &code_check,
                     std::mem::take(&mut unchecked),
                     &command_limits,
-                    (&mut calls_used, max_calls),
-                    (&mut commands_used, max_commands),
+                    (
+                        &mut calls_used,
+                        max_calls.saturating_sub(usize::from(pending)),
+                    ),
+                    (
+                        &mut commands_used,
+                        max_commands.saturating_sub(usize::from(pending)),
+                    ),
                     &mut command_steps,
                     &mut verification,
                     &mut evidence,
@@ -920,7 +1182,7 @@ impl ChatService {
                             }
                             let outcome = self.command_call(
                                 &run.chat_id,
-                                &args,
+                                (&args, &args),
                                 (commands_used, max_commands),
                                 &command_limits,
                                 false,
@@ -954,6 +1216,7 @@ impl ChatService {
                     }
                     checked_revision = last_change;
                 }
+                whole_rewrites.scheduled_checks(&lookups[check_start..]);
                 if cancel.is_cancelled() {
                     run.record.rounds.push(round);
                     stopped = true;
@@ -1076,18 +1339,6 @@ impl ChatService {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            let prechecks: Vec<Option<Pre>> = calls
-                .iter()
-                .map(|(name, raw)| {
-                    run.setup
-                        .developer
-                        .then(|| checks.pre(name, raw, &offered, &offered_defs))
-                })
-                .collect();
-            let calls: Vec<(String, Value)> = calls
-                .into_iter()
-                .map(|(name, args)| (name, parse_arguments(args)))
-                .collect();
             // Corrections for tools that don't exist go back as one note after this round's
             // tool results (a tool message may only name a tool that exists).
             let mut notes: Vec<String> = Vec::new();
@@ -1097,17 +1348,25 @@ impl ChatService {
                 .iter()
                 .filter(|(name, _)| offered.contains(name))
                 .collect();
+            let assistant_message = extra.len();
             if !known.is_empty() {
                 extra.push(json!({
                     "role": "assistant",
                     "content": round_text,
-                    "tool_calls": known.iter().map(|(name, args)| json!({ "function": { "name": name, "arguments": args } })).collect::<Vec<_>>(),
+                    "tool_calls": known.iter().map(|(name, args)| json!({ "function": { "name": name, "arguments": parse_arguments(args.clone()) } })).collect::<Vec<_>>(),
                 }));
             }
             let known_count = known.len();
             let skill_offered = offered.iter().any(|n| n == LOAD_SKILL);
             let changes_were_open = changes_used < max_changes;
-            for (index, (name, args)) in calls.iter().enumerate() {
+            let mut next_call_index = 0;
+            for (index, (name, raw)) in calls.iter().enumerate() {
+                let call_index = offered.contains(name).then(|| {
+                    let index = next_call_index;
+                    next_call_index += 1;
+                    index
+                });
+                let original = parse_arguments(raw.clone());
                 if !energy.wait(&self.game, &cancel, &mut sink) {
                     stopped = true;
                     break;
@@ -1118,11 +1377,22 @@ impl ChatService {
                     calls_used,
                     max_calls,
                 );
-                let pre = prechecks.get(index).cloned().flatten();
+                let command_folders = if name == commands::NAME {
+                    self.workspace_now(&run.chat_id)
+                } else {
+                    Vec::new()
+                };
+                let pre = run
+                    .setup
+                    .developer
+                    .then(|| checks.pre(name, raw, &offered, &offered_defs, &command_folders));
                 // A checked call runs with its arguments as checked ("40" read as 40).
-                let args: &Value = match &pre {
-                    Some(Pre::Normal(a)) => a,
-                    _ => args,
+                // A preflight fix runs the corrected command and shows what the model sent
+                // (as checked, so a type-only change like "40" to 40 is not a correction).
+                let (args, original): (&Value, &Value) = match &pre {
+                    Some(Pre::Normal(a)) => (a, a),
+                    Some(Pre::Preflight { args, original }) => (args, original),
+                    _ => (&original, &original),
                 };
                 if name == LOAD_SKILL {
                     // Decided by the engine too (a skill is text: allowed when offered).
@@ -1172,6 +1442,13 @@ impl ChatService {
                 // S2b: decided now, from the settings as they are now, right before it would run:
                 // a profile or folder change made while the reply runs applies to this call.
                 let is_change = edits::is_write_tool(name);
+                let steps_left = max_calls.saturating_sub(steps_before_round + index);
+                // The reserve holds only while changes wait for a full requested-test run. A
+                // full run on the latest revision lifts it, and the next change brings it back.
+                let in_reserve = steps_left <= FINAL_CHECK_STEPS
+                    && last_change > 0
+                    && pending_final_tests(&lookups, &changed_projects, requested_test.as_ref())
+                        .is_some();
                 let mut verdict = if name == commands::NAME {
                     self.decide(
                         &run.chat_id,
@@ -1221,8 +1498,45 @@ impl ChatService {
                     );
                     continue;
                 }
-                if verdict.rule == "limit" && (name == commands::NAME || is_change) {
-                    let text = if name == commands::NAME {
+                let reserved = if in_reserve && name != commands::NAME && !is_change {
+                    Some("The remaining steps are for tests and focused repairs. Use the file contents already returned.".to_owned())
+                } else if name == commands::NAME && run.setup.edits && commands_used < max_commands
+                {
+                    let left = max_commands - commands_used;
+                    // Slots are held back only for a test that is due: files changed since the
+                    // last full requested-test run, or a test the user asked for that hasn't run.
+                    let protect = left <= FINAL_CHECK_COMMANDS
+                        && if last_change > 0 {
+                            pending_final_tests(
+                                &lookups,
+                                &changed_projects,
+                                requested_test.as_ref(),
+                            )
+                            .is_some()
+                        } else {
+                            max_commands > 1
+                                && requested_test.as_ref().is_some_and(|requested| {
+                                    command_folders.iter().any(|root| {
+                                        agent::test_command(root, Some(requested)).is_some_and(
+                                            |test| !agent::ran_requested_test(&lookups, &test),
+                                        )
+                                    })
+                                })
+                        };
+                    reserved_command_note(in_reserve, left, protect, args)
+                } else {
+                    None
+                };
+                if reserved.is_some()
+                    || verdict.rule == "limit" && (name == commands::NAME || is_change)
+                {
+                    let text = if let Some(note) = reserved {
+                        verdict.decision = Decision::Deny;
+                        verdict.rule = "finalCheckReserve";
+                        verdict.reason = note.clone();
+                        checks.seen.remove(&toolcheck::call_key(name, args));
+                        note
+                    } else if name == commands::NAME {
                         toolcheck::budget_closed_text("commands", max_commands)
                     } else {
                         toolcheck::budget_closed_text("changes", max_changes)
@@ -1314,7 +1628,7 @@ impl ChatService {
                     let source = agent::source(name, args, &lookups);
                     let mut outcome = self.command_call(
                         &run.chat_id,
-                        args,
+                        (args, original),
                         (commands_used, max_commands),
                         &command_limits,
                         run.setup.permission_mode == crate::permissions::mode::Mode::Plan,
@@ -1335,6 +1649,9 @@ impl ChatService {
                     );
                     if outcome.launched {
                         checks.forget_file_calls();
+                        if agent::is_test(args) || agent::is_check(args) {
+                            whole_rewrites.checked();
+                        }
                     }
                     if let Some(source) = source {
                         if let JsonValue::Object(step) = &mut outcome.lookup {
@@ -1357,7 +1674,8 @@ impl ChatService {
                 if is_change && run.setup.edits && offered.contains(name) {
                     // H2: a change: decided, planned, asked about, made with its checkpoint.
                     let source = agent::source(name, args, &lookups);
-                    let mut outcome = self.change_call(
+                    let mut whole_path = None;
+                    let outcome = self.change_call(
                         &run,
                         name,
                         args,
@@ -1365,9 +1683,54 @@ impl ChatService {
                         verdict,
                         (changes_used, max_changes),
                         &mut task_folders,
+                        |plan| {
+                            if !plan.whole_file {
+                                return None;
+                            }
+                            if in_reserve {
+                                return Some((
+                                    "finalCheckReserve",
+                                    "The remaining steps are for tests and focused repairs. Run the tests or use a smaller edit.".into(),
+                                ));
+                            }
+                            let key = crate::dev::policy::key(std::path::Path::new(&plan.path));
+                            if whole_rewrites.hold(&key) {
+                                return Some((
+                                    "wholeFileRewrite",
+                                    format!("You already rewrote {} without testing. Run the tests or make a focused edit. Repeat this call if the full replacement is needed.", plan.path),
+                                ));
+                            }
+                            whole_path = Some(key);
+                            None
+                        },
                         &cancel,
                         &mut sink,
                     );
+                    let mut outcome = match outcome {
+                        Ok(outcome) => outcome,
+                        Err((verdict, text)) => {
+                            checks.seen.remove(&toolcheck::call_key(name, args));
+                            self.note_decision(
+                                &mut round,
+                                &run.chat_id,
+                                name,
+                                None,
+                                &verdict,
+                                None,
+                                &limits,
+                                false,
+                            );
+                            round.results.push(request_record::result_value(
+                                name,
+                                ("check", verdict.rule),
+                                "not run",
+                                &text,
+                            ));
+                            extra.push(json!({"role": "tool", "tool_name": name, "content": text}));
+                            last_tool_message = Some(extra.len() - 1);
+                            continue;
+                        }
+                    };
                     changes_used += 1;
                     self.note_decision(
                         &mut round,
@@ -1380,10 +1743,24 @@ impl ChatService {
                         false,
                     );
                     if outcome.changed {
+                        if let Some(path) = whole_path {
+                            whole_rewrites.applied(path);
+                        }
                         let paths = ["path", "to"]
                             .into_iter()
                             .filter_map(|key| outcome.result["change"][key].as_str())
                             .collect::<Vec<_>>();
+                        if matches!(name.as_str(), "write_file" | "edit_file")
+                            && agent::succeeded(&outcome.lookup)
+                            && let (Some(call), Some(path)) = (call_index, paths.first())
+                        {
+                            replay.remember(path, extra.len(), assistant_message, Some(call));
+                            // Only a whole-file write leaves a full copy behind. A small edit
+                            // must not retire the file text the model already read.
+                            if name == "write_file" {
+                                replay.full_copy(path, extra.len());
+                            }
+                        }
                         self.workspace_context.invalidate(&paths);
                         if run.setup.agent.level != Effort::Low
                             && !matches!(code_check, code_checks::Setting::Off)
@@ -1582,6 +1959,17 @@ impl ChatService {
                     lookup.insert("permission", JsonValue::from(verdict_json(&verdict, &[])));
                     sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
                     let ok = result.get("ok").and_then(JsonValue::as_bool) == Some(true);
+                    if is_known
+                        && name == "read_file"
+                        && ok
+                        && !timed_out
+                        && let Some(path) = result.get("path").and_then(JsonValue::as_str)
+                    {
+                        replay.remember(path, extra.len(), extra.len(), None);
+                        if context::is_full_read(&output) {
+                            replay.full_copy(path, extra.len());
+                        }
+                    }
                     round.results.push(request_record::result_value(
                         name,
                         ("lookupId", &id),
@@ -1610,16 +1998,25 @@ impl ChatService {
                     last_tool_message = Some(extra.len() - 1);
                 }
             }
-            if run.setup.agent.level == Effort::High && !unchecked.is_empty() && !stopped {
+            if run.setup.agent.level == Effort::High
+                && !unchecked.is_empty()
+                && !stopped
+                && calls_used < max_calls.saturating_sub(FINAL_CHECK_STEPS)
+                && commands_used < max_commands.saturating_sub(FINAL_CHECK_COMMANDS)
+            {
                 sink(json!({"type": "agent_phase", "phase": "verify"}));
                 let mut evidence = Vec::new();
+                let check_start = lookups.len();
                 self.run_fast_checks(
                     &run,
                     &code_check,
                     std::mem::take(&mut unchecked),
                     &command_limits,
-                    (&mut calls_used, max_calls),
-                    (&mut commands_used, max_commands),
+                    (&mut calls_used, max_calls.saturating_sub(FINAL_CHECK_STEPS)),
+                    (
+                        &mut commands_used,
+                        max_commands.saturating_sub(FINAL_CHECK_COMMANDS),
+                    ),
                     &mut command_steps,
                     &mut verification,
                     &mut evidence,
@@ -1628,6 +2025,7 @@ impl ChatService {
                     &cancel,
                     &mut sink,
                 );
+                whole_rewrites.scheduled_checks(&lookups[check_start..]);
                 if !evidence.is_empty() {
                     extra.push(json!({"role": "user", "content": format!(
                         "[Observatory] Fast checks after this edit batch. Fix diagnostics related to your changes and report anything unresolved. {}",
@@ -1638,6 +2036,15 @@ impl ChatService {
             // H1: whether the model still wants to look (it called a tool it was offered, or it
             // was corrected), and if lookups stop now, why; else a reminder when few are left.
             let wants_more = known_count > 0 || !notes.is_empty() || checks.over_cap;
+            let steps_left = max_calls.saturating_sub(calls_used);
+            if (1..=FINAL_CHECK_STEPS).contains(&steps_left)
+                && last_change > reserve_revision
+                && let Some(tests) =
+                    pending_final_tests(&lookups, &changed_projects, requested_test.as_ref())
+            {
+                reserve_revision = last_change;
+                notes.push(final_check_note(steps_left, &tests));
+            }
             let repeat_limit = checks.repeats >= toolcheck::MAX_REPEATS;
             let mut budget_notes = Vec::new();
             if run.setup.developer
@@ -1723,8 +2130,9 @@ impl ChatService {
                 break;
             }
             // Tool results count against the skills budget for any further load.
-            run.skills
-                .set_prompt_chars(run.prompt_chars() + chars_of_extra(&extra));
+            run.skills.set_prompt_chars(
+                run.prompt_chars() + chars_of_extra(&extra).saturating_sub(retired_chars),
+            );
             let dev_next = run.setup.developer
                 && wants_more
                 && checks.stopped.is_none()
@@ -1793,13 +2201,15 @@ impl ChatService {
             content.push_str(&text);
             sink(json!({"type": "text_delta", "text": text}));
         }
-        sink(
-            serde_json::to_value(ChatEvent::TurnFinished {
-                reason: final_reason,
-                stats: final_stats,
-            })
-            .unwrap_or(Value::Null),
-        );
+        let mut finished = serde_json::to_value(ChatEvent::TurnFinished {
+            reason: final_reason,
+            stats: final_stats,
+        })
+        .unwrap_or(Value::Null);
+        if context_full && final_reason == FinishReason::MaxTokens {
+            finished["reason"] = json!("context_full");
+        }
+        sink(finished);
         run.record.total_ms = millis(started);
         if let Some(record) = &mut run.record.workspace_context
             && record.get("message").is_some()
@@ -1887,6 +2297,7 @@ impl ChatService {
                 "lookups": lookups.len() - changes_used - command_steps,
                 "changes": successful_changes, "commands": commands_used,
                 "stop": if stopped { "stopped" } else if error.is_some() { "failed" }
+                    else if final_reason == FinishReason::MaxTokens && context_full { "contextFull" }
                     else if final_reason == FinishReason::MaxTokens { "maxTokens" }
                     else if out_of_steps { "outOfSteps" }
                     else if let Some(reason) = checks.stopped { reason.id() }
@@ -2076,7 +2487,7 @@ impl ChatService {
             }
             let outcome = self.command_call(
                 &run.chat_id,
-                &args,
+                (&args, &args),
                 (*commands.0, commands.1),
                 command_limits,
                 false,
@@ -2605,6 +3016,9 @@ pub(crate) fn limit_tool_calls(
 pub(super) enum Pre {
     /// Decided and run as usual, with these (checked) arguments.
     Normal(Value),
+    /// A command whose known argv slip was fixed before approval. Runs as `args`, which the
+    /// person and the model see next to the `original` as checked.
+    Preflight { args: Value, original: Value },
     /// Not run: a correction goes back instead (`kind` is the format-error kind).
     Correct { kind: &'static str, text: String },
     /// Not run: the same call was already made in this reply.
@@ -2650,6 +3064,7 @@ impl CallChecks {
         raw: &Value,
         offered: &[String],
         defs: &[Value],
+        command_folders: &[String],
     ) -> Pre {
         let is_developer_tool = |name: &str| {
             dev_tools::TOOL_NAMES.contains(&name)
@@ -2685,8 +3100,17 @@ impl CallChecks {
                 Pre::Correct { kind, text }
             }
             Check::Run(args) => {
+                let (args, original) = if name == commands::NAME {
+                    let corrected = commands::preflight(command_folders, args.clone());
+                    (corrected, Some(args))
+                } else {
+                    (args, None)
+                };
                 if self.seen.insert(toolcheck::call_key(name, &args)) {
-                    Pre::Normal(args)
+                    match original.filter(|original| *original != args) {
+                        Some(original) => Pre::Preflight { args, original },
+                        None => Pre::Normal(args),
+                    }
                 } else {
                     self.repeats += 1;
                     Pre::Repeat(toolcheck::repeat_text(name))

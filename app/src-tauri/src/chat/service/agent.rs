@@ -229,6 +229,37 @@ fn command_form(command: &Value) -> Option<(Suite, bool)> {
     test_form(command["program"].as_str()?, &args)
 }
 
+pub(super) fn is_test(command: &Value) -> bool {
+    command_form(command).is_some()
+}
+
+pub(super) fn is_check(command: &Value) -> bool {
+    let Some(program) = command["program"].as_str() else {
+        return false;
+    };
+    let program = program.trim_end_matches(".exe").trim_end_matches(".cmd");
+    let first = command["args"][0].as_str().unwrap_or_default();
+    let second = command["args"][1].as_str().unwrap_or_default();
+    matches!(
+        (program, first, second),
+        ("cargo" | "go", "check" | "build" | "clippy" | "vet", _)
+            | ("node", "--check" | crate::dev::code_checks::LOCAL_TSC, _)
+            | (
+                "npm" | "pnpm" | "yarn" | "bun",
+                "run",
+                "build" | "check" | "lint"
+            )
+            | ("python" | "python3" | "py", "-m", "py_compile")
+    ) || command["args"].as_array().is_some_and(|args| {
+        matches!(program, "python" | "python3" | "py")
+            && args
+                .iter()
+                .zip(crate::dev::code_checks::PY_COMPILE)
+                .all(|(a, b)| a == b)
+            && args.len() > crate::dev::code_checks::PY_COMPILE.len()
+    })
+}
+
 fn skipped_tests(command: &Value) -> bool {
     // Cut output can hide a "3 ignored" line, so a truncated run never counts as full.
     if command["truncated"] == true || command["details"]["truncated"] == true {
@@ -290,7 +321,7 @@ impl TestStatus {
 fn test_runs<'a>(
     steps: &'a [JsonValue],
     root: Option<&str>,
-) -> impl Iterator<Item = (Value, Suite, TestStatus)> + 'a {
+) -> impl Iterator<Item = (Value, Suite, TestStatus, bool)> + 'a {
     let root = root.map(|path| Path::new(path).canonicalize());
     steps.iter().rev().filter_map(move |step| {
         let command = step.as_object()?.get("command")?.to_serde_json();
@@ -307,14 +338,15 @@ fn test_runs<'a>(
             }
             at_root = policy::key(&cwd) == policy::key(root);
         }
+        let complete = full && at_root && !skipped_tests(&command);
         let status = if command["exitCode"] != 0 || command["status"] == "failed" {
             TestStatus::Failed
-        } else if !full || !at_root || skipped_tests(&command) {
+        } else if !complete {
             TestStatus::Partial
         } else {
             TestStatus::Verified
         };
-        Some((command, suite, status))
+        Some((command, suite, status, complete))
     })
 }
 
@@ -324,8 +356,8 @@ pub(super) fn test_passes(steps: &[JsonValue], requested: &Value) -> usize {
         return 0;
     };
     test_runs(since_last_change(steps), Some(root))
-        .filter(|(_, runner, _)| *runner == suite)
-        .take_while(|(command, _, status)| {
+        .filter(|(_, runner, _, _)| *runner == suite)
+        .take_while(|(command, _, status, _)| {
             let includes_ignored = |command: &Value| {
                 command["args"]
                     .as_array()
@@ -335,6 +367,28 @@ pub(super) fn test_passes(steps: &[JsonValue], requested: &Value) -> usize {
                 && (!includes_ignored(requested) || includes_ignored(command))
         })
         .count()
+}
+
+/// A failed full launch counts for scheduling, while the final status still reports the failure.
+pub(super) fn ran_requested_test(steps: &[JsonValue], requested: &Value) -> bool {
+    let (Some((suite, full)), Some(root)) = (command_form(requested), requested["cwd"].as_str())
+    else {
+        return false;
+    };
+    test_runs(since_last_change(steps), Some(root)).any(|(command, runner, _, complete)| {
+        let includes_ignored = |value: &Value| {
+            value["args"]
+                .as_array()
+                .is_some_and(|args| args.iter().any(|arg| arg == "--include-ignored"))
+        };
+        runner == suite
+            && (complete && full && (!includes_ignored(requested) || includes_ignored(&command))
+                || !full
+                    && command["args"] == requested["args"]
+                    && command["cwd"].as_str().is_some_and(|cwd| {
+                        policy::key(Path::new(cwd)) == policy::key(Path::new(root))
+                    }))
+    })
 }
 
 fn since_last_change(steps: &[JsonValue]) -> &[JsonValue] {
@@ -360,7 +414,7 @@ pub(super) fn test_status(
     let latest = |root| {
         test_runs(steps, root)
             .next()
-            .map_or(TestStatus::NotVerified, |(_, _, status)| status)
+            .map_or(TestStatus::NotVerified, |(_, _, status, _)| status)
     };
     // Every edited project needs evidence from after the last edit.
     projects

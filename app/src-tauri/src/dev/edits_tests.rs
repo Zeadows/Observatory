@@ -657,3 +657,45 @@ fn edits_change_the_disk_only_through_fsops() {
         assert!(!source.contains(f), "dev/edits.rs uses {f}");
     }
 }
+
+#[test]
+fn only_a_replacement_of_most_of_a_long_enough_file_counts_as_whole() {
+    let w = ws();
+    let whole = |tool: &str, args: Value| plan(&w.folders(), tool, &args).unwrap().whole_file;
+    // A 6-line file is too small for a smaller edit to matter, whatever the old span.
+    let small = w.read("src/app.py");
+    assert!(!whole(
+        "write_file",
+        json!({"path": "src/app.py", "content": "x = 1\n"})
+    ));
+    assert!(!whole(
+        "edit_file",
+        json!({"path": "src/app.py", "old_text": small.trim_end(), "new_text": "x = 1"})
+    ));
+    fs::write(w.proj.join("one.js"), "const owls = 42;\n").unwrap();
+    assert!(!whole(
+        "edit_file",
+        json!({"path": "one.js", "old_text": "42", "new_text": "43"})
+    ));
+    // A long file: a one-line edit is small, a replacement of most lines or a rewrite is whole.
+    let long = (1..=20).map(|n| format!("line {n}\n")).collect::<String>();
+    fs::write(w.proj.join("long.txt"), &long).unwrap();
+    assert!(!whole(
+        "edit_file",
+        json!({"path": "long.txt", "old_text": "line 3", "new_text": "line three"})
+    ));
+    let most = (1..=17).map(|n| format!("line {n}\n")).collect::<String>();
+    assert!(whole(
+        "edit_file",
+        json!({"path": "long.txt", "old_text": most, "new_text": "x\n"})
+    ));
+    assert!(whole(
+        "write_file",
+        json!({"path": "long.txt", "content": "new\n"})
+    ));
+    // A new file is not a rewrite of anything.
+    assert!(!whole(
+        "write_file",
+        json!({"path": "fresh.txt", "content": "new\n"})
+    ));
+}

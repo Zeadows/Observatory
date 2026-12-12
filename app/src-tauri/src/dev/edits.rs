@@ -148,6 +148,8 @@ pub struct Plan {
     pub to: Option<String>,
     /// `write_file` replacing a whole existing file (always confirmed).
     pub overwrite: bool,
+    /// The replacement spans most or all of an existing file.
+    pub whole_file: bool,
     pub diff: Diff,
     /// Folders that will be made on the way.
     pub new_folders: Vec<String>,
@@ -242,6 +244,14 @@ fn with_bom(bom: bool, text: &str) -> Vec<u8> {
 
 fn line_count(text: &str) -> usize {
     diff::lines(text).len()
+}
+
+/// Files shorter than this are always rewritten in one go, so a rewrite is not worth a note.
+const WHOLE_FILE_MIN_LINES: usize = 8;
+
+/// A replacement of most of a file that is long enough for a smaller edit to be possible.
+fn is_whole_file(replaced_lines: usize, file_lines: usize) -> bool {
+    file_lines >= WHOLE_FILE_MIN_LINES && replaced_lines * 5 >= file_lines * 4
 }
 
 /// An existing file, read through a checked handle for changing: one name only, not too big,
@@ -367,6 +377,7 @@ fn plan_write(folders: &[String], args: &Map<String, Value>) -> Result<Plan, Str
                 path,
                 to: None,
                 overwrite: true,
+                whole_file: is_whole_file(line_count(old), line_count(old)),
                 diff: d,
                 new_folders: Vec::new(),
                 note: None,
@@ -387,6 +398,7 @@ fn plan_write(folders: &[String], args: &Map<String, Value>) -> Result<Plan, Str
                 path,
                 to: None,
                 overwrite: false,
+                whole_file: false,
                 diff: diff::diff("", content),
                 new_folders: folders_made,
                 note: None,
@@ -663,6 +675,7 @@ fn plan_edit(folders: &[String], args: &Map<String, Value>) -> Result<Plan, Stri
         path: shown,
         to: None,
         overwrite: false,
+        whole_file: is_whole_file(line_count(old_match), line_count(text)),
         diff: d,
         new_folders: Vec::new(),
         note,
@@ -689,6 +702,7 @@ fn plan_mkdir(folders: &[String], args: &Map<String, Value>) -> Result<Plan, Str
                 path,
                 to: None,
                 overwrite: false,
+                whole_file: false,
                 diff: Diff::default(),
                 new_folders: made,
                 note: None,
@@ -729,6 +743,7 @@ fn plan_delete(folders: &[String], args: &Map<String, Value>) -> Result<Plan, St
             path,
             to: None,
             overwrite: false,
+            whole_file: false,
             diff: Diff::default(),
             new_folders: Vec::new(),
             note: None,
@@ -755,6 +770,7 @@ fn plan_delete(folders: &[String], args: &Map<String, Value>) -> Result<Plan, St
         path,
         to: None,
         overwrite: false,
+        whole_file: false,
         diff: d,
         new_folders: Vec::new(),
         note: None,
@@ -861,6 +877,7 @@ fn plan_move(folders: &[String], args: &Map<String, Value>) -> Result<Plan, Stri
         path,
         to: Some(dest),
         overwrite: false,
+        whole_file: false,
         diff: Diff::default(),
         new_folders: Vec::new(),
         note: None,

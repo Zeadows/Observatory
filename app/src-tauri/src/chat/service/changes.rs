@@ -87,9 +87,10 @@ impl ChatService {
         mut verdict: Verdict,
         counts: (usize, usize),
         task_folders: &mut Vec<String>,
+        hold: impl FnOnce(&edits::Plan) -> Option<(&'static str, String)>,
         cancel: &CancelToken,
         sink: &mut Sink,
-    ) -> ChangeOutcome {
+    ) -> Result<ChangeOutcome, (Verdict, String)> {
         let id = new_message_id();
         let stored = edits::stored_args(args);
         let finish = |verdict: Verdict,
@@ -129,7 +130,7 @@ impl ChatService {
                 result["change"] = record_change(c);
             }
             sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
-            ChangeOutcome {
+            Ok(ChangeOutcome {
                 id: id.clone(),
                 verdict,
                 answer,
@@ -137,7 +138,7 @@ impl ChatService {
                 lookup,
                 result,
                 changed,
-            }
+            })
         };
         let first_line = |t: &str| t.split('\n').next().unwrap_or_default().to_owned();
 
@@ -177,6 +178,12 @@ impl ChatService {
                 );
             }
         };
+        if let Some((rule, note)) = hold(&plan) {
+            verdict.decision = Decision::Deny;
+            verdict.rule = rule;
+            verdict.reason = note.clone();
+            return Err((verdict, note));
+        }
         let mut change = plan.to_json();
         if plan.overwrite {
             // Replacing a whole existing file is always confirmed.

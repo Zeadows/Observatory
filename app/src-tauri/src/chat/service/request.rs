@@ -244,11 +244,7 @@ pub(super) fn chars_of_history_with(history: &[HistoryMessage], spans: &[Summary
 
 /// LOCAL's `charsOf` for this reply's tool messages.
 pub(super) fn chars_of_extra(extra: &[Value]) -> usize {
-    extra
-        .iter()
-        .filter_map(|m| m.get("content").and_then(Value::as_str))
-        .map(js_len)
-        .sum()
+    extra.iter().map(context::message_chars).sum()
 }
 
 /// What the lookups can do in Developer mode (LOCAL's `developerLines`, rewritten for H1: look

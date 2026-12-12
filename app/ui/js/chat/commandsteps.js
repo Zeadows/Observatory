@@ -29,6 +29,10 @@ export function commandFacts(command) {
   if (target && target !== executable) {
     rows.splice(2, 0, ['Executable target', target]);
   }
+  if (command?.original) {
+    const withFolder = (call) => `${commandLine(call)} (cwd ${commandPath(call.cwd)})`;
+    rows.unshift(['Original', withFolder(command.original)], ['Corrected', withFolder(command)]);
+  }
   if (command?.status) rows.push(['Status', command.status]);
   if (command?.durationMs != null) {
     rows.push(['Exit code', command.exitCode == null ? '—' : String(command.exitCode)]);
