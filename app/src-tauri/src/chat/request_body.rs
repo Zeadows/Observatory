@@ -200,6 +200,7 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
 
     let mut images_hidden = 0;
     let mut out = Vec::new();
+    let mut retirements = Vec::<super::context::Retirement>::new();
     for (i, round) in rounds.iter().enumerate() {
         let offered: Vec<&str> = round
             .get("toolsOffered")
@@ -249,6 +250,18 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
             extra_messages,
             summaries: spans.clone(),
         });
+        retirements.extend(
+            round["retired"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| {
+                    serde_json::from_value::<super::context::Retirement>(entry.clone()).ok()
+                }),
+        );
+        for retirement in &retirements {
+            retirement.apply(&mut body, extra_count);
+        }
         if let Some(level) = round.get("think").and_then(Value::as_str) {
             body["think"] = json!(level);
         }

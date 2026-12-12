@@ -787,6 +787,140 @@ fn a_whole_rewrite_gets_one_note_and_the_identical_retry_can_apply() {
 }
 
 #[test]
+fn context_full_retries_with_retired_reads_and_reconstructs_the_requests() {
+    let p = project();
+    let path = "README.md";
+    let old = "Original source line\n".repeat(100);
+    fs::write(p.proj.join(path), &old).unwrap();
+    let n = AtomicUsize::new(0);
+    let fake = FakeOllama::start(move |req, stream| match req.path.as_str() {
+        "/api/show" => {
+            let mut model = show_reply_with(TOOL_CAPS);
+            model["parameters"] = json!("num_ctx 32768");
+            json_reply(stream, 200, &model);
+        }
+        "/api/chat" => match n.fetch_add(1, Ordering::SeqCst) {
+            0 => stream_lines(
+                stream,
+                &[tool_call_line("read_file", json!({"path": path}))],
+            ),
+            1 => stream_lines(
+                stream,
+                &[tool_call_line(
+                    "write_file",
+                    json!({"path": path, "content": "Latest source\n"}),
+                )],
+            ),
+            2 => stream_lines(
+                stream,
+                &[
+                    json!({"message": {"role": "assistant", "content": "Clipped text"}}),
+                    tool_call_line(
+                        "write_file",
+                        json!({"path": "clipped.txt", "content": "do not apply"}),
+                    ),
+                    json!({"done": true, "done_reason": "length", "prompt_eval_count": 31768, "eval_count": 1000}),
+                ],
+            ),
+            _ => stream_lines(
+                stream,
+                &[json!({"message": {"role": "assistant", "content": "Retried successfully."}})],
+            ),
+        },
+        _ => json_reply(stream, 404, &json!({"error": "not found"})),
+    });
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    svc.settings_store()
+        .update(|settings| {
+            settings.set(
+                crate::dev::code_checks::KEY,
+                JsonValue::from(json!({"mode": "off"})),
+            )
+        })
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let start = svc
+        .send(
+            None,
+            "Update the README.",
+            "qwen3:8b",
+            Box::new(move |event| {
+                let _ = tx.send(event);
+            }),
+        )
+        .unwrap();
+    let chat = start["chat"]["id"].as_str().unwrap();
+    let saved = loop {
+        let event = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        if event["type"] == "saved" {
+            break event;
+        }
+        let lookup = &event["lookup"];
+        if lookup["status"] == "asking" {
+            assert_eq!(lookup["tool"], "write_file");
+            assert_eq!(
+                svc.answer_lookup(chat, lookup["id"].as_str().unwrap(), true),
+                Ok(true)
+            );
+        }
+    };
+    let message = &saved["message"];
+    let bodies = fake.chat_bodies();
+    assert_eq!(bodies.len(), 4);
+    assert!(
+        bodies[2]["messages"]
+            .to_string()
+            .contains("Original source line")
+    );
+    let retry = bodies[3]["messages"].as_array().unwrap();
+    let retired = retry
+        .iter()
+        .position(|message| {
+            message["content"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("[retired:"))
+        })
+        .unwrap();
+    assert_eq!(
+        &retry[..retired],
+        &bodies[2]["messages"].as_array().unwrap()[..retired]
+    );
+    assert_eq!(bodies[3]["tools"], bodies[2]["tools"]);
+    assert!(bodies[3]["messages"].to_string().contains("Latest source"));
+    assert_eq!(message["request"]["rounds"][2]["finish"], "context full");
+    assert_eq!(
+        message["request"]["rounds"][3]["retired"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        !message["content"]
+            .as_str()
+            .unwrap()
+            .contains("Clipped text")
+    );
+    assert!(
+        message["content"]
+            .as_str()
+            .unwrap()
+            .contains("Retried successfully.")
+    );
+    assert!(!p.proj.join("clipped.txt").exists());
+    assert_eq!(message["agent"]["stepsUsed"], 2);
+    let rebuilt = svc
+        .request_body(chat, message["id"].as_str().unwrap())
+        .unwrap();
+    for (body, round) in bodies.iter().zip(rebuilt["rounds"].as_array().unwrap()) {
+        let actual: Value = serde_json::from_str(round["json"].as_str().unwrap()).unwrap();
+        assert_eq!(body, &actual);
+    }
+}
+
+#[test]
 fn a_tool_we_lack_gets_one_plain_correction_and_the_model_may_look_again() {
     let p = project();
     let fake = scripted_model(

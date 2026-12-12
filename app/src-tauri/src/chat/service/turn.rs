@@ -571,6 +571,10 @@ impl ChatService {
         // How many steps and skill records existed when each round's text ended, and its length.
         let mut marks: Vec<(usize, usize, usize)> = Vec::new();
         let mut extra: Vec<Value> = Vec::new();
+        let mut replay = context::ReplayPayloads::default();
+        let mut retry_retirements = Vec::new();
+        let mut context_retry_used = false;
+        let mut context_full = false;
         let mut last_good: Option<TurnStats> = None;
         let mut stopped = false;
         let mut error: Option<String> = None;
@@ -819,11 +823,36 @@ impl ChatService {
                 run.record.estimate = Some(estimate);
             }
             self.remove_revoked_tools(&run, &mut current);
+            for prior in &run.record.rounds {
+                for retirement in &prior.retired {
+                    retirement.apply(&mut current, extra.len());
+                }
+            }
+            let mut retired = std::mem::take(&mut retry_retirements);
+            if run.setup.context_limit.is_some_and(|capacity| {
+                let estimate =
+                    context::measure(&current, attachment_chars, 0).tokens(context::Calibration {
+                        chars_per_token: per_token,
+                        ..context::Calibration::default()
+                    });
+                context::low_headroom(estimate, capacity)
+            }) {
+                retired.extend(replay.retire(&mut current, extra.len()));
+            }
+            let original_chars = chars_of_extra(&extra);
+            let replayed_chars = current["messages"]
+                .as_array()
+                .map_or(original_chars, |messages| {
+                    chars_of_extra(&messages[messages.len().saturating_sub(extra.len())..])
+                });
+            let retired_chars = original_chars.saturating_sub(replayed_chars);
             let round_started = Instant::now();
             let round_text_from = content.len();
+            let round_thinking_from = thinking.len();
             let mut round = Round {
                 tools_offered: offered_names(&current),
                 extra_messages: extra.len(),
+                retired,
                 stable_prefix: if round_no == 0 && run.record.compaction.is_some() {
                     Some(false)
                 } else {
@@ -937,7 +966,7 @@ impl ChatService {
                 }
             }
             run.skills
-                .set_prompt_chars(run.prompt_chars() + chars_of_extra(&extra));
+                .set_prompt_chars(run.prompt_chars() + replayed_chars);
             self.log_turn(
                 &run.chat_id,
                 &run.setup.details.name,
@@ -961,6 +990,40 @@ impl ChatService {
             if let Some(e) = &outcome.error {
                 failure = overflow_detail(e).map(|detail| ("context_overflow", detail));
             }
+            context_full = outcome.reason == FinishReason::MaxTokens
+                && context::full_length_stop(&outcome.stats, run.setup.context_limit);
+            round.context_full = context_full;
+            if context_full {
+                round.tool_calls = calls
+                    .iter()
+                    .take(MAX_TOOL_CALLS_PER_RESPONSE)
+                    .map(|(name, args)| request_record::call_value(name, args))
+                    .collect();
+                calls.clear();
+                if !context_retry_used
+                    && !cancel.is_cancelled()
+                    && content.len() + thinking.len() <= MAX_REPLY_BYTES
+                {
+                    retry_retirements = replay.retire(&mut current, extra.len());
+                }
+                if !retry_retirements.is_empty() {
+                    context_retry_used = true;
+                    round.results.push(request_record::result_value(
+                        "(tool calls)", ("limit", "not run"), "not run",
+                        "Context filled during generation. Retrying with older file payloads retired. Calls from the clipped reply were discarded.",
+                    ));
+                    content.truncate(round_text_from);
+                    thinking.truncate(round_thinking_from);
+                    marks.pop();
+                    sink(json!({
+                        "type": "round_rewind",
+                        "textChars": js_len(&content),
+                        "thinkingChars": js_len(&thinking),
+                    }));
+                    run.record.rounds.push(round);
+                    continue;
+                }
+            }
             // Security review 2026-12-09: capped before anything is recorded or run.
             let steps_before_round = calls_used;
             let reserve_start = max_calls.saturating_sub(FINAL_CHECK_STEPS);
@@ -975,10 +1038,17 @@ impl ChatService {
                 max_calls
             };
             let dropped = limit_tool_calls(&mut calls, &mut calls_used, batch_limit);
-            round.tool_calls = calls
-                .iter()
-                .map(|(n, a)| request_record::call_value(n, a))
-                .collect();
+            if !context_full {
+                round.tool_calls = calls
+                    .iter()
+                    .map(|(n, a)| request_record::call_value(n, a))
+                    .collect();
+            } else if !round.tool_calls.is_empty() {
+                round.results.push(request_record::result_value(
+                    "(tool calls)", ("limit", "not run"), "not run",
+                    "Context filled during generation. Calls from the clipped reply were discarded.",
+                ));
+            }
             if dropped > 0 {
                 round.results.push(dropped_calls_result(dropped));
             }
@@ -1235,6 +1305,7 @@ impl ChatService {
                 .iter()
                 .filter(|(name, _)| offered.contains(name))
                 .collect();
+            let assistant_message = extra.len();
             if !known.is_empty() {
                 extra.push(json!({
                     "role": "assistant",
@@ -1245,7 +1316,13 @@ impl ChatService {
             let known_count = known.len();
             let skill_offered = offered.iter().any(|n| n == LOAD_SKILL);
             let changes_were_open = changes_used < max_changes;
+            let mut next_call_index = 0;
             for (index, (name, raw)) in calls.iter().enumerate() {
+                let call_index = offered.contains(name).then(|| {
+                    let index = next_call_index;
+                    next_call_index += 1;
+                    index
+                });
                 let original = parse_arguments(raw.clone());
                 if !energy.wait(&self.game, &cancel, &mut sink) {
                     stopped = true;
@@ -1624,6 +1701,15 @@ impl ChatService {
                             .into_iter()
                             .filter_map(|key| outcome.result["change"][key].as_str())
                             .collect::<Vec<_>>();
+                        for path in &paths {
+                            replay.changed(path, extra.len());
+                        }
+                        if matches!(name.as_str(), "write_file" | "edit_file")
+                            && agent::succeeded(&outcome.lookup)
+                            && let (Some(call), Some(path)) = (call_index, paths.first())
+                        {
+                            replay.remember(path, extra.len(), assistant_message, Some(call));
+                        }
                         self.workspace_context.invalidate(&paths);
                         if run.setup.agent.level != Effort::Low
                             && !matches!(code_check, code_checks::Setting::Off)
@@ -1822,6 +1908,14 @@ impl ChatService {
                     lookup.insert("permission", JsonValue::from(verdict_json(&verdict, &[])));
                     sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
                     let ok = result.get("ok").and_then(JsonValue::as_bool) == Some(true);
+                    if is_known
+                        && name == "read_file"
+                        && ok
+                        && !timed_out
+                        && let Some(path) = result.get("path").and_then(JsonValue::as_str)
+                    {
+                        replay.remember(path, extra.len(), extra.len(), None);
+                    }
                     round.results.push(request_record::result_value(
                         name,
                         ("lookupId", &id),
@@ -1982,8 +2076,9 @@ impl ChatService {
                 break;
             }
             // Tool results count against the skills budget for any further load.
-            run.skills
-                .set_prompt_chars(run.prompt_chars() + chars_of_extra(&extra));
+            run.skills.set_prompt_chars(
+                run.prompt_chars() + chars_of_extra(&extra).saturating_sub(retired_chars),
+            );
             let dev_next = run.setup.developer
                 && wants_more
                 && checks.stopped.is_none()
@@ -2052,13 +2147,15 @@ impl ChatService {
             content.push_str(&text);
             sink(json!({"type": "text_delta", "text": text}));
         }
-        sink(
-            serde_json::to_value(ChatEvent::TurnFinished {
-                reason: final_reason,
-                stats: final_stats,
-            })
-            .unwrap_or(Value::Null),
-        );
+        let mut finished = serde_json::to_value(ChatEvent::TurnFinished {
+            reason: final_reason,
+            stats: final_stats,
+        })
+        .unwrap_or(Value::Null);
+        if context_full && final_reason == FinishReason::MaxTokens {
+            finished["reason"] = json!("context_full");
+        }
+        sink(finished);
         run.record.total_ms = millis(started);
         if let Some(record) = &mut run.record.workspace_context
             && record.get("message").is_some()
@@ -2146,6 +2243,7 @@ impl ChatService {
                 "lookups": lookups.len() - changes_used - command_steps,
                 "changes": successful_changes, "commands": commands_used,
                 "stop": if stopped { "stopped" } else if error.is_some() { "failed" }
+                    else if final_reason == FinishReason::MaxTokens && context_full { "contextFull" }
                     else if final_reason == FinishReason::MaxTokens { "maxTokens" }
                     else if out_of_steps { "outOfSteps" }
                     else if let Some(reason) = checks.stopped { reason.id() }

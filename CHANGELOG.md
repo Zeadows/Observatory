@@ -5,6 +5,14 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+**5e batch 2**
+- In Coding, I correct common command formatting mistakes and show the original and corrected
+  command in approvals and results.
+- I keep steps and command slots available for tests and focused repairs, and ask for test
+  feedback before another whole-file rewrite.
+- Near the context limit, I retire superseded file payloads from later requests. What was sent
+  records the retirements. If context fills during a reply, I retry once when I can free space.
+
 **5e batch 1**
 - Chat and Coding give different guidance about running code. Only the unchanged starter
   instructions are updated on existing installs.
