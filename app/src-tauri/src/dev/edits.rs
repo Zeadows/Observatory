@@ -246,6 +246,14 @@ fn line_count(text: &str) -> usize {
     diff::lines(text).len()
 }
 
+/// Files shorter than this are always rewritten in one go, so a rewrite is not worth a note.
+const WHOLE_FILE_MIN_LINES: usize = 8;
+
+/// A replacement of most of a file that is long enough for a smaller edit to be possible.
+fn is_whole_file(replaced_lines: usize, file_lines: usize) -> bool {
+    file_lines >= WHOLE_FILE_MIN_LINES && replaced_lines * 5 >= file_lines * 4
+}
+
 /// An existing file, read through a checked handle for changing: one name only, not too big,
 /// UTF-8 text.
 fn read_for_change(place: &Allowed) -> Result<Vec<u8>, String> {
@@ -369,7 +377,7 @@ fn plan_write(folders: &[String], args: &Map<String, Value>) -> Result<Plan, Str
                 path,
                 to: None,
                 overwrite: true,
-                whole_file: true,
+                whole_file: is_whole_file(line_count(old), line_count(old)),
                 diff: d,
                 new_folders: Vec::new(),
                 note: None,
@@ -667,7 +675,7 @@ fn plan_edit(folders: &[String], args: &Map<String, Value>) -> Result<Plan, Stri
         path: shown,
         to: None,
         overwrite: false,
-        whole_file: line_count(old_match) * 5 >= line_count(text) * 4,
+        whole_file: is_whole_file(line_count(old_match), line_count(text)),
         diff: d,
         new_folders: Vec::new(),
         note,

@@ -227,16 +227,10 @@ impl ChatService {
         }
         let model = if args != original {
             command["original"] = original.clone();
-            let describe = |value: &Value| {
-                format!(
-                    "{} {} (cwd {})",
-                    value["program"], value["args"], value["cwd"]
-                )
-            };
             format!(
                 "Original: {}\nCorrected: {}\n{model}",
-                describe(original),
-                describe(args),
+                commands::describe(original),
+                commands::describe(args),
             )
         } else {
             model

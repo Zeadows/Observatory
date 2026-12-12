@@ -184,6 +184,32 @@ fn resolve_program(program: &str, path: &OsStr) -> Result<PathBuf, String> {
     Err(format!("Program {program} was not found on PATH."))
 }
 
+/// A command as plain text, the way the model and the person read it. Arguments with spaces or
+/// no text are quoted, so a single argument like `node run-tests.mjs` stays visible as one.
+pub fn describe(command: &Value) -> String {
+    let word = |text: &str| {
+        if text.is_empty() || text.contains(char::is_whitespace) || text.contains('"') {
+            format!("{text:?}")
+        } else {
+            text.to_owned()
+        }
+    };
+    let mut parts = vec![word(command["program"].as_str().unwrap_or_default())];
+    parts.extend(
+        command["args"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(word),
+    );
+    let mut text = parts.join(" ");
+    if let Some(cwd) = command["cwd"].as_str() {
+        text.push_str(&format!(" (in {cwd})"));
+    }
+    text
+}
+
 /// Correct only known argv forms. The result still goes through regular command checks.
 pub fn preflight(folders: &[String], args: Value) -> Value {
     let Some(program) = args["program"].as_str() else {
@@ -204,6 +230,10 @@ pub fn preflight(folders: &[String], args: Value) -> Value {
         .is_some_and(|arg| *arg == program || arg.strip_suffix(".exe").unwrap_or(arg) == bare)
     {
         argv.remove(0);
+        // `python python` has nothing left to run. Leave it for the regular checks to refuse.
+        if argv.is_empty() {
+            return args;
+        }
     }
     if bare == "python" && argv.first() == Some(&"pytest") {
         argv.insert(0, "-m");

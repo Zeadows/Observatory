@@ -89,6 +89,49 @@ mod reserve_tests {
         assert!(reserved_command_note(false, 2, true, &status).is_some());
         assert!(reserved_command_note(false, 2, false, &status).is_none());
     }
+
+    #[test]
+    fn a_type_only_coercion_is_not_a_command_correction() {
+        let def = json!({"type": "function", "function": {
+            "name": "run_command", "description": "Run a command.",
+            "parameters": {"type": "object", "properties": {
+                "program": {"type": "string"},
+                "args": {"type": "array", "items": {"type": "string"}},
+                "cwd": {"type": "string"},
+                "seconds": {"type": "integer"},
+            }, "required": ["program", "args", "cwd"]},
+        }});
+        let offered = ["run_command".to_owned()];
+        let mut checks = CallChecks::default();
+        let call =
+            |args: Value| json!({"program": "node", "args": args, "cwd": ".", "seconds": "40"});
+        // "40" read as 40 is the same command, so nothing is shown as corrected.
+        match checks.pre(
+            "run_command",
+            &call(json!(["run-tests.mjs"])),
+            &offered,
+            std::slice::from_ref(&def),
+            &[],
+        ) {
+            Pre::Normal(args) => assert_eq!(args["seconds"], 40),
+            other => panic!("{other:?}"),
+        }
+        // A real fix still shows the command as checked beside the corrected one.
+        match checks.pre(
+            "run_command",
+            &call(json!(["node", "other.mjs"])),
+            &offered,
+            std::slice::from_ref(&def),
+            &[],
+        ) {
+            Pre::Preflight { args, original } => {
+                assert_eq!(original["args"], json!(["node", "other.mjs"]));
+                assert_eq!(original["seconds"], 40);
+                assert_eq!(args["args"], json!(["other.mjs"]));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 }
 
 fn pending_final_tests(
@@ -1344,9 +1387,12 @@ impl ChatService {
                     .developer
                     .then(|| checks.pre(name, raw, &offered, &offered_defs, &command_folders));
                 // A checked call runs with its arguments as checked ("40" read as 40).
-                let args: &Value = match &pre {
-                    Some(Pre::Normal(a)) => a,
-                    _ => &original,
+                // A preflight fix runs the corrected command and shows what the model sent
+                // (as checked, so a type-only change like "40" to 40 is not a correction).
+                let (args, original): (&Value, &Value) = match &pre {
+                    Some(Pre::Normal(a)) => (a, a),
+                    Some(Pre::Preflight { args, original }) => (args, original),
+                    _ => (&original, &original),
                 };
                 if name == LOAD_SKILL {
                     // Decided by the engine too (a skill is text: allowed when offered).
@@ -1397,15 +1443,12 @@ impl ChatService {
                 // a profile or folder change made while the reply runs applies to this call.
                 let is_change = edits::is_write_tool(name);
                 let steps_left = max_calls.saturating_sub(steps_before_round + index);
+                // The reserve holds only while changes wait for a full requested-test run. A
+                // full run on the latest revision lifts it, and the next change brings it back.
                 let in_reserve = steps_left <= FINAL_CHECK_STEPS
                     && last_change > 0
-                    && (reserve_revision > 0
-                        || pending_final_tests(
-                            &lookups,
-                            &changed_projects,
-                            requested_test.as_ref(),
-                        )
-                        .is_some());
+                    && pending_final_tests(&lookups, &changed_projects, requested_test.as_ref())
+                        .is_some();
                 let mut verdict = if name == commands::NAME {
                     self.decide(
                         &run.chat_id,
@@ -1460,6 +1503,8 @@ impl ChatService {
                 } else if name == commands::NAME && run.setup.edits && commands_used < max_commands
                 {
                     let left = max_commands - commands_used;
+                    // Slots are held back only for a test that is due: files changed since the
+                    // last full requested-test run, or a test the user asked for that hasn't run.
                     let protect = left <= FINAL_CHECK_COMMANDS
                         && if last_change > 0 {
                             pending_final_tests(
@@ -1470,8 +1515,12 @@ impl ChatService {
                             .is_some()
                         } else {
                             max_commands > 1
-                                && command_folders.iter().any(|root| {
-                                    agent::test_command(root, requested_test.as_ref()).is_some()
+                                && requested_test.as_ref().is_some_and(|requested| {
+                                    command_folders.iter().any(|root| {
+                                        agent::test_command(root, Some(requested)).is_some_and(
+                                            |test| !agent::ran_requested_test(&lookups, &test),
+                                        )
+                                    })
                                 })
                         };
                     reserved_command_note(in_reserve, left, protect, args)
@@ -1579,7 +1628,7 @@ impl ChatService {
                     let source = agent::source(name, args, &lookups);
                     let mut outcome = self.command_call(
                         &run.chat_id,
-                        (args, &original),
+                        (args, original),
                         (commands_used, max_commands),
                         &command_limits,
                         run.setup.permission_mode == crate::permissions::mode::Mode::Plan,
@@ -1701,14 +1750,16 @@ impl ChatService {
                             .into_iter()
                             .filter_map(|key| outcome.result["change"][key].as_str())
                             .collect::<Vec<_>>();
-                        for path in &paths {
-                            replay.changed(path, extra.len());
-                        }
                         if matches!(name.as_str(), "write_file" | "edit_file")
                             && agent::succeeded(&outcome.lookup)
                             && let (Some(call), Some(path)) = (call_index, paths.first())
                         {
                             replay.remember(path, extra.len(), assistant_message, Some(call));
+                            // Only a whole-file write leaves a full copy behind. A small edit
+                            // must not retire the file text the model already read.
+                            if name == "write_file" {
+                                replay.full_copy(path, extra.len());
+                            }
                         }
                         self.workspace_context.invalidate(&paths);
                         if run.setup.agent.level != Effort::Low
@@ -1915,6 +1966,9 @@ impl ChatService {
                         && let Some(path) = result.get("path").and_then(JsonValue::as_str)
                     {
                         replay.remember(path, extra.len(), extra.len(), None);
+                        if context::is_full_read(&output) {
+                            replay.full_copy(path, extra.len());
+                        }
                     }
                     round.results.push(request_record::result_value(
                         name,
@@ -1982,7 +2036,7 @@ impl ChatService {
             // H1: whether the model still wants to look (it called a tool it was offered, or it
             // was corrected), and if lookups stop now, why; else a reminder when few are left.
             let wants_more = known_count > 0 || !notes.is_empty() || checks.over_cap;
-            let steps_left = max_calls - calls_used;
+            let steps_left = max_calls.saturating_sub(calls_used);
             if (1..=FINAL_CHECK_STEPS).contains(&steps_left)
                 && last_change > reserve_revision
                 && let Some(tests) =
@@ -2962,6 +3016,9 @@ pub(crate) fn limit_tool_calls(
 pub(super) enum Pre {
     /// Decided and run as usual, with these (checked) arguments.
     Normal(Value),
+    /// A command whose known argv slip was fixed before approval. Runs as `args`, which the
+    /// person and the model see next to the `original` as checked.
+    Preflight { args: Value, original: Value },
     /// Not run: a correction goes back instead (`kind` is the format-error kind).
     Correct { kind: &'static str, text: String },
     /// Not run: the same call was already made in this reply.
@@ -3043,13 +3100,17 @@ impl CallChecks {
                 Pre::Correct { kind, text }
             }
             Check::Run(args) => {
-                let args = if name == commands::NAME {
-                    commands::preflight(command_folders, args)
+                let (args, original) = if name == commands::NAME {
+                    let corrected = commands::preflight(command_folders, args.clone());
+                    (corrected, Some(args))
                 } else {
-                    args
+                    (args, None)
                 };
                 if self.seen.insert(toolcheck::call_key(name, &args)) {
-                    Pre::Normal(args)
+                    match original.filter(|original| *original != args) {
+                        Some(original) => Pre::Preflight { args, original },
+                        None => Pre::Normal(args),
+                    }
                 } else {
                     self.repeats += 1;
                     Pre::Repeat(toolcheck::repeat_text(name))

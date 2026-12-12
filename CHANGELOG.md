@@ -7,11 +7,18 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 **5e batch 2**
 - In Coding, I correct common command formatting mistakes and show the original and corrected
-  command in approvals and results.
-- I keep steps and command slots available for tests and focused repairs, and ask for test
-  feedback before another whole-file rewrite.
-- Near the context limit, I retire superseded file payloads from later requests. What was sent
-  records the retirements. If context fills during a reply, I retry once when I can free space.
+  command in approvals and results, written as plain commands. A change that only fixes a
+  value's type, or would leave nothing to run, is not shown as a correction.
+- While files have changed and the requested test has not run on the latest revision, I keep the
+  last three steps and the last command slots for that test and a focused repair. Once the full
+  test has run on the latest revision, the hold ends. It comes back if another change happens.
+  With no change and no requested test, no command slot is held back.
+- I ask for test feedback before a second whole-file rewrite of a file with at least eight lines.
+  Edits to small files are never counted as rewrites.
+- Near the context limit, I retire an earlier read or file payload only when a later full read or
+  whole-file write of the same file is in the request, so a small edit never removes the only full
+  copy. What was sent records the retirements. If context fills during a reply, I retry once when
+  I can free space.
 
 **5e batch 1**
 - Chat and Coding give different guidance about running code. Only the unchanged starter

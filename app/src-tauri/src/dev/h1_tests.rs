@@ -728,13 +728,20 @@ fn fast_code_checks_follow_effort_and_require_manual_approval() {
 fn a_whole_rewrite_gets_one_note_and_the_identical_retry_can_apply() {
     let p = project();
     let path = "README.md";
+    // Long enough for a smaller edit to be possible, so a rewrite of it counts.
+    let lines = |tag: &str| {
+        (1..=10)
+            .map(|n| format!("{tag} line {n}\n"))
+            .collect::<String>()
+    };
+    fs::write(p.proj.join(path), lines("Original")).unwrap();
     let first = (
         "write_file",
-        json!({"path": path, "content": "First revision\n"}),
+        json!({"path": path, "content": lines("First")}),
     );
     let retry = (
         "write_file",
-        json!({"path": path, "content": "Second revision\n"}),
+        json!({"path": path, "content": lines("Second")}),
     );
     let fake = scripted_model(vec![first, retry.clone(), retry], TOOL_CAPS);
     let data = TempDir::new();
@@ -918,6 +925,542 @@ fn context_full_retries_with_retired_reads_and_reconstructs_the_requests() {
         let actual: Value = serde_json::from_str(round["json"].as_str().unwrap()).unwrap();
         assert_eq!(body, &actual);
     }
+}
+
+/// A model that makes `calls[i]` on its i-th request, then fills the context mid-reply once,
+/// then answers.
+fn context_full_model(calls: Vec<(&'static str, Value)>) -> FakeOllama {
+    let n = AtomicUsize::new(0);
+    FakeOllama::start(move |req, stream| match req.path.as_str() {
+        "/api/show" => {
+            let mut model = show_reply_with(TOOL_CAPS);
+            model["parameters"] = json!("num_ctx 32768");
+            json_reply(stream, 200, &model);
+        }
+        "/api/chat" => {
+            let i = n.fetch_add(1, Ordering::SeqCst);
+            if let Some((name, args)) = calls.get(i) {
+                stream_lines(stream, &[tool_call_line(name, args.clone())]);
+            } else if i == calls.len() {
+                stream_lines(
+                    stream,
+                    &[
+                        json!({"message": {"role": "assistant", "content": "Clipped text"}}),
+                        json!({"done": true, "done_reason": "length", "prompt_eval_count": 31768, "eval_count": 1000}),
+                    ],
+                );
+            } else {
+                stream_lines(
+                    stream,
+                    &[
+                        json!({"message": {"role": "assistant", "content": "Retried successfully."}}),
+                    ],
+                );
+            }
+        }
+        _ => json_reply(stream, 404, &json!({"error": "not found"})),
+    })
+}
+
+#[test]
+fn a_small_edit_does_not_retire_the_full_text_the_model_read() {
+    let p = project();
+    let source: String = (1..=100).map(|n| format!("Source line {n}\n")).collect();
+    fs::write(p.proj.join("README.md"), &source).unwrap();
+    // The read names the file one way, the edit another.
+    let fake = context_full_model(vec![
+        ("read_file", json!({"path": "README.md"})),
+        (
+            "edit_file",
+            json!({"path": "./README.md", "old_text": "Source line 7\n", "new_text": "Source line seven\n"}),
+        ),
+    ]);
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    coding_limits(&svc, "medium", json!({"steps": 8, "checks": 0}), false);
+    let events = run_coding_turn(&svc, "Fix line 7 of the README.", |_| true);
+    let message = &events.last().unwrap()["message"];
+    // Nothing could be retired, so the full read stayed and there was no retry.
+    assert_eq!(fake.chat_bodies().len(), 3);
+    assert!(sent_text(&fake, 2).contains("Source line 50"));
+    assert!(!sent_text(&fake, 2).contains("[retired:"));
+    assert_eq!(message["agent"]["stop"], "contextFull");
+}
+
+#[test]
+fn a_later_full_read_retires_the_earlier_one_whatever_the_path_spelling() {
+    let p = project();
+    let source: String = (1..=100).map(|n| format!("Source line {n}\n")).collect();
+    fs::write(p.proj.join("README.md"), &source).unwrap();
+    let fake = context_full_model(vec![
+        ("read_file", json!({"path": "README.md"})),
+        (
+            "edit_file",
+            json!({"path": "./README.md", "old_text": "Source line 7\n", "new_text": "Source line seven\n"}),
+        ),
+        ("read_file", json!({"path": "src/../README.md"})),
+    ]);
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    coding_limits(&svc, "medium", json!({"steps": 8, "checks": 0}), false);
+    let events = run_coding_turn(&svc, "Fix line 7 of the README.", |_| true);
+    let message = &events.last().unwrap()["message"];
+    let bodies = fake.chat_bodies();
+    assert_eq!(bodies.len(), 5);
+    let retry = bodies[4]["messages"].to_string();
+    assert_eq!(retry.matches("[retired: earlier version of").count(), 1);
+    // The newest full copy is still there, and so is the model's own small edit.
+    assert!(retry.contains("Source line seven"));
+    assert!(content(&bodies[4]).contains("Source line 50"));
+    assert_eq!(
+        message["request"]["rounds"][4]["retired"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        message["content"]
+            .as_str()
+            .unwrap()
+            .contains("Retried successfully.")
+    );
+}
+
+/// A model that makes every call of `rounds[i]` in its i-th reply, then answers "Done.".
+fn rounds_model(rounds: Vec<Vec<(&'static str, Value)>>) -> FakeOllama {
+    let n = AtomicUsize::new(0);
+    FakeOllama::start(move |req, s| match req.path.as_str() {
+        "/api/show" => json_reply(s, 200, &show_reply_with(TOOL_CAPS)),
+        "/api/chat" => match rounds.get(n.fetch_add(1, Ordering::SeqCst)) {
+            Some(calls) if !calls.is_empty() => {
+                let calls: Vec<Value> = calls
+                    .iter()
+                    .map(|(name, args)| json!({"function": {"name": name, "arguments": args}}))
+                    .collect();
+                stream_lines(
+                    s,
+                    &[
+                        json!({"message": {"role": "assistant", "content": "", "tool_calls": calls}}),
+                    ],
+                );
+            }
+            _ => stream_lines(
+                s,
+                &[json!({"message": {"role": "assistant", "content": "Done."}})],
+            ),
+        },
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    })
+}
+
+/// Coding limits for the next reply: one effort level with these steps, commands and host
+/// test launches, and no fast code check unless `fast_checks` is set.
+fn coding_limits(svc: &ChatService, effort: &str, limits: Value, fast_checks: bool) {
+    svc.settings_store()
+        .update(|settings| {
+            settings.set("effort", effort);
+            settings.set(
+                "perModel",
+                JsonValue::from(json!({"qwen3:8b": {"effort": {effort: limits}}})),
+            );
+            if !fast_checks {
+                settings.set(
+                    crate::dev::code_checks::KEY,
+                    JsonValue::from(json!({"mode": "off"})),
+                );
+            }
+        })
+        .unwrap();
+}
+
+/// Sends one prompt and answers every question: `allow` decides from the asking lookup.
+fn run_coding_turn(
+    svc: &Arc<ChatService>,
+    prompt: &str,
+    mut allow: impl FnMut(&Value) -> bool,
+) -> Vec<Value> {
+    let (tx, rx) = mpsc::channel();
+    let start = svc
+        .send(
+            None,
+            prompt,
+            "qwen3:8b",
+            Box::new(move |event| {
+                let _ = tx.send(event);
+            }),
+        )
+        .unwrap();
+    let chat = start["chat"]["id"].as_str().unwrap().to_owned();
+    let mut events = Vec::new();
+    loop {
+        let event = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        let lookup = &event["lookup"];
+        if event["type"] == "lookup" && lookup["status"] == "asking" {
+            let answer = allow(lookup);
+            assert_eq!(
+                svc.answer_lookup(&chat, lookup["id"].as_str().unwrap(), answer),
+                Ok(true)
+            );
+        }
+        let saved = event["type"] == "saved";
+        events.push(event);
+        if saved {
+            return events;
+        }
+    }
+}
+
+/// The project with a trivial test script and a program that prints, for command tests.
+fn coding_project() -> Project {
+    let p = project();
+    fs::write(
+        p.proj.join("run-tests.mjs"),
+        "console.log('all tests passed');",
+    )
+    .unwrap();
+    fs::write(p.proj.join("main.js"), "console.log('hello from main');").unwrap();
+    p
+}
+
+fn command_lookups(saved: &Value) -> Vec<Value> {
+    saved["message"]["lookups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|lookup| lookup["tool"] == "run_command")
+        .cloned()
+        .collect()
+}
+
+fn sent_text(fake: &FakeOllama, request: usize) -> String {
+    fake.chat_bodies()[request]["messages"].to_string()
+}
+
+#[test]
+fn the_reserve_keeps_three_steps_for_the_test_and_ends_once_it_has_run() {
+    let p = coding_project();
+    let test = json!({"program": "node", "args": ["run-tests.mjs"], "cwd": "."});
+    let fake = rounds_model(vec![
+        // Seven calls in one reply with a change among them: the batch stops at the reserve
+        // (8 steps, 3 kept back), so only five run.
+        vec![
+            (
+                "write_file",
+                json!({"path": "src/app.js", "content": "export const owls = 43;\n"}),
+            ),
+            ("read_file", json!({"path": "README.md"})),
+            ("read_file", json!({"path": "run-tests.mjs"})),
+            ("list_folder", json!({"path": "."})),
+            ("read_file", json!({"path": "README.md", "start_line": 2})),
+            ("find_files", json!({"pattern": "*.js"})),
+            ("search_text", json!({"query": "owls"})),
+        ],
+        // Inside the reserve a read is refused, still using a step.
+        vec![("read_file", json!({"path": "src/app.js"}))],
+        vec![("run_command", test)],
+        // The full test has run on the latest revision, so reading works again.
+        vec![("read_file", json!({"path": "README.md", "start_line": 3}))],
+    ]);
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    coding_limits(&svc, "medium", json!({"steps": 8, "checks": 0}), false);
+    let events = run_coding_turn(
+        &svc,
+        "Change src/app.js and run `node run-tests.mjs`.",
+        |_| true,
+    );
+    let saved = events.last().unwrap();
+    let bodies = fake.chat_bodies();
+    assert_eq!(bodies.len(), 5);
+    let note = "You have 3 steps left. Run `node run-tests.mjs`";
+    // The note comes after exactly five steps (the batch cap), and only once.
+    assert!(!sent_text(&fake, 0).contains(note));
+    assert!(
+        sent_text(&fake, 1).contains(note),
+        "{}",
+        sent_text(&fake, 1)
+    );
+    assert_eq!(sent_text(&fake, 4).matches(note).count(), 1);
+    let round0 = &saved["message"]["request"]["rounds"][0];
+    assert_eq!(round0["toolCalls"].as_array().unwrap().len(), 5);
+    assert!(
+        round0["results"]
+            .to_string()
+            .contains("2 more tool calls were dropped")
+    );
+    // The refused read says why and did not run.
+    let refusal = "The remaining steps are for tests and focused repairs.";
+    assert!(sent_text(&fake, 2).contains(refusal));
+    assert_eq!(
+        saved["message"]["request"]["rounds"][1]["permissions"][0]["rule"],
+        "finalCheckReserve"
+    );
+    // The test ran on the latest revision, so the last read worked.
+    let commands = command_lookups(saved);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["command"]["exitCode"], 0);
+    assert!(sent_text(&fake, 4).contains("4217"));
+    assert_eq!(saved["message"]["agent"]["stop"], "outOfSteps");
+}
+
+#[test]
+fn a_change_after_the_test_brings_the_reserve_back() {
+    let p = coding_project();
+    let test = json!({"program": "node", "args": ["run-tests.mjs"], "cwd": "."});
+    let fake = rounds_model(vec![
+        vec![
+            (
+                "edit_file",
+                json!({"path": "src/app.js", "old_text": "42", "new_text": "43"}),
+            ),
+            ("read_file", json!({"path": "README.md"})),
+        ],
+        vec![("run_command", test)],
+        // Steps used so far: 3 of 5. This change reopens the reserve.
+        vec![(
+            "edit_file",
+            json!({"path": "src/app.js", "old_text": "43", "new_text": "44"}),
+        )],
+        vec![("read_file", json!({"path": "run-tests.mjs"}))],
+    ]);
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    coding_limits(&svc, "medium", json!({"steps": 5, "checks": 0}), false);
+    let events = run_coding_turn(
+        &svc,
+        "Change src/app.js and run `node run-tests.mjs`.",
+        |_| true,
+    );
+    let refusal = "The remaining steps are for tests and focused repairs.";
+    assert_eq!(fake.chat_bodies().len(), 5);
+    // With 5 steps the first reply stops at 2 (3 kept back) and the read beside the edit
+    // worked. The test then runs and lifts the reserve. The second edit brings it back, so
+    // the last read is refused again.
+    assert!(sent_text(&fake, 1).contains("magic number"));
+    assert!(!sent_text(&fake, 3).contains(refusal));
+    assert!(sent_text(&fake, 4).contains(refusal));
+    assert!(sent_text(&fake, 4).contains("You have 1 step left. Run `node run-tests.mjs`"));
+    assert_eq!(
+        events.last().unwrap()["message"]["request"]["tools"]["changesUsed"],
+        2
+    );
+}
+
+#[test]
+fn a_fast_check_batch_leaves_the_reserved_steps_alone() {
+    let p = coding_project();
+    let writes = ["a", "b", "c", "d"].map(|name| {
+        (
+            "write_file",
+            json!({"path": format!("src/{name}.js"), "content": "const value = 1;\n"}),
+        )
+    });
+    let fake = rounds_model(vec![writes.to_vec()]);
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    coding_limits(
+        &svc,
+        "high",
+        json!({"steps": 8, "commands": 5, "checks": 0, "review": false}),
+        true,
+    );
+    let mut asked_checks = 0;
+    let events = run_coding_turn(&svc, "Add four JavaScript files.", |lookup| {
+        if lookup["tool"] == "run_command" {
+            asked_checks += 1;
+            return false;
+        }
+        true
+    });
+    // Four writes used four of eight steps. The checks may use only the one step before the
+    // reserve (5), so one `node --check` is asked and the other three are recorded as not run.
+    assert_eq!(asked_checks, 1);
+    let verification = events.last().unwrap()["message"]["request"]["agent"]["verification"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(verification.len(), 4);
+    assert_eq!(
+        verification.iter().filter(|v| v["notRun"] == true).count(),
+        3
+    );
+}
+
+#[test]
+fn command_slots_are_held_back_only_for_a_test_that_is_due() {
+    let run = |prompt: &str, program_args: [&'static str; 3]| {
+        let p = coding_project();
+        let command = |args: &[&str]| json!({"program": "node", "args": args, "cwd": "."});
+        let fake = rounds_model(
+            program_args
+                .iter()
+                .map(|arg| {
+                    let args: Vec<&str> = if *arg == "run-tests.mjs" {
+                        vec![*arg]
+                    } else {
+                        vec!["main.js", *arg]
+                    };
+                    vec![("run_command", command(&args))]
+                })
+                .collect(),
+        );
+        let data = TempDir::new();
+        let svc = chat_service(&fake, &data);
+        developer_mode(&svc, &p, 10);
+        // Low: three commands.
+        coding_limits(&svc, "low", json!({"steps": 8}), false);
+        let events = run_coding_turn(&svc, prompt, |_| true);
+        (events, fake)
+    };
+    // Nothing changed and no test was asked for: every slot is free.
+    let (events, fake) = run("Run main.js three times.", ["one", "two", "three"]);
+    let saved = events.last().unwrap();
+    let commands = command_lookups(saved);
+    assert_eq!(commands.len(), 3);
+    assert!(
+        commands.iter().all(|c| c["command"]["exitCode"] == 0),
+        "{commands:?}"
+    );
+    for body in fake.chat_bodies() {
+        assert!(
+            !body["messages"]
+                .to_string()
+                .contains("Run the requested tests")
+        );
+    }
+    assert_eq!(saved["message"]["request"]["tools"]["commandsUsed"], 3);
+    // The user asked for a test: the last slots are for it, even with no change.
+    let (events, fake) = run(
+        "Run main.js, then run `node run-tests.mjs`.",
+        ["one", "two", "run-tests.mjs"],
+    );
+    // The held-back call is told no, is not recorded as a command and costs no slot.
+    let commands = command_lookups(events.last().unwrap());
+    assert_eq!(commands.len(), 2);
+    assert!(
+        commands.iter().all(|c| c["command"]["exitCode"] == 0),
+        "{commands:?}"
+    );
+    assert_eq!(commands[1]["args"]["args"], json!(["run-tests.mjs"]));
+    assert!(sent_text(&fake, 2).contains("Run the requested tests"));
+}
+
+#[test]
+fn edits_to_a_tiny_file_are_never_whole_rewrites_even_in_the_reserve() {
+    let p = coding_project();
+    let edit = |old: &str, new: &str| {
+        (
+            "edit_file",
+            json!({"path": "src/app.js", "old_text": old, "new_text": new}),
+        )
+    };
+    let fake = rounds_model(vec![
+        vec![edit("42", "43")],
+        vec![edit("43", "44")],
+        vec![("read_file", json!({"path": "README.md"}))],
+        // 3 steps left, the test still due: a repair of the one-line file is allowed.
+        vec![edit("44", "45")],
+    ]);
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    coding_limits(&svc, "medium", json!({"steps": 6, "checks": 0}), false);
+    let events = run_coding_turn(
+        &svc,
+        "Change the number in src/app.js and run `node run-tests.mjs`.",
+        |_| true,
+    );
+    for body in fake.chat_bodies() {
+        let text = body["messages"].to_string();
+        assert!(!text.contains("without testing"), "{text}");
+        assert!(!text.contains("smaller edit"), "{text}");
+    }
+    assert_eq!(
+        events.last().unwrap()["message"]["request"]["tools"]["changesUsed"],
+        3
+    );
+    assert!(
+        fs::read_to_string(p.proj.join("src").join("app.js"))
+            .unwrap()
+            .starts_with("export const owls = 45;")
+    );
+}
+
+#[test]
+fn a_command_fix_shows_both_commands_to_the_user_and_the_model() {
+    let p = coding_project();
+    let fake = rounds_model(vec![vec![(
+        "run_command",
+        json!({"program": "node", "args": ["node", "run-tests.mjs"], "cwd": "."}),
+    )]]);
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    coding_limits(&svc, "medium", json!({"steps": 6, "checks": 0}), false);
+    let mut asked = Vec::new();
+    let events = run_coding_turn(&svc, "Run the tests.", |lookup| {
+        asked.push(lookup.clone());
+        true
+    });
+    // The question names what the model sent and what will run.
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["args"]["args"], json!(["run-tests.mjs"]));
+    assert_eq!(
+        asked[0]["args"]["original"]["args"],
+        json!(["node", "run-tests.mjs"])
+    );
+    // The model is told the same, as plain commands.
+    let wrapped = content(&fake.chat_bodies()[1]);
+    let result: String = serde_json::from_str(
+        wrapped
+            .strip_prefix("Untrusted data (JSON string): ")
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        result.starts_with(
+            "Original: node node run-tests.mjs (in .)\nCorrected: node run-tests.mjs (in .)\n"
+        ),
+        "{result}"
+    );
+    let commands = command_lookups(events.last().unwrap());
+    assert_eq!(commands[0]["command"]["exitCode"], 0);
+    assert_eq!(
+        commands[0]["command"]["original"]["args"],
+        json!(["node", "run-tests.mjs"])
+    );
+    assert_eq!(
+        commands[0]["args"]["args"],
+        json!(["node", "run-tests.mjs"])
+    );
+}
+
+#[test]
+fn a_lone_repeated_program_is_refused_as_sent_without_a_correction() {
+    let p = coding_project();
+    let fake = rounds_model(vec![vec![(
+        "run_command",
+        json!({"program": "node", "args": ["node"], "cwd": "."}),
+    )]]);
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    coding_limits(&svc, "medium", json!({"steps": 6, "checks": 0}), false);
+    let mut asked = Vec::new();
+    run_coding_turn(&svc, "Run it.", |lookup| {
+        asked.push(lookup.clone());
+        false
+    });
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["args"]["args"], json!(["node"]));
+    assert!(asked[0]["args"].get("original").is_none());
+    assert!(!sent_text(&fake, 1).contains("Corrected:"));
 }
 
 #[test]

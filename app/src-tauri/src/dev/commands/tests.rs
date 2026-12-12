@@ -91,6 +91,35 @@ fn preflight_corrects_only_explicit_argv_forms() {
 }
 
 #[test]
+fn preflight_leaves_a_lone_repeated_program_for_the_regular_checks() {
+    for program in ["python", "node", "cargo.exe"] {
+        let call = json!({"program": program, "args": [program], "cwd": "."});
+        assert_eq!(preflight(&[], call.clone()), call);
+    }
+    // Only the repeat goes: the rest of the arguments stay.
+    let fixed = preflight(
+        &[],
+        json!({"program": "python", "args": ["python", "main.py"], "cwd": "."}),
+    );
+    assert_eq!(fixed["args"], json!(["main.py"]));
+}
+
+#[test]
+fn a_command_reads_as_plain_text_with_odd_arguments_quoted() {
+    let call = |program: &str, args: Value| json!({"program": program, "args": args, "cwd": "."});
+    assert_eq!(
+        describe(&call("python", json!(["-m", "pytest", "tests"]))),
+        "python -m pytest tests (in .)"
+    );
+    assert_eq!(
+        describe(&call("node", json!(["node run-tests.mjs"]))),
+        r#"node "node run-tests.mjs" (in .)"#
+    );
+    assert_eq!(describe(&call("cargo", json!([""]))), r#"cargo "" (in .)"#);
+    assert_eq!(describe(&json!({"program": "git"})), "git");
+}
+
+#[test]
 fn preflight_only_corrects_a_missing_unambiguous_root_prefix() {
     let dir = temp();
     let root = dir.0.join("repo");

@@ -234,7 +234,7 @@ impl Retirement {
         let index = messages.len() - extra_count + self.message;
         let message = &mut messages[index];
         let stub = format!(
-            "[retired: earlier version of {}, superseded by a later edit]",
+            "[retired: earlier version of {}, superseded by a later full copy]",
             self.path
         );
         if let Some(call) = self.call {
@@ -288,15 +288,19 @@ impl Retirement {
 }
 
 /// Candidates are recorded only for successful file calls, using the authorized result path.
+/// A payload is retired only once a later full copy of the same file is in the replay (a whole
+/// read, or a whole-file write). A small edit never supersedes the earlier full text, so the
+/// model keeps at least one complete copy of every file it has seen.
 #[derive(Default)]
 pub(super) struct ReplayPayloads {
-    changed: std::collections::HashMap<String, usize>,
+    full: std::collections::HashMap<String, usize>,
     candidates: Vec<(String, usize, Retirement)>,
 }
 
 impl ReplayPayloads {
-    pub fn changed(&mut self, path: &str, revision: usize) {
-        self.changed
+    /// The replay now holds a full copy of `path`, as of `revision`.
+    pub fn full_copy(&mut self, path: &str, revision: usize) {
+        self.full
             .insert(crate::dev::policy::key(Path::new(path)), revision);
     }
 
@@ -315,11 +319,7 @@ impl ReplayPayloads {
     pub fn retire(&mut self, request: &mut Value, extra_count: usize) -> Vec<Retirement> {
         let mut retired = Vec::new();
         self.candidates.retain(|(path, revision, candidate)| {
-            if self
-                .changed
-                .get(path)
-                .is_some_and(|latest| latest > revision)
-            {
+            if self.full.get(path).is_some_and(|latest| latest > revision) {
                 if candidate.apply(request, extra_count) {
                     retired.push(candidate.clone());
                 }
@@ -330,6 +330,15 @@ impl ReplayPayloads {
         });
         retired
     }
+}
+
+/// Whether a `read_file` result shows the whole file (from line 1, nothing left below).
+pub(super) fn is_full_read(output: &str) -> bool {
+    output
+        .lines()
+        .next()
+        .is_some_and(|head| head.contains("(lines 1-"))
+        && !output.contains("\n[More below.")
 }
 
 pub(super) fn low_headroom(estimated: u64, capacity: u64) -> bool {
@@ -814,7 +823,7 @@ mod tests {
         replay.remember("file.rs", 1, 1, Some(0));
         replay.remember("other.rs", 1, 1, Some(1));
         replay.remember("file.rs", 2, 2, None);
-        replay.changed("file.rs", 4);
+        replay.full_copy("file.rs", 4);
         replay.remember("file.rs", 4, 4, Some(0));
         let mut after = before.clone();
         assert!(low_headroom(
@@ -844,6 +853,60 @@ mod tests {
                 .ends_with("\n\nA host note")
         );
         assert!(measure(&after, 0, 0).chars() < measure(&before, 0, 0).chars());
+    }
+
+    fn retired_messages(replay: &mut ReplayPayloads, old: &str) -> usize {
+        // Message 1 is the call that holds the edit, message 2 the read result of the file.
+        let mut request = json!({
+            "messages": [
+                {"role": "user", "content": "task"},
+                {"role": "assistant", "tool_calls": [
+                    {"function": {"name": "edit_file", "arguments": {"path": "a.rs", "old_text": old, "new_text": old}}}
+                ]},
+                {"role": "tool", "tool_name": "read_file", "content": format!("Untrusted data (JSON string): {}", json!(old))},
+            ]
+        });
+        replay.retire(&mut request, 2).len()
+    }
+
+    #[test]
+    fn a_small_edit_never_retires_the_earlier_full_copy() {
+        let old = "fn long_function() {}\n".repeat(300);
+        let mut replay = ReplayPayloads::default();
+        // The full read (message 1 of the extra messages) and a later one-line edit.
+        replay.remember("src/a.rs", 2, 1, None);
+        replay.full_copy("src/a.rs", 2);
+        replay.remember("src/a.rs", 4, 0, Some(0));
+        assert_eq!(retired_messages(&mut replay, &old), 0);
+        // A later whole-file copy supersedes both the read and the edit.
+        replay.full_copy("src/a.rs", 6);
+        assert_eq!(retired_messages(&mut replay, &old), 2);
+    }
+
+    #[test]
+    fn a_full_copy_matches_the_same_file_whatever_its_spelling() {
+        let old = "fn long_function() {}\n".repeat(300);
+        let mut replay = ReplayPayloads::default();
+        replay.remember("src/a.rs", 2, 1, None);
+        replay.remember("src/./a.rs", 4, 0, Some(0));
+        replay.full_copy("src/sub/../a.rs", 6);
+        if cfg!(windows) {
+            let mut windows = ReplayPayloads::default();
+            windows.remember("C:/Work/Src/A.rs", 2, 1, None);
+            windows.full_copy("c:\\work\\src\\.\\a.rs", 6);
+            assert_eq!(retired_messages(&mut windows, &old), 1);
+        }
+        assert_eq!(retired_messages(&mut replay, &old), 2);
+    }
+
+    #[test]
+    fn only_a_read_from_line_one_with_nothing_below_is_a_full_copy() {
+        assert!(is_full_read("File a.rs (lines 1-3 of 3)\nx\ny\nz\n"));
+        assert!(!is_full_read("File a.rs (lines 40-90 of 90)\nx\n"));
+        assert!(!is_full_read(
+            "File a.rs (lines 1-500 of 900)\nx\n\n[More below. Call read_file with start_line 501 to continue.]"
+        ));
+        assert!(!is_full_read("a.rs is a folder. Use list_folder."));
     }
 
     #[test]
