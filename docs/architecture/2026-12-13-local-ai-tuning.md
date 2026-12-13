@@ -86,6 +86,27 @@ as well as the GPU.
   repeats or a larger set.
 - **Nothing else should run during a bench.** Builds during the High run skewed its timings.
 
+## Order of work (revised after an independent review)
+
+1. Merge the waiting branches. Fix the recorder bug, record every sampling value sent
+   (presence penalty is missing today), and let the comparison tool pair different models.
+2. Make the bench match the app. It forces Developer mode and a 50-lookup cap where the app
+   allows 20. Add a "first run" arm: plain tag, app defaults, loaded context read from
+   `/api/ps`, with server-wide settings (cache type, flash attention) recorded.
+3. Check the everyday graders before using them: dependencies available offline, build vs
+   behaviour vs delivered program reported separately, plus a loosely worded request and a
+   held-out variation.
+4. Read existing traces to see which High limits actually bind, before choosing experiments.
+5. Screen on about six varied tasks (Rust included) with matched repeats: first run, context
+   only, context plus coding sampling, context plus High. Confirm the finalists on tasks the
+   screen didn't use. Report task-level differences, regressions and time per verified pass.
+6. Everyday chat measures alongside coding: short chat, summaries, follow-up recall, document
+   questions, time to first answer, cold start, peak memory, game-mode unload.
+7. Only then build: context sized to the PC (no fixed floor; if a working size won't fit,
+   say so and suggest a smaller model), loop recovery, then sampling for Developer requests
+   only (per-model options today also change chat), then Medium defaults, then RAM-aware model
+   picks (large mixture-of-experts models stay opt-in until measured on an 8 GB card).
+
 ## Bench fixes found on the way
 
 - In 10 High attempts the recorder marked every tool call `missing_argument` with empty
