@@ -5,6 +5,7 @@
   "timeout_secs": 480,
   "writes": true,
   "check": {
-    "everyday": "rust_calculator"
+    "everyday": "rust_calculator",
+    "offline_dependencies": ["cargo:eframe"]
   }
 }

@@ -469,7 +469,9 @@ class NetWatch:
         return list(processes), self.samples, processes
 
 
-SETTING_KEYS = ("temperature", "top_p", "top_k", "num_ctx", "thinking", "max_tokens")
+SAMPLING_OPTIONS = ("temperature", "top_p", "top_k", "min_p", "repeat_penalty",
+                    "presence_penalty", "frequency_penalty", "seed", "num_ctx")
+SETTING_KEYS = (*SAMPLING_OPTIONS, "thinking", "max_tokens", "options")
 
 
 def settings_of(path: str, body: dict) -> dict:
@@ -477,12 +479,16 @@ def settings_of(path: str, body: dict) -> dict:
     default applies). Covers Ollama's native API and its OpenAI and Anthropic endpoints."""
     opts = body.get("options") if isinstance(body.get("options"), dict) else {}
     s = {k: None for k in SETTING_KEYS}
-    for k in ("temperature", "top_p", "top_k", "num_ctx"):
+    for k in SAMPLING_OPTIONS:
         s[k] = opts.get(k, body.get(k))
+    # Keep the entire native options object, including keys the report does not know about.
+    s["options"] = opts if "options" in body else None
     if "think" in body:
         s["thinking"] = body["think"]
     elif isinstance(body.get("thinking"), dict):
         s["thinking"] = body["thinking"].get("type")
+    elif "thinking" in body:
+        s["thinking"] = body["thinking"]
     elif isinstance(body.get("reasoning"), dict):
         s["thinking"] = body["reasoning"].get("effort") or "on"
     elif "reasoning_effort" in body:
@@ -491,7 +497,28 @@ def settings_of(path: str, body: dict) -> dict:
         v = body.get(k, opts.get(k))
         if v is not None:
             s["max_tokens"] = v
+            break
     return s
+
+
+def canonical_model(name: str) -> str:
+    return name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"
+
+
+def loaded_context(model: str) -> int | None:
+    try:
+        models = ollama("/api/ps", timeout=2).get("models") or []
+    except (OSError, ValueError):
+        return None
+    for entry in models:
+        if not isinstance(entry, dict):
+            continue
+        names = (entry.get("name"), entry.get("model"))
+        if canonical_model(model) in {canonical_model(name) for name in names if isinstance(name, str)}:
+            size = entry.get("context_length")
+            if type(size) is int and size > 0:
+                return size
+    return None
 
 
 class OllamaTap:
@@ -511,6 +538,8 @@ class OllamaTap:
         self.record_file = record_file
         self.requests: list[dict] = []
         self.usage: list[dict] = []
+        self.first_inference_seen = False
+        self.first_inference_recorded = threading.Event()
         lock = threading.Lock()
         tap = self
 
@@ -540,8 +569,11 @@ class OllamaTap:
                     parsed = json.loads(body) if body else None
                 except ValueError:
                     parsed = None
+                first_inference = False
                 if isinstance(parsed, dict):
                     with lock:
+                        if is_inference(self.path) and not tap.first_inference_seen:
+                            first_inference = tap.first_inference_seen = True
                         tap.requests.append({"path": self.path, "model": parsed.get("model"),
                                              "settings": settings_of(self.path, parsed)})
                 headers = {k: v for k, v in self.headers.items()
@@ -607,6 +639,15 @@ class OllamaTap:
                                 tap.usage.append(reply["usage"] or {})
                         with lock, open(tap.record_file, "a", encoding="utf-8") as f:
                             f.write(json.dumps(record) + "\n")
+                        if first_inference:
+                            # Record the inference before the metadata request so a slow /api/ps
+                            # cannot put this reply after a subsequent one in the capture.
+                            model = parsed.get("model")
+                            context = loaded_context(model) if isinstance(model, str) and status == 200 else None
+                            with lock, open(tap.record_file, "a", encoding="utf-8") as f:
+                                f.write(json.dumps({"path": "/api/ps", "model": model,
+                                                    "loaded_context_length": context}) + "\n")
+                            tap.first_inference_recorded.set()
 
             do_GET = do_POST = do_HEAD = do_DELETE = _forward
 
@@ -628,6 +669,8 @@ class OllamaTap:
         """Stops the tap; returns the distinct settings sent, with how many requests used each."""
         self.server.shutdown()
         self.server.server_close()
+        if self.first_inference_seen:
+            self.first_inference_recorded.wait(timeout=3)
         return distinct_settings([r["settings"] for r in self.requests if is_inference(r["path"])])
 
     def tokens(self) -> tuple[int, int, int]:
@@ -703,6 +746,8 @@ def tap_tokens(capture: pathlib.Path, replies: list[dict] | None = None,
             out["complete"] = False
             cache_complete = False
             continue
+        if "loaded_context_length" in rec:
+            out["loaded_context_length"] = rec["loaded_context_length"]
         if not is_inference(rec["path"]):
             continue
         if last_response is not None and (rec.get("status") or 200) < 400:
@@ -897,6 +942,7 @@ class Observatory:
     effort = "medium"
     mode = "manual"
     approvals = "owner"
+    first_run = False
 
     @classmethod
     def build(cls) -> str:
@@ -929,9 +975,11 @@ class Observatory:
         spec = {"model": model, "prompt": task.prompt, "workspace": str(work), "data_dir": str(data),
                 "out": str(report_file), "timeout_secs": task.timeout, "ollama_port": tap.port,
                 "approvals": self.approvals}
-        if task.suite != "probe":
+        if self.first_run:
+            spec["first_run"] = True
+        elif task.suite != "probe":
             spec.update(effort=self.effort, mode=self.mode)
-        if self.tools:
+        if self.tools and not self.first_run:
             spec["tools"] = self.tools
         spec_file = scratch / "observatory-spec.json"
         spec_file.write_text(json.dumps(spec, indent=2), encoding="utf-8")
@@ -1352,7 +1400,9 @@ def score_agent(task: Task, result: dict, changed: int) -> list[str]:
 def score(task: Task, work: pathlib.Path, answer: str, scratch: pathlib.Path) -> tuple[bool, list[str], dict]:
     check = task.check
     if task.suite == "everyday":
-        return everyday.score(check["everyday"], work, scratch, run_in_job, base_env(scratch.resolve() / "check-home"))
+        return everyday.score(check["everyday"], work, scratch, run_in_job,
+                              base_env(scratch.resolve() / "check-home"),
+                              check.get("offline_dependencies", ()))
     problems = check_answer(check, answer)
     detail: dict = {}
     for rel in check.get("protected", []):
@@ -1389,7 +1439,7 @@ def score(task: Task, work: pathlib.Path, answer: str, scratch: pathlib.Path) ->
 # ------------------------------------------------------------------------ failure reasons
 FAILURES = ["format", "wrong-tool", "gave-up", "wrong-edit", "tests-failed", "timeout/budget",
             "context-overflow", "cannot", "crash", "unknown"]
-EVERYDAY_FAILURES = ["needs-dependency", "needs-release-build", "grader-timeout",
+EVERYDAY_FAILURES = ["needs-release-build", "grader-timeout",
                      "wrong-output", "didn't-finish", "claimed-but-failed"]
 EDIT_TOOLS = {"edit", "write", "patch", "apply_patch", "multiedit", "notebookedit", "file_change",
               # H2: Observatory's own write tools
@@ -1399,12 +1449,27 @@ EDIT_TOOLS = {"edit", "write", "patch", "apply_patch", "multiedit", "notebookedi
 NOT_APPLIED = ("error", "failed", "refused", "corrected", "repeat", "not run")
 
 
+def infrastructure_outcome(e: dict) -> bool:
+    if e.get("passed") or e.get("timed_out") or e.get("error") or e.get("exit") not in (None, 0):
+        return False
+    for group in (e.get("everyday_checks") or {}).values():
+        if group.get("status") == "fail" or any(check["status"] == "fail" for check in group.get("checks", ())):
+            return False
+    # Preserve recorded dependency outcomes when reading older results.
+    return (e.get("outcome") == "infrastructure" or bool(e.get("everyday_dependency"))
+            or e.get("failure") == "needs-dependency")
+
+
+def outcome_of(e: dict) -> str:
+    if infrastructure_outcome(e):
+        return "infrastructure"
+    return "pass" if e.get("passed") else "fail"
+
+
 def classify_everyday(e: dict) -> str:
-    if e.get("everyday_dependency"):
-        return "needs-dependency"
     checks = e.get("everyday_checks") or {}
     if (e.get("everyday_release_missing") and checks.get("built", {}).get("status") == "pass"
-            and checks.get("hidden_tests", {}).get("status") == "pass"
+            and checks.get("hidden_tests", {}).get("status") in ("pass", "skipped")
             and not (e.get("timed_out") or e.get("error") or e.get("exit") not in (None, 0))):
         return "needs-release-build"
     if any(check["name"] == "Cargo release build" and check["detail"].startswith("timed out")
@@ -1432,7 +1497,7 @@ def classify_failure(e: dict) -> str | None:
     apply, or the edit left the job half done. tests-failed: it edited, the tests still fail.
     gave-up: it stopped without trying (no tool call, or no edit on a write task). wrong-tool:
     it looked things up but the answer is wrong (for Observatory: not the expected calls)."""
-    if e.get("passed"):
+    if e.get("passed") or infrastructure_outcome(e):
         return None
     if e.get("suite") == "everyday":
         return classify_everyday(e)
@@ -1496,7 +1561,8 @@ def write_transcript(out_dir: pathlib.Path, log: pathlib.Path, entry: dict, prom
     sent to Ollama (system prompt and messages; reference harnesses, through the tap),
     Observatory's request record and lookups, the final answer and why it failed."""
     t = {k: entry.get(k) for k in ("harness", "model", "suite", "task", "arm", "mode", "effort", "rep", "passed",
-                                   "failure", "problems", "check_tail", "sent_settings")}
+                                   "failure", "outcome", "problems", "check_tail", "sent_settings",
+                                   "loaded_context_length", "everyday_checks")}
     t["prompt"] = prompt
     t["answer"] = entry.get("answer")
     t["calls"] = entry.get("calls")
@@ -1542,6 +1608,10 @@ def annotate(out_dir: pathlib.Path, results: list[dict]) -> bool:
         log = task_log(out_dir, e)
         if "tap_replies" not in e and record_capture(log, e):
             changed = True
+        outcome = outcome_of(e)
+        if e.get("outcome") != outcome:
+            e["outcome"] = outcome
+            changed = True
         failure = classify_failure(e)
         if e.get("failure", "missing") != failure:
             e["failure"] = failure
@@ -1560,6 +1630,7 @@ def record_capture(log: pathlib.Path, entry: dict) -> bool:
     measured = tap_tokens(log.with_suffix(".capture.jsonl"), replies, last_response)
     if measured is None:
         return False
+    entry["loaded_context_length"] = measured.pop("loaded_context_length", None)
     entry["tap_tokens"] = measured
     entry["tap_replies"] = replies
     entry["tokens_in_cached"] = measured["cached"]
@@ -1573,8 +1644,8 @@ def task_log(out_dir: pathlib.Path, entry: dict) -> pathlib.Path:
         logs /= entry["arm"]
     run_id = entry["task"] if not entry.get("rep") else f"{entry['task']}.r{entry['rep']}"
     leaf = f"{run_id}.jsonl"
-    if entry.get("mode") and entry.get("effort"):
-        return logs / f"{entry['mode']}-{entry['effort']}" / leaf
+    if entry.get("mode"):
+        return logs / "-".join(filter(None, (entry.get("mode"), entry.get("effort")))) / leaf
     new = logs / "defaults" / leaf
     return new if new.exists() else logs / leaf
 
@@ -1588,7 +1659,7 @@ def model_defaults(model: str) -> dict:
     out = {}
     for line in params.splitlines():
         parts = line.split(None, 1)
-        if len(parts) == 2 and parts[0] in ("temperature", "top_p", "top_k", "num_ctx", "presence_penalty"):
+        if len(parts) == 2 and parts[0] in (*SAMPLING_OPTIONS, "num_predict"):
             out[parts[0]] = parts[1].strip()
     return out
 
@@ -1660,15 +1731,15 @@ OLLAMA_ENV_KEYS = ("OLLAMA_KV_CACHE_TYPE", "OLLAMA_FLASH_ATTENTION",
 
 def make_manifest(models, tasks, options, seed: int) -> dict:
     tags = ollama("/api/tags", timeout=30).get("models", [])
-    digests = {name: tag.get("digest") for tag in tags
+    digests = {canonical_model(name): tag.get("digest") for tag in tags
                for name in (tag.get("name"), tag.get("model")) if name}
-    missing = [model for model in models if not digests.get(model)]
+    missing = [model for model in models if not digests.get(canonical_model(model))]
     if missing:
-        sys.exit(f"Ollama did not report a digest for {', '.join(missing)}. Check the bench tags.")
+        sys.exit(f"Ollama did not report a digest for {', '.join(missing)}. Check that the requested models are installed.")
     version = ollama("/api/version", timeout=30).get("version")
     if not version:
         sys.exit("Ollama did not report its version.")
-    return {"schema": 1, "models": {model: digests[model] for model in models},
+    return {"schema": 1, "models": {model: digests[canonical_model(model)] for model in models},
             "ollama_version": version, "ollama_env": {name: os.environ.get(name) for name in OLLAMA_ENV_KEYS},
             "observatory_commit": git("rev-parse", "HEAD", cwd=REPO),
             "options": options, "seed": seed, "task_ids": [task.id for task in tasks],
@@ -1727,11 +1798,13 @@ def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str, r
             for task, rep_no, arm, effort in task_order(tasks, repeat, Observatory.effort, against_effort):
                 mode = Observatory.mode if hname == "observatory" else None
                 effort = effort if hname == "observatory" else None
+                if hname == "observatory" and Observatory.first_run:
+                    arm = "first-run"
                 key = (hname, model, task.id, rep_no, mode, effort, arm)
                 if key in done:
                     continue
                 run_id = task.id if rep_no == 0 else f"{task.id}.r{rep_no}"
-                variant = f"{mode}-{effort}" if mode else "defaults"
+                variant = "-".join(filter(None, (mode, effort))) or "defaults"
                 if arm:
                     variant = f"{arm}/{variant}"
                 scratch = run_work / safe(hname) / safe(model) / variant / run_id
@@ -1771,7 +1844,7 @@ def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str, r
                 entry = {
                     "mode": mode, "effort": effort, "arm": arm, "approvals": Observatory.approvals,
                     "harness": hname, "model": model, "suite": task.suite, "task": task.id,
-                    "passed": passed, "problems": problems, **detail,
+                    "passed": passed, "problems": problems, "loaded_context_length": None, **detail,
                     "vram_peak_mib": peak if peak is not None else r.get("vram_peak_mib"),
                     "vram_total_mib": total, "started": started,
                     **{k: v for k, v in r.items() if k not in ("vram_peak_mib",)},
@@ -1780,6 +1853,7 @@ def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str, r
                     entry["calls_ok"] = check_calls(task.check["observatory_calls"], r.get("calls") or [])
                 entry["rep"] = rep_no
                 entry["writes"] = task.writes
+                entry["outcome"] = outcome_of(entry)
                 entry["failure"] = classify_failure(entry)
                 record_capture(log, entry)
                 write_transcript(out_dir, log, entry, task.prompt)
@@ -1787,7 +1861,7 @@ def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str, r
                 results.append(entry)
                 (log.with_suffix(".result.json")).write_text(json.dumps(entry, indent=2), encoding="utf-8")
                 write_json(results_file, {"label": label, "results": results})
-                mark = "PASS" if passed else "fail"
+                mark = entry["outcome"].upper()
                 print(f"    {mark} in {entry.get('wall_ms') or 0} ms, steps {entry.get('steps')}, "
                       f"calls {entry.get('tool_calls')}, format errors {entry.get('format_errors')}"
                       + (f", {'; '.join(problems)[:160]}" if problems else ""), flush=True)
@@ -1889,11 +1963,15 @@ def paired_run(a: list[dict], b: list[dict], ma: dict, mb: dict, key: tuple, see
     k = ma["options"]["repeat"]
     if k != mb["options"]["repeat"]:
         raise ValueError("repetition counts differ")
+    blocked = {r["task"] for r in a + b if infrastructure_outcome(r)}
+    eligible = [task for task in ids_a if task not in blocked]
+    if not eligible:
+        raise ValueError("all tasks are blocked by infrastructure")
     outcomes = []
     for results in (a, b):
         if len({result_group(r) for r in results}) != 1:
             raise ValueError("each side must contain a single setting per harness, model and suite")
-        _, always = reliability(results, ids_a, k)
+        _, always = reliability([r for r in results if r["task"] not in blocked], eligible, k)
         if always is None:
             raise ValueError("missing or duplicate task repetitions")
         outcomes.append(always)
@@ -1909,7 +1987,7 @@ def summary_rows(results: list[dict], manifest: dict | None = None) -> list[dict
         groups.setdefault(result_group(r), []).append(r)
     options = manifest.get("options", {})
     for h in options.get("harnesses", []):
-        variants = [(options["mode"], options["effort"], "")] if h == "observatory" else [("", "", "")]
+        variants = [(options["mode"], options["effort"] or "", options.get("arm", ""))] if h == "observatory" else [("", "", "")]
         if options.get("against_effort") and h == "observatory":
             variants = [(options["mode"], options["effort"], "A"),
                         (options["mode"], options["against_effort"], "B")]
@@ -1919,8 +1997,15 @@ def summary_rows(results: list[dict], manifest: dict | None = None) -> list[dict
                     groups.setdefault((h, model, suite, mode, effort, arm), [])
     rows = []
     for (h, m, s, mode, effort, arm), rs in sorted(groups.items()):
-        passed = sum(r["passed"] for r in rs)
-        stats, _ = reliability(rs, suite_task_ids(manifest, s), options.get("repeat"))
+        blocked = {r["task"] for r in rs if infrastructure_outcome(r)}
+        scored = [r for r in rs if not infrastructure_outcome(r)]
+        ids = suite_task_ids(manifest, s)
+        if ids is None:
+            ids = sorted({r["task"] for r in rs if "task" in r}) or None
+        k = options.get("repeat") or max((r.get("rep", 0) for r in rs), default=0) + 1
+        eligible = [task for task in ids if task not in blocked] if ids is not None else None
+        stats, _ = reliability([r for r in rs if r.get("task") not in blocked], eligible, k)
+        passed = sum(r["passed"] for r in scored)
         cached = [(r.get("tap_tokens") or {}).get("cached") for r in rs]
         tokens = [efficiency_tokens(r) for r in rs]
         durations = [r.get("wall_ms") for r in rs]
@@ -1933,7 +2018,9 @@ def summary_rows(results: list[dict], manifest: dict | None = None) -> list[dict
             errors.update(tool_error_kinds(r))
         row = {
             "harness": h, "model": m, "suite": s, "mode": mode, "effort": effort, "arm": arm,
-            "tasks": len(rs), **stats,
+            "tasks": len(scored), **stats,
+            "infrastructure_attempts": len(rs) - len(scored),
+            "infrastructure_tasks": len(blocked),
             "passed": passed,
             "success_per_1000_tokens": success_per(passed, tokens),
             "success_per_second": success_per(passed, durations),
@@ -1960,11 +2047,8 @@ def summary_rows(results: list[dict], manifest: dict | None = None) -> list[dict
             "non_loopback": sorted({a for r in rs for a in (r.get("non_loopback") or [])}),
         }
         if s == "everyday":
-            blocked = {r["task"] for r in rs if not r["passed"] and r.get("failure") == "needs-dependency"}
-            eligible = [task for task in stats["task_ids"] if task not in blocked]
-            available, _ = reliability([r for r in rs if r["task"] not in blocked], eligible, stats["repeats"])
-            row["needs_dependency_tasks"] = len(blocked)
-            row["without_needs_dependency"] = available
+            all_tasks, _ = reliability(rs, ids, k)
+            row["all_tasks_pass_k"] = all_tasks["pass_k"]
         if arm == "B" and options.get("against_effort"):
             try:
                 a = groups[(h, m, s, options["mode"], options["effort"], "A")]
@@ -1979,7 +2063,7 @@ def summary_rows(results: list[dict], manifest: dict | None = None) -> list[dict
 def failure_lines(results: list[dict]) -> list[str]:
     groups: dict = {}
     for e in results:
-        if e.get("suite") == "probe" or e.get("passed"):
+        if e.get("suite") == "probe" or e.get("passed") or infrastructure_outcome(e):
             continue
         g = groups.setdefault((e["harness"], e["model"]), {})
         f = e.get("failure") or "unknown"
@@ -2000,17 +2084,18 @@ def everyday_lines(results: list[dict], rows: list[dict]) -> list[str]:
     if not attempts:
         return []
     lines = ["## Everyday pass rates", "",
-             "| Harness / model | Settings | All tasks | Excluding needs-dependency | Tasks with needs-dependency |",
-             "|---|---|---|---|---|"]
+             "| Harness / model | Settings | All tasks | Scored tasks | Infrastructure tasks | Infrastructure attempts |",
+             "|---|---|---|---|---|---|"]
     for row in rows:
         if row["suite"] == "everyday":
             harness, model, settings = report_settings_group(row)
-            all_tasks = reliability_text(row["pass_k"])
-            available = reliability_text(row["without_needs_dependency"]["pass_k"])
-            lines.append(f"| {harness} / {model} | {settings} | Pass^{row['repeats']} {all_tasks} | "
-                         f"{available} | {row['needs_dependency_tasks']} |")
+            available = reliability_text(row["pass_k"])
+            overall = reliability_text(row["all_tasks_pass_k"])
+            lines.append(f"| {harness} / {model} | {settings} | Pass^{row['repeats']} {overall} | "
+                         f"Pass^{row['repeats']} {available} | "
+                         f"{row['infrastructure_tasks']} | {row['infrastructure_attempts']} |")
     lines += ["", "## Everyday checks", "",
-             "| Harness / model | Task | Arm / repetition | Built | Ran | Artifact | Hidden tests | Failure |",
+             "| Harness / model | Task | Arm / repetition | Build | Behaviour (smoke) | Delivered artifact | Behaviour (independent checks) | Outcome |",
              "|---|---|---|---|---|---|---|---|"]
     for result in attempts:
         checks = result.get("everyday_checks") or {}
@@ -2022,7 +2107,7 @@ def everyday_lines(results: list[dict], rows: list[dict]) -> list[str]:
             cells.append(f"{status} ({'; '.join(notes)})" if notes else status)
         lines.append(f"| {result['harness']} / {result['model']} | {result['task']} | "
                      f"{result.get('arm') or '-'} / {result.get('rep', 0) + 1} | "
-                     + " | ".join(cells) + f" | {result.get('failure') or '-'} |")
+                     + " | ".join(cells) + f" | {classify_failure(result) or outcome_of(result)} |")
     return lines + [""]
 
 
@@ -2041,7 +2126,8 @@ def settings_lines(results: list[dict], defaults: dict) -> list[str]:
                               {"values": {k: set() for k in SETTING_KEYS}, "source": set()})
         for s in e.get("sent_settings") or []:
             for k in SETTING_KEYS:
-                g["values"][k].add(json.dumps(s.get(k)))
+                if k in s:
+                    g["values"][k].add(json.dumps(s[k], sort_keys=True))
         if e.get("sent_source"):
             g["source"].add(e["sent_source"])
     if not groups:
@@ -2188,12 +2274,17 @@ def write_report(out_dir: pathlib.Path) -> None:
             settings = manifest["ollama_env"]
             values = [f"`{name}={json.dumps(settings[name])}`" if settings.get(name) is not None
                       else f"`{name}` unset" for name in OLLAMA_ENV_KEYS]
-            lines += [f"Ollama settings in the bench environment: {', '.join(values)}.", ""]
+            lines += ["Loaded context comes from Ollama's `/api/ps` and is recorded per attempt. "
+                      f"Ollama variables in the bench process environment: {', '.join(values)}.", ""]
         for model, digest in manifest["models"].items():
             lines.append(f"- {model} (`{digest}`)")
         lines += ["", "Task IDs and run options are in `manifest.json`.", ""]
     lines += ["Pass^k is the share of tasks that passed all k repetitions. "
-              "Intervals are Wilson 95% intervals using tasks as the unit.", "",
+              "Intervals are Wilson 95% intervals using tasks as the unit. "
+              "The headline shows scored Pass^k and repetition rates, excluding tasks blocked by infrastructure "
+              "in any repetition. Earlier everyday reports used all tasks for the headline. "
+              "The everyday table shows both rates, including when I regenerate a report from older results. "
+              "Attempts passed excludes individual infrastructure outcomes.", "",
               "| Harness | Model | Suite | Arm / mode / effort | Pass^k | Attempts passed | Tool errors by kind | Timeouts | Crashes | Avg time | Avg requests | Avg tokens prompt (cached) / out | Avg native first token (follow-up) | Peak VRAM | Tokens per pass | Seconds per pass |",
               "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
@@ -2359,7 +2450,8 @@ def verify_everyday() -> int:
             scratch = pathlib.Path(tmp)
             work = scratch / "repo"
             materialise(task, work)
-            reference = task.src.parent / "reference"
+            reference_task = task.check.get("reference_task", task.id)
+            reference = TASKS / "everyday" / reference_task / "reference"
             if not reference.is_dir():
                 print(f"{task.id}: missing reference")
                 failed += 1
@@ -2388,9 +2480,9 @@ def verify_everyday() -> int:
                 print(f"{task.id}: reference passed")
             elif detail["everyday_dependency"]:
                 unavailable += 1
-                print(f"{task.id}: reference unverifiable offline (needs-dependency)\n  "
+                print(f"{task.id}: reference unverifiable offline (infrastructure)\n  "
                       + "\n  ".join(check["detail"] for group in detail["everyday_checks"].values()
-                                    for check in group["checks"] if check["status"] == "fail"))
+                                    for check in group["checks"] if check["status"] == "infrastructure"))
             else:
                 failed += 1
                 print(f"{task.id}: reference failed: {'; '.join(problems)}")
@@ -2547,7 +2639,8 @@ def main() -> int:
     for name in ("run", "probe", "draft-probe"):
         p = sub.add_parser(name)
         p.add_argument("--harness", default="observatory")
-        p.add_argument("--model", help="comma-separated configured bench tags (default: first configured tag)")
+        p.add_argument("--model", help="comma-separated bench tags (default: first configured tag), "
+                                       "or installed model tags with --first-run")
         p.add_argument("--out", help="results folder to create or continue (default: a new timestamp)")
         p.add_argument("--results", help=f"where new timestamped result folders go (default {RESULTS}; "
                                          "also OBSERVATORY_BENCH_RESULTS). Keep it outside the repository.")
@@ -2563,6 +2656,8 @@ def main() -> int:
             p.add_argument("--obs-tools", help="Observatory only: the model's tool-profile overrides as JSON, "
                                                "e.g. '{\"thinking\": \"on\"}' (keys profile, calling, thinking, budget)")
             p.add_argument("--effort", choices=("low", "medium", "high"), default="medium")
+            p.add_argument("--first-run", action="store_true",
+                           help="Observatory Coding with fresh app defaults and installed model tags")
             p.add_argument("--against-effort", choices=("low", "medium", "high"),
                            help="interleave a second Observatory effort as arm B")
             p.add_argument("--mode", choices=("manual", "accept-edits", "plan", "auto", "bypass"), default="manual")
@@ -2582,7 +2677,8 @@ def main() -> int:
         return 0
 
     results = pathlib.Path(getattr(a, "results", None) or RESULTS)
-    bench_models = load_bench_models(results)
+    first_run = getattr(a, "first_run", False)
+    bench_models = {} if first_run else load_bench_models(results)
     if a.cmd == "models":
         make_models(bench_models)
         return 0
@@ -2594,12 +2690,23 @@ def main() -> int:
     for h in harnesses:
         if h not in HARNESSES:
             sys.exit(f"unknown harness {h}; known: {', '.join(HARNESSES)}")
+    if first_run:
+        if harnesses != ["observatory"] or not a.model:
+            ap.error("--first-run requires Observatory alone and an explicit --model")
+        if a.obs_tools is not None or a.against_effort or a.effort != "medium" or a.mode != "manual":
+            ap.error("--first-run uses Coding with fresh app defaults and cannot apply overrides")
     models = a.model.split(",") if a.model else [next(iter(bench_models))]
+    if first_run:
+        models = [canonical_model(model) for model in models]
+        bench_models = dict.fromkeys(models)
     for m in models:
         if m not in bench_models:
             sys.exit(f"{m} is not a bench model tag ({', '.join(bench_models)}); harnesses may not pass num_ctx")
     options = {k: v for k, v in vars(a).items() if k not in ("out", "results", "seed", "harness", "model")}
+    if not first_run:
+        options.pop("first_run", None)
     options.update(harnesses=harnesses, models=models)
+    Observatory.first_run = first_run
     Observatory.approvals = a.approvals
     seed = getattr(a, "seed", DEFAULT_SEED)
     if a.cmd == "run":
@@ -2620,7 +2727,10 @@ def main() -> int:
         if Observatory.tools is not None and not isinstance(Observatory.tools, dict):
             ap.error("--obs-tools must be a JSON object")
         options["obs_tools"] = Observatory.tools
-        Observatory.effort, Observatory.mode = a.effort, a.mode
+        Observatory.effort, Observatory.mode = (None, "developer") if first_run else (a.effort, a.mode)
+        options.update(effort=Observatory.effort, mode=Observatory.mode)
+        if first_run:
+            options["arm"] = "first-run"
         tasks = load_tasks(suites, a.coding_set, a.tasks, seed)
         if not tasks or len({t.id for t in tasks}) != len(tasks):
             ap.error("the run requires a nonempty set of unique task IDs")
@@ -2644,6 +2754,14 @@ def main() -> int:
         manifest["completed"] = True
     finally:
         manifest["ended_at"] = utc_now()
+        results_file = out_dir / "results.json"
+        if a.cmd == "run" and results_file.is_file():
+            attempts = json.loads(results_file.read_text(encoding="utf-8"))["results"]
+            manifest["attempt_contexts"] = [
+                {key: attempt.get(key) for key in
+                 ("harness", "model", "task", "rep", "arm", "mode", "effort", "loaded_context_length")}
+                for attempt in attempts
+            ]
         write_json(out_dir / "manifest.json", manifest)
         if not getattr(a, "keep_loaded", False):
             unload_all(bench_models)

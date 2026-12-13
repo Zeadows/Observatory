@@ -117,18 +117,19 @@ outside the copies the model receives.
 | `e10-node-line-count` | Node syntax, literal matching, case handling and missing-file errors. |
 | `e11-fix-python-receipt` | Compilation, quantity-aware totals and header-only receipts. |
 | `e12-fix-rust-duration` | Repair the build, parse minutes and seconds, and reject invalid durations. |
+| `e13-rust-calculator-loose` | GUI crate or Windows GUI-subsystem executable, source mentions of four operations, clean Cargo release build and delivered executable. |
 
 I score with the files and command results. Each attempt records `built`, `ran`,
 `artifact` and `hidden_tests` in `everyday_checks`, with reasons for skipped checks.
-I never launch the desktop calculator window. The Tk check starts Tcl with Tk widgets
-disabled. I parse the web pages and run the tip math in Node without opening a browser.
+I never launch the desktop calculator window. The original calculator has independent
+arithmetic tests. Arithmetic remains unverified on the loose variant and GUI behavior
+remains unverified on both. The Tk check starts Tcl with Tk
+widgets disabled. I parse the web pages and run the tip math in Node without opening a browser.
 
-I run dependency resolution offline to measure the dependency gap. I record
-`needs-dependency` when a required crate or third-party package is unavailable. I treat
-missing local imports and standard-library imports as ordinary failures. The eframe
-calculator reference often hits the offline dependency limit. The photo reference uses the
-standard library, but a submission could need a package such as Pillow. I also run Cargo builds
-and tests with `--locked --offline` and try to resolve a missing lockfile offline first.
+I record an `infrastructure` outcome when the grader toolchain or a dependency named in
+the task's `check.offline_dependencies` list is unavailable. Missing model-added packages
+and definite failures in any other check count as failures. I run Cargo builds and tests
+with `--locked --offline` and resolve missing lockfiles offline first.
 
 I allow up to ten minutes for the calculator's independent release build and record
 `grader-timeout` if that limit is reached. I record `needs-release-build` when the calculator
@@ -143,12 +144,16 @@ python -I bench/bench.py verify-everyday
 
 # Run with a configured benchmark model and write the usual manifest and repetition report.
 python -I bench/bench.py run --suite everyday --model "<bench tag>" --repeat 2
+
+# Reuse the task set from earlier 12-task manifests.
+python -I bench/bench.py run --suite everyday --tasks "e0*,e10*,e11*,e12*" --model "<bench tag>" --repeat 2
 ```
 
-I report pass^k across all tasks and across tasks that never hit `needs-dependency` in
-that group's repetitions. I also report how many distinct tasks hit `needs-dependency`.
-I use the all-task result for paired comparisons with
-`python -I bench/compare.py <run A> <run B>`. I verify references without running a model.
+The default 13-task set includes `e13`. Exact pairing with an earlier 12-task run requires
+the original selection above. I report all-tasks pass^k alongside scored pass^k, which
+excludes tasks blocked in any repetition. I use
+`python -I bench/compare.py <run A> <run B> --shared-tasks` to pair shared tasks across
+model tags and efforts. I verify references without running a model.
 When a reference needs an uncached dependency, I report it as unverifiable offline and the
 command exits with status 1.
 

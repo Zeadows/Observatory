@@ -71,7 +71,9 @@ pub struct Spec {
     pub out: PathBuf,
     /// After this the reply is stopped, as the Stop button does.
     pub timeout: Duration,
-    /// Lookups per reply; `None` keeps the app's default.
+    /// Start Coding with the app's fresh settings.
+    pub first_run: bool,
+    /// Lookups per reply in the Coding arm; `None` uses the historical bench cap.
     pub max_lookups: Option<u64>,
     /// The port of the bench's capture proxy on 127.0.0.1 (it forwards to the real Ollama);
     /// `None` talks to Ollama directly. Only a loopback port can be named here, and this
@@ -95,6 +97,7 @@ impl Spec {
         };
         Ok(Self {
             model: text("model")?,
+            first_run: v.get("first_run").and_then(Value::as_bool).unwrap_or(false),
             effort: crate::dev::effort::Effort::parse(v["effort"].as_str().unwrap_or("medium"))
                 .ok_or("spec: unknown effort")?,
             mode: crate::permissions::mode::Mode::parse(v["mode"].as_str().unwrap_or("manual"))
@@ -217,18 +220,21 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
     settings
         .update(|s| {
             s.set("mode", "developer");
-            s.set(crate::dev::effort::DEFAULT_KEY, spec.effort.id());
-            s.set("maxLookups", spec.max_lookups.unwrap_or(50));
-            if let Some(t) = &spec.tools {
-                s.per_model_mut().insert(
-                    spec.model.as_str(),
-                    JsonValue::from(json!({ (crate::settings::service::TOOLS_KEY): t })),
-                );
+            if !spec.first_run {
+                s.set(crate::dev::effort::DEFAULT_KEY, spec.effort.id());
+                s.set("maxLookups", spec.max_lookups.unwrap_or(50));
+                if let Some(t) = &spec.tools {
+                    s.per_model_mut().insert(
+                        spec.model.as_str(),
+                        JsonValue::from(json!({ (crate::settings::service::TOOLS_KEY): t })),
+                    );
+                }
             }
         })
         .map_err(|e| format!("settings: {e}"))?;
-
-    crate::permissions::service::set_mode(&service, None, spec.mode.id(), false)?;
+    if !spec.first_run {
+        crate::permissions::service::set_mode(&service, None, spec.mode.id(), false)?;
+    }
     if addr.port() == 11434 || spec.ollama_port.is_some() {
         let scratch = std::env::current_dir().map_err(|e| e.to_string())?;
         if spec.workspace != scratch.join("repo")
@@ -275,7 +281,8 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
     let mut timed_out = false;
     let mut deadline = started + spec.timeout;
     let mut asks_answered: Vec<Value> = Vec::new();
-    let saved = loop {
+    let mut request = None;
+    let mut saved = loop {
         let now = Instant::now();
         if now >= deadline {
             if timed_out {
@@ -287,6 +294,9 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
         }
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(e) if matches!(e["type"].as_str(), Some("saved" | "save_failed")) => break e,
+            Ok(mut e) if e["type"] == "bench_request" => {
+                request = Some(e["request"].take());
+            }
             Ok(e) if e["type"] == "lookup" && e["lookup"]["status"] == "asking" => {
                 let allow = change_inside(&e["lookup"], &spec.workspace)
                     || command_inside(&e["lookup"], &spec.workspace, spec.approvals);
@@ -309,7 +319,9 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
     };
     let wall_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let vram = sampler.map(VramSampler::finish);
-    let mut report = report_of(&saved["message"]);
+    let mut message = saved["message"].take();
+    message["request"] = request.ok_or("the bench request record was not exported")?;
+    let mut report = report_of(&message);
     let o = report.as_object_mut().expect("an object");
     o.insert("model".into(), Value::from(spec.model.clone()));
     o.insert("wall_ms".into(), Value::from(wall_ms));
@@ -343,7 +355,7 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
 }
 
 /// The report for one saved reply: the answer, the steps and calls, the format errors and the
-/// token counts, read from the reply's own request record ("What was sent").
+/// token counts, read from the request record before the chat storage size limit is applied.
 pub fn report_of(message: &Value) -> Value {
     let rounds = message
         .pointer("/request/rounds")

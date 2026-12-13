@@ -12,8 +12,11 @@ import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from bench import fmt, paired_run, permission_denial, protocols, result_group, summary_rows  # noqa: E402
-from bench_stats import paired_text, reliability_text  # noqa: E402
+from bench import (  # noqa: E402
+    fmt, infrastructure_outcome, paired_run, permission_denial, protocols, result_group,
+    suite_task_ids, summary_rows,
+)
+from bench_stats import paired_difference, paired_text, rate, reliability, reliability_text  # noqa: E402
 
 
 def load(path: pathlib.Path) -> tuple[list[dict], dict]:
@@ -103,11 +106,117 @@ def print_comparison(key: tuple, a: list[dict], b: list[dict], ma: dict, mb: dic
         print(f"    {name} {fmt(xa[field])} -> {fmt(xb[field])}")
 
 
+def shared_outcomes(results: list[dict], k: int) -> dict[str, bool]:
+    by_task: dict[str, list[dict]] = {}
+    for result in results:
+        by_task.setdefault(result["task"], []).append(result)
+    outcomes = {}
+    for task, attempts in by_task.items():
+        if any(infrastructure_outcome(r) for r in attempts):
+            continue
+        _, complete = reliability(attempts, [task], k)
+        if complete is not None:
+            outcomes.update(complete)
+    return outcomes
+
+
+def arm_type(key: tuple, manifest: dict) -> str:
+    options = manifest["options"]
+    if key[-1] == "first-run" or options.get("first_run"):
+        return "first-run"
+    if key[-1] in ("A", "B") or options.get("against_effort"):
+        return "interleaved"
+    return "standard"
+
+
+def compare_shared(a: list[dict], b: list[dict], ma: dict, mb: dict, seed: int) -> int:
+    ka, kb = ma["options"]["repeat"], mb["options"]["repeat"]
+    if ka != kb:
+        raise ValueError(f"repetition counts differ ({ka} vs {kb})")
+    variants = []
+    for results in (a, b):
+        grouped: dict[tuple, list[dict]] = {}
+        for result in results:
+            if result["suite"] != "probe":
+                grouped.setdefault(result_group(result), []).append(result)
+        variants.append(grouped)
+    ga, gb = variants
+    compared = 0
+    for harness, suite in sorted({(key[0], key[2]) for key in ga.keys() | gb.keys()}):
+        keys_a = sorted(key for key in ga if (key[0], key[2]) == (harness, suite))
+        keys_b = sorted(key for key in gb if (key[0], key[2]) == (harness, suite))
+        if not keys_a or not keys_b:
+            side, existing = ("A", keys_b) if not keys_a else ("B", keys_a)
+            groups = gb if not keys_a else ga
+            ids = sorted({r["task"] for key in existing for r in groups[key]})
+            print(f"\n{harness} / {suite}\n  Missing from {side}: {', '.join(ids)}")
+            continue
+        if suite == "coding" and ma.get("polyglot_commit") != mb.get("polyglot_commit"):
+            print(f"\n{harness} / {suite} skipped: Polyglot fixtures differ")
+            continue
+        for key_a in keys_a:
+            for key_b in keys_b:
+                ar, br = ga[key_a], gb[key_b]
+                aa, bb = shared_outcomes(ar, ka), shared_outcomes(br, kb)
+                tasks = set(suite_task_ids(ma, suite) or ()) | set(suite_task_ids(mb, suite) or ())
+                tasks.update(r["task"] for r in ar + br)
+                print(f"\n{harness} / {suite}")
+                for name, left, right in (
+                    ("Model digest", ma["models"].get(key_a[1]), mb["models"].get(key_b[1])),
+                    ("Ollama version", ma.get("ollama_version"), mb.get("ollama_version")),
+                    ("Permission policy", ma["options"].get("approvals", "strict"),
+                     mb["options"].get("approvals", "strict")),
+                    ("Arm type", arm_type(key_a, ma), arm_type(key_b, mb)),
+                ):
+                    if left != right:
+                        print(f"  Warning: {name} differs (A {left or 'unknown'}, B {right or 'unknown'}).")
+                blocked = {r["task"] for r in ar + br if infrastructure_outcome(r)}
+                if blocked:
+                    print(f"  Excluded from both sides for infrastructure: {', '.join(sorted(blocked))}")
+                for label, key, manifest, results, outcomes in (
+                    ("A", key_a, ma, ar, aa), ("B", key_b, mb, br, bb)
+                ):
+                    model = key[1]
+                    settings = " / ".join(filter(None, (model, *key[3:])))
+                    digest = manifest["models"].get(model) or "unknown digest"
+                    print(f"  {label} {settings} ({digest})")
+                    observed = {r["task"] for r in results}
+                    infrastructure = {r["task"] for r in results if infrastructure_outcome(r)}
+                    missing = ", ".join(sorted(tasks - observed)) or "none"
+                    incomplete = ", ".join(sorted(observed - outcomes.keys() - infrastructure)) or "none"
+                    print(f"    Missing from {label}: {missing}")
+                    print(f"    Incomplete on {label}: {incomplete}")
+                    print(f"    Infrastructure on {label}: {', '.join(sorted(infrastructure)) or 'none'}")
+                common = aa.keys() & bb.keys()
+                if not common:
+                    print("  No shared tasks with complete, scored repetitions.")
+                    continue
+                pa = {task: aa[task] for task in sorted(common)}
+                pb = {task: bb[task] for task in pa}
+                for label, passes in (("A", pa), ("B", pb)):
+                    print(f"  {label} shared pass^{ka} {reliability_text(rate(sum(passes.values()), len(common)))}")
+                diff = paired_difference(pa, pb, seed)
+                print("  Paired change B minus A " + paired_text(diff))
+                interval_warnings = []
+                if len(common) < 10:
+                    interval_warnings.append(f"only {len(common)} shared tasks (fewer than 10)")
+                if diff["gains"] + diff["losses"] == 0:
+                    interval_warnings.append("all paired differences are zero")
+                if interval_warnings:
+                    print(f"  Warning: Paired bootstrap interval is unreliable ({'; '.join(interval_warnings)}).")
+                for task in pa:
+                    print(f"    {task}: {'pass' if pa[task] else 'fail'} -> {'pass' if pb[task] else 'fail'}")
+                compared += 1
+    return compared
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("a", type=pathlib.Path)
     parser.add_argument("b", type=pathlib.Path, nargs="?")
     parser.add_argument("--seed", type=int, help="bootstrap seed (default: A's manifest seed)")
+    parser.add_argument("--shared-tasks", action="store_true",
+                        help="pair complete shared tasks across different models or settings")
     args = parser.parse_args()
     try:
         a, ma = load(args.a)
@@ -123,6 +232,11 @@ def main() -> int:
     seed = args.seed if args.seed is not None else ma["seed"]
     print(f"A = {args.a} (Ollama {ma['ollama_version']})")
     print(f"B = {args.b or args.a} (Ollama {mb['ollama_version']})")
+    if args.shared_tasks:
+        try:
+            return 0 if compare_shared(a, b, ma, mb, seed) else 1
+        except ValueError as e:
+            parser.error(str(e))
     ga, gb = groups(a), groups(b)
     compared = 0
     for key in sorted(ga.keys() | gb.keys()):

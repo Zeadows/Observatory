@@ -5,9 +5,16 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+- I can bench Coding with fresh Observatory defaults and compare shared tasks across models.
+  The bench records tool arguments, sent sampling options and loaded context. I see both
+  all-tasks and scored everyday pass rates, and shared comparisons flag differing run settings
+  and unreliable intervals.
+
 - In Coding, I correct an unambiguous repeated workspace name in lookup and file change paths
   and show where the tool ran.
-- I measure everyday Coding with 12 plain-English tasks, independent offline grading and per-check results.
+- I measure everyday Coding with 13 plain-English tasks and independent offline grading.
+  The loose calculator now needs evidence of a GUI and all four operations. A missing
+  model-added dependency counts as a failed attempt.
 
 **5e batch 2**
 - In Coding, I correct common command formatting mistakes and show the original and corrected
