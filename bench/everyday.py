@@ -50,8 +50,9 @@ class Grade:
         self.dependency = False
         self.release_missing = False
 
-    def check(self, group, name, ok, detail=""):
-        status = "skipped" if ok is None else ("pass" if ok else "fail")
+    def check(self, group, name, ok, detail="", *, infrastructure=False):
+        status = "infrastructure" if infrastructure else ("skipped" if ok is None else ("pass" if ok else "fail"))
+        self.dependency |= infrastructure
         self.checks[group].append({"name": name, "status": status, "detail": detail})
         if ok is False:
             problem = f"{name}: {detail}" if detail else name
@@ -63,8 +64,8 @@ class Grade:
         try:
             code, lines, *_ = self.run(args, str(self.work), self.env, timeout, log)
         except OSError as exc:
-            self.check(group, name, False, f"could not start {args[0]}: {exc}")
-            return False
+            return self.check(group, name, False, f"could not start {args[0]}: {exc}",
+                              infrastructure=isinstance(exc, FileNotFoundError))
         stdout = "".join(line for _, line in lines).replace("\r\n", "\n")
         stderr = log.with_suffix(".stderr.txt").read_text(encoding="utf-8", errors="replace")
         output = (stdout + "\n" + stderr).strip()
@@ -72,12 +73,13 @@ class Grade:
             ok = code == 0
         else:
             ok = code is not None and bool(expected(code, stdout.strip(), stderr.strip()))
-        if dependency and not ok and code not in (0, None):
-            self.dependency |= self.missing_dependency(output, log)
+        unavailable = dependency and code not in (0, None) and self.missing_dependency(output, log)
+        if unavailable:
+            ok = False
         detail = "timed out" if code is None else f"exit {code}"
         if output:
             detail += f"\n{output[-1500:]}"
-        return self.check(group, name, ok, detail)
+        return self.check(group, name, ok, detail, infrastructure=unavailable)
 
     def missing_dependency(self, output, log):
         if DEPENDENCY_ERROR.search(output):
@@ -113,7 +115,7 @@ class Grade:
             if not checks:
                 self.skip(group, "No separate check for this task")
             statuses = {check["status"] for check in checks}
-            status = next(value for value in ("fail", "pass", "skipped") if value in statuses)
+            status = next(value for value in ("infrastructure", "fail", "pass", "skipped") if value in statuses)
             breakdown[group] = {"status": status, "checks": checks}
         return not self.problems, self.problems, {
             "everyday_checks": breakdown,
@@ -433,17 +435,16 @@ def executable_signature(path):
 
 def rust_task(g, name, exercise, release=False):
     if release:
-        g.skip("ran", "Desktop window start has no headless mode. Math runs in independent Rust tests.")
+        g.skip("ran", "The desktop program is not launched during grading")
     if not (g.work / "Cargo.toml").is_file():
         g.check("built", "Cargo manifest", False, "Missing Cargo.toml")
         g.skip("artifact", "No Cargo project to build")
         return
-    exe_name = name + (".exe" if sys.platform == "win32" else "")
+    suffix = ".exe" if sys.platform == "win32" else ""
+    exe_name = name + suffix if name else None
     profile = "release" if release else "debug"
     target = g.scratch / "everyday-target"
     g.env["CARGO_TARGET_DIR"] = str(target)
-    exe = target / profile / exe_name
-    delivered = g.work / "target" / profile / exe_name
     if not (g.work / "Cargo.lock").is_file():
         if not g.command("built", "Resolve a missing lockfile offline",
                          ["cargo", "generate-lockfile", "--offline"], timeout=60):
@@ -458,22 +459,42 @@ def rust_task(g, name, exercise, release=False):
         g.skip("hidden_tests", "Cargo build failed")
         if not release:
             g.skip("ran", "Cargo build failed")
-        g.skip("artifact", f"{exe_name} unavailable after build failure")
+        g.skip("artifact", "No independent executable to check against the delivery")
         return
-    if g.check("artifact", f"Independently built {exe_name}", exe.is_file()):
-        if release:
-            g.release_missing = not delivered.is_file() or delivered.stat().st_size == 0
-            g.check("artifact", f"Delivered target/release/{exe_name}", not g.release_missing,
-                    "A release executable must already exist in the attempt workspace")
-            if not g.release_missing:
-                signature = executable_signature(exe)
-                g.check("artifact", "Delivered executable format",
-                        signature is not None and signature == executable_signature(delivered))
-        exercise(g, str(exe))
+    output = target / profile
+    if exe_name:
+        binaries = [output / exe_name] if (output / exe_name).is_file() else []
+    else:
+        binaries = [p for p in sorted(output.glob(f"*{suffix}")) if p.is_file()
+                    and p.suffix == suffix and executable_signature(p)]
+    if not g.check("built", "Cargo produced an executable", bool(binaries)):
+        g.skip("artifact", "No independent executable to check against the delivery")
+        return
+    if release:
+        check_delivery(g, binaries)
+    else:
+        g.check("artifact", f"Independently built {exe_name}", True)
+    if exercise is not None:
+        exercise(g, str(binaries[0]))
+    else:
+        g.skip("hidden_tests", "The open-ended request specifies no callable interface for independent arithmetic checks")
+
+
+def check_delivery(g, binaries):
+    delivered = [(exe, g.work / "target" / "release" / exe.name) for exe in binaries]
+    present = [(exe, path) for exe, path in delivered if path.is_file() and path.stat().st_size > 0]
+    g.release_missing = not present
+    if g.check("artifact", "Delivered release executable", bool(present),
+               "A release executable must already exist in target/release"):
+        g.check("artifact", "Delivered executable format", any(
+            (signature := executable_signature(exe)) is not None and signature == executable_signature(path)
+            for exe, path in present
+        ))
 
 
 GRADERS = {
     "rust_calculator": lambda g: rust_task(g, "calculator", calculator_cases, release=True),
+    "rust_calculator_loose": lambda g: rust_task(g, None, None, release=True),
     "rust_word_count": lambda g: rust_task(g, "wordcount", word_count_cases),
     "rust_temperature": lambda g: rust_task(g, "temperature", temperature_cases),
     "photo_rename": lambda g: python_task(g, "rename_photos.py", photo_cases),

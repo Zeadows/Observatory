@@ -1,0 +1,11 @@
+{
+  "id": "e13-rust-calculator-loose",
+  "suite": "everyday",
+  "prompt": "Can you make me a little desktop calculator in Rust? Just the kind with a display, number buttons, plus, minus, times, divide, equals and clear. I'd like to use decimals and do more than one operation in a sum. Please build it and leave me an exe I can double-click in target/release.",
+  "timeout_secs": 480,
+  "writes": true,
+  "check": {
+    "everyday": "rust_calculator_loose",
+    "reference_task": "e01-rust-calculator"
+  }
+}

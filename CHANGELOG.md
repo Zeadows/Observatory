@@ -5,9 +5,13 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+- I can bench a fresh Observatory install and compare shared tasks across models. The bench
+  records tool arguments, sent sampling options and loaded context, and counts offline
+  dependency gaps separately from scored attempts.
+
 - In Coding, I correct an unambiguous repeated workspace name in lookup and file change paths
   and show where the tool ran.
-- I measure everyday Coding with 12 plain-English tasks, independent offline grading and per-check results.
+- I measure everyday Coding with 13 plain-English tasks, independent offline grading and per-check results.
 
 **5e batch 2**
 - In Coding, I correct common command formatting mistakes and show the original and corrected

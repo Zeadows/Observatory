@@ -542,6 +542,10 @@ impl RequestRecord {
     /// `history: {count, fingerprint, listed}`, where `listed` holds only the messages new in
     /// this turn (each with its `index`).
     pub fn to_stored_value(&self) -> Value {
+        bounded(self.to_unbounded_stored_value())
+    }
+
+    pub(super) fn to_unbounded_stored_value(&self) -> Value {
         let mut v = self.full_value();
         if let (Some(h), Some(o)) = (&self.history, v.as_object_mut()) {
             o.remove("messages");
@@ -563,7 +567,7 @@ impl RequestRecord {
                 json!({ "count": h.count, "fingerprint": h.fingerprint, "listed": listed }),
             );
         }
-        bounded(v)
+        v
     }
 }
 

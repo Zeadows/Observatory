@@ -2399,6 +2399,13 @@ impl ChatService {
             message.set("contextNote", note);
         }
         // The compact record (S1a): "What was sent" rebuilds the message list on demand.
+        #[cfg(test)]
+        if self.bench_workspace.is_some() {
+            sink(json!({
+                "type": "bench_request",
+                "request": run.record.to_unbounded_stored_value(),
+            }));
+        }
         message.set("request", JsonValue::from(run.record.to_stored_value()));
         let to_save = message.clone();
         let failed_compaction = run.failed_compaction;

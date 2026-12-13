@@ -138,6 +138,7 @@ fn task(prompt: &str, timeout: Duration) -> Task {
         data_dir: data.0.join("data"),
         out: data.0.join("report.json"),
         timeout,
+        first_run: false,
         max_lookups: None,
         tools: None,
         effort: Default::default(),
@@ -218,6 +219,67 @@ fn a_task_runs_through_the_real_turn_loop_and_is_reported() {
             .get("options")
             .is_none_or(|o| o.get("num_ctx").is_none())
     );
+}
+
+#[test]
+fn first_run_uses_fresh_chat_settings() {
+    let fake = tool_model(|_, s| {
+        stream_lines(
+            s,
+            &[json!({"message": {"role": "assistant", "content": "Hello"}})],
+        );
+    });
+    let mut t = task("Say hello", Duration::from_secs(30));
+    t.spec.first_run = true;
+    let report = run(&t.spec, fake.addr, false).unwrap();
+    assert_eq!(report["mode"], "chat");
+    assert_eq!(report["answer"], "Hello");
+    let bodies = fake.chat_bodies();
+    assert_eq!(bodies.len(), 1);
+    let names: Vec<_> = bodies[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["load_skill"]);
+    assert!(bodies[0]["options"].get("num_ctx").is_none());
+}
+
+#[test]
+fn large_turn_keeps_call_arguments_in_the_bench_report() {
+    let fake = tool_model(|body, s| {
+        if tool_rounds(body) != 0 {
+            stream_lines(
+                s,
+                &[json!({"message": {"role": "assistant", "content": "Done."}})],
+            );
+            return;
+        }
+        let content = "a".repeat(crate::chat::request_record::MAX_RECORD_BYTES / 2);
+        let calls = ["first.txt", "second.txt"].map(|path| {
+            json!({"function": {"name": "write_file", "arguments": {"path": path, "content": content}}})
+        });
+        stream_lines(
+            s,
+            &[json!({"message": {"role": "assistant", "tool_calls": calls}})],
+        );
+    });
+    let t = task("Create the two files", Duration::from_secs(30));
+    let report = run(&t.spec, fake.addr, false).unwrap();
+    assert_eq!(report["tool_calls"], 2);
+    assert_eq!(report["format_errors"], 0);
+    for (call, path) in report["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(["first.txt", "second.txt"])
+    {
+        assert_eq!(call["args"]["path"], path);
+        assert_eq!(call["status"], "done");
+    }
+    let capped = crate::chat::request_record::bounded(report["transcript"].clone());
+    assert!(capped["rounds"][0]["toolCalls"][0]["args"].is_null());
 }
 
 #[test]

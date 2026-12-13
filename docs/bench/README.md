@@ -14,9 +14,8 @@ of `scripts/check.ps1` or CI.
   the starter skills, turns Developer mode on through the folder policy, and sends the task with
   `send_with_files`, the call the Send button makes. Request building, the tool loop, its caps,
   the permission engine, the read, write and run tools are the app's.
-  Every setting keeps the app's default (10 lookups per reply at most, the model's tool profile
-  from H1, the Thinking switch off, no generation options), unless `--obs-tools` overrides the
-  tool profile, with one exception since H2: the runner stands in for me on changes. In
+  The default bench arm enables Coding with Medium effort, Manual permissions and a 50-lookup
+  settings cap. Per-effort and per-model tool limits still apply. The runner stands in for me on changes. In
   its own throw-away settings it sets the edit approval to "Allow in the workspace folders", and
   it answers "Allow once" to the changes that are always asked about (move, delete, replacing a
   whole file) only when every path of the change is inside the task copy; any other ask is
@@ -46,6 +45,7 @@ sampled every 2 s).
 |---|---|---|
 | `tool` | 20 tasks in a synthetic shop project (`bench/tasks/tool/_repos/shop`): find a file, search text, read a given line of a 1,500-line log, list a folder, and chains of these | keywords or a pattern in the final answer; for Observatory also whether the expected calls happened in order (`calls_ok`, reported, not part of the pass) |
 | `coding` | the Aider polyglot benchmark, pilot set `bench/tasks/coding/pilot.json` (4 Python, 3 JavaScript, 3 Rust) | the exercise's own tests, all of them (skipped ones included), with the original test files restored |
+| `everyday` | 13 plain-English requests for small programs, web pages and repairs | independent offline build, behaviour and artifact checks |
 | `project` | 10 small jobs in synthetic repos (`bench/tasks/project/`): explain a module, find a bug from a stack trace or a symptom, find where config comes from, fix a failing test (Python, JavaScript, Rust), rename across files, add a CLI flag | keywords in the answer (read-only tasks); the tests plus file checks (write tasks) |
 
 Before H2 Observatory had no write tools, so it could not pass the coding suite or the five
@@ -58,6 +58,25 @@ made from an installed base model with `PARAMETER num_ctx 32768`,
 so the harnesses share a fixed context. For the configuration format, see
 [Configure benchmark models](../../bench/README.md#configure-benchmark-models).
 The bench unloads its configured models when it ends (`keep_alive: 0`).
+
+I use `--first-run` to measure a fresh Observatory install with a plain installed model tag.
+
+```powershell
+python -I bench/bench.py run --first-run --model "<installed tag>" --suite tool
+```
+
+This arm starts in the app's default Chat mode, with the app's default lookup setting and
+empty per-model settings. The app builds its requests and decides whether to send `num_ctx`.
+Chat mode has no Coding workspace tools, so I use the default benchmark arm for app-assisted
+file edits. The flag requires Observatory alone and an explicit model. I use
+`--keep-loaded` when I want the selected models to stay loaded at the end.
+
+Each attempt records `loaded_context_length` from Ollama's `/api/ps` after its first
+inference request. The result and transcript record the value, and the manifest lists
+it under `attempt_contexts`. A null value means the bench could not measure it. The
+manifest's `ollama_env` records `OLLAMA_KV_CACHE_TYPE`, `OLLAMA_FLASH_ATTENTION`,
+`OLLAMA_NUM_PARALLEL` and `OLLAMA_CONTEXT_LENGTH` as seen by the bench process.
+A separately started Ollama server can have its own environment.
 
 
 ## The reference harnesses and how each is confined
@@ -157,6 +176,22 @@ transcript** in one file (prompt, events, every request and reply, tool calls an
 final answer, why it failed). `python -I bench/bench.py report <folder>` rewrites the report
 and fills in what older runs did not record.
 
+### Everyday outcomes
+
+I report build, behaviour and delivered artifacts separately. The JSON `everyday_checks`
+groups are `built`, `ran` (smoke checks), `artifact` and `hidden_tests` (independent
+checks). Skipped checks include the reason. An unavailable offline crate or third-party
+dependency gives the attempt an `infrastructure` outcome. The report counts those
+attempts separately and excludes affected tasks from pass^k and paired comparisons.
+I run `python -I bench/bench.py verify-everyday` to exercise starters and references
+headlessly. The command exits with status 1 if a reference cannot be verified offline.
+
+The loosely worded calculator task `e13-rust-calculator-loose` leaves the package name
+and implementation up to the model. I check for a clean offline release build and a
+delivered executable in `target/release`. The prompt gives no headless interface,
+so I skip arithmetic checks for this variant. The original calculator task has
+independent arithmetic tests. Neither task opens the window or verifies the GUI.
+
 ### Failure reasons and noise
 
 Every failed task gets one reason, classified automatically (`classify_failure` in
@@ -178,12 +213,17 @@ errors by kind, excluding permission denials.
 ```
 python -I bench/compare.py <results>/<run A> <results>/<run B>
 python -I bench/compare.py <results>/<interleaved run>
+python -I bench/compare.py <results>/<run A> <results>/<run B> --shared-tasks
 ```
 
-prints the pass rates, tool errors, time and tokens in A and B. For matching task IDs,
+The default comparison prints the pass rates, tool errors, time and tokens in A and B. For matching task IDs,
 model digest, API endpoint and repetition count, it estimates the change in pass^k
 with a seeded task-pair bootstrap interval and reports the exact McNemar test on
-tasks whose result flipped. Run the two Observatory efforts in alternating order
+tasks whose result flipped. With `--shared-tasks`, I compare variants from the same harness
+and suite across model tags and efforts. I use tasks with complete scored repetitions on
+both sides and require the same repetition count. The output includes each side's passes,
+tasks missing or unscored on either side, and the paired change with a 95% task bootstrap
+interval. Run the two Observatory efforts in alternating order
 with `--effort A --against-effort B`. See the [harness check commands](../../bench/README.md#stage-5d-harness-check).
 
 ## Adding a task
@@ -255,6 +295,8 @@ with `--effort A --against-effort B`. See the [harness check commands](../../ben
   from its own request record (unknown tool, arguments that aren't a JSON object, a required
   argument missing, a wrong type, arguments too big, or a tool call Ollama could not parse);
   the others' from their tool errors (invalid arguments, unknown tools).
+- The sampling table includes presence and repeat penalties, min-p, seed, thinking,
+  and the full native `options` object from each captured request.
 - Each harness runs with its own defaults otherwise, including thinking: Observatory sends
   thinking off (its default); what the others send is in each report's settings table.
 - Token sizes of prompts and tool definitions in the report are estimates (characters / 4).

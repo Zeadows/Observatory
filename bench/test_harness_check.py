@@ -47,6 +47,16 @@ class StatisticsTests(unittest.TestCase):
 
 
 class CaptureTests(unittest.TestCase):
+    def test_capture_keeps_all_native_options_and_think(self):
+        options = {"presence_penalty": 0, "min_p": 0.05, "repeat_penalty": 1.1, "seed": 0,
+                   "num_predict": 128, "stop": ["END"], "future_option": True}
+        settings = bench.settings_of("/api/chat", {"options": options, "think": False})
+        self.assertEqual(settings["options"], options)
+        for key in ("presence_penalty", "min_p", "repeat_penalty", "seed"):
+            self.assertEqual(settings[key], options[key])
+        self.assertIs(settings["thinking"], False)
+        self.assertEqual(settings["max_tokens"], 128)
+
     def test_native_cache_presence_and_backfill(self):
         path = "/api/chat"
         usage = {"prompt_eval_count": 12, "eval_count": 2}
@@ -84,19 +94,26 @@ class CaptureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
             capture = pathlib.Path(tmp) / "capture.jsonl"
             with (patch.object(http.client, "HTTPConnection") as connection,
-                  patch.object(bench, "time", Mock(wraps=bench.time)) as clock):
+                  patch.object(bench, "time", Mock(wraps=bench.time)) as clock,
+                  patch.object(bench, "ollama", return_value={"models": [
+                      {"name": "other:latest", "context_length": 32768},
+                      {"name": "fixture:latest", "context_length": 4096},
+                  ]}) as ps):
                 clock.monotonic.side_effect = [10, 10.025, 10.075]
                 connection.return_value.getresponse.return_value = upstream
                 tap = bench.OllamaTap(capture)
                 try:
                     with socket.create_connection(("127.0.0.1", tap.port), timeout=5) as client:
                         client.sendall(b"POST /api/chat HTTP/1.1\r\nHost: localhost\r\n"
-                                       b"Connection: close\r\nContent-Length: 2\r\n\r\n{}")
+                                       b"Connection: close\r\nContent-Length: 19\r\n\r\n"
+                                       b'{"model":"fixture"}')
                         with client.makefile("rb") as response:
                             self.assertIn(b'"thinking":"a"', response.read())
                 finally:
                     tap.close()
-            reply, = bench.read_jsonl(capture)
+            reply, context = bench.read_jsonl(capture)
+            ps.assert_called_once_with("/api/ps", timeout=2)
+            self.assertEqual(context, {"path": "/api/ps", "model": "fixture", "loaded_context_length": 4096})
             self.assertEqual(reply["native_ttft_ms"], 75)
             self.assertEqual(reply["usage"]["prompt_eval_cached_count"], 0)
             self.assertEqual(reply["usage"]["eval_duration"], 300)
@@ -116,8 +133,9 @@ class RunTests(unittest.TestCase):
         last = "Last model response. " * 240
         params = {"/api/tags": {"models": [{"name": model, "digest": "fixture-digest"}]},
                   "/api/version": {"version": "fixture-version"}, "/api/show": {"parameters": ""}}
-        for flag, policy in (([], "owner"), (["--approvals", "strict"], "strict")):
-            with self.subTest(policy=policy), tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
+        for flag, policy, first_run in (([], "owner", False), (["--approvals", "strict"], "strict", False),
+                                        (["--first-run", "--model", "fixture"], "owner", True)):
+            with self.subTest(policy=policy, first_run=first_run), tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
                 root = pathlib.Path(tmp)
                 out = root / "out"
                 specs = []
@@ -130,6 +148,7 @@ class RunTests(unittest.TestCase):
                     (pathlib.Path(spec["workspace"]) / "test_created.py").write_text("", encoding="utf-8")
                     capture = [
                         {"path": "/api/chat", "response": {"content": "First answer."}},
+                        {"path": "/api/ps", "model": model, "loaded_context_length": 4096},
                         {"path": "/api/chat", "response": {"content": last, "thinking": "final reasoning",
                                                          "tool_calls": [], "stop": "stop"}},
                         {"path": "/api/embed", "response": {"content": "ignore this"}},
@@ -140,7 +159,10 @@ class RunTests(unittest.TestCase):
 
                 with (patch("sys.argv", ["bench.py", "run", "--out", str(out), "--keep-loaded", *flag]),
                       patch.object(bench, "WORK", root / "work"),
-                      patch.object(bench, "load_bench_models", return_value={model: ""}),
+                      patch.object(bench, "load_bench_models", return_value={model: ""}) as aliases,
+                      patch.object(bench.Observatory, "first_run", False),
+                      patch.object(bench.Observatory, "mode", "manual"),
+                      patch.object(bench.Observatory, "effort", "medium"),
                       patch.object(bench, "load_tasks", return_value=[task]),
                       patch.object(bench, "ollama", side_effect=lambda path, *args, **kw: params[path]),
                       patch.object(bench.os, "environ", {"OLLAMA_KV_CACHE_TYPE": "q8_0", "BENCH_SENTINEL": "ignored"}),
@@ -157,13 +179,22 @@ class RunTests(unittest.TestCase):
                     vram.return_value.stop.return_value = (None, None)
                     self.assertEqual(bench.main(), 0)
                 self.assertEqual([spec["approvals"] for spec in specs], [policy])
+                self.assertEqual(specs[0].get("first_run", False), first_run)
+                if first_run:
+                    aliases.assert_not_called()
+                    self.assertEqual(specs[0]["model"], model)
+                    self.assertNotIn("effort", specs[0])
+                    self.assertNotIn("mode", specs[0])
                 manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
                 self.assertEqual(manifest["options"]["approvals"], policy)
+                self.assertEqual(manifest["attempt_contexts"][0]["loaded_context_length"], 4096)
                 self.assertEqual(manifest["ollama_env"], {
                     "OLLAMA_KV_CACHE_TYPE": "q8_0", "OLLAMA_FLASH_ATTENTION": None,
                     "OLLAMA_NUM_PARALLEL": None, "OLLAMA_CONTEXT_LENGTH": None})
                 result, = json.loads((out / "results.json").read_text(encoding="utf-8"))["results"]
                 self.assertEqual(result["approvals"], policy)
+                self.assertEqual(result["loaded_context_length"], 4096)
+                self.assertEqual(result["mode"], "chat" if first_run else "manual")
                 self.assertEqual(result["stop_reason"], "partial")
                 self.assertEqual(len(result["answer"]), 4000)
                 self.assertEqual(result["last_model_response"]["content"], last)
@@ -283,6 +314,34 @@ class RunTests(unittest.TestCase):
                                  manifest, manifest, key, 5)
 
 
+class SharedComparisonTests(unittest.TestCase):
+    def test_pairs_only_complete_shared_tasks_across_models_and_efforts(self):
+        a = [{"harness": "observatory", "model": "small", "suite": "tool", "effort": "medium",
+              "task": task, "passed": passed, "rep": rep}
+             for task, passed in (("gain", False), ("stable", True), ("a-only", True), ("partial", False),
+                                  ("blocked", True)) for rep in (0, 1)]
+        b = [{**r, "model": "large", "effort": "high", "passed": True}
+             for r in a if r["task"] in ("gain", "stable", "blocked")]
+        b.extend([{**b[0], "task": "b-only"}, {**b[0], "task": "partial"}])
+        b[4].update(outcome="infrastructure", passed=False)
+        with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
+            root = pathlib.Path(tmp)
+            inputs = []
+            for label, results in (("a", a), ("b", b)):
+                dest = root / label
+                dest.mkdir()
+                bench.write_json(dest / "results.json", {"results": results})
+                bench.write_json(dest / "manifest.json",
+                                 {"seed": 5, "ollama_version": "test", "options": {"repeat": 2},
+                                  "models": {results[0]["model"]: label}})
+                inputs.append(str(dest))
+            with patch("sys.argv", ["compare.py", *inputs, "--shared-tasks"]), contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(compare.main(), 0)
+        for snippet in ("A shared pass^2 1/2", "B shared pass^2 2/2", "+50.0 pp", "95% task bootstrap",
+                        "Missing from A: b-only", "Missing from B: a-only", "on B: b-only, blocked, partial"):
+            self.assertIn(snippet, output.getvalue())
+
+
 class EverydayTests(unittest.TestCase):
     def task(self, task_id):
         task, = bench.load_tasks(["everyday"], "pilot", task_id, 5)
@@ -290,8 +349,8 @@ class EverydayTests(unittest.TestCase):
 
     def test_fixtures_have_distinct_graders_and_exclude_reference(self):
         tasks = bench.load_tasks(["everyday"], "pilot", None, 5)
-        self.assertEqual(len(tasks), 12)
-        self.assertEqual(len({t.id for t in tasks}), 12)
+        self.assertEqual(len(tasks), 13)
+        self.assertEqual(len({t.id for t in tasks}), 13)
         self.assertEqual({t.check["everyday"] for t in tasks}, set(bench.everyday.GRADERS))
         with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
             for task in tasks:
@@ -302,7 +361,8 @@ class EverydayTests(unittest.TestCase):
                         {p.relative_to(dest) for p in dest.rglob("*") if p.is_file() and ".git" not in p.parts},
                         {p.relative_to(task.src) for p in task.src.rglob("*") if p.is_file()},
                     )
-                    self.assertTrue((task.src.parent / "reference").is_dir())
+                    reference_task = task.check.get("reference_task", task.id)
+                    self.assertTrue((bench.TASKS / "everyday" / reference_task / "reference").is_dir())
 
     def test_receipt_grades_real_output_and_ignores_the_completion_claim(self):
         task = self.task("e11-fix-python-receipt")
@@ -339,7 +399,7 @@ class EverydayTests(unittest.TestCase):
             manifest.write_text('[package]\nname = "wordcount"\nversion = "0.1.0"\nedition = "2021"\n',
                                 encoding="utf-8")
             before = manifest.read_bytes()
-            result = subprocess.run(["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1"],
+            result = subprocess.run(["cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"],
                                     cwd=work, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             metadata = json.loads(result.stdout)
@@ -400,13 +460,15 @@ class EverydayTests(unittest.TestCase):
             def missing_package(cmd, cwd, env, timeout, log):
                 self.assertEqual(cmd, ["cargo", "generate-lockfile", "--offline"])
                 self.assertEqual(env["CARGO_NET_OFFLINE"], "true")
-                log.with_suffix(".stderr.txt").write_text("error: no matching package named `egui` found")
+                log.with_suffix(".stderr.txt").write_text("error: no matching package named `immutable-chunkmap` found")
                 return 101, []
 
             with patch.object(bench, "run_in_job", side_effect=missing_package):
                 passed, _, detail = bench.score(task, work, "", scratch)
             self.assertFalse(passed)
-            self.assertEqual(bench.classify_failure({"suite": task.suite, **detail}), "needs-dependency")
+            self.assertIsNone(bench.classify_failure({"suite": task.suite, **detail}))
+            self.assertEqual(bench.outcome_of({"suite": task.suite, **detail}), "infrastructure")
+            self.assertEqual(detail["everyday_checks"]["built"]["status"], "infrastructure")
             self.assertEqual(detail["everyday_checks"]["ran"]["status"], "skipped")
 
     def test_independent_release_build_does_not_count_as_delivered_exe(self):
@@ -465,6 +527,39 @@ class EverydayTests(unittest.TestCase):
             self.assertFalse(passed)
             self.assertEqual(bench.classify_failure({"suite": task.suite, **detail}), "grader-timeout")
 
+    def test_loose_calculator_does_not_require_the_original_package_or_arithmetic_api(self):
+        task = self.task("e13-rust-calculator-loose")
+        exe = "my-calculator.exe" if bench.winjob.IS_WINDOWS else "my-calculator"
+        binary = bytearray(b"MZ" + bytes(126) + b"PE\0\0") if bench.winjob.IS_WINDOWS else b"\x7fELF"
+        if bench.winjob.IS_WINDOWS:
+            binary[0x3C:0x40] = (128).to_bytes(4, "little")
+        with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
+            scratch = pathlib.Path(tmp)
+            work = scratch / "repo"
+            work.mkdir()
+            for name in ("Cargo.toml", "Cargo.lock"):
+                (work / name).touch()
+
+            def cargo(cmd, cwd, env, timeout, log):
+                self.assertEqual(cmd, ["cargo", "build", "--locked", "--offline", "--release"])
+                dest = pathlib.Path(env["CARGO_TARGET_DIR"]) / "release"
+                dest.mkdir(parents=True, exist_ok=True)
+                (dest / exe).write_bytes(binary)
+                log.with_suffix(".stderr.txt").touch()
+                return 0, []
+
+            with patch.object(bench, "run_in_job", side_effect=cargo):
+                self.assertFalse(bench.score(task, work, "", scratch)[0])
+                delivered = work / "target" / "release" / exe
+                delivered.parent.mkdir(parents=True)
+                delivered.write_bytes(binary)
+                passed, _, detail = bench.score(task, work, "", scratch)
+                self.assertTrue(passed)
+                self.assertEqual(detail["everyday_checks"]["built"]["status"], "pass")
+                self.assertEqual(detail["everyday_checks"]["artifact"]["status"], "pass")
+                self.assertEqual(detail["everyday_checks"]["hidden_tests"]["status"], "skipped")
+
+
     def test_unittest_discovery_without_tests_is_a_failure(self):
         task = self.task("e07-python-expenses")
         with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
@@ -487,15 +582,16 @@ class EverydayTests(unittest.TestCase):
             for task in ("a", "b") for rep in range(2)
         ]
         row, = bench.summary_rows(results, {})
-        self.assertEqual(row["pass_k"]["rate"], 0.5)
-        self.assertEqual(row["without_needs_dependency"]["pass_k"]["rate"], 1.0)
-        self.assertEqual(row["needs_dependency_tasks"], 1)
+        self.assertEqual(row["pass_k"]["rate"], 1.0)
+        self.assertEqual(row["tasks"], 3)
+        self.assertEqual(row["infrastructure_tasks"], 1)
+        self.assertEqual(row["infrastructure_attempts"], 1)
         report = "\n".join(bench.everyday_lines(results, [row]))
-        for result in ("Pass^2 1/2 (50.0%", "1/1 (100.0%", " | 1 |"):
+        for result in ("Pass^2 1/1 (100.0%", "infrastructure", " | 1 | 1 |"):
             self.assertIn(result, report)
         blocked = [r for r in results if r["task"] == "b"]
         row, = bench.summary_rows(blocked, {})
-        self.assertIsNone(row["without_needs_dependency"]["pass_k"])
+        self.assertIsNone(row["pass_k"])
 
     def test_cli_repeats_reports_and_compares_everyday_attempts(self):
         model = "fixture:latest"
