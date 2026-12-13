@@ -59,24 +59,26 @@ so the harnesses share a fixed context. For the configuration format, see
 [Configure benchmark models](../../bench/README.md#configure-benchmark-models).
 The bench unloads its configured models when it ends (`keep_alive: 0`).
 
-I use `--first-run` to measure a fresh Observatory install with a plain installed model tag.
+I use `--first-run` to measure Coding in a fresh Observatory install with a plain installed
+model tag.
 
 ```powershell
-python -I bench/bench.py run --first-run --model "<installed tag>" --suite tool
+python -I bench/bench.py run --first-run --model "<installed tag>" --suite everyday
 ```
 
-This arm starts in the app's default Chat mode, with the app's default lookup setting and
-empty per-model settings. The app builds its requests and decides whether to send `num_ctx`.
-Chat mode has no Coding workspace tools, so I use the default benchmark arm for app-assisted
-file edits. The flag requires Observatory alone and an explicit model. I use
-`--keep-loaded` when I want the selected models to stay loaded at the end.
+I add the task folder and switch to Coding as I would in the app. I keep the app's Medium
+effort, 20-lookup setting and default tool settings, and let the app decide whether to send
+`num_ctx`. The manifest records `arm: first-run` and `mode: developer`. The flag requires
+Observatory alone and an explicit model. I use `--keep-loaded` when I want the selected models
+to stay loaded at the end.
 
 Each attempt records `loaded_context_length` from Ollama's `/api/ps` after its first
 inference request. The result and transcript record the value, and the manifest lists
-it under `attempt_contexts`. A null value means the bench could not measure it. The
-manifest's `ollama_env` records `OLLAMA_KV_CACHE_TYPE`, `OLLAMA_FLASH_ATTENTION`,
-`OLLAMA_NUM_PARALLEL` and `OLLAMA_CONTEXT_LENGTH` as seen by the bench process.
-A separately started Ollama server can have its own environment.
+it under `attempt_contexts`. A null value means the bench could not measure it. I use
+the measured `/api/ps` value for the loaded context. The manifest's `ollama_env` captures
+`OLLAMA_KV_CACHE_TYPE`, `OLLAMA_FLASH_ATTENTION`, `OLLAMA_NUM_PARALLEL` and
+`OLLAMA_CONTEXT_LENGTH` from the bench process. A separately started Ollama server can
+have different values.
 
 
 ## The reference harnesses and how each is confined
@@ -180,17 +182,27 @@ and fills in what older runs did not record.
 
 I report build, behaviour and delivered artifacts separately. The JSON `everyday_checks`
 groups are `built`, `ran` (smoke checks), `artifact` and `hidden_tests` (independent
-checks). Skipped checks include the reason. An unavailable offline crate or third-party
-dependency gives the attempt an `infrastructure` outcome. The report counts those
-attempts separately and excludes affected tasks from pass^k and paired comparisons.
+checks). Skipped checks include the reason. I mark a missing offline dependency as
+`infrastructure` when it is on the task's explicit `check.offline_dependencies` list.
+The list uses names such as `cargo:eframe` and `python:_tkinter` for known fixture
+requirements. A missing model-added dependency or a definite failure in any other check
+keeps the attempt scored as a failure. The report shows all-tasks pass^k alongside scored
+pass^k, which excludes tasks blocked in any repetition. Earlier everyday reports used
+all tasks for the headline. When I regenerate one, I label the scored headline and retain
+the all-tasks rate in the everyday table.
 I run `python -I bench/bench.py verify-everyday` to exercise starters and references
 headlessly. The command exits with status 1 if a reference cannot be verified offline.
 
 The loosely worded calculator task `e13-rust-calculator-loose` leaves the package name
-and implementation up to the model. I check for a clean offline release build and a
-delivered executable in `target/release`. The prompt gives no headless interface,
-so I skip arithmetic checks for this variant. The original calculator task has
-independent arithmetic tests. Neither task opens the window or verifies the GUI.
+and interface up to the model. I check for a known GUI crate or a Windows GUI-subsystem
+executable, source mentions of all four operations, a clean offline release build and a
+delivered executable in `target/release`. I leave arithmetic unverified on this variant.
+The original calculator task has independent arithmetic tests. GUI behavior remains
+unverified for both tasks.
+
+The default everyday set now includes `e13`, so its manifest cannot pair exactly with the
+original 12-task manifests. I select the original set with
+`--suite everyday --tasks "e0*,e10*,e11*,e12*"`.
 
 ### Failure reasons and noise
 
@@ -222,8 +234,11 @@ with a seeded task-pair bootstrap interval and reports the exact McNemar test on
 tasks whose result flipped. With `--shared-tasks`, I compare variants from the same harness
 and suite across model tags and efforts. I use tasks with complete scored repetitions on
 both sides and require the same repetition count. The output includes each side's passes,
-tasks missing or unscored on either side, and the paired change with a 95% task bootstrap
-interval. Run the two Observatory efforts in alternating order
+missing or incomplete tasks on each side, tasks excluded from both sides for infrastructure,
+and the paired change with a 95% task bootstrap interval. I flag the interval as unreliable
+with fewer than 10 shared tasks or when all paired differences are zero. The comparison
+warns about model digest, Ollama version, permission policy and arm type differences.
+Run the two Observatory efforts in alternating order
 with `--effort A --against-effort B`. See the [harness check commands](../../bench/README.md#stage-5d-harness-check).
 
 ## Adding a task

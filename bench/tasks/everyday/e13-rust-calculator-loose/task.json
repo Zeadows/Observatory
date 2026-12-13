@@ -6,6 +6,7 @@
   "writes": true,
   "check": {
     "everyday": "rust_calculator_loose",
-    "reference_task": "e01-rust-calculator"
+    "reference_task": "e01-rust-calculator",
+    "offline_dependencies": ["cargo:eframe"]
   }
 }

@@ -6,7 +6,6 @@ import base64
 import csv
 import datetime as dt
 from html.parser import HTMLParser
-from importlib.machinery import all_suffixes
 import math
 import os
 from pathlib import Path
@@ -14,58 +13,59 @@ import re
 import struct
 import sys
 import tempfile
+import tomllib
 
 SUPPORT = Path(__file__).resolve().parent / "support" / "everyday"
 CHECKS = ("built", "ran", "artifact", "hidden_tests")
-DEPENDENCY_ERROR = re.compile(
-    r"(?mi)^error: (?:no matching package named `|attempting to make an http request, but --offline|"
-    r"failed to download `)|can't find (?:package Tk|a usable init\.tcl)",
+CARGO_MISSING = re.compile(
+    r"(?m)^error: (?:no matching package named |failed to download )`([\w-]+)(?: v[^`]+)?`"
 )
+TCL_MISSING = re.compile(r"can't find (?:package Tk|a usable init\.tcl)", re.IGNORECASE)
 PYTHON_MISSING = re.compile(r"""(?m)^ModuleNotFoundError: No module named ['"]([\w.]+)['"]""")
 NODE_MISSING = re.compile(r"""(?m)^(?:Error|TypeError)[: ].*?Cannot find (?:module|package) ['"]([^'"]+)['"]""")
 NODE_PACKAGE = re.compile(r"(?:@[\w.-]+/)?[\w-][\w.-]*(?=/|$)")
 RELEASE_TIMEOUT = 600
-
-
-def workspace_module(work, name, suffixes):
-    for folder, dirs, _ in os.walk(work):
-        path = Path(folder)
-        if (path / name).exists() or any((path / (name + suffix)).is_file() for suffix in suffixes):
-            return True
-        if ".git" in dirs:
-            dirs.remove(".git")
-    return False
+GUI_CRATES = {
+    "dioxus", "druid", "eframe", "egui", "fltk", "gtk", "gtk4", "iced", "iui", "makepad-widgets",
+    "native-windows-gui", "orbtk", "relm4", "slint", "tauri", "vizia",
+}
+CALCULATOR_OPERATIONS = {
+    "addition": (r"add(?:ition)?|plus", "+"),
+    "subtraction": (r"sub(?:tract(?:ion)?)?|minus", "-−"),
+    "multiplication": (r"mul(?:tiply|tiplication|t)?|times", "*×"),
+    "division": (r"div(?:ide|ision)?", "/÷"),
+}
 
 
 class Grade:
-    def __init__(self, work, scratch, run, env):
+    def __init__(self, work, scratch, run, env, offline_dependencies=()):
         self.work = work.resolve()
         self.scratch = scratch.resolve()
         self.run = run
         self.env = env
+        self.offline_dependencies = set(offline_dependencies)
         if "TZ" in os.environ:
             self.env["TZ"] = os.environ["TZ"]
         self.checks = {name: [] for name in CHECKS}
         self.problems = []
-        self.dependency = False
         self.release_missing = False
 
     def check(self, group, name, ok, detail="", *, infrastructure=False):
         status = "infrastructure" if infrastructure else ("skipped" if ok is None else ("pass" if ok else "fail"))
-        self.dependency |= infrastructure
         self.checks[group].append({"name": name, "status": status, "detail": detail})
         if ok is False:
             problem = f"{name}: {detail}" if detail else name
             self.problems.append(problem if len(problem) <= 300 else problem[:297] + "...")
         return ok
 
-    def command(self, group, name, args, expected=None, timeout=20, dependency=True):
+    def command(self, group, name, args, expected=None, timeout=20):
         log = self.scratch / f"everyday-{sum(map(len, self.checks.values()))}.txt"
         try:
             code, lines, *_ = self.run(args, str(self.work), self.env, timeout, log)
         except OSError as exc:
+            missing_tool = isinstance(exc, FileNotFoundError) and args[0] in ("cargo", "node", sys.executable)
             return self.check(group, name, False, f"could not start {args[0]}: {exc}",
-                              infrastructure=isinstance(exc, FileNotFoundError))
+                              infrastructure=missing_tool)
         stdout = "".join(line for _, line in lines).replace("\r\n", "\n")
         stderr = log.with_suffix(".stderr.txt").read_text(encoding="utf-8", errors="replace")
         output = (stdout + "\n" + stderr).strip()
@@ -73,34 +73,28 @@ class Grade:
             ok = code == 0
         else:
             ok = code is not None and bool(expected(code, stdout.strip(), stderr.strip()))
-        unavailable = dependency and code not in (0, None) and self.missing_dependency(output, log)
-        if unavailable:
+        missing = self.missing_dependencies(output, args[0]) if code not in (0, None) else set()
+        unavailable = bool(missing) and missing <= self.offline_dependencies
+        if missing:
             ok = False
         detail = "timed out" if code is None else f"exit {code}"
         if output:
             detail += f"\n{output[-1500:]}"
         return self.check(group, name, ok, detail, infrastructure=unavailable)
 
-    def missing_dependency(self, output, log):
-        if DEPENDENCY_ERROR.search(output):
-            return True
-        for name in PYTHON_MISSING.findall(output):
-            root = name.split(".", 1)[0]
-            if root and root not in sys.stdlib_module_names and not workspace_module(self.work, root, all_suffixes()):
-                return True
-        for name in NODE_MISSING.findall(output):
-            package = NODE_PACKAGE.match(name)
-            if not package or workspace_module(self.work, package.group(), (".js", ".cjs", ".mjs", ".json", ".node")):
-                continue
-            try:
-                code, lines, *_ = self.run(
-                    ["node", "-p", "require('node:module').isBuiltin(process.argv[1])", "--", name],
-                    str(self.work), self.env, 10, log.with_suffix(".builtin.txt"))
-            except OSError:
-                continue
-            if code == 0 and "".join(line for _, line in lines).strip() == "false":
-                return True
-        return False
+    @staticmethod
+    def missing_dependencies(output, program):
+        if program == "cargo":
+            return {f"cargo:{name}" for name in CARGO_MISSING.findall(output)}
+        if program == "node":
+            return {f"node:{package.group()}" if (package := NODE_PACKAGE.match(name)) else f"node:{name}"
+                    for name in NODE_MISSING.findall(output)}
+        if program == sys.executable:
+            missing = {f"python:{name}" for name in PYTHON_MISSING.findall(output)}
+            if TCL_MISSING.search(output):
+                missing.add("tk")
+            return missing
+        return set()
 
     def files(self, *names):
         return all([self.check("artifact", name, (self.work / name).is_file(), "required file")
@@ -115,11 +109,12 @@ class Grade:
             if not checks:
                 self.skip(group, "No separate check for this task")
             statuses = {check["status"] for check in checks}
-            status = next(value for value in ("infrastructure", "fail", "pass", "skipped") if value in statuses)
+            status = next(value for value in ("fail", "infrastructure", "pass", "skipped") if value in statuses)
             breakdown[group] = {"status": status, "checks": checks}
+        statuses = {group["status"] for group in breakdown.values()}
         return not self.problems, self.problems, {
             "everyday_checks": breakdown,
-            "everyday_dependency": self.dependency,
+            "everyday_dependency": "infrastructure" in statuses and "fail" not in statuses,
             "everyday_release_missing": self.release_missing,
         }
 
@@ -433,6 +428,63 @@ def executable_signature(path):
     return None
 
 
+def windows_gui_executable(path):
+    with path.open("rb") as stream:
+        if stream.read(2) != b"MZ":
+            return False
+        stream.seek(0x3C)
+        pointer = stream.read(4)
+        if len(pointer) != 4:
+            return False
+        offset = int.from_bytes(pointer, "little")
+        stream.seek(offset)
+        if offset < 0x40 or stream.read(4) != b"PE\0\0":
+            return False
+        stream.seek(offset + 20)
+        if int.from_bytes(stream.read(2), "little") < 70:
+            return False
+        stream.seek(offset + 24)
+        if stream.read(2) not in (b"\x0b\x01", b"\x0b\x02"):
+            return False
+        stream.seek(offset + 24 + 68)
+        return stream.read(2) == b"\x02\x00"
+
+
+def gui_dependency(manifest):
+    try:
+        config = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    except (UnicodeError, tomllib.TOMLDecodeError):
+        return False  # Cargo reports the invalid manifest.
+    tables = [config, *config.get("target", {}).values()]
+    workspace = config.get("workspace", {}).get("dependencies", {})
+    for table in tables:
+        for key, value in table.get("dependencies", {}).items():
+            if isinstance(value, dict) and value.get("workspace"):
+                value = workspace.get(key)
+            package = value.get("package", key) if isinstance(value, dict) else key
+            if package in GUI_CRATES:
+                return True
+    return False
+
+
+def calculator_operations(g):
+    sources = []
+    for folder, dirs, files in os.walk(g.work):
+        dirs[:] = [name for name in dirs if name not in ("target", ".git")]
+        for name in files:
+            path = Path(folder) / name
+            if path.suffix in (".rs", ".slint") and path.resolve().is_relative_to(g.work):
+                sources.append(path.read_text(encoding="utf-8", errors="replace"))
+    source = "\n".join(sources)
+    for operation, (words, symbols) in CALCULATOR_OPERATIONS.items():
+        operators = f"[{re.escape(symbols)}]"
+        literal = rf"""(["']){operators}\1"""
+        named = rf"(?<![a-zA-Z0-9])(?:{words})(?![a-zA-Z0-9])"
+        infix = rf"[\w)\]][ \t]*{operators}[ \t]*(?=[\w(])"
+        g.check("hidden_tests", f"Source mentions {operation}",
+                bool(re.search(f"{literal}|{named}|{infix}", source, re.I)))
+
+
 def rust_task(g, name, exercise, release=False):
     if release:
         g.skip("ran", "The desktop program is not launched during grading")
@@ -440,6 +492,8 @@ def rust_task(g, name, exercise, release=False):
         g.check("built", "Cargo manifest", False, "Missing Cargo.toml")
         g.skip("artifact", "No Cargo project to build")
         return
+    if exercise is None:
+        calculator_operations(g)
     suffix = ".exe" if sys.platform == "win32" else ""
     exe_name = name + suffix if name else None
     profile = "release" if release else "debug"
@@ -470,14 +524,22 @@ def rust_task(g, name, exercise, release=False):
     if not g.check("built", "Cargo produced an executable", bool(binaries)):
         g.skip("artifact", "No independent executable to check against the delivery")
         return
+    if exercise is None:
+        if gui_dependency(g.work / "Cargo.toml"):
+            desktop = True
+        else:
+            gui_binaries = [exe for exe in binaries if windows_gui_executable(exe)]
+            desktop = bool(gui_binaries)
+            if gui_binaries:
+                binaries = gui_binaries
+        g.check("hidden_tests", "GUI dependency or Windows GUI executable", desktop)
+        g.skip("hidden_tests", "The desktop interface and arithmetic are not exercised")
     if release:
         check_delivery(g, binaries)
     else:
         g.check("artifact", f"Independently built {exe_name}", True)
     if exercise is not None:
         exercise(g, str(binaries[0]))
-    else:
-        g.skip("hidden_tests", "The open-ended request specifies no callable interface for independent arithmetic checks")
 
 
 def check_delivery(g, binaries):
@@ -509,8 +571,8 @@ GRADERS = {
 }
 
 
-def score(name, work, scratch, run, env):
-    grade = Grade(work, scratch, run, env)
+def score(name, work, scratch, run, env, offline_dependencies=()):
+    grade = Grade(work, scratch, run, env, offline_dependencies)
     GRADERS[name](grade)
     return grade.result()
 

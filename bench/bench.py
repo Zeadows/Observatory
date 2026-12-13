@@ -979,7 +979,7 @@ class Observatory:
             spec["first_run"] = True
         elif task.suite != "probe":
             spec.update(effort=self.effort, mode=self.mode)
-        if self.tools:
+        if self.tools and not self.first_run:
             spec["tools"] = self.tools
         spec_file = scratch / "observatory-spec.json"
         spec_file.write_text(json.dumps(spec, indent=2), encoding="utf-8")
@@ -1400,7 +1400,9 @@ def score_agent(task: Task, result: dict, changed: int) -> list[str]:
 def score(task: Task, work: pathlib.Path, answer: str, scratch: pathlib.Path) -> tuple[bool, list[str], dict]:
     check = task.check
     if task.suite == "everyday":
-        return everyday.score(check["everyday"], work, scratch, run_in_job, base_env(scratch.resolve() / "check-home"))
+        return everyday.score(check["everyday"], work, scratch, run_in_job,
+                              base_env(scratch.resolve() / "check-home"),
+                              check.get("offline_dependencies", ()))
     problems = check_answer(check, answer)
     detail: dict = {}
     for rel in check.get("protected", []):
@@ -1448,6 +1450,12 @@ NOT_APPLIED = ("error", "failed", "refused", "corrected", "repeat", "not run")
 
 
 def infrastructure_outcome(e: dict) -> bool:
+    if e.get("passed") or e.get("timed_out") or e.get("error") or e.get("exit") not in (None, 0):
+        return False
+    for group in (e.get("everyday_checks") or {}).values():
+        if group.get("status") == "fail" or any(check["status"] == "fail" for check in group.get("checks", ())):
+            return False
+    # Preserve recorded dependency outcomes when reading older results.
     return (e.get("outcome") == "infrastructure" or bool(e.get("everyday_dependency"))
             or e.get("failure") == "needs-dependency")
 
@@ -1790,6 +1798,8 @@ def run_tasks(harness_names, models, tasks, out_dir: pathlib.Path, label: str, r
             for task, rep_no, arm, effort in task_order(tasks, repeat, Observatory.effort, against_effort):
                 mode = Observatory.mode if hname == "observatory" else None
                 effort = effort if hname == "observatory" else None
+                if hname == "observatory" and Observatory.first_run:
+                    arm = "first-run"
                 key = (hname, model, task.id, rep_no, mode, effort, arm)
                 if key in done:
                     continue
@@ -1977,7 +1987,7 @@ def summary_rows(results: list[dict], manifest: dict | None = None) -> list[dict
         groups.setdefault(result_group(r), []).append(r)
     options = manifest.get("options", {})
     for h in options.get("harnesses", []):
-        variants = [(options["mode"], options["effort"] or "", "")] if h == "observatory" else [("", "", "")]
+        variants = [(options["mode"], options["effort"] or "", options.get("arm", ""))] if h == "observatory" else [("", "", "")]
         if options.get("against_effort") and h == "observatory":
             variants = [(options["mode"], options["effort"], "A"),
                         (options["mode"], options["against_effort"], "B")]
@@ -2036,6 +2046,9 @@ def summary_rows(results: list[dict], manifest: dict | None = None) -> list[dict
             "calls_ok": (sum(bool(r.get("calls_ok")) for r in rs) if any("calls_ok" in r for r in rs) else None),
             "non_loopback": sorted({a for r in rs for a in (r.get("non_loopback") or [])}),
         }
+        if s == "everyday":
+            all_tasks, _ = reliability(rs, ids, k)
+            row["all_tasks_pass_k"] = all_tasks["pass_k"]
         if arm == "B" and options.get("against_effort"):
             try:
                 a = groups[(h, m, s, options["mode"], options["effort"], "A")]
@@ -2071,13 +2084,15 @@ def everyday_lines(results: list[dict], rows: list[dict]) -> list[str]:
     if not attempts:
         return []
     lines = ["## Everyday pass rates", "",
-             "| Harness / model | Settings | Scored tasks | Infrastructure tasks | Infrastructure attempts |",
-             "|---|---|---|---|---|"]
+             "| Harness / model | Settings | All tasks | Scored tasks | Infrastructure tasks | Infrastructure attempts |",
+             "|---|---|---|---|---|---|"]
     for row in rows:
         if row["suite"] == "everyday":
             harness, model, settings = report_settings_group(row)
             available = reliability_text(row["pass_k"])
-            lines.append(f"| {harness} / {model} | {settings} | Pass^{row['repeats']} {available} | "
+            overall = reliability_text(row["all_tasks_pass_k"])
+            lines.append(f"| {harness} / {model} | {settings} | Pass^{row['repeats']} {overall} | "
+                         f"Pass^{row['repeats']} {available} | "
                          f"{row['infrastructure_tasks']} | {row['infrastructure_attempts']} |")
     lines += ["", "## Everyday checks", "",
              "| Harness / model | Task | Arm / repetition | Build | Behaviour (smoke) | Delivered artifact | Behaviour (independent checks) | Outcome |",
@@ -2259,13 +2274,16 @@ def write_report(out_dir: pathlib.Path) -> None:
             settings = manifest["ollama_env"]
             values = [f"`{name}={json.dumps(settings[name])}`" if settings.get(name) is not None
                       else f"`{name}` unset" for name in OLLAMA_ENV_KEYS]
-            lines += [f"Ollama settings in the bench environment: {', '.join(values)}.", ""]
+            lines += ["Loaded context comes from Ollama's `/api/ps` and is recorded per attempt. "
+                      f"Ollama variables in the bench process environment: {', '.join(values)}.", ""]
         for model, digest in manifest["models"].items():
             lines.append(f"- {model} (`{digest}`)")
         lines += ["", "Task IDs and run options are in `manifest.json`.", ""]
     lines += ["Pass^k is the share of tasks that passed all k repetitions. "
               "Intervals are Wilson 95% intervals using tasks as the unit. "
-              "Pass^k and repetition rates exclude tasks blocked by infrastructure in any repetition. "
+              "The headline shows scored Pass^k and repetition rates, excluding tasks blocked by infrastructure "
+              "in any repetition. Earlier everyday reports used all tasks for the headline. "
+              "The everyday table shows both rates, including when I regenerate a report from older results. "
               "Attempts passed excludes individual infrastructure outcomes.", "",
               "| Harness | Model | Suite | Arm / mode / effort | Pass^k | Attempts passed | Tool errors by kind | Timeouts | Crashes | Avg time | Avg requests | Avg tokens prompt (cached) / out | Avg native first token (follow-up) | Peak VRAM | Tokens per pass | Seconds per pass |",
               "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
@@ -2639,7 +2657,7 @@ def main() -> int:
                                                "e.g. '{\"thinking\": \"on\"}' (keys profile, calling, thinking, budget)")
             p.add_argument("--effort", choices=("low", "medium", "high"), default="medium")
             p.add_argument("--first-run", action="store_true",
-                           help="Observatory with fresh app settings and installed model tags")
+                           help="Observatory Coding with fresh app defaults and installed model tags")
             p.add_argument("--against-effort", choices=("low", "medium", "high"),
                            help="interleave a second Observatory effort as arm B")
             p.add_argument("--mode", choices=("manual", "accept-edits", "plan", "auto", "bypass"), default="manual")
@@ -2676,7 +2694,7 @@ def main() -> int:
         if harnesses != ["observatory"] or not a.model:
             ap.error("--first-run requires Observatory alone and an explicit --model")
         if a.obs_tools is not None or a.against_effort or a.effort != "medium" or a.mode != "manual":
-            ap.error("--first-run uses fresh app settings and cannot apply Coding overrides")
+            ap.error("--first-run uses Coding with fresh app defaults and cannot apply overrides")
     models = a.model.split(",") if a.model else [next(iter(bench_models))]
     if first_run:
         models = [canonical_model(model) for model in models]
@@ -2709,8 +2727,10 @@ def main() -> int:
         if Observatory.tools is not None and not isinstance(Observatory.tools, dict):
             ap.error("--obs-tools must be a JSON object")
         options["obs_tools"] = Observatory.tools
-        Observatory.effort, Observatory.mode = (None, "chat") if first_run else (a.effort, a.mode)
+        Observatory.effort, Observatory.mode = (None, "developer") if first_run else (a.effort, a.mode)
         options.update(effort=Observatory.effort, mode=Observatory.mode)
+        if first_run:
+            options["arm"] = "first-run"
         tasks = load_tasks(suites, a.coding_set, a.tasks, seed)
         if not tasks or len({t.id for t in tasks}) != len(tasks):
             ap.error("the run requires a nonempty set of unique task IDs")

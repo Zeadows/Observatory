@@ -222,7 +222,7 @@ fn a_task_runs_through_the_real_turn_loop_and_is_reported() {
 }
 
 #[test]
-fn first_run_uses_fresh_chat_settings() {
+fn first_run_uses_fresh_coding_settings() {
     let fake = tool_model(|_, s| {
         stream_lines(
             s,
@@ -231,8 +231,11 @@ fn first_run_uses_fresh_chat_settings() {
     });
     let mut t = task("Say hello", Duration::from_secs(30));
     t.spec.first_run = true;
+    t.spec.effort = crate::dev::effort::Effort::High;
+    t.spec.max_lookups = Some(50);
+    t.spec.tools = Some(json!({"thinking": "on"}));
     let report = run(&t.spec, fake.addr, false).unwrap();
-    assert_eq!(report["mode"], "chat");
+    assert_eq!(report["mode"], "developer");
     assert_eq!(report["answer"], "Hello");
     let bodies = fake.chat_bodies();
     assert_eq!(bodies.len(), 1);
@@ -242,8 +245,17 @@ fn first_run_uses_fresh_chat_settings() {
         .iter()
         .map(|tool| tool["function"]["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["load_skill"]);
+    assert!(names.contains(&"read_file"));
+    assert!(names.contains(&"write_file"));
+    assert!(names.contains(&"load_skill"));
     assert!(bodies[0]["options"].get("num_ctx").is_none());
+    let settings = SettingsStore::open(&AppPaths::under(&t.spec.data_dir).data)
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(settings.max_lookups(), 20);
+    assert!(settings.get(crate::dev::effort::DEFAULT_KEY).is_none());
+    assert!(settings.per_model().is_empty());
 }
 
 #[test]

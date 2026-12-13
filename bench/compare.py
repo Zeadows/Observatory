@@ -120,6 +120,15 @@ def shared_outcomes(results: list[dict], k: int) -> dict[str, bool]:
     return outcomes
 
 
+def arm_type(key: tuple, manifest: dict) -> str:
+    options = manifest["options"]
+    if key[-1] == "first-run" or options.get("first_run"):
+        return "first-run"
+    if key[-1] in ("A", "B") or options.get("against_effort"):
+        return "interleaved"
+    return "standard"
+
+
 def compare_shared(a: list[dict], b: list[dict], ma: dict, mb: dict, seed: int) -> int:
     ka, kb = ma["options"]["repeat"], mb["options"]["repeat"]
     if ka != kb:
@@ -152,6 +161,18 @@ def compare_shared(a: list[dict], b: list[dict], ma: dict, mb: dict, seed: int) 
                 tasks = set(suite_task_ids(ma, suite) or ()) | set(suite_task_ids(mb, suite) or ())
                 tasks.update(r["task"] for r in ar + br)
                 print(f"\n{harness} / {suite}")
+                for name, left, right in (
+                    ("Model digest", ma["models"].get(key_a[1]), mb["models"].get(key_b[1])),
+                    ("Ollama version", ma.get("ollama_version"), mb.get("ollama_version")),
+                    ("Permission policy", ma["options"].get("approvals", "strict"),
+                     mb["options"].get("approvals", "strict")),
+                    ("Arm type", arm_type(key_a, ma), arm_type(key_b, mb)),
+                ):
+                    if left != right:
+                        print(f"  Warning: {name} differs (A {left or 'unknown'}, B {right or 'unknown'}).")
+                blocked = {r["task"] for r in ar + br if infrastructure_outcome(r)}
+                if blocked:
+                    print(f"  Excluded from both sides for infrastructure: {', '.join(sorted(blocked))}")
                 for label, key, manifest, results, outcomes in (
                     ("A", key_a, ma, ar, aa), ("B", key_b, mb, br, bb)
                 ):
@@ -160,10 +181,12 @@ def compare_shared(a: list[dict], b: list[dict], ma: dict, mb: dict, seed: int) 
                     digest = manifest["models"].get(model) or "unknown digest"
                     print(f"  {label} {settings} ({digest})")
                     observed = {r["task"] for r in results}
+                    infrastructure = {r["task"] for r in results if infrastructure_outcome(r)}
                     missing = ", ".join(sorted(tasks - observed)) or "none"
-                    unscored = ", ".join(sorted(observed - outcomes.keys())) or "none"
+                    incomplete = ", ".join(sorted(observed - outcomes.keys() - infrastructure)) or "none"
                     print(f"    Missing from {label}: {missing}")
-                    print(f"    Incomplete or infrastructure on {label}: {unscored}")
+                    print(f"    Incomplete on {label}: {incomplete}")
+                    print(f"    Infrastructure on {label}: {', '.join(sorted(infrastructure)) or 'none'}")
                 common = aa.keys() & bb.keys()
                 if not common:
                     print("  No shared tasks with complete, scored repetitions.")
@@ -174,6 +197,13 @@ def compare_shared(a: list[dict], b: list[dict], ma: dict, mb: dict, seed: int) 
                     print(f"  {label} shared pass^{ka} {reliability_text(rate(sum(passes.values()), len(common)))}")
                 diff = paired_difference(pa, pb, seed)
                 print("  Paired change B minus A " + paired_text(diff))
+                interval_warnings = []
+                if len(common) < 10:
+                    interval_warnings.append(f"only {len(common)} shared tasks (fewer than 10)")
+                if diff["gains"] + diff["losses"] == 0:
+                    interval_warnings.append("all paired differences are zero")
+                if interval_warnings:
+                    print(f"  Warning: Paired bootstrap interval is unreliable ({'; '.join(interval_warnings)}).")
                 for task in pa:
                     print(f"    {task}: {'pass' if pa[task] else 'fail'} -> {'pass' if pb[task] else 'fail'}")
                 compared += 1

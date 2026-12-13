@@ -5,6 +5,7 @@ import json
 import pathlib
 import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -185,8 +186,12 @@ class RunTests(unittest.TestCase):
                     self.assertEqual(specs[0]["model"], model)
                     self.assertNotIn("effort", specs[0])
                     self.assertNotIn("mode", specs[0])
+                    self.assertNotIn("tools", specs[0])
+                    self.assertNotIn("max_lookups", specs[0])
                 manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
                 self.assertEqual(manifest["options"]["approvals"], policy)
+                self.assertEqual(manifest["options"].get("arm"), "first-run" if first_run else None)
+                self.assertEqual(manifest["options"]["mode"], "developer" if first_run else "manual")
                 self.assertEqual(manifest["attempt_contexts"][0]["loaded_context_length"], 4096)
                 self.assertEqual(manifest["ollama_env"], {
                     "OLLAMA_KV_CACHE_TYPE": "q8_0", "OLLAMA_FLASH_ATTENTION": None,
@@ -194,7 +199,8 @@ class RunTests(unittest.TestCase):
                 result, = json.loads((out / "results.json").read_text(encoding="utf-8"))["results"]
                 self.assertEqual(result["approvals"], policy)
                 self.assertEqual(result["loaded_context_length"], 4096)
-                self.assertEqual(result["mode"], "chat" if first_run else "manual")
+                self.assertEqual(result["mode"], "developer" if first_run else "manual")
+                self.assertEqual(result["arm"], "first-run" if first_run else None)
                 self.assertEqual(result["stop_reason"], "partial")
                 self.assertEqual(len(result["answer"]), 4000)
                 self.assertEqual(result["last_model_response"]["content"], last)
@@ -332,14 +338,27 @@ class SharedComparisonTests(unittest.TestCase):
                 dest.mkdir()
                 bench.write_json(dest / "results.json", {"results": results})
                 bench.write_json(dest / "manifest.json",
-                                 {"seed": 5, "ollama_version": "test", "options": {"repeat": 2},
+                                 {"seed": 5, "ollama_version": label,
+                                  "options": {"repeat": 2, "first_run": label == "a",
+                                              "approvals": "owner" if label == "a" else "strict"},
                                   "models": {results[0]["model"]: label}})
                 inputs.append(str(dest))
             with patch("sys.argv", ["compare.py", *inputs, "--shared-tasks"]), contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(compare.main(), 0)
         for snippet in ("A shared pass^2 1/2", "B shared pass^2 2/2", "+50.0 pp", "95% task bootstrap",
-                        "Missing from A: b-only", "Missing from B: a-only", "on B: b-only, blocked, partial"):
+                        "Missing from A: b-only", "Missing from B: a-only", "Incomplete on B: b-only, partial",
+                        "Infrastructure on B: blocked", "Excluded from both sides for infrastructure: blocked",
+                        "Model digest differs", "Ollama version differs", "Permission policy differs",
+                        "Arm type differs", "Paired bootstrap interval is unreliable"):
             self.assertIn(snippet, output.getvalue())
+
+    def test_warns_when_all_differences_are_zero(self):
+        results = [{"harness": "observatory", "model": "m", "suite": "tool", "task": f"t{i}", "passed": True}
+                   for i in range(10)]
+        manifest = {"options": {"repeat": 1}, "models": {"m": "digest"}}
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(compare.compare_shared(results, results, manifest, manifest, 5), 1)
+        self.assertIn("all paired differences are zero", output.getvalue())
 
 
 class EverydayTests(unittest.TestCase):
@@ -406,38 +425,45 @@ class EverydayTests(unittest.TestCase):
             self.assertEqual(pathlib.Path(metadata["workspace_root"]), work.resolve())
             self.assertEqual(manifest.read_bytes(), before)
 
-    def test_missing_dependency_requires_an_external_module(self):
+    def test_missing_dependency_requires_a_task_allowance(self):
         cases = [
-            ("ModuleNotFoundError: No module named 'bench_uncached_package'", True),
-            ("ModuleNotFoundError: No module named 'utils'", False),
-            ("ModuleNotFoundError: No module named 'utils.helpers'", False),
-            ("ModuleNotFoundError: No module named 'email.mime'", False),
-            ("Error: Cannot find module './lib.js'", False),
-            ("Error: Cannot find module './missing.js'", False),
-            ("Error: Cannot find module 'lib.js'", False),
-            ("Error: Cannot find module 'fs/promises'", False),
-            ("Error: Cannot find module 'node:fs'", False),
-            ("Error: Cannot find module 'bench-uncached-package'", True),
-            ("Error [ERR_MODULE_NOT_FOUND]: Cannot find package '@example/missing' imported from /app/main.js", True),
+            (sys.executable, "ModuleNotFoundError: No module named 'pillow'", False),
+            (sys.executable, "ModuleNotFoundError: No module named '_tkinter'", True),
+            (sys.executable, "ModuleNotFoundError: No module named 'utils'", False),
+            (sys.executable, "ModuleNotFoundError: No module named 'email.mime'", False),
+            ("node", "Error: Cannot find module './missing.js'", False),
+            ("node", "Error: Cannot find module 'fs/promises'", False),
+            ("node", "Error: Cannot find module 'bench-uncached-package'", False),
+            ("node", "Error [ERR_MODULE_NOT_FOUND]: Cannot find package '@example/missing' imported from /app/main.js", True),
+            ("cargo", "error: attempting to make an http request, but --offline was specified", False),
         ]
         with tempfile.TemporaryDirectory(dir=bench.HERE) as tmp:
             scratch = pathlib.Path(tmp)
             work = scratch / "repo"
-            (work / "src").mkdir(parents=True)
-            (work / "src" / "utils.py").touch()
-            (work / "lib.js").touch()
+            work.mkdir()
             env = bench.base_env(scratch / "check-home")
-            for diagnostic, expected in cases:
+            for program, diagnostic, expected in cases:
                 with self.subTest(diagnostic=diagnostic):
                     def run(cmd, cwd, env, timeout, log):
-                        if cmd == ["fixture"]:
-                            log.with_suffix(".stderr.txt").write_text(diagnostic, encoding="utf-8")
-                            return 1, []
-                        return bench.run_in_job(cmd, cwd, env, timeout, log)
+                        log.with_suffix(".stderr.txt").write_text(diagnostic, encoding="utf-8")
+                        return 1, []
 
-                    grade = bench.everyday.Grade(work, scratch, run, env)
-                    self.assertFalse(grade.command("ran", "Run fixture", ["fixture"]))
+                    grade = bench.everyday.Grade(work, scratch, run, env,
+                                                 ["python:_tkinter", "node:@example/missing"])
+                    matcher = None if program == "cargo" else bench.everyday.exits_with_error
+                    self.assertFalse(grade.command("ran", "Run fixture", [program], matcher))
                     self.assertEqual(grade.result()[2]["everyday_dependency"], expected)
+
+    def test_definite_failure_takes_precedence_over_infrastructure(self):
+        for group in ("built", "artifact"):
+            with self.subTest(group=group):
+                grade = bench.everyday.Grade(bench.HERE, bench.HERE, None, {})
+                grade.check("built", "Offline dependency", False, infrastructure=True)
+                grade.check(group, "Definite failure", False)
+                passed, _, detail = grade.result()
+                self.assertEqual(detail["everyday_checks"][group]["status"], "fail")
+                self.assertEqual(bench.outcome_of({"passed": passed, "outcome": "infrastructure", **detail}), "fail")
+        self.assertEqual(bench.outcome_of({"outcome": "infrastructure", "timed_out": True}), "fail")
 
     def test_failure_problems_keep_short_details(self):
         grade = bench.everyday.Grade(bench.HERE, bench.HERE, None, {})
@@ -460,10 +486,15 @@ class EverydayTests(unittest.TestCase):
             def missing_package(cmd, cwd, env, timeout, log):
                 self.assertEqual(cmd, ["cargo", "generate-lockfile", "--offline"])
                 self.assertEqual(env["CARGO_NET_OFFLINE"], "true")
-                log.with_suffix(".stderr.txt").write_text("error: no matching package named `immutable-chunkmap` found")
+                log.with_suffix(".stderr.txt").write_text(f"error: no matching package named `{missing}` found")
                 return 101, []
 
             with patch.object(bench, "run_in_job", side_effect=missing_package):
+                missing = "model-added-crate"
+                passed, _, detail = bench.score(task, work, "", scratch)
+                self.assertFalse(passed)
+                self.assertEqual(bench.outcome_of(detail), "fail")
+                missing = "eframe"
                 passed, _, detail = bench.score(task, work, "", scratch)
             self.assertFalse(passed)
             self.assertIsNone(bench.classify_failure({"suite": task.suite, **detail}))
@@ -553,11 +584,28 @@ class EverydayTests(unittest.TestCase):
                 delivered = work / "target" / "release" / exe
                 delivered.parent.mkdir(parents=True)
                 delivered.write_bytes(binary)
+                source = work / "main.rs"
+                source.write_text('fn main() { println!("Hello, world"); }', encoding="utf-8")
+                self.assertFalse(bench.score(task, work, "", scratch)[0])
+                source.write_text(r'''const KEYS: [char; 4] = ['+', '-', '×', '÷'];''', encoding="utf-8")
+                self.assertFalse(bench.score(task, work, "", scratch)[0])
+                (work / "Cargo.toml").write_text('[target."cfg(windows)".dependencies]\n'
+                                                'app_gui = { package = "eframe", version = "0.31.1" }\n',
+                                                encoding="utf-8")
                 passed, _, detail = bench.score(task, work, "", scratch)
                 self.assertTrue(passed)
                 self.assertEqual(detail["everyday_checks"]["built"]["status"], "pass")
                 self.assertEqual(detail["everyday_checks"]["artifact"]["status"], "pass")
-                self.assertEqual(detail["everyday_checks"]["hidden_tests"]["status"], "skipped")
+                self.assertEqual(detail["everyday_checks"]["hidden_tests"]["status"], "pass")
+
+                if bench.winjob.IS_WINDOWS:
+                    (work / "Cargo.toml").write_text("", encoding="utf-8")
+                    binary.extend(bytes(24 + 70 - 4))
+                    binary[148:150] = (70).to_bytes(2, "little")
+                    binary[152:154] = b"\x0b\x02"
+                    binary[220:222] = b"\x02\x00"
+                    delivered.write_bytes(binary)
+                    self.assertTrue(bench.score(task, work, "", scratch)[0])
 
 
     def test_unittest_discovery_without_tests_is_a_failure(self):
@@ -583,11 +631,12 @@ class EverydayTests(unittest.TestCase):
         ]
         row, = bench.summary_rows(results, {})
         self.assertEqual(row["pass_k"]["rate"], 1.0)
+        self.assertEqual(row["all_tasks_pass_k"]["rate"], 0.5)
         self.assertEqual(row["tasks"], 3)
         self.assertEqual(row["infrastructure_tasks"], 1)
         self.assertEqual(row["infrastructure_attempts"], 1)
         report = "\n".join(bench.everyday_lines(results, [row]))
-        for result in ("Pass^2 1/1 (100.0%", "infrastructure", " | 1 | 1 |"):
+        for result in ("Pass^2 1/1 (100.0%", "Pass^2 1/2 (50.0%", "infrastructure", " | 1 | 1 |"):
             self.assertIn(result, report)
         blocked = [r for r in results if r["task"] == "b"]
         row, = bench.summary_rows(blocked, {})

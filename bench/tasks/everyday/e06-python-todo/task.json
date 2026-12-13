@@ -5,6 +5,7 @@
   "timeout_secs": 480,
   "writes": true,
   "check": {
-    "everyday": "todo"
+    "everyday": "todo",
+    "offline_dependencies": ["python:tkinter", "python:_tkinter", "tk"]
   }
 }

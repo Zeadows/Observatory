@@ -71,7 +71,7 @@ pub struct Spec {
     pub out: PathBuf,
     /// After this the reply is stopped, as the Stop button does.
     pub timeout: Duration,
-    /// Start with the app's fresh settings instead of configuring Coding.
+    /// Start Coding with the app's fresh settings.
     pub first_run: bool,
     /// Lookups per reply in the Coding arm; `None` uses the historical bench cap.
     pub max_lookups: Option<u64>,
@@ -213,14 +213,14 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
     // As start-up: the starter skills, so `load_skill` is offered as in the app.
     crate::skills::store::seed_starters(&paths.skills)
         .map_err(|e| format!("starter skills: {e}"))?;
-    if !spec.first_run {
-        // As Settings › Developer mode: the folder through the folder policy, then the mode.
-        let folder = spec.workspace.to_string_lossy().into_owned();
-        crate::dev::service::folder_add(&settings, &json!({ "path": folder }))
-            .map_err(|e| format!("the task folder was refused by the folder policy: {e}"))?;
-        settings
-            .update(|s| {
-                s.set("mode", "developer");
+    // As Settings › Developer mode: the folder through the folder policy, then the mode.
+    let folder = spec.workspace.to_string_lossy().into_owned();
+    crate::dev::service::folder_add(&settings, &json!({ "path": folder }))
+        .map_err(|e| format!("the task folder was refused by the folder policy: {e}"))?;
+    settings
+        .update(|s| {
+            s.set("mode", "developer");
+            if !spec.first_run {
                 s.set(crate::dev::effort::DEFAULT_KEY, spec.effort.id());
                 s.set("maxLookups", spec.max_lookups.unwrap_or(50));
                 if let Some(t) = &spec.tools {
@@ -229,9 +229,10 @@ pub fn run(spec: &Spec, addr: SocketAddr, gpu: bool) -> Result<Value, String> {
                         JsonValue::from(json!({ (crate::settings::service::TOOLS_KEY): t })),
                     );
                 }
-            })
-            .map_err(|e| format!("settings: {e}"))?;
-
+            }
+        })
+        .map_err(|e| format!("settings: {e}"))?;
+    if !spec.first_run {
         crate::permissions::service::set_mode(&service, None, spec.mode.id(), false)?;
     }
     if addr.port() == 11434 || spec.ollama_port.is_some() {
