@@ -7,6 +7,7 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 - In Coding, I correct an unambiguous repeated workspace name in lookup and file change paths
   and show where the tool ran.
+- I measure everyday Coding with 12 plain-English tasks, independent offline grading and per-check results.
 
 **5e batch 2**
 - In Coding, I correct common command formatting mistakes and show the original and corrected

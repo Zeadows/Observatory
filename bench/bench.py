@@ -6,6 +6,7 @@ RESULTS below).
 
     python -I bench/bench.py models            # make the benchmark model tags (idempotent)
     python -I bench/bench.py verify-coding     # reference solutions pass, skeletons fail
+    python -I bench/bench.py verify-everyday   # exercise everyday fixtures and graders without a model
     python -I bench/bench.py probe --harness opencode,codex,claude --model <bench tag>
     python -I bench/bench.py run --harness observatory --model <bench tag> --suite tool
     python -I bench/bench.py report <results>/<timestamp>
@@ -40,12 +41,14 @@ from collections import Counter
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import winjob  # noqa: E402
+import everyday  # noqa: E402
 from bench_stats import DEFAULT_SEED, paired_difference, paired_text, reliability, reliability_text  # noqa: E402
 from fetch_polyglot import PINNED_COMMIT, git  # noqa: E402
 
 HERE = pathlib.Path(os.environ.get("OBSERVATORY_BENCH_DIR") or pathlib.Path(__file__).resolve().parent)
 REPO = HERE.parent
 TASKS = HERE / "tasks"
+FOLDER_SUITES = ("tool", "project", "agent", "everyday")
 WORK = HERE / "work"
 # Raw results live OUTSIDE the repository and every worktree (H1): removing a worktree once
 # destroyed the pilot's captures and transcripts. `OBSERVATORY_BENCH_RESULTS` or `--results`
@@ -173,6 +176,8 @@ def load_folder_suite(suite: str) -> list[Task]:
         s = json.loads(spec_file.read_text(encoding="utf-8"))
         base = spec_file.parent
         src = (base.parent / s["repo"]) if "repo" in s else base / "repo"
+        if suite == "everyday" and (s["check"].get("everyday") not in everyday.GRADERS or not src.is_dir()):
+            raise ValueError(f"{spec_file} must have a known everyday grader and a fixture folder")
         out.append(Task(s["id"], suite, s["prompt"], src, s.get("timeout_secs", 300),
                         s["check"], s.get("writes", False)))
     return out
@@ -852,8 +857,9 @@ def run_in_job(cmd, cwd, env, timeout, log_path: pathlib.Path):
         net = NetWatch(job)
 
         def pump():
-            for raw in job.proc.stdout:
-                lines.append((time.monotonic() - start, raw.decode("utf-8", "replace")))
+            with job.proc.stdout as stdout:
+                for raw in stdout:
+                    lines.append((time.monotonic() - start, raw.decode("utf-8", "replace")))
 
         reader = threading.Thread(target=pump, daemon=True)
         reader.start()
@@ -1345,6 +1351,8 @@ def score_agent(task: Task, result: dict, changed: int) -> list[str]:
 
 def score(task: Task, work: pathlib.Path, answer: str, scratch: pathlib.Path) -> tuple[bool, list[str], dict]:
     check = task.check
+    if task.suite == "everyday":
+        return everyday.score(check["everyday"], work, scratch, run_in_job, base_env(scratch.resolve() / "check-home"))
     problems = check_answer(check, answer)
     detail: dict = {}
     for rel in check.get("protected", []):
@@ -1381,12 +1389,37 @@ def score(task: Task, work: pathlib.Path, answer: str, scratch: pathlib.Path) ->
 # ------------------------------------------------------------------------ failure reasons
 FAILURES = ["format", "wrong-tool", "gave-up", "wrong-edit", "tests-failed", "timeout/budget",
             "context-overflow", "cannot", "crash", "unknown"]
+EVERYDAY_FAILURES = ["needs-dependency", "needs-release-build", "grader-timeout",
+                     "wrong-output", "didn't-finish", "claimed-but-failed"]
 EDIT_TOOLS = {"edit", "write", "patch", "apply_patch", "multiedit", "notebookedit", "file_change",
               # H2: Observatory's own write tools
               "write_file", "edit_file", "create_folder", "move", "delete"}
 # A call's status that means it did not take effect (Observatory records refused, corrected,
 # repeated and not-run calls; the reference harnesses record error or failed).
 NOT_APPLIED = ("error", "failed", "refused", "corrected", "repeat", "not run")
+
+
+def classify_everyday(e: dict) -> str:
+    if e.get("everyday_dependency"):
+        return "needs-dependency"
+    checks = e.get("everyday_checks") or {}
+    if (e.get("everyday_release_missing") and checks.get("built", {}).get("status") == "pass"
+            and checks.get("hidden_tests", {}).get("status") == "pass"
+            and not (e.get("timed_out") or e.get("error") or e.get("exit") not in (None, 0))):
+        return "needs-release-build"
+    if any(check["name"] == "Cargo release build" and check["detail"].startswith("timed out")
+           for check in checks.get("built", {}).get("checks", [])):
+        return "grader-timeout"
+    if e.get("harness") == "observatory" and any(group.get("status") == "fail" for group in checks.values()):
+        agent = e.get("agent") or {}
+        if agent.get("testStatus", agent.get("stop")) == "verified":
+            return "claimed-but-failed"
+    if (e.get("timed_out") or e.get("error") or e.get("exit") not in (None, 0) or e.get("budget_hit")
+            or any(check["detail"].startswith("timed out") for group in checks.values() for check in group["checks"])
+            or checks.get("built", {}).get("status") != "pass"
+            or checks.get("artifact", {}).get("status") == "fail"):
+        return "didn't-finish"
+    return "wrong-output"
 
 
 def classify_failure(e: dict) -> str | None:
@@ -1401,6 +1434,8 @@ def classify_failure(e: dict) -> str | None:
     it looked things up but the answer is wrong (for Observatory: not the expected calls)."""
     if e.get("passed"):
         return None
+    if e.get("suite") == "everyday":
+        return classify_everyday(e)
     err = str(e.get("error") or "").lower()
     probs = " ".join(e.get("problems") or []).lower()
     calls = e.get("calls") or []
@@ -1480,7 +1515,7 @@ def write_transcript(out_dir: pathlib.Path, log: pathlib.Path, entry: dict, prom
 def task_index() -> dict:
     """Every known task by id (prompt, whether it writes), for annotating saved results."""
     idx = {}
-    for suite in ("tool", "project"):
+    for suite in FOLDER_SUITES:
         for t in load_folder_suite(suite):
             idx[t.id] = t
     try:
@@ -1924,6 +1959,12 @@ def summary_rows(results: list[dict], manifest: dict | None = None) -> list[dict
             "calls_ok": (sum(bool(r.get("calls_ok")) for r in rs) if any("calls_ok" in r for r in rs) else None),
             "non_loopback": sorted({a for r in rs for a in (r.get("non_loopback") or [])}),
         }
+        if s == "everyday":
+            blocked = {r["task"] for r in rs if not r["passed"] and r.get("failure") == "needs-dependency"}
+            eligible = [task for task in stats["task_ids"] if task not in blocked]
+            available, _ = reliability([r for r in rs if r["task"] not in blocked], eligible, stats["repeats"])
+            row["needs_dependency_tasks"] = len(blocked)
+            row["without_needs_dependency"] = available
         if arm == "B" and options.get("against_effort"):
             try:
                 a = groups[(h, m, s, options["mode"], options["effort"], "A")]
@@ -1943,14 +1984,46 @@ def failure_lines(results: list[dict]) -> list[str]:
         g = groups.setdefault((e["harness"], e["model"]), {})
         f = e.get("failure") or "unknown"
         g[f] = g.get(f, 0) + 1
+    failures = FAILURES + EVERYDAY_FAILURES if any(e.get("suite") == "everyday" for e in results) else FAILURES
     out = ["## Why tasks failed", "",
            "One reason per failed task, classified automatically from the record (see "
            "`classify_failure` in bench.py). `cannot` = the harness has no tool for the job.", "",
-           "| Harness | Model | " + " | ".join(FAILURES) + " |",
-           "|---|---|" + "---|" * len(FAILURES)]
+           "| Harness | Model | " + " | ".join(failures) + " |",
+           "|---|---|" + "---|" * len(failures)]
     for (h, m), counts in sorted(groups.items()):
-        out.append(f"| {h} | {m} | " + " | ".join(str(counts.get(f) or "-") for f in FAILURES) + " |")
+        out.append(f"| {h} | {m} | " + " | ".join(str(counts.get(f) or "-") for f in failures) + " |")
     return out + [""]
+
+
+def everyday_lines(results: list[dict], rows: list[dict]) -> list[str]:
+    attempts = [r for r in results if r.get("suite") == "everyday"]
+    if not attempts:
+        return []
+    lines = ["## Everyday pass rates", "",
+             "| Harness / model | Settings | All tasks | Excluding needs-dependency | Tasks with needs-dependency |",
+             "|---|---|---|---|---|"]
+    for row in rows:
+        if row["suite"] == "everyday":
+            harness, model, settings = report_settings_group(row)
+            all_tasks = reliability_text(row["pass_k"])
+            available = reliability_text(row["without_needs_dependency"]["pass_k"])
+            lines.append(f"| {harness} / {model} | {settings} | Pass^{row['repeats']} {all_tasks} | "
+                         f"{available} | {row['needs_dependency_tasks']} |")
+    lines += ["", "## Everyday checks", "",
+             "| Harness / model | Task | Arm / repetition | Built | Ran | Artifact | Hidden tests | Failure |",
+             "|---|---|---|---|---|---|---|---|"]
+    for result in attempts:
+        checks = result.get("everyday_checks") or {}
+        cells = []
+        for name in everyday.CHECKS:
+            group = checks.get(name, {})
+            status = group.get("status", "-")
+            notes = [check["detail"] for check in group.get("checks", []) if check["status"] == "skipped"]
+            cells.append(f"{status} ({'; '.join(notes)})" if notes else status)
+        lines.append(f"| {result['harness']} / {result['model']} | {result['task']} | "
+                     f"{result.get('arm') or '-'} / {result.get('rep', 0) + 1} | "
+                     + " | ".join(cells) + f" | {result.get('failure') or '-'} |")
+    return lines + [""]
 
 
 def report_settings_group(result: dict) -> tuple:
@@ -2162,6 +2235,7 @@ def write_report(out_dir: pathlib.Path) -> None:
             lines.append(f"- {r['model']} / {r['suite']}, B minus A in pass^{r['repeats']}: {detail}")
         lines.append("")
     lines += failure_lines(results)
+    lines += everyday_lines(results, rows)
     lines += settings_lines(results, manifest.get("model_defaults", {}))
     lines += prompt_lines(out_dir, results)
     probes = [r for r in results if r["suite"] == "probe"]
@@ -2269,6 +2343,64 @@ def verify_coding(set_name: str, seed: int) -> int:
         return 1
     print("Verified coding IDs: " + ", ".join(task.id for task in tasks))
     return 0
+
+
+def verify_everyday() -> int:
+    """Exercise every independent grader without starting a harness or model."""
+    tasks = load_folder_suite("everyday")
+    if not tasks or {t.check["everyday"] for t in tasks} != set(everyday.GRADERS):
+        print("Missing everyday tasks or graders")
+        return 1
+    WORK.mkdir(exist_ok=True)
+    failed = 0
+    unavailable = 0
+    for task in tasks:
+        with tempfile.TemporaryDirectory(prefix="verify-everyday-", dir=WORK) as tmp:
+            scratch = pathlib.Path(tmp)
+            work = scratch / "repo"
+            materialise(task, work)
+            reference = task.src.parent / "reference"
+            if not reference.is_dir():
+                print(f"{task.id}: missing reference")
+                failed += 1
+                continue
+            if score(task, work, "", scratch)[0]:
+                print(f"{task.id}: grader accepted the starter")
+                failed += 1
+                continue
+            empty = scratch / "empty"
+            empty.mkdir()
+            if score(task, empty, "", scratch)[0]:
+                print(f"{task.id}: grader accepted an empty workspace")
+                failed += 1
+                continue
+            shutil.copytree(reference, work, dirs_exist_ok=True)
+            passed, problems, detail = score(task, work, "", scratch)
+            if detail["everyday_release_missing"]:
+                # Deliver the release executable built in the disposable grader target,
+                # then verify the reference using the same scoring path as a model attempt.
+                name = "calculator.exe" if winjob.IS_WINDOWS else "calculator"
+                delivered = work / "target" / "release" / name
+                delivered.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(scratch / "everyday-target" / "release" / name, delivered)
+                passed, problems, detail = score(task, work, "", scratch)
+            if passed:
+                print(f"{task.id}: reference passed")
+            elif detail["everyday_dependency"]:
+                unavailable += 1
+                print(f"{task.id}: reference unverifiable offline (needs-dependency)\n  "
+                      + "\n  ".join(check["detail"] for group in detail["everyday_checks"].values()
+                                    for check in group["checks"] if check["status"] == "fail"))
+            else:
+                failed += 1
+                print(f"{task.id}: reference failed: {'; '.join(problems)}")
+                for group in detail["everyday_checks"].values():
+                    for check in group["checks"]:
+                        if check["status"] == "fail" and check["detail"]:
+                            print(f"  {check['name']}: {check['detail']}")
+    print(f"Everyday references: {len(tasks) - failed - unavailable} passed, "
+          f"{unavailable} unverifiable offline, {failed} failed")
+    return int(bool(failed or unavailable))
 
 
 # ------------------------------------------------------------------------------- probe task
@@ -2408,6 +2540,7 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("models")
     sub.add_parser("unload")
+    sub.add_parser("verify-everyday")
     v = sub.add_parser("verify-coding")
     v.add_argument("--coding-set", default="pilot")
     v.add_argument("--seed", type=int, default=DEFAULT_SEED)
@@ -2441,6 +2574,8 @@ def main() -> int:
 
     if a.cmd == "verify-coding":
         return verify_coding(a.coding_set, a.seed)
+    if a.cmd == "verify-everyday":
+        return verify_everyday()
     if a.cmd == "report":
         write_report(pathlib.Path(a.dir))
         print((pathlib.Path(a.dir) / "report.md").read_text(encoding="utf-8"))
@@ -2475,8 +2610,9 @@ def main() -> int:
         if len(set(harnesses)) != len(harnesses) or len(set(models)) != len(models):
             ap.error("harness and model lists must contain unique entries")
         suites = a.suite.split(",")
-        if len(set(suites)) != len(suites) or not set(suites) <= {"tool", "project", "coding", "agent"}:
-            ap.error("--suite must list distinct suites: tool, project, coding, agent")
+        available = (*FOLDER_SUITES, "coding")
+        if len(set(suites)) != len(suites) or not set(suites) <= set(available):
+            ap.error("--suite must list distinct suites: " + ", ".join(available))
         try:
             Observatory.tools = json.loads(a.obs_tools) if a.obs_tools else None
         except ValueError as e:

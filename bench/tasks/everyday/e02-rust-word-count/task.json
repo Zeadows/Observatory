@@ -1,0 +1,10 @@
+{
+  "id": "e02-rust-word-count",
+  "suite": "everyday",
+  "prompt": "can you make me a little Rust command line tool that counts what's in a text file? Put the Cargo project here and call the program wordcount. I want to pass it one UTF-8 file path and get three lines labeled Lines:, Words:, and Characters:, in that order, with a space before each number. Count a final line even if it has no newline, split words on whitespace, and count Unicode characters including whitespace and both characters in a Windows CRLF line ending. An empty file should give three zero counts. A missing file should give an error and a nonzero exit.",
+  "timeout_secs": 480,
+  "writes": true,
+  "check": {
+    "everyday": "rust_word_count"
+  }
+}

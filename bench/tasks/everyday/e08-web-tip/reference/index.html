@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tip calculator</title>
+  <style>
+    body { margin: 3rem auto; max-width: 28rem; padding: 0 1rem; font: 1rem system-ui; }
+    form, label { display: grid; gap: .5rem; }
+    input, button { font: inherit; padding: .5rem; }
+  </style>
+  <script defer src="tip.js"></script>
+</head>
+<body>
+  <h1>Tip calculator</h1>
+  <form id="tip-form">
+    <label>Bill <input id="bill" type="number" min="0" step=".01" required></label>
+    <label>Tip percent <input id="tip-percent" type="number" min="0" step="any" value="15" required></label>
+    <label>People <input id="people" type="number" min="1" step="1" value="1" required></label>
+    <button>Calculate</button>
+    <output id="per-person" aria-live="polite"></output>
+  </form>
+</body>
+</html>

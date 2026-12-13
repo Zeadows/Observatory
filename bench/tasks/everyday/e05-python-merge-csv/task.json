@@ -1,0 +1,10 @@
+{
+  "id": "e05-python-merge-csv",
+  "suite": "everyday",
+  "prompt": "I keep getting CSVs with the same columns and want one file out of them. Make merge_csv.py so I can run python merge_csv.py combined.csv first.csv second.csv (or pass more inputs). Write the shared header once and keep every data row in input order, including quoted commas, line breaks inside quoted cells, and blank cells. Read and write UTF-8. A file with just a matching header is fine. If there's a different header, report an error and exit nonzero.",
+  "timeout_secs": 480,
+  "writes": true,
+  "check": {
+    "everyday": "merge_csv"
+  }
+}
