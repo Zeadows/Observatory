@@ -50,7 +50,9 @@ gain (34 of 76 attempts against 37, within noise); running out of steps is still
 
 **Tuning proposal (2026-12-13):** `docs/architecture/2026-12-13-local-ai-tuning.md` ranks the next changes. Top items: always send a working context size in Developer mode (Ollama's default is 4096 on cards under 24 GB), sampling settings per mode, and finding the lever behind High's gain. Benching is paused; the Qwen4 run was stopped at 28 of 76 on purpose.
 
-**In flight (2026-12-13):**
+**Done 2026-12-13:** merged the lookup path fix, the everyday suite (now 13 tasks), bench tooling (first-run arm, shared-task comparison, full option telemetry, fairer grading) and layer-aware Fit with load verification. Ledger rows added. Next GPU step: the first everyday run, `--first-run` vs the tuned 9B, then the one-variable screen in the proposal's "Order of work".
+
+**In flight (2026-12-13, now superseded by the line above):**
 - Experiments run from `private-notes/checklists/harness-experiments-2026-12-13.ps1`. `after-5e2-high` (9B, High effort) is finished, but its timings are skewed by builds that ran at the same time. `after-5e2-qwen4` is partway through. The bench resumes: rerun the script and it skips finished keys. Then compare both against `after-5e2` with `bench/compare.py` and write the report.
 - Two branches are reviewed and waiting to merge after the runs: `t3/lookup-path-correction` (5cbc914) and `t3/everyday-bench-suite` (3d41983, the "everyday tasks" suite). After merging, run the full gate, then do a first everyday run with `--suite everyday --repeat 2`.
 
