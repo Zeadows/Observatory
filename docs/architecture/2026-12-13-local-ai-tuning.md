@@ -69,6 +69,23 @@ as well as the GPU.
    into RAM. Offer it per model with a measured on/off result, not as a default. *Evidence:
    third-party reports; nothing official.*
 
+## Testing gaps to close before acting on the above
+
+- **The bench doesn't test what users get.** Bench models are tagged with a 32k context, but a
+  default install probably runs at 4096 (item 1). Add a "stock" arm: the plain model tag with
+  no settings changed.
+- **The bench doesn't test the goal.** The coding set is Exercism-style puzzles, which are
+  likely in the models' training data and are unlike "build me a calculator app". The everyday
+  suite (`t3/everyday-bench-suite`) exists but hasn't been merged or run.
+- **The Qwen4 subset is biased.** The 10 unfinished tasks are all Rust, where the 9B passes
+  only 4 of 20 attempts against 30 of 56 elsewhere. So 86% overstates Qwen4 on the full set.
+- **Effort bundles changes.** High changes five settings at once, so a gain can't be pinned to
+  one. Change one thing per run.
+- **Few repeats at temperature 1.0.** Two runs per task with an unseeded sampler leaves about
+  ±4 of 76 as noise (batch 2 moved 3 with no real change). Decisions on small gains need 3+
+  repeats or a larger set.
+- **Nothing else should run during a bench.** Builds during the High run skewed its timings.
+
 ## Bench fixes found on the way
 
 - In 10 High attempts the recorder marked every tool call `missing_argument` with empty
