@@ -445,14 +445,16 @@ Stop also ends the reply.
 `shape: { layers, heads, kvHeads, embedding, keyLength, valueLength }` from Ollama's
 `model_info` (`<arch>.block_count`, `.attention.head_count`, `.attention.head_count_kv`,
 `.embedding_length`, `.attention.key_length`, `.attention.value_length`); null when unknown.
-The model picker's fit check uses it for the KV-cache estimate.
+Fit estimates also read `kvHeadsByLayer`, `recurrentLayers`, `slidingWindow`,
+`slidingWindowPattern`, `keyLengthSwa`, and `valueLengthSwa`. These fields are null
+when the details cannot be read from the model metadata.
 
 ### UI rules (added)
 
 - Text size and density are `data-text-size` / `data-density` on `<html>`; `tokens.css` scales
   the type tokens (`--t-scale`) and spacing tokens from them. No inline styles.
 - Find in this chat uses the CSS Custom Highlight API; the messages' DOM is never changed.
-- The fit check reads `telemetry_snapshot`, `models_loaded` and `models_details` only. It never
+- The fit check reads `telemetry_snapshot`, `models_loaded`, `models_details` and `local_ai_status`. It never
   loads a model.
 - The Monitor's "Loaded models" card calls `models_loaded` every 5 s, only while the Monitor is
   shown and the window is visible.
@@ -1170,11 +1172,12 @@ Rust: `app/src-tauri/src/local_ai/` (`supervisor.rs`, `detect.rs`, `names.rs`, `
 | `models_pull_cancel` | — | whether a download was running |
 
 `Status`: `{ state: "off"|"starting"|"on"|"stopping"|"failed"|"not-installed", owner:
-"observatory"|"outside"|null (only while on), version, reason (failed: plain words), note (what
+"observatory"|"outside"|null (only while on), cacheType, version, reason (failed: plain words), note (what
 the last Off did), unloaded }`. Every change is also emitted as the `local-ai` event with the
 same shape, once per change. `owner: "observatory"` only when the process Observatory started is
 still running after Ollama answered (checked again one poll later); if it ended and another
 Ollama answers, `owner: "outside"` with a note, and Off never stops that one.
+`cacheType` reports the cache setting Observatory gave a running server at launch, or null.
 
 The models folder (`setup_check` and the disk checks) is the one Ollama really downloads into:
 `OLLAMA_MODELS` when it is an absolute path, else `<home>\.ollama\models`. Settings › Usage's

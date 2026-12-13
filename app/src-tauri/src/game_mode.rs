@@ -314,6 +314,11 @@ impl GameMode {
         self.inference.read().unwrap_or_else(|err| err.into_inner())
     }
 
+    /// A placement probe needs to resize and unload a runner without racing inference.
+    pub(crate) fn idle_inference(&self) -> Option<std::sync::RwLockWriteGuard<'_, ()>> {
+        self.inference.try_write().ok()
+    }
+
     pub fn wait(&self, cancel: &CancelToken, mut on_pause: impl FnMut(bool)) -> bool {
         if self.status().active() && !cancel.is_cancelled() {
             on_pause(true);

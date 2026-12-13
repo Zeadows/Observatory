@@ -1,12 +1,12 @@
 //! A read-only snapshot for the Models page and the explicitly accepted fit settings.
-use crate::local_ai::supervisor::Supervisor;
+use crate::local_ai::supervisor::{PC_FIT_CACHE_TYPE, Supervisor};
 use observatory_chats::{JsonValue, Settings, SettingsStore, write_atomic};
 use observatory_core::{
     gpu::{GPU_SOURCE, GpuReader, GpuState},
     telemetry::{MEMORY_SOURCE, SnapshotReader},
 };
-use observatory_ollama::ModelSummary;
-use serde::Deserialize;
+use observatory_ollama::{LoadedModel, ModelSummary, OllamaClient};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -61,6 +61,15 @@ impl Fit {
         models: Option<&[ModelSummary]>,
         store: &SettingsStore,
     ) -> Option<Value> {
+        self.snapshot_with_usage(models, store, None)
+    }
+
+    pub(crate) fn snapshot_with_usage(
+        &self,
+        models: Option<&[ModelSummary]>,
+        store: &SettingsStore,
+        loaded: Option<&[LoadedModel]>,
+    ) -> Option<Value> {
         let settings = &store.get().ok()?;
         let local = crate::remote_ollama::Config::read(settings).is_none_or(|c| c.includes_local());
         let status = local.then(|| self.supervisor.status());
@@ -75,28 +84,54 @@ impl Fit {
                 .map(|cpu| cpu.brand().trim().to_owned())
                 .filter(|brand| !brand.is_empty())
         });
-        let (ram, gpu) = self.readings.as_ref().map_or((None, Value::Null), |(sampler, reader)| {
-            let now = Instant::now();
-            let sample = sampler.snapshot();
-            let ram = sample.sampled_at.filter(|at| now.saturating_duration_since(*at) < Duration::from_secs(5))
-                .and(sample.memory_total_bytes);
-            let info = reader.info();
-            let vram = reader.latest(now).and_then(|gpu| gpu.memory_total_bytes).filter(|n| *n > 0);
-            let state = match info.state {
-                _ if vram.is_some() => "ok",
-                GpuState::Unavailable(_) if info.absent => "absent",
-                _ => "unavailable",
-            };
-            (ram, json!({"name": info.name, "count": info.count, "bytes": vram, "state": state, "source": GPU_SOURCE}))
-        });
-        let hardware = json!({"processor": processor, "ramBytes": ram, "gpu": gpu});
+        let (ram, available, gpu) =
+            self.readings
+                .as_ref()
+                .map_or((None, None, Value::Null), |(sampler, reader)| {
+                    let now = Instant::now();
+                    let sample = sampler.snapshot();
+                    let ram = sample
+                        .sampled_at
+                        .filter(|at| now.saturating_duration_since(*at) < Duration::from_secs(5))
+                        .and(sample.memory_total_bytes);
+                    let available = ram
+                        .zip(sample.memory_used_bytes)
+                        .map(|(total, used)| total.saturating_sub(used));
+                    let info = reader.info();
+                    let reading = reader.latest(now);
+                    let vram = reading
+                        .and_then(|gpu| gpu.memory_total_bytes)
+                        .filter(|n| *n > 0);
+                    let used = reading.and_then(|gpu| gpu.memory_used_bytes);
+                    // /api/ps reports VRAM across all cards. Monitor reads only the first card.
+                    let ollama_bytes = loaded.filter(|_| info.count == 1).map(|models| {
+                        models
+                            .iter()
+                            .filter_map(|model| model.size_vram)
+                            .fold(0u64, u64::saturating_add)
+                    });
+                    let state = match info.state {
+                        _ if vram.is_some() => "ok",
+                        GpuState::Unavailable(_) if info.absent => "absent",
+                        _ => "unavailable",
+                    };
+                    (
+                        ram,
+                        available,
+                        json!({"name": info.name, "count": info.count, "bytes": vram,
+                "used": used, "ollamaBytes": ollama_bytes, "state": state, "source": GPU_SOURCE}),
+                    )
+                });
+        let hardware =
+            json!({"processor": processor, "ramBytes": ram, "ramAvailable": available, "gpu": gpu});
         let server = approved_server(store, settings);
-        let running = local && self.supervisor.running_pc_fit();
+        let cache_type = status.as_ref().and_then(|s| s.cache_type);
+        let running = cache_type.is_some();
         // Only what could be read goes in: a missing reading is never compared.
         let reading = with_cache(
             fingerprint(&hardware, version, models),
             server.is_some(),
-            version.map(|_| running),
+            status.as_ref().filter(|s| s.state == "on").map(|_| running),
         );
         let fingerprint = Some(reading.as_str()).filter(|f| valid_fingerprint(f));
         let rows: serde_json::Map<String, Value> = settings.per_model().iter().filter_map(|(name, prefs)| {
@@ -104,6 +139,9 @@ impl Fit {
             Some((name.to_owned(), json!({
                 "context": entry.get("context").and_then(context_value),
                 "gaming": entry.get("gaming").and_then(context_value),
+                "requested": entry.get("requested").and_then(context_value),
+                "requestedGaming": entry.get("requestedGaming").and_then(context_value),
+                "verification": entry.get("verification"),
                 "active": entry.get("context").and_then(context_value).is_some_and(|n| {
                     settings.model_prefs(name).options.get(CONTEXT).and_then(context_value) == Some(n)
                 }),
@@ -121,16 +159,17 @@ impl Fit {
             "version": version, "owner": status.as_ref().and_then(|s| s.owner),
             "serverApplied": server.is_some(), "serverChanged": server_changed,
             "serverUnapproved": server.is_none() && settings.get(PC).and_then(JsonValue::as_str).is_some(),
-            "serverRunning": running, "remoteOnly": !local, "inventory": models.is_some(),
+            "serverRunning": running, "cacheType": cache_type, "remoteOnly": !local, "inventory": models.is_some(),
             "gameEnabled": crate::game_mode::enabled(settings, crate::game_mode::ENABLED),
             "rows": rows, "fingerprint": fingerprint, "changed": changed,
+            "partialFingerprint": reading,
             "changedAtStartup": fingerprint.is_none() && self.changed_at_startup.load(Ordering::Relaxed),
         }))
     }
 }
 
 /// A fingerprint's fields. `None` for text that is not one.
-fn fields(fingerprint: &str) -> Option<BTreeMap<String, String>> {
+pub(super) fn fields(fingerprint: &str) -> Option<BTreeMap<String, String>> {
     (fingerprint.len() <= MAX_FINGERPRINT)
         .then(|| serde_json::from_str(fingerprint).ok())
         .flatten()
@@ -142,7 +181,7 @@ fn text(fields: &BTreeMap<String, String>) -> String {
 
 /// Whether a field both fingerprints could read differs. A saved value that cannot be read
 /// at all differs from anything.
-fn differs(saved: Option<&str>, current: Option<&str>) -> bool {
+pub(super) fn differs(saved: Option<&str>, current: Option<&str>) -> bool {
     let Some((saved, current)) = saved.zip(current) else {
         return false;
     };
@@ -202,7 +241,10 @@ fn with_cache(fingerprint: String, preset: bool, running: Option<bool>) -> Strin
     let mut out = fields(&fingerprint).unwrap_or_default();
     out.insert("preset".into(), if preset { "on" } else { "off" }.into());
     if let Some(running) = running {
-        out.insert("cache".into(), if running { "q8_0" } else { "f16" }.into());
+        out.insert(
+            "cache".into(),
+            if running { PC_FIT_CACHE_TYPE } else { "f16" }.into(),
+        );
     }
     text(&out)
 }
@@ -265,6 +307,94 @@ fn context_value(value: &JsonValue) -> Option<u64> {
     validate_context(n).ok().map(|()| n)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum VerificationStatus {
+    Fits,
+    Spilled,
+    GameMode,
+    Busy,
+    OllamaUnavailable,
+    NoReading,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(super) struct Verification {
+    pub context: u64,
+    pub status: VerificationStatus,
+}
+
+pub(super) fn verify_context(
+    requested: u64,
+    gpu: bool,
+    mut probe: impl FnMut(u64) -> Result<bool, VerificationStatus>,
+) -> Verification {
+    let mut context = requested;
+    let mut spilled = None;
+    for _ in 0..4 {
+        match probe(context) {
+            Ok(true) => {
+                return Verification {
+                    context,
+                    status: VerificationStatus::Fits,
+                };
+            }
+            Ok(false) => spilled = Some(context),
+            Err(status) if spilled.is_none() => {
+                return Verification {
+                    context: requested,
+                    status,
+                };
+            }
+            Err(_) => break,
+        }
+        // Drop by at least 25%, rounded down to 4 Ki tokens. For short contexts use
+        // 512-token steps so the next probe doesn't drop all the way to the minimum.
+        let step = if context >= 8192 { 4096 } else { 512 };
+        let next = (context * 3 / 4 / step * step).max(512);
+        if !gpu || next >= context {
+            break;
+        }
+        context = next;
+    }
+    Verification {
+        context: spilled.unwrap_or(requested),
+        status: VerificationStatus::Spilled,
+    }
+}
+
+pub(super) fn probe_context(
+    load: &OllamaClient,
+    readings: &OllamaClient,
+    name: &str,
+    context: u64,
+) -> Result<bool, VerificationStatus> {
+    let unavailable = |err: observatory_ollama::OllamaError| {
+        if err.kind == observatory_ollama::ErrorKind::NotRunning {
+            VerificationStatus::OllamaUnavailable
+        } else {
+            VerificationStatus::NoReading
+        }
+    };
+    load.probe_model_context(name, context)
+        .map_err(unavailable)?;
+    let model = readings
+        .loaded_models()
+        .map_err(unavailable)?
+        .into_iter()
+        .find(|model| model.name == name && model.context_length == Some(context))
+        .ok_or(VerificationStatus::NoReading)?;
+    let (size, vram) = model
+        .size
+        .filter(|&n| n > 0)
+        .zip(model.size_vram)
+        .ok_or(VerificationStatus::NoReading)?;
+    if vram > size {
+        return Err(VerificationStatus::NoReading);
+    }
+    Ok(vram == size)
+}
+
 pub(crate) fn gaming_context(settings: &Settings, name: &str) -> Option<u64> {
     let prefs = settings.per_model().get(name)?.as_object()?;
     let fit = prefs.get(MODEL)?.as_object()?;
@@ -289,6 +419,8 @@ pub(crate) enum Change {
         context: u64,
         gaming: Option<u64>,
         fingerprint: String,
+        #[serde(default)]
+        gpu: bool,
     },
     ResetModel {
         name: String,
@@ -331,6 +463,14 @@ impl Change {
     }
 
     pub(crate) fn save(self, store: &SettingsStore) -> Result<(), String> {
+        self.save_with_verification(store, None)
+    }
+
+    pub(super) fn save_with_verification(
+        self,
+        store: &SettingsStore,
+        verification: Option<Verification>,
+    ) -> Result<(), String> {
         match &self {
             Self::ApplyServer { fingerprint } => {
                 let approval = json!({"fingerprint": fingerprint}).to_string();
@@ -346,12 +486,12 @@ impl Change {
             _ => {}
         }
         store
-            .update(|settings| self.update(settings))
+            .update(|settings| self.update(settings, verification))
             .map(|_| ())
             .map_err(crate::settings::service::store_error)
     }
 
-    fn update(self, settings: &mut Settings) {
+    fn update(self, settings: &mut Settings, verification: Option<Verification>) {
         match self {
             Self::ApplyServer { fingerprint } => settings.set(PC, fingerprint),
             Self::ApplyModel {
@@ -359,7 +499,12 @@ impl Change {
                 context,
                 gaming,
                 fingerprint,
+                ..
             } => {
+                let requested = context;
+                let requested_gaming = gaming;
+                let context = verification.map_or(context, |check| check.context);
+                let gaming = gaming.filter(|&n| n < context);
                 let mut prefs = settings
                     .per_model()
                     .get(&name)
@@ -384,9 +529,12 @@ impl Change {
                     .unwrap_or(JsonValue::Null);
                 options.insert(CONTEXT, context);
                 prefs.insert("options", options);
-                // `budgetCache` is the cache type the size was estimated with; the fingerprint
-                // holds what the preset and the running server asked for at the time.
-                prefs.insert(MODEL, JsonValue::from(json!({"context": context, "gaming": gaming, "fingerprint": fingerprint, "budgetCache": "f16", "previous": previous.to_serde_json()})));
+                let cache = fields(&fingerprint)
+                    .and_then(|f| f.get("cache").filter(|v| *v == PC_FIT_CACHE_TYPE).cloned())
+                    .unwrap_or_else(|| "f16".into());
+                prefs.insert(MODEL, JsonValue::from(json!({"context": context, "gaming": gaming, "fingerprint": fingerprint, "budgetCache": cache,
+                    "verification": verification, "requested": requested, "requestedGaming": requested_gaming,
+                    "previous": previous.to_serde_json()})));
                 settings.per_model_mut().insert(name, prefs);
             }
             Self::ResetModel { name } => reset_model(settings, &name),
@@ -459,9 +607,81 @@ mod tests {
             context,
             gaming: Some(gaming),
             fingerprint: complete(),
+            gpu: true,
         };
         change.validate().unwrap();
-        change.update(settings);
+        change.update(settings, None);
+    }
+
+    #[test]
+    fn fit_verification_caps_attempts_and_keeps_the_last_measured_context() {
+        let mut tried = Vec::new();
+        let result = verify_context(65_536, true, |n| {
+            tried.push(n);
+            Ok(false)
+        });
+        assert_eq!(tried, [65_536, 49_152, 36_864, 24_576]);
+        assert_eq!(
+            result,
+            Verification {
+                context: 24_576,
+                status: VerificationStatus::Spilled
+            }
+        );
+        let unavailable =
+            verify_context(65_536, true, |_| Err(VerificationStatus::OllamaUnavailable));
+        assert_eq!(
+            unavailable,
+            Verification {
+                context: 65_536,
+                status: VerificationStatus::OllamaUnavailable
+            }
+        );
+        let mut tried = Vec::new();
+        verify_context(65_536, false, |n| {
+            tried.push(n);
+            Ok(false)
+        });
+        assert_eq!(tried, [65_536]);
+    }
+
+    #[test]
+    fn applied_fit_saves_the_verified_context_and_drops_an_invalid_gaming_context() {
+        let mut settings = Settings::clean(&JsonValue::from(json!({
+            "perModel": {NAME: {"options": {"num_ctx": 4096}}}
+        })));
+        Change::ApplyModel {
+            name: NAME.into(),
+            context: 65_536,
+            gaming: Some(32_768),
+            fingerprint: complete(),
+            gpu: true,
+        }
+        .update(
+            &mut settings,
+            Some(Verification {
+                context: 24_576,
+                status: VerificationStatus::Fits,
+            }),
+        );
+        let prefs = settings.per_model().get(NAME).unwrap().to_serde_json();
+        assert_eq!(prefs["options"][CONTEXT], 24_576);
+        assert_eq!(
+            prefs[MODEL]["verification"],
+            json!({"context": 24576, "status": "fits"})
+        );
+        assert_eq!(prefs[MODEL]["requested"], 65_536);
+        assert_eq!(prefs[MODEL]["requestedGaming"], 32_768);
+        assert_eq!(gaming_context(&settings, NAME), None);
+        Change::ResetModel { name: NAME.into() }.update(&mut settings, None);
+        assert_eq!(
+            settings
+                .model_prefs(NAME)
+                .options
+                .get(CONTEXT)
+                .and_then(context_value),
+            Some(4096)
+        );
     }
 
     #[test]
@@ -474,7 +694,7 @@ mod tests {
         assert_eq!(gaming_context(&settings, NAME), Some(1024));
         apply(&mut settings, 16384, 2048);
         assert_eq!(gaming_context(&settings, NAME), Some(2048));
-        Change::ResetModel { name: NAME.into() }.update(&mut settings);
+        Change::ResetModel { name: NAME.into() }.update(&mut settings, None);
         assert_eq!(settings.model_prefs(NAME), before);
         assert_eq!(gaming_context(&settings, NAME), None);
     }
@@ -589,6 +809,27 @@ mod tests {
             Some(&accepted),
             Some(&with_cache(complete(), false, None))
         ));
+    }
+
+    #[test]
+    fn applied_fit_records_the_cache_from_its_fingerprint() {
+        let mut settings = Settings::clean(&JsonValue::from(json!({})));
+        for (running, expected) in [(false, "f16"), (true, PC_FIT_CACHE_TYPE)] {
+            Change::ApplyModel {
+                name: NAME.into(),
+                context: 8192,
+                gaming: None,
+                fingerprint: with_cache(complete(), true, Some(running)),
+                gpu: true,
+            }
+            .update(&mut settings, None);
+            let prefs = settings.per_model().get(NAME).unwrap().as_object().unwrap();
+            let fit = prefs.get(MODEL).unwrap().as_object().unwrap();
+            assert_eq!(
+                fit.get("budgetCache").and_then(JsonValue::as_str),
+                Some(expected)
+            );
+        }
     }
 
     #[test]

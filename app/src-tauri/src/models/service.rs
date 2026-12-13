@@ -1,4 +1,4 @@
-use super::fit::{Change, Fit};
+use super::fit::{self, Change, Fit, Verification, VerificationStatus as Check};
 use crate::chat::service::{check_model_name, graded_thinking};
 use observatory_chats::{SettingsStore, now_iso, write_atomic};
 use observatory_ollama::{
@@ -84,6 +84,13 @@ impl StoreError {
 enum Operation {
     Test(CancelToken),
     Delete,
+    VerifyFit,
+}
+
+#[derive(Default)]
+struct FitReadings {
+    fingerprint: String,
+    limits: BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +162,8 @@ pub struct ModelLibrary {
     // Delete and test use the same slot, so a model cannot be removed during its test. The
     // lock itself is held only to look at or change the slot, never during a request to Ollama.
     operation: Mutex<Option<Operation>>,
+    fit_save: Mutex<()>,
+    fit_readings: Mutex<FitReadings>,
     /// Shared with downloads (local_ai), so a model is never deleted while it downloads.
     claims: Arc<ModelClaims>,
     /// The saved per-model options, so the test uses the owner's context for that model.
@@ -170,6 +179,8 @@ impl ModelLibrary {
             client,
             test_file,
             operation: Mutex::new(None),
+            fit_save: Mutex::new(()),
+            fit_readings: Mutex::default(),
             claims: Arc::default(),
             settings: None,
             replies_running: Box::new(|| false),
@@ -222,40 +233,168 @@ impl ModelLibrary {
         self.fit.as_ref()?.snapshot(models, self.settings.as_ref()?)
     }
 
-    pub(crate) fn save_fit(&self, change: Change) -> Result<(), String> {
+    pub(crate) fn remember_fit_limit(&self, name: &str, max: u64) {
+        let mut readings = self
+            .fit_readings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(limit) = readings.limits.get_mut(name) {
+            *limit = max;
+        }
+    }
+
+    pub(crate) fn save_fit(&self, change: Change) -> Result<Value, String> {
+        const STALE: &str =
+            "The PC readings or installed models changed. Refresh Models before applying.";
+        let _save = self.fit_save.lock().unwrap_or_else(PoisonError::into_inner);
         change.validate()?;
+        let store = self.settings.as_ref().ok_or("Settings are unavailable.")?;
+        let client = self.client.clone().with_timeout(Duration::from_secs(4));
+        let mut verification = None;
         if let Change::ApplyModel { fingerprint, .. } | Change::ApplyServer { fingerprint } =
             &change
         {
-            let settings = self
-                .settings
-                .as_ref()
-                .ok_or("Settings are unavailable.")?
-                .get()
-                .map_err(crate::settings::service::store_error)?;
+            let settings = store.get().map_err(crate::settings::service::store_error)?;
             if crate::remote_ollama::Config::read(&settings).is_some_and(|c| !c.includes_local()) {
                 return Err("This setup uses only the other Ollama computer.".into());
             }
-            let models = self.models().map_err(|e| e.message)?;
-            let snapshot = self.fit_snapshot(Some(&models));
-            if snapshot.as_ref().and_then(|s| s["fingerprint"].as_str()) != Some(fingerprint) {
-                return Err(
-                    "The PC readings or installed models changed. Refresh Models before applying."
-                        .into(),
-                );
-            }
-            if let Change::ApplyModel { name, context, .. } = &change {
-                if !models.iter().any(|m| m.name == *name) {
+            let models = match client.list_models() {
+                Ok(models) => Some(models),
+                Err(e)
+                    if e.kind == ErrorKind::NotRunning
+                        && matches!(change, Change::ApplyModel { .. }) =>
+                {
+                    None
+                }
+                Err(e) => return Err(e.message),
+            };
+            let snapshot = self.fit_snapshot(models.as_deref()).ok_or(STALE)?;
+            if let Change::ApplyModel {
+                name, context, gpu, ..
+            } = &change
+            {
+                if models
+                    .as_ref()
+                    .is_some_and(|models| !models.iter().any(|m| m.name == *name))
+                {
                     return Err("That local model is no longer installed. Refresh the list.".into());
                 }
-                let details = self.client.model_details(name).map_err(|e| e.message)?;
-                if details.max_context.is_none_or(|max| *context > max) {
+                let details = models
+                    .as_ref()
+                    .map(|_| client.model_details(name))
+                    .transpose();
+                let (max, online) = match details {
+                    Ok(Some(details)) => {
+                        if snapshot["fingerprint"] != *fingerprint {
+                            return Err(STALE.into());
+                        }
+                        (details.max_context, true)
+                    }
+                    Err(e) if e.kind != ErrorKind::NotRunning => return Err(e.message),
+                    _ => {
+                        let readings = self
+                            .fit_readings
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        if readings.fingerprint != *fingerprint
+                            || fit::differs(
+                                Some(fingerprint),
+                                snapshot["partialFingerprint"].as_str(),
+                            )
+                        {
+                            return Err(STALE.into());
+                        }
+                        (
+                            readings.limits.get(name).copied().filter(|&max| max > 0),
+                            false,
+                        )
+                    }
+                };
+                if max.is_none_or(|max| *context > max) {
                     return Err("The suggested context exceeds the model's reported limit, or the limit is unavailable.".into());
                 }
+                verification = Some(if online {
+                    self.verify_fit(name, *context, *gpu, &client)
+                } else {
+                    Verification {
+                        context: *context,
+                        status: Check::OllamaUnavailable,
+                    }
+                });
+            } else if snapshot["fingerprint"] != *fingerprint {
+                return Err(STALE.into());
             }
         }
-        let store = self.settings.as_ref().ok_or("Settings are unavailable.")?;
-        change.save(store)
+        if verification.is_some() {
+            change.save_with_verification(store, verification)?;
+        } else {
+            change.save(store)?;
+        }
+        Ok(json!(verification))
+    }
+
+    fn verify_fit(
+        &self,
+        name: &str,
+        context: u64,
+        gpu: bool,
+        readings: &OllamaClient,
+    ) -> Verification {
+        let blocked = || {
+            if self
+                .game
+                .as_ref()
+                .is_some_and(|game| game.status().active())
+            {
+                Some(Check::GameMode)
+            } else if (self.replies_running)() {
+                Some(Check::Busy)
+            } else {
+                None
+            }
+        };
+        let skipped = |status| Verification { context, status };
+        if let Some(reason) = blocked() {
+            return skipped(reason);
+        }
+        let _inference = match &self.game {
+            Some(game) => match game.idle_inference() {
+                Some(guard) => Some(guard),
+                None => return skipped(Check::Busy),
+            },
+            None => None,
+        };
+        {
+            let mut slot = self
+                .operation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if slot.is_some() {
+                return skipped(Check::Busy);
+            }
+            *slot = Some(Operation::VerifyFit);
+        }
+        let load = self.client.clone().with_timeout(Duration::from_secs(45));
+        let mut attempted_load = false;
+        let result = fit::verify_context(context, gpu, |tokens| {
+            if let Some(reason) = blocked() {
+                return Err(reason);
+            }
+            // Clear the previous runner so the next request has to load the smaller window.
+            if attempted_load {
+                readings.unload_model(name).map_err(|_| Check::NoReading)?;
+            }
+            attempted_load = true;
+            fit::probe_context(&load, readings, name, tokens)
+        });
+        if attempted_load && !(self.replies_running)() {
+            let _ = readings.unload_model(name);
+        }
+        *self
+            .operation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        result
     }
 
     /// A test refuses to start while `check` says a chat reply is running.
@@ -395,12 +534,42 @@ impl ModelLibrary {
             })
             .collect();
         rows.extend(other);
+        let snapshot = self
+            .fit
+            .as_ref()
+            .zip(self.settings.as_ref())
+            .and_then(|(fit, store)| {
+                let loaded = self
+                    .client
+                    .clone()
+                    .with_timeout(Duration::from_secs(4))
+                    .loaded_models()
+                    .ok();
+                fit.snapshot_with_usage(Some(&models), store, loaded.as_deref())
+            });
+        if let Some(fingerprint) = snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot["fingerprint"].as_str())
+        {
+            let mut readings = self
+                .fit_readings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let previous = fit::fields(&readings.fingerprint);
+            let current = fit::fields(fingerprint);
+            if previous.as_ref().and_then(|f| f.get("models"))
+                != current.as_ref().and_then(|f| f.get("models"))
+            {
+                readings.limits = models.iter().map(|model| (model.name.clone(), 0)).collect();
+            }
+            readings.fingerprint = fingerprint.to_owned();
+        }
         Ok(json!({
             "reachable": true,
             "models": rows,
             "remoteError": remote_error,
             "testError": tests.err().map(StoreError::message),
-            "fit": self.fit_snapshot(Some(&models)),
+            "fit": snapshot,
         }))
     }
 
@@ -449,6 +618,9 @@ impl ModelLibrary {
                 }
                 Some(Operation::Delete) => {
                     return Err("A model is being deleted. Wait for it to finish.".into());
+                }
+                Some(Operation::VerifyFit) => {
+                    return Err("A fit check is loading a model. Wait for it to finish.".into());
                 }
                 None => *slot = Some(Operation::Delete),
             }
@@ -509,6 +681,9 @@ impl ModelLibrary {
                 }
                 Some(Operation::Delete) => {
                     return Err("A model is being deleted. Test again when it finishes.".into());
+                }
+                Some(Operation::VerifyFit) => {
+                    return Err("A fit check is loading a model. Wait for it to finish.".into());
                 }
                 None => *slot = Some(Operation::Test(cancel.clone())),
             }
@@ -768,6 +943,153 @@ mod tests {
             {"name": NAME, "digest": digest, "size": 42},
             {"name": "remote:cloud", "size": 1}
         ]})
+    }
+
+    #[test]
+    fn fit_probe_steps_down_after_spill_and_unloads_the_runner() {
+        let dir = TempDir::new();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let requests = Arc::clone(&calls);
+        let fake = FakeOllama::start(move |req, socket| {
+            let mut requests = requests.lock().unwrap();
+            match req.path.as_str() {
+                "/api/generate" if req.body["keep_alive"] == 0 => {
+                    requests.push(0);
+                    json_reply(socket, 200, &json!({}));
+                }
+                "/api/generate" => {
+                    assert_eq!(req.body["model"], NAME);
+                    assert_eq!(req.body["stream"], false);
+                    assert_eq!(req.body["options"]["num_predict"], 1);
+                    requests.push(req.body["options"]["num_ctx"].as_u64().unwrap());
+                    json_reply(socket, 200, &json!({"done": true}));
+                }
+                "/api/ps" => {
+                    let context = *requests.last().unwrap();
+                    let vram = if context > 36_864 { 300 } else { 400 };
+                    json_reply(
+                        socket,
+                        200,
+                        &json!({"models": [
+                            {"name":NAME, "size":400, "size_vram":vram, "context_length":context}
+                        ]}),
+                    );
+                }
+                _ => panic!("unexpected fake Ollama path: {}", req.path),
+            }
+        });
+        let library = prepare(&fake, &dir);
+        let result = library.verify_fit(NAME, 65_536, true, &library.client);
+        assert_eq!(
+            result,
+            Verification {
+                context: 36_864,
+                status: Check::Fits
+            }
+        );
+        assert_eq!(*calls.lock().unwrap(), [65_536, 0, 49_152, 0, 36_864, 0]);
+    }
+
+    #[test]
+    fn fit_probe_leaves_the_runner_loaded_when_a_reply_starts() {
+        let dir = TempDir::new();
+        let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reply = Arc::clone(&busy);
+        let fake = FakeOllama::start(move |req, socket| match req.path.as_str() {
+            "/api/generate" if req.body["options"]["num_predict"] == 1 => {
+                reply.store(true, std::sync::atomic::Ordering::SeqCst);
+                json_reply(socket, 200, &json!({"done": true}));
+            }
+            "/api/ps" => json_reply(
+                socket,
+                200,
+                &json!({"models": [
+                    {"name":NAME, "size":400, "size_vram":300, "context_length":16384}
+                ]}),
+            ),
+            _ => panic!("unexpected fake Ollama path: {}", req.path),
+        });
+        let library = prepare(&fake, &dir).with_reply_check(Box::new(move || {
+            busy.load(std::sync::atomic::Ordering::SeqCst)
+        }));
+        assert_eq!(
+            library.verify_fit(NAME, 16_384, true, &library.client),
+            Verification {
+                context: 16_384,
+                status: Check::Spilled
+            }
+        );
+    }
+
+    #[test]
+    fn game_mode_skips_the_fit_probe() {
+        let dir = TempDir::new();
+        let fake = FakeOllama::start(|req, _| panic!("unexpected Ollama request: {}", req.path));
+        let game = Arc::new(crate::game_mode::GameMode::default());
+        game.set_test_status(crate::game_mode::Status::Active);
+        let library = prepare(&fake, &dir).with_game_mode(game);
+        assert_eq!(
+            library.verify_fit(NAME, 16_384, true, &library.client),
+            Verification {
+                context: 16_384,
+                status: Check::GameMode
+            }
+        );
+        assert!(fake.requests.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn apply_with_ollama_off_saves_the_previously_read_estimate() {
+        use crate::local_ai::supervisor::{Launch, Supervisor, Timing};
+        use observatory_ollama::{OllamaError, SelfHostedTransport};
+
+        #[derive(Debug)]
+        struct Offline;
+        impl SelfHostedTransport for Offline {
+            fn send(
+                &self,
+                method: &str,
+                path: &str,
+                _: Option<&[u8]>,
+            ) -> observatory_ollama::Result<Box<dyn Read + Send>> {
+                assert_eq!(method, "GET");
+                assert!(matches!(path, "/api/version" | "/api/tags"));
+                Err(OllamaError::new(ErrorKind::NotRunning, "offline"))
+            }
+        }
+
+        let dir = TempDir::new();
+        let store = Arc::new(SettingsStore::open(&dir.0).unwrap());
+        let client = OllamaClient::with_self_hosted_transport(Offline);
+        let supervisor = Arc::new(Supervisor::new(
+            client.clone(),
+            Launch::Disabled("test"),
+            Timing::default(),
+            Box::new(|_| {}),
+        ));
+        let library = ModelLibrary::new(client, AppPaths::under(&dir.0).model_tests)
+            .with_settings(Arc::clone(&store))
+            .with_fit(Fit::new(None, supervisor));
+        let fingerprint = r#"{"gpu":"g","models":"m","ollama":"1","preset":"off","ram":"1"}"#;
+        *library.fit_readings.lock().unwrap() = FitReadings {
+            fingerprint: fingerprint.to_owned(),
+            limits: [(NAME.into(), 32_768)].into(),
+        };
+        let apply = |context| {
+            library.save_fit(Change::ApplyModel {
+                name: NAME.into(),
+                context,
+                gaming: None,
+                fingerprint: fingerprint.to_owned(),
+                gpu: true,
+            })
+        };
+        assert!(apply(65_536).is_err());
+        assert_eq!(
+            apply(32_768).unwrap(),
+            json!({"context": 32768, "status":"ollamaUnavailable"})
+        );
+        assert_eq!(library.saved_context(NAME), Some(32_768));
     }
 
     #[test]

@@ -41,6 +41,7 @@ import { buildEffortCard } from '../settings/effortcard.js';
 import { buildToolProfileCard } from '../settings/toolprofile.js';
 import { createCatalogRefresh, modelCatalogKey } from '../settings/store.js';
 import { fitEstimate, noEstimateReason, contextFitNote } from '../settings/genfactsfmt.js';
+import { cacheFor } from '../chat/fit.js';
 
 const TAB_KEY = 'settings.tab';
 const TABS = [
@@ -571,11 +572,16 @@ export function startSettings(settings, {
   let gpuNow = null; // the telemetry sample's gpu, or null before the first read
   let ramNow = null; // and its total system memory
   let loadedNow = []; // models_loaded, for the memory a model already holds
+  let cacheType = null;
   async function readVram() {
     try {
-      const sample = await api.telemetry();
+      const [sample, status] = await Promise.all([
+        api.telemetry(),
+        api.localAiStatus().catch(() => null),
+      ]);
       gpuNow = sample?.gpu ?? null;
       ramNow = sample?.memory_total_bytes ?? null;
+      cacheType = status?.cacheType ?? null;
       vramTotal = sample?.gpu?.state === 'running' ? sample.gpu.memory_total_bytes ?? null : null;
     } catch {
       gpuNow = null;
@@ -606,6 +612,7 @@ export function startSettings(settings, {
       ramBytes: ramNow,
       holding: loadedNow.find((l) => l.name === genModel)?.sizeVram ?? 0,
       maxContext: d?.maxContext ?? null,
+      cache: cacheFor(cacheType),
     };
   }
 

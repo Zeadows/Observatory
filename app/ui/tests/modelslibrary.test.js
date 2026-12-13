@@ -11,9 +11,9 @@ test('model fit matches the setup and chat fit check, context allowance included
   // 7.5 GiB on an 8 GiB card no longer "fits": the 4,096-token context and working room count.
   assert.equal(libraryFit(7.5 * GiB, card(8), 16 * GiB).id, 'ram');
   assert.equal(libraryFit(5 * GiB, card(8), 16 * GiB).id, 'gpu');
-  assert.equal(libraryFit(6.5 * GiB, card(8), 16 * GiB).id, 'tight');
+  assert.equal(libraryFit(6 * GiB, card(8), 16 * GiB).id, 'tight');
   assert.equal(libraryFit(22 * GiB, card(8), 16 * GiB).id, 'too-large');
-  assert.equal(libraryFit(3 * GiB, null, 8 * GiB).id, 'ram');
+  assert.equal(libraryFit(2 * GiB, null, 8 * GiB).id, 'ram');
   assert.equal(libraryFit(7 * GiB, null, 8 * GiB).id, 'too-large');
   assert.equal(libraryFit(3 * GiB, null, null).id, 'unknown');
   assert.equal(libraryFit(null, card(8), 16 * GiB).id, 'unknown');

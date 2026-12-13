@@ -10,7 +10,7 @@ const UNAVAILABLE: &str = "The model library is unavailable because the app data
 
 /// The model library, or a plain error when the app started without its data folder (then it
 /// was never set up, and asking Tauri for it directly would fail inside the command).
-fn library<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<ModelLibrary>, String> {
+pub(crate) fn library<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<ModelLibrary>, String> {
     app.try_state::<Arc<ModelLibrary>>()
         .map(|state| Arc::clone(&state))
         .ok_or_else(|| UNAVAILABLE.to_owned())
@@ -23,7 +23,7 @@ pub async fn models_installed(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn models_fit_save(app: AppHandle, change: super::fit::Change) -> Result<(), String> {
+pub async fn models_fit_save(app: AppHandle, change: super::fit::Change) -> Result<Value, String> {
     let library = applog::logged("models_fit_save", library(&app))?;
     off_main(library, "models_fit_save", TASK, move |s| {
         s.save_fit(change)

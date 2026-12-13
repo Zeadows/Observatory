@@ -789,10 +789,105 @@ fn model_details_read_capabilities_context_and_parameters() {
             embedding: Some(2560),
             key_length: Some(256),
             value_length: None,
+            ..Default::default()
         }
     );
     let request = &server.join().unwrap()[0];
     assert!(request.ends_with(r#"{"model":"gemma3:4b"}"#), "{request}");
+}
+
+#[test]
+fn model_details_keep_per_layer_cache_metadata() {
+    let recurrent = |layers| (1..=layers).map(|i| i % 4 != 0).collect::<Vec<_>>();
+    let sliding = (1..=48).map(|i| i % 6 != 0).collect::<Vec<_>>();
+    let kv_heads = sliding
+        .iter()
+        .map(|&slide| if slide { 8 } else { 1 })
+        .collect::<Vec<_>>();
+    let compression: Vec<_> = (0..41)
+        .map(|i| if i % 4 == 3 || i == 40 { 4 } else { 0 })
+        .collect();
+    let fixtures = [
+        json!({
+            "general.architecture": "qwen35",
+            "qwen35.block_count": 32,
+            "qwen35.attention.head_count": 16,
+            "qwen35.attention.head_count_kv": 4,
+            "qwen35.attention.key_length": 256, "qwen35.attention.value_length": 256,
+            "qwen35.full_attention_interval": 4,
+            "qwen35.attention.recurrent_layers": recurrent(32),
+        }),
+        json!({
+            "general.architecture": "qwen4exp",
+            "qwen4exp.block_count": 41,
+            "qwen4exp.attention.head_count_kv": 2,
+            "qwen4exp.attention.key_length": 256, "qwen4exp.attention.value_length": 256,
+            "qwen4exp.full_attention_interval": 4,
+            "qwen4exp.attention.recurrent_layers": recurrent(41),
+            "qwen4exp.attention.compress_ratios": compression,
+        }),
+        json!({
+            "general.architecture": "gemma4",
+            "gemma4.block_count": 48,
+            "gemma4.attention.head_count": 16,
+            "gemma4.attention.head_count_kv": kv_heads,
+            "gemma4.attention.key_length": 512, "gemma4.attention.value_length": 512,
+            "gemma4.attention.key_length_swa": 256, "gemma4.attention.value_length_swa": 256,
+            "gemma4.attention.sliding_window": 1024,
+            "gemma4.attention.sliding_window_pattern": sliding,
+            "gemma4.attention.shared_kv_layers": 0,
+        }),
+    ];
+    let (addr, server) = serve(
+        fixtures
+            .iter()
+            .map(|info| json_reply(200, &json!({"model_info": info})))
+            .collect(),
+    );
+    let client = OllamaClient::new(addr).unwrap();
+    for (name, layers, heads) in [("qwen35", 32, 4), ("qwen4exp", 41, 2)] {
+        let shape = client.model_details(name).unwrap().shape;
+        assert_eq!(shape.recurrent_layers, Some(recurrent(layers)));
+        assert_eq!(shape.kv_heads, Some(heads));
+        assert_eq!(
+            (shape.key_length, shape.value_length),
+            (Some(256), Some(256))
+        );
+    }
+    let gemma = client.model_details("gemma4").unwrap().shape;
+    assert_eq!(gemma.kv_heads, Some(8));
+    assert_eq!(gemma.kv_heads_by_layer, Some(kv_heads));
+    assert_eq!(gemma.sliding_window_pattern, Some(sliding));
+    assert_eq!(gemma.sliding_window, Some(1024));
+    assert_eq!(
+        (gemma.key_length_swa, gemma.value_length_swa),
+        (Some(256), Some(256))
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn model_details_infer_recurrent_layers_from_the_full_attention_interval() {
+    let (addr, server) = serve(vec![json_reply(
+        200,
+        &json!({
+            "model_info": {
+                "general.architecture": "qwen35",
+                "qwen35.block_count": 32,
+                "qwen35.full_attention_interval": 4
+            }
+        }),
+    )]);
+    let shape = OllamaClient::new(addr)
+        .unwrap()
+        .model_details("qwen3.5:9b")
+        .unwrap()
+        .shape;
+    assert_eq!(
+        shape.recurrent_layers,
+        Some([true, true, true, false].repeat(8))
+    );
+    server.join().unwrap();
 }
 
 #[test]

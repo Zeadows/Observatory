@@ -189,12 +189,12 @@ test('the largest context that fits is worked out backwards from the picker’s 
   const perToken = 36 * 8 * 256 * 2; // 144 KiB
   const size = 5 * GIB;
   const bytes = 8 * GIB;
-  const want = Math.floor((bytes - size - WORKING_ALLOWANCE) / perToken / CTX_STEP) * CTX_STEP;
+  const want = Math.floor((bytes - size - WORKING_ALLOWANCE) / (perToken * 1.25) / CTX_STEP) * CTX_STEP;
   assert.equal(contextThatFits({ size, shape: QWEN.shape, bytes }), want);
   assert.equal(want % CTX_STEP, 0);
   assert.equal(contextThatFits({ size, shape: QWEN.shape, bytes, maxContext: 8192 }), 8192, 'never past what the model was trained for');
   assert.equal(contextThatFits({ size: 9 * GIB, shape: QWEN.shape, bytes }), 0, 'the model alone doesn’t fit');
-  assert.equal(contextThatFits({ size, shape: null, bytes }), Math.floor((bytes - size - WORKING_ALLOWANCE) / ROUGH_KV_PER_TOKEN / CTX_STEP) * CTX_STEP,
+  assert.equal(contextThatFits({ size, shape: null, bytes }), Math.floor((bytes - size - WORKING_ALLOWANCE) / (ROUGH_KV_PER_TOKEN * 1.25) / CTX_STEP) * CTX_STEP,
     'no shape: the rough rule');
   assert.equal(contextThatFits({ size: null, shape: QWEN.shape, bytes }), null);
 });
@@ -241,10 +241,10 @@ test('the facts are the Model tab’s, plus the recorded ceiling and the estimat
 
 test('the chosen context: quiet when it fits, a plain warning past the estimate', () => {
   const inputs = { size: 5 * GIB, shape: QWEN.shape, gpu: CARD };
-  const fits = contextFitNote(8192, inputs);
+  const fits = contextFitNote(4096, inputs);
   assert.equal(fits.level, 'fits');
   assert.equal(fits.warn, false);
-  assert.match(fits.text, /^8,192 tokens fits on the graphics card \(estimate: about [\d.]+ GiB needed, 8\.0 GiB free\)\.$/);
+  assert.match(fits.text, /^4,096 tokens fits on the graphics card \(estimate: about [\d.]+ GiB needed, 8\.0 GiB free\)\.$/);
   assert.match(contextFitNote(8192, { ...inputs, holding: GIB }).text, /9\.0 GiB free, counting what this model already holds\)\.$/);
   const est = fitEstimate(inputs);
   const tight = contextFitNote(est.comfortable + 2 * CTX_STEP, inputs);
@@ -263,7 +263,7 @@ test('“How is this estimated?” names the parts in plain words and this model
   const text = estimateExplanation(est, { size: 5 * GIB }).join('\n');
   assert.match(text, /model file, which is loaded whole \(5\.0 GiB here\)/);
   assert.match(text, /about 144 KiB per token, worked out from its layers and attention heads/);
-  assert.match(text, /0\.5 GiB of working room/);
+  assert.match(text, /1\.3 GiB of working room and 25%/);
   assert.match(text, /It is an estimate/);
   assert.match(estimateExplanation({ ...est, rough: true, perToken: ROUGH_KV_PER_TOKEN }).join(' '), /rough 128 KiB per token/);
   assert.match(estimateExplanation(null).join(' '), /or a rough 128 KiB per token/);

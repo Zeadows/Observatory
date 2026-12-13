@@ -5,11 +5,13 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+- I use each model’s attention layers and the memory available on this PC to estimate context
+  sizes. When you apply a size, I check it by loading the model in local Ollama when available
+  and try a smaller size if a model expected to fit on the graphics card uses system memory.
 - I can bench Coding with fresh Observatory defaults and compare shared tasks across models.
   The bench records tool arguments, sent sampling options and loaded context. I see both
   all-tasks and scored everyday pass rates, and shared comparisons flag differing run settings
   and unreliable intervals.
-
 - In Coding, I correct an unambiguous repeated workspace name in lookup and file change paths
   and show where the tool ran.
 - I measure everyday Coding with 13 plain-English tasks and independent offline grading.

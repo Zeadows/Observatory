@@ -80,11 +80,17 @@ pub async fn settings_save_model(
 
 #[tauri::command]
 pub async fn models_details(
+    app: tauri::AppHandle,
     state: State<'_, SettingsState>,
     name: String,
 ) -> Result<Value, String> {
+    let library = crate::models::bridge::library(&app).ok();
     off_main(state.service(), "models_details", TASK, move |s| {
-        s.model_details(&name)
+        let details = s.model_details(&name)?;
+        if let Some((library, max)) = library.as_ref().zip(details["maxContext"].as_u64()) {
+            library.remember_fit_limit(&name, max);
+        }
+        Ok(details)
     })
     .await
 }

@@ -2,7 +2,7 @@
 // which steps it shows, the system check's rows, which curated models fit this PC, and the
 // words for each Local AI state. Pure: runs under `node --test`.
 
-import { fitCheck, gpuMemory, OLLAMA_CONTEXT, ROUGH_KV_PER_TOKEN, WORKING_ALLOWANCE } from '../chat/fit.js';
+import { fitCheck, gpuMemory, OLLAMA_CONTEXT } from '../chat/fit.js';
 import { isLinux } from '../platform.js';
 
 export const STEPS = ['welcome', 'system', 'ollama', 'model', 'find', 'prefs', 'tour', 'done'];
@@ -245,8 +245,7 @@ export function pickTiers(catalog, { gpu, ramBytes }) {
     .sort((a, b) => b.sizeBytes - a.sizeBytes); // stable: equal sizes keep the catalogue order
   const best = fitting[0] ?? null;
   // The memory a model needs at Ollama's default context, as the fit check counts it.
-  const needBytes = (m) => m.sizeBytes + ROUGH_KV_PER_TOKEN * OLLAMA_CONTEXT + WORKING_ALLOWANCE;
-  const roomy = (m) => m !== best && needBytes(m) <= card.total * BALANCED_SHARE;
+  const roomy = (m) => m !== best && need(m)?.need <= card.total * BALANCED_SHARE;
   const balanced = fitting.find((m) => roomy(m) && m.tier !== 'light') ?? fitting.find(roomy) ?? null;
   const top = balanced ?? best;
   const lightCandidate = (m) => m.tier === 'light' && m !== best && m !== balanced && top;

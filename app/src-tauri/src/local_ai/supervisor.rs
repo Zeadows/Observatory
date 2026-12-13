@@ -81,9 +81,10 @@ impl LaunchSpec {
     }
 }
 
+pub(crate) const PC_FIT_CACHE_TYPE: &str = "q8_0";
 const PC_FIT_ENV: [(&str, &str); 4] = [
     ("OLLAMA_FLASH_ATTENTION", "1"),
-    ("OLLAMA_KV_CACHE_TYPE", "q8_0"),
+    ("OLLAMA_KV_CACHE_TYPE", PC_FIT_CACHE_TYPE),
     ("OLLAMA_MAX_LOADED_MODELS", "1"),
     ("OLLAMA_KEEP_ALIVE", "2m"),
 ];
@@ -156,6 +157,9 @@ pub struct Status {
     pub state: &'static str,
     /// While on: `observatory` or `outside`.
     pub owner: Option<&'static str>,
+    /// The cache type Observatory supplied when it started the running server, if set.
+    #[serde(rename = "cacheType")]
+    pub cache_type: Option<&'static str>,
     /// Ollama's version, when it answered.
     pub version: Option<String>,
     /// Why it failed (plain words), when it did.
@@ -367,6 +371,8 @@ impl Supervisor {
             } else {
                 "outside"
             }),
+            cache_type: (inner.phase == Phase::On && inner.tree.is_some() && inner.pc_fit)
+                .then_some(PC_FIT_CACHE_TYPE),
             version: inner.version.clone(),
             reason: inner.reason.clone(),
             note: inner.note.clone(),
@@ -811,11 +817,6 @@ impl Supervisor {
     /// answer). S9: on Linux the models folder depends on it.
     pub fn started_ours(&self) -> bool {
         lock(&self.inner).tree.is_some()
-    }
-
-    pub fn running_pc_fit(&self) -> bool {
-        let inner = lock(&self.inner);
-        inner.phase == Phase::On && inner.tree.is_some() && inner.pc_fit
     }
 
     /// Waits (bounded) until no start or stop is under way. For the tests and the self-test.
