@@ -804,10 +804,14 @@ fn model_details_keep_per_layer_cache_metadata() {
         .iter()
         .map(|&slide| if slide { 8 } else { 1 })
         .collect::<Vec<_>>();
+    let compression: Vec<_> = (0..41)
+        .map(|i| if i % 4 == 3 || i == 40 { 4 } else { 0 })
+        .collect();
     let fixtures = [
         json!({
             "general.architecture": "qwen35",
             "qwen35.block_count": 32,
+            "qwen35.attention.head_count": 16,
             "qwen35.attention.head_count_kv": 4,
             "qwen35.attention.key_length": 256, "qwen35.attention.value_length": 256,
             "qwen35.full_attention_interval": 4,
@@ -820,17 +824,18 @@ fn model_details_keep_per_layer_cache_metadata() {
             "qwen4exp.attention.key_length": 256, "qwen4exp.attention.value_length": 256,
             "qwen4exp.full_attention_interval": 4,
             "qwen4exp.attention.recurrent_layers": recurrent(41),
-            "qwen4exp.attention.compress_ratios": vec![4; 41],
+            "qwen4exp.attention.compress_ratios": compression,
         }),
         json!({
             "general.architecture": "gemma4",
             "gemma4.block_count": 48,
+            "gemma4.attention.head_count": 16,
             "gemma4.attention.head_count_kv": kv_heads,
             "gemma4.attention.key_length": 512, "gemma4.attention.value_length": 512,
             "gemma4.attention.key_length_swa": 256, "gemma4.attention.value_length_swa": 256,
             "gemma4.attention.sliding_window": 1024,
             "gemma4.attention.sliding_window_pattern": sliding,
-            "gemma4.attention.shared_kv_layers": 8,
+            "gemma4.attention.shared_kv_layers": 0,
         }),
     ];
     let (addr, server) = serve(
@@ -857,6 +862,30 @@ fn model_details_keep_per_layer_cache_metadata() {
     assert_eq!(
         (gemma.key_length_swa, gemma.value_length_swa),
         (Some(256), Some(256))
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn model_details_infer_recurrent_layers_from_the_full_attention_interval() {
+    let (addr, server) = serve(vec![json_reply(
+        200,
+        &json!({
+            "model_info": {
+                "general.architecture": "qwen35",
+                "qwen35.block_count": 32,
+                "qwen35.full_attention_interval": 4
+            }
+        }),
+    )]);
+    let shape = OllamaClient::new(addr)
+        .unwrap()
+        .model_details("qwen3.5:9b")
+        .unwrap()
+        .shape;
+    assert_eq!(
+        shape.recurrent_layers,
+        Some([true, true, true, false].repeat(8))
     );
     server.join().unwrap();
 }

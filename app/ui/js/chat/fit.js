@@ -16,7 +16,12 @@ const GIB = 1024 ** 3;
 
 export const ROUGH_KV_PER_TOKEN = 128 * KIB;
 export const MAX_FIT_CONTEXT = 262_144;
-export const WORKING_ALLOWANCE = 0.5 * GIB;
+export const WORKING_ALLOWANCE = 1.25 * GIB;
+// The measured Qwen f16 cache grew at about 33 KiB/token against an estimate of 32 KiB.
+// Gemma still spilled at 32k. Add 25% to the growing full cache for scheduling and compute
+// buffers. Sliding layers have their own allowance for a batch.
+const FULL_CACHE_BUDGET_FACTOR = 1.25;
+const SLIDING_BATCH = 512;
 /** Ollama's own context when nothing sets one. */
 export const OLLAMA_CONTEXT = 4096;
 /** "Fits" leaves at least this share of the free memory spare. */
@@ -28,6 +33,12 @@ const positive = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
 const whole = (n) => Number.isSafeInteger(n) && n > 0;
 const count = (n) => n.toLocaleString('en-GB');
 export const cacheFor = (type) => type === 'q8_0' ? 'q8_0' : 'f16';
+const hasReading = (n) => Number.isFinite(n) && n >= 0;
+const gpuReserve = (total, occupied) => hasReading(occupied)
+  ? WORKING_ALLOWANCE + occupied : Math.max(2.5 * GIB, total * 0.2);
+const systemBudget = (total, available) => Math.max(0,
+  hasReading(available) ? Math.min(available, total) - RAM_ALLOWANCE
+    : Math.min(total / 2, total - RAM_ALLOWANCE));
 
 /**
  * The key and value widths of one attention head, or null when they cannot be known. With
@@ -73,7 +84,7 @@ export function kvCache(shape, cache = 'f16') {
   const sliding = whole(slidingWindow) && layerFlags(slidingWindowPattern, layers) ? slidingWindowPattern : null;
   const layerHeads = Array.isArray(byLayer) && byLayer.length === layers
     && byLayer.every((n, i) => whole(n) || (n === 0 && recurrent?.[i])) ? byLayer : null;
-  const profile = { rate: 0, slidingRate: 0, window: sliding ? slidingWindow : 0,
+  const profile = { rate: 0, slidingRate: 0, window: sliding ? slidingWindow + SLIDING_BATCH : 0,
     layers, fullLayers: 0, slidingLayers: 0, recurrentLayers: 0 };
   if (!recurrent && !sliding && !layerHeads) {
     profile.rate = layers * layerRate(kv, widths, cache);
@@ -106,6 +117,7 @@ export function kvBytesPerToken(shape, cache = 'f16') {
 export const ROUGH_KV = { rate: ROUGH_KV_PER_TOKEN, slidingRate: 0, window: 0 };
 const fixedKvAt = (profile, tokens) => profile.slidingRate * Math.min(tokens, profile.window);
 export const kvBytesAt = (profile, tokens) => profile.rate * tokens + fixedKvAt(profile, tokens);
+export const cacheWithBuffers = (profile) => ({ ...profile, rate: profile.rate * FULL_CACHE_BUDGET_FACTOR });
 
 /** Largest whole context within the KV budget, before the caller rounds to its control step. */
 export function contextWithinBudget(profile, bytes, cap) {
@@ -119,7 +131,7 @@ export function contextWithinBudget(profile, bytes, cap) {
 export function cacheLayers(profile) {
   if (!profile?.layers) return '';
   const lines = [`${count(profile.fullLayers)} of ${count(profile.layers)} layers keep a full cache.`];
-  if (profile.slidingLayers) lines.push(`${count(profile.slidingLayers)} sliding layers keep at most ${count(profile.window)} tokens each.`);
+  if (profile.slidingLayers) lines.push(`I budget up to ${count(profile.window)} tokens for each of the ${count(profile.slidingLayers)} sliding layers, including room for a batch.`);
   if (profile.recurrentLayers) lines.push(`I allow for fixed state from ${count(profile.recurrentLayers)} recurrent layers in the working room.`);
   return lines.join(' ');
 }
@@ -138,16 +150,22 @@ export function contextFor(modelOptions, details) {
  * The graphics card's memory: { total, free, held } in bytes, or null with no card reading.
  * `ram`, the computer's total system memory, is added when it was read.
  */
-export function gpuMemory(gpu, loadedVram = 0, ramBytes = null) {
+export function gpuMemory(gpu, loadedVram = 0, ramBytes = null, ramAvailable = null) {
   if (!gpu || !positive(gpu.memory_total_bytes)) return null;
-  const used = Number.isFinite(gpu.memory_used_bytes) ? gpu.memory_used_bytes : 0;
-  const free = Math.max(0, gpu.memory_total_bytes - used) + (positive(loadedVram) ? loadedVram : 0);
-  return { total: gpu.memory_total_bytes, free: Math.min(free, gpu.memory_total_bytes), held: positive(loadedVram) ? loadedVram : 0, ...(positive(ramBytes) ? { ram: ramBytes } : {}) };
+  const used = hasReading(gpu.memory_used_bytes) ? gpu.memory_used_bytes : null;
+  const total = gpu.memory_total_bytes;
+  const held = positive(loadedVram) ? loadedVram : 0;
+  const free = used === null ? Math.max(0, total - gpuReserve(total, null) + WORKING_ALLOWANCE)
+    : Math.max(0, total - used) + held;
+  return { total, free: Math.min(free, total), held,
+    ...(used === null ? { usageUnknown: true } : {}),
+    ...(positive(ramBytes) ? { ram: ramBytes } : {}), ...(hasReading(ramAvailable) ? { ramAvailable } : {}) };
 }
 
 /** A computer with no graphics card to count: models run from system memory. Null without it. */
-export function cpuMemory(ramBytes) {
-  return positive(ramBytes) ? { total: 0, free: 0, held: 0, ram: ramBytes } : null;
+export function cpuMemory(ramBytes, ramAvailable = null) {
+  return positive(ramBytes) ? { total: 0, free: 0, held: 0, ram: ramBytes,
+    ...(hasReading(ramAvailable) ? { ramAvailable } : {}) } : null;
 }
 
 export const FIT_LABEL = { fits: 'Fits', tight: 'Tight', spill: 'Uses system memory', no: 'Won’t fit', unknown: 'Over the card' };
@@ -163,13 +181,16 @@ export function fitCheck({ size, shape = null, context, memory, cache = 'f16' })
   const profile = kvCache(shape, cache);
   const perToken = profile?.rate ?? null;
   const kv = kvBytesAt(profile ?? ROUGH_KV, context.tokens);
-  const need = size + kv + WORKING_ALLOWANCE;
+  const buffer = kvBytesAt(cacheWithBuffers(profile ?? ROUGH_KV), context.tokens) - kv;
+  const need = size + kv + buffer + WORKING_ALLOWANCE;
   const cpuOnly = memory.total === 0;
   const ram = positive(memory.ram) ? memory.ram : null;
-  const level = need <= memory.free * FIT_SHARE ? 'fits'
+  const ramBudget = ram === null ? 0 : systemBudget(ram, memory.ramAvailable);
+  const free = memory.free;
+  const level = need <= free * FIT_SHARE ? 'fits'
     : need <= memory.total ? 'tight'
       : ram === null ? 'unknown'
-        : need <= memory.total + Math.max(0, ram - RAM_ALLOWANCE) ? 'spill' : 'no';
+        : need <= memory.total + ramBudget ? 'spill' : 'no';
   const ctx = context.tokens.toLocaleString('en-GB');
   const lines = [
     `${FIT_LABEL[level]} (estimate)`,
@@ -180,11 +201,11 @@ export function fitCheck({ size, shape = null, context, memory, cache = 'f16' })
         : `+ context ${ctx} tokens × ${count(Math.round(perToken / KIB))} KiB = ${gib(kv)} (from the model’s shape)`
       : `+ context ${ctx} tokens × 128 KiB = ${gib(kv)} (rough rule: the model’s shape is not known)`,
     ...(profile ? [cacheLayers(profile)] : []),
-    `+ working room ${gib(WORKING_ALLOWANCE)}`,
+    `+ working room ${gib(WORKING_ALLOWANCE)} + ${gib(buffer)} for buffers that grow with context`,
     `= about ${gib(need)} needed`,
     cpuOnly ? 'No graphics card reading, so it is compared with system memory.'
-      : `Graphics card: ${gib(memory.free)} free of ${gib(memory.total)}${memory.held ? ` (counting the ${gib(memory.held)} this model holds now)` : ''}`,
-    ...(ram === null ? [] : [`System memory: ${gib(ram)}, of which ${gib(RAM_ALLOWANCE)} is kept for the system.`]),
+      : `Graphics card: ${gib(free)} ${memory.usageUnknown ? 'estimated free' : 'free'} of ${gib(memory.total)}${memory.held && !memory.usageUnknown ? ` (counting the ${gib(memory.held)} this model holds now)` : ''}`,
+    ...(ram === null ? [] : [`System memory budget: ${gib(ramBudget)} of ${gib(ram)} total.`]),
     `Context: ${context.source}.`,
   ];
   if (level === 'tight') lines.push('It may spill into normal memory and run slower.');
@@ -207,7 +228,7 @@ export function suggestFit(model, detail, snapshot) {
   if (detail.capabilities?.includes('embedding') && !detail.capabilities.includes('completion')) {
     return { reason: 'This is an embedding model. Chat context and effort do not apply.' };
   }
-  const { gpu, ramBytes } = snapshot?.hardware ?? {};
+  const { gpu, ramBytes, ramAvailable } = snapshot?.hardware ?? {};
   if (!whole(gpu?.bytes) || !whole(ramBytes)) return { reason: 'A current graphics-memory and system-memory reading is needed for a fit.' };
   const shape = detail.shape;
   if (!whole(model.sizeBytes) || !whole(detail.maxContext) || !whole(shape?.layers)
@@ -222,19 +243,20 @@ export function suggestFit(model, detail, snapshot) {
   if (!profile || !Number.isSafeInteger(profile.rate) || !Number.isSafeInteger(profile.slidingRate)) {
     return { reason: 'The reported attention dimensions are outside the supported range.' };
   }
-  const gpuBudget = Math.max(0, gpu.bytes - Math.max(WORKING_ALLOWANCE, gpu.bytes * 0.15));
-  const ramBudget = Math.max(0, ramBytes - Math.max(2 * GIB, ramBytes * 0.25));
+  const occupied = hasReading(gpu.used) ? Math.max(0, gpu.used - (gpu.ollamaBytes ?? 0)) : null;
+  const gpuBudget = Math.max(0, gpu.bytes - gpuReserve(gpu.bytes, occupied));
+  const ramBudget = systemBudget(ramBytes, ramAvailable);
   const cap = Math.min(MAX_FIT_CONTEXT, detail.maxContext);
   const size = model.sizeBytes;
   const room = (budget, limit, profile) => {
-    const fit = contextWithinBudget(profile, budget - size, limit);
+    const fit = contextWithinBudget(cacheWithBuffers(profile), budget - size, limit);
     return fit === cap ? cap : 512 * Math.floor(fit / 512);
   };
   const choose = (budget, limit, spillLimit, profile) => {
     const full = room(budget, limit, profile);
     const choice = (context, placement, budget) => ({
       context, placement, budget, rate: profile.rate, fixedBytes: fixedKvAt(profile, context),
-      kv: kvBytesAt(profile, context),
+      kv: kvBytesAt(profile, context), cacheBudget: kvBytesAt(cacheWithBuffers(profile), context),
     });
     if (full >= 512) return choice(full, 'gpu', budget);
     const combined = budget + ramBudget;
@@ -278,7 +300,7 @@ export function modelVerdict({ size, detail = null, context, memory, hardware, c
   const lines = [`${FIT_LABEL[level]} (estimate by Fit to this PC)`];
   if (fit.context) {
     const budget = level === 'spill' ? 'combined graphics and system memory' : 'graphics memory';
-    lines.push(`Model file ${gib(size)} + ${count(fit.context)} tokens of ${fit.cache} context cache ${gib(fit.kv)}, against a ${gib(fit.budget)} ${budget} budget.`);
+    lines.push(`Model file ${gib(size)} + ${count(fit.context)} tokens of ${fit.cache} context cache and buffers ${gib(fit.cacheBudget)}, against a ${gib(fit.budget)} ${budget} budget.`);
     lines.push(cacheLayers(fit.profile));
     if (level === 'spill') lines.push('Part of it runs from system memory, much slower.');
     lines.push(context.tokens === fit.context && !context.assumed

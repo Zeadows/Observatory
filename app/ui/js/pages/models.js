@@ -57,8 +57,9 @@ export function startModels(settings, { localAi, pulls, loadedSource, openGenera
   const actions = el('div', 'models-actions');
   const fitPanel = buildPcFit({
     async save(change) {
-      await api.saveFit(change);
+      const result = await api.saveFit(change);
       await settings.load();
+      return result;
     },
     recheck: refreshInstalled,
     runTest: (name, context) => runTest(cards.get(name), context),

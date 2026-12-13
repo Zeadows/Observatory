@@ -5,8 +5,9 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
-- I size the context using each model’s attention layers, so models like Qwen and Gemma can use
-  longer contexts when memory allows. I also estimate how much context fits when a model uses system memory.
+- I use each model’s attention layers and the memory available on this PC to estimate context
+  sizes. When you apply a size, I check it by loading the model in local Ollama when available
+  and try a smaller size if a model expected to fit on the graphics card uses system memory.
 - In Coding, I correct an unambiguous repeated workspace name in lookup and file change paths
   and show where the tool ran.
 - I measure everyday Coding with 12 plain-English tasks, independent offline grading and per-check results.

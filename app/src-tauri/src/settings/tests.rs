@@ -803,6 +803,7 @@ fn a_manual_context_survives_reapplying_and_resetting_a_fit() {
             context,
             gaming: Some(1024),
             fingerprint: r#"{"gpu":"g","models":"m","ollama":"1","ram":"1"}"#.into(),
+            gpu: true,
         };
         change.validate().unwrap();
         change.save(&store).unwrap();

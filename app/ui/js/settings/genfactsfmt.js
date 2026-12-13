@@ -4,7 +4,7 @@
 // when the chosen context goes past it, and the "How is this estimated?" words.
 // Pure: runs under `node --test`.
 
-import { cacheLayers, contextWithinBudget, kvCache, MAX_FIT_CONTEXT, ROUGH_KV, ROUGH_KV_PER_TOKEN, WORKING_ALLOWANCE, FIT_SHARE, gpuMemory, fitCheck, gib } from '../chat/fit.js';
+import { cacheLayers, cacheWithBuffers, contextWithinBudget, kvCache, MAX_FIT_CONTEXT, ROUGH_KV, ROUGH_KV_PER_TOKEN, WORKING_ALLOWANCE, FIT_SHARE, gpuMemory, fitCheck, gib } from '../chat/fit.js';
 import { aboutRows, formatInt } from './prefs.js';
 
 /** The context control's step: estimates are rounded down to it. */
@@ -28,7 +28,7 @@ export function contextThatFits({ size, shape = null, bytes, maxContext = null, 
   if (room <= 0) return 0;
   const limit = positive(maxContext) ? maxContext
     : profile.rate ? Number.MAX_SAFE_INTEGER : MAX_FIT_CONTEXT;
-  const tokens = contextWithinBudget(profile, room, Math.ceil(limit / CTX_STEP) * CTX_STEP);
+  const tokens = contextWithinBudget(cacheWithBuffers(profile), room, Math.ceil(limit / CTX_STEP) * CTX_STEP);
   return Math.min(limit, Math.floor(tokens / CTX_STEP) * CTX_STEP);
 }
 
@@ -144,7 +144,7 @@ export function estimateExplanation(est, { size = null } = {}) {
     est?.profile?.slidingLayers || est?.profile?.recurrentLayers
       ? `• the context cache. ${cacheLayers(est.profile)}`
       : `• the context: every token the model can see keeps a little memory (the “KV cache”): ${perToken};`,
-    `• about ${gib(WORKING_ALLOWANCE)} of working room.`,
+    `• about ${gib(WORKING_ALLOWANCE)} of working room and 25% of the full attention cache estimate for buffers.`,
     `“With what is free now” leaves a tenth of the free memory spare. Free means the card’s total minus what the system, other apps and other loaded models use at this moment (memory this model already holds counts as free), so it changes. The bigger figure is what the whole card could hold.`,
     'It is an estimate. Ollama’s real use can differ by a few hundred MiB, for example with flash attention or a compressed KV cache. Past what fits, Ollama keeps part of the model in normal memory, and replies get much slower.',
   ];

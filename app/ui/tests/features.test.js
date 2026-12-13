@@ -93,28 +93,28 @@ test('free memory counts what the model already holds', () => {
 test('fits, tight and will not fit, with the arithmetic shown', () => {
   const memory = { total: 10 * GIB, free: 8 * GIB };
   const context = { tokens: 8192, source: 'your setting' };
-  // 4 GiB + 8192 × 128 KiB (1 GiB) + 0.5 GiB = 5.5 GiB <= 0.9 × 8 GiB.
+  // 4 GiB + 1 GiB of cache + 0.25 GiB of buffers + 1.25 GiB of working room.
   const fits = fitCheck({ size: 4 * GIB, shape: LLAMA8B, context, memory });
   assert.equal(fits.level, 'fits');
-  assert.equal(fits.need, 4 * GIB + GIB + WORKING_ALLOWANCE);
+  assert.equal(fits.need, 4 * GIB + 1.25 * GIB + WORKING_ALLOWANCE);
   assert.match(fits.tooltip, /estimate/);
   assert.match(fits.tooltip, /8,192 tokens × 128 KiB = 1\.0 GiB \(from the model’s shape\)/);
-  assert.match(fits.tooltip, /about 5\.5 GiB needed/);
+  assert.match(fits.tooltip, /about 6\.5 GiB needed/);
   assert.match(fits.tooltip, /8\.0 GiB free of 10\.0 GiB/);
-  // 7 GiB + 1 + 0.5 = 8.5: over 0.9 × free, under the total.
+  // 7 GiB + 2.5 GiB: over the free memory, under the total.
   assert.equal(fitCheck({ size: 7 * GIB, shape: LLAMA8B, context, memory }).level, 'tight');
-  // Over the card but within card + system memory (less 2 GiB for the system): it runs, slower.
+  // Over the card but within the combined graphics and system memory budget.
   const withRam = { ...memory, ram: 16 * GIB };
   const spill = fitCheck({ size: 12 * GIB, shape: LLAMA8B, context, memory: withRam });
   assert.equal(spill.level, 'spill');
   assert.equal(spill.label, 'Uses system memory');
   assert.match(spill.tooltip, /Part of it runs from system memory/);
-  assert.match(spill.tooltip, /System memory: 16\.0 GiB, of which 2\.0 GiB is kept for the system/);
-  // 23 + 1 + 0.5 = 24.5: over 10 + (16 − 2) = 24.
-  const no = fitCheck({ size: 23 * GIB, shape: LLAMA8B, context, memory: withRam });
+  assert.match(spill.tooltip, /System memory budget: 8\.0 GiB of 16\.0 GiB total/);
+  // 16 GiB + 2.5 GiB is over the 18 GiB combined budget.
+  const no = fitCheck({ size: 16 * GIB, shape: LLAMA8B, context, memory: withRam });
   assert.equal(no.level, 'no');
   assert.equal(no.label, 'Won’t fit');
-  assert.equal(fitCheck({ size: 22 * GIB, shape: LLAMA8B, context, memory: withRam }).level, 'spill');
+  assert.equal(fitCheck({ size: 15 * GIB, shape: LLAMA8B, context, memory: withRam }).level, 'spill');
   // System memory not read: neither "it spills" nor "it won't fit" can be said.
   const unread = fitCheck({ size: 12 * GIB, shape: LLAMA8B, context, memory });
   assert.equal(unread.level, 'unknown');
@@ -123,9 +123,9 @@ test('fits, tight and will not fit, with the arithmetic shown', () => {
 
 test('with no graphics card, system memory alone decides', () => {
   const context = { tokens: 4096, source: 'x' };
-  assert.equal(fitCheck({ size: 3 * GIB, context, memory: cpuMemory(8 * GIB) }).level, 'spill');
+  assert.equal(fitCheck({ size: 2 * GIB, context, memory: cpuMemory(8 * GIB) }).level, 'spill');
   assert.equal(fitCheck({ size: 7 * GIB, context, memory: cpuMemory(8 * GIB) }).level, 'no');
-  assert.match(fitCheck({ size: 3 * GIB, context, memory: cpuMemory(8 * GIB) }).tooltip, /No graphics card reading/);
+  assert.match(fitCheck({ size: 2 * GIB, context, memory: cpuMemory(8 * GIB) }).tooltip, /No graphics card reading/);
   assert.equal(cpuMemory(null), null);
 });
 

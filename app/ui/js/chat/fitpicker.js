@@ -20,6 +20,7 @@ const remote = (name) => name.startsWith('@remote:');
 export function startFitCheck({ invoke, api, details, onChange }) {
   let gpu = null;
   let ram = null;
+  let ramAvailable = null;
   let loaded = [];
   let cacheType = null;
   let lastAt = -Infinity;
@@ -37,6 +38,8 @@ export function startFitCheck({ invoke, api, details, onChange }) {
       ]);
       gpu = snap?.gpu ?? null;
       ram = snap?.memory_total_bytes ?? null;
+      ramAvailable = ram !== null && Number.isFinite(snap?.memory_used_bytes)
+        ? Math.max(0, ram - snap.memory_used_bytes) : null;
       cacheType = status?.cacheType ?? null;
       if (gpu?.state === 'running') {
         try {
@@ -48,6 +51,7 @@ export function startFitCheck({ invoke, api, details, onChange }) {
     } catch {
       gpu = null;
       ram = null;
+      ramAvailable = null;
     } finally {
       reading = false;
     }
@@ -86,8 +90,10 @@ export function startFitCheck({ invoke, api, details, onChange }) {
     const d = details.get(info.name) ?? null;
     const holding = loaded.find((l) => l.name === info.name)?.sizeVram ?? 0;
     // As in Discover: with no graphics card reading, system memory alone.
-    const memory = gpu?.state === 'running' ? gpuMemory(gpu, holding, ram)
-      : gpu?.state === 'unavailable' ? cpuMemory(ram) : null;
+    const memory = gpu?.state === 'running' ? gpuMemory(gpu, holding, ram, ramAvailable)
+      : gpu?.state === 'unavailable' ? cpuMemory(ram, ramAvailable) : null;
+    const ollamaBytes = gpu?.count === 1
+      ? loaded.reduce((sum, model) => sum + (model.sizeVram ?? 0), 0) : 0;
     // The rule it follows, with Fit to this PC, is modelVerdict's (chat/fit.js).
     return modelVerdict({
       size: info.size_bytes,
@@ -95,7 +101,8 @@ export function startFitCheck({ invoke, api, details, onChange }) {
       cacheType,
       context: contextFor(optionsFor(settings, info.name), d),
       memory,
-      hardware: { gpu: { bytes: gpu?.state === 'running' ? gpu.memory_total_bytes : null }, ramBytes: ram },
+      hardware: { gpu: { bytes: gpu?.state === 'running' ? gpu.memory_total_bytes : null,
+        used: gpu?.memory_used_bytes, ollamaBytes }, ramBytes: ram, ramAvailable },
     });
   }
 

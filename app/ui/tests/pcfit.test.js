@@ -13,9 +13,9 @@ const snapshot = { hardware: { gpu: { bytes: 8 * GiB, count: 1 }, ramBytes: 16 *
 test('PC fit uses metadata, cache block sizes, model limit, and a smaller gaming window', () => {
   const f16 = suggestFit(model, detail, snapshot);
   assert.equal(f16.rate, 131072);
-  assert.equal(f16.context, 14336);
+  assert.equal(f16.context, 3072);
   assert.equal(f16.placement, 'gpu');
-  assert.equal(f16.gaming.context, 2048);
+  assert.equal(f16.gaming.context, 1536);
   assert.equal(f16.gaming.placement, 'ram');
   assert.equal(f16.q8.rate, 69632);
   assert.ok(f16.q8.context > f16.context);
@@ -30,7 +30,7 @@ test('PC fit uses metadata, cache block sizes, model limit, and a smaller gaming
   assert.equal(limited.gaming, null);
 });
 
-const tenGiB = { hardware: { gpu: { bytes: 10 * GiB }, ramBytes: 48 * GiB } };
+const tenGiB = { hardware: { gpu: { bytes: 10 * GiB, used: 1.1 * GiB }, ramBytes: 48 * GiB } };
 const largeContext = 262_144;
 const qwenShape = (layers, kvHeads) => ({
   layers, kvHeads, keyLength: 256, valueLength: 256,
@@ -39,54 +39,69 @@ const qwenShape = (layers, kvHeads) => ({
 
 test('Qwen3.5 9B counts only its eight full attention layers and reaches 32k', () => {
   const size = 6.6e9;
-  const shape = qwenShape(32, 4);
+  const shape = { ...qwenShape(32, 4), heads: 16 };
   const detail = { maxContext: largeContext, shape };
   const fit = suggestFit({ sizeBytes: size }, detail, tenGiB);
   assert.equal(fit.placement, 'gpu');
   assert.equal(fit.rate, 8 * 4 * 512 * 2);
   assert.ok(fit.context >= 32_768, `suggested ${fit.context}`);
+  assert.ok(fit.context <= 65_536, `suggested ${fit.context}`);
   const verdict = modelVerdict({ size, detail, hardware: tenGiB.hardware, context: contextFor(null, detail) });
   assert.match(verdict.tooltip, /8 of 32 layers keep a full cache/);
   assert.match(verdict.tooltip, /24 recurrent layers/);
 });
 
 test('Qwen4 MoE spill uses the combined budget and budgets compressed layers at full cost', () => {
-  const shape = { ...qwenShape(41, 2), compressRatios: Array(41).fill(4) };
+  const shape = { ...qwenShape(41, 2), compressRatios: Array.from({ length: 41 }, (_, i) => i % 4 === 3 || i === 40 ? 4 : 0) };
   const detail = { maxContext: largeContext, shape };
   const fit = suggestFit({ sizeBytes: 24e9 }, detail, tenGiB);
   assert.equal(fit.placement, 'ram');
   assert.equal(fit.rate, 10 * 2 * 512 * 2);
   assert.equal(fit.context, 65_536);
-  assert.ok(fit.size + fit.kv <= fit.budget);
-  const scarce = { hardware: { ...tenGiB.hardware, ramBytes: 24 * GiB } };
+  assert.ok(fit.size + fit.cacheBudget <= fit.budget);
+  const scarce = { hardware: { ...tenGiB.hardware, ramAvailable: 20.5 * GiB } };
   const constrained = suggestFit({ sizeBytes: 27.5e9 }, detail, scarce);
   assert.equal(constrained.placement, 'ram');
   assert.ok(constrained.context > 4_096 && constrained.context < 65_536);
-  assert.ok(constrained.size + constrained.kv <= constrained.budget);
+  assert.ok(constrained.size + constrained.cacheBudget <= constrained.budget);
 });
 
 test('Gemma 4 12B uses per-layer heads and caps the sliding cache even below the full window', () => {
   const slidingWindowPattern = Array.from({ length: 48 }, (_, i) => (i + 1) % 6 !== 0);
   const shape = {
-    layers: 48, kvHeads: slidingWindowPattern.map((sliding) => sliding ? 8 : 1),
+    layers: 48, heads: 16, kvHeads: 8, kvHeadsByLayer: slidingWindowPattern.map((sliding) => sliding ? 8 : 1),
     keyLength: 512, valueLength: 512, keyLengthSwa: 256, valueLengthSwa: 256,
-    slidingWindow: 1024, slidingWindowPattern, sharedKvLayers: 8,
+    slidingWindow: 1024, slidingWindowPattern, sharedKvLayers: 0,
   };
   const profile = kvCache(shape);
   const slidingRate = 40 * 8 * 512 * 2;
   assert.equal(profile.rate, 8 * 1024 * 2);
   assert.equal(kvBytesAt(profile, 512), (profile.rate + slidingRate) * 512);
-  assert.equal(kvBytesAt(profile, 32_768), profile.rate * 32_768 + slidingRate * 1024);
-  assert.equal(kvCache({ ...shape, kvHeads: 8, kvHeadsByLayer: shape.kvHeads }).rate, profile.rate);
+  assert.equal(kvBytesAt(profile, 32_768), profile.rate * 32_768 + slidingRate * 1536);
+  assert.equal(kvCache({ ...shape, kvHeads: shape.kvHeadsByLayer, kvHeadsByLayer: null }).rate, profile.rate);
   const size = 7.6e9;
   const fit = suggestFit({ sizeBytes: size }, { maxContext: largeContext, shape }, tenGiB);
   assert.equal(fit.placement, 'gpu');
-  assert.ok(fit.context >= 16_384, `suggested ${fit.context}`);
-  assert.equal(fit.fixedBytes, slidingRate * 1024);
+  assert.ok(fit.context >= 4096 && fit.context <= 24_576, `suggested ${fit.context}`);
+  assert.equal(fit.fixedBytes, slidingRate * Math.min(fit.context, 1536));
   const check = fitCheck({ size, shape, memory: { total: 10 * GiB, free: 10 * GiB }, context: { tokens: fit.context } });
   assert.equal(check.kv, fit.kv);
-  assert.match(check.tooltip, /40 sliding layers keep at most 1,024 tokens/);
+  assert.match(check.tooltip, /1,536 tokens for each of the 40 sliding layers/);
   assert.equal(contextThatFits({ size, shape, bytes: check.need, maxContext: largeContext }), fit.context);
+});
+
+test('memory budgets distinguish live use, an existing Ollama load, and missing readings', () => {
+  const hardware = tenGiB.hardware;
+  const measured = suggestFit(model, detail, tenGiB);
+  const loaded = suggestFit(model, detail, { hardware: {
+    ...hardware, gpu: { ...hardware.gpu, used: 6.1 * GiB, ollamaBytes: 5 * GiB },
+  } });
+  assert.equal(loaded.context, measured.context);
+  const unknown = suggestFit(model, detail, { hardware: { ...hardware, gpu: { bytes: 10 * GiB } } });
+  assert.equal(unknown.budget, 7.5 * GiB);
+  const pinnedRam = suggestFit({ sizeBytes: 9 * GiB }, detail, { hardware: { ...hardware, ramAvailable: 0 } });
+  assert.equal(pinnedRam.level, 'no');
+  assert.equal(suggestFit({ sizeBytes: 9 * GiB }, detail, tenGiB).placement, 'ram');
 });
 
 test('unknown layouts keep the previous dense estimate and reject incomplete layer arrays', () => {
@@ -242,6 +257,57 @@ test('apply all says what was already saved when a later one fails', async (t) =
   await new Promise((done) => setImmediate(done));
   assert.equal(sent.length, 2);
   assert.match(words(panel.node), /Nothing was saved for this model.*1 context size had already been saved\./s);
+});
+
+test('only Apply checks by loading, and the verified context is shown after a refresh', async (t) => {
+  globalThis.document = { createElement: fakeNode, activeElement: null };
+  t.after(() => { delete globalThis.document; });
+  const name = 'sample:7b';
+  const cards = [{ model: { ...model, name }, detail }];
+  const fit = suggestFit(model, detail, ready);
+  const sent = [];
+  const tested = [];
+  let view = ready;
+  const panel = buildPcFit({
+    save: async (request) => {
+      sent.push(request);
+      const verification = { status: 'fits', context: 2048 };
+      view = { ...ready, rows: { [name]: {
+        active: true, requested: request.context, requestedGaming: request.gaming,
+        context: verification.context, verification,
+      } } };
+      return verification;
+    },
+    recheck: async () => panel.update({ snapshot: view, cards }),
+    runTest: (modelName, context) => tested.push([modelName, context]),
+  });
+  panel.update({ snapshot: view, cards });
+  assert.deepEqual(sent, []);
+  await action(panel, `apply-${name}`).listeners.click();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].gpu, true);
+  assert.equal(sent[0].context, fit.context);
+  assert.match(words(panel.node), /I checked by loading\. It fits on the graphics card at 2,048 tokens\./);
+  assert.equal(action(panel, `apply-${name}`).disabled, true);
+  assert.equal(action(panel, `test-${name}`).disabled, false);
+  action(panel, `test-${name}`).listeners.click();
+  assert.deepEqual(tested, [[name, 2048]]);
+});
+
+test('an estimate saved during Game mode shows why and can be checked again', (t) => {
+  globalThis.document = { createElement: fakeNode, activeElement: null };
+  t.after(() => { delete globalThis.document; });
+  const panel = buildPcFit({});
+  const name = 'sample:7b';
+  const fit = suggestFit(model, detail, ready);
+  const snapshot = { ...ready, rows: { [name]: {
+    active: true, context: fit.context, gaming: fit.gaming.context,
+    verification: { status: 'gameMode', context: fit.context },
+  } } };
+  panel.update({ snapshot, cards: [{ model: { ...model, name }, detail }] });
+  assert.match(words(panel.node), /I saved an unverified estimate.*Game mode is active\./);
+  assert.equal(action(panel, `apply-${name}`).textContent, 'Check again');
+  assert.equal(action(panel, `apply-${name}`).disabled, false);
 });
 
 test('a model with nothing to apply shows its reason and no applied state', (t) => {

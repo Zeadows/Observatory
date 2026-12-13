@@ -1125,7 +1125,9 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     else if (change.action === 'applyModel') {
       const previous = fitState.rows[change.name]?.previous ?? settings.perModel[change.name]?.options?.num_ctx ?? null;
       context(change.name, change.context);
-      fitState.rows[change.name] = { context: change.context, gaming: change.gaming, previous, active: true, changed: false };
+      const verification = { context: change.context, status: 'noReading' };
+      fitState.rows[change.name] = { context: change.context, gaming: change.gaming, previous, active: true, changed: false, verification };
+      return verification;
     } else if (change.action === 'resetModel') reset(change.name);
     else if (change.action === 'resetPanel') {
       fitState.serverApplied = false;

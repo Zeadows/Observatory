@@ -11,7 +11,7 @@ function fitLine(fit, choice) {
   const placement = choice.placement === 'gpu' ? 'fits on the measured GPU'
     : 'may use system memory, which makes replies slower';
   const budget = choice.placement === 'gpu' ? 'graphics memory' : 'combined graphics and system memory';
-  return `${tokens(choice.context)} ${placement} with a ${gib(choice.budget)} ${budget} budget. I count ${gib(fit.size)} for the model file and ${gib(choice.kv)} for the context cache.`;
+  return `${tokens(choice.context)} ${placement} with a ${gib(choice.budget)} ${budget} budget. I count ${gib(fit.size)} for the model file and ${gib(choice.cacheBudget)} for the context cache and its buffers.`;
 }
 
 function effortNote(detail, context) {
@@ -108,8 +108,29 @@ function summaryChips({ hardware, version } = {}) {
 
 /** Whether the accepted fit for this model is the one suggested now. */
 function isCurrent(accepted, fit) {
-  return Boolean(accepted?.active && !accepted.changed && accepted.context === fit.context
-    && (accepted.gaming ?? null) === (fit.gaming?.context ?? null));
+  if (!accepted?.active || accepted.changed) return false;
+  const gaming = accepted.requested ? accepted.requestedGaming : accepted.gaming;
+  if ((gaming ?? null) !== (fit.gaming?.context ?? null)) return false;
+  if (accepted.verification?.status === 'fits' && accepted.context <= fit.context
+    && fit.placement === 'gpu') return true;
+  return (accepted.requested ?? accepted.context) === fit.context;
+}
+
+function verificationText(check) {
+  if (check?.status === 'fits') return `I checked by loading. It fits on the graphics card at ${tokens(check.context)}.`;
+  if (check?.status === 'spilled') return `I checked by loading. Ollama used system memory at ${tokens(check.context)}.`;
+  const explanation = {
+    gameMode: 'Game mode is active.',
+    busy: 'Ollama is busy with Observatory work.',
+    ollamaUnavailable: 'Local Ollama is unavailable.',
+    noReading: 'I could not read placement at the requested context from Ollama.',
+  }[check?.status];
+  return explanation ? `I saved an unverified estimate of ${tokens(check.context)}. ${explanation}` : '';
+}
+
+function modelChange(name, fit, fingerprint) {
+  return { action: 'applyModel', name, context: fit.context, gaming: fit.gaming?.context ?? null,
+    gpu: fit.placement === 'gpu', fingerprint };
 }
 
 const acceptedFor = (snapshot, name) => (Object.hasOwn(snapshot.rows ?? {}, name) ? snapshot.rows[name] : null);
@@ -146,12 +167,12 @@ export function buildPcFit({ save, recheck, runTest, cancelTest }) {
 
   async function change(request, message) {
     busy = true;
-    status.textContent = 'Saving…';
+    status.textContent = request.action === 'applyModel' ? 'Checking the context with Ollama…' : 'Saving…';
     render();
     try {
-      await save(request);
+      const result = await save(request);
       await recheck();
-      status.textContent = message;
+      status.textContent = verificationText(result) || message;
     } catch (error) {
       status.textContent = errorText(error);
     } finally {
@@ -178,6 +199,8 @@ export function buildPcFit({ save, recheck, runTest, cancelTest }) {
     status.textContent = 'Saving…';
     render();
     let saved = 0;
+    let verified = 0;
+    let unverified = 0;
     try {
       if (todo.server) {
         await save({ action: 'applyServer', fingerprint: state.snapshot.fingerprint });
@@ -185,12 +208,15 @@ export function buildPcFit({ save, recheck, runTest, cancelTest }) {
         await recheck();
       }
       for (const { name, fit } of pendingNow().models) {
-        await save({ action: 'applyModel', name, context: fit.context, gaming: fit.gaming?.context ?? null, fingerprint: state.snapshot.fingerprint });
+        status.textContent = `Checking ${name} with Ollama…`;
+        const result = await save(modelChange(name, fit, state.snapshot.fingerprint));
+        if (result?.status === 'fits' || result?.status === 'spilled') verified += 1;
+        else if (result) unverified += 1;
         saved += 1;
       }
       await recheck();
       status.textContent = `Applied ${[todo.server ? 'the server preset (from the next Observatory-managed start)' : '', saved ? counted(saved, 'context size') : '']
-        .filter(Boolean).join(' and ')}.`;
+        .filter(Boolean).join(' and ')}.${verified ? ` I checked ${verified} by loading.` : ''}${unverified ? ` I saved ${unverified} as unverified estimates.` : ''}`;
     } catch (error) {
       status.textContent = `${errorText(error)}${saved ? ` ${counted(saved, 'context size')} had already been saved.` : ''}`;
     } finally {
@@ -246,7 +272,7 @@ export function buildPcFit({ save, recheck, runTest, cancelTest }) {
       body.append(grid);
     }
     if (!snapshot.remoteOnly) {
-      body.append(disclosure('How these are estimated', 'method', el('p', 'models-muted', 'Context estimates budget one request on the first GPU reported by Monitor. Ollama can use other GPUs or allocate additional space for parallel requests.')));
+      body.append(disclosure('How these are estimated', 'method', el('p', 'models-muted', 'I leave room for Ollama and other apps on the first graphics card reported by Monitor. Ollama can use other cards or allocate more memory for parallel requests. When you choose Apply, I load the model to check where it runs.')));
     }
     if (focused) [...body.querySelectorAll('button, summary')].find((btn) => btn.dataset.fitAction === focused && !btn.disabled)?.focus();
   }
@@ -308,7 +334,10 @@ export function buildPcFit({ save, recheck, runTest, cancelTest }) {
     const name = model.displayName ?? model.name;
     const current = Boolean(fit.context) && isCurrent(accepted, fit);
     const row = el('article', 'models-fit-row');
-    const level = suggestedLevel(fit) ?? 'unknown'; // the picker's verdict too (chat/fit.js)
+    const checked = accepted?.active && !accepted.changed ? accepted.verification : null;
+    const measuredLevel = current && { fits: 'fits', spilled: 'spill' }[checked?.status];
+    const displayedContext = measuredLevel ? accepted.context : fit.context;
+    const level = measuredLevel || suggestedLevel(fit) || 'unknown';
     const placement = { fits: 'Fits on the graphics card', spill: 'Uses system memory, slower', no: 'Won’t fit', unknown: 'Not estimated' }[level];
     const head = el('div', 'fit-row-head');
     const applied = accepted?.active ? (current || !fit.context ? 'Applied' : 'Applied · new suggestion') : 'Not applied';
@@ -326,7 +355,8 @@ export function buildPcFit({ save, recheck, runTest, cancelTest }) {
     }
     if (fit.context) {
       const big = el('p', 'fit-big');
-      big.append(el('span', 'fit-number num', fit.context.toLocaleString()), el('span', 'fit-unit', 'tokens of context'), el('span', 'fit-tag', 'Estimated'));
+      big.append(el('span', 'fit-number num', displayedContext.toLocaleString()),
+        el('span', 'fit-unit', 'tokens of context'), el('span', 'fit-tag', measuredLevel ? 'Checked by loading' : 'Estimated'));
       row.append(big, el('p', 'fit-placement', placement));
       // A larger context of the owner's own is judged by itself in the picker (chat/fit.js).
       const own = contextFor({ num_ctx: saved }, detail);
@@ -341,15 +371,14 @@ export function buildPcFit({ save, recheck, runTest, cancelTest }) {
       if (fit.q8) {
         more.push(el('p', 'models-muted', `With the Q8_0 context cache and Flash Attention on a supported model and graphics driver. ${fitLine(fit, fit.q8)} Apply saves the f16 estimate above.`));
       }
-      more.push(el('p', 'models-muted', effortNote(detail, fit.context)));
+      more.push(el('p', 'models-muted', effortNote(detail, displayedContext)));
       if (fit.gaming) more.push(el('p', 'models-muted', `Estimated while gaming · ${fitLine(fit, fit.gaming)} Game mode normally holds replies until the game closes, and they then use the regular context. This smaller size applies only to a request sent while a game is detected.`));
       else if (snapshot.gameEnabled) more.push(el('p', 'models-muted', 'Estimated while gaming · No size, because a smaller window does not fit with half the GPU memory reserved.'));
-      more.push(el('p', 'models-test-result', fitMeasurement(model.test, fit, snapshot)));
-      rowActions.append(
-        button(current ? 'Applied' : 'Apply', `apply-${model.name}`, () => change({
-          action: 'applyModel', name: model.name, context: fit.context, gaming: fit.gaming?.context ?? null, fingerprint,
-        }, `Context saved for ${name}.`), disabled || current || !fingerprint),
-      );
+      more.push(el('p', 'models-test-result', fitMeasurement(model.test, { context: displayedContext }, snapshot)));
+      const retry = current && checked && !measuredLevel;
+      rowActions.append(button(retry ? 'Check again' : current ? 'Applied' : 'Apply', `apply-${model.name}`,
+        () => change(modelChange(model.name, fit, fingerprint), `Context saved for ${name}.`),
+        disabled || (current && !retry) || !fingerprint));
     }
     if (fit.context || accepted) {
       rowActions.append(button('Reset', `reset-${model.name}`, () => change({ action: 'resetModel', name: model.name }, 'Previous context restored.'), disabled || !accepted));
@@ -357,10 +386,11 @@ export function buildPcFit({ save, recheck, runTest, cancelTest }) {
     if (fit.context) {
       rowActions.append(test?.name === model.name
         ? button(test.cancelPending ? 'Cancelling test…' : 'Cancel test', `test-${model.name}`, cancelTest, !test.started || test.cancelPending)
-        : button('Test', `test-${model.name}`, () => runTest(model.name, fit.context), disabled || !fingerprint, 'btn btn-small btn-ghost'));
+        : button('Test', `test-${model.name}`, () => runTest(model.name, displayedContext), disabled || !fingerprint, 'btn btn-small btn-ghost'));
     }
     if (whole(saved) && !accepted?.active) more.push(el('p', 'models-muted', `Your saved context · ${tokens(saved)}. Apply replaces it and Reset restores it.`));
     if (accepted?.active) more.push(el('p', 'models-muted', `Applied · ${tokens(accepted.context)}${accepted.gaming ? ` · ${tokens(accepted.gaming)} while gaming` : ''}. Reset restores the previous context.`));
+    if (checked) row.append(el('p', 'models-muted', verificationText(checked)));
     row.append(rowActions);
     if (more.length) row.append(disclosure('Details', `model-${model.name}`, ...more));
     return row;

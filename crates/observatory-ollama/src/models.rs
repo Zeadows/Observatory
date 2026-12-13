@@ -316,6 +316,19 @@ impl OllamaClient {
             .collect())
     }
 
+    /// Loads a model at the requested context with a one-token placement probe.
+    pub fn probe_model_context(&self, name: &str, context: u64) -> Result<()> {
+        self.post_json(
+            "/api/generate",
+            &json!({
+                "model": name, "prompt": "Hi", "stream": false, "keep_alive": "30s",
+                "options": {"num_ctx": context, "num_predict": 1}
+            }),
+            self.timeout,
+        )
+        .map(|_| ())
+    }
+
     /// Unloads one model from memory: Ollama's documented `keep_alive: 0` request.
     pub fn unload_model(&self, name: &str) -> Result<()> {
         self.post_json(
