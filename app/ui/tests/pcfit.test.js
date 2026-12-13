@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { contextFor, fitCheck, modelVerdict, suggestFit, suggestedLevel } from '../js/chat/fit.js';
+import { contextFor, fitCheck, kvBytesAt, kvBytesPerToken, kvCache, modelVerdict, suggestFit, suggestedLevel } from '../js/chat/fit.js';
 import { fitMeasurement, panelState, buildPcFit, serverState } from '../js/pages/pcfit.js';
-import { kvBytesPerToken } from '../js/chat/fit.js';
+import { contextThatFits } from '../js/settings/genfactsfmt.js';
 
 const GiB = 1024 ** 3;
 const model = { sizeBytes: 5 * GiB };
@@ -17,16 +17,85 @@ test('PC fit uses metadata, cache block sizes, model limit, and a smaller gaming
   assert.equal(f16.placement, 'gpu');
   assert.equal(f16.gaming.context, 2048);
   assert.equal(f16.gaming.placement, 'ram');
-  // Asking for Q8_0 does not confirm it: the size that can be applied keeps the f16 budget.
-  const asked = suggestFit(model, detail, { ...snapshot, serverRunning: true });
-  assert.equal(asked.rate, f16.rate);
-  assert.equal(asked.context, f16.context);
-  assert.equal(asked.cache, 'f16');
-  assert.equal(asked.q8.rate, 69632);
-  assert.ok(asked.q8.context > f16.context);
+  assert.equal(f16.q8.rate, 69632);
+  assert.ok(f16.q8.context > f16.context);
+  const managed = suggestFit(model, detail, { ...snapshot, serverRunning: true, cacheType: 'q8_0' });
+  assert.equal(managed.rate, f16.q8.rate);
+  assert.equal(managed.context, f16.q8.context);
+  assert.equal(managed.cache, 'q8_0');
+  assert.equal(managed.q8, null);
+  assert.equal(suggestFit(model, detail, { ...snapshot, serverApplied: true }).cache, 'f16');
   const limited = suggestFit(model, { ...detail, maxContext: 1000 }, { ...snapshot, gameEnabled: false });
   assert.equal(limited.context, 1000);
   assert.equal(limited.gaming, null);
+});
+
+const tenGiB = { hardware: { gpu: { bytes: 10 * GiB }, ramBytes: 48 * GiB } };
+const largeContext = 262_144;
+const qwenShape = (layers, kvHeads) => ({
+  layers, kvHeads, keyLength: 256, valueLength: 256,
+  recurrentLayers: Array.from({ length: layers }, (_, i) => (i + 1) % 4 !== 0),
+});
+
+test('Qwen3.5 9B counts only its eight full attention layers and reaches 32k', () => {
+  const size = 6.6e9;
+  const shape = qwenShape(32, 4);
+  const detail = { maxContext: largeContext, shape };
+  const fit = suggestFit({ sizeBytes: size }, detail, tenGiB);
+  assert.equal(fit.placement, 'gpu');
+  assert.equal(fit.rate, 8 * 4 * 512 * 2);
+  assert.ok(fit.context >= 32_768, `suggested ${fit.context}`);
+  const verdict = modelVerdict({ size, detail, hardware: tenGiB.hardware, context: contextFor(null, detail) });
+  assert.match(verdict.tooltip, /8 of 32 layers keep a full cache/);
+  assert.match(verdict.tooltip, /24 recurrent layers/);
+});
+
+test('Qwen4 MoE spill uses the combined budget and budgets compressed layers at full cost', () => {
+  const shape = { ...qwenShape(41, 2), compressRatios: Array(41).fill(4) };
+  const detail = { maxContext: largeContext, shape };
+  const fit = suggestFit({ sizeBytes: 24e9 }, detail, tenGiB);
+  assert.equal(fit.placement, 'ram');
+  assert.equal(fit.rate, 10 * 2 * 512 * 2);
+  assert.equal(fit.context, 65_536);
+  assert.ok(fit.size + fit.kv <= fit.budget);
+  const scarce = { hardware: { ...tenGiB.hardware, ramBytes: 24 * GiB } };
+  const constrained = suggestFit({ sizeBytes: 27.5e9 }, detail, scarce);
+  assert.equal(constrained.placement, 'ram');
+  assert.ok(constrained.context > 4_096 && constrained.context < 65_536);
+  assert.ok(constrained.size + constrained.kv <= constrained.budget);
+});
+
+test('Gemma 4 12B uses per-layer heads and caps the sliding cache even below the full window', () => {
+  const slidingWindowPattern = Array.from({ length: 48 }, (_, i) => (i + 1) % 6 !== 0);
+  const shape = {
+    layers: 48, kvHeads: slidingWindowPattern.map((sliding) => sliding ? 8 : 1),
+    keyLength: 512, valueLength: 512, keyLengthSwa: 256, valueLengthSwa: 256,
+    slidingWindow: 1024, slidingWindowPattern, sharedKvLayers: 8,
+  };
+  const profile = kvCache(shape);
+  const slidingRate = 40 * 8 * 512 * 2;
+  assert.equal(profile.rate, 8 * 1024 * 2);
+  assert.equal(kvBytesAt(profile, 512), (profile.rate + slidingRate) * 512);
+  assert.equal(kvBytesAt(profile, 32_768), profile.rate * 32_768 + slidingRate * 1024);
+  assert.equal(kvCache({ ...shape, kvHeads: 8, kvHeadsByLayer: shape.kvHeads }).rate, profile.rate);
+  const size = 7.6e9;
+  const fit = suggestFit({ sizeBytes: size }, { maxContext: largeContext, shape }, tenGiB);
+  assert.equal(fit.placement, 'gpu');
+  assert.ok(fit.context >= 16_384, `suggested ${fit.context}`);
+  assert.equal(fit.fixedBytes, slidingRate * 1024);
+  const check = fitCheck({ size, shape, memory: { total: 10 * GiB, free: 10 * GiB }, context: { tokens: fit.context } });
+  assert.equal(check.kv, fit.kv);
+  assert.match(check.tooltip, /40 sliding layers keep at most 1,024 tokens/);
+  assert.equal(contextThatFits({ size, shape, bytes: check.need, maxContext: largeContext }), fit.context);
+});
+
+test('unknown layouts keep the previous dense estimate and reject incomplete layer arrays', () => {
+  const shape = { ...detail.shape, kvHeads: [8, 4], recurrentLayers: [true], slidingWindowPattern: [true], slidingWindow: 1024 };
+  const fallback = suggestFit(model, { ...detail, shape }, snapshot);
+  const dense = suggestFit(model, detail, snapshot);
+  assert.equal(fallback.rate, 131072);
+  assert.equal(fallback.context, dense.context);
+  assert.equal(fallback.fixedBytes, 0);
 });
 
 test('PC fit labels RAM spill and refuses missing metadata or another machine', () => {
@@ -113,16 +182,20 @@ test('every estimate and reading in a row is labelled', (t) => {
   t.after(() => { delete globalThis.document; });
   const panel = buildPcFit({});
   const withShape = { ...detail, capabilities: ['completion'] };
-  panel.update({ snapshot: { ...ready, serverRunning: true }, cards: [
+  const cards = [
     { model: { ...model, name: 'sample:7b' }, detail: withShape },
     { model: { ...model, name: 'unknown:7b' }, detail: null },
-  ] });
+  ];
+  panel.update({ snapshot: ready, cards });
   const text = words(panel.node);
-  assert.match(text, /Assumes the f16 context cache/);
-  assert.match(text, /Estimated, conditional · Only if the Q8_0 context cache is in effect/);
+  assert.match(text, /I assume the f16 context cache/);
+  assert.match(text, /With the Q8_0 context cache and Flash Attention/);
   assert.match(text, /Estimated · No size\. Model metadata/);
   assert.match(text, /Measured · Graphics card: .*Read from/);
   assert.doesNotMatch(text, /Local replies queued during Game mode use/);
+  panel.update({ snapshot: { ...ready, serverRunning: true, cacheType: 'q8_0' }, cards });
+  assert.match(words(panel.node), /I use the q8_0 cache setting I gave Ollama at launch/);
+  assert.doesNotMatch(words(panel.node), /Apply saves the f16 estimate/);
 });
 
 const find = (node, test) => (typeof node === 'string' ? null

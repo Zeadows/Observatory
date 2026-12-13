@@ -21,6 +21,7 @@ export function startFitCheck({ invoke, api, details, onChange }) {
   let gpu = null;
   let ram = null;
   let loaded = [];
+  let cacheType = null;
   let lastAt = -Infinity;
   let reading = false;
   let asking = false;
@@ -30,9 +31,13 @@ export function startFitCheck({ invoke, api, details, onChange }) {
     reading = true;
     lastAt = performance.now();
     try {
-      const snap = await invoke('telemetry_snapshot');
+      const [snap, status] = await Promise.all([
+        invoke('telemetry_snapshot'),
+        api.localAiStatus().catch(() => null),
+      ]);
       gpu = snap?.gpu ?? null;
       ram = snap?.memory_total_bytes ?? null;
+      cacheType = status?.cacheType ?? null;
       if (gpu?.state === 'running') {
         try {
           const got = await api.loaded();
@@ -87,6 +92,7 @@ export function startFitCheck({ invoke, api, details, onChange }) {
     return modelVerdict({
       size: info.size_bytes,
       detail: d,
+      cacheType,
       context: contextFor(optionsFor(settings, info.name), d),
       memory,
       hardware: { gpu: { bytes: gpu?.state === 'running' ? gpu.memory_total_bytes : null }, ramBytes: ram },

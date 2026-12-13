@@ -4,7 +4,7 @@
 // when the chosen context goes past it, and the "How is this estimated?" words.
 // Pure: runs under `node --test`.
 
-import { kvBytesPerToken, ROUGH_KV_PER_TOKEN, WORKING_ALLOWANCE, FIT_SHARE, gpuMemory, fitCheck, gib } from '../chat/fit.js';
+import { cacheLayers, contextWithinBudget, kvCache, MAX_FIT_CONTEXT, ROUGH_KV, ROUGH_KV_PER_TOKEN, WORKING_ALLOWANCE, FIT_SHARE, gpuMemory, fitCheck, gib } from '../chat/fit.js';
 import { aboutRows, formatInt } from './prefs.js';
 
 /** The context control's step: estimates are rounded down to it. */
@@ -18,17 +18,18 @@ const FACT_LABELS = ['Size on disk', 'Parameters', 'Quantization', 'Max context 
 
 /**
  * The largest context (a multiple of 512, at most `maxContext` when known) whose estimate
- * (model file + context × per-token memory + working room) stays within `bytes`. 0 when the
+ * (model file + context cache + working room) stays within `bytes`. 0 when the
  * model alone does not fit; null when the size or the budget is unknown.
  */
-export function contextThatFits({ size, shape = null, bytes, maxContext = null }) {
+export function contextThatFits({ size, shape = null, bytes, maxContext = null, cache = 'f16' }) {
   if (!positive(size) || !(typeof bytes === 'number' && Number.isFinite(bytes))) return null;
-  const perToken = kvBytesPerToken(shape) ?? ROUGH_KV_PER_TOKEN;
+  const profile = kvCache(shape, cache) ?? ROUGH_KV;
   const room = bytes - size - WORKING_ALLOWANCE;
   if (room <= 0) return 0;
-  let tokens = Math.floor(room / perToken / CTX_STEP) * CTX_STEP;
-  if (positive(maxContext)) tokens = Math.min(tokens, maxContext);
-  return Math.max(0, tokens);
+  const limit = positive(maxContext) ? maxContext
+    : profile.rate ? Number.MAX_SAFE_INTEGER : MAX_FIT_CONTEXT;
+  const tokens = contextWithinBudget(profile, room, Math.ceil(limit / CTX_STEP) * CTX_STEP);
+  return Math.min(limit, Math.floor(tokens / CTX_STEP) * CTX_STEP);
 }
 
 /**
@@ -38,16 +39,17 @@ export function contextThatFits({ size, shape = null, bytes, maxContext = null }
  * { comfortable, ceiling, perToken, rough, memory }: `comfortable` leaves 10 % of the free
  * memory spare (the picker's "Fits"), `ceiling` would fill the whole card.
  */
-export function fitEstimate({ size, shape = null, gpu, holding = 0, maxContext = null }) {
+export function fitEstimate({ size, shape = null, gpu, holding = 0, maxContext = null, cache = 'f16' }) {
   if (!gpu || gpu.state && gpu.state !== 'running') return null;
   const memory = gpuMemory(gpu, holding);
   if (!memory || !positive(size)) return null;
-  const perToken = kvBytesPerToken(shape);
+  const profile = kvCache(shape, cache);
   return {
-    comfortable: contextThatFits({ size, shape, bytes: memory.free * FIT_SHARE, maxContext }),
-    ceiling: contextThatFits({ size, shape, bytes: memory.total, maxContext }),
-    perToken: perToken ?? ROUGH_KV_PER_TOKEN,
-    rough: !perToken,
+    comfortable: contextThatFits({ size, shape, bytes: memory.free * FIT_SHARE, maxContext, cache }),
+    ceiling: contextThatFits({ size, shape, bytes: memory.total, maxContext, cache }),
+    perToken: profile?.rate ?? ROUGH_KV_PER_TOKEN,
+    profile,
+    rough: !profile,
     memory,
   };
 }
@@ -90,10 +92,10 @@ export function noEstimateReason({ gpu, size }) {
  * estimate. A value past what fits warns plainly; one within it says so quietly. `ramBytes`
  * (system memory) tells a value that spills into it from one that won't fit at all.
  */
-export function contextFitNote(value, { size, shape = null, gpu, holding = 0, ramBytes = null }) {
+export function contextFitNote(value, { size, shape = null, gpu, holding = 0, ramBytes = null, cache = 'f16' }) {
   if (!positive(value) || !gpu || (gpu.state && gpu.state !== 'running')) return null;
   const memory = gpuMemory(gpu, holding, ramBytes);
-  const check = memory ? fitCheck({ size, shape, context: { tokens: value, source: 'this setting' }, memory }) : null;
+  const check = memory ? fitCheck({ size, shape, context: { tokens: value, source: 'this setting' }, memory, cache }) : null;
   if (!check) return null;
   const need = gib(check.need);
   const free = gib(memory.free) + ' free' + (holding > 0 ? ', counting what this model already holds' : '');
@@ -139,7 +141,9 @@ export function estimateExplanation(est, { size = null } = {}) {
   return [
     'Observatory adds up what the model needs and compares it with your graphics card’s memory, as the Monitor reads it:',
     `• the model file, which is loaded whole${positive(size) ? ` (${gib(size)} here)` : ''};`,
-    `• the context: every token the model can see keeps a little memory (the “KV cache”): ${perToken};`,
+    est?.profile?.slidingLayers || est?.profile?.recurrentLayers
+      ? `• the context cache. ${cacheLayers(est.profile)}`
+      : `• the context: every token the model can see keeps a little memory (the “KV cache”): ${perToken};`,
     `• about ${gib(WORKING_ALLOWANCE)} of working room.`,
     `“With what is free now” leaves a tenth of the free memory spare. Free means the card’s total minus what the system, other apps and other loaded models use at this moment (memory this model already holds counts as free), so it changes. The bigger figure is what the whole card could hold.`,
     'It is an estimate. Ollama’s real use can differ by a few hundred MiB, for example with flash attention or a compressed KV cache. Past what fits, Ollama keeps part of the model in normal memory, and replies get much slower.',

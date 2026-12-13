@@ -1,5 +1,5 @@
 //! A read-only snapshot for the Models page and the explicitly accepted fit settings.
-use crate::local_ai::supervisor::Supervisor;
+use crate::local_ai::supervisor::{PC_FIT_CACHE_TYPE, Supervisor};
 use observatory_chats::{JsonValue, Settings, SettingsStore, write_atomic};
 use observatory_core::{
     gpu::{GPU_SOURCE, GpuReader, GpuState},
@@ -91,12 +91,13 @@ impl Fit {
         });
         let hardware = json!({"processor": processor, "ramBytes": ram, "gpu": gpu});
         let server = approved_server(store, settings);
-        let running = local && self.supervisor.running_pc_fit();
+        let cache_type = status.as_ref().and_then(|s| s.cache_type);
+        let running = cache_type.is_some();
         // Only what could be read goes in: a missing reading is never compared.
         let reading = with_cache(
             fingerprint(&hardware, version, models),
             server.is_some(),
-            version.map(|_| running),
+            status.as_ref().filter(|s| s.state == "on").map(|_| running),
         );
         let fingerprint = Some(reading.as_str()).filter(|f| valid_fingerprint(f));
         let rows: serde_json::Map<String, Value> = settings.per_model().iter().filter_map(|(name, prefs)| {
@@ -121,7 +122,7 @@ impl Fit {
             "version": version, "owner": status.as_ref().and_then(|s| s.owner),
             "serverApplied": server.is_some(), "serverChanged": server_changed,
             "serverUnapproved": server.is_none() && settings.get(PC).and_then(JsonValue::as_str).is_some(),
-            "serverRunning": running, "remoteOnly": !local, "inventory": models.is_some(),
+            "serverRunning": running, "cacheType": cache_type, "remoteOnly": !local, "inventory": models.is_some(),
             "gameEnabled": crate::game_mode::enabled(settings, crate::game_mode::ENABLED),
             "rows": rows, "fingerprint": fingerprint, "changed": changed,
             "changedAtStartup": fingerprint.is_none() && self.changed_at_startup.load(Ordering::Relaxed),
@@ -202,7 +203,7 @@ fn with_cache(fingerprint: String, preset: bool, running: Option<bool>) -> Strin
     let mut out = fields(&fingerprint).unwrap_or_default();
     out.insert("preset".into(), if preset { "on" } else { "off" }.into());
     if let Some(running) = running {
-        out.insert("cache".into(), if running { "q8_0" } else { "f16" }.into());
+        out.insert("cache".into(), if running { PC_FIT_CACHE_TYPE } else { "f16" }.into());
     }
     text(&out)
 }
@@ -384,9 +385,10 @@ impl Change {
                     .unwrap_or(JsonValue::Null);
                 options.insert(CONTEXT, context);
                 prefs.insert("options", options);
-                // `budgetCache` is the cache type the size was estimated with; the fingerprint
-                // holds what the preset and the running server asked for at the time.
-                prefs.insert(MODEL, JsonValue::from(json!({"context": context, "gaming": gaming, "fingerprint": fingerprint, "budgetCache": "f16", "previous": previous.to_serde_json()})));
+                let cache = fields(&fingerprint)
+                    .and_then(|f| f.get("cache").filter(|v| *v == PC_FIT_CACHE_TYPE).cloned())
+                    .unwrap_or_else(|| "f16".into());
+                prefs.insert(MODEL, JsonValue::from(json!({"context": context, "gaming": gaming, "fingerprint": fingerprint, "budgetCache": cache, "previous": previous.to_serde_json()})));
                 settings.per_model_mut().insert(name, prefs);
             }
             Self::ResetModel { name } => reset_model(settings, &name),
@@ -589,6 +591,26 @@ mod tests {
             Some(&accepted),
             Some(&with_cache(complete(), false, None))
         ));
+    }
+
+    #[test]
+    fn applied_fit_records_the_cache_from_its_fingerprint() {
+        let mut settings = Settings::clean(&JsonValue::from(json!({})));
+        for (running, expected) in [(false, "f16"), (true, PC_FIT_CACHE_TYPE)] {
+            Change::ApplyModel {
+                name: NAME.into(),
+                context: 8192,
+                gaming: None,
+                fingerprint: with_cache(complete(), true, Some(running)),
+            }
+            .update(&mut settings);
+            let prefs = settings.per_model().get(NAME).unwrap().as_object().unwrap();
+            let fit = prefs.get(MODEL).unwrap().as_object().unwrap();
+            assert_eq!(
+                fit.get("budgetCache").and_then(JsonValue::as_str),
+                Some(expected)
+            );
+        }
     }
 
     #[test]

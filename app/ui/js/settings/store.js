@@ -144,7 +144,7 @@ export function settingsApi(tauri) {
     /** S1a: moves one damaged chat file into chats\damaged (never deletes). { path, folder }. */
     chatMoveAside: (file) => invoke('chat_move_aside', { file }),
     // ---- S8a: Local AI and the setup (the contract's "Stage S8a" section) ----
-    /** { state, owner, version, reason, note, unloaded }. Also sent as the `local-ai` event. */
+    /** { state, owner, cacheType, version, reason, note, unloaded }. Also sent as the `local-ai` event. */
     localAiStatus: () => invoke('local_ai_status'),
     /** On: starts Ollama (or finds it already running). Resolves at once, often `starting`. */
     localAiStart: () => invoke('local_ai_start'),

@@ -600,14 +600,7 @@ pub fn details_json(d: &ModelDetails) -> Value {
         "toolProfiles": model_profiles::families_json(d),
         "note": Value::Null,
         // Observatory's own: for the model picker's memory estimate.
-        "shape": {
-            "layers": d.shape.layers,
-            "heads": d.shape.heads,
-            "kvHeads": d.shape.kv_heads,
-            "embedding": d.shape.embedding,
-            "keyLength": d.shape.key_length,
-            "valueLength": d.shape.value_length,
-        },
+        "shape": d.shape,
     })
 }
 

@@ -1,6 +1,6 @@
 import { el } from '../dom.js';
 import { fitDot } from '../fitdot.js';
-import { contextFor, gib, suggestFit, suggestedLevel, OLLAMA_CONTEXT } from '../chat/fit.js';
+import { cacheLayers, contextFor, gib, suggestFit, suggestedLevel, OLLAMA_CONTEXT } from '../chat/fit.js';
 import { measuredPlacement, testedText } from './modelslibraryfmt.js';
 import { errorText } from '../chat/chatfmt.js';
 
@@ -10,7 +10,8 @@ const tokens = (n) => `${n.toLocaleString()} tokens`;
 function fitLine(fit, choice) {
   const placement = choice.placement === 'gpu' ? 'fits on the measured GPU'
     : 'may use system memory, which makes replies slower';
-  return `${tokens(choice.context)} ${placement} with a ${gib(choice.budget)} GPU budget. The ${gib(fit.size)} model file and ${gib(choice.rate * choice.context)} context cache count toward that budget.`;
+  const budget = choice.placement === 'gpu' ? 'graphics memory' : 'combined graphics and system memory';
+  return `${tokens(choice.context)} ${placement} with a ${gib(choice.budget)} ${budget} budget. I count ${gib(fit.size)} for the model file and ${gib(choice.kv)} for the context cache.`;
 }
 
 function effortNote(detail, context) {
@@ -332,10 +333,13 @@ export function buildPcFit({ save, recheck, runTest, cancelTest }) {
       if (!own.assumed && own.tokens > fit.context) {
         row.append(el('p', 'models-muted fit-own', `Replies use ${tokens(own.tokens)} (${own.source}), more than suggested, so the model picker judges that size.`));
       }
-      more.push(el('p', '', `Estimated · ${fitLine(fit, fit)} Assumes the f16 context cache, Ollama’s default.`));
+      const cache = fit.cache === 'q8_0'
+        ? 'I use the q8_0 cache setting I gave Ollama at launch. The model and graphics driver need to support it.'
+        : 'I assume the f16 context cache, Ollama’s default.';
+      more.push(el('p', '', `Estimated · ${fitLine(fit, fit)} ${cache}`));
+      more.push(el('p', 'models-muted', cacheLayers(fit.profile)));
       if (fit.q8) {
-        const asked = snapshot.serverRunning ? ' The running server asked for it, but Ollama does not report whether this model uses it.' : '';
-        more.push(el('p', 'models-muted', `Estimated, conditional · Only if the Q8_0 context cache is in effect (server fit running, Flash Attention, and a model and backend that support it): ${fitLine(fit, fit.q8)}${asked} Apply uses the f16 size above.`));
+        more.push(el('p', 'models-muted', `With the Q8_0 context cache and Flash Attention on a supported model and graphics driver. ${fitLine(fit, fit.q8)} Apply saves the f16 estimate above.`));
       }
       more.push(el('p', 'models-muted', effortNote(detail, fit.context)));
       if (fit.gaming) more.push(el('p', 'models-muted', `Estimated while gaming · ${fitLine(fit, fit.gaming)} Game mode normally holds replies until the game closes, and they then use the regular context. This smaller size applies only to a request sent while a game is detected.`));

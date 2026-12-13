@@ -90,8 +90,10 @@ pub struct ModelDetails {
 }
 
 /// What `/api/show`'s `model_info` says about the model's layers and attention, each `None`
-/// when it is not given. A per-layer list counts as its largest value.
+/// when it is not given. Scalar dimensions retain the largest value of a per-layer list as
+/// a fallback when its layout cannot be used.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ModelShape {
     /// `<arch>.block_count`: the number of layers.
     pub layers: Option<u64>,
@@ -99,11 +101,17 @@ pub struct ModelShape {
     pub heads: Option<u64>,
     /// `<arch>.attention.head_count_kv` (fewer than `heads` with grouped-query attention).
     pub kv_heads: Option<u64>,
+    pub kv_heads_by_layer: Option<Vec<u64>>,
     /// `<arch>.embedding_length`.
     pub embedding: Option<u64>,
     /// `<arch>.attention.key_length` and `value_length`, when the model sets them.
     pub key_length: Option<u64>,
     pub value_length: Option<u64>,
+    pub key_length_swa: Option<u64>,
+    pub value_length_swa: Option<u64>,
+    pub sliding_window: Option<u64>,
+    pub sliding_window_pattern: Option<Vec<bool>>,
+    pub recurrent_layers: Option<Vec<bool>>,
 }
 
 impl ModelShape {
@@ -111,19 +119,41 @@ impl ModelShape {
         let Some(arch) = info.get("general.architecture").and_then(Value::as_str) else {
             return Self::default();
         };
+        let get = |key: &str| info.get(format!("{arch}.{key}"));
         let n = |key: &str| {
-            let v = info.get(format!("{arch}.{key}"))?;
+            let v = get(key)?;
             v.as_u64()
                 .or_else(|| v.as_array()?.iter().filter_map(Value::as_u64).max())
                 .filter(|n| *n > 0)
         };
+        let layers = n("block_count");
+        let per_layer = |key| {
+            let list = get(key)?.as_array()?;
+            (u64::try_from(list.len()).ok() == layers && !list.is_empty()).then_some(list)
+        };
+        let flags = |key| per_layer(key)?.iter().map(Value::as_bool).collect();
         Self {
-            layers: n("block_count"),
+            layers,
             heads: n("attention.head_count"),
             kv_heads: n("attention.head_count_kv"),
+            kv_heads_by_layer: per_layer("attention.head_count_kv")
+                .and_then(|list| list.iter().map(Value::as_u64).collect()),
             embedding: n("embedding_length"),
             key_length: n("attention.key_length"),
             value_length: n("attention.value_length"),
+            key_length_swa: n("attention.key_length_swa"),
+            value_length_swa: n("attention.value_length_swa"),
+            sliding_window: n("attention.sliding_window"),
+            sliding_window_pattern: flags("attention.sliding_window_pattern"),
+            recurrent_layers: flags("attention.recurrent_layers").or_else(|| {
+                // Qwen3.5 places full attention on every Nth block, counting from one.
+                if !matches!(arch, "qwen35" | "qwen35moe") {
+                    return None;
+                }
+                let interval = n("full_attention_interval")?;
+                let layers = layers.filter(|count| *count <= 1024 && interval <= *count)?;
+                Some((1..=layers).map(|layer| layer % interval != 0).collect())
+            }),
         }
     }
 }
