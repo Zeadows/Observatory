@@ -221,6 +221,77 @@ fn saved_message(events: &[Value]) -> Value {
 }
 
 #[test]
+fn a_redundant_root_write_and_edit_show_the_corrected_path_before_approval() {
+    let p = project();
+    let target = std::path::Path::new(&p.dir).join("src").join("new.txt");
+    let fake = change_model(vec![
+        (
+            "write_file",
+            json!({"path": "proj/src/new.txt", "content": "first\n"}),
+        ),
+        (
+            "edit_file",
+            json!({"path": "proj/src/new.txt", "old_text": "first", "new_text": "second"}),
+        ),
+    ]);
+    let data = TempDir::new();
+    let svc = service_with(&fake, &data, Arc::new(Scripted::new(&[])));
+    with_edits(&svc, &p, EditApproval::AskEach);
+    let (rx, chat) = start(&svc, None);
+    for (tool, kind) in [("write_file", "create"), ("edit_file", "modify")] {
+        let asked = until_asked(&rx);
+        assert_eq!(asked["tool"], tool);
+        assert_eq!(asked["change"]["kind"], kind);
+        assert_eq!(asked["change"]["path"], json!(target));
+        assert_eq!(asked["args"]["path"], json!(target));
+        if tool == "write_file" {
+            assert!(!target.exists());
+        } else {
+            assert_eq!(fs::read_to_string(&target).unwrap(), "first\n");
+        }
+        let id = asked["id"].as_str().unwrap();
+        assert_eq!(svc.answer_lookup_scoped(&chat, id, Answer::Once), Ok(true));
+    }
+    let events = until_saved(&rx);
+    let message = saved_message(&events);
+    for (i, verb) in ["written", "edited"].into_iter().enumerate() {
+        let lookup = &message["lookups"][i];
+        assert_eq!(lookup["ok"], true, "{lookup}");
+        assert_eq!(lookup["path"], json!(target));
+        let output = lookup["output"].as_str().unwrap();
+        assert!(
+            output.contains(&format!("`proj/src/new.txt` was {verb} as `src/new.txt`")),
+            "{output}"
+        );
+    }
+    assert_eq!(fs::read_to_string(&target).unwrap(), "second\n");
+    assert!(!std::path::Path::new(&p.dir).join("proj").exists());
+}
+
+#[test]
+fn a_new_file_with_an_existing_original_parent_keeps_its_path() {
+    let p = project();
+    let root = std::path::Path::new(&p.dir);
+    fs::create_dir_all(root.join("proj/src")).unwrap();
+    let fake = change_model(vec![(
+        "write_file",
+        json!({"path": "proj/src/new.txt", "content": "nested\n"}),
+    )]);
+    let data = TempDir::new();
+    let svc = service_with(&fake, &data, Arc::new(Scripted::new(&[])));
+    with_edits(&svc, &p, EditApproval::AskEach);
+    let (rx, chat) = start(&svc, None);
+    let asked = until_asked(&rx);
+    let nested = root.join("proj").join("src").join("new.txt");
+    assert_eq!(asked["change"]["path"], json!(nested));
+    let id = asked["id"].as_str().unwrap();
+    assert_eq!(svc.answer_lookup_scoped(&chat, id, Answer::Once), Ok(true));
+    until_saved(&rx);
+    assert_eq!(fs::read_to_string(&nested).unwrap(), "nested\n");
+    assert!(!root.join("src/new.txt").exists());
+}
+
+#[test]
 fn an_edit_is_asked_with_its_diff_then_made_with_a_checkpoint_and_undone() {
     let p = project();
     let fake = change_model(vec![(

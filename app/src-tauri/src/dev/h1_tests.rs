@@ -45,6 +45,126 @@ fn content(body: &Value) -> String {
 }
 
 #[test]
+fn redundant_root_lookups_run_on_the_corrected_paths_and_repeat_by_resolved_file() {
+    let p = project();
+    let fake = scripted_model(
+        vec![
+            ("read_file", json!({"path": "proj/README.md"})),
+            ("read_file", json!({"path": "README.md"})),
+            ("list_folder", json!({"path": "proj"})),
+            ("search_text", json!({"path": "proj/src", "query": "owls"})),
+            ("find_files", json!({"path": "proj/src", "pattern": "*.js"})),
+        ],
+        TOOL_CAPS,
+    );
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    let events = send(&svc, "Look up the files.");
+    let message = &events.last().unwrap()["message"];
+    assert_eq!(
+        message["request"]["rounds"][1]["results"][0]["status"],
+        "repeat"
+    );
+    let lookups = message["lookups"].as_array().unwrap();
+    assert_eq!(lookups.len(), 4);
+    for (lookup, (note, found)) in lookups.iter().zip([
+        ("`proj/README.md` was read as `README.md`", "4217"),
+        ("`proj` was listed as `.`", "README.md"),
+        ("`proj/src` was searched as `src`", "export const owls"),
+        ("`proj/src` was searched as `src`", "app.js"),
+    ]) {
+        assert_eq!(lookup["ok"], true, "{lookup}");
+        let output = lookup["output"].as_str().unwrap();
+        assert!(output.contains(note) && output.contains(found), "{output}");
+    }
+    assert_eq!(lookups[0]["path"], json!(p.proj.join("README.md")));
+    assert!(content(&fake.chat_bodies()[1]).contains("was read as"));
+    assert!(
+        message["request"]["rounds"][0]["results"][0]["head"]
+            .as_str()
+            .unwrap()
+            .contains("was read as")
+    );
+}
+
+#[test]
+fn redundant_root_lookup_keeps_existing_nested_path() {
+    let p = project();
+    fs::create_dir(p.proj.join("proj")).unwrap();
+    fs::write(p.proj.join("proj/README.md"), "nested copy\n").unwrap();
+    let fake = scripted_model(
+        vec![("read_file", json!({"path": "proj/README.md"}))],
+        TOOL_CAPS,
+    );
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    let events = send(&svc, "Look up the nested file.");
+    let lookup = &events.last().unwrap()["message"]["lookups"][0];
+    let output = lookup["output"].as_str().unwrap();
+    assert!(output.contains("nested copy"), "{output}");
+    assert!(!output.contains("was read as"), "{output}");
+}
+
+#[test]
+fn ambiguous_and_escaping_root_lookups_keep_workspace_guidance() {
+    let p = project();
+    let other_root = p.outside.join("proj");
+    fs::create_dir(&other_root).unwrap();
+    fs::write(other_root.join("README.md"), "second copy\n").unwrap();
+    let fake = scripted_model(
+        vec![
+            ("read_file", json!({"path": "proj/README.md"})),
+            ("read_file", json!({"path": "proj/../../private.txt"})),
+        ],
+        TOOL_CAPS,
+    );
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    folder_add(&svc.settings_store(), &json!({"path": text(&other_root)})).unwrap();
+    let events = send(&svc, "Look up the files.");
+    let lookups = events.last().unwrap()["message"]["lookups"]
+        .as_array()
+        .unwrap();
+    assert_eq!(lookups.len(), 2);
+    for lookup in lookups {
+        assert_eq!(lookup["ok"], false, "{lookup}");
+        let output = lookup["output"].as_str().unwrap();
+        assert!(output.contains("`.` names the workspace root"), "{output}");
+    }
+    assert!(
+        lookups[0]["output"]
+            .as_str()
+            .unwrap()
+            .contains("more than one workspace folder")
+    );
+}
+
+#[test]
+fn redundant_root_lookup_refuses_a_link_outside_the_workspace() {
+    let p = project();
+    if !p.junction {
+        return;
+    }
+    let fake = scripted_model(
+        vec![("read_file", json!({"path": "proj/link-out/private.txt"}))],
+        TOOL_CAPS,
+    );
+    let data = TempDir::new();
+    let svc = chat_service(&fake, &data);
+    developer_mode(&svc, &p, 10);
+    let events = send(&svc, "Look up the file.");
+    let lookup = &events.last().unwrap()["message"]["lookups"][0];
+    assert_eq!(lookup["ok"], false, "{lookup}");
+    let output = lookup["output"].as_str().unwrap();
+    assert!(output.contains("links are never followed"), "{output}");
+    assert!(output.contains("`.` names the workspace root"), "{output}");
+    assert!(!output.contains("outside text"), "{output}");
+}
+
+#[test]
 fn workspace_context_and_tool_definitions_stay_byte_identical_across_steps_and_turns() {
     let p = project();
     let fake = scripted_model(

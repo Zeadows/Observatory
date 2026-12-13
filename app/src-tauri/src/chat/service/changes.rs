@@ -9,7 +9,7 @@
 //! then is the change made, after its checkpoint is written.
 
 use super::ask::{self, Answer};
-use super::turn::{TurnRun, record_json};
+use super::turn::{PathCorrection, TurnRun, record_json};
 use super::{ChatService, Sink, check_chat_id, message_json, store_error};
 use crate::chat::request_record;
 use crate::dev::edits::{self, TaskCtx};
@@ -82,7 +82,7 @@ impl ChatService {
         &self,
         run: &TurnRun,
         name: &str,
-        args: &Value,
+        (args, correction): (&Value, Option<&PathCorrection>),
         offered: bool,
         mut verdict: Verdict,
         counts: (usize, usize),
@@ -106,6 +106,10 @@ impl ChatService {
                 .and_then(|c| c.get("applied"))
                 .and_then(Value::as_bool)
                 == Some(true);
+            let output = match correction {
+                Some(correction) => correction.annotate(name, ok, output),
+                None => output,
+            };
             let mut lookup = JsonObject::new();
             lookup.insert("id", id.as_str());
             lookup.insert("tool", name);
@@ -198,6 +202,22 @@ impl ChatService {
                 task_folders,
             );
         }
+        if let Some(correction) = correction {
+            correction.keep_scope(&mut verdict);
+            if verdict.decision == Decision::Deny {
+                let text = format!("Refused: {}, so nothing was changed.", verdict.reason);
+                return finish(
+                    verdict,
+                    None,
+                    false,
+                    JsonValue::from(plan.path.as_str()),
+                    first_line(&text),
+                    text,
+                    Some(change),
+                    sink,
+                );
+            }
+        }
         if plan.broad_move()
             && let Ok(settings) = self.settings.get()
         {
@@ -217,7 +237,7 @@ impl ChatService {
             };
             let chat_id = run.chat_id.clone();
             let still_allowed = || {
-                self.decide(
+                let mut fresh = self.decide(
                     &chat_id,
                     name,
                     args,
@@ -226,9 +246,11 @@ impl ChatService {
                     usize::MAX,
                     plan.overwrite,
                     &[],
-                )
-                .decision
-                    != Decision::Deny
+                );
+                if let Some(correction) = correction {
+                    correction.keep_scope(&mut fresh);
+                }
+                fresh.decision != Decision::Deny
             };
             match self.ask_lookup(
                 &run.chat_id,
@@ -251,7 +273,7 @@ impl ChatService {
                         }
                     }
                     // Decided again after the wait: a revocation meanwhile still wins.
-                    let again = self.decide(
+                    let mut again = self.decide(
                         &run.chat_id,
                         name,
                         args,
@@ -261,6 +283,9 @@ impl ChatService {
                         plan.overwrite,
                         task_folders,
                     );
+                    if let Some(correction) = correction {
+                        correction.keep_scope(&mut again);
+                    }
                     if again.decision == Decision::Deny {
                         let text = format!("Refused: {}, so nothing was changed.", again.reason);
                         change["applied"] = Value::Bool(false);
