@@ -317,9 +317,7 @@ export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPr
           messages.splice(index, 2);
           // Keep the refused question. Anything typed since stays below it.
           const typed = input.value.trim();
-          input.value = typed && typed !== text ? `${text}
-
-${input.value}` : text;
+          input.value = typed && typed !== text ? `${text}\n\n${input.value}` : text;
           autosize();
         }
         sendError = errorText(err);
