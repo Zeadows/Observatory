@@ -5,13 +5,13 @@
 //! 1. the call's own limits: a known tool not offered in this request, the per-reply lookup
 //!    limit, an unknown tool name → deny;
 //! 2. `load_skill` → allow (text only, allowed in every profile) when it was offered;
-//! 3. a capability with nothing behind it yet (write, execute, network) → deny;
+//! 3. a capability with nothing behind it yet (network) → deny;
 //! 4. the profile does not grant the capability → deny;
-//! 5. the call reaches outside the workspace folders → deny;
+//! 5. the call reaches outside the workspace folders or its remote origin's scope → deny;
 //! 6. saved rules, strictest first: a matching **deny** rule → deny; a matching **ask** rule →
 //!    ask;
 //! 7. an approval that covers the call: an "Allow for this chat" session approval or a saved
-//!    "always" allow rule → allow;
+//!    "always" allow rule → allow on this PC's Ollama;
 //! 8. the profile's own answer for what it grants: **ask** when "Ask before each lookup" is on,
 //!    else **allow**.
 //!
@@ -98,11 +98,28 @@ pub struct PolicyState {
     /// H2: how changes are approved.
     pub edit_approval: EditApproval,
     pub mode: Mode,
+    /// None is this PC's local Ollama. A remote destination carries only its own grants.
+    pub remote: Option<crate::remote_ollama::WorkspaceAccess>,
 }
 
 impl PolicyState {
     pub fn profile(&self) -> ProfileId {
         self.profile.unwrap_or(ProfileId::ChatOnly)
+    }
+
+    pub fn folders_for(&self, capability: Capability) -> Vec<String> {
+        if !self.profile().grants_capability(capability) {
+            return Vec::new();
+        }
+        self.workspace
+            .iter()
+            .filter(|folder| {
+                self.remote
+                    .as_ref()
+                    .is_none_or(|access| access.includes(capability, folder))
+            })
+            .cloned()
+            .collect()
     }
 }
 
@@ -316,6 +333,16 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
             Some(cap),
         );
     }
+    if let Some(access) = &state.remote
+        && folders.iter().any(|folder| !access.includes(cap, folder))
+    {
+        return verdict(
+            Decision::Deny,
+            "remoteWorkspace",
+            "This Ollama address has no approval for this workspace action.".into(),
+            Some(cap),
+        );
+    }
     // 6. Saved deny, then ask rules. A deny rule touching any folder of the call wins.
     let touches = |r: &SavedRule| {
         r.capability == cap
@@ -377,7 +404,7 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
                 .iter()
                 .all(|f| a.scope.covers(&Scope::folder(f.as_str())))
     });
-    if approved.is_some() {
+    if state.remote.is_none() && approved.is_some() {
         return verdict(
             Decision::Allow,
             "chatApproval",
@@ -385,10 +412,11 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
             Some(cap),
         );
     }
-    if let Some(r) = state
-        .rules
-        .iter()
-        .find(|r| r.effect == Decision::Allow && rule_covers(r, cap, call.tool, &folders))
+    if state.remote.is_none()
+        && let Some(r) = state
+            .rules
+            .iter()
+            .find(|r| r.effect == Decision::Allow && rule_covers(r, cap, call.tool, &folders))
     {
         return verdict(
             Decision::Allow,
@@ -419,11 +447,22 @@ pub fn evaluate(state: &PolicyState, call: &CallFacts) -> Verdict {
 }
 
 /// Apply command-specific rules after resolving the launcher and checking the floor.
+#[cfg(test)]
 pub fn command_verdict(
+    verdict: Verdict,
+    plan: &crate::dev::commands::Plan,
+    settings: &Settings,
+    mode: Mode,
+) -> Verdict {
+    command_verdict_for(verdict, plan, settings, mode, false)
+}
+
+pub fn command_verdict_for(
     mut verdict: Verdict,
     plan: &crate::dev::commands::Plan,
     settings: &Settings,
     mode: Mode,
+    remote: bool,
 ) -> Verdict {
     if verdict.decision == Decision::Deny {
         return verdict;
@@ -471,7 +510,16 @@ pub fn command_verdict(
     } else if mode == Mode::Auto
         && let Some((runner, project)) = plan.project_check()
     {
-        if super::mode::project_is_trusted(settings, runner, &project) {
+        if remote {
+            // These runners execute project code and can load inputs outside the workspace.
+            // Only the restricted Git path above proves containment. A file snapshot here
+            // could not establish that all executable inputs were unchanged.
+            (
+                Decision::Ask,
+                "remoteProjectCheck",
+                "Approve this run. Project code and its dependencies can change between runs.",
+            )
+        } else if super::mode::project_is_trusted(settings, runner, &project) {
             (
                 Decision::Allow,
                 "trustedProject",
@@ -484,9 +532,10 @@ pub fn command_verdict(
                 "Trust this project to run its tests, builds and code checks?",
             )
         }
-    } else if crate::dev::commands::rules(settings)
-        .iter()
-        .any(|r| r.matches(plan))
+    } else if !remote
+        && crate::dev::commands::rules(settings)
+            .iter()
+            .any(|r| r.matches(plan))
     {
         (
             Decision::Allow,
@@ -760,6 +809,7 @@ impl PermissionEngine {
             rules: saved_rules(settings),
             approvals,
             mode: self.mode_for(chat, settings),
+            remote: None,
             edit_approval: match EditApproval::from_settings(settings) {
                 EditApproval::OncePerTask => EditApproval::OncePerTask,
                 _ => EditApproval::AskEach,

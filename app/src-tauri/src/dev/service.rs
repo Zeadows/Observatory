@@ -49,10 +49,6 @@ fn open_text(e: OpenFail, path: &Path) -> String {
     }
 }
 
-fn public(settings: &Settings) -> Value {
-    crate::settings::service::public_with_refused(settings)
-}
-
 fn folders_value(list: &[String]) -> JsonValue {
     JsonValue::Array(list.iter().map(|f| JsonValue::from(f.as_str())).collect())
 }
@@ -93,7 +89,9 @@ pub fn folder_add(settings: &SettingsStore, body: &Value) -> Result<Value, Strin
     if full {
         return Err(format!("Up to {MAX_FOLDERS} folders."));
     }
-    Ok(json!({ "settings": public(&saved), "added": folder }))
+    Ok(
+        json!({ "settings": crate::settings::service::public_for_store(settings, &saved), "added": folder }),
+    )
 }
 
 /// LOCAL's `POST /api/dev/folders/remove {path}`. Returns `{settings}`.
@@ -114,7 +112,7 @@ pub fn folder_remove(settings: &SettingsStore, body: &Value) -> Result<Value, St
             s.set("allowedFolders", folders_value(&list));
         })
         .map_err(store_error)?;
-    Ok(json!({ "settings": public(&saved) }))
+    Ok(json!({ "settings": crate::settings::service::public_for_store(settings, &saved) }))
 }
 
 /// LOCAL's `GET /api/dev/browse?path=`. With no path: the allowed folders themselves.

@@ -1,7 +1,7 @@
 // Settings › Developer › "Saved permissions" (S2b): the "Always for this folder" answers the
 // owner gave on ask cards, saved in settings.json (`permissionRules`). Each can be removed, or
-// all at once (the default is none). Removing narrows what the model may do, so it applies at
-// once with no confirmation; the next lookup is decided without the rule, even mid-reply.
+// all at once (the default is none). Removing an ask or deny rule can widen what the model
+// may do, so Rust asks for confirmation. Removal applies to the next call, even mid-reply.
 //
 // Live-view rule: built once; `sync()` rebuilds the list only when the rules change.
 
@@ -14,7 +14,7 @@ import { errorText } from '../chat/chatfmt.js';
 /** Adds the card to the Developer panel. Returns { sync, refresh, focus }. */
 export function buildPermRulesCard(panel, settings) {
   const box = card(panel, 'Saved permissions',
-    'Lookups you chose “Always for this folder” for. They run without asking, but only in chats whose profile can read files, and only inside your allowed folders. Default: none.');
+    'Rules for workspace lookups. Always-allow rules apply to this PC’s Ollama. Ask and deny rules also protect remote chats.');
   const list = el('ul', 'folder-list perm-rules');
   list.setAttribute('aria-label', 'Saved permissions');
   const empty = el('p', 'set-help', 'None saved. Choose “Always for this folder” on a lookup’s ask card to add one.');
@@ -50,7 +50,7 @@ export function buildPermRulesCard(panel, settings) {
   resetAll.addEventListener('click', async () => {
     const ok = await confirmDialog({
       title: 'Remove every saved permission?',
-      message: 'Lookups go back to what each chat’s profile and “Ask before each lookup” say. Nothing on disk changes.',
+      message: 'This clears saved allows, asks and denials. Removing restrictions can let models act without asking.',
       confirmLabel: 'Reset all',
     });
     if (ok) run(() => settings.api.permissionRulesReset(null));

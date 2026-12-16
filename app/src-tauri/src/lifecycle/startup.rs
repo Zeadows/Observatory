@@ -511,6 +511,14 @@ pub fn start(
         Err(fatal) => status.fatal = Some(fatal),
     }
     status.warnings.extend(check_settings(&paths.settings));
+    if status.fatal.is_none()
+        && let Ok(store) = SettingsStore::open(&paths.data)
+        && let Err(error) = crate::remote_ollama::forget_disconnected(&store)
+    {
+        status
+            .warnings
+            .push(Fault::data("Ollama approvals could not be cleared", error));
+    }
     status.first_run = status.fatal.is_none() && is_first_run(&paths);
     let services = if status.fatal.is_none() {
         match Services::open(&paths, client, &logger, home, picker, confirmer) {

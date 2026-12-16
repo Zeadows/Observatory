@@ -1,8 +1,11 @@
-use super::{ChatService, Sink, ask, turn::record_json};
+use super::{
+    ChatService, Sink, ask,
+    turn::{TurnRun, record_json},
+};
 use crate::chat::request_record;
 use crate::dev::commands::{self, NAME, Plan};
-use crate::permissions::engine::{CallFacts, Verdict, call_scope, command_verdict, evaluate};
-use crate::permissions::model::Decision;
+use crate::permissions::engine::{CallFacts, Verdict, call_scope, command_verdict_for, evaluate};
+use crate::permissions::model::{Capability, Decision};
 use observatory_chats::{JsonObject, JsonValue, new_message_id, now_iso};
 use observatory_ollama::CancelToken;
 use serde_json::{Value, json};
@@ -21,7 +24,7 @@ impl ChatService {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn command_call(
         &self,
-        chat: &str,
+        run: &TurnRun,
         (args, original): (&Value, &Value),
         budget: (usize, usize),
         limits: &Value,
@@ -30,16 +33,23 @@ impl ChatService {
         sink: &mut Sink,
     ) -> CommandOutcome {
         let id = new_message_id();
+        let chat = run.chat_id.as_str();
+        let destination = run.setup.destination();
         let (used, max) = budget;
         let decide = |plan: Option<&Plan>| {
             let settings = self.settings.get().ok();
-            let state = self.permissions.state_for(Some(chat), settings.as_ref());
-            let scope = call_scope(&state.workspace, NAME, args);
+            let state = self.turn_policy(chat, &run.setup, settings.as_ref());
+            let workspace = if destination.remote {
+                state.folders_for(Capability::Execute)
+            } else {
+                state.workspace.clone()
+            };
+            let scope = call_scope(&workspace, NAME, args);
             let mut verdict = evaluate(
                 &state,
                 &CallFacts {
                     tool: NAME,
-                    offered: true,
+                    offered: !destination.remote || run.setup.commands,
                     scope: &scope,
                     lookups_used: used,
                     max_lookups: max,
@@ -50,7 +60,7 @@ impl ChatService {
             if let Some(plan) = plan
                 && verdict.decision != Decision::Deny
             {
-                let same_place = commands::working_folder(&state.workspace, args)
+                let same_place = commands::working_folder(&workspace, args)
                     .is_ok_and(|p| p.abs == plan.place.abs && p.root == plan.place.root);
                 if !same_place {
                     verdict.decision = Decision::Deny;
@@ -62,10 +72,11 @@ impl ChatService {
                     } else {
                         state.mode
                     };
-                    verdict = command_verdict(verdict, plan, &settings, mode);
+                    verdict =
+                        command_verdict_for(verdict, plan, &settings, mode, destination.remote);
                 }
             }
-            (verdict, state.workspace)
+            (verdict, workspace)
         };
 
         let (mut verdict, workspace) = decide(None);
@@ -120,6 +131,7 @@ impl ChatService {
                     capability: "execute".into(),
                     folders: verdict.scope.clone(),
                     rule: verdict.rule.into(),
+                    remote_origin: destination.remote.then(|| destination.origin.clone()),
                 };
                 let trust = (scope.rule == "trustProject")
                     .then(|| plan.project_check())

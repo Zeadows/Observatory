@@ -10,7 +10,7 @@
 //!   allowed in either mode only when the reply was built with skills on. A skill can never add
 //!   a tool to this list.
 //!
-//! [`assert_request_allowed`] is the last check before any request goes to Ollama.
+//! [`assert_tools_allowed`] checks the offered tools and conversation before a request goes to Ollama.
 
 use serde_json::Value;
 
@@ -20,24 +20,15 @@ const WRITE_TOOLS: [&str; 5] = ["write_file", "edit_file", "create_folder", "mov
 
 /// The tools a request may use. `skills` adds `load_skill` and nothing else; `edits` (H2: the
 /// chat's profile grants Write) adds the write tools in Developer mode only.
+#[cfg(test)]
 pub fn allowed_tools(mode: &str, skills: bool, edits: bool) -> Result<Vec<&'static str>, String> {
-    let mut list: Vec<&'static str> = match mode {
-        "chat" => Vec::new(),
-        "developer" if edits => READ_TOOLS
-            .iter()
-            .chain(WRITE_TOOLS.iter())
-            .copied()
-            .collect(),
-        "developer" | "plan" => READ_TOOLS.to_vec(),
+    let (reads, edits, commands) = match mode {
+        "chat" => (false, false, false),
+        "developer" => (true, edits, edits),
+        "plan" => (true, false, true),
         other => return Err(format!("Unknown mode: {other}")),
     };
-    if mode == "plan" || mode == "developer" && edits {
-        list.push(crate::dev::commands::NAME);
-    }
-    if skills {
-        list.push(SKILL_TOOL);
-    }
-    Ok(list)
+    Ok(workspace_tools(reads, edits, commands, skills))
 }
 
 fn name_of(v: &Value) -> &str {
@@ -48,6 +39,7 @@ fn name_of(v: &Value) -> &str {
 }
 
 /// Throws (returns the reason) if anything not allowed slipped into the request.
+#[cfg(test)]
 pub fn assert_request_allowed(
     mode: &str,
     request: &Value,
@@ -55,6 +47,36 @@ pub fn assert_request_allowed(
     edits: bool,
 ) -> Result<(), String> {
     let allowed = allowed_tools(mode, skills, edits)?;
+    assert_tools_allowed(mode, request, &allowed)
+}
+
+pub(super) fn workspace_tools(
+    reads: bool,
+    edits: bool,
+    commands: bool,
+    skills: bool,
+) -> Vec<&'static str> {
+    let mut tools = Vec::new();
+    if reads {
+        tools.extend(READ_TOOLS);
+    }
+    if edits {
+        tools.extend(WRITE_TOOLS);
+    }
+    if commands {
+        tools.push(crate::dev::commands::NAME);
+    }
+    if skills {
+        tools.push(SKILL_TOOL);
+    }
+    tools
+}
+
+pub(super) fn assert_tools_allowed(
+    mode: &str,
+    request: &Value,
+    allowed: &[&str],
+) -> Result<(), String> {
     if let Some(tools) = request.get("tools") {
         let Some(list) = tools.as_array().filter(|l| l.len() <= allowed.len()) else {
             return Err(format!("Tools are not permitted in {mode} mode"));

@@ -98,6 +98,8 @@ pub struct Setup {
     /// H2: the write tools are offered (Developer mode, and the chat's profile grants Write).
     /// Set from the chat's profile by the chat service; false here.
     pub edits: bool,
+    pub reads: bool,
+    pub commands: bool,
     /// Lookups per reply (Developer mode): H1, the model's tool profile's budget, never above
     /// Settings › Developer's "Lookups per reply".
     pub max_lookups: u64,
@@ -182,6 +184,9 @@ pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
             && tools.calling == Calling::Native,
         folders,
         edits: false,
+        reads: true,
+        commands: crate::permissions::mode::Mode::default_for(settings)
+            == crate::permissions::mode::Mode::Plan,
         max_lookups: tools.budget,
         tools,
         settings: settings.clone(),
@@ -615,6 +620,15 @@ pub struct SettingsService {
     client: OllamaClient,
 }
 
+pub(crate) fn public_for_store(store: &SettingsStore, settings: &Settings) -> Value {
+    let mut value = public_with_refused(settings);
+    if let Some(config) = remote_ollama::Config::read(settings) {
+        value[remote_ollama::KEY]["approved"] = json!(config.approved(store));
+        value[remote_ollama::KEY]["workspace"] = config.workspace_status(store, settings);
+    }
+    value
+}
+
 impl SettingsService {
     pub fn new(store: Arc<SettingsStore>, client: OllamaClient) -> Self {
         Self {
@@ -631,11 +645,7 @@ impl SettingsService {
     }
 
     fn public(&self, settings: &Settings) -> Value {
-        let mut value = public_with_refused(settings);
-        if let Some(config) = remote_ollama::Config::read(settings) {
-            value[remote_ollama::KEY]["approved"] = json!(config.approved(&self.store));
-        }
-        value
+        public_for_store(&self.store, settings)
     }
 
     pub fn save_remote_ollama(
@@ -645,7 +655,24 @@ impl SettingsService {
             &crate::permissions::confirm::ConfirmPrompt,
         ) -> crate::permissions::confirm::Confirmation,
     ) -> Result<Value, String> {
-        let settings = remote_ollama::save(&self.store, value, confirm)?;
+        let settings = if value.get("workspaceCapability").is_some() {
+            let fields = body_object(value)?;
+            only_keys(fields, &["address", "workspaceCapability", "allow"])?;
+            let capability = value["workspaceCapability"]
+                .as_str()
+                .and_then(crate::permissions::model::Capability::parse)
+                .ok_or("Unknown workspace capability.")?;
+            let origin = value["address"].as_str().ok_or("Missing Ollama address.")?;
+            remote_ollama::save_workspace(
+                &self.store,
+                origin,
+                capability,
+                boolean(&value["allow"], "Allow workspace access")?,
+                confirm,
+            )?
+        } else {
+            remote_ollama::save(&self.store, value, confirm)?
+        };
         Ok(self.public(&settings))
     }
 

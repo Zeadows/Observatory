@@ -36,7 +36,7 @@ use crate::chat::context::ContextPolicy;
 use crate::events::EventLog;
 use crate::paths::AppPaths;
 use crate::permissions::confirm::NoDialog;
-use crate::permissions::engine::PermissionEngine;
+use crate::permissions::engine::{PermissionEngine, PolicyState};
 use crate::permissions::model::Capability;
 use crate::remote_ollama::{self, check_model_id};
 use crate::settings::service::{Setup, resolve_setup};
@@ -426,7 +426,56 @@ impl ChatService {
         setup.edits = setup.developer
             && profile.grants_capability(Capability::Write)
             && setup.permission_mode != crate::permissions::mode::Mode::Plan;
+        setup.reads = setup.developer;
+        setup.commands = setup.developer
+            && (setup.edits || setup.permission_mode == crate::permissions::mode::Mode::Plan);
+        if setup.destination().remote {
+            if setup.permission_mode == crate::permissions::mode::Mode::Bypass {
+                setup.permission_mode = crate::permissions::mode::Mode::Manual;
+            }
+            let access = setup
+                .destination()
+                .workspace_access(&self.settings, &setup.settings)
+                .unwrap_or_default();
+            let has = |cap| {
+                profile.grants_capability(cap)
+                    && setup.folders.iter().any(|f| access.includes(cap, f))
+            };
+            let tools = setup.can_call_tools();
+            let plan = setup.permission_mode == crate::permissions::mode::Mode::Plan;
+            setup.reads = tools && has(Capability::Read);
+            setup.edits = tools && !plan && has(Capability::Write);
+            setup.commands = tools && has(Capability::Execute);
+            setup.developer = setup.reads || setup.edits || setup.commands;
+            setup.folders.retain(|f| {
+                (setup.reads && access.includes(Capability::Read, f))
+                    || (setup.edits && access.includes(Capability::Write, f))
+                    || (setup.commands && access.includes(Capability::Execute, f))
+            });
+        }
         setup
+    }
+
+    fn turn_policy(
+        &self,
+        chat: &str,
+        setup: &Setup,
+        settings: Option<&observatory_chats::Settings>,
+    ) -> PolicyState {
+        let mut state = self.permissions.state_for(Some(chat), settings);
+        if setup.destination().remote {
+            if state.mode == crate::permissions::mode::Mode::Bypass {
+                state.mode = crate::permissions::mode::Mode::Manual;
+            }
+            state.remote = Some(
+                settings
+                    .and_then(|s| setup.destination().workspace_access(&self.settings, s))
+                    .unwrap_or_default(),
+            );
+            // An in-flight reply keeps the folders disclosed when it started.
+            state.workspace.retain(|f| setup.folders.contains(f));
+        }
+        state
     }
 
     /// Logs every finished turn to `log`.

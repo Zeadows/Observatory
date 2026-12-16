@@ -567,6 +567,12 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
 .set-control { flex: none; display: flex; align-items: center; gap: var(--s2); }
 .set-row-wide .set-control { flex: 0 1 340px; min-width: 0; }
 .set-row-wide .set-select { width: 100%; }
+.remote-ollama-form .set-bar { flex-wrap: wrap; }
+.remote-workspace { display: grid; gap: var(--s3); }
+.remote-workspace .set-help { margin: 0; }
+.remote-workspace .set-row { flex-wrap: wrap; gap: var(--s2) var(--s5); }
+.remote-workspace .set-row-text { flex-basis: 10rem; }
+.remote-workspace .set-control { flex: 0 1 auto; min-width: 0; }
 .set-path { font-family: var(--font-mono); font-size: var(--t-xs); overflow-wrap: anywhere; user-select: text; }
 /* A path with Open folder and Copy path (settings/paths.js). */
 .path-line { display: flex; align-items: center; gap: var(--s2); min-width: 0; }

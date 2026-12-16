@@ -1,6 +1,7 @@
 //! Address approval, model identities and Rust-side transport for another Ollama machine.
 use crate::chat::service::check_model_name;
-use crate::permissions::confirm::{ConfirmPrompt, Confirmation};
+use crate::permissions::confirm::{ConfirmPrompt, Confirmation, RaiseAction, wrap_dialog_field};
+use crate::permissions::model::Capability;
 use observatory_chats::{JsonValue, Settings, SettingsStore, write_atomic};
 use observatory_ollama::{
     CancelToken, ErrorKind, ModelSummary, OllamaClient, OllamaError, SelfHostedTransport,
@@ -10,6 +11,7 @@ use reqwest::{Client, Method, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::io::{self, Cursor, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
@@ -20,6 +22,8 @@ use tauri::async_runtime::{JoinHandle, Receiver, channel};
 pub const KEY: &str = "remoteOllama";
 const PREFIX: &str = "@remote:";
 const MODEL_ID_HASH_LEN: usize = 32;
+const APPROVAL_LIMIT: u64 = 256 * 1024;
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug)]
 pub struct Address {
@@ -194,6 +198,7 @@ pub fn is_remote(id: &str) -> bool {
 pub struct Config {
     address: Address,
     only: bool,
+    approval_required: bool,
 }
 
 impl Config {
@@ -203,6 +208,8 @@ impl Config {
         Some(Self {
             address,
             only: raw.get("only").and_then(JsonValue::as_bool) == Some(true),
+            approval_required: raw.get("approvalRequired").and_then(JsonValue::as_bool)
+                == Some(true),
         })
     }
 
@@ -217,25 +224,78 @@ impl Config {
     }
 
     pub fn approved(&self, store: &SettingsStore) -> bool {
-        self.address.private || Approval::read(store, &self.address).is_some()
+        Approval::read(store, self.address.origin()).is_some()
+    }
+
+    pub fn workspace_status(&self, store: &SettingsStore, settings: &Settings) -> Value {
+        let folders = workspace(settings);
+        let access = Approval::read(store, self.address.origin())
+            .map_or_else(WorkspaceAccess::default, |approval| approval.workspace);
+        let mut status = serde_json::Map::new();
+        for cap in [Capability::Read, Capability::Write, Capability::Execute] {
+            let count = folders.iter().filter(|f| access.includes(cap, f)).count();
+            status.insert(
+                cap.id().to_owned(),
+                json!({"allowed": count, "total": folders.len(), "hasGrant": access.0.contains_key(cap.id())}),
+            );
+        }
+        Value::Object(status)
     }
 
     fn destination(&self, store: &SettingsStore) -> Result<Destination, String> {
-        let approval = Approval::read(store, &self.address);
-        if !self.address.private && approval.is_none() {
+        let approval = Approval::read(store, self.address.origin());
+        if (self.approval_required || !self.address.private) && approval.is_none() {
             return Err("Confirm this Ollama address in Settings before using it.".into());
         }
-        Destination::remote(
+        let mut destination = Destination::remote(
             &self.address,
-            approval.and_then(|approval| approval.peer_ip),
-        )
+            approval.as_ref().and_then(|approval| approval.peer_ip),
+        )?;
+        destination.connection_id = approval.and_then(|approval| approval.connection_id);
+        Ok(destination)
     }
+}
+
+/// A restored settings file can turn off or replace the connection. Discard the old approval
+/// before services start, after restore has settled on the settings that will be used.
+pub fn forget_disconnected(store: &SettingsStore) -> Result<(), String> {
+    if !store.file_state().map_err(|err| err.to_string())?.is_fine() {
+        return Ok(());
+    }
+    let settings = store.get().map_err(|err| err.to_string())?;
+    if !Config::read(&settings).is_some_and(|config| config.approved(store)) {
+        Approval::forget(store)?;
+    }
+    Ok(())
+}
+
+/// Machine-local, approval-bound scopes. An omitted capability grants no folders.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct WorkspaceAccess(BTreeMap<String, Vec<String>>);
+
+impl WorkspaceAccess {
+    pub fn includes(&self, cap: Capability, folder: &str) -> bool {
+        self.0.get(cap.id()).is_some_and(|folders| {
+            folders
+                .iter()
+                .any(|saved| crate::dev::policy::same_folder_text(saved, folder))
+        })
+    }
+}
+
+fn workspace(settings: &Settings) -> Vec<String> {
+    crate::dev::policy::usable_folders(&crate::settings::service::stored_folders(settings))
 }
 
 #[derive(Deserialize, Serialize)]
 struct Approval {
     origin: String,
     peer_ip: Option<IpAddr>,
+    #[serde(default)]
+    connection_id: Option<String>,
+    #[serde(default)]
+    workspace: WorkspaceAccess,
 }
 
 impl Approval {
@@ -243,20 +303,28 @@ impl Approval {
         store.file().with_file_name("remote-ollama-approval.json")
     }
 
-    fn read(store: &SettingsStore, address: &Address) -> Option<Self> {
+    fn read(store: &SettingsStore, origin: &str) -> Option<Self> {
         let mut bytes = Vec::new();
         std::fs::File::open(Self::file(store))
             .ok()?
-            .take(1024)
+            .take(APPROVAL_LIMIT)
             .read_to_end(&mut bytes)
             .ok()?;
         let record: Self = serde_json::from_slice(&bytes).ok()?;
-        (record.origin == address.origin()).then_some(record)
+        (record.origin == origin).then_some(record)
     }
 
     fn write(&self, store: &SettingsStore) -> Result<(), String> {
         let bytes = serde_json::to_vec(self).map_err(|err| err.to_string())?;
         write_atomic(&Self::file(store), &bytes).map_err(|err| err.to_string())
+    }
+
+    fn forget(store: &SettingsStore) -> Result<(), String> {
+        match std::fs::remove_file(Self::file(store)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("Could not forget the Ollama approvals: {e}")),
+        }
     }
 }
 
@@ -266,9 +334,9 @@ pub fn save(
     value: &Value,
     confirm: impl Fn(&ConfirmPrompt) -> Confirmation,
 ) -> Result<Settings, String> {
-    static SAVE_LOCK: Mutex<()> = Mutex::new(());
     let _guard = SAVE_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     if value.is_null() {
+        Approval::forget(store)?;
         return store
             .update(|settings| settings.set(KEY, JsonValue::Null))
             .map_err(|err| err.to_string());
@@ -285,10 +353,14 @@ pub fn save(
         .transpose()?
         .unwrap_or(false);
     let address = Address::parse(input)?;
-    let approval = if !address.private && Approval::read(store, &address).is_none() {
+    let before = store.get().map_err(|err| err.to_string())?;
+    let already_confirmed = Config::read(&before).is_some_and(|config| {
+        config.address.origin() == address.origin() && config.approved(store)
+    });
+    let approval = if !already_confirmed {
         let message = format!(
-            "{} could be outside your home network. Ollama has no login. Chats sent to this server can include messages, attachments and tool results. Coding chats also include full workspace folder paths. HTTP sends them without encryption. Continue only if you trust this server and how it is reached.",
-            address.origin()
+            "Computer:\n{}\n\nThis computer will receive chats and attachments sent to its models. Workspace access is approved separately. Ollama has no login. HTTP sends data without encryption.",
+            wrap_dialog_field(address.origin())
         );
         match confirm(&ConfirmPrompt {
             title: "Use this Ollama address?".into(),
@@ -297,10 +369,11 @@ pub fn save(
         }) {
             Confirmation::Confirmed => Some(Approval {
                 origin: address.origin().into(),
-                peer_ip: address
-                    .http_hostname()
+                peer_ip: (!address.private && address.http_hostname())
                     .then(|| address.probe_peer())
                     .flatten(),
+                connection_id: Some(observatory_chats::new_message_id()),
+                workspace: WorkspaceAccess::default(),
             }),
             Confirmation::Declined => return Err("Ollama address was not changed.".into()),
             Confirmation::Unavailable(reason) => return Err(reason),
@@ -308,14 +381,78 @@ pub fn save(
     } else {
         None
     };
-    let value = json!({ "address": address.origin(), "only": only });
+    let previous = before.get(KEY).cloned().unwrap_or(JsonValue::Null);
+    let mut value = json!({ "address": address.origin(), "only": only });
+    if address.private {
+        // Private addresses saved by older versions did not need a network approval.
+        value["approvalRequired"] = json!(true);
+    }
     let settings = store
         .update(|settings| settings.set(KEY, value))
         .map_err(|err| err.to_string())?;
-    if let Some(approval) = approval {
-        approval.write(store)?;
+    if let Some(approval) = approval
+        && let Err(error) = approval.write(store)
+    {
+        // Keep the previous approval and restore the previous selection if saving the new
+        // approval failed. Without a matching approval the new origin has no workspace powers.
+        store.update(|settings| settings.set(KEY, previous)).map_err(|err| {
+            format!("Could not save the Ollama approval: {error}. Could not restore the previous address: {err}")
+        })?;
+        return Err(format!("Could not save the Ollama approval: {error}"));
     }
     Ok(settings)
+}
+
+/// Only the native-confirmed Settings action can grant a workspace capability.
+pub fn save_workspace(
+    store: &SettingsStore,
+    origin: &str,
+    capability: Capability,
+    allow: bool,
+    confirm: impl Fn(&ConfirmPrompt) -> Confirmation,
+) -> Result<Settings, String> {
+    let _guard = SAVE_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    capability.available()?;
+    let current = || {
+        let settings = store.get().map_err(|err| err.to_string())?;
+        if !Config::read(&settings).is_some_and(|c| c.address.origin() == origin) {
+            return Err("The Ollama address changed. Check the address and try again.".into());
+        }
+        Ok(settings)
+    };
+    let settings = current()?;
+    let mut approval = Approval::read(store, origin)
+        .ok_or("Confirm this Ollama address before changing its workspace access.")?;
+    if allow {
+        let folders = workspace(&settings);
+        if folders.is_empty() {
+            return Err("Add a workspace folder in Settings › Developer first.".into());
+        }
+        let prompt = RaiseAction::RemoteWorkspace {
+            origin: origin.to_owned(),
+            capability,
+            folders: folders.clone(),
+        }
+        .prompt();
+        match confirm(&prompt) {
+            Confirmation::Confirmed => {}
+            Confirmation::Declined => return Err(crate::permissions::engine::NOT_CONFIRMED.into()),
+            Confirmation::Unavailable(reason) => return Err(reason),
+        }
+        if workspace(&current()?) != folders {
+            return Err("Workspace folders changed. Review the folders and try again.".into());
+        }
+        approval
+            .workspace
+            .0
+            .insert(capability.id().to_owned(), folders);
+    } else {
+        approval.workspace.0.remove(capability.id());
+    }
+    // In-flight replies keep the scope they started with. A changed grant ends that scope.
+    approval.connection_id = Some(observatory_chats::new_message_id());
+    approval.write(store)?;
+    current()
 }
 
 #[derive(Clone, Debug)]
@@ -325,6 +462,7 @@ pub struct Destination {
     approved_peer: Option<IpAddr>,
     pub origin: String,
     pub remote: bool,
+    connection_id: Option<String>,
 }
 
 impl Destination {
@@ -335,6 +473,7 @@ impl Destination {
             approved_peer: None,
             origin: format!("http://{}", client.addr()),
             remote: false,
+            connection_id: None,
         }
     }
 
@@ -359,6 +498,7 @@ impl Destination {
             approved_peer,
             origin: address.origin().to_owned(),
             remote: true,
+            connection_id: None,
         }
     }
 
@@ -372,6 +512,29 @@ impl Destination {
 
     pub fn client(&self) -> &OllamaClient {
         &self.client
+    }
+
+    /// None means the connection was removed or replaced. Legacy private connections can
+    /// still chat, but never have workspace grants until the address is confirmed.
+    pub fn workspace_access(
+        &self,
+        store: &SettingsStore,
+        settings: &Settings,
+    ) -> Option<WorkspaceAccess> {
+        let config = Config::read(settings)?;
+        if config.address.origin() != self.origin {
+            return None;
+        }
+        match Approval::read(store, &self.origin) {
+            Some(a) if a.connection_id == self.connection_id => Some(a.workspace),
+            None if config.address.private
+                && !config.approval_required
+                && self.connection_id.is_none() =>
+            {
+                Some(WorkspaceAccess::default())
+            }
+            _ => None,
+        }
     }
 
     pub fn from_id(
@@ -770,6 +933,69 @@ mod tests {
                 .save(&json!({"remoteOllama": {"address": other_origin.origin()}}))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn off_forgets_network_and_workspace_approval_even_if_settings_are_restored() {
+        let area = TempDir::new();
+        let project = TempDir::in_workspace();
+        let store = SettingsStore::open(&area.0).unwrap();
+        let folders = [project.0.to_str().unwrap()];
+        store
+            .update(|s| s.set("allowedFolders", json!(folders)))
+            .unwrap();
+        let local = OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap();
+        for origin in ["https://example.com", "http://192.168.1.20:11434"] {
+            let address = Address::parse(origin).unwrap();
+            let id = address.model_id("test");
+            let value = json!({"address": origin});
+            super::save(&store, &value, |_| Confirmation::Confirmed).unwrap();
+            let backed_up = save_workspace(&store, origin, Capability::Read, true, |_| {
+                Confirmation::Confirmed
+            })
+            .unwrap();
+            let destination = Destination::from_id(&store, &backed_up, &local, &id).unwrap();
+            let canonical = workspace(&backed_up);
+            assert!(
+                destination
+                    .workspace_access(&store, &backed_up)
+                    .unwrap()
+                    .includes(Capability::Read, &canonical[0])
+            );
+            assert!(Approval::file(&store).is_file());
+
+            super::save(&store, &Value::Null, |_| {
+                panic!("turning off does not need confirmation")
+            })
+            .unwrap();
+            assert!(!Approval::file(&store).exists());
+            assert!(Config::read(&store.get().unwrap()).is_none());
+            assert!(destination.workspace_access(&store, &backed_up).is_none());
+            assert!(super::save(&store, &value, |_| Confirmation::Declined).is_err());
+
+            // This is the permissions portion of settings restored from the old backup.
+            // Neither its remote address nor its local grants restores the machine approval.
+            let kept = crate::permissions::restore::keep(&backed_up);
+            let restored = store
+                .update(|s| crate::permissions::restore::put_back(s, &kept))
+                .unwrap();
+            assert!(Destination::from_id(&store, &restored, &local, &id).is_err());
+            let reconnected = super::save(&store, &value, |_| Confirmation::Confirmed).unwrap();
+            let new = Destination::from_id(&store, &reconnected, &local, &id).unwrap();
+            assert!(
+                !new.workspace_access(&store, &reconnected)
+                    .unwrap()
+                    .includes(Capability::Read, &canonical[0])
+            );
+            assert!(destination.workspace_access(&store, &reconnected).is_none());
+            store.update(|s| s.set(KEY, JsonValue::Null)).unwrap();
+            assert!(
+                Approval::file(&store).exists(),
+                "restore only replaces settings"
+            );
+            forget_disconnected(&store).unwrap();
+            assert!(!Approval::file(&store).exists());
+        }
     }
 
     #[test]

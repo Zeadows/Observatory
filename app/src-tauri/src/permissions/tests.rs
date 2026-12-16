@@ -1122,6 +1122,7 @@ fn fast_config() -> StreamConfig {
 
 fn tool_model(chat: impl Fn(&Value, &mut TcpStream) + Send + Sync + 'static) -> FakeOllama {
     FakeOllama::start(move |req, s| match req.path.as_str() {
+        "/api/tags" => json_reply(s, 200, &json!({"models": [{"name": "qwen3:8b"}]})),
         "/api/show" => json_reply(s, 200, &show_reply_with(&["completion", "tools"])),
         "/api/chat" => chat(&req.body, s),
         _ => json_reply(s, 404, &json!({"error": "not found"})),
@@ -1335,6 +1336,51 @@ fn malformed_saved_rules_are_ignored_and_capped() {
     assert!(rules::saved_rules(&s).is_empty());
 }
 
+#[test]
+fn removing_one_or_all_restrictive_rules_requires_native_confirmation() {
+    let p = project();
+    let fake = answer_model();
+    let data = TempDir::new();
+    let confirm = Arc::new(Scripted::new(&[false, true, false, true]));
+    let svc = service_with(&fake, &data, confirm.clone());
+    let store = svc.settings_store();
+    existing_developer(&svc, &[&p.dir], false);
+    let deny = allow_rule(Decision::Deny, "read_file", &p.dir);
+    let ask = allow_rule(Decision::Ask, "read_file", &p.dir);
+    store
+        .update(|s| {
+            rules::add_rule(s, deny.clone()).unwrap();
+            rules::add_rule(s, ask.clone()).unwrap();
+        })
+        .unwrap();
+    let decision = || {
+        let settings = store.get().unwrap();
+        let policy = svc.permissions().state_for(None, Some(&settings));
+        decide(
+            &policy,
+            "read_file",
+            &CallScope::Folders(vec![p.dir.clone()]),
+        )
+        .decision
+    };
+    assert_eq!(decision(), Decision::Deny);
+    assert_eq!(
+        service::remove_rule(&svc, &deny.to_json(), None).unwrap_err(),
+        NOT_CONFIRMED
+    );
+    assert_eq!(decision(), Decision::Deny);
+    service::remove_rule(&svc, &deny.to_json(), None).unwrap();
+    assert_eq!(decision(), Decision::Ask);
+    assert_eq!(service::reset_rules(&svc, None).unwrap_err(), NOT_CONFIRMED);
+    assert_eq!(decision(), Decision::Ask);
+    service::reset_rules(&svc, None).unwrap();
+    assert_eq!(decision(), Decision::Allow);
+    let shown = confirm.seen.lock().unwrap();
+    assert_eq!(shown.len(), 4);
+    assert!(shown[0].message.contains("Never allow read_file"));
+    assert!(shown[2].message.contains("Always ask before read_file"));
+}
+
 // ---------------------------------------------------------------------------------------------
 // The turn: decided right before each tool runs
 // ---------------------------------------------------------------------------------------------
@@ -1346,12 +1392,20 @@ fn tool_messages(body: &Value) -> usize {
 }
 
 fn start(svc: &Arc<ChatService>, chat: Option<&str>) -> (Receiver<Value>, String) {
+    start_with_model(svc, chat, "qwen3:8b")
+}
+
+fn start_with_model(
+    svc: &Arc<ChatService>,
+    chat: Option<&str>,
+    model: &str,
+) -> (Receiver<Value>, String) {
     let (tx, rx) = mpsc::channel();
     let started = svc
         .send(
             chat,
             "What is in the project?",
-            "qwen3:8b",
+            model,
             Box::new(move |v| {
                 let _ = tx.send(v);
             }),
@@ -1385,6 +1439,248 @@ fn all_decisions(message: &Value) -> Vec<Value> {
         .iter()
         .flat_map(|r| r["permissions"].as_array().cloned().unwrap_or_default())
         .collect()
+}
+
+fn configure_remote(store: &SettingsStore, fake: &FakeOllama) -> (String, String) {
+    use crate::remote_ollama::{self, Config};
+    let origin = format!("http://{}", fake.addr);
+    let settings = remote_ollama::save(store, &json!({"address": origin}), |_| {
+        Confirmation::Confirmed
+    })
+    .unwrap();
+    let config = Config::read(&settings).unwrap();
+    let models = remote_ollama::remote_catalog(store, &config).unwrap();
+    (origin, models[0].id.clone())
+}
+
+#[test]
+fn existing_coding_chat_switches_to_remote_without_its_local_reads() {
+    use crate::remote_ollama;
+    let p = project();
+    let local = answer_model();
+    let remote = tool_model(|body, s| {
+        if tool_messages(body) == 0 {
+            stream_lines(
+                s,
+                &[tool_call_line("read_file", json!({"path": "README.md"}))],
+            );
+        } else {
+            stream_lines(
+                s,
+                &[json!({"message": {"role": "assistant", "content": "done"}})],
+            );
+        }
+    });
+    let other = tool_model(|_, s| {
+        stream_lines(
+            s,
+            &[tool_call_line("read_file", json!({"path": "README.md"}))],
+        )
+    });
+    let data = TempDir::new();
+    let svc = service_with(&local, &data, Arc::new(Scripted::new(&[true])));
+    let store = svc.settings_store();
+    existing_developer(&svc, &[&p.dir], true);
+    let (rx, id) = start(&svc, None);
+    until_saved(&rx);
+    svc.permissions().approve_for_chat(
+        &id,
+        Capability::Read,
+        "read_file",
+        std::slice::from_ref(&p.dir),
+    );
+    store
+        .update(|s| {
+            rules::add_rule(s, allow_rule(Decision::Allow, "read_file", &p.dir)).unwrap();
+            s.set(super::mode::MODE_KEY, "auto");
+        })
+        .unwrap();
+    let (origin, model) = configure_remote(&store, &remote);
+    let (rx, _) = start_with_model(&svc, Some(&id), &model);
+    let events = until_saved(&rx);
+    let message = &events.last().unwrap()["message"];
+    assert_eq!(lookup_count(message), 0);
+    assert!(
+        all_decisions(message)
+            .iter()
+            .any(|d| d["rule"] == "notOffered")
+    );
+    let requests = remote.requests.lock().unwrap();
+    let chat = requests
+        .iter()
+        .find(|(path, _)| path == "/api/chat")
+        .unwrap();
+    assert!(chat.1["tools"].is_null());
+    assert!(
+        !chat.1["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| {
+                message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains(&p.dir))
+            })
+    );
+    assert!(!chat.1.to_string().contains("4217"));
+    drop(requests);
+
+    let confirm = Scripted::new(&[false, true]);
+    assert_eq!(
+        remote_ollama::save_workspace(&store, &origin, Capability::Read, true, |p| confirm
+            .confirm(p))
+        .unwrap_err(),
+        NOT_CONFIRMED
+    );
+    remote_ollama::save_workspace(&store, &origin, Capability::Read, true, |p| {
+        confirm.confirm(p)
+    })
+    .unwrap();
+    let (rx, _) = start_with_model(&svc, Some(&id), &model);
+    loop {
+        let event = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_ne!(
+            event["type"], "saved",
+            "the local approvals must not answer the ask"
+        );
+        let lookup = &event["lookup"];
+        if lookup["status"] == "asking" {
+            assert_eq!(lookup["scope"]["remoteOrigin"], origin);
+            assert_eq!(lookup["scope"]["canAlways"], false);
+            assert_eq!(lookup["scope"]["canChat"], false);
+            let lookup = lookup["id"].as_str().unwrap();
+            assert!(svc.answer_lookup_scoped(&id, lookup, Answer::Chat).is_err());
+            assert!(svc.answer_lookup(&id, lookup, true).unwrap());
+            break;
+        }
+    }
+    let events = until_saved(&rx);
+    assert_eq!(events.last().unwrap()["message"]["lookups"][0]["ok"], true);
+    let requests = remote.requests.lock().unwrap();
+    let coding = requests
+        .iter()
+        .find(|(path, body)| path == "/api/chat" && body["tools"].is_array())
+        .unwrap();
+    let tools = coding.1["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 4, "read approval grants only lookup tools");
+    assert!(requests.iter().any(|(path, body)| path == "/api/chat"
+        && tool_messages(body) > 0
+        && body.to_string().contains("4217")));
+    drop(requests);
+
+    service::set_profile(&svc, Some(&id), "chatOnly", "chat").unwrap();
+    let (rx, _) = start_with_model(&svc, Some(&id), &model);
+    assert_eq!(
+        lookup_count(&until_saved(&rx).last().unwrap()["message"]),
+        0
+    );
+    service::set_profile(&svc, Some(&id), "coding", "chat").unwrap();
+    // Plan suppresses even an independently approved remote write capability.
+    remote_ollama::save_workspace(&store, &origin, Capability::Write, true, |_| {
+        Confirmation::Confirmed
+    })
+    .unwrap();
+    store.update(|s| s.set("askBeforeLookup", false)).unwrap();
+    service::set_mode(&svc, Some(&id), "plan", false).unwrap();
+    let (rx, _) = start_with_model(&svc, Some(&id), &model);
+    until_saved(&rx);
+    assert_eq!(
+        remote
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(path, _)| path == "/api/chat")
+            .unwrap()
+            .1["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let (_, model) = configure_remote(&store, &other);
+    let (rx, _) = start_with_model(&svc, Some(&id), &model);
+    assert_eq!(
+        lookup_count(&until_saved(&rx).last().unwrap()["message"]),
+        0
+    );
+}
+
+#[test]
+fn remote_auto_asks_before_running_a_changed_project_with_local_trust() {
+    use crate::remote_ollama;
+    let p = project();
+    fs::write(std::path::Path::new(&p.dir).join("Cargo.toml"), "").unwrap();
+    let code = std::path::Path::new(&p.dir).join("tests.rs");
+    fs::write(&code, "// original fixture").unwrap();
+    let local = answer_model();
+    let remote = tool_model(|body, s| {
+        if tool_messages(body) == 0 {
+            stream_lines(
+                s,
+                &[tool_call_line(
+                    "run_command",
+                    json!({"program":"cargo", "args":["test", "--offline"], "cwd":"."}),
+                )],
+            );
+        } else {
+            stream_lines(
+                s,
+                &[json!({"message": {"role": "assistant", "content": "done"}})],
+            );
+        }
+    });
+    let data = TempDir::new();
+    let svc = service_with(&local, &data, Arc::new(Scripted::new(&[])));
+    let store = svc.settings_store();
+    existing_developer(&svc, &[&p.dir], false);
+    store
+        .update(|s| {
+            s.set(super::mode::MODE_KEY, "auto");
+            s.set(super::mode::TRUST_KEY, json!([p.dir]));
+        })
+        .unwrap();
+    let (origin, model) = configure_remote(&store, &remote);
+    let confirm = Scripted::new(&[true]);
+    remote_ollama::save_workspace(&store, &origin, Capability::Execute, true, |p| {
+        confirm.confirm(p)
+    })
+    .unwrap();
+    assert!(
+        confirm.seen.lock().unwrap()[0]
+            .message
+            .contains("Undo cannot reverse command effects")
+    );
+    fs::write(&code, "// changed fixture").unwrap();
+    let (rx, id) = start_with_model(&svc, None, &model);
+    loop {
+        let event = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_ne!(
+            event["type"], "saved",
+            "remote Auto must ask before the command starts"
+        );
+        let lookup = &event["lookup"];
+        if lookup["status"] == "asking" {
+            assert_eq!(lookup["scope"]["rule"], "remoteProjectCheck");
+            assert_eq!(lookup["scope"]["canTrustProject"], false);
+            assert!(
+                svc.answer_lookup(&id, lookup["id"].as_str().unwrap(), false)
+                    .unwrap()
+            );
+            break;
+        }
+    }
+    let events = until_saved(&rx);
+    assert!(events.iter().all(|e| e["lookup"]["status"] != "running"));
+    let requests = remote.requests.lock().unwrap();
+    let body = &requests
+        .iter()
+        .find(|(path, _)| path == "/api/chat")
+        .unwrap()
+        .1;
+    assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(body["tools"][0]["function"]["name"], "run_command");
 }
 
 #[test]

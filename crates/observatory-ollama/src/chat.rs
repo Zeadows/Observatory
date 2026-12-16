@@ -482,17 +482,18 @@ impl OllamaClient {
         self.stream_chat_attempts(
             cancel,
             config,
-            || serde_json::to_vec(request).expect("JSON values always serialise"),
+            || Ok(serde_json::to_vec(request).expect("JSON values always serialise")),
             on_event,
         )
     }
 
     /// Prepares a fresh wire body after any retry delay, immediately before opening the request.
+    /// A preparation error ends the turn without sending a body for that attempt.
     pub fn stream_chat_attempts(
         &self,
         cancel: &CancelToken,
         config: &StreamConfig,
-        mut body_for_attempt: impl FnMut() -> Vec<u8>,
+        mut body_for_attempt: impl FnMut() -> Result<Vec<u8>>,
         mut on_event: impl FnMut(ChatEvent),
     ) -> TurnOutcome {
         on_event(ChatEvent::TurnStarted);
@@ -575,7 +576,7 @@ impl OllamaClient {
     #[allow(clippy::too_many_arguments)] // private; its one caller owns every piece
     fn run_turn(
         &self,
-        body_for_attempt: &mut impl FnMut() -> Vec<u8>,
+        body_for_attempt: &mut impl FnMut() -> Result<Vec<u8>>,
         cancel: &CancelToken,
         config: &StreamConfig,
         started: Instant,
@@ -594,7 +595,7 @@ impl OllamaClient {
             if cancel.is_cancelled() {
                 return Err(OllamaError::cancelled());
             }
-            let body = body_for_attempt();
+            let body = body_for_attempt()?;
             let mut sent = false;
             let opened = self.open_stream(&body, cancel, config, attempted, &mut sent);
             if sent {

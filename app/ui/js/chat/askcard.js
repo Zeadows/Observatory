@@ -46,8 +46,12 @@ export function askCard(lookup) {
   for (const [k, v] of rows) dl.append(el('dt', null, k), el('dd', 'mono', v));
   if (!rows.length) dl.append(el('dt', null, 'Arguments'), el('dd', null, 'none'));
   if (!command) dl.append(el('dt', null, 'Where'), el('dd', 'mono', askScopeText(lookup.scope)));
+  if (lookup.scope?.remoteOrigin) dl.append(el('dt', null, 'Recipient'), el('dd', 'mono', lookup.scope.remoteOrigin));
   const extra = [];
   if (command) extra.push(el('p', 'ask-note-static', COMMAND_ACCESS));
+  if (lookup.scope?.rule === 'remoteProjectCheck') {
+    extra.push(el('p', 'ask-note-static', 'Approve this run. Project code and its dependencies can change between runs.'));
+  }
   if (change) {
     extra.push(diffView(change));
     const cut = diffCutText(change);
