@@ -3,7 +3,7 @@
 
 use crate::applog::Logger;
 use crate::bridge_util::blocking;
-use crate::side_chat::service::{SideChatService, Sink};
+use crate::side_chat::service::{SideChatService, SideDestination, SideDestinationStatus, Sink};
 use observatory_chats::SettingsStore;
 use observatory_ollama::{OllamaClient, StreamConfig};
 use serde_json::Value;
@@ -39,6 +39,20 @@ fn sink(channel: Channel<Value>) -> Sink {
     })
 }
 
+/// Resolves the default model and machine for the Side Chat composer.
+#[tauri::command]
+pub async fn side_chat_destination(
+    state: State<'_, SideChatState>,
+) -> Result<SideDestinationStatus, String> {
+    let service = state.service();
+    blocking(
+        "side_chat_destination",
+        "Could not check the Side Chat destination.",
+        move || service.destination(),
+    )
+    .await
+}
+
 /// Asks a side question. `messages` is the whole side conversation (`[{ role, content }]`,
 /// the last one the question); `mainChatId` adds a read-only copy of that chat as background.
 /// Resolves with the `start` event once the reply has started.
@@ -47,11 +61,17 @@ pub async fn side_chat_send(
     state: State<'_, SideChatState>,
     messages: Value,
     main_chat_id: Option<String>,
+    destination: SideDestination,
     on_event: Channel<Value>,
 ) -> Result<Value, String> {
     let service = Arc::clone(&state.0);
     blocking("side_chat_send", "The side chat task failed", move || {
-        service.send(&messages, main_chat_id.as_deref(), sink(on_event))
+        service.send(
+            &messages,
+            main_chat_id.as_deref(),
+            &destination,
+            sink(on_event),
+        )
     })
     .await
 }

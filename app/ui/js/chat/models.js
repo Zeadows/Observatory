@@ -1,7 +1,7 @@
 // The Chat page's model picker (pages/chat.js is the coordinator): the installed models that can
 // chat, grouped by computer with their fit dots, search and pins (chat/modelpick.js decides the
 // names and order), the "can't reach Ollama" / "no models" banner, the model's details and the
-// effort picker. The model picked here is also the default for new chats, as in LOCAL.
+// effort picker.
 
 import { modelTitle, modelDisplayName, chooseModel, errorText, ollamaStatus, selectedModelBlocker, remoteCodingNotice } from './chatfmt.js';
 import { openPopover } from '../popover.js';
@@ -26,6 +26,7 @@ export function startModelPicker(ctx) {
   let compact = false; // the conversation is narrow: names only in the picker
   let picker = null; // the open model list
   let pinSaving = false;
+  let defaultSaving = false;
 
   const isEmbedding = (name) => Boolean(name) && embeddingOnly(details.get(name));
   /** The installed models that can chat. Embedding-only models stay on the Models page. */
@@ -78,7 +79,8 @@ export function startModelPicker(ctx) {
     if (tag) main.append(el('span', 'model-option-tag', tag));
     // A pinned model sits outside its computer's group, so it says which computer it is on.
     const machine = groupLabel === 'Pinned' && model.machine && model.machine !== THIS_COMPUTER ? model.machine : '';
-    const facts = [machine, prefix, model.parameter_size, model.quantization].filter(Boolean);
+    const isDefault = model.name === settings.current?.model;
+    const facts = [machine, prefix, model.parameter_size, model.quantization, isDefault ? 'Default' : ''].filter(Boolean);
     return {
       id: model.name,
       main,
@@ -86,7 +88,7 @@ export function startModelPicker(ctx) {
       lead: fitDot(check?.level, fitWords(check)),
       tail: check ? fitWords(check) : '',
       selected: model.name === state.selectedModel,
-      name: [full, model.machine, model.parameter_size, model.quantization, fitWords(check), pinned(model.name) ? 'pinned' : '']
+      name: [full, model.machine, model.parameter_size, model.quantization, fitWords(check), pinned(model.name) ? 'pinned' : '', isDefault ? 'default' : '']
         .filter(Boolean).join(', '),
       title: [full, modelTitle(model).split('\n').slice(1).join('\n'), check?.tooltip].filter(Boolean).join('\n\n'),
       search: [model.name, model.display_name, model.machine, model.family, model.parameter_size, model.quantization].filter(Boolean).join(' '),
@@ -100,7 +102,7 @@ export function startModelPicker(ctx) {
       options: group.entries.map((entry) => optionFor(entry, group.label)),
     }));
 
-  /** Pin controls for the keyboard (the row's own pin is for the mouse), and the reset. */
+  /** Default and pin controls for the highlighted model. */
   function pickerFooter(option) {
     const buttons = [];
     const footButton = (text, run) => {
@@ -113,6 +115,12 @@ export function startModelPicker(ctx) {
     if (option) {
       const { name, tag } = shortName(option.id);
       const short = [name, tag].filter(Boolean).join(' ');
+      if (settings.current && settings.current.model !== option.id) {
+        const makeDefault = footButton('Make default', () => setDefault(option.id));
+        makeDefault.classList.add('model-make-default');
+        makeDefault.setAttribute('aria-label', `Make ${modelDisplayName(option.id)} the default`);
+        buttons.push(makeDefault);
+      }
       const b = footButton(`${pinned(option.id) ? 'Unpin' : 'Pin'} ${short}`, () => setPinned([option.id], !pinned(option.id)));
       b.classList.add('model-pin-active');
       buttons.push(b);
@@ -122,8 +130,27 @@ export function startModelPicker(ctx) {
     return buttons;
   }
 
+  async function setDefault(name) {
+    if (defaultSaving || pinSaving) return;
+    const list = picker;
+    defaultSaving = true;
+    list.setBusy(true);
+    list.setStatus('Saving default…');
+    try {
+      await settings.save({ model: name });
+      list.close();
+      toast(`Default model set to ${modelDisplayName(name)}.`);
+    } catch (err) {
+      if (list.isOpen()) list.setStatus(errorText(err));
+      else toast(errorText(err), { kind: 'error' });
+    } finally {
+      list.setBusy(false);
+      defaultSaving = false;
+    }
+  }
+
   async function setPinned(names, on) {
-    if (pinSaving) return;
+    if (pinSaving || defaultSaving) return;
     pinSaving = true;
     // Focus leaves the footer first, so the list can redraw it.
     picker?.el.querySelector('.popover-search')?.focus();
@@ -142,6 +169,8 @@ export function startModelPicker(ctx) {
     picker = openPopover({
       anchor: modelEl,
       label: 'Model for the next reply',
+      heading: 'Model for this chat',
+      note: 'The default is used for new chats and Side Chat.',
       className: 'model-popover',
       search: { label: 'Search models', placeholder: 'Search models', empty: 'No model matches.' },
       groups: pickerGroups(),
@@ -160,10 +189,6 @@ export function startModelPicker(ctx) {
     if (state.current) state.current.model = name;
     renderModels();
     devBar.render();
-    // As in LOCAL, the model picked here is the default for new chats too.
-    if (settings.current && settings.current.model !== name) {
-      settings.save({ model: name }).catch((err) => toast(errorText(err), { kind: 'error' }));
-    }
   }
 
   modelEl.setAttribute('aria-haspopup', 'listbox');
@@ -189,9 +214,8 @@ export function startModelPicker(ctx) {
     });
     // Details (what a model can do) and fit readings arrive on their own and redraw this.
     if (state.models.reachable && installed.length) fit.refresh(installed);
-    // Once a draft has a choice, keep it even when one machine stops answering.
+    // Keep explicit picks in the view. An untouched draft follows the default.
     state.selectedModel = selected;
-    if (state.current && selected) state.current.model = selected;
     state.current?.refresh();
     const info = list.find((m) => m.name === selected);
     const infoFit = info ? fitOf(info) : null;
@@ -373,6 +397,7 @@ export function startModelPicker(ctx) {
     modelsCheckedAt = Date.now();
     modelsLoading = false;
     renderModels();
+    ctx.side?.refreshDestination();
     if (reloadModels) {
       reloadModels = false;
       loadModels();

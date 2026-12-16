@@ -395,10 +395,10 @@ export function startSettings(settings, {
   const modelPanel = panels.get('model');
   const pick = card(modelPanel, 'Model',
     'Choose from the Ollama machines enabled below. Your choice applies from the next message.');
-  const pickRow = row(pick, 'Model for new messages', 'New chats start with it. A chat you open keeps the model it last used.');
+  const pickRow = row(pick, 'Default model', 'New chats and Side Chat use it. A chat you open keeps the model it last used.');
   pickRow.row.classList.add('set-row-wide');
   const modelSelect = el('select', 'set-select');
-  modelSelect.setAttribute('aria-label', 'Model for new messages');
+  modelSelect.setAttribute('aria-label', 'Default model');
   pickRow.control.append(modelSelect);
   const pickNote = note(pick);
   const pickRetryBar = el('div', 'set-bar');

@@ -261,12 +261,19 @@ which logs the command name and the error, never content).
 
 | Command | Args | Returns | Errors |
 |---|---|---|---|
-| `side_chat_send` | `{ messages: [{ role, content }], mainChatId: string \| null, onEvent: Channel }` | the `start` event | "messages must be a list of 1 to 60", "Each message needs role user or assistant", "Message must be text", "The last message must be your question", "Unknown field: X", "Invalid chat id", "Main chat not found", "A side reply is already being written. Stop it or wait for it to finish.", plus the model and Ollama errors of `chat_send` |
+| `side_chat_destination` | none | `{ destination: { model, origin, remote }, error: string \| null }` | Model selection and Ollama errors. When the route is known but the model is unavailable, returns the route with an error. |
+| `side_chat_send` | `{ messages: [{ role, content }], mainChatId: string \| null, destination: { model, origin, remote }, onEvent: Channel }` | the `start` event | Invalid messages or main chat id, busy side chat, model or Ollama errors, or "The Side Chat destination changed. Check the new destination and send again." |
 | `side_chat_stop` | none | `bool` (whether a side reply was running) | none |
 | `preview_create` | `{ html }` (the sanitiser's output only) | `{ id: 32 hex, url: "http://preview.localhost/<id>" }` | "Nothing to preview", "This page is too big to preview (max 512 KB)", "This page wasn't prepared for a safe preview (reason).", "Too many previews in a minute. Wait a moment and try again." |
 | `usage_get` | `{ fresh: bool }` (S1b: the models folder is the saved `modelsFolder` setting, no longer an argument) | see below | none for the folder (a saved folder that is no longer a full path is ignored and the default measured) |
 
-**Side chat stream** (`onEvent`): `{ type: "start", model, sawMainChat: { included, total } | null }`,
+Side Chat uses the saved default. The composer shows the route from `side_chat_destination`
+before enabling Send. The core resolves the route again and refuses a mismatch before building
+the request. Side messages stay in view across machine changes, and only the messages for the
+receiving computer are sent. The sharing choice is saved with its destination and cleared when
+a different computer is selected.
+
+**Side chat stream** (`onEvent`): `{ type: "start", model, destination, sawMainChat: { included, total } | null }`,
 then the main chat's turn events (`text_delta`, `reasoning_delta`, `usage`, …), then always
 `{ type: "done", message: { role: "assistant", content, thinking, model, stats | null, sawMainChat, stopped, error } }`.
 Nothing is saved. With `mainChatId`, a read-only copy of that chat goes in front (attachments
@@ -1968,7 +1975,7 @@ for the same tag and can reuse partial data, subject to Ollama and the free-spac
 | `telemetry_snapshot` / `telemetry` event | Existing `gpu.temperature_c` and `gpu.power_watts` now have dedicated labels. `game_mode` is `unavailable`, `off`, `ready`, `active`, `unloaded` or `unload_failed`. The main window also gets transitions via the `game-mode` event. |
 | `chat_send` / edit / retry | An agent may emit `{type: "game_pause", paused: bool}`. The stored reply records `request.destination`, `request.requestAttempted` and `request.gpuEnergy` (`{wattHours, cost}`, null fields when unavailable or unset). What was sent shows “Would have gone to” if no request was attempted. Remote rounds record the connected peer IP when available, and show the earlier peer IP if an approved HTTP hostname connects to a different address. Old records still open. |
 | `chat_models`, `models_installed`, `models_details` | Selected server IDs work with existing commands. Remote model entries carry a display name and a machine, and partial failures are reported alongside the available entries. |
-| `side_chat_send`, `chat_summarise` | Side Chat's start event and the summary preview carry `destination` for transparency. |
+| `side_chat_destination`, `side_chat_send`, `chat_summarise` | The Side Chat composer shows the resolved model and origin and binds Send to them. The summary preview and Side Chat's start event also carry the destination. |
 
 ## Polish C: unsaved text and closing the window (added 2026-12-11)
 

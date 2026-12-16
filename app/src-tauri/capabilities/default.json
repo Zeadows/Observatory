@@ -61,6 +61,7 @@
     "allow-upload-text",
     "allow-upload-image",
     "allow-upload-delete",
+    "allow-side-chat-destination",
     "allow-side-chat-send",
     "allow-side-chat-stop",
     "allow-preview-create",

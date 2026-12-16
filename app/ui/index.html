@@ -243,11 +243,16 @@
           </header>
           <div class="side-messages" id="side-messages"></div>
           <form class="side-composer" id="side-composer" autocomplete="off">
+            <p class="side-destination" id="side-destination" role="status">Checking destination…</p>
+            <div class="side-feedback" id="side-feedback" hidden>
+              <span id="side-error" role="status"></span>
+              <button class="btn btn-small" id="side-retry" type="button" hidden>Try again</button>
+            </div>
             <div class="composer-box side-box">
-              <textarea id="side-input" rows="1" placeholder="Ask on the side" aria-label="Side question" spellcheck="true"></textarea>
+              <textarea id="side-input" rows="1" placeholder="Ask on the side" aria-label="Side question" aria-describedby="side-destination" spellcheck="true"></textarea>
               <button class="send-btn side-send" id="side-send" type="submit" aria-label="Send" disabled></button>
             </div>
-            <p class="side-note">Not saved. Gone when you clear it or close Observatory.</p>
+            <p class="side-note" id="side-note">Not saved. Gone when you clear it or close Observatory.</p>
           </form>
         </aside>
       </div>

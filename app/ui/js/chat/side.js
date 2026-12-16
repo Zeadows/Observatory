@@ -1,7 +1,7 @@
 // Side chat panel, ported from LOCAL (public/js/side.js): a panel beside the main chat for quick
-// questions. Kept in this page only: never saved, never added to the main chat. "Can see main
-// chat" lets the core send a read-only copy of the main chat as background (attached files are
-// named, never included). Each answer has "Use in message box" and Copy. No tools.
+// questions. Messages stay in this page and follow the computer they were sent to. "Can see
+// main chat" lets the core send a read-only copy as background (with attachment names).
+// Each answer has "Use in message box" and Copy. No tools.
 //
 // Live-view rule: stream events only change the reply's state; the panel is drawn at most once
 // per animation frame, and not at all while it, the Chat page or the window is hidden. It
@@ -11,11 +11,11 @@
 import { renderMarkdown, LiveMarkdown } from './render.js';
 import { chatIcon } from './view.js';
 import { toast } from './dialog.js';
-import { errorText } from './chatfmt.js';
+import { errorText, modelDisplayName } from './chatfmt.js';
 import { sideMeta, sideHistory, applySideEvent } from './sidefmt.js';
 import { $ } from '../dom.js';
 
-const SEE_KEY = 'observatory.side.seeMain';
+const SEE_MACHINE_KEY = 'observatory.side.seeMainMachine';
 // S12a: whether the panel is open is kept for this window's session only (sessionStorage: a
 // reload keeps it, a restart doesn't); it starts closed unless Settings says "Open" (pages/chat.js).
 const OPEN_KEY = 'observatory.side.open';
@@ -31,12 +31,12 @@ function recall(key) {
 }
 
 /**
- * Starts the panel. `api` is chat/api.js's (sideSend, sideStop); `mainChatId()` the chat on
- * screen (null for a new one); `reachable()` whether Ollama answered; `isVisible()` whether the
+ * Starts the panel. `api` is chat/api.js's; `mainChatId()` the chat on
+ * screen (null for a new one); `isVisible()` whether the
  * Chat page is on screen; `onCopy(text, button)`, `onLink(link)` and `onPreview(code)` are the
  * Chat page's own. Returns { sync(), toggle(), setOpen(bool), catchUp(), isOpen() }.
  */
-export function startSideChat({ api, mainChatId, reachable, isVisible, onCopy, onLink, onPreview }) {
+export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPreview }) {
   const page = $('.page[data-page="chat"]'); // .content carries data-page too
   const panel = $('#side-panel');
   const toggleBtn = $('#side-toggle');
@@ -46,22 +46,62 @@ export function startSideChat({ api, mainChatId, reachable, isVisible, onCopy, o
   const seeLabel = $('#side-see-label');
   const listEl = $('#side-messages');
   const form = $('#side-composer');
+  const destinationEl = $('#side-destination');
+  const feedbackEl = $('#side-feedback');
+  const errorLabel = $('#side-error');
+  const retryBtn = $('#side-retry');
+  const noteEl = $('#side-note');
   const input = $('#side-input');
   const sendBtn = $('#side-send');
   const mainInput = $('#chat-input');
 
-  const messages = []; // { role, content, live?, model?, sawMainChat?, stopped?, error? }
+  const messages = []; // { role, content, machine, live?, model?, sawMainChat?, stopped?, error? }
   const built = new WeakMap(); // finished message → its element
   let live = null; // { reply, el, md, body }
   let running = false;
   let frame = 0;
   let dirty = false;
+  let destination = null;
+  let destinationError = '';
+  let sendError = '';
+  let checking = false;
+  let checkId = 0;
+  let shareMachine = recall(SEE_MACHINE_KEY);
 
   toggleBtn.append(chatIcon('panel'));
   closeBtn.append(chatIcon('close'));
   clearBtn.append(chatIcon('trash'));
 
   const shown = () => !panel.hidden && isVisible() && !document.hidden;
+  const machineKey = (target) => target?.remote ? `remote:${target.origin}` : target ? 'local' : null;
+
+  function rememberSharing(machine) {
+    shareMachine = machine;
+    remember(SEE_MACHINE_KEY, machine ?? '');
+  }
+
+  async function refreshDestination() {
+    if (panel.hidden) return;
+    const id = ++checkId;
+    checking = true;
+    sync();
+    try {
+      const status = await api.sideDestination();
+      if (id !== checkId) return;
+      destination = status.destination;
+      destinationError = status.error ?? '';
+      if (shareMachine && shareMachine !== machineKey(destination)) rememberSharing(null);
+    } catch (err) {
+      if (id !== checkId) return;
+      destination = null;
+      destinationError = errorText(err);
+    } finally {
+      if (id === checkId) {
+        checking = false;
+        sync();
+      }
+    }
+  }
 
   function emptyEl() {
     const box = document.createElement('div');
@@ -69,12 +109,15 @@ export function startSideChat({ api, mainChatId, reachable, isVisible, onCopy, o
     box.append(chatIcon('panel', 'md'));
     const p = document.createElement('p');
     p.textContent = 'Ask something on the side: a definition, a quick check, a rewording. It won’t clutter your main chat or use its memory.';
-    const hint = document.createElement('p');
-    hint.className = 'side-empty-hint';
-    hint.textContent = seeEl.checked && mainChatId()
-      ? 'It can see a read-only copy of the chat on the left.'
-      : 'Turn on “Can see main chat” to ask about the conversation on the left.';
-    box.append(p, hint);
+    box.append(p);
+    if (mainChatId() && !seeEl.disabled) {
+      const hint = document.createElement('p');
+      hint.className = 'side-empty-hint';
+      hint.textContent = seeEl.checked
+        ? 'It can see a read-only copy of the chat on the left.'
+        : 'Turn on “Can see main chat” to ask about the conversation on the left.';
+      box.append(hint);
+    }
     return box;
   }
 
@@ -177,14 +220,29 @@ export function startSideChat({ api, mainChatId, reachable, isVisible, onCopy, o
     sendBtn.replaceChildren(chatIcon(running ? 'stop' : 'send', 'md'));
     sendBtn.setAttribute('aria-label', running ? 'Stop' : 'Send');
     sendBtn.title = running ? 'Stop (Esc)' : 'Send (Enter)';
-    const ok = reachable() !== false;
-    sendBtn.disabled = !running && (!input.value.trim() || !ok);
+    const machine = machineKey(destination);
+    const label = destination?.remote ? destination.origin : 'this PC';
+    const route = checking ? 'Checking destination…' : destination
+      ? `→ ${modelDisplayName(destination.model)} · ${label}`
+      : 'No Side Chat destination';
+    if (destinationEl.textContent !== route) destinationEl.textContent = route;
+    const problem = sendError || (!checking && destinationError) || '';
+    if (errorLabel.textContent !== problem) errorLabel.textContent = problem;
+    feedbackEl.hidden = !problem;
+    retryBtn.hidden = checking || !destinationError;
+    const available = Boolean(destination && !checking && !destinationError);
+    sendBtn.disabled = !running && (!input.value.trim() || !available);
     const hasMain = Boolean(mainChatId());
-    seeEl.disabled = !hasMain;
-    seeLabel.classList.toggle('is-off', !hasMain);
-    seeLabel.title = hasMain
-      ? 'Give the side chat a read-only copy of the main chat as background'
-      : 'Open or start a main chat first';
+    seeEl.checked = Boolean(hasMain && machine && shareMachine === machine);
+    seeEl.disabled = !hasMain || !available;
+    seeLabel.classList.toggle('is-off', seeEl.disabled);
+    seeLabel.title = !hasMain ? 'Open or start a main chat first' : available
+      ? `Include a read-only copy of the main chat when sending to ${label}`
+      : 'Wait for a Side Chat destination';
+    const note = machine && messages.some((m) => m.machine !== machine)
+      ? 'Only messages for this computer are included.'
+      : 'Not saved. Gone when you clear it or close Observatory.';
+    if (noteEl.textContent !== note) noteEl.textContent = note;
     clearBtn.disabled = !messages.length;
     if (!messages.length && !panel.hidden) schedule(); // the empty state's hint follows the main chat
   }
@@ -196,20 +254,24 @@ export function startSideChat({ api, mainChatId, reachable, isVisible, onCopy, o
 
   async function send() {
     const text = input.value.trim();
-    if (!text || running) return;
+    if (!text || running || !destination || checking || destinationError) return;
+    const target = destination;
+    const machine = machineKey(target);
+    const mainId = shareMachine === machine ? mainChatId() : null;
+    sendError = '';
     input.value = '';
     autosize();
-    const question = { role: 'user', content: text };
+    const question = { role: 'user', content: text, machine };
     messages.push(question);
-    const reply = { role: 'assistant', content: '', live: true, sawMainChat: null };
-    const history = sideHistory(messages);
+    const reply = { role: 'assistant', content: '', live: true, sawMainChat: null, machine };
+    const history = sideHistory(messages.filter((m) => m.machine === machine));
     messages.push(reply);
     live = liveEl(reply);
     running = true;
     sync();
     schedule();
     listEl.scrollTop = listEl.scrollHeight;
-    const mainId = seeEl.checked ? mainChatId() : null;
+    let started = false;
     const finish = () => {
       reply.live = false;
       if (live?.reply === reply) live = null;
@@ -218,13 +280,25 @@ export function startSideChat({ api, mainChatId, reachable, isVisible, onCopy, o
       schedule();
     };
     try {
-      await api.sideSend(history, mainId, (ev) => {
+      await api.sideSend(history, mainId, target, (ev) => {
+        if (ev?.type === 'start') started = true;
         const redraw = applySideEvent(reply, ev);
         if (ev?.type === 'done') finish();
         else if (redraw) schedule();
       });
     } catch (err) {
-      reply.error = errorText(err);
+      if (started) {
+        reply.error = errorText(err);
+      } else {
+        const index = messages.indexOf(question);
+        if (index !== -1) {
+          messages.splice(index, 2);
+          if (!input.value) input.value = text;
+          autosize();
+        }
+        sendError = errorText(err);
+        refreshDestination();
+      }
       finish();
     }
   }
@@ -247,6 +321,7 @@ export function startSideChat({ api, mainChatId, reachable, isVisible, onCopy, o
     remember(OPEN_KEY, open ? '1' : '0');
     sync();
     if (open) {
+      refreshDestination();
       schedule();
       input.focus();
     }
@@ -292,6 +367,10 @@ export function startSideChat({ api, mainChatId, reachable, isVisible, onCopy, o
     if (running) stop();
     else send();
   });
+  retryBtn.addEventListener('click', () => {
+    sendError = '';
+    refreshDestination();
+  });
   input.addEventListener('input', () => {
     autosize();
     sync();
@@ -299,7 +378,7 @@ export function startSideChat({ api, mainChatId, reachable, isVisible, onCopy, o
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      if (!running) send();
+      if (!sendBtn.disabled && !running) send();
     } else if (e.key === 'Escape') {
       // Only the side reply: the main chat's Escape handler must not see this key.
       e.stopPropagation();
@@ -307,20 +386,23 @@ export function startSideChat({ api, mainChatId, reachable, isVisible, onCopy, o
       else setOpen(false);
     }
   });
-  seeEl.checked = recall(SEE_KEY) === '1';
   seeEl.addEventListener('change', () => {
-    remember(SEE_KEY, seeEl.checked ? '1' : '0');
-    if (!messages.length) schedule();
+    if (!seeEl.disabled) rememberSharing(seeEl.checked ? machineKey(destination) : null);
+    sync();
   });
 
   sync();
   if (recall(OPEN_KEY) === '1') setOpen(true);
   // Forget the old "remembered across restarts" value (S8a kept it in localStorage).
-  try { localStorage.removeItem(OPEN_KEY); } catch { /* nothing to forget */ }
+  try {
+    localStorage.removeItem(OPEN_KEY);
+    localStorage.removeItem('observatory.side.seeMain'); // old choice had no machine
+  } catch { /* nothing to forget */ }
 
   return {
-    /** The main chat or Ollama's state changed. */
+    /** The main chat changed. */
     sync,
+    refreshDestination,
     toggle: () => setOpen(panel.hidden),
     setOpen,
     isOpen: () => !panel.hidden,
@@ -329,6 +411,7 @@ export function startSideChat({ api, mainChatId, reachable, isVisible, onCopy, o
     /** The Chat page or the window became visible: draw what was missed. */
     catchUp() {
       if (dirty || frame) schedule();
+      refreshDestination();
     },
     /** What the panel holds (the self-test reads it). */
     state: () => ({ messages: messages.length, running, seeMain: seeEl.checked }),

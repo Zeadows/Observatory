@@ -69,6 +69,7 @@ const COMMANDS: &[&str] = &[
     "upload_text",
     "upload_image",
     "upload_delete",
+    "side_chat_destination",
     "side_chat_send",
     "side_chat_stop",
     "preview_create",
