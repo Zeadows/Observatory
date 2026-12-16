@@ -1,5 +1,7 @@
 # Addendum: inference providers and agent harnesses
 
+> **Historical (2026-12-17):** a 2026-12-08 recommendation, settled by the decisions in `2026-12-09-phase0-and-reference-review.md`. The current plan is `docs/ROADMAP.md`.
+
 *2026-12-08 · amends `2026-12-08-unified-architecture-review.md` · status: **recommendation
 awaiting my review**. Research only: official repositories and docs were read on the
 web; nothing was cloned, downloaded, executed or added as a dependency.*

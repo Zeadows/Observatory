@@ -3,11 +3,26 @@
 **Your local AI, fully in view.**
 
 Observatory is a local-first AI workstation for Windows and Linux. It chats with the models in your own
-[Ollama](https://ollama.com) and shows what your PC is doing while they run. Chat uses Ollama on
-`127.0.0.1` by default. If you configure another Ollama machine in Settings › Model, chat
-requests for its models can include your messages, attachments and tool results. Ollama has no
-login and HTTP is unencrypted. The app asks before saving an address it cannot verify as local
-or private. GPU telemetry is read-only.
+[Ollama](https://ollama.com) and shows what your PC is doing while they run. GPU telemetry is
+read-only.
+
+By default chat goes only to Ollama on this PC (`127.0.0.1`). Observatory reaches anything else
+only in these cases:
+
+- **Ollama on another computer**, if you add its address in Settings › Model. Requests to its
+  models carry your messages and attachments, and tool results once you allow it workspace
+  access. Ollama has no login and HTTP is not encrypted. The app asks before saving an address
+  it can't verify as local or private.
+- **Model search** (Models › Discover) asks ollama.com and huggingface.co, only when you search.
+  Downloads go through Ollama.
+- **The update check** sends one request to github.com at start-up, only after the app has told
+  you about it. Settings › General › Updates can turn it off. On Windows a signed installer is
+  downloaded and run only as that setting says, and never without asking before it installs.
+- **Installing Ollama** from the setup downloads its installer from ollama.com when you click
+  Install (Windows).
+- **Programs that Coding runs** (tests, builds) run with your account's permissions and can
+  reach the network like any program you start.
+
 Direction: `docs/VISION.md`. Plan: `docs/ROADMAP.md`. Current state and next steps:
 `docs/HANDOFF.md`. How it fits together: `docs/ARCHITECTURE.md`. Adding a command:
 `docs/ADDING-A-COMMAND.md`. Releases: `docs/RELEASING.md`.
@@ -16,35 +31,88 @@ The app is built with Tauri 2: a Rust core and a plain JavaScript page with no b
 
 ## What it does today
 
-- **Chat** with local models or Ollama on another computer. You can attach files (PDFs are read
-  with pdf.js), use skills and open a side chat. Developer mode (Coding) can read and edit files
-  in folders you allow and run programs on this PC. Another Ollama address needs its own approval
-  to read files, change files or run commands. Undo covers checkpointed edits only.
-  Previews of HTML replies are sandboxed. "What was sent" shows the exact request behind any
-  reply. Chats can be pinned, searched (Ctrl+F, Ctrl+Shift+F) and exported as Markdown or JSON.
-  They are stored as one JSON file each.
+- **Chat** with models in Ollama on this PC or on another computer. You can attach files (PDFs
+  are read with pdf.js), use skills and open a side chat. Chats start in **Chat Only**, where the
+  model has no tools. **Coding** (also called Developer mode) lets the model read and change
+  files in folders you add and run programs on this PC; see
+  [What each mode can do](#what-each-mode-can-do). Previews of HTML replies are sandboxed.
+  "What was sent" rebuilds the request behind each reply: images show as placeholders, and a
+  very large request is kept only as a summary. Chats can be pinned, searched (Ctrl+F,
+  Ctrl+Shift+F) and exported as Markdown or JSON.
+- **Models** lists installed models, tests their speed and tool calls on this PC, estimates
+  whether a model and its context fit your memory, and finds and downloads new ones.
 - **Monitor** shows CPU, memory, GPU and VRAM over 1, 5 or 15 minutes, lists loaded models and shows GPU temperature and power
   when the driver reports them. Reply details include an estimate of board energy.
 - **Library** manages skills and standing instructions. **Labs** is optional and previews
   experimental features.
 - **Settings** has these tabs: General, Model, Generation, Appearance, Profiles, Interface, Developer, Usage
-  (disk space and per-model totals) and Data (back up, restore, trash and delete).
+  (disk space and per-model totals) and Data (back up, restore, trash, Undo records and delete).
 - **Ctrl+K** opens a command palette with every page, action and chat.
 
 Planned areas are listed on the Roadmap page. They never appear as working navigation.
 
+## What each mode can do
+
+Each chat has a profile. New chats start as Chat Only; you can change the default in Settings ›
+Developer and each chat's own choice in its header. A change that allows more needs a
+confirmation window shown by the app. Chat + Web and Coding + Web are listed but can't be chosen:
+there is no web backend.
+
+| Profile | Model on | Reads | Changes | Runs | Sent to the model |
+|---|---|---|---|---|---|
+| Chat Only | this PC | nothing | nothing | nothing | your messages, attachments, custom instructions and skills you turn on |
+| Chat Only | another computer | nothing | nothing | nothing | the same, over the network. An existing chat's earlier messages go only if you choose to include them |
+| Coding | this PC | files in the workspace folders you add, up to 20 lookups a reply, without asking by default. Private files (keys, `.env`, passwords), hidden files and links are never read | files in those folders, as the permission mode allows. Each change is checkpointed for Undo | programs in a workspace project after you approve, or when a saved approval or (in Auto) project trust matches | the above, plus what it read, folder paths, a project map and excerpts, and command output |
+| Coding | another computer | nothing until you allow reading for that address in Settings › Model | nothing until you allow changes for it | nothing until you allow commands for it. Auto then asks before each project check; Bypass acts as Manual | what it was allowed to read and run, sent to that computer. No automatic project excerpts |
+
+Permission modes apply to Coding chats. The default is **Manual**.
+
+- **Manual** asks before each change (Settings › Developer › Approving changes can ask once per
+  reply instead) and before each command unless an approval applies.
+- **Accept edits** makes changes without asking and asks before commands unless approved.
+- **Plan** only reads and runs restricted read-only Git commands, then proposes a plan.
+- **Auto** makes changes without asking (it asks before deleting a folder), follows your rules
+  for commands and runs recognised tests, builds and checks in trusted projects without asking.
+- **Bypass permissions** works for one chat only and is never saved as a default. It skips
+  prompts for eligible changes and commands after the safety checks.
+
+In every mode, saved deny and ask rules still apply, and nothing outside the workspace folders is
+read or changed by the model's file tools.
+
+**Resetting.** Settings › Developer has a Reset for the default permission mode, and lists saved
+permissions, command approvals and trusted projects, each with a button to remove it. "Allow for this
+chat" approvals end when Observatory closes. Turning the connection to another computer off in
+Settings › Model forgets its approval and workspace access. When another computer changes files
+or runs a command in a project, this PC's trust and command approvals for that project are
+removed, so the next run here asks again.
+
+**What Undo can't do.** Undo restores files that the model changed with its file tools. It can't
+reverse what a program did: a build, a test, an install, files a command wrote or anything sent
+over the network. Undo records are kept up to 256 MB or 300 replies, oldest removed first, and
+backups don't include them.
+
 ## Where your data lives
 
-Everything is under `%APPDATA%\com.zead.observatory`:
+Everything is under `%APPDATA%\com.zead.observatory` on Windows and
+`~/.local/share/com.zead.observatory` on Linux.
 
-| Folder | Contents |
-|---|---|
-| `chats` | Your chats, one JSON file per chat |
-| `uploads` | Attached files |
-| `skills` | Your skills |
-| `exports` | Exported chats |
-| `logs` | Log files. These never contain message text, prompts or file contents. |
-| `settings.json` | Your settings |
+| What | Where | How to remove it |
+|---|---|---|
+| Chats and their attachments | `chats/`, `uploads/` | Delete a chat, or Settings › Data › Delete all chats. Both move to the trash |
+| Deleted chats | `trash/` | Removed after 30 days. Settings › Data › Trash deletes one now or empties it |
+| Undo records (copies of files before the model changed them) | `checkpoints/` | Settings › Data › Undo records and search vectors, one folder at a time. Deleting a chat or emptying the trash doesn't remove them |
+| Search vectors for Coding context | `workspace-embeddings/` | The same card. They are rebuilt when needed |
+| Saved permissions, command approvals, trusted projects | `settings.json` | Settings › Developer |
+| Another computer's approval | `remote-ollama-approval.json` | Turn the connection off in Settings › Model |
+| "Allow for this chat" approvals, Side Chat | memory only | Closing Observatory |
+| Skills | `skills/` | Library |
+| Automatic backups | `backups/` | The newest five of each kind are kept. Delete the folders by hand. Backups you make go where you choose |
+| Exports | `exports/` | Delete the files by hand |
+| Logs (never message text, prompts or file contents) | `logs/` | Rotated at 1 MiB and kept 14 days |
+| Settings | `settings.json` | Change them in Settings. Many have a Reset beside them |
+
+A backup holds chats, attachments, settings, skills and the trash. It leaves out logs, exports,
+Undo records, search vectors and another computer's approval.
 
 Settings › Usage shows how much space chats, uploads and logs take, with Open folder and Copy path
 buttons. The export dialog has an Open folder button too.

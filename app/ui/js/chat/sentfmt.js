@@ -208,7 +208,7 @@ export function summaryRows(req) {
     const end = agentStopText(agent.stop);
     if (end) rows.push(['Run ended', end]);
   } else {
-    rows.push(['Mode', req.mode === 'developer' ? 'Developer (read-only lookups in your folders)' : 'Chat (no file tools)']);
+    rows.push(['Mode', req.mode === 'developer' ? 'Developer (Coding tools in your folders)' : 'Chat (no file tools)']);
   }
   const graded = effortLabels[req.rounds?.[0]?.think];
   rows.push(['Thinking', graded ?? (req.think === null || req.think === undefined ? 'Not supported by this model' : req.think ? 'On' : 'Off')]);

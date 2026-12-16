@@ -57,7 +57,7 @@ export function setupSaveAllowed(skipAtOpen, patch) {
  */
 export function profileChoices(path, mode) {
   const list = [['chat', 'Chat Only (recommended): the model sees only what you type and attach']];
-  if (path === 'custom' || mode === 'developer') list.push(['developer', 'Coding: may read folders you allow (Developer mode)']);
+  if (path === 'custom' || mode === 'developer') list.push(['developer', 'Coding: may read and change files in folders you allow and run commands, asking first by default (Developer mode)']);
   return list;
 }
 

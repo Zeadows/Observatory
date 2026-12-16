@@ -5,6 +5,12 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+- The README now says plainly what each mode can read, change and run, on this PC and on
+  another computer, what is sent, the defaults, how to reset them, what Undo can't reverse,
+  every time Observatory reaches beyond this PC, and where each kind of data is kept and how to
+  remove it. The architecture, roadmap and vision documents and a few lines in the app that
+  still called Coding read-only now match what it does. CI also runs the benchmark's own unit
+  tests (no models).
 - When an existing chat moves to a model on another computer, I ask before sending its earlier
   messages there: include the history, start fresh with only new messages, or cancel. Earlier
   replies can hold file contents, folder paths and command output from another machine. The
