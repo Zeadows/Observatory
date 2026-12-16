@@ -39,14 +39,37 @@ export function checkName(command) {
   return line.length > 60 ? `${line.slice(0, 57)}…` : line;
 }
 
-/** A test-suite run (not a build or a lint): cargo test, pytest, node --test, npm test and the like. */
-function isTestRun(command) {
+/** The runner of a test-suite run (not a build or a lint): cargo test, pytest, node --test, npm test, bun test; else ''. */
+function testRunner(command) {
   const { program, args } = words(command);
   const p = String(program).toLowerCase().replace(/\.(exe|cmd)$/, '');
-  return (p === 'cargo' && args[0] === 'test') || p === 'pytest'
-    || (p === 'python' && args[0] === '-m' && ['pytest', 'unittest'].includes(args[1]))
-    || (p === 'node' && (args.includes('--test') || /test/i.test(String(args[0] ?? ''))))
-    || (['npm', 'pnpm', 'yarn'].includes(p) && args[0] === 'test') || (p === 'go' && args[0] === 'test');
+  if (p === 'cargo' && args[0] === 'test') return 'cargo';
+  const python = ['python', 'python3', 'py'].includes(p) && args[0] === '-m';
+  if (p === 'pytest' || (python && args[1] === 'pytest')) return 'pytest';
+  if (python && args[1] === 'unittest') return 'unittest';
+  if (p === 'node' && (args.includes('--test') || /test/i.test(String(args[0] ?? '')))) return 'node';
+  const script = args[0] === 'run' ? args[1] : args[0];
+  // Bun's own runner is not the package's test script, as on the host.
+  if (p === 'bun' && script === 'test') return 'bun';
+  if (['npm', 'pnpm', 'yarn'].includes(p) && script === 'test') return 'package';
+  return p === 'go' && args[0] === 'test' ? 'go' : '';
+}
+
+/**
+ * Replies saved before the host kept test evidence: when the host said "verified", a test run is
+ * dropped only if a later run of the same runner passed, so another runner's failure stays shown.
+ */
+function olderTestPasses(msg, lookups, hostTests) {
+  if (hostTests || msg?.agent?.testStatus !== 'verified') return () => false;
+  const lastPass = new Map(); // runner → index of its latest passing run
+  lookups.forEach((step, index) => {
+    const runner = step?.command ? testRunner(step.command) : '';
+    if (runner && !outcome(step)) lastPass.set(runner, index);
+  });
+  return (command, index) => {
+    const runner = testRunner(command);
+    return Boolean(runner) && (lastPass.get(runner) ?? -1) > index;
+  };
 }
 
 function outcome(step) {
@@ -62,16 +85,19 @@ function outcome(step) {
  */
 export function unverifiedText(msg) {
   if (typeof msg?.agent?.statusLine === 'string') return msg.agent.statusLine;
-  // The host verified the latest full test run after the last change, so earlier test attempts
-  // no longer count; builds and other checks still do.
-  const testsVerified = msg?.agent?.testStatus === 'verified';
+  // Newer replies carry the host's test evidence: the test steps it judged and the failures still
+  // open. Those steps are left to it, so this line cannot disagree with the host's verdict.
+  const evidence = msg?.agent?.testEvidence;
+  const hostTests = Array.isArray(evidence?.ids) ? new Set(evidence.ids) : null;
   const records = Array.isArray(msg?.agent?.verification) ? msg.agent.verification : [];
   const scheduled = new Set(records.filter((r) => r?.kind !== 'review').map((r) => r?.lookupId).filter(Boolean));
+  const lookups = Array.isArray(msg?.lookups) ? msg.lookups : [];
+  const passedLater = olderTestPasses(msg, lookups, hostTests);
   const checks = new Map(); // command line and folder → { name, state }
-  for (const step of Array.isArray(msg?.lookups) ? msg.lookups : []) {
+  lookups.forEach((step, index) => {
     const command = step?.command;
-    if (!command || !(scheduled.has(step.id) || isCheckCommand(command))) continue;
-    if (testsVerified && isTestRun(command)) continue;
+    if (!command || !(scheduled.has(step.id) || isCheckCommand(command))) return;
+    if (hostTests ? hostTests.has(step.id) : passedLater(command, index)) return;
     const cwd = String(command.cwd ?? '');
     const state = outcome(step);
     const { program, args } = words(command);
@@ -82,8 +108,10 @@ export function unverifiedText(msg) {
     checks.set(`${commandLine(command)}\n${cwd}`, {
       name: checkName(command), state, cwd, compileOnly: program === 'cargo' && args[0] === 'check',
     });
-  }
-  const bad = [...checks.values()].filter((c) => c.state).map((c) => `${c.name} ${c.state}`);
+  });
+  const open = hostTests && Array.isArray(evidence.open) ? evidence.open : [];
+  const bad = open.map((o) => `${o?.check} ${o?.state === 'didntFinish' ? 'didn’t finish' : 'failed'}`);
+  bad.push(...[...checks.values()].filter((c) => c.state).map((c) => `${c.name} ${c.state}`));
   for (const r of records) {
     if (r?.notRun) bad.push(r.kind === 'codeCheck' ? 'the code check didn’t run' : 'the project tests didn’t run');
   }

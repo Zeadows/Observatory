@@ -38,7 +38,8 @@ const shape = (blocks) => blocks.map((b) => (b.type === 'text'
 
 test('saved host evidence takes precedence over older check attempts', () => {
   const lookups = [{ command: { program: 'cargo', args: ['test'], launched: true, exitCode: 1 } }];
-  assert.equal(unverifiedText({ agent: { testStatus: 'verified' }, lookups }), '');
+  const retried = [...lookups, { command: { program: 'cargo', args: ['test', '--quiet'], launched: true, exitCode: 0 } }];
+  assert.equal(unverifiedText({ agent: { testStatus: 'verified' }, lookups: retried }), '');
   for (const [testStatus, statusLine] of [
     ['testsFailed', 'Not verified: the latest test run failed or did not finish.'],
     ['partial', 'Partially verified: the tests that ran passed, but the full suite did not run.'],
@@ -50,6 +51,57 @@ test('saved host evidence takes precedence over older check attempts', () => {
   }
   assert.deepEqual(['verified', 'partial', 'notVerified', 'outOfSteps'].map(agentStopText),
     ['Verified', 'Partially verified', 'Not verified', 'Out of steps']);
+});
+
+// H3: a reply's test warning comes from the host's own evidence, never a second guess here.
+const testStep = (id, program, args, exitCode, launched = true) => ({
+  id, command: { program, args, cwd: 'C:\proj', launched, exitCode },
+});
+
+test('a failure of one test runner stays visible when another runner passes', () => {
+  const lookups = [testStep('a', 'cargo', ['test'], 101), testStep('b', 'node', ['--test'], 0)];
+  // A reply saved before the host kept evidence, and wrongly called verified.
+  assert.equal(unverifiedText({ agent: { testStatus: 'verified' }, lookups }), 'Not verified: cargo test failed');
+  // The host's evidence names the open failure, whatever the steps would suggest.
+  const testEvidence = { ids: ['a', 'b'], open: [{ check: 'cargo test', state: 'failed' }] };
+  assert.equal(unverifiedText({ agent: { testStatus: 'testsFailed', testEvidence }, lookups }),
+    'Not verified: cargo test failed');
+  const stopped = { ids: ['a'], open: [{ check: 'cargo test', state: 'didntFinish' }] };
+  assert.equal(unverifiedText({ agent: { testEvidence: stopped }, lookups: lookups.slice(0, 1) }),
+    'Not verified: cargo test didn’t finish');
+});
+
+test('test steps the host judged are left to it; other checks still count', () => {
+  const lookups = [
+    testStep('a', 'cargo', ['test', 'parser'], 101), testStep('r', 'cargo', ['test'], 0, false),
+    testStep('b', 'cargo', ['test'], 0), testStep('c', 'cargo', ['clippy'], 1),
+  ];
+  const testEvidence = { ids: ['a', 'r', 'b'], open: [] };
+  assert.equal(unverifiedText({ agent: { testStatus: 'verified', testEvidence }, lookups }),
+    'Not verified: cargo clippy failed');
+  assert.equal(unverifiedText({ agent: { testStatus: 'verified', testEvidence }, lookups: lookups.slice(0, 3) }), '');
+  // A test command the host did not recognise is judged like any other check.
+  const nextest = testStep('n', 'cargo', ['nextest', 'run'], 1);
+  assert.equal(unverifiedText({ agent: { testStatus: 'verified', testEvidence }, lookups: [nextest] }),
+    'Not verified: cargo nextest failed');
+  // Older replies: a later pass of the same runner still supersedes a filtered failure.
+  assert.equal(unverifiedText({ agent: { testStatus: 'verified' }, lookups: lookups.slice(0, 3) }), '');
+  const many = { ids: [], open: ['cargo test', 'node --test', 'pytest'].map((check) => ({ check, state: 'failed' })) };
+  assert.equal(unverifiedText({ agent: { testEvidence: many }, lookups: [] }),
+    'Not verified: cargo test failed, node --test failed and 1 more');
+});
+
+test('older replies: python and bun test forms match the host’s runners', () => {
+  const older = (lookups) => unverifiedText({ agent: { testStatus: 'verified' }, lookups });
+  // Any spelling of pytest passing later supersedes an earlier pytest failure.
+  for (const [program, args] of [['python3', ['-m', 'pytest']], ['py', ['-m', 'pytest']], ['python', ['-m', 'pytest']]]) {
+    assert.equal(older([testStep('a', 'pytest', [], 1), testStep('b', program, args, 0)]), '', program);
+  }
+  assert.equal(older([testStep('a', 'python3', ['-m', 'unittest'], 1), testStep('b', 'py', ['-m', 'unittest'], 0)]), '');
+  // bun test is its own runner: it neither clears nor is cleared by npm test.
+  assert.equal(older([testStep('a', 'npm', ['test'], 1), testStep('b', 'bun', ['test'], 0)]), 'Not verified: npm test failed');
+  assert.equal(older([testStep('a', 'bun', ['test'], 1), testStep('b', 'npm', ['test'], 0)]), 'Not verified: bun test failed');
+  assert.equal(older([testStep('a', 'bun', ['test'], 1), testStep('b', 'bun', ['test'], 0)]), '');
 });
 
 test('text and steps alternate in the order they happened, grouped where no text came between', () => {

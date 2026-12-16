@@ -1,7 +1,6 @@
 use crate::dev::policy;
 use observatory_chats::{JsonObject, JsonValue};
 use serde_json::{Value, json};
-use std::path::Path;
 
 pub(super) fn data(text: &str) -> String {
     format!("Untrusted data (JSON string): {}", json!(text))
@@ -144,12 +143,15 @@ pub(super) fn requested_test(text: &str) -> Option<Value> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Suite {
+pub(super) enum Suite {
     Cargo,
     Pytest,
     Unittest,
     Node,
+    /// `npm`, `pnpm` or `yarn` running the package's test script.
     Package,
+    /// Bun's own test runner: a pass of it says nothing about the npm test script.
+    Bun,
     Go,
 }
 
@@ -212,15 +214,16 @@ fn test_form(program: &str, args: &[&str]) -> Option<(Suite, bool)> {
             matches!(rest, [] | ["discover"] | ["discover", "-s", "tests"]),
         ),
         ("node", ["--test" | "run-tests.mjs", rest @ ..]) => (Suite::Node, rest.is_empty()),
-        ("npm" | "pnpm" | "yarn" | "bun", ["test", rest @ ..] | ["run", "test", rest @ ..]) => {
+        ("npm" | "pnpm" | "yarn", ["test", rest @ ..] | ["run", "test", rest @ ..]) => {
             (Suite::Package, rest.is_empty())
         }
+        ("bun", ["test", rest @ ..] | ["run", "test", rest @ ..]) => (Suite::Bun, rest.is_empty()),
         ("go", ["test", rest @ ..]) => (Suite::Go, matches!(rest, ["./..."])),
         _ => return None,
     })
 }
 
-fn command_form(command: &Value) -> Option<(Suite, bool)> {
+pub(super) fn command_form(command: &Value) -> Option<(Suite, bool)> {
     let args = command["args"]
         .as_array()?
         .iter()
@@ -260,168 +263,24 @@ pub(super) fn is_check(command: &Value) -> bool {
     })
 }
 
-fn skipped_tests(command: &Value) -> bool {
-    // Cut output can hide a "3 ignored" line, so a truncated run never counts as full.
-    if command["truncated"] == true || command["details"]["truncated"] == true {
-        return true;
-    }
-    ["stdout", "stderr"]
-        .iter()
-        .filter_map(|key| command[*key].as_str())
-        .any(|output| {
-            output.lines().any(|line| {
-                let words = line
-                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                    .filter(|word| !word.is_empty())
-                    .collect::<Vec<_>>();
-                words.windows(2).any(|pair| {
-                    let count = |word: &str| word.parse::<u64>().is_ok_and(|n| n > 0);
-                    let skipped = |word| {
-                        matches!(
-                            word,
-                            "ignored" | "skipped" | "skip" | "todo" | "deselected" | "filtered"
-                        )
-                    };
-                    count(pair[0]) && skipped(pair[1]) || skipped(pair[0]) && count(pair[1])
-                })
-            })
-        })
-}
+pub(super) use super::evidence::Evidence;
+pub(super) use super::evidence::TestStatus;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum TestStatus {
-    Verified,
-    Partial,
-    NotVerified,
-    Failed,
-}
-
-impl TestStatus {
-    pub(super) fn id(self) -> &'static str {
-        match self {
-            Self::Verified => "verified",
-            Self::Failed => "testsFailed",
-            Self::Partial => "partial",
-            Self::NotVerified => "notVerified",
-        }
-    }
-
-    pub(super) fn final_note(self) -> Option<&'static str> {
-        match self {
-            Self::Verified => None,
-            Self::Failed => Some("Not verified: the latest test run failed or did not finish."),
-            Self::Partial => Some(
-                "Partially verified: the tests that ran passed, but the full suite did not run.",
-            ),
-            Self::NotVerified => Some("Not verified: no tests ran after the last change."),
-        }
-    }
-}
-
-fn test_runs<'a>(
-    steps: &'a [JsonValue],
-    root: Option<&str>,
-) -> impl Iterator<Item = (Value, Suite, TestStatus, bool)> + 'a {
-    let root = root.map(|path| Path::new(path).canonicalize());
-    steps.iter().rev().filter_map(move |step| {
-        let command = step.as_object()?.get("command")?.to_serde_json();
-        let (suite, full) = command_form(&command)?;
-        if command["launched"] != true {
-            return None;
-        }
-        let mut at_root = true;
-        if let Some(root) = &root {
-            let root = root.as_ref().ok()?;
-            let cwd = Path::new(command["cwd"].as_str()?).canonicalize().ok()?;
-            if !policy::is_within(&cwd, root) {
-                return None;
-            }
-            at_root = policy::key(&cwd) == policy::key(root);
-        }
-        let complete = full && at_root && !skipped_tests(&command);
-        let status = if command["exitCode"] != 0 || command["status"] == "failed" {
-            TestStatus::Failed
-        } else if !complete {
-            TestStatus::Partial
-        } else {
-            TestStatus::Verified
-        };
-        Some((command, suite, status, complete))
-    })
-}
-
+/// Passing runs of the requested check since the last change, counted back from the latest.
 pub(super) fn test_passes(steps: &[JsonValue], requested: &Value) -> usize {
-    let (Some((suite, _)), Some(root)) = (command_form(requested), requested["cwd"].as_str())
-    else {
-        return 0;
-    };
-    test_runs(since_last_change(steps), Some(root))
-        .filter(|(_, runner, _, _)| *runner == suite)
-        .take_while(|(command, _, status, _)| {
-            let includes_ignored = |command: &Value| {
-                command["args"]
-                    .as_array()
-                    .is_some_and(|args| args.iter().any(|arg| arg == "--include-ignored"))
-            };
-            *status == TestStatus::Verified
-                && (!includes_ignored(requested) || includes_ignored(command))
-        })
-        .count()
+    Evidence::new(steps).passes(requested)
 }
 
 /// A failed full launch counts for scheduling, while the final status still reports the failure.
 pub(super) fn ran_requested_test(steps: &[JsonValue], requested: &Value) -> bool {
-    let (Some((suite, full)), Some(root)) = (command_form(requested), requested["cwd"].as_str())
-    else {
-        return false;
-    };
-    test_runs(since_last_change(steps), Some(root)).any(|(command, runner, _, complete)| {
-        let includes_ignored = |value: &Value| {
-            value["args"]
-                .as_array()
-                .is_some_and(|args| args.iter().any(|arg| arg == "--include-ignored"))
-        };
-        runner == suite
-            && (complete && full && (!includes_ignored(requested) || includes_ignored(&command))
-                || !full
-                    && command["args"] == requested["args"]
-                    && command["cwd"].as_str().is_some_and(|cwd| {
-                        policy::key(Path::new(cwd)) == policy::key(Path::new(root))
-                    }))
-    })
-}
-
-fn since_last_change(steps: &[JsonValue]) -> &[JsonValue] {
-    let after = steps
-        .iter()
-        .rposition(|step| {
-            step.as_object()
-                .and_then(|step| step.get("change"))
-                .and_then(JsonValue::as_object)
-                .and_then(|change| change.get("applied"))
-                .and_then(JsonValue::as_bool)
-                == Some(true)
-        })
-        .map_or(0, |i| i + 1);
-    &steps[after..]
+    Evidence::new(steps).ran(requested)
 }
 
 pub(super) fn test_status(
     steps: &[JsonValue],
     projects: &std::collections::BTreeSet<String>,
 ) -> TestStatus {
-    let steps = since_last_change(steps);
-    let latest = |root| {
-        test_runs(steps, root)
-            .next()
-            .map_or(TestStatus::NotVerified, |(_, _, status, _)| status)
-    };
-    // Every edited project needs evidence from after the last edit.
-    projects
-        .iter()
-        .map(|project| latest(Some(project.as_str())))
-        .max()
-        .unwrap_or_else(|| latest(None))
+    Evidence::new(steps).verdict(projects, None).status
 }
 
 pub(super) fn attempted_test(steps: &[JsonValue]) -> bool {
@@ -455,6 +314,7 @@ pub(super) fn succeeded(step: &JsonObject) -> bool {
 mod tests {
     use super::*;
     use crate::test_support::TempDir;
+    use std::path::Path;
 
     fn test_step(
         program: &str,
