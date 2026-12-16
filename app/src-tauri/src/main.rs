@@ -233,6 +233,7 @@ fn main() {
             uploads::bridge::upload_image,
             uploads::bridge::upload_delete,
             // 2d-5: side chat, HTML preview, Usage.
+            side_chat::bridge::side_chat_destination,
             side_chat::bridge::side_chat_send,
             side_chat::bridge::side_chat_stop,
             preview::bridge::preview_create,

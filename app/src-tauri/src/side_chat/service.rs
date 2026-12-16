@@ -3,7 +3,7 @@
 //! Ollama; [`crate::side_chat::bridge`] wraps it in commands.
 //!
 //! As in LOCAL, nothing here is ever written to disk and nothing is added to the main chat. The
-//! page keeps the side conversation and sends all of it with each question. With a main chat
+//! page keeps the side conversation and sends the messages for the chosen computer. With a main chat
 //! id ("Can see main chat"), a read-only copy of that chat goes in front as background: what
 //! was said, with attached files named but never included, trimmed to the newest messages that
 //! fit in about half the model's memory. No tools, ever. The model, system prompt, thinking and
@@ -22,15 +22,15 @@ use crate::applog::Logger;
 use crate::chat::service::{
     MAX_MESSAGE_CHARS, check_text, extra_stats_object, js_len, stats_object,
 };
-use crate::remote_ollama;
-use crate::settings::service::{Setup, resolve_setup};
-use observatory_chats::{ChatStore, JsonValue, SettingsStore, is_valid_chat_id, now_iso};
+use crate::remote_ollama::{self, Destination};
+use crate::settings::service::{Setup, embedding_only, resolve_setup};
+use observatory_chats::{ChatStore, JsonValue, Settings, SettingsStore, is_valid_chat_id, now_iso};
 use observatory_ollama::{
     CancelToken, ChatEvent, ChatRequestInput, ErrorKind, FinishReason, HistoryMessage,
-    InferenceProvider, OllamaClient, OllamaError, OllamaProvider, StreamConfig, TurnOutcome,
-    grouped,
+    InferenceProvider, ModelDetails, OllamaClient, OllamaError, OllamaProvider, StreamConfig,
+    TurnOutcome, grouped,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -43,6 +43,8 @@ const CHARS_PER_TOKEN: usize = 4;
 
 pub const GAME_ACTIVE: &str = "Game mode is active. Try Side Chat again when it ends.";
 const BUSY: &str = "A side reply is already being written. Stop it or wait for it to finish.";
+const DESTINATION_CHANGED: &str =
+    "The Side Chat destination changed. Check the new destination and send again.";
 pub const INTRO_ALONE: &str =
     "This is a side chat for quick questions. Keep answers short and to the point.";
 pub const INTRO_WITH_MAIN: &str = "This is a side chat for quick questions. The messages before the line \"--- side chat starts ---\" are a read-only copy of the user's main conversation, given as background. Answer the side questions after it.";
@@ -50,6 +52,20 @@ pub const DIVIDER: &str = "--- side chat starts ---";
 
 /// Receives the side turn's events (`start`, Ollama's turn events, `done`), in order.
 pub type Sink = Box<dyn FnMut(Value) + Send>;
+
+/// The exact model and machine shown before a side question is sent.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SideDestination {
+    model: String,
+    origin: String,
+    remote: bool,
+}
+
+#[derive(Serialize)]
+pub struct SideDestinationStatus {
+    destination: SideDestination,
+    error: Option<String>,
+}
 
 /// Side replies since the app started, per model (never saved).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -249,15 +265,35 @@ impl SideChatService {
         }
     }
 
-    fn resolve(&self) -> Result<Setup, String> {
+    fn resolve(&self) -> Result<(Settings, SideDestination, Destination), String> {
         let settings = self.settings.get().map_err(|e| e.to_string())?;
         let (model, destination) =
             remote_ollama::resolve_model(&self.settings, &settings, &self.client, "")?;
-        let mut details = destination.details(&model)?;
-        details.name = model;
-        let mut setup = resolve_setup(&settings, details);
-        setup.destination = Some(destination);
-        Ok(setup)
+        let shown = SideDestination {
+            model,
+            origin: destination.origin.clone(),
+            remote: destination.remote,
+        };
+        Ok((settings, shown, destination))
+    }
+
+    fn chat_details(destination: &Destination, model: &str) -> Result<ModelDetails, String> {
+        let mut details = destination.details(model)?;
+        if embedding_only(&details.capabilities) {
+            return Err("Choose a default chat model in Settings.".to_owned());
+        }
+        details.name = model.to_owned();
+        Ok(details)
+    }
+
+    /// Gives the composer the route even when the selected model cannot answer.
+    pub fn destination(&self) -> Result<SideDestinationStatus, String> {
+        let (_, shown, destination) = self.resolve()?;
+        let error = Self::chat_details(&destination, &shown.model).err();
+        Ok(SideDestinationStatus {
+            destination: shown,
+            error,
+        })
     }
 
     /// Checks the question, builds the request and starts the reply on its own thread. Returns
@@ -266,13 +302,20 @@ impl SideChatService {
         self: &Arc<Self>,
         messages: &Value,
         main_chat_id: Option<&str>,
+        shown: &SideDestination,
         mut sink: Sink,
     ) -> Result<Value, String> {
         if self.game_active() {
             return Err(GAME_ACTIVE.to_owned());
         }
         let side = side_messages(messages)?;
-        let setup = self.resolve()?;
+        let (settings, current, destination) = self.resolve()?;
+        if &current != shown {
+            return Err(DESTINATION_CHANGED.to_owned());
+        }
+        let details = Self::chat_details(&destination, &current.model)?;
+        let mut setup = resolve_setup(&settings, details);
+        setup.destination = Some(destination);
         // S5: the same effective context as the main chat (num_ctx, the model's own, what is
         // loaded, else Ollama's 4096; never the trained length). LOCAL assumed 8192 when the
         // model set nothing, which could be twice what Ollama really gives it.

@@ -289,7 +289,7 @@
       : has('sdev') ? 'developer'
       : has('sappearance') ? 'appearance' : has('sprofiles') ? 'profiles' : 'general'; // S12b
     sessionStorage.setItem('observatory.side.open', has('side') ? '1' : '0'); // S12a: per window session
-    localStorage.setItem('observatory.side.seeMain', has('side') ? '1' : '0');
+    localStorage.setItem('observatory.side.seeMainMachine', has('side') ? 'local' : '');
     localStorage.setItem('observatory.sidebar.folded', has('folded') ? '1' : '0'); // S12a
     localStorage.removeItem('observatory.usage.modelsDir');
     localStorage.removeItem('observatory.import.path');
@@ -1747,19 +1747,39 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     }
   }
 
+  function sideDestination() {
+    const list = modelCatalog();
+    const model = settings.model || list.find((item) => !item.name.startsWith(REMOTE_MODEL))?.name;
+    if (!model) return reject(MODE === 'offline' ? "Can't reach local Ollama." : 'Install a model first');
+    const remote = model.startsWith(REMOTE_MODEL);
+    const origin = remote ? settings.remoteOllama?.address : 'http://127.0.0.1:11434';
+    if (!origin) return reject('Choose a default model in Settings.');
+    return {
+      destination: { model, origin, remote },
+      error: list.some((item) => item.name === model) ? null : 'The default model is unavailable.',
+    };
+  }
+
   async function tools(cmd, a) {
     switch (cmd) {
+      case 'side_chat_destination': return sideDestination();
       case 'side_chat_send': {
+        const { destination, error } = await sideDestination();
+        if (destination.model !== a.destination?.model || destination.origin !== a.destination?.origin
+            || destination.remote !== a.destination?.remote) {
+          return reject('The Side Chat destination changed. Check the new destination and send again.');
+        }
+        if (error) return reject(error);
         const ch = a.onEvent;
         const saw = a.mainChatId ? { included: 4, total: 4 } : null;
-        const start = { type: 'start', model: 'qwen3:8b', sawMainChat: saw };
+        const start = { type: 'start', model: destination.model, destination: destination.origin, sawMainChat: saw };
         let content = '';
         let stopped = false;
         const chunks = SIDE_ANSWER.match(/[\s\S]{1,14}/g);
         let i = 0;
         const done = () => {
           sideRun = null;
-          ch.onmessage({ type: 'done', message: { role: 'assistant', content, thinking: '', model: 'qwen3:8b', stopped, error: null,
+          ch.onmessage({ type: 'done', message: { role: 'assistant', content, thinking: '', model: destination.model, stopped, error: null,
             sawMainChat: saw, stats: stopped ? null : { promptTokens: 1210, outputTokens: 62, evalMs: 1400, totalMs: 1900 } } });
         };
         const step = () => {

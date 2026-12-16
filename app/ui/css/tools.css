@@ -49,6 +49,13 @@
 .side-meta { margin-left: var(--s1); }
 
 .side-composer { flex: none; padding: var(--s2) var(--s3) var(--s3); }
+.side-destination { width: fit-content; max-width: 100%; margin: 0 0 var(--s2); padding: 3px 8px;
+  border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text-2);
+  font-size: var(--t-xs); overflow-wrap: anywhere; }
+.side-feedback { display: flex; align-items: start; gap: var(--s2); margin-bottom: var(--s2);
+  color: var(--text-2); font-size: var(--t-xs); overflow-wrap: anywhere; }
+.side-feedback[hidden] { display: none; }
+.side-feedback .btn { flex: none; }
 .side-box { padding: 6px 6px 6px 12px; border-radius: 14px; }
 .side-box textarea { flex: 1; min-height: 22px; max-height: 160px; padding: 5px 0; border: 0; outline: none; background: transparent; resize: none;
   font: inherit; font-size: var(--t-sm); color: var(--text); line-height: 1.45; }

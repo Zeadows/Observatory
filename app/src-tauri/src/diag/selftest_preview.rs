@@ -228,7 +228,40 @@ pub fn verify(report: &PageReport, canary: &Canary, problems: &mut Vec<String>) 
             if !text(s, "meta").contains("saw main chat (2 messages)") {
                 problems.push(format!("the side reply's note was {:?}", text(s, "meta")));
             }
+            if s["changed_destination"] != true {
+                problems
+                    .push("the page did not finish the Side Chat destination change".to_owned());
+            }
         }
+    }
+}
+
+/// The other fake server must only see the main chat after the user shares it there.
+pub fn verify_side_remote(remote: &super::fake_ollama::FakeOllama, problems: &mut Vec<String>) {
+    let requests = remote.requests.lock().unwrap();
+    let mut chats = requests.iter().filter(|(path, _)| path == "/api/chat");
+    let has = |body: &Value, text: &str| {
+        body["messages"]
+            .as_array()
+            .is_some_and(|messages| messages.iter().any(|m| m["content"] == text))
+    };
+    let divider = crate::side_chat::service::DIVIDER;
+    if !chats.next().is_some_and(|(_, body)| {
+        !has(body, divider)
+            && !has(body, SIDE_PROMPT)
+            && has(body, "First side question for the other computer")
+    }) {
+        problems
+            .push("the first remote side request did not keep local history private".to_owned());
+    }
+    if !chats.next().is_some_and(|(_, body)| {
+        has(body, divider)
+            && has(body, "First side question for the other computer")
+            && has(body, "Side question after sharing again")
+    }) || chats.next().is_some()
+    {
+        problems
+            .push("the remote side requests did not match the renewed sharing choice".to_owned());
     }
 }
 

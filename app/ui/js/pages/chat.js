@@ -417,7 +417,6 @@ export function startChat(tauri, settings) {
   ctx.side = startSideChat({
     api,
     mainChatId: () => state.current?.chat.id ?? null,
-    reachable: () => state.models.reachable,
     isVisible: () => state.active,
     onCopy: ctx.copyText,
     onLink: ctx.linkAction,
@@ -475,6 +474,7 @@ export function startChat(tauri, settings) {
   }).observe(mainEl);
 
   // Settings changed (here or on the Settings page): reasoning, thinking, default model.
+  let sideRouting = null;
   function applySettings() {
     page.classList.toggle('hide-reasoning', !showReasoning());
     page.dataset.transcript = detail();
@@ -482,6 +482,12 @@ export function startChat(tauri, settings) {
       group.open = detail() === 'verbose';
     }
     ctx.renderModels();
+    const saved = settings.current;
+    const routing = JSON.stringify([saved?.model, saved?.remoteOllama?.address, saved?.remoteOllama?.only]);
+    if (routing !== sideRouting) {
+      sideRouting = routing;
+      ctx.side.refreshDestination();
+    }
     ctx.syncEmpty();
     ctx.devBar.render();
     ctx.refreshEstimate(); // S5: a new context size or reply length changes the estimate

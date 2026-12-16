@@ -97,8 +97,64 @@ fn until_done(rx: &Receiver<Value>) -> Vec<Value> {
 
 fn ask(svc: &Arc<SideChatService>, messages: Value, main: Option<&str>) -> Vec<Value> {
     let (sink, rx) = channel();
-    svc.send(&messages, main, sink).unwrap();
+    let shown = svc.destination().unwrap();
+    assert_eq!(shown.error, None);
+    svc.send(&messages, main, &shown.destination, sink).unwrap();
     until_done(&rx)
+}
+
+#[test]
+fn a_send_is_bound_to_both_the_shown_model_and_machine() {
+    let local = fake(false);
+    let remote = fake(false);
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let question = json!([{ "role": "user", "content": "Private side question" }]);
+    let local_route = svc.destination().unwrap().destination;
+    let refuse = |shown| {
+        let (sink, rx) = channel();
+        assert_eq!(
+            svc.send(&question, None, shown, sink).unwrap_err(),
+            DESTINATION_CHANGED,
+        );
+        assert!(rx.try_recv().is_err());
+        assert!(local.chat_bodies().is_empty());
+        assert!(remote.chat_bodies().is_empty());
+    };
+
+    // A default model change on the same machine needs a new Send.
+    svc.settings
+        .update(|settings| settings.set("model", "another:latest"))
+        .unwrap();
+    refuse(&local_route);
+
+    let origin = format!("http://{}", remote.addr);
+    let settings = remote_ollama::save(&svc.settings, &json!({"address": origin}), |_| {
+        panic!("loopback prompted")
+    })
+    .unwrap();
+    let catalog = remote_ollama::remote_catalog(
+        &svc.settings,
+        &remote_ollama::Config::read(&settings).unwrap(),
+    )
+    .unwrap();
+    svc.settings
+        .update(|settings| settings.set("model", catalog[0].id.clone()))
+        .unwrap();
+    // Both servers have the same wire model name.
+    refuse(&local_route);
+    let mut remote_route = svc.destination().unwrap().destination;
+    assert_eq!(remote_route.origin, origin);
+    remote_route.origin.clone_from(&local_route.origin);
+    refuse(&remote_route);
+
+    let events = ask(&svc, question, None);
+    assert_eq!(events[0]["destination"], origin);
+    assert!(local.chat_bodies().is_empty());
+    assert_eq!(
+        contents(&sent(&remote)).last().unwrap(),
+        "Private side question"
+    );
 }
 
 /// The messages of the last `/api/chat` request.
@@ -321,9 +377,10 @@ fn input_is_checked_with_locals_wording() {
     let fake = fake(false);
     let dir = TempDir::new();
     let svc = service(&fake, &dir);
+    let shown = svc.destination().unwrap().destination;
     let err = |messages: Value, main: Option<&str>| {
         let (sink, _rx) = channel();
-        svc.send(&messages, main, sink).unwrap_err()
+        svc.send(&messages, main, &shown, sink).unwrap_err()
     };
     let too_many: Vec<Value> = (0..=MAX_SIDE_MESSAGES)
         .map(|_| json!({"role": "user", "content": "x"}))
@@ -378,10 +435,12 @@ fn stop_keeps_the_partial_reply_one_at_a_time_and_counted_only_when_finished() {
     let fake = fake(true);
     let dir = TempDir::new();
     let svc = service(&fake, &dir);
+    let shown = svc.destination().unwrap().destination;
     let (sink, rx) = channel();
     svc.send(
         &json!([{ "role": "user", "content": "long one" }]),
         None,
+        &shown,
         sink,
     )
     .unwrap();
@@ -392,6 +451,7 @@ fn stop_keeps_the_partial_reply_one_at_a_time_and_counted_only_when_finished() {
         svc.send(
             &json!([{ "role": "user", "content": "again" }]),
             None,
+            &shown,
             sink2
         )
         .unwrap_err(),
@@ -568,9 +628,11 @@ fn game_mode_activated_at_side_chat_start_refuses_inference_and_clears_running()
     let (mut sink, rx) = channel();
     let started_game = game.clone();
     let question = json!([{"role": "user", "content": "Hello"}]);
+    let shown = svc.destination().unwrap().destination;
     svc.send(
         &question,
         None,
+        &shown,
         Box::new(move |event| {
             if event["type"] == "start" {
                 started_game.set_test_status(Status::Active);

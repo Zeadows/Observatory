@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-side-chat-destination"
+description = "Enables the side_chat_destination command without any pre-configured scope."
+commands.allow = ["side_chat_destination"]
+
+[[permission]]
+identifier = "deny-side-chat-destination"
+description = "Denies the side_chat_destination command without any pre-configured scope."
+commands.deny = ["side_chat_destination"]
