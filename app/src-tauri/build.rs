@@ -86,6 +86,10 @@ const COMMANDS: &[&str] = &[
     "trash_delete",
     "trash_restore_all",
     "trash_empty",
+    // M3: Undo records and workspace search vectors (sizes, cleanup with a native confirmation)
+    "recovery_get",
+    "recovery_clean_checkpoints",
+    "recovery_clean_vectors",
     // 2d-3/4: skills and Developer mode
     "skills_list",
     "skills_audit",

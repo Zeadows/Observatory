@@ -125,6 +125,27 @@ pub struct Task {
     pub steps: Vec<Step>,
 }
 
+/// M3: one task as Settings › Data counts it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskSummary {
+    pub task: String,
+    /// The workspace folder of the task's first step (`""` when not known).
+    pub root: String,
+    pub bytes: u64,
+    pub created_at: String,
+    /// A write started and its completion was not recorded.
+    pub writing: bool,
+}
+
+/// M3: what [`CheckpointStore::remove_for_root`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Removed {
+    pub tasks: u64,
+    pub bytes: u64,
+    pub kept_writing: u64,
+    pub failed: u64,
+}
+
 /// SHA-256 as lower-case hex.
 pub fn hash(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -163,7 +184,7 @@ impl CheckpointStore {
         self
     }
 
-    #[cfg(test)]
+    /// The store's folder (`<data>/checkpoints`).
     pub fn root(&self) -> &std::path::Path {
         &self.root
     }
@@ -452,6 +473,75 @@ impl CheckpointStore {
             return Err(full());
         }
         Ok(())
+    }
+
+    /// M3: every task as Settings › Data lists it (no file content), oldest first. A task
+    /// belongs to the workspace folder of its first step.
+    pub fn summaries(&self) -> Vec<TaskSummary> {
+        let _g = self.guard();
+        self.read_summaries()
+    }
+
+    fn read_summaries(&self) -> Vec<TaskSummary> {
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !is_valid_message_id(&name) {
+                continue;
+            }
+            let dir = e.path();
+            let mut bytes = 0;
+            if let Ok(files) = std::fs::read_dir(&dir) {
+                for f in files.flatten() {
+                    bytes += f.metadata().map_or(0, |m| m.len());
+                }
+            }
+            let task = std::fs::read(dir.join("task.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Task>(&b).ok());
+            out.push(TaskSummary {
+                root: task
+                    .as_ref()
+                    .and_then(|t| t.steps.first())
+                    .map(|s| s.root.clone())
+                    .unwrap_or_default(),
+                writing: task
+                    .as_ref()
+                    .is_some_and(|t| t.steps.iter().any(|s| s.writing)),
+                created_at: task.map(|t| t.created_at).unwrap_or_default(),
+                task: name,
+                bytes,
+            });
+        }
+        out.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.task.cmp(&b.task)));
+        out
+    }
+
+    /// M3: removes the tasks `ids` of the workspace folder `root` (`""`: tasks whose folder is
+    /// not known), the ones the owner was shown and confirmed. A task created since, or one no
+    /// longer in that folder, is never removed. A task with a write still in progress is kept,
+    /// so an interrupted write can still be recognised.
+    pub fn remove_for_root(&self, root: &str, ids: &[String]) -> Removed {
+        let _g = self.guard();
+        let mut done = Removed::default();
+        for t in self
+            .read_summaries()
+            .into_iter()
+            .filter(|t| t.root == root && ids.contains(&t.task))
+        {
+            if t.writing {
+                done.kept_writing += 1;
+            } else if std::fs::remove_dir_all(self.root.join(&t.task)).is_ok() {
+                done.tasks += 1;
+                done.bytes += t.bytes;
+            } else {
+                done.failed += 1;
+            }
+        }
+        done
     }
 
     /// The store's size and task count.

@@ -1672,15 +1672,44 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     const f = (path, bytes, files) => ({ path, exists: !none || isModels(path), bytes: none && !isModels(path) ? 0 : bytes, files: none && !isModels(path) ? 0 : files });
     return {
       folders: { chats: f(`${base}\\chats`, 3_480_000, 22), uploads: f(`${base}\\uploads`, 41_200_000, 36),
+        checkpoints: f(`${base}\\checkpoints`, 2_310_000, 14), vectors: f(`${base}\\workspace-embeddings`, 1_920_000, 2),
         logs: f(`${base}\\logs`, 182_000, 3), models: f(settings.modelsFolder || 'C:\\Users\\you\\.ollama\\models', 15_300_000_000, 41) },
       models_dir_source: settings.modelsFolder ? 'chosen' : 'default', models_dir_default: 'C:\\Users\\you\\.ollama\\models',
       settings_file: { path: `${base}\\settings.json`, exists: true, bytes: 1_204 },
-      replies: { folder: `${base}\\chats`, chat_files: none ? 0 : 22, damaged_files: none ? 0 : 1, models,
+      replies: { folder: `${base}\\chats`, chat_files: none ? 0 : 22, damaged_files: has('usageincomplete') ? 1 : 0, too_large_files: 0,
+        unreadable_files: has('usageincomplete') ? 2 : 0, complete: !has('usageincomplete'),
+        problem: has('usageincomplete') ? 'Some chat files were skipped (1 that Observatory couldn’t read as a chat (damaged), 2 that Windows wouldn’t let Observatory read), so these totals are incomplete. Open the chats folder to check them, then choose Measure again.' : null,
+        models,
         totals: { model: '', replies: sum('replies'), counted: sum('counted'), stopped: sum('stopped'), failed: sum('failed'), chats: 22,
           prompt_tokens: sum('prompt_tokens'), output_tokens: sum('output_tokens'), eval_ms: sum('eval_ms'), total_ms: sum('total_ms'),
           tokens_per_sec: 43.3 } },
       measured_at: iso(Date.now() - 18e3), from_cache: true, age_seconds: 18, cache_seconds: 60,
       side: { since: iso(now - 2 * HOUR), models: none ? [] : [{ model: 'qwen3:8b', replies: 3, prompt_tokens: 5_210, output_tokens: 402, eval_ms: 9_300 }] },
+    };
+  };
+  // ---- M3: Undo records and search vectors (the native confirmation is Rust's; the mock agrees) ----
+  const recovery = has('norecovery') ? { checkpoints: [], vectors: [] } : {
+    checkpoints: [
+      { folder: 'C:\\Users\\you\\code\\weather-app', known: true, inList: true, bytes: 1_840_000, replies: 11, writing: 0,
+        oldest: iso(now - 9 * DAY), newest: iso(now - 2 * HOUR) },
+      { folder: 'D:\\old\\site', known: true, inList: false, bytes: 470_000, replies: 3, writing: 0,
+        oldest: iso(now - 30 * DAY), newest: iso(now - 29 * DAY) },
+    ],
+    vectors: [
+      { id: `${'a'.repeat(64)}.json`, folder: 'C:\\Users\\you\\code\\weather-app', inList: true, bytes: 1_500_000 },
+      { id: `${'b'.repeat(64)}.json`, folder: null, inList: false, bytes: 420_000 },
+    ],
+  };
+  const recoveryData = () => {
+    const base = 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory';
+    const total = (list, k) => list.reduce((n, x) => n + x[k], 0);
+    return {
+      checkpoints: { folder: `${base}\\checkpoints`, bytes: total(recovery.checkpoints, 'bytes'),
+        replies: total(recovery.checkpoints, 'replies'), maxBytes: 256 * 1024 * 1024, maxReplies: 300,
+        workspaces: structuredClone(recovery.checkpoints) },
+      vectors: { folder: `${base}\\workspace-embeddings`, bytes: total(recovery.vectors, 'bytes'), files: recovery.vectors.length,
+        workspaces: structuredClone(recovery.vectors) },
+      inBackups: false, confirmUnavailable: null,
     };
   };
   // ---- S3: the trash, backups and restore ------------------------------------------------
@@ -1798,6 +1827,18 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         // Stand-in for the core's http://preview.localhost/<id>: the same sanitised page.
         return { id: 'f'.repeat(32), url: `data:text/html;charset=utf-8,${encodeURIComponent(a.html)}` };
       case 'usage_get': return usageData();
+      case 'recovery_get': return recoveryData();
+      case 'recovery_clean_checkpoints': {
+        const w = recovery.checkpoints.find((x) => x.folder === (a.folder ?? ''));
+        if (!w) throw 'There are no Undo records for that folder now.';
+        recovery.checkpoints = recovery.checkpoints.filter((x) => x !== w);
+        return { replies: w.replies, bytes: w.bytes, keptWriting: 0, failed: 0 };
+      }
+      case 'recovery_clean_vectors': {
+        const w = recovery.vectors.find((x) => x.id === a.id);
+        recovery.vectors = recovery.vectors.filter((x) => x !== w);
+        return { bytes: w?.bytes ?? 0 };
+      }
       default: {
         const s = await safety(cmd, a);
         return s === undefined ? null : s;

@@ -263,9 +263,13 @@ impl Stored {
 }
 
 fn cache_path(cache: &Cache, root: &str) -> PathBuf {
-    cache
-        .embedding_dir
-        .join(format!("{}.json", hash(root.as_bytes())))
+    cache.embedding_dir.join(vector_file_name(root))
+}
+
+/// M3: the vector file of the workspace folder `root` (named by its hash; the folder itself is
+/// not written in the file).
+pub(super) fn vector_file_name(root: &str) -> String {
+    format!("{}.json", hash(root.as_bytes()))
 }
 
 /// Per chat: the local model list (asked once per [`MODELS_FRESH`]), a pause after an

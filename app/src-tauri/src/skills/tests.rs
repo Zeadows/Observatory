@@ -827,10 +827,14 @@ fn a_model_with_tools_gets_load_skill_only_in_chat_mode_and_the_text_comes_back_
         last["skills"][0]["name"], "frontend-ui",
         "the activation is saved"
     );
-    // On disk in LOCAL's order: ... stats, skills, skillCost, then the request record.
+    // On disk in LOCAL's order: ... stats, skills, skillCost, then the whole reply's usage
+    // (review M1) and the request record.
     let chat = env.svc.store().get(chat_id).unwrap().unwrap();
     let keys: Vec<&str> = chat.messages()[1].fields().iter().map(|(k, _)| k).collect();
-    assert_eq!(&keys[9..], ["stats", "skills", "skillCost", "request"]);
+    assert_eq!(
+        &keys[9..],
+        ["stats", "skills", "skillCost", "usage", "request"]
+    );
     // "What was sent" refers to the skill by name.
     let round = &msg["request"]["rounds"][0];
     assert_eq!(round["results"][0]["skill"], "frontend-ui");

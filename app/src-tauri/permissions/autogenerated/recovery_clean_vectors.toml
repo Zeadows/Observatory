@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recovery-clean-vectors"
+description = "Enables the recovery_clean_vectors command without any pre-configured scope."
+commands.allow = ["recovery_clean_vectors"]
+
+[[permission]]
+identifier = "deny-recovery-clean-vectors"
+description = "Denies the recovery_clean_vectors command without any pre-configured scope."
+commands.deny = ["recovery_clean_vectors"]

@@ -143,6 +143,195 @@ fn per_model_totals_come_from_the_saved_statistics() {
     assert_eq!(t.tokens_per_sec, Some(65.7)); // 230 / 3.5 s (the 0 ms reply is left out)
 }
 
+/// A reply saved with every request's counts (M1): `usage` beside the last request's `stats`.
+fn usage(requests: u64, prompt: u64, output: u64, eval: u64) -> JsonValue {
+    let mut o = JsonObject::new();
+    o.insert("requests", requests);
+    o.insert("measured", requests);
+    o.insert("promptTokens", prompt);
+    o.insert("outputTokens", output);
+    o.insert("evalMs", eval);
+    o.insert("promptEvalMs", 30u64);
+    o.insert("loadMs", 0u64);
+    o.insert("totalMs", eval * 2);
+    JsonValue::Object(o)
+}
+
+fn one_chat(dir: &TempDir, messages: Vec<Message>) -> ChatStore {
+    let store = ChatStore::open(&dir.0).unwrap();
+    let c = store.create("qwen3:8b").unwrap();
+    store
+        .update(c.id(), |c| {
+            c.messages_mut().extend(messages);
+            true
+        })
+        .unwrap();
+    store
+}
+
+#[test]
+fn three_rounds_in_one_reply_count_in_full_not_just_the_last() {
+    let dir = TempDir::new();
+    // Requests of 1,000, 1,500 and 2,000 prompt tokens; `stats` hold only the last one.
+    let mut m = reply(
+        "qwen3:8b",
+        "2026-03-01T10:00:00.000Z",
+        Some(stats(2000, 30, 300, 600)),
+        false,
+        None,
+    );
+    m.set("usage", usage(3, 4500, 90, 900));
+    one_chat(&dir, vec![Message::user("q", Vec::new()), m]);
+    let r = read_replies(&dir.0.join("chats"));
+    assert!(r.complete);
+    let q = &r.models[0];
+    assert_eq!((q.replies, q.completed, q.counted, q.legacy), (1, 1, 1, 0));
+    assert_eq!(q.requests, 3);
+    assert_eq!(
+        (q.prompt_tokens, q.output_tokens, q.eval_ms),
+        (4500, 90, 900)
+    );
+    assert_eq!((q.total_ms, q.prompt_eval_ms, q.load_ms), (1800, 30, 0));
+    assert_eq!(q.tokens_per_sec, Some(100.0));
+}
+
+#[test]
+fn old_replies_without_usage_count_their_last_request_and_are_marked() {
+    let dir = TempDir::new();
+    fixture(&dir);
+    let r = read_replies(&dir.0.join("chats"));
+    let q = &r.models[0];
+    assert_eq!((q.counted, q.legacy, q.requests), (2, 2, 2));
+    assert_eq!(r.totals.legacy, 4);
+}
+
+#[test]
+fn hidden_answer_versions_are_counted_too() {
+    let dir = TempDir::new();
+    let mut first = reply("qwen3:8b", "2026-03-01T10:00:00.000Z", None, false, None);
+    first.set("usage", usage(1, 100, 10, 100));
+    let store = one_chat(&dir, vec![Message::user("q", Vec::new()), first]);
+    let id = store.list().unwrap()[0].id.clone();
+    // Regenerate: the first answer becomes a version not shown, a second one replaces it.
+    let mut second = reply("qwen3:8b", "2026-03-01T10:05:00.000Z", None, false, None);
+    second.set("usage", usage(2, 300, 20, 200));
+    store
+        .update(&id, |c| {
+            c.fork_at(1).unwrap();
+            c.messages_mut().push(second);
+            true
+        })
+        .unwrap();
+    let r = read_replies(&dir.0.join("chats"));
+    let q = &r.models[0];
+    assert_eq!((q.replies, q.hidden, q.completed), (2, 1, 2));
+    assert_eq!((q.requests, q.prompt_tokens, q.output_tokens), (3, 400, 30));
+    assert_eq!(q.chats, 1);
+}
+
+#[test]
+fn a_stop_or_failure_after_a_successful_request_is_not_a_normal_reply() {
+    let dir = TempDir::new();
+    // The first request was answered, then the owner pressed Stop during the second.
+    let mut stopped = reply(
+        "qwen3:8b",
+        "2026-03-01T10:00:00.000Z",
+        Some(stats(100, 10, 100, 200)),
+        true,
+        None,
+    );
+    stopped.set("usage", usage(2, 250, 15, 150));
+    let mut failed = reply(
+        "qwen3:8b",
+        "2026-03-01T11:00:00.000Z",
+        Some(stats(100, 10, 100, 200)),
+        false,
+        Some("Ollama stopped"),
+    );
+    failed.set("usage", usage(2, 200, 12, 120));
+    one_chat(
+        &dir,
+        vec![
+            Message::user("q", Vec::new()),
+            stopped,
+            Message::user("q", Vec::new()),
+            failed,
+        ],
+    );
+    let r = read_replies(&dir.0.join("chats"));
+    let q = &r.models[0];
+    assert_eq!(
+        (q.replies, q.completed, q.stopped, q.failed, q.counted),
+        (2, 0, 1, 1, 2)
+    );
+    // What they used still counts.
+    assert_eq!((q.requests, q.prompt_tokens, q.output_tokens), (4, 450, 27));
+}
+
+#[test]
+fn an_unreadable_chats_folder_is_reported_not_shown_as_empty() {
+    let dir = TempDir::new();
+    // A file where the folder should be: it can't be listed.
+    fs::create_dir_all(&dir.0).unwrap();
+    let chats = dir.0.join("chats");
+    fs::write(&chats, "not a folder").unwrap();
+    let r = read_replies(&chats);
+    assert!(!r.complete);
+    let problem = r.problem.unwrap();
+    assert!(
+        problem.contains("couldn’t open the chats folder"),
+        "{problem}"
+    );
+    assert!(problem.contains("Measure again"), "{problem}");
+    assert!(r.models.is_empty());
+
+    // No folder yet is simply nothing saved.
+    let r = read_replies(&dir.0.join("missing"));
+    assert!(r.complete);
+    assert_eq!(r.problem, None);
+}
+
+#[test]
+fn a_chat_one_byte_over_the_limit_is_skipped_and_counted_never_read() {
+    let dir = TempDir::new();
+    let store = one_chat(
+        &dir,
+        vec![
+            Message::user("q", Vec::new()),
+            reply(
+                "qwen3:8b",
+                "2026-03-01T10:00:00.000Z",
+                Some(stats(5, 5, 5, 5)),
+                false,
+                None,
+            ),
+        ],
+    );
+    // A sparse file: the size is checked before anything is read.
+    let big = store.dir().join("ffffffffffffffffffffffff.json");
+    fs::File::create(&big)
+        .unwrap()
+        .set_len(MAX_CHAT_FILE_BYTES + 1)
+        .unwrap();
+    // Exactly at the limit is still read (and is damaged: it is all zero bytes).
+    let at = store.dir().join("eeeeeeeeeeeeeeeeeeeeeeee.json");
+    fs::File::create(&at)
+        .unwrap()
+        .set_len(MAX_CHAT_FILE_BYTES)
+        .unwrap();
+    let r = read_replies(&dir.0.join("chats"));
+    assert_eq!(r.chat_files, 3);
+    assert_eq!(
+        (r.too_large_files, r.damaged_files, r.unreadable_files),
+        (1, 1, 0)
+    );
+    assert!(!r.complete);
+    assert!(r.problem.unwrap().contains("1 over the 32 MB limit"));
+    // The readable chat is still counted.
+    assert_eq!(r.totals.replies, 1);
+    assert_eq!(r.totals.chats, 1);
+}
+
 #[test]
 fn folders_are_measured_with_their_paths_and_cached_for_a_minute() {
     let dir = TempDir::new();
@@ -333,4 +522,81 @@ fn the_models_folder_saved_in_the_settings_is_the_one_measured() {
     assert_eq!(u["folders"]["models"]["bytes"], 100);
     // "Open folder" may show the measured folder.
     assert!(svc.open_roots().contains(&chosen));
+}
+
+#[test]
+fn a_damaged_chat_file_makes_the_totals_incomplete_and_is_named() {
+    let dir = TempDir::new();
+    let store = one_chat(
+        &dir,
+        vec![
+            Message::user("q", Vec::new()),
+            reply(
+                "qwen3:8b",
+                "2026-03-01T10:00:00.000Z",
+                Some(stats(5, 5, 5, 5)),
+                false,
+                None,
+            ),
+        ],
+    );
+    fs::write(store.dir().join("ffffffffffffffffffffffff.json"), "{broken").unwrap();
+    let r = read_replies(&dir.0.join("chats"));
+    assert_eq!((r.chat_files, r.damaged_files), (2, 1));
+    assert!(!r.complete);
+    let problem = r.problem.unwrap();
+    assert!(
+        problem.contains("1 that Observatory couldn’t read as a chat"),
+        "{problem}"
+    );
+    // The readable chat is still counted, the damaged one is not a chat.
+    assert_eq!((r.totals.replies, r.totals.chats), (1, 1));
+}
+
+#[test]
+fn kept_compaction_summaries_count_as_requests_under_their_model() {
+    let dir = TempDir::new();
+    let mut m = reply("qwen3:8b", "2026-03-01T10:00:00.000Z", None, false, None);
+    m.set("usage", usage(1, 100, 10, 100));
+    let store = one_chat(&dir, vec![Message::user("q", Vec::new()), m]);
+    let id = store.list().unwrap()[0].id.clone();
+    let summary = |model: &str, compaction: Option<(u64, u64)>| {
+        let mut o = JsonObject::new();
+        o.insert("id", new_message_id());
+        o.insert("model", model);
+        o.insert("createdAt", "2026-03-02T10:00:00.000Z");
+        if let Some((prompt, output)) = compaction {
+            let mut c = JsonObject::new();
+            c.insert("promptTokens", prompt);
+            c.insert("outputTokens", output);
+            o.insert("compaction", JsonValue::Object(c));
+        }
+        JsonValue::Object(o)
+    };
+    store
+        .update(&id, |c| {
+            c.set(
+                SUMMARIES,
+                JsonValue::Array(vec![
+                    summary("qwen3:8b", Some((900, 80))),
+                    summary("llama3.2:3b", Some((500, 40))),
+                    // Written by hand: no request, not counted.
+                    summary("", None),
+                ]),
+            );
+            true
+        })
+        .unwrap();
+    let r = read_replies(&dir.0.join("chats"));
+    assert!(r.complete);
+    let q = r.models.iter().find(|m| m.model == "qwen3:8b").unwrap();
+    assert_eq!((q.replies, q.summaries, q.requests), (1, 1, 2));
+    assert_eq!((q.prompt_tokens, q.output_tokens), (1000, 90));
+    assert_eq!(q.chats, 1);
+    let l = r.models.iter().find(|m| m.model == "llama3.2:3b").unwrap();
+    assert_eq!((l.replies, l.summaries, l.requests, l.chats), (0, 1, 1, 1));
+    assert_eq!((r.totals.summaries, r.totals.requests), (2, 3));
+    assert_eq!(r.totals.prompt_tokens, 1500);
+    // Speed comes from replies only (summaries save no times).
+    assert_eq!(q.tokens_per_sec, Some(100.0));
 }

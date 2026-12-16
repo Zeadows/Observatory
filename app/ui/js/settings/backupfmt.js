@@ -157,5 +157,5 @@ export function restoreAllText(r) {
 
 /** What the trash keeps, for the card's description. */
 export function trashExplain(days) {
-  return `Deleted chats wait here for ${formatInt(days)} days with the files sent in them, then are removed for good when Observatory starts. Restoring puts a chat back exactly as it was; it never replaces a chat that is here now. Backups include the trash.`;
+  return `Deleted chats wait here for ${formatInt(days)} days with the files sent in them, then are removed for good when Observatory starts. Restoring puts a chat back exactly as it was; it never replaces a chat that is here now. Backups include the trash. Undo records of file changes stay until you delete them under Undo records below.`;
 }

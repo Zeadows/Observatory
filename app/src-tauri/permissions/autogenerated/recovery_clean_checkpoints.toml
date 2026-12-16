@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recovery-clean-checkpoints"
+description = "Enables the recovery_clean_checkpoints command without any pre-configured scope."
+commands.allow = ["recovery_clean_checkpoints"]
+
+[[permission]]
+identifier = "deny-recovery-clean-checkpoints"
+description = "Denies the recovery_clean_checkpoints command without any pre-configured scope."
+commands.deny = ["recovery_clean_checkpoints"]

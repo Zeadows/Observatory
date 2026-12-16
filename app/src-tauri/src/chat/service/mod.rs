@@ -180,7 +180,53 @@ pub struct ModelsReply {
     pub error: Option<String>,
 }
 
-type Running = Arc<Mutex<HashMap<String, CancelToken>>>;
+/// A running turn: its Stop switch, and the workspace folders it may change (set once the
+/// turn's setup is known; empty for a turn that changes no files).
+struct RunningTurn {
+    cancel: CancelToken,
+    folders: Vec<String>,
+}
+
+type Running = Arc<Mutex<HashMap<String, RunningTurn>>>;
+
+/// Review (M3 follow-up): which workspace folders running replies may change, for Settings ›
+/// Data, which must not delete a running reply's Undo records.
+#[derive(Clone, Default)]
+pub struct RunningTurns(Running);
+
+impl RunningTurns {
+    /// Whether a running reply may change files in `folder` (`""`: whether any running reply
+    /// may change files at all, since records with no known folder can't be told apart).
+    pub fn in_folder(&self, folder: &str) -> bool {
+        lock(&self.0).values().any(|t| {
+            t.folders.iter().any(|f| {
+                folder.is_empty()
+                    || if cfg!(windows) {
+                        f.eq_ignore_ascii_case(folder)
+                    } else {
+                        f == folder
+                    }
+            })
+        })
+    }
+
+    /// A running reply in `chat_id` that may change `folders` (tests elsewhere).
+    #[cfg(test)]
+    pub fn start_for_test(&self, chat_id: &str, folders: &[&str]) {
+        lock(&self.0).insert(
+            chat_id.to_owned(),
+            RunningTurn {
+                cancel: CancelToken::new(),
+                folders: folders.iter().map(|f| (*f).to_owned()).collect(),
+            },
+        );
+    }
+
+    #[cfg(test)]
+    pub fn stop_for_test(&self, chat_id: &str) {
+        lock(&self.0).remove(chat_id);
+    }
+}
 
 /// The effective context of a request: the `num_ctx` sent, else the model's own, else what is
 /// loaded (asked of Ollama only then), else Ollama's default.
@@ -199,7 +245,7 @@ fn context_limits(
 }
 
 /// A panic elsewhere never leaves the running-turn map half changed, so carry on.
-fn lock(running: &Running) -> MutexGuard<'_, HashMap<String, CancelToken>> {
+fn lock(running: &Running) -> MutexGuard<'_, HashMap<String, RunningTurn>> {
     running
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -210,6 +256,15 @@ struct TurnGuard {
     running: Running,
     chat_id: String,
     cancel: CancelToken,
+}
+
+impl TurnGuard {
+    /// The workspace folders this turn may change (see [`RunningTurns`]).
+    fn set_folders(&self, folders: &[String]) {
+        if let Some(t) = lock(&self.running).get_mut(&self.chat_id) {
+            t.folders = folders.to_vec();
+        }
+    }
 }
 
 impl Drop for TurnGuard {
@@ -276,7 +331,7 @@ pub struct ChatService {
     permissions: Arc<PermissionEngine>,
     /// H2: the model's file changes, kept so each can be undone (`<data>/checkpoints`).
     checkpoints: Arc<crate::dev::checkpoints::CheckpointStore>,
-    workspace_context: crate::dev::context::Cache,
+    workspace_context: Arc<crate::dev::context::Cache>,
     pub(crate) game: Arc<crate::game_mode::GameMode>,
     pub(crate) gpu: std::sync::OnceLock<observatory_core::gpu::GpuReader>,
 }
@@ -342,7 +397,9 @@ impl ChatService {
             checkpoints: Arc::new(crate::dev::checkpoints::CheckpointStore::new(
                 paths.checkpoints.clone(),
             )),
-            workspace_context: crate::dev::context::Cache::new(paths.workspace_embeddings.clone()),
+            workspace_context: Arc::new(crate::dev::context::Cache::new(
+                paths.workspace_embeddings.clone(),
+            )),
             settings,
             client,
             provider,
@@ -371,6 +428,26 @@ impl ChatService {
     pub fn with_policy(mut self, policy: ContextPolicy) -> Self {
         self.policy = policy;
         self
+    }
+
+    /// Which folders running replies may change (Settings › Data won't delete their Undo
+    /// records meanwhile).
+    pub(crate) fn running_turns(&self) -> RunningTurns {
+        RunningTurns(Arc::clone(&self.running))
+    }
+
+    /// M3: the Undo records and workspace search vectors, for Settings › Data (their sizes per
+    /// folder and their cleanup go through the same stores and locks as the chats).
+    pub(crate) fn recovery_stores(
+        &self,
+    ) -> (
+        Arc<crate::dev::checkpoints::CheckpointStore>,
+        Arc<crate::dev::context::Cache>,
+    ) {
+        (
+            Arc::clone(&self.checkpoints),
+            Arc::clone(&self.workspace_context),
+        )
     }
 
     /// The permission engine shared with the permission commands.
@@ -771,8 +848,8 @@ impl ChatService {
     /// Stops the chat's running reply. `true` if one was running.
     pub fn stop(&self, chat_id: &str) -> bool {
         match lock(&self.running).get(chat_id) {
-            Some(cancel) => {
-                cancel.cancel();
+            Some(turn) => {
+                turn.cancel.cancel();
                 true
             }
             None => false,
@@ -785,8 +862,8 @@ impl ChatService {
     pub fn stop_all(&self, wait: std::time::Duration) -> (usize, usize) {
         let stopped = {
             let running = lock(&self.running);
-            for cancel in running.values() {
-                cancel.cancel();
+            for turn in running.values() {
+                turn.cancel.cancel();
             }
             running.len()
         };
@@ -809,7 +886,13 @@ impl ChatService {
             return Err(BUSY.to_owned());
         }
         let cancel = CancelToken::new();
-        running.insert(chat_id.to_owned(), cancel.clone());
+        running.insert(
+            chat_id.to_owned(),
+            RunningTurn {
+                cancel: cancel.clone(),
+                folders: Vec::new(),
+            },
+        );
         Ok(TurnGuard {
             running: Arc::clone(&self.running),
             chat_id: chat_id.to_owned(),
@@ -1157,6 +1240,8 @@ pub(crate) use extras::export_name;
 mod commands;
 mod request;
 pub(crate) use request::graded_thinking;
+/// M1: a reply's usage over every request it made.
+pub(crate) mod round_usage;
 #[cfg(test)]
 pub(crate) use request::{OWN_HEADING, OWN_LEAD};
 pub(crate) mod toolcheck;

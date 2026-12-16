@@ -59,7 +59,8 @@ pub use settings::{
     SettingsStore, UPDATE_MODES, UPDATES,
 };
 pub use store::{
-    ChatStore, DamagedChat, MAX_CHAT_FILE_BYTES, is_temp_name, sweep_temp_files, write_atomic,
+    ChatStore, DamagedChat, MAX_CHAT_FILE_BYTES, is_temp_name, read_chat_file, sweep_temp_files,
+    write_atomic,
 };
 pub use uploads::{
     Format, MAX_ATTACHMENT_TEXT_CHARS, MAX_ATTACHMENTS_PER_MESSAGE, MAX_PDF_PAGES,

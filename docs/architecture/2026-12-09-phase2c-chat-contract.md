@@ -286,6 +286,16 @@ measured_at, from_cache, age_seconds, cache_seconds, side: { since, models: [{ m
 `ModelUsage` is `{ model, replies, counted, stopped, failed, chats, prompt_tokens, output_tokens,
 eval_ms, total_ms, load_ms, prompt_eval_ms, tokens_per_sec, first_at, last_at }`. Folders are
 measured off the UI thread and kept for 60 s; `fresh` measures at once. Side counts are live.
+Since review M1–M3 (2026-12-17): `folders` adds `checkpoints` and `vectors`; `replies` adds
+`too_large_files`, `unreadable_files`, `complete` and `problem` (a sentence, or null);
+`ModelUsage` adds `completed`, `legacy`, `hidden`, `requests` and `summaries` (kept compaction
+summaries, whose tokens are in the totals), and its tokens and times sum
+every request of a reply (the saved reply's `usage`), falling back to `stats` for older replies.
+`recovery_get` answers `{ checkpoints: { folder, bytes, replies, maxBytes, maxReplies,
+workspaces: [{ folder, known, inList, bytes, replies, writing, oldest, newest }] }, vectors:
+{ folder, bytes, files, workspaces: [{ id, folder, inList, bytes }] }, inBackups: false,
+confirmUnavailable }`; `recovery_clean_checkpoints { folder }` and `recovery_clean_vectors { id }`
+show a native confirmation first and reject with "Nothing was deleted." on Cancel.
 
 **Preview scheme**: `http://preview.localhost/<id>` serves a stored page with its own CSP
 (`sandbox; default-src 'none'; script-src 'none'; …; frame-ancestors http://tauri.localhost tauri://localhost`).

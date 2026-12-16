@@ -8,6 +8,8 @@ pub mod folders;
 pub mod layout;
 pub mod manifest;
 pub mod picker;
+/// M3: Undo records and workspace search vectors in Settings › Data.
+pub mod recovery;
 pub mod restore;
 #[cfg(test)]
 #[path = "s3_fixture_tests.rs"]

@@ -618,3 +618,52 @@ fn a_rollback_copy_that_cannot_be_removed_keeps_the_journal_until_it_can() {
     assert!(!paths.restore.join("journal.json").exists());
     assert!(!paths.restore.join("rollback").exists());
 }
+
+/// M3: Undo records and search vectors are not in a backup, and a restore leaves the ones on
+/// this PC exactly as they were (it neither brings old ones back nor deletes current ones).
+#[test]
+fn undo_records_and_search_vectors_are_left_out_of_backups_and_kept_by_a_restore() {
+    let tmp = TempDir::new();
+    let paths = fx::data_folder(&tmp.0);
+    let task = "0123456789abcdef01234567";
+    fx::write(&paths.checkpoints.join(task).join("task.json"), "{}");
+    fx::write(&paths.checkpoints.join(task).join("1.before"), "old source");
+    let vectors = paths
+        .workspace_embeddings
+        .join(format!("{}.json", "a".repeat(64)));
+    fx::write(&vectors, "{\"version\":2}");
+    let w = backup::write(
+        &paths.data,
+        &tmp.0.join("elsewhere"),
+        "Observatory-backup-1",
+        "manual",
+        &manifest::known(),
+        &NoLocks,
+    )
+    .unwrap();
+    let folder = PathBuf::from(w.folder);
+    let copied = fx::snapshot(&folder.join(backup::DATA_FOLDER), &[]);
+    assert!(
+        copied
+            .keys()
+            .all(|rel| !rel.starts_with("checkpoints") && !rel.starts_with("workspace-embeddings")),
+        "{:?}",
+        copied.keys().collect::<Vec<_>>()
+    );
+
+    // Changed after the backup: a newer Undo record.
+    fx::write(&paths.checkpoints.join(task).join("2.before"), "newer");
+    let (checked, _) = dry_run(&paths, &folder).unwrap();
+    stage(&paths, &checked, &checked.manifest_sha256).unwrap();
+    let notices = apply_at_start(&paths);
+    assert!(notices[0].title.contains("Restored"), "{notices:?}");
+    assert_eq!(
+        fs::read(paths.checkpoints.join(task).join("1.before")).unwrap(),
+        b"old source"
+    );
+    assert_eq!(
+        fs::read(paths.checkpoints.join(task).join("2.before")).unwrap(),
+        b"newer"
+    );
+    assert_eq!(fs::read(&vectors).unwrap(), b"{\"version\":2}");
+}
