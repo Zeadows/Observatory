@@ -283,3 +283,195 @@ fn editing_a_later_message_on_another_computer_needs_the_choice_too() {
     );
     assert!(!text.contains("First"), "{text}");
 }
+
+/// Side Chat on `svc`'s data, sending to Settings' default model.
+fn side(svc: &ChatService, dir: &TempDir) -> Arc<crate::side_chat::service::SideChatService> {
+    Arc::new(
+        crate::side_chat::service::SideChatService::new(
+            &dir.0,
+            Arc::clone(&svc.settings),
+            svc.client.clone(),
+            svc.config.clone(),
+        )
+        .unwrap(),
+    )
+}
+
+/// One side question with "Can see main chat" on `main`: the `start` event.
+fn side_ask(side: &Arc<crate::side_chat::service::SideChatService>, main: &str) -> Value {
+    let (tx, rx) = mpsc::channel();
+    let shown = side.destination().unwrap();
+    let shown: Value = serde_json::to_value(&shown).unwrap();
+    let shown = serde_json::from_value(shown["destination"].clone()).unwrap();
+    let question = json!([{ "role": "user", "content": "Side question" }]);
+    let start = side
+        .send(
+            &question,
+            Some(main),
+            &shown,
+            Box::new(move |v| {
+                let _ = tx.send(v);
+            }),
+        )
+        .unwrap();
+    loop {
+        let event = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        if event["type"] == "done" {
+            return start;
+        }
+    }
+}
+
+/// Review follow-up 1: Side Chat's copy of the main chat obeys the chat's history choice for
+/// Side Chat's computer. With no choice, earlier messages for another machine stay out and the
+/// panel is told which message to ask about.
+#[test]
+fn side_chat_sends_only_the_main_chat_messages_its_computer_may_have() {
+    let local = server(SECRET);
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (id, _) = send(&svc, None, "Read my secret file", "qwen3:8b").unwrap();
+    let local_reply = svc.store.get(&id).unwrap().unwrap().messages()[1]
+        .id()
+        .to_owned();
+    let (_, model) = use_remote(&svc, &remote);
+    svc.settings
+        .update(|s| s.set("model", model.clone()))
+        .unwrap();
+    let side = side(&svc, &dir);
+
+    // No choice yet: nothing from this PC's turn goes, and the panel can ask.
+    let start = side_ask(&side, &id);
+    let text = chats(&remote).last().unwrap()["messages"].to_string();
+    assert!(!text.contains("4217") && !text.contains("secret"), "{text}");
+    assert!(text.contains("Side question"));
+    assert_eq!(start["sawMainChat"]["leftOut"], 2, "{start}");
+    assert_eq!(start["sawMainChat"]["choose"], local_reply.as_str());
+    assert_eq!(start["sawMainChat"]["included"], 0);
+
+    // Start fresh: still left out, nothing to choose.
+    svc.choose_history(&id, &model, "fresh", &local_reply)
+        .unwrap();
+    let start = side_ask(&side, &id);
+    let text = chats(&remote).last().unwrap()["messages"].to_string();
+    assert!(!text.contains("4217"), "{text}");
+    assert_eq!(start["sawMainChat"]["leftOut"], 2);
+    assert!(start["sawMainChat"]["choose"].is_null());
+
+    // Include: the copy goes, as chosen.
+    svc.choose_history(&id, &model, "include", &local_reply)
+        .unwrap();
+    let start = side_ask(&side, &id);
+    let text = chats(&remote).last().unwrap()["messages"].to_string();
+    assert!(text.contains("4217"), "{text}");
+    assert_eq!(start["sawMainChat"]["leftOut"], 0);
+    assert_eq!(start["sawMainChat"]["included"], 2);
+
+    // Side Chat on this PC needs no choice.
+    let local_side_before = chats(&local).len();
+    svc.settings.update(|s| s.set("model", "qwen3:8b")).unwrap();
+    let start = side_ask(&side, &id);
+    assert_eq!(start["sawMainChat"]["leftOut"], 0);
+    assert!(
+        chats(&local)[local_side_before]
+            .to_string()
+            .contains("4217")
+    );
+}
+
+/// Review follow-up 2: turning the connection off forgets the chat's choice for that address,
+/// so an address reassigned on the home network does not inherit "include".
+#[test]
+fn turning_the_connection_off_forgets_history_choices_for_that_address() {
+    let local = server(SECRET);
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (id, _) = send(&svc, None, "Read my secret file", "qwen3:8b").unwrap();
+    let (_, model) = use_remote(&svc, &remote);
+    let error = send(&svc, Some(&id), "Hello", &model).unwrap_err();
+    svc.choose_history(&id, &model, "include", &through(&error))
+        .unwrap();
+    send(&svc, Some(&id), "Hello", &model).unwrap();
+
+    // Off, then the same address on again: a new connection asks again.
+    crate::remote_ollama::save(&svc.settings, &Value::Null, |_| unreachable!()).unwrap();
+    let (_, model) = use_remote(&svc, &remote);
+    let before = chats(&remote).len();
+    let error = send(&svc, Some(&id), "Hello again", &model).unwrap_err();
+    assert!(error.contains("historyChoice"), "{error}");
+    assert_eq!(chats(&remote).len(), before, "nothing was sent");
+}
+
+/// Review follow-up 3: "Summarise older messages…" with a model on another computer obeys the
+/// same choice: it asks first, a fresh start keeps earlier messages out, include sends them.
+#[test]
+fn summarising_with_another_computer_obeys_the_history_choice() {
+    let local = server(SECRET);
+    let remote = server("A short summary.");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (id, _) = send(&svc, None, "Read my secret file", "qwen3:8b").unwrap();
+    let (_, model) = use_remote(&svc, &remote);
+    let chat = svc.store.get(&id).unwrap().unwrap();
+    let (first, last) = (
+        chat.messages()[0].id().to_owned(),
+        chat.messages()[1].id().to_owned(),
+    );
+
+    let error = svc.summarise(&id, &first, &last, &model).unwrap_err();
+    assert_eq!(through(&error), last);
+    assert!(chats(&remote).is_empty());
+
+    svc.choose_history(&id, &model, "fresh", &last).unwrap();
+    let error = svc.summarise(&id, &first, &last, &model).unwrap_err();
+    assert!(error.contains("start fresh"), "{error}");
+    assert!(chats(&remote).is_empty());
+
+    svc.choose_history(&id, &model, "include", &last).unwrap();
+    let written = svc.summarise(&id, &first, &last, &model).unwrap();
+    assert_eq!(written["text"], "A short summary.");
+    assert!(chats(&remote)[0]["messages"].to_string().contains("4217"));
+}
+
+/// Review follow-up 8: a summary that reaches back before the switch is dropped with the
+/// messages it was written from, and the cut grows to its end. Later summaries stay.
+#[test]
+fn withhold_drops_a_summary_that_reaches_back_before_the_switch() {
+    use crate::chat::context::{Active, Summary};
+    let message = |n: usize| observatory_ollama::HistoryMessage {
+        role: if n.is_multiple_of(2) {
+            "user"
+        } else {
+            "assistant"
+        }
+        .to_owned(),
+        content: format!("message {n}"),
+        images: Vec::new(),
+    };
+    let summary = |first: usize, last: usize| Active {
+        summary: Summary {
+            compaction: None,
+            id: format!("s{first}"),
+            ids: Vec::new(),
+            text: format!("summary {first}-{last}"),
+            model: "m".into(),
+            created_at: String::new(),
+        },
+        first,
+        last,
+    };
+    let mut history: Vec<_> = (0..8).map(message).collect();
+    let mut active = vec![summary(1, 3), summary(6, 7)];
+    // The switch is after message 1, but the first summary covers up to message 3.
+    let withheld = switch::withhold(&mut history, &mut active, 2);
+    assert_eq!(withheld, 4);
+    assert_eq!(active.len(), 1);
+    assert_eq!((active[0].first, active[0].last), (6, 7));
+    for m in &history[..4] {
+        assert_eq!(m.role, switch::WITHHELD);
+        assert!(m.content.is_empty());
+    }
+    assert_eq!(history[4].content, "message 4");
+}

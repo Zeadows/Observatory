@@ -88,9 +88,31 @@ not merged).** Closes the open parts above (review steps 1, 3 and 4):
 - `remote_ollama::save` writes the approval before the address; either failure leaves no
   grants without their approval (tested with injected write failures). The pinning test now
   counts raw bytes at the changed peer (zero).
-- The trust-again card (`changedSinceTrust` on the ask scope) states host access and the
+- The trust-again card (`changedSince` on the ask scope) states host access and the
   Undo limit. End-to-end fixture: `permissions::tests::a_trusted_check_asks_again_after_another_computer_changed_the_project`
   (Windows; Linux unverified).
+- Review follow-ups (same branch):
+  - Side Chat's "Can see main chat" copy and "Summarise older messages…" obey the same choice
+    (`switch::left_out`). Side Chat leaves earlier messages for another machine out when no
+    choice is saved and the panel offers the main chat's choice dialog (`sawMainChat.leftOut`,
+    `.choose`); a summary range before the switch asks first, or is refused after "Start
+    fresh". The shared page flow is `chat/historychoice.js` (one message if saving fails; a
+    reply asks once).
+  - A saved choice names the connection's `address_id` (kept in the approval record, kept
+    across grant changes). Turning the connection off or replacing the address ends it, so a
+    reassigned home-network address asks again.
+  - A project that only lost a saved command approval is noted in
+    `commandApprovalsChangedRemotely`, apart from trust. Every command ask (Manual's plain
+    ask too) carries `changedSince: "trusted" | "allowed"`; the card says "since you trusted
+    it" or "since you allowed this command", with the Undo limit. Allow once, or saving a new
+    approval in Settings, clears the "allowed" note.
+  - A failed address save only says an earlier approval was removed when one existed.
+- Known limits: Regenerate after a switch re-sends the last question, including its
+  attachments, to the new computer (once its reply is removed it counts as a new message, so
+  it is not withheld). A2 (ending trust and command approvals after a remote change) covers projects
+  inside or around the changed folders only; sibling or linked projects outside them (another
+  folder that imports these files, a path dependency, a workspace member elsewhere) keep their
+  trust.
 **Still open:** not checked in the real app window or against a real second computer.
 
 **Test evidence (2026-12-17, branch `t3/h3-test-verification-evidence`, not merged).** Fixes H3

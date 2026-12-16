@@ -364,6 +364,9 @@ impl Config {
         } else {
             Destination::remote(&self.address, peer)?
         };
+        destination.address_id = approval
+            .as_ref()
+            .and_then(|approval| approval.address_id.clone());
         destination.connection_id = approval.and_then(|approval| approval.connection_id);
         Ok(destination)
     }
@@ -447,6 +450,11 @@ struct Approval {
     peer_ip: Option<IpAddr>,
     #[serde(default)]
     connection_id: Option<String>,
+    /// Stays the same while this address stays connected (grant changes keep it). Turning the
+    /// connection off, or replacing the address, ends it, and with it every chat's saved
+    /// history choice for this address: a reassigned home-network address cannot inherit them.
+    #[serde(default)]
+    address_id: Option<String>,
     #[serde(default)]
     workspace: WorkspaceAccess,
 }
@@ -458,6 +466,7 @@ impl Approval {
             origin: address.origin().into(),
             peer_ip,
             connection_id: Some(observatory_chats::new_message_id()),
+            address_id: Some(observatory_chats::new_message_id()),
             workspace: WorkspaceAccess::default(),
         }
     }
@@ -551,6 +560,8 @@ pub fn save(
     //   saving again finishes the change.
     // Writing the address first could instead leave the old approval and its grants behind,
     // to come back without a dialog when that address was chosen again.
+    // Only an approval that was there before can be "removed" by writing the new one.
+    let replaced = approval.is_some() && Approval::file(store).exists();
     if let Some(approval) = &approval {
         approval
             .write(store)
@@ -560,12 +571,12 @@ pub fn save(
     store
         .update(|settings| settings.set(KEY, value))
         .map_err(|err| {
-            if approval.is_some() {
+            if replaced {
                 format!(
                     "Could not save the Ollama address: {err}. The earlier approval was removed, so confirm the address again."
                 )
             } else {
-                err.to_string()
+                format!("Could not save the Ollama address: {err}")
             }
         })
 }
@@ -640,6 +651,8 @@ pub struct Destination {
     pub origin: String,
     pub remote: bool,
     connection_id: Option<String>,
+    /// The connection's lasting id (see `Approval::address_id`): saved history choices name it.
+    pub address_id: Option<String>,
 }
 
 impl Destination {
@@ -651,6 +664,7 @@ impl Destination {
             origin: format!("http://{}", client.addr()),
             remote: false,
             connection_id: None,
+            address_id: None,
         }
     }
 
@@ -683,6 +697,7 @@ impl Destination {
             origin: address.origin().to_owned(),
             remote: true,
             connection_id: None,
+            address_id: None,
         }
     }
 
@@ -1285,6 +1300,64 @@ mod tests {
         })
         .unwrap();
         assert!(!workspace_granted(&store, &old_id, &local, &folder));
+    }
+
+    /// Review follow-up 6: a first address has no earlier approval, so a failed address
+    /// write does not claim one was removed.
+    #[test]
+    fn a_failed_first_save_does_not_mention_an_earlier_approval() {
+        use observatory_chats::fault::{self, Fault};
+        let area = TempDir::new();
+        let store = SettingsStore::open(&area.0).unwrap();
+        store.update(|s| s.set("theme", "dark")).unwrap();
+        assert!(!Approval::file(&store).exists());
+        let error = {
+            let _fault = fault::inject(store.file(), Fault::CrashBeforeRename);
+            save(&store, &json!({"address": "https://example.com"}), |_| {
+                Confirmation::Confirmed
+            })
+            .unwrap_err()
+        };
+        assert!(
+            error.starts_with("Could not save the Ollama address"),
+            "{error}"
+        );
+        assert!(!error.contains("earlier approval"), "{error}");
+        assert!(Config::read(&store.get().unwrap()).is_none());
+    }
+
+    /// Review follow-up 2: the connection's lasting id survives grant changes and ends when
+    /// the connection is turned off, so saved history choices end with it.
+    #[test]
+    fn the_address_id_lasts_while_connected_and_ends_when_turned_off() {
+        let area = TempDir::new();
+        let project = TempDir::in_workspace();
+        let store = SettingsStore::open(&area.0).unwrap();
+        store
+            .update(|s| s.set("allowedFolders", json!([project.0.to_str().unwrap()])))
+            .unwrap();
+        let local = OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap();
+        let origin = "http://192.168.1.20:11434";
+        let id = Address::parse(origin).unwrap().model_id("test");
+        let address_id = || {
+            let settings = store.get().unwrap();
+            Destination::from_id(&store, &settings, &local, &id)
+                .unwrap()
+                .address_id
+        };
+        save(&store, &json!({"address": origin}), |_| unreachable!()).unwrap();
+        let first = address_id();
+        assert!(first.is_some());
+        save_workspace(&store, origin, Capability::Read, true, |_| {
+            Confirmation::Confirmed
+        })
+        .unwrap();
+        assert_eq!(address_id(), first, "a grant change keeps it");
+        save(&store, &json!({"address": origin}), |_| unreachable!()).unwrap();
+        assert_eq!(address_id(), first, "saving the same address keeps it");
+        save(&store, &Value::Null, |_| unreachable!()).unwrap();
+        save(&store, &json!({"address": origin}), |_| unreachable!()).unwrap();
+        assert_ne!(address_id(), first, "off and on again: a new one");
     }
 
     #[test]

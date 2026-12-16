@@ -47,6 +47,7 @@
 .side-use { flex: none; padding: 2px 8px; white-space: nowrap; }
 .side-use svg.icon { width: 13px; height: 13px; }
 .side-meta { margin-left: var(--s1); }
+.side-history-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1); margin: var(--s1) 0 0; color: var(--text-2); font-size: var(--t-sm); }
 
 .side-composer { flex: none; padding: var(--s2) var(--s3) var(--s3); }
 .side-destination { width: fit-content; max-width: 100%; margin: 0 0 var(--s2); padding: 3px 8px;

@@ -219,6 +219,17 @@ impl ChatService {
             .map_err(store_error)?
             .ok_or_else(|| NOT_FOUND.to_owned())?;
         let (first, last) = context::covered_range(&chat, first_id, last_id)?;
+        // Review step 1: the transcript obeys the chat's history choice for this computer.
+        let (left_out, ask) = super::switch::left_out(&chat, chat.messages(), setup.destination());
+        if first < left_out {
+            return Err(match ask {
+                Some(through) => super::switch::refusal(setup.destination(), &through),
+                None => format!(
+                    "You chose to start fresh on {}, so messages from before the switch are not sent there. Pick later messages, or a model on this PC.",
+                    setup.destination().origin
+                ),
+            });
+        }
         // Images are named, never sent, to the summary model.
         let history: Vec<HistoryMessage> =
             upload_service::expand_history(&self.uploads, &chat, false);

@@ -460,6 +460,12 @@ pub fn set_command_rules(
                         commands::RULES,
                         observatory_chats::JsonValue::from(json!(next)),
                     );
+                    for rule in &added {
+                        crate::permissions::mode::clear_approval_change(
+                            s,
+                            std::path::Path::new(&rule.project),
+                        );
+                    }
                     Ok::<_, String>(())
                 })();
             })

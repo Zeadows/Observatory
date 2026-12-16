@@ -8,6 +8,24 @@ export const COMMAND_ACCESS = 'Observatory checks the starting folder. Programs 
  */
 export const CHANGED_TRUST_TITLE = 'Trust this project again?';
 export const CHANGED_TRUST_NOTE = 'A model on another computer changed files in this project since you trusted it. Its tests, builds and code checks run on this PC with your account’s access, so they would run the changed code. Undo can put back recorded file edits, but it cannot reverse what a program does.';
+/** The same ask for a project that only had a saved command approval (never trusted). */
+export const CHANGED_APPROVAL_TITLE = 'Allow this command again?';
+export const CHANGED_APPROVAL_NOTE = 'A model on another computer changed files in this project since you allowed this command, so its saved approval was removed. The command runs on this PC with your account’s access and could run the changed code. Undo can put back recorded file edits, but it cannot reverse what a program does.';
+
+/**
+ * The title and note for a command ask, from its scope: `changedSince` is 'trusted', 'allowed'
+ * or null. `{ title, note }`; `note` is null when nothing changed since.
+ */
+export function commandAskText(scope) {
+  const since = scope?.changedSince;
+  if (scope?.canTrustProject) {
+    return since === 'trusted'
+      ? { title: CHANGED_TRUST_TITLE, note: CHANGED_TRUST_NOTE }
+      : { title: 'Trust this project to run its tests, builds and code checks?', note: since === 'allowed' ? CHANGED_APPROVAL_NOTE : null };
+  }
+  if (since === 'allowed') return { title: CHANGED_APPROVAL_TITLE, note: CHANGED_APPROVAL_NOTE };
+  return { title: 'Allow this command?', note: since === 'trusted' ? CHANGED_TRUST_NOTE : null };
+}
 
 export function commandLine(command) {
   const program = typeof command?.program === 'string' ? command.program : 'Command';

@@ -926,7 +926,10 @@ fn a_remote_change_ends_project_trust_until_trusted_again() {
 /// stay, and so does an entry this version cannot read.
 #[test]
 fn a_remote_change_removes_command_approvals_that_could_run_the_changed_code() {
-    use crate::permissions::mode::{Mode, changed_remotely, forget_trust_after_remote_change};
+    use crate::permissions::mode::{
+        Mode, RemoteChange, changed_remotely, clear_approval_change,
+        forget_trust_after_remote_change, remote_change,
+    };
     let dir = temp();
     let other = temp();
     let mut plan = plan(&dir, &fixture("output_fixture"));
@@ -969,7 +972,15 @@ fn a_remote_change_removes_command_approvals_that_could_run_the_changed_code() {
         2,
         "the unreadable entry is kept"
     );
-    assert!(changed_remotely(&settings, &plan.place.root));
+    // It was never trusted: the next ask says "since you allowed it", not "trusted".
+    assert!(!changed_remotely(&settings, &plan.place.root));
+    assert_eq!(
+        remote_change(&settings, &plan.place.root),
+        Some(RemoteChange::Allowed)
+    );
+    let mut allowed_again = settings.clone();
+    clear_approval_change(&mut allowed_again, &plan.place.root);
+    assert_eq!(remote_change(&allowed_again, &plan.place.root), None);
     // Nothing left that the change could reach: nothing more changes.
     assert!(!forget_trust_after_remote_change(
         &mut settings,

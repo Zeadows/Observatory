@@ -153,8 +153,21 @@ async function sideSteps({ tauri, mode, waitFor, open }) {
         throw new Error('The first remote reply went to the wrong computer or saw the main chat.');
       }
       see.click();
+      // Review step 1: the main chat's messages were for this PC and it has no history choice
+      // for the other computer, so they stay out and the panel offers the choice.
       const shared = await sendSide('Side question after sharing again');
-      if (!shared.querySelector('.side-meta')?.textContent.includes('saw main chat (2 messages)')) {
+      const choose = shared.querySelector('.side-history-note button');
+      if (!shared.querySelector('.side-meta')?.textContent.includes('left out 2 earlier messages for another computer')
+          || !choose) {
+        throw new Error('Sharing sent the main chat to the other computer without its history choice.');
+      }
+      choose.click();
+      const include = await waitFor('the history choice dialog', () => [...document.querySelectorAll('dialog[open] button')]
+        .find((b) => b.textContent === 'Include history'));
+      include.click();
+      await waitFor('the choice to save', () => !document.querySelector('#side-messages .side-history-note'));
+      const included = await sendSide('Side question after choosing to include');
+      if (!included.querySelector('.side-meta')?.textContent.includes('saw main chat (2 messages)')) {
         throw new Error('The renewed sharing choice did not include the main chat.');
       }
       await makeDefault();

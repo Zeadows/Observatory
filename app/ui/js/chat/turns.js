@@ -9,7 +9,8 @@
 import { errorText, historyChoiceAsk, selectedModelBlocker } from './chatfmt.js';
 import { newTurn, applyEvent, isLive, measuredFirstToken, liveMessage, unsavedMessage } from './stream.js';
 import { attachmentIds } from './attachfmt.js';
-import { historyDialog, toast } from './dialog.js';
+import { toast } from './dialog.js';
+import { chooseHistory } from './historychoice.js';
 import { announce } from '../announce.js';
 import { createTurnAnnouncements } from '../announcefmt.js';
 import { versionOf, versionName } from './versionfmt.js';
@@ -196,7 +197,7 @@ export function startTurns(ctx) {
    * Runs one reply in `view`. `call(onEvent)` starts it (chat_send / chat_edit /
    * chat_regenerate); `undo()` puts the view back if the core refuses before it starts.
    * `history: { chatId, model }` lets a refusal over earlier messages for another computer
-   * ask what to send there (review step 1), save the answer and try once more.
+   * ask what to send there (review step 1), save the answer and try once more (only once).
    */
   async function runTurn(view, { call, undo, pendingId = null, history = null }) {
     const ctl = {
@@ -214,31 +215,24 @@ export function startTurns(ctx) {
     }
     ctx.markList();
     schedule(ctl);
-    for (let tries = 0; ; tries++) {
+    let asked = false;
+    for (;;) {
       try {
         await call((ev) => onEvent(ctl, ev));
         return;
       } catch (err) {
-        if (!ctl.ended && !ctl.turn.chatId && tries < 2 && history?.chatId
-          && await chooseHistory(history, err)) continue;
-        refused(view, ctl, err, undo);
+        const ask = historyChoiceAsk(err);
+        let shown = err;
+        if (ask && !asked && !ctl.ended && !ctl.turn.chatId && history?.chatId) {
+          asked = true;
+          const result = await chooseHistory(api, history, ask);
+          if (result === 'saved') continue;
+          // Saving failed: that one message replaces "Nothing was sent".
+          if (result) shown = result;
+        }
+        refused(view, ctl, shown, undo);
         return;
       }
-    }
-  }
-
-  /** Review step 1: asks, saves the answer, and says whether to send again. */
-  async function chooseHistory({ chatId, model }, err) {
-    const ask = historyChoiceAsk(err);
-    if (!ask) return false;
-    const choice = await historyDialog(ask);
-    if (!choice) return false;
-    try {
-      await api.historyChoice(chatId, model, choice, ask.through);
-      return true;
-    } catch (e) {
-      toast(errorText(e), { kind: 'error' });
-      return false;
     }
   }
 

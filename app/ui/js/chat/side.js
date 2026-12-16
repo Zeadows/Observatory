@@ -12,7 +12,8 @@ import { renderMarkdown, LiveMarkdown } from './render.js';
 import { chatIcon } from './view.js';
 import { toast } from './dialog.js';
 import { errorText, modelDisplayName } from './chatfmt.js';
-import { sideMeta, sideHistory, applySideEvent } from './sidefmt.js';
+import { sideMeta, sideHistory, applySideEvent, sideHistoryAsk } from './sidefmt.js';
+import { chooseHistory } from './historychoice.js';
 import { machineName } from './modelpick.js';
 import { $ } from '../dom.js';
 
@@ -59,7 +60,7 @@ export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPr
   const sendBtn = $('#side-send');
   const mainInput = $('#chat-input');
 
-  const messages = []; // { role, content, machine, live?, model?, sawMainChat?, stopped?, error? }
+  const messages = []; // { role, content, machine, live?, model?, sawMainChat?, stopped?, error?, chosen? }
   const built = new WeakMap(); // finished message → its element
   let live = null; // { reply, el, md, body }
   let running = false;
@@ -191,9 +192,40 @@ export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPr
       if (m.error) el.append(errorEl(m.error));
       else if (m.stopped && !m.content) el.append(errorEl('Stopped before it wrote anything.'));
       if (m.content) el.append(actionsEl(m));
+      const choice = sideHistoryAsk(m);
+      if (choice && !m.chosen) el.append(historyChoiceEl(m, choice));
     }
     built.set(m, el);
     return el;
+  }
+
+  /**
+   * Review step 1: earlier main-chat messages were for another computer and the main chat has
+   * no choice for this one, so they were left out. The same choice the main chat asks for.
+   */
+  function historyChoiceEl(m, { chatId, model, ask }) {
+    const line = document.createElement('p');
+    line.className = 'side-history-note';
+    line.append(document.createTextNode('Earlier main-chat messages were for another computer, so they were left out. '));
+    const choose = document.createElement('button');
+    choose.type = 'button';
+    choose.className = 'btn btn-small';
+    choose.textContent = `Choose what ${ask.host} gets…`;
+    choose.addEventListener('click', async () => {
+      choose.disabled = true;
+      const result = await chooseHistory(api, { chatId, model }, ask);
+      choose.disabled = false;
+      if (result === 'saved') {
+        m.chosen = true;
+        built.delete(m);
+        schedule();
+        toast('Saved for the main chat. Ask again to use it.');
+      } else if (result) {
+        toast(result, { kind: 'error' });
+      }
+    });
+    line.append(choose);
+    return line;
   }
 
   function liveEl(reply) {
@@ -285,7 +317,8 @@ export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPr
     autosize();
     const question = { role: 'user', content: text, machine };
     messages.push(question);
-    const reply = { role: 'assistant', content: '', live: true, sawMainChat: null, machine };
+    // mainChatId and sideModel let the reply offer the main chat's history choice.
+    const reply = { role: 'assistant', content: '', live: true, sawMainChat: null, machine, mainChatId: mainId, sideModel: target.model };
     const history = sideHistory(messages.filter((m) => m.machine === machine));
     messages.push(reply);
     live = liveEl(reply);

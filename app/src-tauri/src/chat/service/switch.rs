@@ -6,7 +6,9 @@
 //! chat holds messages that belong to a different machine (this PC or a third computer),
 //! nothing is sent until a choice for this chat and that computer is saved on the chat
 //! (`historyChoices`): send the history too, or start fresh, which leaves out every message
-//! up to the switch. Earlier tool results, file contents and folder paths live in those
+//! up to the switch. A choice lasts while that address stays connected: turning the
+//! connection off forgets it, like the address's approval and workspace grants. Side Chat's
+//! copy of the chat and "Summarise older messages…" obey the same choice. Earlier tool results, file contents and folder paths live in those
 //! messages, so this is checked where the request is built, not only in the page. Moving back
 //! to this PC needs no choice.
 
@@ -96,8 +98,19 @@ fn last_foreign(messages: &[Message], origin: &str) -> Option<usize> {
         .rposition(|owner| owner.is_some_and(|machine| machine != Some(origin)))
 }
 
-fn saved(chat: &Chat, origin: &str) -> Option<(Choice, String)> {
-    let entry = chat.get(KEY)?.as_object()?.get(origin)?.as_object()?;
+/// The saved choice for this address, only while its connection lasts: turning the connection
+/// off (or replacing the address) gives it a new `address_id`, so an address that is later
+/// given to another machine on the home network does not inherit "include".
+fn saved(chat: &Chat, destination: &Destination) -> Option<(Choice, String)> {
+    let entry = chat
+        .get(KEY)?
+        .as_object()?
+        .get(destination.origin.as_str())?
+        .as_object()?;
+    let address = entry.get("address").and_then(JsonValue::as_str);
+    if address != destination.address_id.as_deref() {
+        return None;
+    }
     let choice = Choice::parse(entry.get("choice")?.as_str()?).ok()?;
     let through = entry.get("through")?.as_str()?.to_owned();
     Some((choice, through))
@@ -113,7 +126,7 @@ pub fn plan(chat: &Chat, messages: &[Message], destination: &Destination) -> Pla
     let Some(last) = last_foreign(messages, origin) else {
         return Plan::All;
     };
-    let covered = saved(chat, origin).and_then(|(choice, through)| {
+    let covered = saved(chat, destination).and_then(|(choice, through)| {
         let at = messages.iter().position(|m| m.id() == through)?;
         (at >= last).then_some((choice, through, at))
     });
@@ -135,6 +148,27 @@ pub fn refusal(destination: &Destination, through: &str) -> String {
         "This chat's earlier messages were for another computer. Choose whether to send them to {} before this reply. ({MARK} {through})",
         destination.origin
     )
+}
+
+/// How many of `messages` (from the start) may not go to `destination`, and whether that is
+/// because no choice is saved yet (`Some(through)`). For copies of a chat that go elsewhere:
+/// Side Chat's background and a summary's transcript.
+pub fn left_out(
+    chat: &Chat,
+    messages: &[Message],
+    destination: &Destination,
+) -> (usize, Option<String>) {
+    match plan(chat, messages, destination) {
+        Plan::All | Plan::Included { .. } => (0, None),
+        Plan::Withhold { count, .. } => (count, None),
+        Plan::Ask { through } => {
+            let count = messages
+                .iter()
+                .position(|m| m.id() == through)
+                .map_or(messages.len(), |at| at + 1);
+            (count, Some(through))
+        }
+    }
 }
 
 /// Fails with [`refusal`] when `messages` may not go to `destination` yet.
@@ -227,6 +261,7 @@ impl ChatService {
                 all[origin.as_str()] = json!({
                     "choice": choice.id(),
                     "through": through,
+                    "address": destination.address_id,
                     "at": now_iso(),
                 });
                 chat.set(KEY, JsonValue::from(all));

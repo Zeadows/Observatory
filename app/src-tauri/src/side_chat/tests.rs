@@ -284,7 +284,7 @@ fn can_see_main_chat_adds_a_copy_and_the_main_chat_is_unchanged() {
         ]),
         Some(&id),
     );
-    let saw = json!({ "included": 2, "total": 2 });
+    let saw = json!({ "included": 2, "total": 2, "leftOut": 0, "choose": null });
     assert_eq!(events[0]["sawMainChat"], saw);
     assert_eq!(events.last().unwrap()["message"]["sawMainChat"], saw);
     let messages = sent(&fake);
@@ -333,7 +333,7 @@ fn the_copy_names_attached_files_but_never_includes_their_text() {
     );
     assert_eq!(
         events[0]["sawMainChat"],
-        json!({ "included": 1, "total": 1 })
+        json!({ "included": 1, "total": 1, "leftOut": 0, "choose": null })
     );
     let all = contents(&sent(&fake)).join("\n");
     assert!(all.contains(

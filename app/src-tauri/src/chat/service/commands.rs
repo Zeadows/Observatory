@@ -135,10 +135,13 @@ impl ChatService {
                     folders: verdict.scope.clone(),
                     rule: verdict.rule.into(),
                     remote_origin: destination.remote.then(|| destination.origin.clone()),
-                    changed_since_trust: trust.as_ref().is_some_and(|(_, project)| {
-                        self.settings
-                            .get()
-                            .is_ok_and(|s| crate::permissions::mode::changed_remotely(&s, project))
+                    // Whatever rule asks (Manual's plain ask too), say when another computer
+                    // changed this project since it was trusted or a command was saved for it.
+                    changed_since: self.settings.get().ok().and_then(|s| {
+                        use crate::permissions::mode::remote_change;
+                        plan.project_check()
+                            .and_then(|(_, project)| remote_change(&s, &project))
+                            .or_else(|| remote_change(&s, &plan.place.root))
                     }),
                 };
                 let still_allowed = || {
@@ -194,7 +197,20 @@ impl ChatService {
                         }
                         answer = Some("trustProject");
                     }
-                    Ok(ask::Answer::Once) => answer = Some("once"),
+                    Ok(ask::Answer::Once) => {
+                        answer = Some("once");
+                        // You saw the "changed since you allowed it" note and chose to run it.
+                        if scope.changed_since
+                            == Some(crate::permissions::mode::RemoteChange::Allowed)
+                        {
+                            let _ = self.settings.update(|s| {
+                                crate::permissions::mode::clear_approval_change(
+                                    s,
+                                    &plan.place.root,
+                                );
+                            });
+                        }
+                    }
                     Ok(_) => {
                         verdict.decision = Decision::Deny;
                         verdict.reason = "The command needs an Allow once answer.".into();

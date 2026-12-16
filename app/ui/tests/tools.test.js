@@ -12,7 +12,7 @@ import {
 } from '../js/chat/toolfmt.js';
 import { sentView, messageView, roundView, summaryRows, optionsLines, msText, charsText } from '../js/chat/sentfmt.js';
 import { newTurn, applyEvent, liveMessage } from '../js/chat/stream.js';
-import { commandFacts, commandPath, COMMAND_ACCESS, CHANGED_TRUST_NOTE } from '../js/chat/commandsteps.js';
+import { commandFacts, commandPath, commandAskText, COMMAND_ACCESS, CHANGED_TRUST_NOTE, CHANGED_APPROVAL_NOTE } from '../js/chat/commandsteps.js';
 
 test('lookup chips: running, done and refused', () => {
   assert.equal(lookupChipText({ tool: 'read_file', status: 'running', args: { path: 'src/app.js' } }), 'Read file: app.js…');
@@ -290,4 +290,22 @@ test('the trust-again card after another computer changed a project names host a
   assert.match(CHANGED_TRUST_NOTE, /on this PC with your account’s access/);
   assert.match(CHANGED_TRUST_NOTE, /cannot reverse what a program does/);
   assert.match(COMMAND_ACCESS, /network/);
+});
+
+test('a command ask says what changed since: trusted, a saved approval, or nothing', () => {
+  const trust = { canTrustProject: true };
+  assert.equal(commandAskText({ ...trust, changedSince: 'trusted' }).title, 'Trust this project again?');
+  // Never trusted, only a saved approval: no "since you trusted it".
+  const allowedTrust = commandAskText({ ...trust, changedSince: 'allowed' });
+  assert.equal(allowedTrust.title, 'Trust this project to run its tests, builds and code checks?');
+  assert.equal(allowedTrust.note, CHANGED_APPROVAL_NOTE);
+  // Manual: the plain ask gets the reason and the Undo warning too.
+  const manual = commandAskText({ changedSince: 'allowed' });
+  assert.equal(manual.title, 'Allow this command again?');
+  assert.match(manual.note, /since you allowed this command/);
+  assert.match(manual.note, /cannot reverse what a program does/);
+  assert.doesNotMatch(manual.note, /trusted/);
+  assert.equal(commandAskText({ changedSince: 'trusted' }).note, CHANGED_TRUST_NOTE);
+  assert.deepEqual(commandAskText({}), { title: 'Allow this command?', note: null });
+  assert.equal(commandAskText(trust).note, null);
 });
