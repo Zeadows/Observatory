@@ -52,6 +52,19 @@ gain (34 of 76 attempts against 37, within noise); running out of steps is still
 
 **Done 2026-12-13:** merged the lookup path fix, the everyday suite (now 13 tasks), bench tooling (first-run arm, shared-task comparison, full option telemetry, fairer grading) and layer-aware Fit with load verification. Ledger rows added. Next GPU step: the first everyday run, `--first-run` vs the tuned 9B, then the one-variable screen in the proposal's "Order of work".
 
+**Docs truth and bench CI (2026-12-17, branch `t3/docs-truth-bench-ci`, not merged).** Steps 6
+and 10a of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md` (M5). README now has one table of what
+each profile can read, change and run on this PC and on another computer, the permission modes,
+resets, the limits of Undo, every outside connection, and where each kind of data is kept and how
+to remove it; ARCHITECTURE links to it. ARCHITECTURE, ROADMAP and VISION were checked against the
+code (Coding writes and runs commands; Ollama on another computer, model search and the update
+check reach beyond this PC; phases 3–4 are built; decisions already made are recorded). Five
+in-app strings that still called Coding read-only or promised "everything stays on this PC" were
+corrected. Four superseded design records carry a "Historical" line. CI's Windows job runs the
+bench unit tests (`python -I -m unittest discover -s bench -t bench -p "test_*.py"`, 35 tests,
+no models); `scripts/check.ps1` does not run them yet. Released notes in `docs/releases/` were left
+as they were: each describes its own version.
+
 **Usage truth and data inventory (2026-12-17, branch `t3/usage-truth-data-inventory`, not merged).**
 Steps 7–8 of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md` (M1–M3):
 - M1: each saved reply gets `usage` (`chat/service/round_usage.rs`): requests, prompt/output
@@ -711,7 +724,7 @@ not installed. There is no background polling.
   tokens in thousands, and by total wall seconds. Failed attempts count toward the cost.
   Each reply's counts come from one usage schema, the same one that is checked. Missing
   capture usage, a damaged or truncated capture line, or a zero denominator yields a dash in
-  the report. `bench/test_efficiency.py` covers this and is not part of `scripts/check.ps1`.
+  the report. `bench/test_efficiency.py` covers this; CI runs it (not `scripts/check.ps1`).
 - **Preview.** The standalone preview bundles the panel with a mock reading and save handler.
 - **Follow-ups (out of scope here).** Measuring a remote Ollama host's hardware, so its
   models can be fitted to it. Model-placement suggestions for search (where the embedding

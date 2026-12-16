@@ -1,5 +1,7 @@
 # Unified architecture review: Observatory + LOCAL
 
+> **Historical (2026-12-17):** I approved this on 2026-12-09 and it has been built. The current map is `docs/ARCHITECTURE.md`; statuses below are as written then.
+
 *2026-12-08 · branch `unified-architecture` · status: **recommendation awaiting my
 decision**. Amended the same day by `2026-12-08-providers-and-harnesses.md` (interchangeable
 inference providers and agent harnesses); where they differ, the addendum wins. Nothing in either project has been migrated, and no dependency or security

@@ -1,7 +1,9 @@
 # Observatory — development roadmap
 
 *Living plan, revised as work lands. Status words match the in-app badges. Last revised
-2026-12-09. Direction and principles: `docs/VISION.md`. Day-to-day state: `docs/HANDOFF.md`.*
+2026-12-17. Direction and principles: `docs/VISION.md`. Day-to-day state: `docs/HANDOFF.md`.
+Where new features live and their order: `docs/architecture/2026-12-10-roadmap-and-placement.md`.
+Deferred items: `docs/BACKLOG.md`. What changed: `CHANGELOG.md`.*
 
 ## Direction change (2026-12-08)
 
@@ -27,11 +29,16 @@ saved history, agent activity, alerts) is folded into the phases.
 | 0 | Tauri spike: Monitor page over observatory-core, self-test, measurements | **done** (tag `milestone/phase0-tauri`) |
 | 1 | Shell and design system (rail, routes, status badges), Monitor parity with egui Hardware/History, GPU via nvidia-smi, pause when minimised | **built** (tags `milestone/phase1-gpu`, `milestone/phase1-shell`); awaiting my visual acceptance. Egui parity **closed**: the egui app was retired in S7a (2026-12-09; tag `rollback/pre-egui-removal`) |
 | 2 | Chat parity with LOCAL: frontend migrated, Rust Ollama client (native `/api/chat`, retry, stall timeout, cancel), atomic JSON thread storage, normalised events | **built**: 2a Ollama client, 2b storage, 2c chat, 2d-1 settings, 2d-2 attachments, 2d-3/4 skills + Developer mode + "What was sent", 2d-5 side chat / HTML preview / usage / import (tags `milestone/phase2*`); awaiting my real-window check, a security break-it review and the final product review |
-| 3 | Models and inference telemetry (`/api/show` capabilities, TTFT, tok/s, p50/p95) | planned. From the final review (2026-12-09): reply branching on edit/regenerate with ‹ 1/2 › arrows; Monitor temperature and power history, shared GPU memory, CSV export once history is saved |
-| 4 | Tools, skills, permissions (fail-closed, deny > ask > allow) | planned |
-| 5 | OpenCode via ACP (Job Object supervision) | planned, needs my decisions |
+| 3 | Models and inference telemetry (`/api/show` capabilities, TTFT, tok/s, p50/p95) | **built** in parts: the Models page (S13: installed models, fit, speed and tool tests, Discover), per-reply time to first token and tokens per second, reply versions with ‹ 1/2 › arrows (S6a), GPU temperature and power in the Monitor. Not built: p50/p95 summaries, saved history and CSV export |
+| 4 | Tools, skills, permissions (fail-closed, deny > ask > allow) | **built**: skills (2d-3), the permission engine and profiles (S2b), file changes with Undo (H2), commands with approvals and permission modes (H3), another computer's separate workspace approval. Web access (D18) and MCP (D20) are designed, not built |
+| 5 | OpenCode via ACP (Job Object supervision) | planned, not started. The Agents page is listed as planned |
 
-## How the sequence was chosen
+## Earlier plan (historical)
+
+*This section and the milestones below are the 2026-12-08 plan for the retired egui app. The
+unified phases above replaced them. Kept for the record; the statuses here are not current.*
+
+### How the sequence was chosen
 
 1. Read-only before actions; local OS reads (L0) before network (L1) before files (L2).
 2. Each milestone must make at least one page genuinely useful on its own.
@@ -106,10 +113,13 @@ catalogues. Then, much later and one at a time: L3 actions and the Laboratory.
 ## On hold
 
 - ~~GPU / VRAM telemetry~~: approved 2026-12-09 as read-only (`nvidia-smi`), Phase 1.
-- **Stage 6 licence and third-party notices** — my decision, deferred.
+- ~~Stage 6 licence and third-party notices~~: decided. Observatory is MIT or Apache-2.0, and
+  the third-party notices ship with it.
 - **Major architectural changes** — e.g. a plugin system, async runtime, database engine.
 
 ## Progress log
+
+*This log stops at 2026-12-09. Later progress is in `CHANGELOG.md` and `docs/HANDOFF.md`.*
 
 | Date | Milestone | Result |
 |---|---|---|

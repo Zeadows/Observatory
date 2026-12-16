@@ -1,5 +1,7 @@
 # Phase 0 result and reference review
 
+> **Historical (2026-12-17):** the decision record for Phase 0. What was built since is in `docs/ARCHITECTURE.md` and `CHANGELOG.md`.
+
 *2026-12-09 · status: **decision record**. Builds on
 `2026-12-08-unified-architecture-review.md` and `2026-12-08-providers-and-harnesses.md`.
 Detailed clean-room specs for phases 2–5: `research/2026-12-09-harness-patterns-spec.md`.*

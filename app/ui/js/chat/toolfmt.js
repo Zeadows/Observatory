@@ -301,7 +301,7 @@ export function devSuggestions(folders) {
 export function folderChipsTitle(settings) {
   const { folders } = devState(settings, null);
   return folders.length
-    ? `Read-only: the model can list, read, search and find in these folders (up to ${settings.maxLookups ?? DEFAULT_MAX_LOOKUPS} lookups per reply). It can’t change files, run commands or go online.`
+    ? `The model can list, read, search and find in these folders (up to ${settings.maxLookups ?? DEFAULT_MAX_LOOKUPS} lookups per reply). Changing files and running commands follow the chat’s permission mode.`
     : 'Until you add a folder, Developer mode answers like a normal chat.';
 }
 

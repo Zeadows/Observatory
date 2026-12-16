@@ -3,14 +3,14 @@
 **Your local AI, fully in view.**
 
 *A living document. It records the intended direction; the design is expected to change as
-features are built and tried. Last revised 2026-12-11 (tagline; LOCAL absorbed and its import
-removed).*
+features are built and tried. Last revised 2026-12-17 (principles 1 and 10 and the access
+levels match what is built; decisions already made are recorded).*
 
 ## Purpose
 
 Observatory is my **single, all-in-one local AI workstation**: one cohesive desktop
-application through which they can converse with local models, and **observe, understand,
-configure, manage and eventually operate** their whole local AI ecosystem: the workstation's
+application through which I can converse with local models, and **observe, understand,
+configure, manage and eventually operate** my whole local AI ecosystem: the workstation's
 hardware, the model runtimes, the agents and harnesses doing work, creative tools, the
 supporting services, and the history of all of it.
 
@@ -31,8 +31,8 @@ capabilities. Both appear in one conversation history that Observatory owns. Obs
 integrates agent harnesses; it does not become an agent framework itself.
 
 How it will be built is set out in
-`docs/architecture/2026-12-08-unified-architecture-review.md` (recommendation: one Tauri 2
-app with a Rust core, awaiting my decision).
+`docs/architecture/2026-12-08-unified-architecture-review.md`: one Tauri 2 app with a Rust
+core, which I approved on 2026-12-09.
 
 It should be a genuinely useful daily tool, not a dashboard that looks busy. A page earns
 its place by answering a real question ("what is using my RAM right now?", "which models
@@ -41,8 +41,11 @@ alternatives (Task Manager, terminal commands, scattered web UIs).
 
 ## Principles
 
-1. **Local-first and offline.** Everything runs on the workstation. No cloud services, no
-   accounts, no external telemetry. The app must build and run with no internet connection.
+1. **Local-first, offline-capable.** By default everything runs on the workstation: no cloud
+   services, no accounts, no telemetry. The app builds and runs with no internet connection
+   once it is prepared. It reaches beyond this PC only in cases it has explained first: Ollama
+   on another computer I add, a model search I start, and the update check, which starts only
+   after it has been explained and can be turned off. The README lists every case.
 2. **Observe before operate.** Read-only features come first. Actions (starting services,
    pulling models, running experiments) come later, one at a time, each behind explicit
    approval and a clear undo or confirmation.
@@ -76,8 +79,9 @@ alternatives (Task Manager, terminal commands, scattered web UIs).
     theme and density, which pages and panels show, prompts, per-model options, keyboard
     shortcuts, and the defaults for new chats. Every setting has a visible default and a
     reset. "Within reason" means:
-    - no setting may break the other principles (no turning off the loopback-only rule, the
-      CSP or the safety checks)
+    - no setting may break the other principles (no turning off the CSP or the safety checks,
+      and nothing reaches another computer or the internet without first saying what is
+      sent)
     - no option without a real use behind it
     - settings stay grouped and searchable rather than sprawling
 11. **Get the most out of local models, with no waste** (2026-12-11). Observatory aims
@@ -104,11 +108,11 @@ Each step up widens what the app touches, so each new step needs my approval.
 
 | Level | What the app may do | Examples | Status |
 |---|---|---|---|
-| L0 | Read local OS information | CPU, RAM, processes, listening ports | **In use** (CPU/RAM) |
-| L1 | HTTP to known services on `127.0.0.1` only | Ollama, Prometheus, ComfyUI APIs | Proposed (LOCAL already does this for Ollama) |
-| L2 | Read local files I point it at | agent session logs, model folders | Future, per-source opt-in |
-| L3 | Perform actions with explicit confirmation | start/stop a service, load a model | Future |
-| L4 | Talk to other machines | remote hosts on the Machines page | Future |
+| L0 | Read local OS information | CPU, RAM, GPU and VRAM, disk space | **In use** |
+| L1 | HTTP to known services on `127.0.0.1` | Ollama | **In use** (Ollama). Prometheus and ComfyUI are future |
+| L2 | Read local files I point it at | Coding's workspace folders, files I attach | **In use** (per folder) |
+| L3 | Perform actions with explicit confirmation | change files, run commands, start Ollama, download a model | **In use**, each behind an approval or a mode I confirmed |
+| L4 | Talk to other machines | Ollama on another computer, model search, the update check | **In use**, each explained first; the update check can be turned off. A Machines page is future |
 
 ## What the workspaces become
 
@@ -131,6 +135,7 @@ Agents, Create, Lab, Library, Settings); see the architecture review §6.*
 
 ## Not now
 
-GPU/VRAM telemetry (held for review), any write or control action, remote machines, cloud
-model providers, plugin systems, and a licence choice (deferred). These are not rejected; they
-wait until the read-only core is useful.
+Cloud model providers, plugin systems, web access for the model (designed in D18), MCP
+(designed in D20) and external agent harnesses. These are not rejected; they wait their turn
+in the roadmap. Already decided and built: read-only GPU/VRAM telemetry, file changes and
+commands behind approvals, Ollama on another computer, and the licence (MIT or Apache-2.0).

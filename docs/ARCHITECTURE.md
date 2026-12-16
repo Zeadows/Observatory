@@ -1,7 +1,9 @@
 # Observatory architecture
 
-A short map of how Observatory fits together, written 2026-12-09 (stage S7a). Each section
-points at the code and the longer documents. Day-to-day state is in [HANDOFF.md](HANDOFF.md);
+A short map of how Observatory fits together, written 2026-12-09 (stage S7a) and checked
+against the code on 2026-12-17. Each section points at the code and the longer documents. What
+each mode can read, change and run, and where data is kept, is in one table in the
+[README](../README.md#what-each-mode-can-do). Day-to-day state is in [HANDOFF.md](HANDOFF.md);
 direction in [VISION.md](VISION.md); the command shapes in the
 [chat contract](architecture/2026-12-09-phase2c-chat-contract.md).
 
@@ -49,9 +51,12 @@ never know about the app or each other's callers. The repository root is a virtu
    chat, telemetry and `nvidia-smi`, and flushes the chat index.
 
 Each area is one folder under `app/src-tauri/src/`: `chat`, `side_chat`, `settings`,
-`skills`, `dev` (Developer mode lookups and their path policy), `preview` (sandboxed HTML
-preview), `uploads`, `data` (usage, backup, restore, trash, manifest), `diag`
-(app info, log export, self-test), `telemetry`, `permissions`, `lifecycle`. Each has a thin
+`skills`, `dev` (the Coding tools: lookups, file changes with their Undo checkpoints,
+commands, workspace context and the path policy), `preview` (sandboxed HTML preview),
+`uploads`, `data` (usage, backup, restore, trash, manifest, Undo records), `models` (installed
+models, fit, tests, Discover), `local_ai`, `updates`, `diag` (app info, log export, self-test),
+`telemetry`, `permissions`, `lifecycle`. `remote_ollama.rs` holds another computer's approval
+and transport. Each has a thin
 `bridge.rs` (the commands) and the logic beside it, tested on its own. Commands run their work
 off the main thread through [`bridge_util.rs`](../app/src-tauri/src/bridge_util.rs), which
 also logs every error with the command's name.
@@ -94,6 +99,10 @@ only place that names what is inside; a test fails if another module builds thes
 | `observatory.lock` | held locked while the app runs |
 | `observatory-data.json` | the data manifest: store versions and migrations (S3) |
 | `trash/`, `backups/`, `restore/` | 30-day trash, automatic backups, a staged restore (S3) |
+| `checkpoints/` | Undo records: a copy of each file before the model changed it (H2); at most 256 MB or 300 replies, not in backups |
+| `workspace-embeddings/` | rebuildable search vectors for Coding context (H5), not in backups |
+| `remote-ollama-approval.json` | another computer's address approval and workspace access, not in backups |
+| `downloads/` | the one-click Ollama installer while it runs (S8b) |
 
 The WebView's own profile lives under `%LOCALAPPDATA%\com.zead.observatory`.
 
@@ -115,11 +124,17 @@ and [`local_v1.rs`](../crates/observatory-chats/src/local_v1.rs).
 
 [`permissions/`](../app/src-tauri/src/permissions/mod.rs) (S2b; D3, D17) decides every tool
 call, in Rust, right before it runs:
-- capabilities **Read, Write, Execute, Network**, each with a scope (a folder or a host);
-  only Read has a tool behind it today (the four Developer-mode lookups)
-- profiles **Chat Only** (default, no tools), **Coding** (Read in workspace folders),
-  **Chat + Web** and **Coding + Web** (not choosable until a web backend exists)
-- decisions deny > ask > allow; the default is deny; approvals last for the session
+- capabilities **Read, Write, Execute, Network**, each with a scope (a folder or a host).
+  Read has the four lookups, Write the file-change tools (`dev/edits.rs`), Execute
+  `run_command` (`dev/commands.rs`). Network has nothing behind it yet
+- profiles **Chat Only** (default, no tools) and **Coding** (Read, Write and Execute in the
+  workspace folders, also called Developer mode); **Chat + Web** and **Coding + Web** can't be
+  chosen until a web backend exists
+- permission modes for Coding (`mode.rs`): Manual (default), Accept edits, Plan, Auto, and
+  Bypass for one chat only, never saved. Changes are further decided by the edit approval
+  setting; commands by saved command approvals and, in Auto, project trust
+- decisions deny > ask > allow; the default is deny; "Allow for this chat" approvals last for
+  the session
 - raising anything needs a **native confirmation** shown by Rust, then a one-time token
 - nothing in a chat file, a model reply, a skill, tool output or an import can change a profile
   or rule
@@ -141,9 +156,12 @@ Web search and MCP are designed, not built:
 needs from a model server: health, models, model details and context limits, loaded models, one
 streamed turn with cancel, unload. `OllamaProvider` is the only implementation, and
 `checked()` accepts loopback and explicitly configured self-hosted providers. The application validates and approves remote origins before supplying its Rust-side transport. It knows nothing about tools, permissions or
-storage. The chat service builds the request through it, estimates the context before sending,
-retries only temporary failures before the first byte (at most three, shown), and saves the
-stats.
+storage. The chat service builds the request through it and estimates the context before
+sending. The streamed turn itself (main chat and Side Chat) still calls the Ollama client
+directly (`stream_chat_attempts` in `chat/service/turn.rs`, `stream_chat` in
+`side_chat/service.rs`), so the trait is not yet enough
+for a second kind of server. Only temporary failures before the first byte are retried (at
+most three, shown), and the stats are saved.
 
 [`local_ai/`](../app/src-tauri/src/local_ai/mod.rs) (S8a) is the Local AI On/Off control and
 the setup's system check: it starts `ollama serve` as a child in its own Job Object, stops only
@@ -190,7 +208,9 @@ I approve it. What a check sends is in the module docs and the contract's "Stage
   the page tests, the release build, both self-tests, the third-party files check and the
   uninstaller's data-safety test, offline. It must end with "All checks passed".
 - **CI:** [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs the same steps except the
-  self-tests and the data-safety test, on Windows, with actions pinned by SHA. A second job
+  self-tests and the data-safety test, on Windows, with actions pinned by SHA. It also runs the
+  benchmark's own unit tests (`python -I -m unittest discover -s bench -t bench -p "test_*.py"`),
+  which use no model and aren't in `check.ps1`. A second job
   (S9) runs on Ubuntu 22.04: fmt, clippy, the Rust tests, the `.deb` and `.AppImage` build and
   both self-tests under xvfb, and uploads the packages.
 - **Linux (S9):** the same app; what differs is behind `cfg(target_os = "linux")` in a few

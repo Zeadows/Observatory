@@ -12,7 +12,7 @@ export const STATUS_LABEL = {
 export const AREAS = [
   {
     id: 'chat', title: 'Chat', status: 'experimental', phase: 2,
-    summary: 'Talk to local models through Ollama: chats, Markdown, reasoning, stop, edit and retry, a context meter, per-model thinking, attached files, a side chat, and Developer mode lookups in folders you allow.',
+    summary: 'Talk to models through Ollama on this PC or another computer you add: chats, Markdown, reasoning, stop, edit and retry, a context meter, per-model thinking, attached files, a side chat, and Coding, which can read and change files and run commands in folders you allow.',
     icon: ['M4 5h16v11H9l-5 4z'],
   },
   {

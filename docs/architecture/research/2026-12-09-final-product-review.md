@@ -1,5 +1,7 @@
 # Observatory: final product review (2026-12-09)
 
+> **Historical (2026-12-17):** a review of the app as it was on 2026-12-09. The latest review is `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md`.
+
 Branch `phase0-tauri-spike` at `1f1c1d3`. This was a read-only review: I changed nothing in the repo. Screens come from the preview bundler with mock data, not the real window.
 
 **Tags:** [D] = a competitor's documentation says so. [A] = anecdotal source. [I] = my own inference.
