@@ -233,6 +233,22 @@ fn start_fake() -> FakeOllama {
     })
 }
 
+fn start_side_remote() -> FakeOllama {
+    FakeOllama::start(|req, s| match req.path.as_str() {
+        "/api/tags" => json_reply(s, 200, &json!({"models": [{"name": MODEL}]})),
+        "/api/show" => json_reply(s, 200, &show_reply_with(&["completion"])),
+        "/api/ps" => json_reply(s, 200, &json!({"models": []})),
+        "/api/chat" => stream_for(
+            s,
+            &req.body,
+            &[
+                json!({"message": {"role": "assistant", "content": "Reply from the other computer."}}),
+            ],
+        ),
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    })
+}
+
 /// A new, unique folder name under the system temp folder, for one self-test run (not created).
 pub fn scratch_root() -> PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -256,6 +272,7 @@ pub struct ChatSelfTest {
     /// Counts any network request a preview manages to make (see `diag/selftest_preview.rs`).
     pub canary: Canary,
     _fake: FakeOllama,
+    side_remote: Option<FakeOllama>,
 }
 
 impl ChatSelfTest {
@@ -268,11 +285,15 @@ impl ChatSelfTest {
         let data_dir = crate::paths::selftest_data(&root);
         std::fs::create_dir_all(&data_dir)
             .map_err(|e| format!("could not create {}: {e}", data_dir.display()))?;
-        let workspace = if chat {
+        let side_remote = chat.then(start_side_remote);
+        let workspace = if let Some(remote) = &side_remote {
             let ws = make_workspace(&root)?;
             let allowed = crate::dev::policy::check_folder_to_allow(&ws.to_string_lossy())
                 .map_err(|e| format!("the self-test workspace is refused: {e}"))?;
-            let settings = json!({ "mode": "developer", "allowedFolders": [allowed] });
+            let settings = json!({
+                "model": MODEL, "mode": "developer", "allowedFolders": [allowed],
+                "remoteOllama": { "address": format!("http://{}", remote.addr), "only": false },
+            });
             std::fs::write(
                 crate::paths::AppPaths::under(&data_dir).settings,
                 settings.to_string(),
@@ -294,6 +315,7 @@ impl ChatSelfTest {
             client,
             canary: Canary::start()?,
             _fake: fake,
+            side_remote,
         })
     }
 
@@ -340,6 +362,9 @@ impl ChatSelfTest {
         self.verify_setup(report, &mut problems);
         verify_richtext(report.richtext.as_ref(), &mut problems);
         selftest_preview::verify(report, &self.canary, &mut problems);
+        if let Some(remote) = &self.side_remote {
+            selftest_preview::verify_side_remote(remote, &mut problems);
+        }
         self.verify_store(report, &mut problems);
         let log_lines = self.verify_log(&mut problems);
         (problems, log_lines)

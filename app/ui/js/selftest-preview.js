@@ -85,7 +85,7 @@ function probe(holder) {
 }
 
 /** Side chat steps. `waitFor` and `open` are selftest.js's. */
-async function sideSteps({ mode, waitFor, open }) {
+async function sideSteps({ tauri, mode, waitFor, open }) {
   const out = {};
   try {
     await open('chat');
@@ -96,18 +96,75 @@ async function sideSteps({ mode, waitFor, open }) {
     await waitFor('“Can see main chat” to be available', () => !see.disabled);
     if (!see.checked) see.click();
     const input = $('#side-input');
-    input.value = mode.side_prompt;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
     const send = $('#side-send');
-    await waitFor('the side Send button', () => !send.disabled);
-    send.click();
-    const reply = await waitFor('the side reply', () => {
-      const r = $('#side-messages .side-assistant:not(.is-live)');
-      return r?.querySelector('.side-actions') && r;
-    });
+    const destination = $('#side-destination');
+    const sendSide = async (text) => {
+      const finished = () => [...document.querySelectorAll('#side-messages .side-assistant:not(.is-live) .side-actions')];
+      const before = finished().length;
+      input.value = text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await waitFor('the side Send button', () => !send.disabled);
+      send.click();
+      return waitFor('the next side reply', () => finished()[before]?.closest('.side-assistant'));
+    };
+    await waitFor('a local Side Chat destination', () => destination.textContent.includes('this PC'));
+    const reply = await sendSide(mode.side_prompt);
     out.reply = reply.querySelector('.md')?.textContent ?? '';
     out.meta = reply.querySelector('.side-meta')?.textContent ?? '';
     out.see_main = see.checked;
+
+    const originalChat = $('#chat-list .chat-item.active').dataset.id;
+    const settings = () => tauri.core.invoke('settings_get');
+    const before = await settings();
+    const model = $('#chat-model');
+    const openPicker = () => model.click();
+    const makeDefault = async () => {
+      openPicker();
+      const button = await waitFor('Make default', () => $('.model-popover .model-make-default'));
+      button.click();
+      await waitFor('the default to save', () => !$('.model-popover'));
+    };
+    try {
+      $('#chat-new').click();
+      openPicker();
+      const remote = await waitFor('the remote model', () => $('.model-popover [data-id^="@remote:"]'));
+      const remoteModel = remote.dataset.id;
+      remote.click();
+      if (model.dataset.value !== remoteModel || (await settings()).model !== before.model
+          || !destination.textContent.includes('this PC')) {
+        throw new Error('A model pick for this chat changed the Side Chat destination.');
+      }
+      await makeDefault();
+      await waitFor('the remote Side Chat destination', () => destination.textContent.includes(before.remoteOllama.address));
+
+      const openLocal = await waitFor('the saved local chat', () => $(`.chat-item[data-id="${originalChat}"] .chat-open`));
+      openLocal.click();
+      await waitFor('the local main chat to reopen', () => model.dataset.value === mode.model && !see.disabled);
+      if (see.checked || !destination.textContent.includes(before.remoteOllama.address)
+          || !reply.isConnected) {
+        throw new Error('Reopening the local chat changed the Side Chat destination, consent or visible history.');
+      }
+      const remoteReply = await sendSide('First side question for the other computer');
+      if (!remoteReply.querySelector('.md')?.textContent.includes('Reply from the other computer.')
+          || remoteReply.querySelector('.side-meta')?.textContent.includes('saw main chat')) {
+        throw new Error('The first remote reply went to the wrong computer or saw the main chat.');
+      }
+      see.click();
+      const shared = await sendSide('Side question after sharing again');
+      if (!shared.querySelector('.side-meta')?.textContent.includes('saw main chat (2 messages)')) {
+        throw new Error('The renewed sharing choice did not include the main chat.');
+      }
+      await makeDefault();
+      await waitFor('the local Side Chat destination to return', () => destination.textContent.includes('this PC') && !see.disabled);
+      if (see.checked) throw new Error('Sharing was still on after returning to the local destination.');
+      out.changed_destination = true;
+    } finally {
+      // Other self-test steps use the original app default.
+      const saved = await settings();
+      if (saved.model !== before.model) {
+        await tauri.core.invoke('settings_save', { changes: { model: before.model } });
+      }
+    }
   } catch (err) {
     out.error = String(err?.message ?? err);
   }
@@ -251,7 +308,7 @@ async function workerSteps(mode) {
 
 /** Runs the steps and returns { preview, side_chat } for the report (`preview.worker` too). */
 export async function runPreviewSelftest({ tauri, mode, waitFor, open }) {
-  const side_chat = await sideSteps({ mode, waitFor, open });
+  const side_chat = await sideSteps({ tauri, mode, waitFor, open });
   const preview = await previewSteps({ tauri, mode });
   preview.worker = await workerSteps(mode);
   return { preview, side_chat };

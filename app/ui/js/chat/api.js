@@ -51,13 +51,15 @@ export function chatApi(tauri) {
     /** Removes an attachment that has not been sent. */
     uploadDelete: (id) => invoke('upload_delete', { id }),
     // ---- side chat and HTML preview (2d-5) ----
+    /** The default model and machine shown in the Side Chat composer. */
+    sideDestination: () => invoke('side_chat_destination'),
     /**
      * A side question: `messages` is the whole side conversation [{ role, content }];
      * `mainChatId` (or null) lets the core add a read-only copy of that chat. Resolves the
      * `start` event; the reply arrives on `onEvent` and always ends with `done`. Never saved.
      */
-    sideSend: (messages, mainChatId, onEvent) =>
-      invoke('side_chat_send', { messages, mainChatId, onEvent: channel(onEvent) }),
+    sideSend: (messages, mainChatId, destination, onEvent) =>
+      invoke('side_chat_send', { messages, mainChatId, destination, onEvent: channel(onEvent) }),
     /** bool: whether a side reply was running. */
     sideStop: () => invoke('side_chat_stop'),
     /** { id, url } for a sanitised page (preview-sanitize.js); the core checks it again. */

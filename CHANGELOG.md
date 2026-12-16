@@ -11,6 +11,9 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   its approval and workspace access. With another computer, Auto asks before each project
   check and Bypass works like Manual. Removing a saved ask or deny rule now needs a native
   confirmation.
+- I keep each chat's model choice separate from the default. Side Chat shows the model and
+  computer before you send. If the computer changes, I ask you to turn main-chat sharing on
+  again and keep earlier side messages with the computer that received them.
 - I use each model’s attention layers and the memory available on this PC to estimate context
   sizes. When you apply a size, I check it by loading the model in local Ollama when available
   and try a smaller size if a model expected to fit on the graphics card uses system memory.
