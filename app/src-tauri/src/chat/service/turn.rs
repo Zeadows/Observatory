@@ -2278,20 +2278,19 @@ impl ChatService {
                 sink(json!({ "type": "text_delta", "text": "\n\n" }));
             }
         }
-        let test_status = (run.setup.edits && (last_change > 0 || agent::attempted_test(&lookups)))
-            .then(|| agent::test_status(&lookups, &changed_projects));
+        // H3: one evidence record gives the status, the line under the reply and the chat warning.
+        let test_evidence =
+            (run.setup.edits && (last_change > 0 || agent::attempted_test(&lookups))).then(|| {
+                let evidence = agent::Evidence::new(&lookups);
+                let verdict = evidence.verdict(&changed_projects, requested_test.as_ref());
+                (evidence.json(&verdict), verdict)
+            });
+        let test_status = test_evidence.as_ref().map(|(_, verdict)| verdict.status);
         let out_of_steps = calls_used >= max_calls || checks.stopped == Some(StopReason::Budget);
-        let status_line = match test_status {
-            Some(agent::TestStatus::NotVerified) if last_change == 0 => {
-                Some("Not verified: no tests ran in this reply.")
-            }
-            Some(agent::TestStatus::NotVerified) if changed_projects.len() > 1 => Some(
-                "Not verified: at least one changed project had no test run after the last edit.",
-            ),
-            Some(status) => status.final_note(),
-            None => None,
-        };
-        if let Some(note) = status_line {
+        let status_line = test_evidence
+            .as_ref()
+            .and_then(|(_, verdict)| verdict.note(last_change > 0, changed_projects.len() > 1));
+        if let Some(note) = &status_line {
             let separator = if content.is_empty() || content.ends_with("\n\n") {
                 ""
             } else if content.ends_with('\n') {
@@ -2408,10 +2407,11 @@ impl ChatService {
                 "planReady": finished_plan, "plan": if finished_plan { Some(js_slice(&content, 6000)) } else { planning },
                 "verification": verification, "provenance": provenance,
             });
-            if let Some(status) = test_status {
-                summary["testStatus"] = json!(status.id());
+            if let Some((evidence, verdict)) = &test_evidence {
+                summary["testStatus"] = json!(verdict.status.id());
+                summary["testEvidence"] = evidence.clone();
             }
-            if let Some(note) = status_line {
+            if let Some(note) = &status_line {
                 summary["statusLine"] = json!(note);
             }
             summary
