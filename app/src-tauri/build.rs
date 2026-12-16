@@ -28,6 +28,8 @@ const COMMANDS: &[&str] = &[
     "chat_stop",
     // S6a: show another version of a message (edit and regenerate keep the old one)
     "chat_version_switch",
+    // Review step 1: what an existing chat sends to a newly chosen computer
+    "chat_history_choice",
     // Pin, export, delete all, "Copy request (JSON)", "Ask before each lookup"
     "chat_pin",
     "chat_export",

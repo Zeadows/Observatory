@@ -8,6 +8,7 @@ import { parseMarkdown, parseInline, safeHref } from '../js/chat/markdown.js';
 import {
   groupLabel, groupChats, summaryTime, normalizeStats, statsLine, seconds, rate, chooseModel,
   modelLabel, selectedModelBlocker, modelTitle, remoteCodingNotice, sizeLabel, lastIndexOfRole, errorText, resultsLabel,
+  historyChoiceAsk,
 } from '../js/chat/chatfmt.js';
 import { newTurn, applyEvent, isLive, liveMessage, measuredFirstToken, liveStatusText } from '../js/chat/stream.js';
 
@@ -287,4 +288,12 @@ test('the remote picker discloses Coding workspace paths', () => {
   assert.doesNotMatch(modelTitle({ name: 'same:latest' }), /workspace folders/);
   assert.match(remoteCodingNotice('@remote:deadbeef:same:latest'), /full paths of your workspace folders/);
   assert.equal(remoteCodingNotice('same:latest'), '');
+});
+
+test('a refusal over earlier messages for another computer becomes the history question', () => {
+  const err = "This chat's earlier messages were for another computer. Choose whether to send them to http://192.168.1.20:11434 before this reply. (historyChoice 0123456789abcdef)";
+  assert.deepEqual(historyChoiceAsk(err), { through: '0123456789abcdef', origin: 'http://192.168.1.20:11434', host: '192.168.1.20:11434' });
+  assert.deepEqual(historyChoiceAsk(new Error(err))?.through, '0123456789abcdef');
+  assert.equal(historyChoiceAsk('Ollama is not running'), null);
+  assert.equal(historyChoiceAsk('Bad (historyChoice ../../x)'), null);
 });

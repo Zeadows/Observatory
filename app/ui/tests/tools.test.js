@@ -12,7 +12,7 @@ import {
 } from '../js/chat/toolfmt.js';
 import { sentView, messageView, roundView, summaryRows, optionsLines, msText, charsText } from '../js/chat/sentfmt.js';
 import { newTurn, applyEvent, liveMessage } from '../js/chat/stream.js';
-import { commandFacts, commandPath } from '../js/chat/commandsteps.js';
+import { commandFacts, commandPath, COMMAND_ACCESS, CHANGED_TRUST_NOTE } from '../js/chat/commandsteps.js';
 
 test('lookup chips: running, done and refused', () => {
   assert.equal(lookupChipText({ tool: 'read_file', status: 'running', args: { path: 'src/app.js' } }), 'Read file: app.js…');
@@ -272,7 +272,22 @@ test('What was sent distinguishes an unattempted destination from a sent request
   assert.deepEqual(summaryRows({ destination })[1], ['Sent to', destination]);
 });
 
+test('What was sent says what you chose for messages written for another computer', () => {
+  const row = (historyChoice) => summaryRows({ destination: 'http://remote.test', historyChoice })
+    .find(([k]) => k === 'Earlier messages');
+  assert.equal(row(undefined), undefined);
+  assert.match(row({ choice: 'fresh', withheld: 4 })[1], /^4 not sent: .*Start fresh/);
+  assert.match(row({ choice: 'include', withheld: 0 })[1], /^Sent, as you chose/);
+});
+
 test('What was sent shows the connected peer and its IP at approval when it changed', () => {
   const round = roundView({ peerIp: '192.0.2.5', approvedPeerIp: '192.0.2.4' }, 0, 1);
   assert.deepEqual(round.cameBackCounts[0], ['Connected IP', '192.0.2.5 (was 192.0.2.4 at approval)']);
+});
+
+test('the trust-again card after another computer changed a project names host access and Undo limits', () => {
+  assert.match(CHANGED_TRUST_NOTE, /another computer changed files/);
+  assert.match(CHANGED_TRUST_NOTE, /on this PC with your account’s access/);
+  assert.match(CHANGED_TRUST_NOTE, /cannot reverse what a program does/);
+  assert.match(COMMAND_ACCESS, /network/);
 });

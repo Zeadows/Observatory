@@ -264,3 +264,17 @@ export function outboundLinkDialog(shown, href, { deceptive = false, readFiles =
 export function errorText(err) {
   return plainError(err);
 }
+
+/**
+ * Review step 1: the core refused because this chat's earlier messages were for another
+ * machine and no choice is saved for the new computer. `{ through, origin, host }`, or null.
+ */
+export function historyChoiceAsk(err) {
+  const raw = typeof err === 'string' ? err : String(err?.message ?? '');
+  const mark = /\(historyChoice ([0-9a-f]{16})\)\s*$/.exec(raw);
+  if (!mark) return null;
+  const origin = /send them to (\S+) before/.exec(raw)?.[1] ?? '';
+  let host = 'the other computer';
+  try { if (origin) host = new URL(origin).host; } catch { /* keep the plain name */ }
+  return { through: mark[1], origin, host };
+}

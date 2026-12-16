@@ -126,16 +126,21 @@ impl ChatService {
                     "The bench only launches supported tests inside the task copy.".into();
             }
             if verdict.decision == Decision::Ask {
+                let trust = (verdict.rule == "trustProject")
+                    .then(|| plan.project_check())
+                    .flatten();
                 let scope = ask::AskScope {
                     profile: verdict.profile.id().into(),
                     capability: "execute".into(),
                     folders: verdict.scope.clone(),
                     rule: verdict.rule.into(),
                     remote_origin: destination.remote.then(|| destination.origin.clone()),
+                    changed_since_trust: trust.as_ref().is_some_and(|(_, project)| {
+                        self.settings
+                            .get()
+                            .is_ok_and(|s| crate::permissions::mode::changed_remotely(&s, project))
+                    }),
                 };
-                let trust = (scope.rule == "trustProject")
-                    .then(|| plan.project_check())
-                    .flatten();
                 let still_allowed = || {
                     let fresh = decide(Some(&plan)).0;
                     fresh.decision != Decision::Deny

@@ -492,7 +492,7 @@ impl RaiseAction {
                     ),
                     Capability::Write => (
                         "Change files",
-                        "The model can create, edit, move or delete files in these folders on your PC. It receives paths and change results. The selected permission mode controls which edits ask first. Structured edits can be undone while the Undo copy is available. Your own tests and builds may later run what it changes, so trusted projects ask again after it changes them.",
+                        "The model can create, edit, move or delete files in these folders on your PC. It receives paths and change results. The selected permission mode controls which edits ask first. Structured edits can be undone while the Undo copy is available. Your own tests and builds may later run what it changes, so trusted projects and saved command approvals there ask again after it changes them.",
                     ),
                     Capability::Execute => (
                         "Run commands",

@@ -182,8 +182,76 @@ pub fn project_is_trusted(settings: &Settings, runner: &str, project: &Path) -> 
 
 /// A model on another computer changed files in `folders`. Every trusted project inside
 /// them (or holding them) loses its trust, so the next local Auto run asks again instead of
-/// running code that other computer may have planted. Returns whether anything changed.
+/// running code that other computer may have planted. Saved command approvals
+/// (`commandRules`) for those projects, or for a program inside the changed folders, are
+/// removed for the same reason: any of them could run the changed code. Returns whether
+/// anything changed.
 pub fn forget_trust_after_remote_change(settings: &mut Settings, folders: &[String]) -> bool {
+    let trust = forget_project_trust(settings, folders);
+    forget_command_rules(settings, folders) || trust
+}
+
+/// The canonical form of `path`, or of its folder when the file itself is gone, so a saved
+/// program path that no longer exists still compares with canonical folders.
+fn canonical(path: &str) -> std::path::PathBuf {
+    let path = Path::new(path);
+    path.canonicalize()
+        .ok()
+        .or_else(|| {
+            let parent = path.parent()?.canonicalize().ok()?;
+            Some(parent.join(path.file_name()?))
+        })
+        .unwrap_or_else(|| path.into())
+}
+
+fn canonical_folders(folders: &[String]) -> Vec<std::path::PathBuf> {
+    folders.iter().map(|f| canonical(f)).collect()
+}
+
+fn near(path: &str, touched: &[std::path::PathBuf]) -> bool {
+    let path = canonical(path);
+    touched.iter().any(|folder| {
+        crate::dev::policy::is_within(&path, folder) || crate::dev::policy::is_within(folder, &path)
+    })
+}
+
+/// Drops the command approvals a remote change could reach and notes their projects, so the
+/// next local run asks and says why. Entries that do not parse are ignored elsewhere and kept.
+fn forget_command_rules(settings: &mut Settings, folders: &[String]) -> bool {
+    let touched = canonical_folders(folders);
+    let Some(saved) = settings
+        .get(crate::dev::commands::RULES)
+        .and_then(JsonValue::as_array)
+        .cloned()
+    else {
+        return false;
+    };
+    let mut changed = remote_changed_projects(settings);
+    let mut kept = Vec::new();
+    let mut hit = false;
+    for entry in saved {
+        let rule = serde_json::from_value::<crate::dev::commands::Rule>(entry.to_serde_json());
+        match rule {
+            Ok(rule) if near(&rule.project, &touched) || near(&rule.executable, &touched) => {
+                hit = true;
+                if !changed
+                    .iter()
+                    .any(|p| same_project(p, Path::new(&rule.project)))
+                {
+                    changed.push(rule.project);
+                }
+            }
+            _ => kept.push(entry),
+        }
+    }
+    if hit {
+        settings.set(crate::dev::commands::RULES, JsonValue::Array(kept));
+        settings.set(REMOTE_CHANGED_KEY, JsonValue::from(json!(changed)));
+    }
+    hit
+}
+
+fn forget_project_trust(settings: &mut Settings, folders: &[String]) -> bool {
     let touched: Vec<_> = folders
         .iter()
         .map(|f| Path::new(f).canonicalize().unwrap_or_else(|_| f.into()))

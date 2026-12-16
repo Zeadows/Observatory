@@ -921,6 +921,8 @@ impl ChatService {
         if let Some(reason) = chat.read_only_reason() {
             return Err(reason);
         }
+        // Earlier messages for another machine wait for your choice before anything is saved.
+        switch::check(&chat, chat.messages(), setup.destination())?;
         let guard = self.claim(chat.id())?;
         if chat_id.is_none() {
             // The profile chosen before the chat existed becomes this chat's own.
@@ -1031,6 +1033,10 @@ impl ChatService {
                     problem = Some(ONLY_YOURS.to_owned());
                     return false;
                 }
+                if let Err(e) = switch::check(c, &c.messages()[..index], setup.destination()) {
+                    problem = Some(e);
+                    return false;
+                }
                 // The edited message keeps the files that were attached to it.
                 let files = c.messages()[index].attachments().to_vec();
                 if let Err(e) = check_message(content, !files.is_empty()) {
@@ -1104,12 +1110,19 @@ impl ChatService {
                     problem = Some(NOTHING_TO_REGENERATE.to_owned());
                     return false;
                 };
-                if last.role() == "assistant" {
+                let replaced = (last.role() == "assistant").then(|| last.id().to_owned());
+                // The reply being replaced is not sent again.
+                let kept = c.messages().len() - usize::from(replaced.is_some());
+                if let Err(e) = switch::check(c, &c.messages()[..kept], setup.destination()) {
+                    problem = Some(e);
+                    return false;
+                }
+                if let Some(replaced) = replaced {
                     if let Some(reason) = c.read_only_reason() {
                         problem = Some(reason);
                         return false;
                     }
-                    removed_id = Some(last.id().to_owned());
+                    removed_id = Some(replaced);
                     let at = c.messages().len() - 1;
                     if let Err(e) = c.fork_at(at) {
                         problem = Some(e);
@@ -1156,6 +1169,8 @@ pub(crate) use extras::export_name;
 mod commands;
 mod request;
 pub(crate) use request::graded_thinking;
+/// Review step 1: earlier messages stay off a newly chosen computer until you choose.
+pub(crate) mod switch;
 #[cfg(test)]
 pub(crate) use request::{OWN_HEADING, OWN_LEAD};
 pub(crate) mod toolcheck;
@@ -1169,3 +1184,6 @@ mod s5_tests;
 
 #[cfg(test)]
 mod s6a_tests;
+
+#[cfg(test)]
+mod switch_tests;

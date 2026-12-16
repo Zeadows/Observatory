@@ -2,6 +2,13 @@ import { el } from '../dom.js';
 
 export const COMMAND_ACCESS = 'Observatory checks the starting folder. Programs can access other files with your account’s permissions. Programs can use the network on Windows. Linux attempts to restrict network access, but some connections may still work.';
 
+/**
+ * Review step 4: the ask for a trusted project that a model on another computer changed
+ * since. Shown with COMMAND_ACCESS (what a run can reach on this PC).
+ */
+export const CHANGED_TRUST_TITLE = 'Trust this project again?';
+export const CHANGED_TRUST_NOTE = 'A model on another computer changed files in this project since you trusted it. Its tests, builds and code checks run on this PC with your account’s access, so they would run the changed code. Undo can put back recorded file edits, but it cannot reverse what a program does.';
+
 export function commandLine(command) {
   const program = typeof command?.program === 'string' ? command.program : 'Command';
   const args = Array.isArray(command?.args) ? command.args.map((arg) => /^[a-z0-9_./:-]+$/i.test(arg) ? arg : JSON.stringify(arg)) : [];

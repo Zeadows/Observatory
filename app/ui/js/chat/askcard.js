@@ -11,7 +11,7 @@ import { askScopeText, askScopeButtons } from './permfmt.js';
 import { askState } from './askstate.js';
 import { changeAskTitle, changeAskRows, diffCutText } from './difffmt.js';
 import { diffView } from './diffview.js';
-import { commandFacts, COMMAND_ACCESS } from './commandsteps.js';
+import { commandFacts, COMMAND_ACCESS, CHANGED_TRUST_NOTE, CHANGED_TRUST_TITLE } from './commandsteps.js';
 import { el } from '../dom.js';
 import { announce } from '../announce.js';
 import { askAnnouncement } from '../announcefmt.js';
@@ -39,7 +39,8 @@ export function askCard(lookup) {
   const head = el('div', 'ask-head');
   head.append(el('strong', null, change
     ? changeAskTitle(change, askToolLabel(lookup.tool))
-    : lookup.scope?.canTrustProject ? 'Trust this project to run its tests, builds and code checks?'
+    : lookup.scope?.canTrustProject
+      ? (lookup.scope.changedSinceTrust ? CHANGED_TRUST_TITLE : 'Trust this project to run its tests, builds and code checks?')
       : command ? 'Allow this command?' : `Allow this lookup? ${askToolLabel(lookup.tool)}`));
   const rows = change ? changeAskRows(change) : command ? commandFacts(lookup.args) : askArgRows(lookup.args);
   const dl = el('dl', 'ask-args');
@@ -48,6 +49,7 @@ export function askCard(lookup) {
   if (!command) dl.append(el('dt', null, 'Where'), el('dd', 'mono', askScopeText(lookup.scope)));
   if (lookup.scope?.remoteOrigin) dl.append(el('dt', null, 'Recipient'), el('dd', 'mono', lookup.scope.remoteOrigin));
   const extra = [];
+  if (command && lookup.scope?.changedSinceTrust) extra.push(el('p', 'ask-note-static', CHANGED_TRUST_NOTE));
   if (command) extra.push(el('p', 'ask-note-static', COMMAND_ACCESS));
   if (lookup.scope?.rule === 'remoteProjectCheck') {
     extra.push(el('p', 'ask-note-static', 'Approve this run. Project code and its dependencies can change between runs.'));

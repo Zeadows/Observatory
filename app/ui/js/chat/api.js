@@ -37,6 +37,12 @@ export function chatApi(tauri) {
       invoke('chat_edit', { chatId, messageId, content, model, onEvent: channel(onEvent) }),
     regenerate: ({ chatId, model }, onEvent) =>
       invoke('chat_regenerate', { chatId, model, onEvent: channel(onEvent) }),
+    /**
+     * Review step 1: what this chat sends to the computer behind `model` ('include' its
+     * earlier messages, or 'fresh': only new ones). `through` comes from the refusal.
+     */
+    historyChoice: (chatId, model, choice, through) =>
+      invoke('chat_history_choice', { chatId, model, choice, through }),
     /** bool: whether a reply was running. */
     stop: (chatId) => invoke('chat_stop', { chatId }),
     /** Opens an http(s) link in the default browser; the core checks it strictly first. */

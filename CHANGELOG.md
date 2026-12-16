@@ -5,6 +5,18 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+- When an existing chat moves to a model on another computer, I ask before sending its earlier
+  messages there: include the history, start fresh with only new messages, or cancel. Earlier
+  replies can hold file contents, folder paths and command output from another machine. The
+  choice is checked where the request is built, and "What was sent" shows how many messages I
+  left out. Moving back to this PC needs no choice.
+- When another computer changes files or runs a command in a project, I also remove the saved
+  command approvals for that project (and for programs inside the changed folders), so the
+  next run on this PC asks. The trust-again card says that the run uses this PC with your
+  account's access and that Undo cannot reverse what a program does.
+- Saving a new Ollama address writes its approval before the address, so a failed save can no
+  longer leave an old approval's workspace access behind to return without a confirmation.
+
 - A model on another computer no longer inherits this PC’s Coding permissions. Each Ollama
   address starts with no workspace access, and I approve reading files, changing files and
   running commands for it separately in Settings › Model. Turning the connection off forgets

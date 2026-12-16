@@ -281,7 +281,14 @@ impl ChatService {
             parts,
             active,
             spans,
+            history_plan,
+            withheld,
         } = self.prepare(&chat, &setup, &mut skills, setup.details.vision);
+        // Review step 1: the request itself never carries another machine's messages
+        // without your saved choice (the send checks this before saving, too).
+        if let super::switch::Plan::Ask { through } = &history_plan {
+            return Err(super::switch::refusal(setup.destination(), through));
+        }
         let summaries: Vec<Value> = active.iter().map(Active::to_json).collect();
         let mut described =
             request_record::describe_messages(&chat, &history, &self.uploads, setup.details.vision);
@@ -311,6 +318,7 @@ impl ChatService {
             vision: setup.details.vision,
             slash: skills.slash.as_ref().map(|s| s.name.clone()),
             summaries,
+            history_choice: super::switch::record(&history_plan, setup.destination(), withheld),
             ..RequestRecord::default()
         };
         let dev = setup.developer;
@@ -333,6 +341,7 @@ impl ChatService {
             compaction_note: None,
             failed_compaction: None,
             workspace_folders: Vec::new(),
+            withheld,
         };
         // Built up front so a refused request fails before streaming.
         run.request = self.make_request(&run, &[], dev, skill_tool, 0)?;
@@ -542,6 +551,7 @@ impl ChatService {
     ) {
         let old_history_chars = super::request::chars_of_history_with(&run.history, &run.summaries);
         run.summaries = context::spans(active);
+        run.summaries.retain(|span| span.first >= run.withheld);
         let new_history_chars = super::request::chars_of_history_with(&run.history, &run.summaries);
         run.base_chars = run.base_chars.saturating_sub(old_history_chars) + new_history_chars;
         if run.skills.slash.is_none()
@@ -1874,6 +1884,7 @@ impl ChatService {
                             .destination()
                             .remote
                             .then(|| run.setup.destination().origin.clone()),
+                        ..ask::AskScope::default()
                     };
                     let still_allowed = || {
                         let mut fresh =
@@ -2882,6 +2893,8 @@ pub(super) struct TurnRun {
     compaction_note: Option<String>,
     failed_compaction: Option<Value>,
     pub(super) workspace_folders: Vec<String>,
+    /// Review step 1: leading messages left out for another computer (summaries stay off them).
+    pub(super) withheld: usize,
 }
 
 impl TurnRun {

@@ -542,22 +542,32 @@ pub fn save(
             Confirmation::Unavailable(reason) => return Err(reason),
         }
     };
-    let previous = before.get(KEY).cloned().unwrap_or(JsonValue::Null);
-    let value = json!({ "address": address.origin(), "only": only });
-    let settings = store
-        .update(|settings| settings.set(KEY, value))
-        .map_err(|err| err.to_string())?;
-    if let Some(approval) = approval
-        && let Err(error) = approval.write(store)
-    {
-        // Keep the previous approval and restore the previous selection if saving the new
-        // approval failed. Without a matching approval the new origin has no workspace powers.
-        store.update(|settings| settings.set(KEY, previous)).map_err(|err| {
-            format!("Could not save the Ollama approval: {error}. Could not restore the previous address: {err}")
-        })?;
-        return Err(format!("Could not save the Ollama approval: {error}"));
+    // Two files: the approval (machine-local) and the address (settings). The approval is
+    // written first, so every state a failure can leave is closed:
+    // - the approval write fails: nothing changed;
+    // - the address write fails after it: the old approval and its grants are already
+    //   replaced by the new address's empty record, which the old address does not match.
+    //   The old address then needs confirming again (a home-network one gets no grants), and
+    //   saving again finishes the change.
+    // Writing the address first could instead leave the old approval and its grants behind,
+    // to come back without a dialog when that address was chosen again.
+    if let Some(approval) = &approval {
+        approval
+            .write(store)
+            .map_err(|error| format!("Could not save the Ollama approval: {error}"))?;
     }
-    Ok(settings)
+    let value = json!({ "address": address.origin(), "only": only });
+    store
+        .update(|settings| settings.set(KEY, value))
+        .map_err(|err| {
+            if approval.is_some() {
+                format!(
+                    "Could not save the Ollama address: {err}. The earlier approval was removed, so confirm the address again."
+                )
+            } else {
+                err.to_string()
+            }
+        })
 }
 
 /// Only the native-confirmed Settings action can grant a workspace capability.
@@ -1200,6 +1210,83 @@ mod tests {
         }
     }
 
+    /// Review step 3: the address and its approval are two files. A failed write of either
+    /// leaves no grants without their own confirmed approval, and saving again recovers.
+    #[test]
+    fn a_failed_two_file_save_never_leaves_grants_without_their_approval() {
+        use observatory_chats::fault::{self, Fault};
+        let area = TempDir::new();
+        let project = TempDir::in_workspace();
+        let store = SettingsStore::open(&area.0).unwrap();
+        store
+            .update(|s| s.set("allowedFolders", json!([project.0.to_str().unwrap()])))
+            .unwrap();
+        let local = OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap();
+        let (old, new) = ("https://example.com", "https://other.example.com");
+        let old_id = Address::parse(old).unwrap().model_id("test");
+        save(&store, &json!({"address": old}), |_| {
+            Confirmation::Confirmed
+        })
+        .unwrap();
+        let granted = save_workspace(&store, old, Capability::Read, true, |_| {
+            Confirmation::Confirmed
+        })
+        .unwrap();
+        let folder = workspace(&granted)[0].clone();
+        assert!(workspace_granted(&store, &old_id, &local, &folder));
+        let address = || Config::read(&store.get().unwrap()).map(|c| c.address.origin().to_owned());
+
+        // The approval cannot be written: nothing changes, the old grants stay with it.
+        {
+            let _fault = fault::inject(&Approval::file(&store), Fault::CrashBeforeRename);
+            let error = save(&store, &json!({"address": new}), |_| {
+                Confirmation::Confirmed
+            })
+            .unwrap_err();
+            assert!(error.contains("approval"), "{error}");
+        }
+        assert_eq!(address().as_deref(), Some(old));
+        assert!(workspace_granted(&store, &old_id, &local, &folder));
+
+        // The address cannot be written after the new approval: the old approval and its
+        // grants are gone, so the old address can neither send nor read until confirmed again.
+        {
+            let _fault = fault::inject(store.file(), Fault::CrashBeforeRename);
+            let error = save(&store, &json!({"address": new}), |_| {
+                Confirmation::Confirmed
+            })
+            .unwrap_err();
+            assert!(error.contains("confirm the address again"), "{error}");
+        }
+        assert_eq!(address().as_deref(), Some(old));
+        let settings = store.get().unwrap();
+        assert!(Destination::from_id(&store, &settings, &local, &old_id).is_err());
+        assert!(Approval::read(&store, old).is_none());
+        let pending = Approval::read(&store, new).unwrap();
+        assert!(
+            pending.workspace.0.is_empty(),
+            "the new record has no grants"
+        );
+        // Choosing the old address again asks; declining changes nothing.
+        assert!(save(&store, &json!({"address": old}), |_| Confirmation::Declined).is_err());
+        assert!(Approval::read(&store, old).is_none());
+
+        // Saving again finishes the change, with no workspace grants for the new address.
+        let saved = save(&store, &json!({"address": new}), |_| {
+            Confirmation::Confirmed
+        })
+        .unwrap();
+        assert_eq!(Config::read(&saved).unwrap().address.origin(), new);
+        let new_id = Address::parse(new).unwrap().model_id("test");
+        assert!(!workspace_granted(&store, &new_id, &local, &folder));
+        // And confirming the old address again brings back the connection, not its grants.
+        save(&store, &json!({"address": old}), |_| {
+            Confirmation::Confirmed
+        })
+        .unwrap();
+        assert!(!workspace_granted(&store, &old_id, &local, &folder));
+    }
+
     #[test]
     fn a_removed_folder_loses_its_grant_and_comes_back_without_it() {
         let area = TempDir::new();
@@ -1319,6 +1406,29 @@ mod tests {
         // An approval without a recorded machine cannot prove anything either.
         let outcome = chat(&destination(None, vec![approved_ip]));
         assert_eq!(outcome.error.unwrap().kind, ErrorKind::RequestRefused);
+        assert_eq!((sent(&approved), sent(&other)), (0, 0));
+
+        // Review step 3: a raw listener where the changed name leads counts every byte that
+        // reaches it, headers and body alike. None may arrive.
+        let changed = std::net::TcpListener::bind(("127.0.0.3", port)).unwrap();
+        changed.set_nonblocking(true).unwrap();
+        let changed_ip: IpAddr = "127.0.0.3".parse().unwrap();
+        let outcome = chat(&destination(Some(approved_ip), vec![changed_ip]));
+        assert_eq!(outcome.error.unwrap().kind, ErrorKind::RequestRefused);
+        let mut received = 0usize;
+        while let Ok((mut stream, _)) = changed.accept() {
+            let mut bytes = Vec::new();
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_millis(200)))
+                .unwrap();
+            let _ = stream.read_to_end(&mut bytes);
+            received += 1 + bytes.len();
+        }
+        assert_eq!(
+            received, 0,
+            "no connection and no byte reach the changed peer"
+        );
         assert_eq!((sent(&approved), sent(&other)), (0, 0));
 
         // Back on the approved machine, the reply comes from it alone.

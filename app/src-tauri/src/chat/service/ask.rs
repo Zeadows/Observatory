@@ -54,6 +54,7 @@ fn scope_json(scope: &AskScope) -> Value {
         "kind": if change { "change" } else if command { "command" } else { "lookup" },
         "rule": scope.rule,
         "remoteOrigin": scope.remote_origin,
+        "changedSinceTrust": scope.changed_since_trust,
     })
 }
 
@@ -134,6 +135,9 @@ pub struct AskScope {
     pub folders: Vec<String>,
     pub rule: String,
     pub remote_origin: Option<String>,
+    /// Review step 4: a trusted project another computer changed since (the card says what a
+    /// run can reach and what Undo cannot reverse).
+    pub changed_since_trust: bool,
 }
 
 /// One lookup waiting for an answer.
