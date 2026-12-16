@@ -11,7 +11,7 @@
     2. cargo fmt --check
     3. cargo clippy -D warnings
     4. cargo test --workspace
-    5. node --test (UI tests)
+    5. node --test (UI tests) and the bench unit tests (Python, no models)
     6. release build of observatory-app
     7. both headless self-tests (skip with -NoSelfTests); they never open a window, use a
        temporary data folder and a fake Ollama
@@ -87,6 +87,7 @@ try {
     Invoke-Step 'cargo clippy -D warnings' { cargo clippy --workspace --all-targets --locked --offline -- -D warnings }
     Invoke-Step 'cargo test' { cargo test --workspace --locked --offline }
     Invoke-Step 'node --test' { node --test 'app/ui/tests/*.test.js' }
+    Invoke-Step 'bench unit tests' { python -I -m unittest discover -s bench -t bench -p 'test_*.py' }
     Invoke-Step 'release build' { cargo build -p observatory-app --release --locked --offline }
     if (-not $NoSelfTests) {
         Invoke-Step 'self-test (plain)' { Invoke-SelfTest 'plain' @{} }
