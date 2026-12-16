@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { shortName, embeddingOnly, isPinned, groupModels } from '../js/chat/modelpick.js';
+import { shortName, embeddingOnly, isPinned, groupModels, machineName, THIS_COMPUTER } from '../js/chat/modelpick.js';
 import { placePopover } from '../js/popover.js';
 
 test('a long model name is split into the name, its prefix and its tag', () => {
@@ -64,4 +64,14 @@ test('Settings lists and the default-model fallbacks use the picker’s embeddin
   assert.ok(settings.includes('models.models.map((m) => m.name).filter((name) => !isEmbedding(name))'));
   assert.ok(read('pages/models.js').includes('!embeddingOnly(cards.get(name)?.detail)'),
     'the delete message names a model that can chat');
+});
+
+test('another computer is named by its host, with the full address kept for tooltips', () => {
+  assert.equal(machineName('http://192.168.1.20:11434'), '192.168.1.20');
+  assert.equal(machineName('http://gpu-box:8080'), 'gpu-box:8080');
+  assert.equal(machineName('https://ollama.example.com'), 'ollama.example.com');
+  assert.equal(machineName(undefined), THIS_COMPUTER);
+  assert.equal(machineName('Other desk'), 'Other desk');
+  const groups = groupModels([{ name: 'a', machine: 'http://gpu-box:11434' }]);
+  assert.deepEqual(groups.map((g) => g.label), ['gpu-box']);
 });

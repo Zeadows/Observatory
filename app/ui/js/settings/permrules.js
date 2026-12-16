@@ -48,9 +48,14 @@ export function buildPermRulesCard(panel, settings) {
   }
 
   resetAll.addEventListener('click', async () => {
+    // Removing an ask or deny rule gets Rust's native confirmation, so it is not asked twice.
+    if (ruleList(perm).some((r) => r.effect !== 'allow')) {
+      run(() => settings.api.permissionRulesReset(null));
+      return;
+    }
     const ok = await confirmDialog({
       title: 'Remove every saved permission?',
-      message: 'This clears saved allows, asks and denials. Removing restrictions can let models act without asking.',
+      message: 'This clears your saved always-allow rules. Lookups go back to what each chat’s profile and “Ask before each lookup” say.',
       confirmLabel: 'Reset all',
     });
     if (ok) run(() => settings.api.permissionRulesReset(null));

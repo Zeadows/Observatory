@@ -1266,8 +1266,7 @@ impl ChatService {
                     && self.read_still_granted(&run);
                 if can_fix {
                     recovery_used = true;
-                } else if run.setup.agent.review && !review_done && !run.setup.destination().remote
-                {
+                } else if run.setup.agent.review && !review_done && self.review_allowed(&run) {
                     review_done = true;
                     if calls_used < max_calls {
                         calls_used += 1;
@@ -2648,6 +2647,25 @@ impl ChatService {
     }
 
     /// Whether the chat's profile grants Read in at least one workspace folder right now.
+    /// The self-review sends the changed files' diffs, which include lines the model did not
+    /// write. Another computer gets it only while it may read every folder it can change.
+    fn review_allowed(&self, run: &TurnRun) -> bool {
+        if !run.setup.destination().remote {
+            return true;
+        }
+        if !self.remote_request_allowed(run) {
+            return false;
+        }
+        let settings = self.settings.get().ok();
+        let state = self.turn_policy(&run.chat_id, &run.setup, settings.as_ref());
+        let read = state.folders_for(Capability::Read);
+        !read.is_empty()
+            && state
+                .folders_for(Capability::Write)
+                .iter()
+                .all(|folder| read.contains(folder))
+    }
+
     fn read_still_granted(&self, run: &TurnRun) -> bool {
         let settings = self.settings.get().ok();
         let state = self.turn_policy(&run.chat_id, &run.setup, settings.as_ref());

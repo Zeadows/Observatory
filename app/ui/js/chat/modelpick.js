@@ -4,6 +4,21 @@
 import { modelDisplayName } from './chatfmt.js';
 
 export const THIS_COMPUTER = 'This computer';
+const OLLAMA_PORT = '11434';
+
+/**
+ * A model's computer as people read it: "This computer", or the other computer's host name
+ * (with its port when it is not Ollama's usual 11434). Tooltips show the full address.
+ */
+export function machineName(machine) {
+  if (!machine || machine === THIS_COMPUTER) return THIS_COMPUTER;
+  try {
+    const url = new URL(machine);
+    return url.port && url.port !== OLLAMA_PORT ? url.host : url.hostname;
+  } catch {
+    return String(machine);
+  }
+}
 /** Green first, then amber, then not known, then red. */
 export const FIT_RANK = { fits: 0, tight: 1, spill: 2, unknown: 3, no: 4 };
 
@@ -52,7 +67,7 @@ export function groupModels(models, { levelOf = () => null, pinned = () => false
       top.push(entry);
       continue;
     }
-    const label = model.machine ?? THIS_COMPUTER;
+    const label = machineName(model.machine);
     if (!machines.has(label)) machines.set(label, []);
     machines.get(label).push(entry);
   }

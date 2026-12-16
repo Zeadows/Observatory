@@ -486,7 +486,7 @@ export function startChat(tauri, settings) {
     const routing = JSON.stringify([saved?.model, saved?.remoteOllama?.address, saved?.remoteOllama?.only]);
     if (routing !== sideRouting) {
       sideRouting = routing;
-      ctx.side.refreshDestination();
+      ctx.side.refreshDestination({ force: true });
     }
     ctx.syncEmpty();
     ctx.devBar.render();

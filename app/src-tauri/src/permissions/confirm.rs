@@ -492,7 +492,7 @@ impl RaiseAction {
                     ),
                     Capability::Write => (
                         "Change files",
-                        "The model can create, edit, move or delete files in these folders on your PC. It receives paths and change results. The selected permission mode controls which edits ask first. Structured edits can be undone while the Undo copy is available.",
+                        "The model can create, edit, move or delete files in these folders on your PC. It receives paths and change results. The selected permission mode controls which edits ask first. Structured edits can be undone while the Undo copy is available. Your own tests and builds may later run what it changes, so trusted projects ask again after it changes them.",
                     ),
                     Capability::Execute => (
                         "Run commands",
@@ -505,10 +505,15 @@ impl RaiseAction {
                     .map(|f| wrap_dialog_field(&dialog_text(f)))
                     .collect::<Vec<_>>()
                     .join("\n");
+                let http = if origin.starts_with("http://") {
+                    "\n\nHTTP cannot prove which machine answers on the network."
+                } else {
+                    ""
+                };
                 (
                     format!("Let this computer {}?", label.to_ascii_lowercase()),
                     format!(
-                        "Computer:\n{}\n\n{details}\n\nWorkspace folders:\n{folders}",
+                        "Computer:\n{}\n\n{details}{http}\n\nWorkspace folders:\n{folders}",
                         wrap_dialog_field(origin)
                     ),
                     label.to_owned(),

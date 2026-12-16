@@ -52,6 +52,29 @@ gain (34 of 76 attempts against 37, within noise); running out of steps is still
 
 **Done 2026-12-13:** merged the lookup path fix, the everyday suite (now 13 tasks), bench tooling (first-run arm, shared-task comparison, full option telemetry, fairer grading) and layer-aware Fit with load verification. Ledger rows added. Next GPU step: the first everyday run, `--first-run` vs the tuned 9B, then the one-variable screen in the proposal's "Order of work".
 
+**Remote workspace grants (2026-12-17, branch `t3/bind-workspace-grants-origin`, not merged).**
+Fixes H2/H4/M4 of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md`: an Ollama address on another
+computer starts with no workspace access, and Read, Change files and Run commands are granted
+per address in Settings › Model (`remote_ollama.rs`, approval file `remote-ollama-approval.json`).
+Review follow-ups done on the same branch:
+- A plain-HTTP host name is pinned to the machine recorded at approval. Before each request the
+  name is looked up again; if it no longer includes that machine, nothing is sent
+  (`Pin::check`), and the connection itself always goes to the recorded IP. Approvals saved
+  before machines were recorded must be turned off and on again.
+- A change or command from another computer ends local trust for the projects around it
+  (`mode::forget_trust_after_remote_change`, note kept in `projectsChangedRemotely`); the next
+  local Auto run asks again and says why.
+- The self-review of the diff runs for a remote only while it may read every folder it can change.
+- Removing (or re-adding) a workspace folder drops that folder's remote grants
+  (`prune_workspace`, also at startup). Startup cleanup ignores old set-aside damaged copies.
+- Reset all in Saved permissions asks once (native) when ask or deny rules exist.
+- Side Chat keeps a refused question, rechecks its destination at most every 30 s unless
+  settings change or you press Retry (Rust still checks on send), and names the other
+  computer by host with the full address in the tooltip, like the model picker.
+**Still open:** the review's step 1: switching an existing chat to a remote model sends the
+chat's history, including earlier local tool results. Command allow-list entries
+(`commandAllowList`) are not reset by remote changes, only project trust.
+
 **In flight (2026-12-13, now superseded by the line above):**
 - Experiments run from `private-notes/checklists/harness-experiments-2026-12-13.ps1`. `after-5e2-high` (9B, High effort) is finished, but its timings are skewed by builds that ran at the same time. `after-5e2-qwen4` is partway through. The bench resumes: rerun the script and it skips finished keys. Then compare both against `after-5e2` with `bench/compare.py` and write the report.
 - Two branches are reviewed and waiting to merge after the runs: `t3/lookup-path-correction` (5cbc914) and `t3/everyday-bench-suite` (3d41983, the "everyday tasks" suite). After merging, run the full gate, then do a first everyday run with `--suite everyday --repeat 2`.

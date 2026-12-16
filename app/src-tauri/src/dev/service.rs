@@ -67,6 +67,8 @@ pub fn folder_add(settings: &SettingsStore, body: &Value) -> Result<Value, Strin
     only_keys(body, &["path"])?;
     let input = body.get("path").and_then(Value::as_str).unwrap_or_default();
     let folder = check_folder_to_allow(input)?;
+    // A folder removed earlier (for example by a restore) comes back with no remote grants.
+    crate::remote_ollama::prune_workspace(settings)?;
     let mut full = false;
     let saved = settings
         .update(|s| {
@@ -112,6 +114,7 @@ pub fn folder_remove(settings: &SettingsStore, body: &Value) -> Result<Value, St
             s.set("allowedFolders", folders_value(&list));
         })
         .map_err(store_error)?;
+    crate::remote_ollama::prune_workspace(settings)?;
     Ok(json!({ "settings": crate::settings::service::public_for_store(settings, &saved) }))
 }
 

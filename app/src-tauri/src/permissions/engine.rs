@@ -519,6 +519,12 @@ pub fn command_verdict_for(
                 "remoteProjectCheck",
                 "Approve this run. Project code and its dependencies can change between runs.",
             )
+        } else if super::mode::changed_remotely(settings, &project) {
+            (
+                Decision::Ask,
+                "trustProject",
+                "A model on another computer changed files in this project. Trust it again to run its tests, builds and code checks?",
+            )
         } else if super::mode::project_is_trusted(settings, runner, &project) {
             (
                 Decision::Allow,

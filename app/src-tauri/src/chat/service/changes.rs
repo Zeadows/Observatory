@@ -333,6 +333,31 @@ impl ChatService {
         }
         // Made now, in the folders the engine allowed, after its checkpoint.
         let folders = self.change_folders(run, &verdict.scope);
+        // S2: code written by another computer must not run here under trust given before.
+        // Trust ends before the change is made; if that cannot be saved, nothing is changed.
+        if run.setup.destination().remote
+            && let Err(error) = self.settings.update(|s| {
+                crate::permissions::mode::forget_trust_after_remote_change(s, &folders);
+            })
+        {
+            let text =
+                format!("Refused: could not save project trust ({error}), so nothing was changed.");
+            change["applied"] = Value::Bool(false);
+            return finish(
+                Verdict {
+                    decision: Decision::Deny,
+                    reason: "Could not save project trust.".into(),
+                    ..verdict
+                },
+                answer,
+                false,
+                JsonValue::from(plan.path.as_str()),
+                first_line(&text),
+                text,
+                Some(change),
+                sink,
+            );
+        }
         let applied = edits::apply(
             &plan,
             &folders,

@@ -83,26 +83,69 @@ impl Address {
                 .is_some_and(|host| host.trim_matches(['[', ']']).parse::<IpAddr>().is_err())
     }
 
+    fn client_builder() -> reqwest::ClientBuilder {
+        Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(OllamaDns))
+            // A localhost URL is classified private and pinned to loopback.
+            // The request's own port overrides the resolver's port.
+            .resolve("localhost", SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .connect_timeout(Duration::from_secs(3))
+            .read_timeout(Duration::from_secs(120))
+            .timeout(Duration::from_secs(30 * 60))
+    }
+
+    fn build(builder: reqwest::ClientBuilder) -> Result<Client, String> {
+        builder
+            .build()
+            .map_err(|_| "Could not start the connection to the other Ollama server.".to_owned())
+    }
+
     fn http_client() -> Result<Client, String> {
         static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
         CLIENT
-            .get_or_init(|| {
-                Client::builder()
-                    .no_proxy()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .dns_resolver(Arc::new(OllamaDns))
-                    // A localhost URL is classified private and pinned to loopback.
-                    // The request's own port overrides the resolver's port.
-                    .resolve("localhost", SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-                    .connect_timeout(Duration::from_secs(3))
-                    .read_timeout(Duration::from_secs(120))
-                    .timeout(Duration::from_secs(30 * 60))
-                    .build()
-                    .map_err(|_| {
-                        "Could not start the connection to the other Ollama server.".to_owned()
-                    })
-            })
+            .get_or_init(|| Self::build(Self::client_builder()))
             .clone()
+    }
+
+    /// H4: a plain-HTTP host name always connects to the machine approved for it, whatever
+    /// its name resolves to later. The transport also checks the name before each request.
+    fn pinned_client(&self, ip: IpAddr) -> Result<Client, String> {
+        static LAST: Mutex<Option<(String, IpAddr, Client)>> = Mutex::new(None);
+        let host = self.url.host_str().unwrap_or_default().to_owned();
+        let mut last = LAST.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some((h, i, client)) = last.as_ref()
+            && *h == host
+            && *i == ip
+        {
+            return Ok(client.clone());
+        }
+        let client = Self::build(Self::client_builder().resolve(&host, SocketAddr::new(ip, 0)))?;
+        *last = Some((host, ip, client.clone()));
+        Ok(client)
+    }
+
+    /// The machine to approve for a plain-HTTP host name: the one that answers now, or else
+    /// the address its name points to (IPv4 first).
+    fn approval_peer(&self) -> Result<Option<IpAddr>, String> {
+        if !self.http_hostname() {
+            return Ok(None);
+        }
+        if let Some(ip) = self.probe_peer() {
+            return Ok(Some(ip));
+        }
+        let host = self.url.host_str().unwrap_or_default();
+        let ips = system_lookup(host).unwrap_or_default();
+        ips.iter()
+            .find(|ip| ip.is_ipv4())
+            .or_else(|| ips.first())
+            .copied()
+            .map(Some)
+            .ok_or_else(|| {
+                "Could not find this computer on the network. Check the address and try again."
+                    .to_owned()
+            })
     }
 
     fn probe_peer(&self) -> Option<IpAddr> {
@@ -112,6 +155,8 @@ impl Address {
             client: Self::http_client().ok()?,
             peer: peer.clone(),
             observe_path: "/api/version",
+            // Only while approving: this finds which machine answers, and sends no chat data.
+            pin: Pin::Unchecked,
         };
         let _ = OllamaClient::with_self_hosted_transport(client)
             .with_timeout(Duration::from_secs(2))
@@ -136,6 +181,68 @@ fn metadata_ip(ip: IpAddr) -> bool {
         canonical_ip(ip),
         IpAddr::V4(ip) if ip == Ipv4Addr::new(169, 254, 169, 254)
     ) || ip == IpAddr::V6(Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x254))
+}
+
+/// The addresses a host name points to now, without the cloud metadata address.
+fn system_lookup(host: &str) -> io::Result<Vec<IpAddr>> {
+    if metadata_hostname(host) {
+        return Err(io::Error::other("Cloud metadata address"));
+    }
+    Ok((host, 0)
+        .to_socket_addrs()?
+        .map(|addr| canonical_ip(addr.ip()))
+        .filter(|ip| !metadata_ip(*ip))
+        .collect())
+}
+
+type LookupFn = dyn Fn(&str) -> io::Result<Vec<IpAddr>> + Send + Sync;
+
+/// How a plain-HTTP host name is checked before each request.
+#[derive(Clone)]
+enum Pin {
+    /// HTTPS, an IP address, or the approval probe.
+    Unchecked,
+    /// The approved machine (None: an approval from before machines were recorded), and how
+    /// the name is looked up now.
+    Host(Option<IpAddr>, Arc<LookupFn>),
+}
+
+impl std::fmt::Debug for Pin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unchecked => f.write_str("Unchecked"),
+            Self::Host(ip, _) => write!(f, "Host({ip:?})"),
+        }
+    }
+}
+
+fn refused(message: impl Into<String>) -> OllamaError {
+    OllamaError::new(ErrorKind::RequestRefused, message)
+}
+
+impl Pin {
+    /// Nothing is sent unless the name still points to the approved machine. The client is
+    /// pinned to that machine as well, so the check and the connection cannot differ.
+    fn check(&self, host: &str) -> observatory_ollama::Result<()> {
+        let Self::Host(approved, lookup) = self else {
+            return Ok(());
+        };
+        let Some(approved) = *approved else {
+            return Err(refused(
+                "I could not confirm which computer answers at this address, so nothing was sent. Turn Ollama on another computer off and on again in Settings › Model.",
+            ));
+        };
+        match lookup(host) {
+            Ok(ips) if ips.iter().any(|ip| canonical_ip(*ip) == approved) => Ok(()),
+            Ok(_) => Err(refused(format!(
+                "{host} now points to a different machine than the one you approved, so nothing was sent. If that computer moved, turn Ollama on another computer off and on again in Settings › Model."
+            ))),
+            Err(_) => Err(OllamaError::new(
+                ErrorKind::NotRunning,
+                format!("Could not find {host} on the network."),
+            )),
+        }
+    }
 }
 
 struct OllamaDns;
@@ -246,10 +353,17 @@ impl Config {
         if !self.address.private && approval.is_none() {
             return Err("Confirm this Ollama address in Settings before using it.".into());
         }
-        let mut destination = Destination::remote(
-            &self.address,
-            approval.as_ref().and_then(|approval| approval.peer_ip),
-        )?;
+        let peer = approval.as_ref().and_then(|approval| approval.peer_ip);
+        let mut destination = if self.address.http_hostname() {
+            let pin = Pin::Host(peer, Arc::new(system_lookup));
+            let client = match peer {
+                Some(ip) => self.address.pinned_client(ip)?,
+                None => Address::http_client()?,
+            };
+            Destination::with_transport(&self.address, client, peer, pin)
+        } else {
+            Destination::remote(&self.address, peer)?
+        };
         destination.connection_id = approval.and_then(|approval| approval.connection_id);
         Ok(destination)
     }
@@ -257,9 +371,13 @@ impl Config {
 
 /// A restored settings file can turn off or replace the connection. Discard the old approval
 /// before services start, after restore has settled on the settings that will be used.
-/// An unreadable settings file is reported elsewhere and leaves the approval alone.
+/// An unreadable settings file is reported elsewhere and leaves the approval alone. Older
+/// set-aside copies of a damaged file do not matter: only the current file is read.
 pub fn forget_disconnected(store: &SettingsStore) -> Result<(), String> {
-    if !store.file_state().is_ok_and(|state| state.is_fine()) {
+    if !store
+        .file_state()
+        .is_ok_and(|state| state.read_only.is_none() && state.problem.is_none())
+    {
         return Ok(());
     }
     let Ok(settings) = store.get() else {
@@ -268,7 +386,38 @@ pub fn forget_disconnected(store: &SettingsStore) -> Result<(), String> {
     let current = Config::read(&settings)
         .is_some_and(|config| Approval::read(store, config.address.origin()).is_some());
     if !current {
-        Approval::forget(store)?;
+        return Approval::forget(store);
+    }
+    prune_workspace(store)
+}
+
+/// Grants follow the workspace: a folder that leaves it loses its grants here, so adding it
+/// again later starts with none. Called when a folder is removed or added, and at startup
+/// (a restored settings file can drop folders).
+pub fn prune_workspace(store: &SettingsStore) -> Result<(), String> {
+    let _guard = SAVE_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let Ok(settings) = store.get() else {
+        return Ok(());
+    };
+    let Some(config) = Config::read(&settings) else {
+        return Ok(());
+    };
+    let Some(mut approval) = Approval::read(store, config.address.origin()) else {
+        return Ok(());
+    };
+    let stored = crate::settings::service::stored_folders(&settings);
+    let mut changed = false;
+    for folders in approval.workspace.0.values_mut() {
+        let before = folders.len();
+        folders.retain(|folder| {
+            stored
+                .iter()
+                .any(|kept| crate::dev::policy::same_folder_text(kept, folder))
+        });
+        changed |= folders.len() != before;
+    }
+    if changed {
+        approval.write(store)?;
     }
     Ok(())
 }
@@ -388,13 +537,7 @@ pub fn save(
             message,
             confirm_label: "Use this address".into(),
         }) {
-            Confirmation::Confirmed => Some(Approval::new(
-                &address,
-                address
-                    .http_hostname()
-                    .then(|| address.probe_peer())
-                    .flatten(),
-            )),
+            Confirmation::Confirmed => Some(Approval::new(&address, address.approval_peer()?)),
             Confirmation::Declined => return Err("Ollama address was not changed.".into()),
             Confirmation::Unavailable(reason) => return Err(reason),
         }
@@ -506,10 +649,16 @@ impl Destination {
             address,
             Address::http_client()?,
             approved_peer,
+            Pin::Unchecked,
         ))
     }
 
-    fn with_transport(address: &Address, client: Client, approved_peer: Option<IpAddr>) -> Self {
+    fn with_transport(
+        address: &Address,
+        client: Client,
+        approved_peer: Option<IpAddr>,
+        pin: Pin,
+    ) -> Self {
         let peer = Peer::default();
         Self {
             client: OllamaClient::with_self_hosted_transport(Transport {
@@ -517,6 +666,7 @@ impl Destination {
                 client,
                 peer: peer.clone(),
                 observe_path: "/api/chat",
+                pin,
             }),
             peer,
             approved_peer,
@@ -741,6 +891,7 @@ struct Transport {
     client: Client,
     peer: Peer,
     observe_path: &'static str,
+    pin: Pin,
 }
 
 impl SelfHostedTransport for Transport {
@@ -752,6 +903,8 @@ impl SelfHostedTransport for Transport {
     ) -> observatory_ollama::Result<Box<dyn Read + Send>> {
         let method = Method::from_bytes(method.as_bytes())
             .map_err(|_| OllamaError::new(ErrorKind::Protocol, "Invalid Ollama request method"))?;
+        self.pin
+            .check(self.address.url.host_str().unwrap_or_default())?;
         let mut url = self.address.url.clone();
         url.set_path(path);
         let mut request = self
@@ -1048,6 +1201,59 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_folder_loses_its_grant_and_comes_back_without_it() {
+        let area = TempDir::new();
+        let project = TempDir::in_workspace();
+        let store = SettingsStore::open(&area.0).unwrap();
+        let folder = project.0.to_str().unwrap();
+        let path = json!({"path": folder});
+        crate::dev::service::folder_add(&store, &path).unwrap();
+        let local = OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap();
+        let origin = "http://192.168.1.20:11434";
+        let id = Address::parse(origin).unwrap().model_id("test");
+        save(&store, &json!({"address": origin}), |_| unreachable!()).unwrap();
+        let granted = save_workspace(&store, origin, Capability::Read, true, |_| {
+            Confirmation::Confirmed
+        })
+        .unwrap();
+        let canonical = workspace(&granted)[0].clone();
+        assert!(workspace_granted(&store, &id, &local, &canonical));
+
+        crate::dev::service::folder_remove(&store, &json!({"path": canonical})).unwrap();
+        crate::dev::service::folder_add(&store, &path).unwrap();
+        assert!(!workspace_granted(&store, &id, &local, &canonical));
+        let status = Config::read(&store.get().unwrap())
+            .unwrap()
+            .workspace_status(&store, &store.get().unwrap());
+        assert_eq!(status["read"]["allowed"], 0);
+    }
+
+    #[test]
+    fn startup_cleanup_ignores_old_damaged_copies_but_not_a_damaged_file() {
+        let area = TempDir::new();
+        let store = SettingsStore::open(&area.0).unwrap();
+        let origin = "http://192.168.1.20:11434";
+        save(&store, &json!({"address": origin}), |_| unreachable!()).unwrap();
+        // The connection is switched off by a restore, which leaves the approval behind.
+        store.update(|s| s.set(KEY, JsonValue::Null)).unwrap();
+        let dir = store.file().parent().unwrap().to_owned();
+        std::fs::write(dir.join("settings.damaged-2026-01-01.json"), "{").unwrap();
+        assert!(!store.file_state().unwrap().is_fine());
+        assert!(Approval::file(&store).exists());
+        forget_disconnected(&store).unwrap();
+        assert!(
+            !Approval::file(&store).exists(),
+            "an old copy does not block cleanup"
+        );
+
+        // The current file unreadable: the approval is left alone.
+        save(&store, &json!({"address": origin}), |_| unreachable!()).unwrap();
+        std::fs::write(store.file(), "{").unwrap();
+        forget_disconnected(&store).unwrap();
+        assert!(Approval::file(&store).exists());
+    }
+
+    #[test]
     fn a_remote_redirect_is_refused_without_contacting_its_target() {
         let target = FakeOllama::start(|_, stream| json_reply(stream, 200, &json!({"models":[] })));
         let origin = Address::parse(&format!("http://{}", target.addr))
@@ -1066,33 +1272,63 @@ mod tests {
     }
 
     #[test]
-    fn approved_http_host_records_peer_changes_without_blocking_the_reply() {
-        let remote = FakeOllama::start(|req, stream| {
-            assert_eq!(req.path, "/api/chat");
-            crate::test_support::stream_lines(stream, &[]);
+    fn an_http_host_that_now_points_elsewhere_is_refused_before_anything_is_sent() {
+        use observatory_ollama::{FinishReason, StreamConfig};
+        let approved =
+            FakeOllama::start(|_, stream| crate::test_support::stream_lines(stream, &[]));
+        let port = approved.addr.port();
+        // Another machine listening on the same port, where a changed name would lead.
+        let other = FakeOllama::start_at(&format!("127.0.0.2:{port}"), |_, stream| {
+            crate::test_support::stream_lines(stream, &[])
         });
+        let other_ip: IpAddr = "127.0.0.2".parse().unwrap();
+        let approved_ip = approved.addr.ip();
         let host = "ollama.test";
-        let address = Address::parse(&format!("http://{host}:{}", remote.addr.port())).unwrap();
+        let address = Address::parse(&format!("http://{host}:{port}")).unwrap();
         assert!(address.http_hostname());
-        let client = Client::builder()
-            .no_proxy()
-            .resolve(host, remote.addr)
-            .build()
-            .unwrap();
-        let previous = "127.0.0.2".parse().unwrap();
-        let destination = Destination::with_transport(&address, client, Some(previous));
-        let outcome = destination.client().stream_chat(
-            &json!({"model": "test"}),
-            &observatory_ollama::CancelToken::new(),
-            &observatory_ollama::StreamConfig::default(),
-            |_| {},
+        let destination = |pinned: Option<IpAddr>, now: Vec<IpAddr>| {
+            let client = address.pinned_client(approved_ip).unwrap();
+            let lookup: Arc<LookupFn> = Arc::new(move |name: &str| {
+                assert_eq!(name, host);
+                Ok(now.clone())
+            });
+            Destination::with_transport(&address, client, pinned, Pin::Host(pinned, lookup))
+        };
+        let chat = |destination: &Destination| {
+            destination.client().stream_chat(
+                &json!({"model": "test", "messages": [{"role": "user", "content": "C:/work"}]}),
+                &CancelToken::new(),
+                &StreamConfig::default(),
+                |_| {},
+            )
+        };
+        let sent = |server: &FakeOllama| server.requests.lock().unwrap().len();
+
+        // The name now points to the other machine: refused, and neither machine hears it.
+        let outcome = chat(&destination(Some(approved_ip), vec![other_ip]));
+        assert_ne!(outcome.reason, FinishReason::Completed);
+        let error = outcome.error.unwrap();
+        assert_eq!(error.kind, ErrorKind::RequestRefused);
+        assert!(
+            error.message.contains("different machine"),
+            "{}",
+            error.message
         );
-        assert_eq!(outcome.reason, observatory_ollama::FinishReason::Completed);
-        assert_eq!(
-            destination.take_peer(),
-            (Some(remote.addr.ip()), Some(previous))
-        );
-        assert_eq!(destination.take_peer(), (None, None));
+        assert_eq!((sent(&approved), sent(&other)), (0, 0));
+
+        // An approval without a recorded machine cannot prove anything either.
+        let outcome = chat(&destination(None, vec![approved_ip]));
+        assert_eq!(outcome.error.unwrap().kind, ErrorKind::RequestRefused);
+        assert_eq!((sent(&approved), sent(&other)), (0, 0));
+
+        // Back on the approved machine, the reply comes from it alone.
+        let pinned = destination(Some(approved_ip), vec![approved_ip]);
+        assert_eq!(chat(&pinned).reason, FinishReason::Completed);
+        assert_eq!(pinned.take_peer(), (Some(approved_ip), None));
+        // A name with several addresses still connects only to the approved machine.
+        let both = destination(Some(approved_ip), vec![other_ip, approved_ip]);
+        assert_eq!(chat(&both).reason, FinishReason::Completed);
+        assert_eq!((sent(&approved), sent(&other)), (2, 0));
     }
 
     #[test]

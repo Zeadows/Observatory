@@ -7,7 +7,7 @@ import { modelTitle, modelDisplayName, chooseModel, errorText, ollamaStatus, sel
 import { openPopover } from '../popover.js';
 import { fitDot } from '../fitdot.js';
 import { FIT_LABEL } from './fit.js';
-import { shortName, embeddingOnly, isPinned, groupModels, THIS_COMPUTER } from './modelpick.js';
+import { shortName, embeddingOnly, isPinned, groupModels, machineName, THIS_COMPUTER } from './modelpick.js';
 import { el, setText } from '../dom.js';
 import { chatIcon } from './view.js';
 import { toast } from './dialog.js';
@@ -78,7 +78,7 @@ export function startModelPicker(ctx) {
     main.append(el('span', null, name));
     if (tag) main.append(el('span', 'model-option-tag', tag));
     // A pinned model sits outside its computer's group, so it says which computer it is on.
-    const machine = groupLabel === 'Pinned' && model.machine && model.machine !== THIS_COMPUTER ? model.machine : '';
+    const machine = groupLabel === 'Pinned' && model.machine && model.machine !== THIS_COMPUTER ? machineName(model.machine) : '';
     const isDefault = model.name === settings.current?.model;
     const facts = [machine, prefix, model.parameter_size, model.quantization, isDefault ? 'Default' : ''].filter(Boolean);
     return {

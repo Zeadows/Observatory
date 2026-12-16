@@ -181,6 +181,7 @@ impl ChatService {
                                 projects.push(mode::project_grant(runner, &project));
                                 s.set(mode::TRUST_KEY, JsonValue::from(json!(projects)));
                             }
+                            mode::clear_remote_change(s, &project);
                         }) {
                             verdict.decision = Decision::Deny;
                             verdict.reason = format!("Could not save project trust: {error}");
@@ -220,6 +221,21 @@ impl ChatService {
                 break 'result ("refused", format!("Refused: {}", verdict.reason));
             }
 
+            // S2: a command from another computer can change project files. Trusted
+            // projects there must ask again before a local run executes that code.
+            if destination.remote
+                && verdict.rule != "safeGit"
+                && let Err(error) = self.settings.update(|s| {
+                    crate::permissions::mode::forget_trust_after_remote_change(
+                        s,
+                        &[plan.place.root.to_string_lossy().into_owned()],
+                    );
+                })
+            {
+                verdict.decision = Decision::Deny;
+                verdict.reason = format!("Could not save project trust: {error}");
+                break 'result ("refused", format!("Refused: {}", verdict.reason));
+            }
             lookup.insert("status", "running");
             lookup.insert("command", JsonValue::from(command.clone()));
             lookup.insert("summary", format!("Running {}", plan.program));

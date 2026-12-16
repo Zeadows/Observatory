@@ -5,6 +5,9 @@ use std::path::Path;
 pub const MODE_KEY: &str = "permissionMode";
 pub const CHAT_MODES_KEY: &str = "chatPermissionModes";
 pub const TRUST_KEY: &str = "trustedTestProjects";
+/// Projects whose trust ended because a model on another computer changed files in them.
+/// Only the wording of the next ask uses it: the trust itself is already gone.
+pub const REMOTE_CHANGED_KEY: &str = "projectsChangedRemotely";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -175,6 +178,77 @@ pub fn project_is_trusted(settings: &Settings, runner: &str, project: &Path) -> 
                 .canonicalize()
                 .is_ok_and(|saved| crate::dev::policy::key(&saved) == key)
     })
+}
+
+/// A model on another computer changed files in `folders`. Every trusted project inside
+/// them (or holding them) loses its trust, so the next local Auto run asks again instead of
+/// running code that other computer may have planted. Returns whether anything changed.
+pub fn forget_trust_after_remote_change(settings: &mut Settings, folders: &[String]) -> bool {
+    let touched: Vec<_> = folders
+        .iter()
+        .map(|f| Path::new(f).canonicalize().unwrap_or_else(|_| f.into()))
+        .collect();
+    let mut kept = Vec::new();
+    let mut changed = remote_changed_projects(settings);
+    let mut hit = false;
+    for entry in trusted_projects(settings) {
+        let path = trust_parts(&entry).1;
+        let project = Path::new(path)
+            .canonicalize()
+            .unwrap_or_else(|_| path.into());
+        let near = touched.iter().any(|folder| {
+            crate::dev::policy::is_within(&project, folder)
+                || crate::dev::policy::is_within(folder, &project)
+        });
+        if near {
+            hit = true;
+            if !changed.iter().any(|p| p == path) {
+                changed.push(path.to_owned());
+            }
+        } else {
+            kept.push(entry);
+        }
+    }
+    if hit {
+        settings.set(TRUST_KEY, JsonValue::from(json!(kept)));
+        settings.set(REMOTE_CHANGED_KEY, JsonValue::from(json!(changed)));
+    }
+    hit
+}
+
+pub fn remote_changed_projects(settings: &Settings) -> Vec<String> {
+    settings
+        .get(REMOTE_CHANGED_KEY)
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(JsonValue::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn same_project(saved: &str, project: &Path) -> bool {
+    let key = |p: &Path| crate::dev::policy::key(&p.canonicalize().unwrap_or_else(|_| p.into()));
+    key(Path::new(saved)) == key(project)
+}
+
+/// Whether another computer changed this project since it was last trusted here.
+pub fn changed_remotely(settings: &Settings, project: &Path) -> bool {
+    remote_changed_projects(settings)
+        .iter()
+        .any(|saved| same_project(saved, project))
+}
+
+/// Trusting the project again here clears its "changed by another computer" note.
+pub fn clear_remote_change(settings: &mut Settings, project: &Path) {
+    let all = remote_changed_projects(settings);
+    if all.iter().any(|saved| same_project(saved, project)) {
+        let rest: Vec<_> = all
+            .into_iter()
+            .filter(|saved| !same_project(saved, project))
+            .collect();
+        settings.set(REMOTE_CHANGED_KEY, JsonValue::from(json!(rest)));
+    }
 }
 
 #[cfg(test)]
