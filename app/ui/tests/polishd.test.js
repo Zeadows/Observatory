@@ -91,6 +91,19 @@ test('test steps the host judged are left to it; other checks still count', () =
     'Not verified: cargo test failed, node --test failed and 1 more');
 });
 
+test('older replies: python and bun test forms match the host’s runners', () => {
+  const older = (lookups) => unverifiedText({ agent: { testStatus: 'verified' }, lookups });
+  // Any spelling of pytest passing later supersedes an earlier pytest failure.
+  for (const [program, args] of [['python3', ['-m', 'pytest']], ['py', ['-m', 'pytest']], ['python', ['-m', 'pytest']]]) {
+    assert.equal(older([testStep('a', 'pytest', [], 1), testStep('b', program, args, 0)]), '', program);
+  }
+  assert.equal(older([testStep('a', 'python3', ['-m', 'unittest'], 1), testStep('b', 'py', ['-m', 'unittest'], 0)]), '');
+  // bun test is its own runner: it neither clears nor is cleared by npm test.
+  assert.equal(older([testStep('a', 'npm', ['test'], 1), testStep('b', 'bun', ['test'], 0)]), 'Not verified: npm test failed');
+  assert.equal(older([testStep('a', 'bun', ['test'], 1), testStep('b', 'npm', ['test'], 0)]), 'Not verified: bun test failed');
+  assert.equal(older([testStep('a', 'bun', ['test'], 1), testStep('b', 'bun', ['test'], 0)]), '');
+});
+
 test('text and steps alternate in the order they happened, grouped where no text came between', () => {
   const content = 'First.\n\nSecond.\n\nLast.';
   const lookups = [

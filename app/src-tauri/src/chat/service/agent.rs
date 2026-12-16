@@ -148,7 +148,10 @@ pub(super) enum Suite {
     Pytest,
     Unittest,
     Node,
+    /// `npm`, `pnpm` or `yarn` running the package's test script.
     Package,
+    /// Bun's own test runner: a pass of it says nothing about the npm test script.
+    Bun,
     Go,
 }
 
@@ -211,9 +214,10 @@ fn test_form(program: &str, args: &[&str]) -> Option<(Suite, bool)> {
             matches!(rest, [] | ["discover"] | ["discover", "-s", "tests"]),
         ),
         ("node", ["--test" | "run-tests.mjs", rest @ ..]) => (Suite::Node, rest.is_empty()),
-        ("npm" | "pnpm" | "yarn" | "bun", ["test", rest @ ..] | ["run", "test", rest @ ..]) => {
+        ("npm" | "pnpm" | "yarn", ["test", rest @ ..] | ["run", "test", rest @ ..]) => {
             (Suite::Package, rest.is_empty())
         }
+        ("bun", ["test", rest @ ..] | ["run", "test", rest @ ..]) => (Suite::Bun, rest.is_empty()),
         ("go", ["test", rest @ ..]) => (Suite::Go, matches!(rest, ["./..."])),
         _ => return None,
     })

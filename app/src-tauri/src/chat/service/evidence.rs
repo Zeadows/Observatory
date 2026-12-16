@@ -3,8 +3,9 @@
 //! Each recognised test launch is recorded with the folder it ran in, its runner, how much it
 //! covered (filters and options) and the revision of the files it saw. An applied edit, or any
 //! command that may change files, starts a new revision, so earlier passes stop counting.
-//! A failure stays open until a later passing run of the same runner covers at least as much,
-//! whatever ran in between. Exiting with 0 is not enough: a run whose output shows that no tests
+//! A failure stays open until a later passing run of the same runner in the same folder covers at
+//! least as much, whatever ran in between. A run in a parent folder clears it only when it provably
+//! tested that folder too (`cargo test --workspace` at the workspace root). Exiting with 0 is not enough: a run whose output shows that no tests
 //! ran is not a pass. The reply's status line and the chat's warning both come from this record.
 
 use super::agent::{Suite, command_form, is_check};
@@ -123,8 +124,45 @@ impl Run {
         self.outcome == Outcome::Passed
             && self.suite == failure.suite
             && self.coverage.covers(&failure.coverage)
-            && (policy::key(&self.cwd) == policy::key(&failure.cwd)
-                || self.coverage.full && policy::is_within(&failure.cwd, &self.cwd))
+            && (policy::key(&self.cwd) == policy::key(&failure.cwd) || self.covers_member(failure))
+    }
+
+    /// A full `cargo test --workspace` at a workspace root also tests a member folder below it.
+    /// Other runners in a parent folder may skip a subfolder (`npm test` in a monorepo, pytest
+    /// `testpaths`), so only the same folder clears their failures.
+    fn covers_member(&self, failure: &Run) -> bool {
+        if !(self.suite == Suite::Cargo
+            && self.coverage.full
+            && self.coverage.wider.contains("--workspace")
+            && policy::is_within(&failure.cwd, &self.cwd))
+        {
+            return false;
+        }
+        let manifest = |dir: &Path| std::fs::read_to_string(dir.join("Cargo.toml")).ok();
+        let declares_workspace = |text: &str| text.lines().any(|line| line.trim() == "[workspace]");
+        // The root must declare a workspace that excludes nothing.
+        let Some(root) = manifest(&self.cwd) else {
+            return false;
+        };
+        if !declares_workspace(&root)
+            || root
+                .lines()
+                .any(|line| line.trim_start().starts_with("exclude"))
+        {
+            return false;
+        }
+        // No folder between the failure and the root may start a workspace of its own.
+        let mut dir = failure.cwd.as_path();
+        while policy::key(dir) != policy::key(&self.cwd) {
+            if manifest(dir).is_some_and(|text| declares_workspace(&text)) {
+                return false;
+            }
+            match dir.parent() {
+                Some(parent) => dir = parent,
+                None => return false,
+            }
+        }
+        true
     }
 }
 
@@ -374,13 +412,23 @@ impl Evidence {
     }
 
     /// Passing runs of the requested check since the last change, counted back from the latest.
+    /// Repeated identical runs each count. A narrower pass in between neither counts nor stops
+    /// the count; anything else of that runner in that folder does.
     pub(super) fn passes(&self, requested: &Value) -> usize {
         let Some((suite, coverage, root)) = Self::requested(requested) else {
             return 0;
         };
-        self.current(Some(&root))
-            .into_iter()
-            .filter(|run| run.suite == suite)
+        let runs: Vec<_> = self
+            .within(Some(&root))
+            .filter(|run| {
+                run.revision == self.revision
+                    && run.suite == suite
+                    && Self::at_root(run, Some(&root))
+            })
+            .collect();
+        runs.into_iter()
+            .rev()
+            .filter(|run| run.outcome != Outcome::Passed || run.coverage.covers(&coverage))
             .take_while(|run| {
                 run.outcome == Outcome::Passed
                     && Self::complete(run, Some(&root))
@@ -446,7 +494,8 @@ fn record(command: &Value, revision: usize) -> Option<Run> {
         .as_str()
         .is_none_or(|status| status == "exited");
     let outcome = match command["exitCode"].as_i64() {
-        Some(0) if exited && ran_no_tests(command) => Outcome::NoTests,
+        // Cut output may hold only the last, empty doc-test summaries: judge by exit code alone.
+        Some(0) if exited && !truncated(command) && ran_no_tests(command) => Outcome::NoTests,
         Some(0) if exited => Outcome::Passed,
         Some(_) if exited => Outcome::Failed,
         _ => Outcome::Unfinished,
@@ -489,9 +538,13 @@ fn outputs(command: &Value) -> impl Iterator<Item = &str> {
         .flat_map(str::lines)
 }
 
+fn truncated(command: &Value) -> bool {
+    command["truncated"] == true || command["details"]["truncated"] == true
+}
+
 fn skipped_tests(command: &Value) -> bool {
     // Cut output can hide a "3 ignored" line, so a truncated run never counts as full.
-    if command["truncated"] == true || command["details"]["truncated"] == true {
+    if truncated(command) {
         return true;
     }
     outputs(command).any(|line| {
@@ -577,19 +630,66 @@ fn may_change_files(command: &Value) -> bool {
     let program = program.rsplit(['/', '\\']).next().unwrap_or(program);
     let program = program.to_ascii_lowercase();
     let program = program.trim_end_matches(".exe").trim_end_matches(".cmd");
+    let mut args = args.as_slice();
+    if program == "git" {
+        // `git -C <dir> status` reads like `git status`.
+        while let [flag, _dir, rest @ ..] = args
+            && flag == "-C"
+        {
+            args = rest;
+        }
+    }
     let first = args.first().map_or("", String::as_str);
+    let has = |word: &str| args.iter().any(|arg| arg == word);
     let reads = match program {
-        "git" => matches!(
-            first,
-            "status" | "diff" | "log" | "show" | "blame" | "ls-files" | "rev-parse" | "grep"
-        ),
+        "git" => {
+            matches!(
+                first,
+                "status" | "diff" | "log" | "show" | "blame" | "ls-files" | "rev-parse" | "grep"
+            ) || first == "branch" && args[1..].iter().all(|arg| lists_branches(arg))
+        }
+        "cargo" => first == "fmt" && has("--check") || first == "clippy",
+        // `--build` and `--incremental` still write build-info files.
+        "tsc" | "npx" => {
+            (program == "tsc" || first == "tsc")
+                && has("--noEmit")
+                && !args.iter().any(|arg| {
+                    matches!(arg.as_str(), "-b" | "--build" | "-i" | "--incremental")
+                        || arg.starts_with("--tsBuildInfoFile")
+                })
+        }
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            let script = if first == "run" {
+                args.get(1).map_or("", String::as_str)
+            } else {
+                first
+            };
+            matches!(script, "typecheck" | "lint")
+        }
         "ls" | "dir" | "pwd" | "cat" | "type" | "head" | "tail" | "wc" | "rg" | "grep"
         | "findstr" | "where" | "which" | "tree" => true,
         _ => {
-            matches!(args.as_slice(), [only] if only == "--version" || only == "-V" || only == "version")
+            matches!(args, [only] if only == "--version" || only == "-V" || only == "version")
         }
     };
     !reads
+}
+
+/// Options of `git branch` that only list branches. Any name would create, delete or rename one.
+fn lists_branches(arg: &str) -> bool {
+    matches!(
+        arg,
+        "-a" | "--all"
+            | "-r"
+            | "--remotes"
+            | "-l"
+            | "--list"
+            | "-v"
+            | "-vv"
+            | "--verbose"
+            | "--show-current"
+            | "--no-color"
+    )
 }
 
 #[cfg(test)]

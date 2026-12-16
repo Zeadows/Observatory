@@ -283,3 +283,159 @@ fn the_latest_run_of_the_same_check_wins_and_many_failures_are_listed_briefly() 
         Some("Not verified: cargo test failed, node --test failed and 2 more.")
     );
 }
+
+#[test]
+fn a_pass_in_a_parent_folder_clears_a_failure_only_when_it_tested_that_folder() {
+    let root = TempDir::in_workspace();
+    let member = root.0.join("packages").join("api");
+    std::fs::create_dir_all(&member).unwrap();
+    // Monorepo: the package's tests fail, the root's own tests pass.
+    let steps = [
+        run("a", "npm", &["test"], 1, &member, ""),
+        run("b", "npm", &["test"], 0, &root.0, "done"),
+    ];
+    assert_eq!(verdict(&steps, &root).status, TestStatus::Failed);
+    let steps = [
+        run("a", "pytest", &[], 1, &member, ""),
+        run("b", "pytest", &[], 0, &root.0, "3 passed"),
+    ];
+    assert_eq!(verdict(&steps, &root).status, TestStatus::Failed);
+    // `cargo test` at a root package tests only that package.
+    std::fs::write(
+        root.0.join("Cargo.toml"),
+        "[package]\nname = \"root\"\n\n[workspace]\nmembers = [\"packages/api\"]\n",
+    )
+    .unwrap();
+    let fail = cargo("a", &[], 101, &member, CARGO_FAIL);
+    let plain = cargo("b", &[], 0, &root.0, CARGO_OK);
+    assert_eq!(
+        verdict(&[fail.clone(), plain], &root).status,
+        TestStatus::Failed
+    );
+    // `cargo test --workspace` at the workspace root tests every member.
+    let whole = cargo("c", &["--workspace"], 0, &root.0, CARGO_OK);
+    assert_eq!(
+        verdict(&[fail.clone(), whole.clone()], &root).status,
+        TestStatus::Verified
+    );
+    // Not when the member starts a workspace of its own, or the root excludes folders.
+    std::fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"api\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    assert_eq!(
+        verdict(&[fail.clone(), whole.clone()], &root).status,
+        TestStatus::Failed
+    );
+    std::fs::remove_file(member.join("Cargo.toml")).unwrap();
+    std::fs::write(
+        root.0.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"packages/*\"]\nexclude = [\"packages/api\"]\n",
+    )
+    .unwrap();
+    assert_eq!(verdict(&[fail, whole], &root).status, TestStatus::Failed);
+}
+
+#[test]
+fn cut_output_is_judged_by_exit_code_never_as_no_tests() {
+    let root = TempDir::in_workspace();
+    // The newest part of a large workspace run: only empty doc-test summaries are left.
+    let tail = "   Doc-tests b\n\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed";
+    let cut = JsonValue::from(json!({"id": "a", "command": {
+        "program": "cargo", "args": ["test", "--workspace"], "cwd": root.0, "launched": true,
+        "status": "exited", "exitCode": 0, "stdout": tail, "truncated": true}}));
+    let found = verdict(&[edit(), cut], &root);
+    assert_eq!(found.status, TestStatus::Partial);
+    assert!(found.empty.is_empty());
+    // The same output, not cut, does show that no tests ran.
+    let whole = cargo("a", &["--workspace"], 0, &root.0, tail);
+    assert_eq!(
+        verdict(&[edit(), whole], &root).status,
+        TestStatus::NotVerified
+    );
+}
+
+#[test]
+fn repeated_identical_passes_each_count() {
+    let root = TempDir::in_workspace();
+    let requested = json!({"program": "cargo", "args": ["test"], "cwd": root.0});
+    let pass = cargo("a", &[], 0, &root.0, CARGO_OK);
+    let narrow = cargo("n", &["parser"], 0, &root.0, CARGO_OK);
+    let fail = cargo("f", &[], 101, &root.0, CARGO_FAIL);
+    for (steps, count) in [
+        (vec![pass.clone()], 1),
+        (vec![pass.clone(), pass.clone()], 2),
+        // A narrower pass in between neither counts nor stops the count.
+        (vec![pass.clone(), narrow, pass.clone()], 2),
+        // A failure stops it: only the passes after it count.
+        (vec![pass.clone(), fail, pass.clone()], 1),
+        // Passes before an edit are of an older revision.
+        (vec![pass.clone(), edit(), pass.clone()], 1),
+    ] {
+        assert_eq!(Evidence::new(&steps).passes(&requested), count, "{steps:?}");
+    }
+}
+
+#[test]
+fn read_only_checks_keep_a_pass_current() {
+    let root = TempDir::in_workspace();
+    let pass = cargo("a", &[], 0, &root.0, CARGO_OK);
+    for (program, args, changes) in [
+        ("cargo", &["fmt", "--check"][..], false),
+        ("cargo", &["fmt", "--", "--check"], false),
+        ("cargo", &["fmt"], true),
+        ("cargo", &["clippy", "--all-targets"], false),
+        ("cargo", &["clippy", "--fix", "--allow-dirty"], true),
+        ("npx", &["tsc", "--noEmit"], false),
+        ("npx", &["tsc"], true),
+        ("tsc", &["--noEmit"], false),
+        ("tsc", &["--build", "--noEmit"], true),
+        ("npm", &["run", "typecheck"], false),
+        ("npm", &["run", "lint"], false),
+        ("pnpm", &["lint"], false),
+        ("npm", &["run", "lint", "--", "--fix"], true),
+        ("npx", &["prettier", "--write", "."], true),
+        ("git", &["-C", "app", "status"], false),
+        ("git", &["-C", "app", "diff"], false),
+        ("git", &["-C", "a", "-C", "b", "log", "-1"], false),
+        ("git", &["-C", "app", "checkout", "."], true),
+        ("git", &["branch"], false),
+        ("git", &["branch", "-a", "-vv"], false),
+        ("git", &["branch", "--show-current"], false),
+        ("git", &["branch", "feature"], true),
+        ("git", &["branch", "-D", "feature"], true),
+        ("git", &["branch", "-m", "new"], true),
+    ] {
+        let steps = [pass.clone(), command(program, args, &root.0)];
+        let status = verdict(&steps, &root).status;
+        assert_eq!(
+            status != TestStatus::Verified,
+            changes,
+            "{program} {args:?}"
+        );
+    }
+}
+
+#[test]
+fn bun_test_is_its_own_runner() {
+    let root = TempDir::in_workspace();
+    let steps = [
+        run("a", "npm", &["test"], 1, &root.0, ""),
+        run("b", "bun", &["test"], 0, &root.0, "4 pass"),
+    ];
+    assert_eq!(
+        note(&steps, &root).as_deref(),
+        Some("Not verified: npm test failed.")
+    );
+    let steps = [
+        run("a", "bun", &["test"], 1, &root.0, ""),
+        run("b", "npm", &["test"], 0, &root.0, "done"),
+    ];
+    assert_eq!(verdict(&steps, &root).status, TestStatus::Failed);
+    let steps = [
+        run("a", "bun", &["test"], 1, &root.0, ""),
+        run("b", "bun", &["test"], 0, &root.0, "4 pass"),
+    ];
+    assert_eq!(verdict(&steps, &root).status, TestStatus::Verified);
+}

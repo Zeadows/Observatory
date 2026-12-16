@@ -6,10 +6,13 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 ## Unreleased
 
 - A Coding reply says "verified" only when the tests really passed after the last change.
-  A failed test run stays in the reply's note until a rerun of the same tests that covers at
-  least as much passes, even if another test runner passed in between. A run that found no
-  tests, a narrower run than the test I asked for, and a pass followed by a command that may
-  have changed files no longer count. The warning in the chat uses the same result.
+  A failed test run stays in the reply's note until a rerun of the same tests in the same folder
+  that covers at least as much passes, even if another test runner passed in between. Only
+  `cargo test --workspace` at the workspace root also clears a failure in a member folder.
+  A run that found no tests, a narrower run than the test I asked for, and a pass followed by a
+  command that may have changed files no longer count. Read-only checks such as
+  `cargo fmt --check`, `cargo clippy`, `tsc --noEmit`, `npm run lint` and `git -C <dir> status`
+  keep a pass current. The warning in the chat uses the same result.
 - A model on another computer no longer inherits this PC’s Coding permissions. Each Ollama
   address starts with no workspace access, and I approve reading files, changing files and
   running commands for it separately in Settings › Model. Turning the connection off forgets

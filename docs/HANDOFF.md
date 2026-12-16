@@ -80,9 +80,12 @@ chat's history, including earlier local tool results. Command allow-list entries
 each recognised test launch by folder, runner, coverage (filters, `--workspace`,
 `--all-features`, `--include-ignored`; `--release` must match) and revision. Applied edits and
 launched commands that may change files (anything not a test, a check or a short read-only list
-such as `git status`) start a new revision. Failures stay open until a later passing run of the
-same runner covers them; zero-test output is not a pass; the user's own test command sets the
-coverage needed. The reply saves `testEvidence` (`ids` of test steps it judged, `open`
+such as `git status`, `cargo fmt --check`, `tsc --noEmit`, `npm run lint`) start a new
+revision. Failures stay open until a later passing run of the same runner in the same folder
+covers them; a parent folder counts only for `cargo test --workspace` at a workspace root with
+no `exclude` and no nested workspace. `bun test` is its own runner. Zero-test output is not a
+pass unless the output was cut (then exit code only, partial); repeated identical passes each
+count towards `checks`. The user's own test command sets the coverage needed. The reply saves `testEvidence` (`ids` of test steps it judged, `open`
 failures); `verifyfmt.js` leaves those steps to it. Older replies without it keep a runner-aware
 fallback. `agent.rs` keeps thin wrappers for the turn loop.
 
