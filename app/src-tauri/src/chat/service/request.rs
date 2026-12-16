@@ -29,6 +29,9 @@ pub(super) struct Prepared {
     /// S5: the summaries sent in place of older messages.
     pub active: Vec<Active>,
     pub spans: Vec<SummarySpan>,
+    /// Review step 1: what may go to another computer, and how many messages were left out.
+    pub history_plan: super::switch::Plan,
+    pub withheld: usize,
 }
 
 impl ChatService {
@@ -79,8 +82,20 @@ impl ChatService {
             let stripped = strip_slash(last.content(), &slash);
             last.set_content(&stripped);
         }
-        let history = upload_service::expand_history(&self.uploads, &model_copy, vision);
-        let active = context::active(chat);
+        let mut history = upload_service::expand_history(&self.uploads, &model_copy, vision);
+        let mut active = context::active(chat);
+        let history_plan = setup
+            .destination
+            .as_ref()
+            .map_or(super::switch::Plan::All, |d| {
+                super::switch::plan(chat, chat.messages(), d)
+            });
+        let withheld = match &history_plan {
+            super::switch::Plan::Withhold { count, .. } => {
+                super::switch::withhold(&mut history, &mut active, *count)
+            }
+            _ => 0,
+        };
         let spans = context::spans(&active);
 
         let (system_prompt, parts, base_chars) =
@@ -92,6 +107,8 @@ impl ChatService {
             parts,
             active,
             spans,
+            history_plan,
+            withheld,
         }
     }
 

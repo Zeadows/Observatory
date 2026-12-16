@@ -4,9 +4,27 @@
 /** LOCAL's note on what a side reply saw of the main chat, or null. */
 export function sawMainText(saw) {
   if (!saw || !saw.total) return null;
-  if (saw.included === saw.total) return `saw main chat (${saw.total} messages)`;
-  if (saw.included) return `saw main chat (last ${saw.included} of ${saw.total} messages)`;
-  return 'main chat too long to include';
+  const left = Number(saw.leftOut) || 0;
+  const seen = saw.included === saw.total ? `saw main chat (${saw.total} messages)`
+    : saw.included ? `saw main chat (last ${saw.included} of ${saw.total} messages)`
+      : left ? null : 'main chat too long to include';
+  if (!left) return seen;
+  const plural = left === 1 ? 'message' : 'messages';
+  const why = saw.choose ? 'for another computer' : 'from before you started fresh';
+  return [seen, `left out ${left} earlier ${plural} ${why}`].filter(Boolean).join(' · ');
+}
+
+/**
+ * Review step 1: Side Chat left main-chat messages out because the main chat has no choice
+ * for this computer yet. What the choice dialog needs (`{ chatId, model, ask }`), or null.
+ */
+export function sideHistoryAsk(reply) {
+  const through = reply?.sawMainChat?.choose;
+  if (typeof through !== 'string' || !reply.mainChatId || !reply.sideModel) return null;
+  const origin = reply.destination ?? '';
+  let host = 'the other computer';
+  try { if (origin) host = new URL(origin).host; } catch { /* keep the plain name */ }
+  return { chatId: reply.mainChatId, model: reply.sideModel, ask: { through, origin, host } };
 }
 
 /** The small line under a finished side reply. */

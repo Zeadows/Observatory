@@ -7,7 +7,8 @@
 
 import { previewShell } from './toolchips.js';
 import { toast, confirmDialog } from './dialog.js';
-import { modelDisplayName, errorText } from './chatfmt.js';
+import { modelDisplayName, errorText, historyChoiceAsk } from './chatfmt.js';
+import { chooseHistory } from './historychoice.js';
 import {
   rangeChoices, defaultRange, rangeProblem, rangeText, newChatDraft, MAX_SUMMARY_CHARS,
 } from './compactfmt.js';
@@ -178,7 +179,7 @@ export function startCompaction(ctx) {
       setText(problem, text ?? '');
     };
 
-    async function runWrite() {
+    async function runWrite({ asked = false } = {}) {
       const { first, last } = picked();
       if (rangeProblem(messages, active, first, last)) return;
       running = true;
@@ -203,7 +204,22 @@ export function startCompaction(ctx) {
       } catch (err) {
         if (!dlg.open) return;
         setHidden(status, true);
-        showProblem(errorText(err));
+        // Review step 1: earlier messages were for another computer. Ask once, as a reply
+        // would, and write again with the answer.
+        const ask = historyChoiceAsk(err);
+        if (ask && !asked) {
+          running = false;
+          sync();
+          const result = await chooseHistory(api, { chatId, model }, ask);
+          if (!dlg.open) return;
+          if (result === 'saved') {
+            await runWrite({ asked: true });
+            return;
+          }
+          showProblem(result ?? `Nothing was sent to ${ask.host}.`);
+          return;
+        }
+        showProblem(ask ? `Nothing was sent to ${ask.host}.` : errorText(err));
       } finally {
         running = false;
         if (dlg.open) sync();
@@ -243,7 +259,7 @@ export function startCompaction(ctx) {
     from.select.addEventListener('change', sync);
     to.select.addEventListener('change', sync);
     ta.addEventListener('input', sync);
-    write.addEventListener('click', runWrite);
+    write.addEventListener('click', () => runWrite());
     save.addEventListener('click', runSave);
     cancel.addEventListener('click', () => {
       if (running) api.stop(chatId).catch(() => {});

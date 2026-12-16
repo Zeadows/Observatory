@@ -6,10 +6,11 @@
 // per animation frame, and not at all while the page or the window is hidden or another chat
 // is shown. It catches up when it becomes visible.
 
-import { errorText, selectedModelBlocker } from './chatfmt.js';
+import { errorText, historyChoiceAsk, selectedModelBlocker } from './chatfmt.js';
 import { newTurn, applyEvent, isLive, measuredFirstToken, liveMessage, unsavedMessage } from './stream.js';
 import { attachmentIds } from './attachfmt.js';
 import { toast } from './dialog.js';
+import { chooseHistory } from './historychoice.js';
 import { announce } from '../announce.js';
 import { createTurnAnnouncements } from '../announcefmt.js';
 import { versionOf, versionName } from './versionfmt.js';
@@ -195,8 +196,10 @@ export function startTurns(ctx) {
   /**
    * Runs one reply in `view`. `call(onEvent)` starts it (chat_send / chat_edit /
    * chat_regenerate); `undo()` puts the view back if the core refuses before it starts.
+   * `history: { chatId, model }` lets a refusal over earlier messages for another computer
+   * ask what to send there (review step 1), save the answer and try once more (only once).
    */
-  async function runTurn(view, { call, undo, pendingId = null }) {
+  async function runTurn(view, { call, undo, pendingId = null, history = null }) {
     const ctl = {
       view, turn: newTurn(now()), model: state.selectedModel, pendingId,
       live: null, frame: 0, dirty: false, stopping: false, stopRequested: false, ended: false, saveTimer: 0,
@@ -212,31 +215,51 @@ export function startTurns(ctx) {
     }
     ctx.markList();
     schedule(ctl);
-    try {
-      await call((ev) => onEvent(ctl, ev));
-    } catch (err) {
-      if (ctl.ended) return;
-      const text = errorText(err);
-      if (ctl.turn.chatId) {
-        // Refused after it started (should not happen): keep what was written.
-        ctl.turn.error = text;
-        endTurn(ctl);
+    let asked = false;
+    for (;;) {
+      try {
+        await call((ev) => onEvent(ctl, ev));
+        return;
+      } catch (err) {
+        const ask = historyChoiceAsk(err);
+        let shown = err;
+        if (ask && !asked && !ctl.ended && !ctl.turn.chatId && history?.chatId) {
+          asked = true;
+          const result = await chooseHistory(api, history, ask);
+          if (result === 'saved') continue;
+          // Saving failed: that one message replaces "Nothing was sent".
+          if (result) shown = result;
+        }
+        refused(view, ctl, shown, undo);
         return;
       }
-      ctl.ended = true;
-      if (ctl.frame) cancelAnimationFrame(ctl.frame);
-      turns.delete(view);
-      view.dropLive();
-      undo();
-      view.setBusy(false);
-      if (view === state.current) {
-        ctx.renderStage();
-        ctx.renderComposer();
-      }
-      ctx.markList();
-      toast(text, { kind: 'error', timeout: 7000 });
-      if (/model|ollama/i.test(text)) ctx.loadModels();
     }
+  }
+
+  function refused(view, ctl, err, undo) {
+    if (ctl.ended) return;
+    // Cancel on the history question: nothing was saved or sent, and the words come back.
+    const ask = historyChoiceAsk(err);
+    const text = ask ? `Nothing was sent to ${ask.host}.` : errorText(err);
+    if (ctl.turn.chatId) {
+      // Refused after it started (should not happen): keep what was written.
+      ctl.turn.error = text;
+      endTurn(ctl);
+      return;
+    }
+    ctl.ended = true;
+    if (ctl.frame) cancelAnimationFrame(ctl.frame);
+    turns.delete(view);
+    view.dropLive();
+    undo();
+    view.setBusy(false);
+    if (view === state.current) {
+      ctx.renderStage();
+      ctx.renderComposer();
+    }
+    ctx.markList();
+    toast(text, ask ? { timeout: 7000 } : { kind: 'error', timeout: 7000 });
+    if (!ask && /model|ollama/i.test(text)) ctx.loadModels();
   }
 
   function send() {
@@ -287,6 +310,7 @@ export function startTurns(ctx) {
     const continued = !chatId && view.chat.continuedFrom ? { continuedFrom: view.chat.continuedFrom } : {};
     runTurn(view, {
       pendingId,
+      history: { chatId, model },
       call: (onEv) => api.send({ chatId, content: text, model, attachments: attachmentIds(files), ...continued }, onEv),
       undo: () => {
         const i = view.rows.findIndex((r) => r.msg.id === pendingId);
@@ -323,6 +347,7 @@ export function startTurns(ctx) {
     const model = state.selectedModel;
     runTurn(view, {
       pendingId,
+      history: { chatId, model },
       call: (onEv) => api.edit({ chatId, messageId: msg.id, content: text, model }, onEv),
       undo: () => view.restore(before),
     });
@@ -342,6 +367,7 @@ export function startTurns(ctx) {
     const chatId = view.chat.id;
     const model = state.selectedModel;
     runTurn(view, {
+      history: { chatId, model },
       call: (onEv) => api.regenerate({ chatId, model }, onEv),
       undo: () => view.restore(before),
     });

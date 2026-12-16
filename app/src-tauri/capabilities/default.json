@@ -24,6 +24,7 @@
     "allow-chat-regenerate",
     "allow-chat-stop",
     "allow-chat-version-switch",
+    "allow-chat-history-choice",
     "allow-chat-pin",
     "allow-chat-export",
     "allow-chats-delete-all",

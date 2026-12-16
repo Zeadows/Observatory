@@ -126,16 +126,24 @@ impl ChatService {
                     "The bench only launches supported tests inside the task copy.".into();
             }
             if verdict.decision == Decision::Ask {
+                let trust = (verdict.rule == "trustProject")
+                    .then(|| plan.project_check())
+                    .flatten();
                 let scope = ask::AskScope {
                     profile: verdict.profile.id().into(),
                     capability: "execute".into(),
                     folders: verdict.scope.clone(),
                     rule: verdict.rule.into(),
                     remote_origin: destination.remote.then(|| destination.origin.clone()),
+                    // Whatever rule asks (Manual's plain ask too), say when another computer
+                    // changed this project since it was trusted or a command was saved for it.
+                    changed_since: self.settings.get().ok().and_then(|s| {
+                        use crate::permissions::mode::remote_change;
+                        plan.project_check()
+                            .and_then(|(_, project)| remote_change(&s, &project))
+                            .or_else(|| remote_change(&s, &plan.place.root))
+                    }),
                 };
-                let trust = (scope.rule == "trustProject")
-                    .then(|| plan.project_check())
-                    .flatten();
                 let still_allowed = || {
                     let fresh = decide(Some(&plan)).0;
                     fresh.decision != Decision::Deny
@@ -189,7 +197,20 @@ impl ChatService {
                         }
                         answer = Some("trustProject");
                     }
-                    Ok(ask::Answer::Once) => answer = Some("once"),
+                    Ok(ask::Answer::Once) => {
+                        answer = Some("once");
+                        // You saw the "changed since you allowed it" note and chose to run it.
+                        if scope.changed_since
+                            == Some(crate::permissions::mode::RemoteChange::Allowed)
+                        {
+                            let _ = self.settings.update(|s| {
+                                crate::permissions::mode::clear_approval_change(
+                                    s,
+                                    &plan.place.root,
+                                );
+                            });
+                        }
+                    }
                     Ok(_) => {
                         verdict.decision = Decision::Deny;
                         verdict.reason = "The command needs an Allow once answer.".into();

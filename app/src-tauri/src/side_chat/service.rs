@@ -6,7 +6,8 @@
 //! page keeps the side conversation and sends the messages for the chosen computer. With a main chat
 //! id ("Can see main chat"), a read-only copy of that chat goes in front as background: what
 //! was said, with attached files named but never included, trimmed to the newest messages that
-//! fit in about half the model's memory. No tools, ever. The model, system prompt, thinking and
+//! fit in about half the model's memory. Messages that were for another machine follow the
+//! main chat's history choice for this destination (`chat::service::switch`). No tools, ever. The model, system prompt, thinking and
 //! options are the main chat's (LOCAL's `resolveModel` with the default model).
 //!
 //! Differences from LOCAL, all deliberate:
@@ -131,10 +132,11 @@ fn side_messages(value: &Value) -> Result<Vec<SideMessage>, String> {
     Ok(out)
 }
 
-/// LOCAL's `mainChatCopy`: what was said, with attached files named but not included.
-fn main_chat_copy(chat: &observatory_chats::Chat) -> Vec<HistoryMessage> {
+/// LOCAL's `mainChatCopy`: what was said, with attached files named but not included. The
+/// first `skip` messages are left out (the chat's history choice for this destination).
+fn main_chat_copy(chat: &observatory_chats::Chat, skip: usize) -> Vec<HistoryMessage> {
     let mut out = Vec::new();
-    for m in chat.messages() {
+    for m in chat.messages().iter().skip(skip) {
         let role = m.role();
         if role != "user" && role != "assistant" {
             continue;
@@ -328,6 +330,8 @@ impl SideChatService {
             .effective;
         let mut background = Vec::new();
         let mut main_total = 0;
+        let mut left_out = 0;
+        let mut choose = None;
         if let Some(id) = main_chat_id {
             if !is_valid_chat_id(id) {
                 return Err("Invalid chat id".to_owned());
@@ -337,13 +341,26 @@ impl SideChatService {
                 .get(id)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| "Main chat not found".to_owned())?;
-            let all = main_chat_copy(&main);
-            main_total = all.len();
+            // Review step 1: the main chat's history choice holds here too. Messages that were
+            // for another machine go only if you chose to send them to this one; with no choice
+            // yet they are left out and the panel offers the choice.
+            let (skip, ask) =
+                crate::chat::service::switch::left_out(&main, main.messages(), setup.destination());
+            main_total = main_chat_copy(&main, 0).len();
+            let all = main_chat_copy(&main, skip);
+            left_out = main_total - all.len();
+            choose = ask;
             let side_chars = side.iter().map(|m| js_len(&m.content)).sum();
             background = fit_background(all, limit, side_chars);
         }
-        let saw_main =
-            main_chat_id.map(|_| json!({ "included": background.len(), "total": main_total }));
+        let saw_main = main_chat_id.map(|_| {
+            json!({
+                "included": background.len(),
+                "total": main_total,
+                "leftOut": left_out,
+                "choose": choose,
+            })
+        });
         let intro = if background.is_empty() {
             INTRO_ALONE
         } else {

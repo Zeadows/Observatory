@@ -81,6 +81,36 @@ export function unsavedDialog({ title, message }) {
   });
 }
 
+/**
+ * Review step 1: an existing chat's first reply on another computer. Resolves 'include',
+ * 'fresh' or null (Cancel: the safe default, focused, and what Esc and the backdrop do).
+ */
+export function historyDialog({ host, origin }) {
+  return new Promise((resolve) => {
+    const { dlg, form, actions, cancel, ok } = buildDialog({
+      title: `Send this chat's history to ${host}?`,
+      message: `Earlier messages in this chat were for another computer. They can hold file contents, folder paths and command output. Send them to ${origin || host} too, or start fresh with only your new messages there.`,
+    });
+    ok.textContent = 'Start fresh';
+    const include = document.createElement('button');
+    include.type = 'button';
+    include.className = 'btn';
+    include.textContent = 'Include history';
+    actions.insertBefore(include, ok);
+    form.append(actions);
+    let result = null;
+    cancel.addEventListener('click', () => dlg.close());
+    include.addEventListener('click', () => { result = 'include'; dlg.close(); });
+    form.addEventListener('submit', () => { result = 'fresh'; });
+    dlg.addEventListener('close', () => {
+      dlg.remove();
+      resolve(result);
+    });
+    dlg.showModal();
+    cancel.focus();
+  });
+}
+
 /** Resolves the trimmed text, or null when cancelled. Empty text cannot be saved. */
 export function promptDialog({ title, label, value = '', confirmLabel = 'Save', maxLength = 120 }) {
   return new Promise((resolve) => {

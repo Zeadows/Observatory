@@ -191,6 +191,13 @@ export function summaryRows(req) {
   if (typeof req.destination === 'string') {
     rows.push([req.requestAttempted === false ? 'Would have gone to' : 'Sent to', req.destination]);
   }
+  // Review step 1: what you chose for messages written for another machine.
+  const history = req.historyChoice;
+  if (history && typeof history === 'object') {
+    rows.push(['Earlier messages', history.choice === 'fresh'
+      ? `${fmt(history.withheld)} not sent: they were for another computer, and you chose Start fresh`
+      : 'Sent, as you chose: they were for another computer']);
+  }
   const modeLabels = { manual: 'Manual', 'accept-edits': 'Accept edits', plan: 'Plan', auto: 'Auto', bypass: 'Bypass permissions' };
   const effortLabels = { low: 'Low', medium: 'Medium', high: 'High' };
   const agent = req.agent;

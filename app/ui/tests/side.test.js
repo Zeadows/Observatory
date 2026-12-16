@@ -2,7 +2,7 @@
 // The side chat panel's DOM-free parts (chat/sidefmt.js), from LOCAL's public/js/side.js.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sawMainText, sideMeta, sideHistory, applySideEvent } from '../js/chat/sidefmt.js';
+import { sawMainText, sideMeta, sideHistory, applySideEvent, sideHistoryAsk } from '../js/chat/sidefmt.js';
 
 test('the note says how much of the main chat a side reply saw (LOCAL\'s words)', () => {
   assert.equal(sawMainText(null), null);
@@ -50,4 +50,29 @@ test('stream events fill the reply; done ends it with the core\'s message', () =
   assert.equal(reply.content, 'Hello.');
   assert.equal(reply.live, false);
   assert.equal(applySideEvent(reply, null), false);
+});
+
+test('Side Chat says when main-chat messages for another computer were left out (review step 1)', () => {
+  // No choice yet: everything before the switch is out, and the note says why.
+  assert.equal(sawMainText({ included: 0, total: 2, leftOut: 2, choose: '0123456789abcdef' }),
+    'left out 2 earlier messages for another computer');
+  assert.equal(sawMainText({ included: 2, total: 4, leftOut: 2, choose: null }),
+    'saw main chat (last 2 of 4 messages) · left out 2 earlier messages from before you started fresh');
+  assert.equal(sawMainText({ included: 1, total: 2, leftOut: 1, choose: 'x' }),
+    'saw main chat (last 1 of 2 messages) · left out 1 earlier message for another computer');
+  assert.equal(sawMainText({ included: 2, total: 2, leftOut: 0, choose: null }), 'saw main chat (2 messages)');
+
+  const reply = {
+    destination: 'http://192.168.1.20:11434', mainChatId: 'chat1', sideModel: 'remote:x',
+    sawMainChat: { included: 0, total: 2, leftOut: 2, choose: '0123456789abcdef' },
+  };
+  assert.deepEqual(sideHistoryAsk(reply), {
+    chatId: 'chat1', model: 'remote:x',
+    ask: { through: '0123456789abcdef', origin: 'http://192.168.1.20:11434', host: '192.168.1.20:11434' },
+  });
+  // Nothing to choose: a fresh start, Side Chat without the main chat, or no model.
+  assert.equal(sideHistoryAsk({ ...reply, sawMainChat: { ...reply.sawMainChat, choose: null } }), null);
+  assert.equal(sideHistoryAsk({ ...reply, mainChatId: null }), null);
+  assert.equal(sideHistoryAsk({ ...reply, sideModel: undefined }), null);
+  assert.equal(sideHistoryAsk(null), null);
 });

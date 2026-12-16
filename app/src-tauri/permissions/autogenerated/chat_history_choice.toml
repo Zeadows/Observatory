@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-history-choice"
+description = "Enables the chat_history_choice command without any pre-configured scope."
+commands.allow = ["chat_history_choice"]
+
+[[permission]]
+identifier = "deny-chat-history-choice"
+description = "Denies the chat_history_choice command without any pre-configured scope."
+commands.deny = ["chat_history_choice"]

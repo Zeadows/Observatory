@@ -239,6 +239,7 @@ impl ChatService {
                     .destination()
                     .remote
                     .then(|| run.setup.destination().origin.clone()),
+                ..ask::AskScope::default()
             };
             let still_allowed = || {
                 let mut fresh =

@@ -921,6 +921,83 @@ fn a_remote_change_ends_project_trust_until_trusted_again() {
     ));
 }
 
+/// Review step 2/4: a change from another computer also removes the saved command approvals
+/// that could run the changed code, so the next local run asks. Approvals for other projects
+/// stay, and so does an entry this version cannot read.
+#[test]
+fn a_remote_change_removes_command_approvals_that_could_run_the_changed_code() {
+    use crate::permissions::mode::{
+        Mode, RemoteChange, changed_remotely, clear_approval_change,
+        forget_trust_after_remote_change, remote_change,
+    };
+    let dir = temp();
+    let other = temp();
+    let mut plan = plan(&dir, &fixture("output_fixture"));
+    plan.args = vec!["test".into()];
+    let rule = |project: &Temp| Rule {
+        project: project.0.to_str().unwrap().into(),
+        executable: plan.executable.to_str().unwrap().into(),
+        arg_prefix: vec!["test".into()],
+    };
+    let unreadable = json!({"project": 7});
+    let mut settings = Settings::default();
+    settings.set(
+        RULES,
+        JsonValue::from(json!([rule(&dir), rule(&other), unreadable])),
+    );
+    let verdict = crate::permissions::engine::Verdict {
+        decision: Decision::Ask,
+        rule: "askCommand",
+        reason: String::new(),
+        capability: Some(Capability::Execute),
+        profile: ProfileId::Coding,
+        scope: vec![dir.0.to_str().unwrap().to_owned()],
+    };
+    let manual = |s: &Settings| command_verdict(verdict.clone(), &plan, s, Mode::Manual);
+    assert_eq!(manual(&settings).rule, "commandAllowList");
+
+    // The changed folder is inside the project: its approval goes, the other one stays.
+    let changed = dir.0.join("src");
+    std::fs::create_dir_all(&changed).unwrap();
+    assert!(forget_trust_after_remote_change(
+        &mut settings,
+        &[changed.to_str().unwrap().to_owned()]
+    ));
+    let asked = manual(&settings);
+    assert_eq!(asked.decision, Decision::Ask);
+    assert_ne!(asked.rule, "commandAllowList");
+    assert_eq!(rules(&settings), [rule(&other)]);
+    assert_eq!(
+        settings.get(RULES).unwrap().as_array().unwrap().len(),
+        2,
+        "the unreadable entry is kept"
+    );
+    // It was never trusted: the next ask says "since you allowed it", not "trusted".
+    assert!(!changed_remotely(&settings, &plan.place.root));
+    assert_eq!(
+        remote_change(&settings, &plan.place.root),
+        Some(RemoteChange::Allowed)
+    );
+    let mut allowed_again = settings.clone();
+    clear_approval_change(&mut allowed_again, &plan.place.root);
+    assert_eq!(remote_change(&allowed_again, &plan.place.root), None);
+    // Nothing left that the change could reach: nothing more changes.
+    assert!(!forget_trust_after_remote_change(
+        &mut settings,
+        &[changed.to_str().unwrap().to_owned()]
+    ));
+
+    // A program inside the changed folder loses its approval even for another project.
+    let mut inside = rule(&other);
+    inside.executable = dir.0.join("tool.exe").to_str().unwrap().into();
+    settings.set(RULES, JsonValue::from(json!([inside])));
+    assert!(forget_trust_after_remote_change(
+        &mut settings,
+        &[dir.0.to_str().unwrap().to_owned()]
+    ));
+    assert!(rules(&settings).is_empty());
+}
+
 /// H5: the fast-check arms of the project trust table. Each runner is trusted separately, so
 /// trusting the JavaScript syntax check never trusts running the repo's tests with
 /// `node --test`, nor the other way round.

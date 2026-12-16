@@ -20,7 +20,9 @@
 //! messages it stood for, so the body is rebuilt exactly as sent even after the summary was
 //! removed (undo); the covered messages are listed as "not sent".
 
-use crate::chat::request_record::{describe_messages, fingerprint_with, mark_summarised, spans_of};
+use crate::chat::request_record::{
+    describe_messages, fingerprint_with, mark_summarised, mark_withheld, spans_of,
+};
 use crate::chat::service::{en_gb, js_len};
 use crate::dev::tools::js_slice;
 use crate::skills::session::{Slash, strip_slash};
@@ -124,7 +126,10 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
                 .to_owned(),
         );
     }
-    let history: Vec<HistoryMessage> = expand_history(uploads, &model_copy, vision.unwrap_or(true));
+    let mut history: Vec<HistoryMessage> =
+        expand_history(uploads, &model_copy, vision.unwrap_or(true));
+    // Review step 1: messages left out for another computer stay left out here.
+    mark_withheld(&mut history, &record);
     let names: Vec<Vec<String>> = model_copy
         .messages()
         .iter()

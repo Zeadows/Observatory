@@ -236,7 +236,8 @@ pub fn verify(report: &PageReport, canary: &Canary, problems: &mut Vec<String>) 
     }
 }
 
-/// The other fake server must only see the main chat after the user shares it there.
+/// The other fake server must only see the main chat after the user shares it there and
+/// chooses to include the main chat's history for that computer.
 pub fn verify_side_remote(remote: &super::fake_ollama::FakeOllama, problems: &mut Vec<String>) {
     let requests = remote.requests.lock().unwrap();
     let mut chats = requests.iter().filter(|(path, _)| path == "/api/chat");
@@ -254,10 +255,17 @@ pub fn verify_side_remote(remote: &super::fake_ollama::FakeOllama, problems: &mu
         problems
             .push("the first remote side request did not keep local history private".to_owned());
     }
+    // Sharing on, no history choice for this computer yet: the main chat stays out.
+    if !chats.next().is_some_and(|(_, body)| {
+        !has(body, divider) && has(body, "Side question after sharing again")
+    }) {
+        problems
+            .push("the main chat reached the other computer before its history choice".to_owned());
+    }
     if !chats.next().is_some_and(|(_, body)| {
         has(body, divider)
             && has(body, "First side question for the other computer")
-            && has(body, "Side question after sharing again")
+            && has(body, "Side question after choosing to include")
     }) || chats.next().is_some()
     {
         problems

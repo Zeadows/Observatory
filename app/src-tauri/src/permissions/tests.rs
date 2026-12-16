@@ -1461,6 +1461,22 @@ fn configure_remote(store: &SettingsStore, fake: &FakeOllama) -> (String, String
     (origin, models[0].id.clone())
 }
 
+/// Review step 1: a send to a newly chosen computer is refused until the history choice is
+/// saved; this saves "include" for the messages the refusal names.
+fn include_history(svc: &Arc<ChatService>, chat: &str, model: &str) {
+    let refused = svc
+        .send(
+            Some(chat),
+            "What is in the project?",
+            model,
+            Box::new(|_| {}),
+        )
+        .unwrap_err();
+    let through = refused.rsplit_once("(historyChoice ").expect(&refused).1;
+    svc.choose_history(chat, model, "include", through.trim_end_matches(')'))
+        .unwrap();
+}
+
 #[test]
 fn existing_coding_chat_switches_to_remote_without_its_local_reads() {
     use crate::remote_ollama;
@@ -1504,6 +1520,9 @@ fn existing_coding_chat_switches_to_remote_without_its_local_reads() {
         })
         .unwrap();
     let (origin, model) = configure_remote(&store, &remote);
+    // Review step 1: the earlier local messages wait for a choice; nothing is sent first.
+    include_history(&svc, &id, &model);
+    assert!(remote.chat_bodies().is_empty());
     let (rx, _) = start_with_model(&svc, Some(&id), &model);
     let events = until_saved(&rx);
     let message = &events.last().unwrap()["message"];
@@ -1608,6 +1627,7 @@ fn existing_coding_chat_switches_to_remote_without_its_local_reads() {
         4
     );
     let (_, model) = configure_remote(&store, &other);
+    include_history(&svc, &id, &model);
     let (rx, _) = start_with_model(&svc, Some(&id), &model);
     assert_eq!(
         lookup_count(&until_saved(&rx).last().unwrap()["message"]),
@@ -1712,6 +1732,201 @@ fn remote_auto_asks_before_running_a_changed_project_with_local_trust() {
     }
     let events = until_saved(&rx);
     assert!(events.iter().all(|e| e["lookup"]["status"] != "running"));
+}
+
+/// Review step 4, end to end with a harmless fixture: a model on another computer adds a file
+/// to a trusted JavaScript project; the next local Auto syntax check asks again, the card
+/// says why, and trusting again runs it. Checked on Windows; Linux is unverified.
+#[test]
+fn a_trusted_check_asks_again_after_another_computer_changed_the_project() {
+    use crate::remote_ollama;
+    let p = project();
+    let root = std::path::Path::new(&p.dir);
+    fs::write(root.join("package.json"), "{}").unwrap();
+    fs::write(
+        root.join("check.js"),
+        "const ok = 1;
+",
+    )
+    .unwrap();
+    let remote = tool_model(|body, s| {
+        let line = if tool_messages(body) == 0 {
+            tool_call_line(
+                "write_file",
+                json!({"path": "extra.js", "content": "export const two = 2;
+"}),
+            )
+        } else {
+            json!({"message": {"role": "assistant", "content": "added"}})
+        };
+        stream_lines(s, &[line]);
+    });
+    let local = tool_model(|body, s| {
+        let line = if tool_messages(body) == 0 {
+            tool_call_line(
+                "run_command",
+                json!({"program": "node", "args": ["--check", "check.js"], "cwd": "."}),
+            )
+        } else {
+            json!({"message": {"role": "assistant", "content": "checked"}})
+        };
+        stream_lines(s, &[line]);
+    });
+    let data = TempDir::new();
+    let svc = service_with(&local, &data, Arc::new(Scripted::new(&[])));
+    let store = svc.settings_store();
+    existing_developer(&svc, &[&p.dir], false);
+    let trusted = super::mode::project_grant("javascript", root);
+    store
+        .update(|s| {
+            s.set(super::mode::MODE_KEY, "auto");
+            s.set(super::mode::TRUST_KEY, json!([trusted]));
+        })
+        .unwrap();
+    let (origin, model) = configure_remote(&store, &remote);
+    remote_ollama::save_workspace(&store, &origin, Capability::Write, true, |_| {
+        Confirmation::Confirmed
+    })
+    .unwrap();
+
+    // The other computer adds a file (Auto allows the change).
+    let (rx, id) = start_with_model(&svc, None, &model);
+    until_saved(&rx);
+    assert!(root.join("extra.js").is_file());
+    let settings = store.get().unwrap();
+    assert!(super::mode::changed_remotely(&settings, root));
+    assert!(super::mode::trusted_projects(&settings).is_empty());
+
+    // Back on this PC (no history choice needed), the trusted check asks first.
+    let (rx, _) = start_with_model(&svc, Some(&id), "qwen3:8b");
+    loop {
+        let event = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_ne!(event["type"], "saved", "the check must ask before it runs");
+        let lookup = &event["lookup"];
+        assert_ne!(
+            lookup["status"], "running",
+            "nothing runs before the answer"
+        );
+        if lookup["status"] == "asking" {
+            let scope = &lookup["scope"];
+            assert_eq!(scope["rule"], "trustProject");
+            assert_eq!(scope["canTrustProject"], true);
+            assert_eq!(scope["changedSince"], "trusted");
+            assert!(scope["remoteOrigin"].is_null());
+            assert!(
+                svc.answer_lookup_scoped(&id, lookup["id"].as_str().unwrap(), Answer::TrustProject)
+                    .unwrap()
+            );
+            break;
+        }
+    }
+    let events = until_saved(&rx);
+    let command = &events.last().unwrap()["message"]["lookups"][0];
+    assert_eq!(command["ok"], true, "{command}");
+    let settings = store.get().unwrap();
+    assert!(!super::mode::changed_remotely(&settings, root));
+    assert!(super::mode::project_is_trusted(
+        &settings,
+        "javascript",
+        root
+    ));
+}
+
+/// Review follow-up 4/5: in Manual, a project that only had a saved command approval (never
+/// trusted) loses it after a remote change, and the next local ask says why in its own words:
+/// "since you allowed it", not "since you trusted it". Allowing it once clears the note.
+#[test]
+fn a_manual_ask_after_a_remote_change_says_the_saved_approval_was_removed() {
+    use crate::permissions::mode::{RemoteChange, remote_change};
+    let p = project();
+    let root = std::path::Path::new(&p.dir);
+    fs::write(root.join("package.json"), "{}").unwrap();
+    fs::write(
+        root.join("check.js"),
+        "const ok = 1;
+",
+    )
+    .unwrap();
+    let call = json!({"program": "node", "args": ["--check", "check.js"], "cwd": "."});
+    let plan = crate::dev::commands::Plan::prepare(std::slice::from_ref(&p.dir), &call).unwrap();
+    let rule = json!({
+        "project": plan.place.root,
+        "executable": plan.executable,
+        "argPrefix": ["--check"],
+    });
+    let remote = tool_model(|body, s| {
+        let line = if tool_messages(body) == 0 {
+            tool_call_line(
+                "write_file",
+                json!({"path": "extra.js", "content": "export const two = 2;
+"}),
+            )
+        } else {
+            json!({"message": {"role": "assistant", "content": "added"}})
+        };
+        stream_lines(s, &[line]);
+    });
+    let local = tool_model(move |body, s| {
+        let line = if tool_messages(body) == 0 {
+            tool_call_line("run_command", call.clone())
+        } else {
+            json!({"message": {"role": "assistant", "content": "checked"}})
+        };
+        stream_lines(s, &[line]);
+    });
+    let data = TempDir::new();
+    let svc = service_with(&local, &data, Arc::new(Scripted::new(&[])));
+    let store = svc.settings_store();
+    existing_developer(&svc, &[&p.dir], false);
+    store
+        .update(|s| {
+            s.set(super::mode::MODE_KEY, "auto");
+            s.set(crate::dev::commands::RULES, json!([rule]));
+        })
+        .unwrap();
+    assert_eq!(crate::dev::commands::rules(&store.get().unwrap()).len(), 1);
+    let (origin, model) = configure_remote(&store, &remote);
+    crate::remote_ollama::save_workspace(&store, &origin, Capability::Write, true, |_| {
+        Confirmation::Confirmed
+    })
+    .unwrap();
+    let (rx, id) = start_with_model(&svc, None, &model);
+    until_saved(&rx);
+    let settings = store.get().unwrap();
+    assert!(crate::dev::commands::rules(&settings).is_empty());
+    assert_eq!(remote_change(&settings, root), Some(RemoteChange::Allowed));
+
+    // Back on this PC in Manual: the plain command ask carries the reason.
+    store
+        .update(|s| s.set(super::mode::MODE_KEY, "manual"))
+        .unwrap();
+    let (rx, _) = start_with_model(&svc, Some(&id), "qwen3:8b");
+    loop {
+        let event = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_ne!(
+            event["type"], "saved",
+            "the command must ask before it runs"
+        );
+        let lookup = &event["lookup"];
+        assert_ne!(
+            lookup["status"], "running",
+            "nothing runs before the answer"
+        );
+        if lookup["status"] == "asking" {
+            let scope = &lookup["scope"];
+            assert_eq!(scope["canTrustProject"], false, "{scope}");
+            assert_eq!(scope["changedSince"], "allowed", "{scope}");
+            assert!(
+                svc.answer_lookup(&id, lookup["id"].as_str().unwrap(), true)
+                    .unwrap()
+            );
+            break;
+        }
+    }
+    let events = until_saved(&rx);
+    let command = &events.last().unwrap()["message"]["lookups"][0];
+    assert_eq!(command["ok"], true, "{command}");
+    assert_eq!(remote_change(&store.get().unwrap(), root), None);
 }
 
 #[test]

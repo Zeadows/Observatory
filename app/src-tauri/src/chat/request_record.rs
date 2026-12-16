@@ -178,6 +178,25 @@ pub fn tool_names(tools: &[Value]) -> Vec<String> {
 fn is_skipped(m: &Message, h: &HistoryMessage) -> bool {
     (m.role() != "user" && m.role() != "assistant")
         || (m.role() == "assistant" && h.content.is_empty())
+        || is_withheld(h)
+}
+
+/// Review step 1: left out because it was written for another machine.
+fn is_withheld(h: &HistoryMessage) -> bool {
+    h.role == crate::chat::service::switch::WITHHELD
+}
+
+/// Marks the first `count` messages of a rebuilt history as left out, as the reply did.
+pub fn mark_withheld(history: &mut [HistoryMessage], record: &Value) {
+    let count = record
+        .pointer("/historyChoice/withheld")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    for h in history.iter_mut().take(count) {
+        h.role = crate::chat::service::switch::WITHHELD.to_owned();
+        h.content.clear();
+        h.images.clear();
+    }
 }
 
 /// A fingerprint of exactly what was sent for `messages` (zipped with their expanded copies
@@ -275,6 +294,15 @@ pub fn describe_messages(
             o.insert("role".into(), Value::from(m.role()));
             if m.role() != "user" && m.role() != "assistant" {
                 o.insert("skipped".into(), Value::from("not a chat message"));
+                return Value::Object(o);
+            }
+            if is_withheld(h) {
+                o.insert(
+                    "skipped".into(),
+                    Value::from(
+                        "it was for another computer, and you chose to start fresh on this one",
+                    ),
+                );
                 return Value::Object(o);
             }
             if is_skipped(m, h) {
@@ -453,6 +481,9 @@ pub struct RequestRecord {
     /// H3: capped command output and the command details shown on the reply.
     pub commands: Vec<Value>,
     pub agent: Option<Value>,
+    /// Review step 1: your choice for earlier messages written for another machine
+    /// (`{choice, through, origin, withheld}`), when it applied to this request.
+    pub history_choice: Option<Value>,
 }
 
 impl RequestRecord {
@@ -470,6 +501,9 @@ impl RequestRecord {
         if let Some(destination) = &self.destination {
             v["destination"] = json!(destination);
             v["requestAttempted"] = json!(self.attempted);
+        }
+        if let Some(choice) = &self.history_choice {
+            v["historyChoice"] = choice.clone();
         }
         if let Some(compaction) = &self.compaction {
             v["compaction"] = compaction.clone();
@@ -703,6 +737,7 @@ pub fn bounded(mut v: Value) -> Value {
             "possibleTruncation",
             "destination",
             "requestAttempted",
+            "historyChoice",
             "gpuEnergy",
             "commands",
             "agent",

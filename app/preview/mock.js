@@ -1548,6 +1548,8 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         if (problem) return reject(problem);
         return chatReply(c);
       }
+      // Review step 1: the preview's chats never move between computers; the choice is accepted.
+      case 'chat_history_choice': return { choice: a.choice, origin: settings.remoteOllama?.address ?? null };
       case 'chat_send': case 'chat_edit': case 'chat_regenerate': {
         if (has('reject')) return reject('No such model: qwen3:8b. Pick another model or install it with "ollama pull qwen3:8b".');
         let c = a.chatId ? store.get(a.chatId) : null;

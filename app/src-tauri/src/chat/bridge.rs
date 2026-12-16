@@ -284,6 +284,22 @@ pub async fn chat_regenerate(
     .await
 }
 
+/// Review step 1: your choice for a chat's earlier messages when its model is on another
+/// computer: `include` sends them, `fresh` leaves out everything up to `through`.
+#[tauri::command]
+pub async fn chat_history_choice(
+    state: State<'_, ChatState>,
+    chat_id: String,
+    model: String,
+    choice: String,
+    through: String,
+) -> Result<Value, String> {
+    off_main(state.service(), "chat_history_choice", TASK, move |s| {
+        s.choose_history(&chat_id, &model, &choice, &through)
+    })
+    .await
+}
+
 /// S6a: shows another version of a message; answers as `chat_get` does.
 #[tauri::command]
 pub async fn chat_version_switch(
