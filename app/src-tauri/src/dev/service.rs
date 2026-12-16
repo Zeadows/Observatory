@@ -16,7 +16,7 @@ use crate::dev::tools::name_order;
 use crate::settings::service::{body_object, only_keys, text};
 use crate::uploads::service::{PdfText, read_attachment, too_big};
 use observatory_chats::{
-    Format, JsonValue, MAX_UPLOAD_BYTES, Settings, SettingsStore, UploadStore, detect_format,
+    Format, JsonValue, MAX_UPLOAD_BYTES, SettingsStore, UploadStore, detect_format,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};

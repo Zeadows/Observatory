@@ -5,10 +5,12 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
-- In Coding, I can approve workspace reads, edits and commands separately for each Ollama
-  address in Settings › Model. Resetting the connection forgets its address and workspace
-  approvals. Remote Auto asks before running project code, and removing a saved ask or deny
-  rule needs a native confirmation.
+- A model on another computer no longer inherits this PC’s Coding permissions. Each Ollama
+  address starts with no workspace access, and I approve reading files, changing files and
+  running commands for it separately in Settings › Model. Turning the connection off forgets
+  its approval and workspace access. With another computer, Auto asks before each project
+  check and Bypass works like Manual. Removing a saved ask or deny rule now needs a native
+  confirmation.
 - I use each model’s attention layers and the memory available on this PC to estimate context
   sizes. When you apply a size, I check it by loading the model in local Ollama when available
   and try a smaller size if a model expected to fit on the graphics card uses system memory.

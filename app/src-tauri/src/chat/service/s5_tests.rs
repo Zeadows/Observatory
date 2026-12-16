@@ -694,6 +694,7 @@ fn developer_token_audit_by_effort() {
     let (mut setup, _) = svc.resolve_model("qwen3:8b").unwrap();
     setup.developer = true;
     setup.edits = true;
+    setup.commands = true;
     setup.folders = vec!["workspace".into()];
     for effort in Effort::ALL {
         setup.agent = effort.bundle(&setup.settings, &setup.details.name, &setup.tools);

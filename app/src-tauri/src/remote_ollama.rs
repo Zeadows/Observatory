@@ -198,7 +198,6 @@ pub fn is_remote(id: &str) -> bool {
 pub struct Config {
     address: Address,
     only: bool,
-    approval_required: bool,
 }
 
 impl Config {
@@ -208,8 +207,6 @@ impl Config {
         Some(Self {
             address,
             only: raw.get("only").and_then(JsonValue::as_bool) == Some(true),
-            approval_required: raw.get("approvalRequired").and_then(JsonValue::as_bool)
-                == Some(true),
         })
     }
 
@@ -223,8 +220,10 @@ impl Config {
         !self.only
     }
 
+    /// Whether chats may go to this address. Home-network addresses need no network
+    /// confirmation. Workspace access is separate (`workspace_status`) and always starts off.
     pub fn approved(&self, store: &SettingsStore) -> bool {
-        Approval::read(store, self.address.origin()).is_some()
+        self.address.private || Approval::read(store, self.address.origin()).is_some()
     }
 
     pub fn workspace_status(&self, store: &SettingsStore, settings: &Settings) -> Value {
@@ -244,7 +243,7 @@ impl Config {
 
     fn destination(&self, store: &SettingsStore) -> Result<Destination, String> {
         let approval = Approval::read(store, self.address.origin());
-        if (self.approval_required || !self.address.private) && approval.is_none() {
+        if !self.address.private && approval.is_none() {
             return Err("Confirm this Ollama address in Settings before using it.".into());
         }
         let mut destination = Destination::remote(
@@ -258,12 +257,17 @@ impl Config {
 
 /// A restored settings file can turn off or replace the connection. Discard the old approval
 /// before services start, after restore has settled on the settings that will be used.
+/// An unreadable settings file is reported elsewhere and leaves the approval alone.
 pub fn forget_disconnected(store: &SettingsStore) -> Result<(), String> {
-    if !store.file_state().map_err(|err| err.to_string())?.is_fine() {
+    if !store.file_state().is_ok_and(|state| state.is_fine()) {
         return Ok(());
     }
-    let settings = store.get().map_err(|err| err.to_string())?;
-    if !Config::read(&settings).is_some_and(|config| config.approved(store)) {
+    let Ok(settings) = store.get() else {
+        return Ok(());
+    };
+    let current = Config::read(&settings)
+        .is_some_and(|config| Approval::read(store, config.address.origin()).is_some());
+    if !current {
         Approval::forget(store)?;
     }
     Ok(())
@@ -299,6 +303,16 @@ struct Approval {
 }
 
 impl Approval {
+    /// A fresh record: no workspace grants and a new connection id.
+    fn new(address: &Address, peer_ip: Option<IpAddr>) -> Self {
+        Self {
+            origin: address.origin().into(),
+            peer_ip,
+            connection_id: Some(observatory_chats::new_message_id()),
+            workspace: WorkspaceAccess::default(),
+        }
+    }
+
     fn file(store: &SettingsStore) -> PathBuf {
         store.file().with_file_name("remote-ollama-approval.json")
     }
@@ -355,9 +369,16 @@ pub fn save(
     let address = Address::parse(input)?;
     let before = store.get().map_err(|err| err.to_string())?;
     let already_confirmed = Config::read(&before).is_some_and(|config| {
-        config.address.origin() == address.origin() && config.approved(store)
+        config.address.origin() == address.origin()
+            && Approval::read(store, address.origin()).is_some()
     });
-    let approval = if !already_confirmed {
+    let approval = if already_confirmed {
+        None
+    } else if address.private {
+        // A home-network address needs no network confirmation, but still gets its own
+        // record so its workspace grants start empty and Reset forgets them.
+        Some(Approval::new(&address, None))
+    } else {
         let message = format!(
             "Computer:\n{}\n\nThis computer will receive chats and attachments sent to its models. Workspace access is approved separately. Ollama has no login. HTTP sends data without encryption.",
             wrap_dialog_field(address.origin())
@@ -367,26 +388,19 @@ pub fn save(
             message,
             confirm_label: "Use this address".into(),
         }) {
-            Confirmation::Confirmed => Some(Approval {
-                origin: address.origin().into(),
-                peer_ip: (!address.private && address.http_hostname())
+            Confirmation::Confirmed => Some(Approval::new(
+                &address,
+                address
+                    .http_hostname()
                     .then(|| address.probe_peer())
                     .flatten(),
-                connection_id: Some(observatory_chats::new_message_id()),
-                workspace: WorkspaceAccess::default(),
-            }),
+            )),
             Confirmation::Declined => return Err("Ollama address was not changed.".into()),
             Confirmation::Unavailable(reason) => return Err(reason),
         }
-    } else {
-        None
     };
     let previous = before.get(KEY).cloned().unwrap_or(JsonValue::Null);
-    let mut value = json!({ "address": address.origin(), "only": only });
-    if address.private {
-        // Private addresses saved by older versions did not need a network approval.
-        value["approvalRequired"] = json!(true);
-    }
+    let value = json!({ "address": address.origin(), "only": only });
     let settings = store
         .update(|settings| settings.set(KEY, value))
         .map_err(|err| err.to_string())?;
@@ -421,8 +435,18 @@ pub fn save_workspace(
         Ok(settings)
     };
     let settings = current()?;
-    let mut approval = Approval::read(store, origin)
-        .ok_or("Confirm this Ollama address before changing its workspace access.")?;
+    let mut approval = match Approval::read(store, origin) {
+        Some(approval) => approval,
+        // A home-network address saved by an older version has no record yet.
+        None => match Config::read(&settings) {
+            Some(config) if config.address.private => Approval::new(&config.address, None),
+            _ => {
+                return Err(
+                    "Confirm this Ollama address before changing its workspace access.".into(),
+                );
+            }
+        },
+    };
     if allow {
         let folders = workspace(&settings);
         if folders.is_empty() {
@@ -514,8 +538,9 @@ impl Destination {
         &self.client
     }
 
-    /// None means the connection was removed or replaced. Legacy private connections can
-    /// still chat, but never have workspace grants until the address is confirmed.
+    /// None means the connection was removed or replaced, or its grants changed since this
+    /// destination was chosen. A home-network address saved by an older version has no
+    /// record and so no workspace grants.
     pub fn workspace_access(
         &self,
         store: &SettingsStore,
@@ -527,10 +552,7 @@ impl Destination {
         }
         match Approval::read(store, &self.origin) {
             Some(a) if a.connection_id == self.connection_id => Some(a.workspace),
-            None if config.address.private
-                && !config.approval_required
-                && self.connection_id.is_none() =>
-            {
+            None if config.address.private && self.connection_id.is_none() => {
                 Some(WorkspaceAccess::default())
             }
             _ => None,
@@ -935,6 +957,19 @@ mod tests {
         );
     }
 
+    fn workspace_granted(
+        store: &SettingsStore,
+        id: &str,
+        local: &OllamaClient,
+        folder: &str,
+    ) -> bool {
+        let settings = store.get().unwrap();
+        Destination::from_id(store, &settings, local, id)
+            .unwrap()
+            .workspace_access(store, &settings)
+            .is_some_and(|access| access.includes(Capability::Read, folder))
+    }
+
     #[test]
     fn off_forgets_network_and_workspace_approval_even_if_settings_are_restored() {
         let area = TempDir::new();
@@ -971,7 +1006,16 @@ mod tests {
             assert!(!Approval::file(&store).exists());
             assert!(Config::read(&store.get().unwrap()).is_none());
             assert!(destination.workspace_access(&store, &backed_up).is_none());
-            assert!(super::save(&store, &value, |_| Confirmation::Declined).is_err());
+            if address.private {
+                // A home-network address needs no network confirmation, but it comes back
+                // with a fresh record and no workspace grants.
+                super::save(&store, &value, |_| panic!("private address prompted")).unwrap();
+                assert!(!workspace_granted(&store, &id, &local, &canonical[0]));
+                super::save(&store, &Value::Null, |_| unreachable!()).unwrap();
+            } else {
+                // Re-entering the same public address asks again.
+                assert!(super::save(&store, &value, |_| Confirmation::Declined).is_err());
+            }
 
             // This is the permissions portion of settings restored from the old backup.
             // Neither its remote address nor its local grants restores the machine approval.
@@ -979,7 +1023,12 @@ mod tests {
             let restored = store
                 .update(|s| crate::permissions::restore::put_back(s, &kept))
                 .unwrap();
-            assert!(Destination::from_id(&store, &restored, &local, &id).is_err());
+            if address.private {
+                // Chats can go to a home-network address, but with no workspace grants.
+                assert!(!workspace_granted(&store, &id, &local, &canonical[0]));
+            } else {
+                assert!(Destination::from_id(&store, &restored, &local, &id).is_err());
+            }
             let reconnected = super::save(&store, &value, |_| Confirmation::Confirmed).unwrap();
             let new = Destination::from_id(&store, &reconnected, &local, &id).unwrap();
             assert!(

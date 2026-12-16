@@ -557,14 +557,19 @@ fn workspace_context_is_skipped_for_a_remote_destination() {
     let svc = chat_service(&local, &data);
     developer_mode(&svc, &p, 10);
     let origin = format!("http://{}", remote.addr);
-    svc.settings_store()
-        .update(|settings| {
-            settings.set(
-                crate::remote_ollama::KEY,
-                JsonValue::from(json!({"address": origin, "only": true})),
-            );
-        })
+    let confirmed = |_: &_| crate::permissions::confirm::Confirmation::Confirmed;
+    let store = svc.settings_store();
+    crate::remote_ollama::save(&store, &json!({"address": origin, "only": true}), confirmed)
         .unwrap();
+    // H2: the other computer gets workspace tools only after its own read approval.
+    crate::remote_ollama::save_workspace(
+        &store,
+        &origin,
+        crate::permissions::model::Capability::Read,
+        true,
+        confirmed,
+    )
+    .unwrap();
     let listed = svc.models();
     let model = listed.models[0].name.clone();
     let (tx, rx) = mpsc::channel();

@@ -829,6 +829,14 @@ fn restore_permission_differences_are_split_into_raises_and_lowers() {
         ]
     );
     assert_eq!(diff(&now, &now), super::restore::Diff::default());
+    // M4: restoring a backup without a saved deny removes a restriction, so it raises access.
+    let back = diff(&then, &now);
+    assert!(back.raises.contains(&format!(
+        "Saved permission removed: Never allow read_file in {DIR_A}"
+    )));
+    assert!(back.lowers.contains(&format!(
+        "Saved permission removed: Always allow read_file in {DIR_B}"
+    )));
     // Keeping: every permission key from `now`, the rest untouched.
     then.set("systemPrompt", "from the backup");
     put_back(&mut then, &keep(&now));
@@ -1632,7 +1640,8 @@ fn remote_auto_asks_before_running_a_changed_project_with_local_trust() {
         }
     });
     let data = TempDir::new();
-    let svc = service_with(&local, &data, Arc::new(Scripted::new(&[])));
+    // The one native answer is the Bypass switch below.
+    let svc = service_with(&local, &data, Arc::new(Scripted::new(&[true])));
     let store = svc.settings_store();
     existing_developer(&svc, &[&p.dir], false);
     store
@@ -1673,14 +1682,36 @@ fn remote_auto_asks_before_running_a_changed_project_with_local_trust() {
     }
     let events = until_saved(&rx);
     assert!(events.iter().all(|e| e["lookup"]["status"] != "running"));
-    let requests = remote.requests.lock().unwrap();
-    let body = &requests
-        .iter()
-        .find(|(path, _)| path == "/api/chat")
-        .unwrap()
-        .1;
-    assert_eq!(body["tools"].as_array().unwrap().len(), 1);
-    assert_eq!(body["tools"][0]["function"]["name"], "run_command");
+    {
+        let requests = remote.requests.lock().unwrap();
+        let body = &requests
+            .iter()
+            .find(|(path, _)| path == "/api/chat")
+            .unwrap()
+            .1;
+        assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(body["tools"][0]["function"]["name"], "run_command");
+    }
+
+    // Bypass in this chat still asks while the other computer is the recipient.
+    service::set_mode(&svc, Some(&id), "bypass", false).unwrap();
+    let (rx, _) = start_with_model(&svc, Some(&id), &model);
+    loop {
+        let event = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_ne!(event["type"], "saved", "remote Bypass must still ask");
+        let lookup = &event["lookup"];
+        if lookup["status"] == "asking" {
+            assert_eq!(lookup["scope"]["remoteOrigin"], origin);
+            assert_eq!(lookup["scope"]["canTrustProject"], false);
+            assert!(
+                svc.answer_lookup(&id, lookup["id"].as_str().unwrap(), false)
+                    .unwrap()
+            );
+            break;
+        }
+    }
+    let events = until_saved(&rx);
+    assert!(events.iter().all(|e| e["lookup"]["status"] != "running"));
 }
 
 #[test]
