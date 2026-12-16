@@ -87,6 +87,11 @@ jobs:
       - name: UI tests
         run: node --test "app/ui/tests/*.test.js"
 
+      # The benchmark's own unit tests (statistics, scoring, the harness checks) with Python's
+      # standard library runner. They use fake servers and temporary folders; no model runs.
+      - name: Bench unit tests (no models)
+        run: python -I -m unittest discover -s bench -t bench -p "test_*.py"
+
       - name: Release build of the app
         run: cargo build -p observatory-app --release --locked
 
