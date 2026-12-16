@@ -16,6 +16,8 @@ pub enum ErrorKind {
     Cloud,
     /// The client was given a non-loopback address.
     NotLoopback,
+    /// The caller's policy refused to send the request.
+    RequestRefused,
     /// The caller cancelled.
     Cancelled,
     /// The request does not fit the model's context (S5): Ollama refused it with HTTP 400

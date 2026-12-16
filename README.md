@@ -16,8 +16,10 @@ The app is built with Tauri 2: a Rust core and a plain JavaScript page with no b
 
 ## What it does today
 
-- **Chat** with local models. You can attach files (PDFs are read with pdf.js), use skills and
-  a read-only Developer mode that looks things up in folders you allow, and open a side chat.
+- **Chat** with local models or Ollama on another computer. You can attach files (PDFs are read
+  with pdf.js), use skills and open a side chat. Developer mode (Coding) can read and edit files
+  in folders you allow and run programs on this PC. Another Ollama address needs its own approval
+  to read files, change files or run commands. Undo covers checkpointed edits only.
   Previews of HTML replies are sandboxed. "What was sent" shows the exact request behind any
   reply. Chats can be pinned, searched (Ctrl+F, Ctrl+Shift+F) and exported as Markdown or JSON.
   They are stored as one JSON file each.

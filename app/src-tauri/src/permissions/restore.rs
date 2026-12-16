@@ -71,15 +71,6 @@ fn profile_name(mode: &str) -> &'static str {
     }
 }
 
-fn rule_text(r: &SavedRule) -> String {
-    let effect = match r.effect.id() {
-        "allow" => "Always allow",
-        "ask" => "Always ask before",
-        _ => "Never allow",
-    };
-    format!("{effect} {} in {}", r.tool, r.scope.text())
-}
-
 /// Every permission difference from `now` (the settings in use) to `then` (the backup's).
 pub fn diff(now: &Settings, then: &Settings) -> Diff {
     let mut d = Diff::default();
@@ -218,22 +209,22 @@ pub fn diff(now: &Settings, then: &Settings) -> Diff {
     let in_list = |list: &[SavedRule], r: &SavedRule| list.iter().any(|x| x.same_target(r));
     for r in &rb {
         if !in_list(&ra, r) {
-            let text = format!("Saved permission added: {}", rule_text(r));
-            if r.effect.id() == "allow" {
-                &mut d.raises
-            } else {
+            let text = format!("Saved permission added: {}", r.description());
+            if r.removal_raises_access() {
                 &mut d.lowers
+            } else {
+                &mut d.raises
             }
             .push(text);
         }
     }
     for r in &ra {
         if !in_list(&rb, r) {
-            let text = format!("Saved permission removed: {}", rule_text(r));
-            if r.effect.id() == "allow" {
-                &mut d.lowers
-            } else {
+            let text = format!("Saved permission removed: {}", r.description());
+            if r.removal_raises_access() {
                 &mut d.raises
+            } else {
+                &mut d.lowers
             }
             .push(text);
         }

@@ -27,7 +27,15 @@ pub struct FakeOllama {
 
 impl FakeOllama {
     pub fn start(handler: impl Fn(&Request, &mut TcpStream) + Send + Sync + 'static) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        Self::start_at("127.0.0.1:0", handler)
+    }
+
+    /// Listens on `bind` (a loopback address and port of the test's choosing).
+    pub fn start_at(
+        bind: &str,
+        handler: impl Fn(&Request, &mut TcpStream) + Send + Sync + 'static,
+    ) -> Self {
+        let listener = TcpListener::bind(bind).unwrap();
         let addr = listener.local_addr().unwrap();
         let requests: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
         let handler: Handler = Arc::new(handler);

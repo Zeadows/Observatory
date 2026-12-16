@@ -429,11 +429,11 @@ export function startSettings(settings, {
   library.append(openModels);
 
   const remote = card(modelPanel, 'Ollama on another computer',
-    'Optional. Observatory sends chats, attachments and tool results to the machine running the selected model. Coding chats also send the full paths of your workspace folders. Ollama has no login. Use a trusted home network. HTTP does not encrypt the connection.');
-  const remoteForm = el('form', 'set-card-form');
+    'The selected computer receives chats and attachments. Workspace access starts off and needs separate approval. Use a trusted network. HTTP does not encrypt the connection.');
+  const remoteForm = el('form', 'set-card-form remote-ollama-form');
   remote.append(remoteForm);
   const addressRow = row(remoteForm, 'Ollama address',
-    'Enter an HTTP or HTTPS server address and port. Link-local addresses, public addresses and hostnames other than localhost need your confirmation.');
+    'Enter an HTTP or HTTPS server address and port. You’ll confirm each new address.');
   addressRow.row.classList.add('set-row-wide');
   const address = el('input', 'set-select');
   address.type = 'url';
@@ -455,6 +455,24 @@ export function startSettings(settings, {
   const resetRemote = resetLine('Ollama on another computer', 'Off, this computer only', () => updateRemote(null));
   remoteBar.append(resetRemote.el, saveRemote);
   remoteForm.append(remoteBar);
+  const remoteAccess = el('div', 'remote-workspace');
+  remoteAccess.append(el('p', 'set-help', 'What this computer’s models may do in Coding chats. Each starts off and covers the Developer folders you have when you allow it. Here Bypass works like Manual, and Auto asks before project checks.'));
+  const accessControls = [
+    ['read', 'Read workspace files'], ['write', 'Change workspace files'], ['execute', 'Run commands on this PC'],
+  ].map(([cap, label]) => {
+    const item = row(remoteAccess, label);
+    const status = el('span', 'set-help');
+    const allow = button('Allow');
+    const revoke = button('Revoke');
+    allow.setAttribute('aria-label', `Allow ${label.toLowerCase()}`);
+    revoke.setAttribute('aria-label', `Revoke permission to ${label.toLowerCase()}`);
+    item.control.classList.add('set-buttons');
+    item.control.append(status, allow, revoke);
+    allow.addEventListener('click', () => updateRemote({ address: savedAddress, workspaceCapability: cap, allow: true }));
+    revoke.addEventListener('click', () => updateRemote({ address: savedAddress, workspaceCapability: cap, allow: false }));
+    return { cap, status, allow, revoke };
+  });
+  remote.append(remoteAccess);
   const remoteNote = note(remote);
   let addressSaving = false;
   let savedAddress;
@@ -474,6 +492,15 @@ export function startSettings(settings, {
     saveRemote.disabled = !s || addressSaving || !address.value.trim()
       || (config?.approved === true && address.value.trim() === savedAddress && sources.value === savedSources);
     setText(saveRemote, addressSaving ? 'Saving…' : config?.approved === false ? 'Confirm Ollama address' : 'Save Ollama address');
+    remoteAccess.hidden = !config?.approved;
+    for (const { cap, status, allow, revoke } of accessControls) {
+      const { allowed = 0, total = 0, hasGrant = false } = config?.workspace?.[cap] ?? {};
+      setText(status, total === 0 ? 'Add folders in Developer settings' : allowed === 0 ? 'Off' : `${allowed} of ${total} folders`);
+      allow.hidden = total > 0 && allowed === total;
+      allow.disabled = addressSaving || total === 0;
+      revoke.hidden = !hasGrant;
+      revoke.disabled = addressSaving;
+    }
   }
   async function updateRemote(value) {
     if (addressSaving) return;
@@ -484,8 +511,12 @@ export function startSettings(settings, {
       settings.adopt(await api.saveRemoteOllama(value));
       address.value = savedAddress;
       sources.value = savedSources;
-      showNote(remoteNote, value ? 'Address saved. Choose a model to select which computer receives the next chat.' : 'Other computer turned off.');
-      window.dispatchEvent(new Event('observatory:models-changed'));
+      if (value?.workspaceCapability) {
+        showNote(remoteNote, value.allow ? 'Workspace access updated.' : 'Workspace access revoked.');
+      } else {
+        showNote(remoteNote, value ? 'Address saved. Choose a model to select which computer receives the next chat.' : 'Other computer turned off. Address and workspace approvals cleared.');
+        window.dispatchEvent(new Event('observatory:models-changed'));
+      }
     } catch (err) {
       showNote(remoteNote, errorText(err), 'error');
     } finally {

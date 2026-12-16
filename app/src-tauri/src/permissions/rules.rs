@@ -32,6 +32,19 @@ pub struct SavedRule {
 }
 
 impl SavedRule {
+    pub fn removal_raises_access(&self) -> bool {
+        self.effect != Decision::Allow
+    }
+
+    pub fn description(&self) -> String {
+        let effect = match self.effect {
+            Decision::Allow => "Always allow",
+            Decision::Ask => "Always ask before",
+            Decision::Deny => "Never allow",
+        };
+        format!("{effect} {} in {}", self.tool, self.scope.text())
+    }
+
     /// Whether two rules are about the same thing (effect, capability, tool, scope).
     pub fn same_target(&self, other: &SavedRule) -> bool {
         self.effect == other.effect

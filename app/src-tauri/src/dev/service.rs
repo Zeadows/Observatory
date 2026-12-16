@@ -16,7 +16,7 @@ use crate::dev::tools::name_order;
 use crate::settings::service::{body_object, only_keys, text};
 use crate::uploads::service::{PdfText, read_attachment, too_big};
 use observatory_chats::{
-    Format, JsonValue, MAX_UPLOAD_BYTES, Settings, SettingsStore, UploadStore, detect_format,
+    Format, JsonValue, MAX_UPLOAD_BYTES, SettingsStore, UploadStore, detect_format,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -49,10 +49,6 @@ fn open_text(e: OpenFail, path: &Path) -> String {
     }
 }
 
-fn public(settings: &Settings) -> Value {
-    crate::settings::service::public_with_refused(settings)
-}
-
 fn folders_value(list: &[String]) -> JsonValue {
     JsonValue::Array(list.iter().map(|f| JsonValue::from(f.as_str())).collect())
 }
@@ -71,6 +67,8 @@ pub fn folder_add(settings: &SettingsStore, body: &Value) -> Result<Value, Strin
     only_keys(body, &["path"])?;
     let input = body.get("path").and_then(Value::as_str).unwrap_or_default();
     let folder = check_folder_to_allow(input)?;
+    // A folder removed earlier (for example by a restore) comes back with no remote grants.
+    crate::remote_ollama::prune_workspace(settings)?;
     let mut full = false;
     let saved = settings
         .update(|s| {
@@ -93,7 +91,9 @@ pub fn folder_add(settings: &SettingsStore, body: &Value) -> Result<Value, Strin
     if full {
         return Err(format!("Up to {MAX_FOLDERS} folders."));
     }
-    Ok(json!({ "settings": public(&saved), "added": folder }))
+    Ok(
+        json!({ "settings": crate::settings::service::public_for_store(settings, &saved), "added": folder }),
+    )
 }
 
 /// LOCAL's `POST /api/dev/folders/remove {path}`. Returns `{settings}`.
@@ -114,7 +114,8 @@ pub fn folder_remove(settings: &SettingsStore, body: &Value) -> Result<Value, St
             s.set("allowedFolders", folders_value(&list));
         })
         .map_err(store_error)?;
-    Ok(json!({ "settings": public(&saved) }))
+    crate::remote_ollama::prune_workspace(settings)?;
+    Ok(json!({ "settings": crate::settings::service::public_for_store(settings, &saved) }))
 }
 
 /// LOCAL's `GET /api/dev/browse?path=`. With no path: the allowed folders themselves.

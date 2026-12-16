@@ -135,12 +135,15 @@ async function sideSteps({ tauri, mode, waitFor, open }) {
         throw new Error('A model pick for this chat changed the Side Chat destination.');
       }
       await makeDefault();
-      await waitFor('the remote Side Chat destination', () => destination.textContent.includes(before.remoteOllama.address));
+      // The label names the computer; its tooltip has the full address.
+      const onRemote = () => destination.title === before.remoteOllama.address
+        && !destination.textContent.includes('this PC');
+      await waitFor('the remote Side Chat destination', onRemote);
 
       const openLocal = await waitFor('the saved local chat', () => $(`.chat-item[data-id="${originalChat}"] .chat-open`));
       openLocal.click();
       await waitFor('the local main chat to reopen', () => model.dataset.value === mode.model && !see.disabled);
-      if (see.checked || !destination.textContent.includes(before.remoteOllama.address)
+      if (see.checked || !onRemote()
           || !reply.isConnected) {
         throw new Error('Reopening the local chat changed the Side Chat destination, consent or visible history.');
       }

@@ -40,10 +40,20 @@ fn workspace(settings: &Settings) -> Vec<String> {
 pub fn state(svc: &ChatService, chat: Option<&str>) -> Result<Value, String> {
     check_chat(chat)?;
     let settings = svc.settings_store().get().map_err(store_error)?;
-    Ok(state_json(&svc.permissions(), chat, &settings))
+    Ok(state_json(
+        &svc.permissions(),
+        chat,
+        &settings,
+        &svc.settings_store(),
+    ))
 }
 
-pub fn state_json(engine: &PermissionEngine, chat: Option<&str>, settings: &Settings) -> Value {
+fn state_json(
+    engine: &PermissionEngine,
+    chat: Option<&str>,
+    settings: &Settings,
+    store: &SettingsStore,
+) -> Value {
     let (profile, source) = engine.profile_for(chat, settings);
     let approvals: Vec<Value> = chat
         .map(|id| engine.approvals_for(id))
@@ -84,7 +94,7 @@ pub fn state_json(engine: &PermissionEngine, chat: Option<&str>, settings: &Sett
             "available": engine.confirm_note().is_none(),
             "note": engine.confirm_note(),
         },
-        "settings": public_with_refused(settings),
+        "settings": crate::settings::service::public_for_store(store, settings),
     })
 }
 
@@ -211,28 +221,64 @@ pub fn set_edit_approval(
     state(svc, chat)
 }
 
-/// Removes one saved rule (a lowering: no dialog).
+/// Removes one saved rule. Removing an ask or deny needs native confirmation.
 pub fn remove_rule(svc: &ChatService, rule: &Value, chat: Option<&str>) -> Result<Value, String> {
     check_chat(chat)?;
     let rule = SavedRule::from_json(rule).ok_or_else(|| "That rule is not valid".to_owned())?;
-    let mut removed = 0;
-    svc.settings_store()
-        .update(|s| removed = rules::remove_rule(s, &rule))
-        .map_err(store_error)?;
-    if removed == 0 {
-        return Err("That saved permission was already gone.".to_owned());
-    }
+    change_rules(svc, Some(&rule))?;
     state(svc, chat)
 }
 
-/// Removes every saved rule (Reset all; a lowering).
+fn change_rules(svc: &ChatService, remove: Option<&SavedRule>) -> Result<(), String> {
+    let store = svc.settings_store();
+    let expected = rules::saved_rules(&store.get().map_err(store_error)?);
+    if remove.is_some_and(|r| !expected.iter().any(|entry| entry.same_target(r))) {
+        return Err("That saved permission was already gone.".into());
+    }
+    let restrictions: Vec<_> = expected
+        .iter()
+        .filter(|r| r.removal_raises_access() && remove.is_none_or(|entry| entry.same_target(r)))
+        .map(SavedRule::description)
+        .collect();
+    let apply = || {
+        let mut applied = false;
+        store
+            .update(|s| {
+                if rules::saved_rules(s) != expected {
+                    return;
+                }
+                match remove {
+                    Some(rule) => {
+                        rules::remove_rule(s, rule);
+                    }
+                    None => {
+                        rules::reset_rules(s);
+                    }
+                }
+                applied = true;
+            })
+            .map_err(store_error)?;
+        if !applied {
+            return Err("Saved permissions changed. Review them and try again.".into());
+        }
+        Ok(())
+    };
+    if restrictions.is_empty() {
+        apply()
+    } else {
+        svc.permissions().raise(
+            &RaiseAction::RemoveRestrictions {
+                rules: restrictions,
+            },
+            apply,
+        )
+    }
+}
+
+/// Removes every saved rule (Reset all), confirming any restrictions in the list.
 pub fn reset_rules(svc: &ChatService, chat: Option<&str>) -> Result<Value, String> {
     check_chat(chat)?;
-    svc.settings_store()
-        .update(|s| {
-            rules::reset_rules(s);
-        })
-        .map_err(store_error)?;
+    change_rules(svc, None)?;
     state(svc, chat)
 }
 

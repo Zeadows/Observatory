@@ -11,7 +11,7 @@
 //!   only (the webview has no dialog permission), with Cancel as the default button. Tests inject answers; the self-tests and
 //!   anything without a window use [`NoDialog`], which refuses every raise.
 //!
-//! Lowering a permission (a narrower profile, removing a folder or a saved rule, asking again)
+//! Lowering a permission (a narrower profile, removing a folder or an allow rule, asking again)
 //! never needs a dialog.
 
 use super::model::{Capability, EditApproval, ProfileId, Scope};
@@ -32,7 +32,9 @@ pub enum RaiseAction {
         workspace: Vec<String>,
     },
     /// Add a workspace folder (its checked real path).
-    AddFolder { folder: String },
+    AddFolder {
+        folder: String,
+    },
     /// Save an "always allow" rule for one tool in one scope.
     AlwaysAllow {
         capability: Capability,
@@ -41,10 +43,20 @@ pub enum RaiseAction {
     },
     /// Save one explicit executable and argument-prefix rule for a project.
     CommandRule(crate::dev::commands::Rule),
+    RemoteWorkspace {
+        origin: String,
+        capability: Capability,
+        folders: Vec<String>,
+    },
+    RemoveRestrictions {
+        rules: Vec<String>,
+    },
     /// Turn "Ask before each lookup" off.
     StopAsking,
     /// H2: ask less before the model changes files.
-    EditApproval { to: EditApproval },
+    EditApproval {
+        to: EditApproval,
+    },
     PermissionMode {
         chat: Option<String>,
         to: super::mode::Mode,
@@ -53,7 +65,9 @@ pub enum RaiseAction {
     AllowUnsignedOllama,
     /// Take permission settings from a backup being restored that are broader than the
     /// current ones (each change in plain words, from `permissions::restore`).
-    RestorePermissions { changes: Vec<String> },
+    RestorePermissions {
+        changes: Vec<String>,
+    },
 }
 
 /// What the native dialog says.
@@ -309,6 +323,18 @@ pub mod gtk_dialog {
 /// The longest text from a chat title or a path put in a dialog (in characters).
 pub const MAX_DIALOG_FIELD: usize = 260;
 
+/// Let native dialogs wrap even a hostname or a path with no spaces.
+pub fn wrap_dialog_field(value: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in value.chars().enumerate() {
+        if i != 0 && i.is_multiple_of(56) {
+            out.push('\u{200b}');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// A user-controlled value (chat title, path, tool name) made safe for a dialog line: control
 /// characters and line breaks become spaces, bidirectional overrides, isolates and marks
 /// (U+202A–U+202E, U+2066–U+2069, U+200E, U+200F, U+061C) and other invisible format
@@ -453,6 +479,53 @@ impl RaiseAction {
                     command_rule_text(serde_json::json!(rule.project))
                 ),
                 "Save command approval".into(),
+            ),
+            Self::RemoteWorkspace {
+                origin,
+                capability,
+                folders,
+            } => {
+                let (label, details) = match capability {
+                    Capability::Read => (
+                        "Read files",
+                        "The model can inspect these folders. File paths, names and contents from lookups are sent to this computer.",
+                    ),
+                    Capability::Write => (
+                        "Change files",
+                        "The model can create, edit, move or delete files in these folders on your PC. It receives paths and change results. The selected permission mode controls which edits ask first. Structured edits can be undone while the Undo copy is available. Your own tests and builds may later run what it changes, so trusted projects ask again after it changes them.",
+                    ),
+                    Capability::Execute => (
+                        "Run commands",
+                        "The model can request programs on your PC, starting in these folders. It receives command output, which can contain file contents. Programs can access other files and the network with your account's permissions. Undo cannot reverse command effects.",
+                    ),
+                    Capability::Network => unreachable!("network access is unavailable"),
+                };
+                let folders = folders
+                    .iter()
+                    .map(|f| wrap_dialog_field(&dialog_text(f)))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let http = if origin.starts_with("http://") {
+                    "\n\nHTTP cannot prove which machine answers on the network."
+                } else {
+                    ""
+                };
+                (
+                    format!("Let this computer {}?", label.to_ascii_lowercase()),
+                    format!(
+                        "Computer:\n{}\n\n{details}{http}\n\nWorkspace folders:\n{folders}",
+                        wrap_dialog_field(origin)
+                    ),
+                    label.to_owned(),
+                )
+            }
+            Self::RemoveRestrictions { rules } => (
+                "Remove saved restrictions?".into(),
+                format!(
+                    "Removing these rules can let models act without asking.\n\n{}",
+                    labelled("Rule", rules)
+                ),
+                "Remove restrictions".into(),
             ),
             Self::StopAsking => (
                 "Stop asking before each lookup?".to_owned(),

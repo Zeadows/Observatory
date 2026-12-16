@@ -123,6 +123,13 @@ call, in Rust, right before it runs:
 - raising anything needs a **native confirmation** shown by Rust, then a one-time token
 - nothing in a chat file, a model reply, a skill, tool output or an import can change a profile
   or rule
+- grants are bound to the model server that receives the turn (H2): chat approvals, saved
+  allow rules, command rules and project trust apply only to this PC's Ollama. Ollama on
+  another computer starts with no workspace access; Read, Write and Execute each need their
+  own native confirmation for that address, stored with its network approval in
+  `remote-ollama-approval.json` and forgotten when the connection is turned off. With another
+  computer, Bypass acts as Manual and Auto asks before every project check
+  ([`remote_ollama.rs`](../app/src-tauri/src/remote_ollama.rs))
 
 [`engine.rs`](../app/src-tauri/src/permissions/engine.rs) documents the evaluation order.
 Web search and MCP are designed, not built:

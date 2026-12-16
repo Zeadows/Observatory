@@ -855,6 +855,72 @@ fn h4_auto_test_trust_is_project_scoped_and_revocable() {
     ));
 }
 
+/// S2: a change made by a model on another computer ends trust in the projects around it,
+/// so the next local Auto run asks again and says why. Trusting again clears the note.
+#[test]
+fn a_remote_change_ends_project_trust_until_trusted_again() {
+    use crate::permissions::mode::{
+        Mode, TRUST_KEY, changed_remotely, clear_remote_change, forget_trust_after_remote_change,
+        project_grant,
+    };
+    let dir = temp();
+    let other = temp();
+    std::fs::write(dir.0.join("Cargo.toml"), "").unwrap();
+    std::fs::write(other.0.join("Cargo.toml"), "").unwrap();
+    let folders = [dir.0.to_str().unwrap().to_owned()];
+    let plan = Plan::prepare(
+        &folders,
+        &json!({"program": "cargo", "args": ["test", "--offline"], "cwd": "."}),
+    )
+    .unwrap();
+    let verdict = crate::permissions::engine::Verdict {
+        decision: Decision::Ask,
+        rule: "askCommand",
+        reason: String::new(),
+        capability: Some(Capability::Execute),
+        profile: ProfileId::Coding,
+        scope: folders.to_vec(),
+    };
+    let auto = |settings: &Settings| command_verdict(verdict.clone(), &plan, settings, Mode::Auto);
+    let mut settings = Settings::default();
+    let trust = json!([project_grant("cargo", &plan.place.root), other.0]);
+    settings.set(TRUST_KEY, JsonValue::from(trust));
+    assert_eq!(auto(&settings).decision, Decision::Allow);
+
+    assert!(forget_trust_after_remote_change(&mut settings, &folders));
+    let asked = auto(&settings);
+    assert_eq!(
+        (asked.decision, asked.rule),
+        (Decision::Ask, "trustProject")
+    );
+    assert!(
+        asked.reason.contains("another computer"),
+        "{}",
+        asked.reason
+    );
+    assert!(changed_remotely(&settings, &plan.place.root));
+    // A project in another folder keeps its trust.
+    assert_eq!(
+        crate::permissions::mode::trusted_projects(&settings),
+        [other.0.to_str().unwrap()]
+    );
+    // Restoring the trust entry alone does not skip the ask while the note remains.
+    let mut restored = settings.clone();
+    restored.set(TRUST_KEY, JsonValue::from(json!([dir.0])));
+    assert_eq!(auto(&restored).rule, "trustProject");
+
+    // Trusting it again here (as the ask's Trust answer does) clears the note.
+    settings.set(TRUST_KEY, JsonValue::from(json!([dir.0])));
+    clear_remote_change(&mut settings, &plan.place.root);
+    assert!(!changed_remotely(&settings, &plan.place.root));
+    assert_eq!(auto(&settings).rule, "trustedProject");
+    // Nothing trusted nearby: nothing changes.
+    assert!(!forget_trust_after_remote_change(
+        &mut Settings::default(),
+        &folders
+    ));
+}
+
 /// H5: the fast-check arms of the project trust table. Each runner is trusted separately, so
 /// trusting the JavaScript syntax check never trusts running the repo's tests with
 /// `node --test`, nor the other way round.

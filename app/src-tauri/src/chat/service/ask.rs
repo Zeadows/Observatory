@@ -46,13 +46,14 @@ fn scope_json(scope: &AskScope) -> Value {
         "profile": scope.profile,
         "capability": scope.capability,
         "folders": scope.folders,
-        "canAlways": !change && !command && scope.folders.len() == 1,
-        "canChat": !change && !command,
+        "canAlways": scope.remote_origin.is_none() && !change && !command && scope.folders.len() == 1,
+        "canChat": scope.remote_origin.is_none() && !change && !command,
         // H2: "Allow changes for this reply" only under "Ask once per task".
         "canTrustProject": command && scope.rule == "trustProject",
         "canTask": change && scope.rule == "askOnce",
         "kind": if change { "change" } else if command { "command" } else { "lookup" },
         "rule": scope.rule,
+        "remoteOrigin": scope.remote_origin,
     })
 }
 
@@ -132,6 +133,7 @@ pub struct AskScope {
     pub capability: String,
     pub folders: Vec<String>,
     pub rule: String,
+    pub remote_origin: Option<String>,
 }
 
 /// One lookup waiting for an answer.
@@ -306,7 +308,9 @@ impl ChatService {
         // H2: a change is allowed once (or for this reply), never for the chat or always.
         let change = scope.capability == "write";
         match answer {
-            Answer::Chat | Answer::Always if change || scope.capability == "execute" => {
+            Answer::Chat | Answer::Always
+                if change || scope.capability == "execute" || scope.remote_origin.is_some() =>
+            {
                 return Err("Choose Allow once or Deny for this request.".to_owned());
             }
             Answer::TrustProject

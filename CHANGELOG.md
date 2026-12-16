@@ -5,6 +5,16 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+- A model on another computer no longer inherits this PC’s Coding permissions. Each Ollama
+  address starts with no workspace access, and I approve reading files, changing files and
+  running commands for it separately in Settings › Model. Turning the connection off forgets
+  its approval and workspace access. With another computer, Auto asks before each project
+  check and Bypass works like Manual. Removing a saved ask or deny rule now needs a native
+  confirmation. A plain-HTTP name stays tied to the machine I approved: if it starts pointing
+  elsewhere, I send nothing. When another computer changes files or runs a command in a
+  project, this PC asks again before running that project’s tests. Another computer gets the
+  diff review at the end of a Coding reply only if it may read the folders it changed.
+  Removing a workspace folder also removes its access for other computers.
 - I keep each chat's model choice separate from the default. Side Chat shows the model and
   computer before you send. If the computer changes, I ask you to turn main-chat sharing on
   again and keep earlier side messages with the computer that received them.

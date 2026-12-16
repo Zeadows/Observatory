@@ -15,7 +15,7 @@ use crate::chat::request_record;
 use crate::dev::edits::{self, TaskCtx};
 use crate::dev::tools::js_slice;
 use crate::permissions::engine::Verdict;
-use crate::permissions::model::Decision;
+use crate::permissions::model::{Capability, Decision};
 use observatory_chats::{JsonObject, JsonValue, Message, is_valid_message_id, new_message_id};
 use observatory_ollama::CancelToken;
 use serde_json::{Value, json};
@@ -60,7 +60,7 @@ fn record_change(change: &Value) -> Value {
 
 impl ChatService {
     /// The workspace folders now, limited to the ones the engine just checked.
-    fn change_folders(&self, chat_id: &str, scope: &[String]) -> Vec<String> {
+    fn change_folders(&self, run: &TurnRun, scope: &[String]) -> Vec<String> {
         let same = |r: &String, f: &String| {
             if cfg!(windows) {
                 r.eq_ignore_ascii_case(f)
@@ -68,7 +68,7 @@ impl ChatService {
                 r == f
             }
         };
-        self.workspace_now(chat_id)
+        self.workspace_for(run, Capability::Write)
             .into_iter()
             .filter(|f| scope.iter().any(|r| same(r, f)))
             .collect()
@@ -166,7 +166,7 @@ impl ChatService {
                 sink,
             );
         }
-        let folders = self.change_folders(&run.chat_id, &verdict.scope);
+        let folders = self.change_folders(run, &verdict.scope);
         let plan = match edits::plan(&folders, name, args) {
             Ok(p) => p,
             Err(e) => {
@@ -192,7 +192,7 @@ impl ChatService {
         if plan.overwrite {
             // Replacing a whole existing file is always confirmed.
             verdict = self.decide(
-                &run.chat_id,
+                run,
                 name,
                 args,
                 offered,
@@ -234,19 +234,15 @@ impl ChatService {
                 capability: "write".to_owned(),
                 folders: verdict.scope.clone(),
                 rule: verdict.rule.to_owned(),
+                remote_origin: run
+                    .setup
+                    .destination()
+                    .remote
+                    .then(|| run.setup.destination().origin.clone()),
             };
-            let chat_id = run.chat_id.clone();
             let still_allowed = || {
-                let mut fresh = self.decide(
-                    &chat_id,
-                    name,
-                    args,
-                    true,
-                    0,
-                    usize::MAX,
-                    plan.overwrite,
-                    &[],
-                );
+                let mut fresh =
+                    self.decide(run, name, args, true, 0, usize::MAX, plan.overwrite, &[]);
                 if let Some(correction) = correction {
                     correction.keep_scope(&mut fresh);
                 }
@@ -274,7 +270,7 @@ impl ChatService {
                     }
                     // Decided again after the wait: a revocation meanwhile still wins.
                     let mut again = self.decide(
-                        &run.chat_id,
+                        run,
                         name,
                         args,
                         offered,
@@ -336,7 +332,32 @@ impl ChatService {
             }
         }
         // Made now, in the folders the engine allowed, after its checkpoint.
-        let folders = self.change_folders(&run.chat_id, &verdict.scope);
+        let folders = self.change_folders(run, &verdict.scope);
+        // S2: code written by another computer must not run here under trust given before.
+        // Trust ends before the change is made; if that cannot be saved, nothing is changed.
+        if run.setup.destination().remote
+            && let Err(error) = self.settings.update(|s| {
+                crate::permissions::mode::forget_trust_after_remote_change(s, &folders);
+            })
+        {
+            let text =
+                format!("Refused: could not save project trust ({error}), so nothing was changed.");
+            change["applied"] = Value::Bool(false);
+            return finish(
+                Verdict {
+                    decision: Decision::Deny,
+                    reason: "Could not save project trust.".into(),
+                    ..verdict
+                },
+                answer,
+                false,
+                JsonValue::from(plan.path.as_str()),
+                first_line(&text),
+                text,
+                Some(change),
+                sink,
+            );
+        }
         let applied = edits::apply(
             &plan,
             &folders,
@@ -389,7 +410,11 @@ impl ChatService {
         if !is_valid_message_id(message_id) {
             return Err("Invalid message id".to_owned());
         }
-        let folders = self.workspace_now(chat_id);
+        let settings = self.settings.get().ok();
+        let folders = self
+            .permissions
+            .state_for(Some(chat_id), settings.as_ref())
+            .workspace;
         let report = edits::undo(&self.checkpoints, &folders, chat_id, message_id, step)?;
         let undone = report.undone.clone();
         let task = self.checkpoints.task(message_id)?;

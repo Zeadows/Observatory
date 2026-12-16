@@ -446,10 +446,8 @@ impl ChatService {
             return;
         }
         let settings = self.settings.get().ok();
-        let state = self
-            .permissions
-            .state_for(Some(&run.chat_id), settings.as_ref());
-        let has = |cap| !state.workspace.is_empty() && state.profile().grants_capability(cap);
+        let state = self.turn_policy(&run.chat_id, &run.setup, settings.as_ref());
+        let has = |cap| !state.folders_for(cap).is_empty();
         if let Some(tools) = body["tools"].as_array_mut() {
             tools.retain(|tool| {
                 let name = tool["function"]["name"].as_str().unwrap_or_default();
@@ -465,6 +463,35 @@ impl ChatService {
                 body.as_object_mut().unwrap().remove("tools");
             }
         }
+    }
+
+    /// A later request can contain workspace paths and previous tool results. Recheck
+    /// the remote connection and scope before each attempt can send that body.
+    fn remote_request_allowed(&self, run: &TurnRun) -> bool {
+        let setup = &run.setup;
+        if !setup.destination().remote {
+            return true;
+        }
+        let Ok(settings) = self.settings.get() else {
+            return false;
+        };
+        if setup
+            .destination()
+            .workspace_access(&self.settings, &settings)
+            .is_none()
+        {
+            return false;
+        }
+        if !setup.developer {
+            return true;
+        }
+        let state = self.turn_policy(&run.chat_id, setup, Some(&settings));
+        setup.folders.len() == state.workspace.len()
+            && (!setup.reads || state.profile().grants_capability(Capability::Read))
+            && (!setup.edits
+                || state.profile().grants_capability(Capability::Write)
+                    && state.mode != crate::permissions::mode::Mode::Plan)
+            && (!setup.commands || state.profile().grants_capability(Capability::Execute))
     }
 
     /// Whether a game is detected for a reply that runs on this computer.
@@ -645,9 +672,7 @@ impl ChatService {
         };
         let mut changes_used = 0usize;
         let command_limits = commands::settings_limits(&run.setup.settings);
-        let max_commands = if run.setup.edits
-            || run.setup.permission_mode == crate::permissions::mode::Mode::Plan
-        {
+        let max_commands = if run.setup.commands {
             run.setup.agent.commands
         } else {
             0
@@ -936,8 +961,15 @@ impl ChatService {
                 || {
                     context_removed |= self.remove_revoked_context(&mut run, &mut current);
                     self.remove_revoked_tools(&run, &mut current);
+                    let body = serde_json::to_vec(&current).expect("JSON values always serialise");
+                    if !self.remote_request_allowed(&run) {
+                        return Err(observatory_ollama::OllamaError::new(
+                            observatory_ollama::ErrorKind::RequestRefused,
+                            "The Ollama connection or workspace access changed. Send again to use the current settings.",
+                        ));
+                    }
                     workspace_attempts.push(run.context_message.is_some());
-                    serde_json::to_vec(&current).expect("JSON values always serialise")
+                    Ok(body)
                 },
                 |event| match event {
                     // One turn for the page, however many requests it takes.
@@ -1162,7 +1194,7 @@ impl ChatService {
                     &mut sink,
                 );
                 if checked_revision < last_change && run.setup.agent.checks > 0 {
-                    let workspace = self.workspace_now(&run.chat_id);
+                    let workspace = self.workspace_for(&run, Capability::Execute);
                     for project in &changed_projects {
                         if !workspace.contains(project) {
                             continue;
@@ -1184,7 +1216,7 @@ impl ChatService {
                                 break;
                             }
                             let outcome = self.command_call(
-                                &run.chat_id,
+                                &run,
                                 (&args, &args),
                                 (commands_used, max_commands),
                                 &command_limits,
@@ -1231,10 +1263,10 @@ impl ChatService {
                     && calls_used < max_calls
                     && changes_used < max_changes
                     && checks.stopped.is_none()
-                    && self.read_still_granted(&run.chat_id);
+                    && self.read_still_granted(&run);
                 if can_fix {
                     recovery_used = true;
-                } else if run.setup.agent.review && !review_done {
+                } else if run.setup.agent.review && !review_done && self.review_allowed(&run) {
                     review_done = true;
                     if calls_used < max_calls {
                         calls_used += 1;
@@ -1305,7 +1337,7 @@ impl ChatService {
                         max_calls,
                     );
                     let mut verdict =
-                        self.decide(&run.chat_id, name, &args, false, 0, max_lookups, false, &[]);
+                        self.decide(&run, name, &args, false, 0, max_lookups, false, &[]);
                     if final_only {
                         verdict.rule = "limit";
                         verdict.reason = FINAL_ANSWER.to_owned();
@@ -1383,7 +1415,14 @@ impl ChatService {
                 let workspace = if name == commands::NAME
                     || run.setup.developer && offered.contains(name) && path_target(name).is_some()
                 {
-                    self.workspace_now(&run.chat_id)
+                    crate::permissions::model::classify(name).map_or_else(Vec::new, |class| {
+                        match class {
+                            crate::permissions::model::ToolClass::Needs(capability) => {
+                                self.workspace_for(&run, capability)
+                            }
+                            crate::permissions::model::ToolClass::Skill => Vec::new(),
+                        }
+                    })
                 } else {
                     Vec::new()
                 };
@@ -1405,8 +1444,7 @@ impl ChatService {
                 };
                 if name == LOAD_SKILL {
                     // Decided by the engine too (a skill is text: allowed when offered).
-                    let verdict =
-                        self.decide(&run.chat_id, name, args, skill_offered, 0, 1, false, &[]);
+                    let verdict = self.decide(&run, name, args, skill_offered, 0, 1, false, &[]);
                     self.note_decision(
                         &mut round,
                         &run.chat_id,
@@ -1460,7 +1498,7 @@ impl ChatService {
                         .is_some();
                 let mut verdict = if name == commands::NAME {
                     self.decide(
-                        &run.chat_id,
+                        &run,
                         name,
                         args,
                         offered.contains(name) || max_commands > 0 && commands_used >= max_commands,
@@ -1471,7 +1509,7 @@ impl ChatService {
                     )
                 } else if is_change {
                     self.decide(
-                        &run.chat_id,
+                        &run,
                         name,
                         args,
                         offered.contains(name) || max_changes > 0 && changes_used >= max_changes,
@@ -1482,7 +1520,7 @@ impl ChatService {
                     )
                 } else {
                     self.decide(
-                        &run.chat_id,
+                        &run,
                         name,
                         args,
                         offered.contains(name),
@@ -1655,7 +1693,7 @@ impl ChatService {
                 if name == commands::NAME && offered.contains(name) {
                     let source = agent::source(name, args, &lookups);
                     let mut outcome = self.command_call(
-                        &run.chat_id,
+                        &run,
                         (args, original),
                         (commands_used, max_commands),
                         &command_limits,
@@ -1831,11 +1869,15 @@ impl ChatService {
                         capability: verdict.capability.map_or("", |c| c.id()).to_owned(),
                         folders: verdict.scope.clone(),
                         rule: verdict.rule.to_owned(),
+                        remote_origin: run
+                            .setup
+                            .destination()
+                            .remote
+                            .then(|| run.setup.destination().origin.clone()),
                     };
-                    let chat_id = run.chat_id.clone();
                     let still_allowed = || {
                         let mut fresh =
-                            self.decide(&chat_id, name, args, true, 0, usize::MAX, false, &[]);
+                            self.decide(&run, name, args, true, 0, usize::MAX, false, &[]);
                         if let Some(correction) = correction {
                             correction.keep_scope(&mut fresh);
                         }
@@ -1856,7 +1898,7 @@ impl ChatService {
                             answer = Some(given.id());
                             // Decided again after the wait: a revocation meanwhile still wins.
                             let mut again = self.decide(
-                                &run.chat_id,
+                                &run,
                                 name,
                                 args,
                                 offered.contains(name),
@@ -1945,7 +1987,7 @@ impl ChatService {
                         // Only the workspace folders the engine just checked, never the turn's
                         // snapshot. S9: on Linux names keep their case (`/a/Proj` is not
                         // `/a/proj`), so only the exact folder the engine checked counts.
-                        let workspace = self.workspace_now(&run.chat_id);
+                        let workspace = self.workspace_for(&run, Capability::Read);
                         let same = |r: &String, f: &String| {
                             if cfg!(windows) {
                                 r.eq_ignore_ascii_case(f)
@@ -2181,10 +2223,14 @@ impl ChatService {
             let dev_next = run.setup.developer
                 && wants_more
                 && checks.stopped.is_none()
-                && (lookups.len() - changes_used - command_steps < max_lookups
+                && (run.setup.reads && lookups.len() - changes_used - command_steps < max_lookups
                     || changes_used < max_changes
                     || commands_used < max_commands)
-                && self.read_still_granted(&run.chat_id);
+                && if run.setup.destination().remote {
+                    self.remote_request_allowed(&run)
+                } else {
+                    self.read_still_granted(&run)
+                };
             let skill_tool = initial_tools.as_ref().is_some_and(has_skill_tool);
             let skill_next = !run.setup.developer
                 && skill_tool
@@ -2515,7 +2561,7 @@ impl ChatService {
             return false;
         }
         let mut failed = false;
-        let folders = self.workspace_now(&run.chat_id);
+        let folders = self.workspace_for(run, Capability::Execute);
         for check in code_checks::detect(setting, changed, &folders) {
             let project = check.project;
             let Some(args) = check.command else {
@@ -2538,7 +2584,7 @@ impl ChatService {
                 break;
             }
             let outcome = self.command_call(
-                &run.chat_id,
+                run,
                 (&args, &args),
                 (*commands.0, commands.1),
                 command_limits,
@@ -2568,7 +2614,7 @@ impl ChatService {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn decide(
         &self,
-        chat_id: &str,
+        run: &TurnRun,
         tool: &str,
         args: &Value,
         offered: bool,
@@ -2578,8 +2624,14 @@ impl ChatService {
         task_folders: &[String],
     ) -> Verdict {
         let settings = self.settings.get().ok();
-        let state = self.permissions.state_for(Some(chat_id), settings.as_ref());
-        let scope = call_scope(&state.workspace, tool, args);
+        let state = self.turn_policy(&run.chat_id, &run.setup, settings.as_ref());
+        let workspace = match crate::permissions::model::classify(tool) {
+            Some(crate::permissions::model::ToolClass::Needs(cap)) if state.remote.is_some() => {
+                state.folders_for(cap)
+            }
+            _ => state.workspace.clone(),
+        };
+        let scope = call_scope(&workspace, tool, args);
         evaluate(
             &state,
             &CallFacts {
@@ -2595,13 +2647,29 @@ impl ChatService {
     }
 
     /// Whether the chat's profile grants Read in at least one workspace folder right now.
-    fn read_still_granted(&self, chat_id: &str) -> bool {
+    /// The self-review sends the changed files' diffs, which include lines the model did not
+    /// write. Another computer gets it only while it may read every folder it can change.
+    fn review_allowed(&self, run: &TurnRun) -> bool {
+        if !run.setup.destination().remote {
+            return true;
+        }
+        if !self.remote_request_allowed(run) {
+            return false;
+        }
         let settings = self.settings.get().ok();
-        let state = self.permissions.state_for(Some(chat_id), settings.as_ref());
-        state
-            .profile()
-            .grants_capability(crate::permissions::model::Capability::Read)
-            && !state.workspace.is_empty()
+        let state = self.turn_policy(&run.chat_id, &run.setup, settings.as_ref());
+        let read = state.folders_for(Capability::Read);
+        !read.is_empty()
+            && state
+                .folders_for(Capability::Write)
+                .iter()
+                .all(|folder| read.contains(folder))
+    }
+
+    fn read_still_granted(&self, run: &TurnRun) -> bool {
+        let settings = self.settings.get().ok();
+        let state = self.turn_policy(&run.chat_id, &run.setup, settings.as_ref());
+        !state.folders_for(Capability::Read).is_empty()
     }
 
     fn context_folders(&self, chat_id: &str, candidates: &[String]) -> Vec<String> {
@@ -2634,11 +2702,14 @@ impl ChatService {
     }
 
     /// The workspace folders as they are now (re-checked against the folder rules).
-    pub(super) fn workspace_now(&self, chat_id: &str) -> Vec<String> {
+    pub(super) fn workspace_for(&self, run: &TurnRun, cap: Capability) -> Vec<String> {
         let settings = self.settings.get().ok();
-        self.permissions
-            .state_for(Some(chat_id), settings.as_ref())
-            .workspace
+        let state = self.turn_policy(&run.chat_id, &run.setup, settings.as_ref());
+        if state.remote.is_some() {
+            state.folders_for(cap)
+        } else {
+            state.workspace
+        }
     }
 
     /// Records one decision: in the round ("What was sent") and in the log. Never any file
@@ -2966,6 +3037,7 @@ fn error_kind_text(kind: ErrorKind) -> String {
         ErrorKind::Protocol => "unreadable reply".to_owned(),
         ErrorKind::Cloud => "cloud model refused".to_owned(),
         ErrorKind::NotLoopback => "address refused".to_owned(),
+        ErrorKind::RequestRefused => "request refused".to_owned(),
         ErrorKind::Cancelled => "cancelled".to_owned(),
         ErrorKind::ContextOverflow { .. } => "context overflow".to_owned(),
         ErrorKind::Io => "connection problem".to_owned(),

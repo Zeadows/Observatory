@@ -13,12 +13,16 @@ import { chatIcon } from './view.js';
 import { toast } from './dialog.js';
 import { errorText, modelDisplayName } from './chatfmt.js';
 import { sideMeta, sideHistory, applySideEvent } from './sidefmt.js';
+import { machineName } from './modelpick.js';
 import { $ } from '../dom.js';
 
 const SEE_MACHINE_KEY = 'observatory.side.seeMainMachine';
 // S12a: whether the panel is open is kept for this window's session only (sessionStorage: a
 // reload keeps it, a restart doesn't); it starts closed unless Settings says "Open" (pages/chat.js).
 const OPEN_KEY = 'observatory.side.open';
+// Routine rechecks (the window shown again, the model list loaded) ask the computer for model
+// details at most this often. Settings changes and Retry check at once; Rust rechecks on send.
+const RECHECK_MS = 30_000;
 
 function store(key) {
   try { return key === OPEN_KEY ? sessionStorage : localStorage; } catch { return null; }
@@ -66,6 +70,8 @@ export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPr
   let sendError = '';
   let checking = false;
   let checkId = 0;
+  let checkedAt = 0;
+  let checkTimer = 0;
   let shareMachine = recall(SEE_MACHINE_KEY);
 
   toggleBtn.append(chatIcon('panel'));
@@ -80,7 +86,20 @@ export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPr
     remember(SEE_MACHINE_KEY, machine ?? '');
   }
 
-  async function refreshDestination() {
+  /** `force`: check now (the routing changed, Retry, a refused send). */
+  function refreshDestination({ force = false } = {}) {
+    if (panel.hidden) {
+      if (force) checkedAt = 0; // checked when the panel opens
+      return;
+    }
+    if (!force && (checking || Date.now() - checkedAt < RECHECK_MS)) return;
+    clearTimeout(checkTimer);
+    // A short wait folds the window's "shown" and the model list's reload into one check.
+    checkTimer = setTimeout(checkDestination, force ? 0 : 250);
+  }
+
+  async function checkDestination() {
+    checkTimer = 0;
     if (panel.hidden) return;
     const id = ++checkId;
     checking = true;
@@ -98,6 +117,7 @@ export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPr
     } finally {
       if (id === checkId) {
         checking = false;
+        checkedAt = Date.now();
         sync();
       }
     }
@@ -221,7 +241,9 @@ export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPr
     sendBtn.setAttribute('aria-label', running ? 'Stop' : 'Send');
     sendBtn.title = running ? 'Stop (Esc)' : 'Send (Enter)';
     const machine = machineKey(destination);
-    const label = destination?.remote ? destination.origin : 'this PC';
+    const label = destination?.remote ? machineName(destination.origin) : 'this PC';
+    const where = destination?.remote ? destination.origin : '';
+    if (destinationEl.title !== where) destinationEl.title = where;
     const route = checking ? 'Checking destination…' : destination
       ? `→ ${modelDisplayName(destination.model)} · ${label}`
       : 'No Side Chat destination';
@@ -293,11 +315,13 @@ export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPr
         const index = messages.indexOf(question);
         if (index !== -1) {
           messages.splice(index, 2);
-          if (!input.value) input.value = text;
+          // Keep the refused question. Anything typed since stays below it.
+          const typed = input.value.trim();
+          input.value = typed && typed !== text ? `${text}\n\n${input.value}` : text;
           autosize();
         }
         sendError = errorText(err);
-        refreshDestination();
+        refreshDestination({ force: true });
       }
       finish();
     }
@@ -321,7 +345,7 @@ export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPr
     remember(OPEN_KEY, open ? '1' : '0');
     sync();
     if (open) {
-      refreshDestination();
+      refreshDestination({ force: !checkedAt });
       schedule();
       input.focus();
     }
@@ -369,7 +393,7 @@ export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPr
   });
   retryBtn.addEventListener('click', () => {
     sendError = '';
-    refreshDestination();
+    refreshDestination({ force: true });
   });
   input.addEventListener('input', () => {
     autosize();
