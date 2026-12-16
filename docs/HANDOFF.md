@@ -75,6 +75,17 @@ Review follow-ups done on the same branch:
 chat's history, including earlier local tool results. Command allow-list entries
 (`commandAllowList`) are not reset by remote changes, only project trust.
 
+**Test evidence (2026-12-17, branch `t3/h3-test-verification-evidence`, not merged).** Fixes H3
+(step 5) of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md`. `chat/service/evidence.rs` records
+each recognised test launch by folder, runner, coverage (filters, `--workspace`,
+`--all-features`, `--include-ignored`; `--release` must match) and revision. Applied edits and
+launched commands that may change files (anything not a test, a check or a short read-only list
+such as `git status`) start a new revision. Failures stay open until a later passing run of the
+same runner covers them; zero-test output is not a pass; the user's own test command sets the
+coverage needed. The reply saves `testEvidence` (`ids` of test steps it judged, `open`
+failures); `verifyfmt.js` leaves those steps to it. Older replies without it keep a runner-aware
+fallback. `agent.rs` keeps thin wrappers for the turn loop.
+
 **In flight (2026-12-13, now superseded by the line above):**
 - Experiments run from `private-notes/checklists/harness-experiments-2026-12-13.ps1`. `after-5e2-high` (9B, High effort) is finished, but its timings are skewed by builds that ran at the same time. `after-5e2-qwen4` is partway through. The bench resumes: rerun the script and it skips finished keys. Then compare both against `after-5e2` with `bench/compare.py` and write the report.
 - Two branches are reviewed and waiting to merge after the runs: `t3/lookup-path-correction` (5cbc914) and `t3/everyday-bench-suite` (3d41983, the "everyday tasks" suite). After merging, run the full gate, then do a first everyday run with `--suite everyday --repeat 2`.
