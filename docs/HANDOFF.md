@@ -67,6 +67,13 @@ Steps 7–8 of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md` (M1–M3):
   after a native confirmation (`Confirmer`, the permission engine's dialog). Tasks with a write
   in progress are kept. Commands `recovery_get`, `recovery_clean_checkpoints`,
   `recovery_clean_vectors`; UI `settings/recovery.js`. Usage's disk card lists both folders.
+- Review follow-ups: Undo cleanup is refused while a running turn's `setup.folders` include
+  the folder (`ChatService::running_turns`, `RunningTurns::in_folder`; `""` = any turn with
+  folders), checked before and after the dialog, and deletes only the task ids the dialog
+  counted. `RoundUsage::add_round` counts a round only when `sent_attempts` is non-empty.
+  Damaged chat files now make Usage incomplete. Kept compaction summaries (`summaries[].compaction`
+  promptTokens/outputTokens) count as one request each under their model (`ModelUsage.summaries`);
+  failed, removed or hand-written summaries aren't counted.
 - Not done: a vector file of a folder that is in neither list shows as "a folder no longer in
   your workspace list" (the file doesn't store its folder). No visible run of the app.
 

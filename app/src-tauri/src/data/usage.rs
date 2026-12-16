@@ -4,7 +4,8 @@
 //! LOCAL's Usage tab (`server/usage.js`) samples CPU, memory and GPU every 5 s and counts tokens
 //! in memory since the app started. Observatory differs on purpose:
 //! - CPU, memory and GPU live on the Monitor page already, so they are not repeated here.
-//! - Token and time totals come from the `stats` saved with each reply in the chat files, so
+//! - Token and time totals come from the `usage`/`stats` saved with each reply (and the token
+//!   counts saved with each compaction summary) in the chat files, so
 //!   they cover every saved chat (also chats that were once imported), not just this session. Side
 //!   chat replies are never saved; they are counted in memory since the app started and shown
 //!   apart (see `side_chat/service.rs`).
@@ -17,6 +18,7 @@
 //! 60 seconds; "Measure again" (`fresh`) measures at once. Every number carries where it came
 //! from (folder paths, how many chat files were read, how many were damaged).
 
+use crate::chat::context::SUMMARIES;
 use crate::chat::service::round_usage::USAGE_KEY;
 use crate::paths::{AppPaths, MODELS_FOLDER_KEY, ollama_models_default};
 use crate::side_chat::service::SideChatService;
@@ -98,8 +100,12 @@ pub struct ModelUsage {
     pub legacy: u64,
     /// Of `replies`: versions not shown in the chat (kept by Regenerate or an edit).
     pub hidden: u64,
-    /// Requests sent to Ollama for these replies (a reply with tools makes several).
+    /// Requests sent to Ollama for these replies (a reply with tools makes several), and for
+    /// the summaries counted in `summaries`.
     pub requests: u64,
+    /// Compaction summaries kept in the chats (Compact now and automatic compaction). Their
+    /// request's tokens are in the totals; a summary that failed or was removed is not counted.
+    pub summaries: u64,
     pub chats: u64,
     pub prompt_tokens: u64,
     pub output_tokens: u64,
@@ -127,6 +133,7 @@ impl ModelUsage {
         self.legacy += other.legacy;
         self.hidden += other.hidden;
         self.requests += other.requests;
+        self.summaries += other.summaries;
         self.chats += other.chats;
         self.prompt_tokens += other.prompt_tokens;
         self.output_tokens += other.output_tokens;
@@ -151,6 +158,16 @@ impl ModelUsage {
         if self.last_at.as_deref().is_none_or(|l| at > l) {
             self.last_at = Some(at.to_owned());
         }
+    }
+
+    /// Adds one kept compaction summary: the request that wrote it and its token counts (only
+    /// tokens are saved with a summary, so the times and the speed don't include it).
+    fn add_summary(&mut self, compaction: &JsonObject, at: &str) {
+        self.summaries += 1;
+        self.requests += 1;
+        self.seen_at(at);
+        self.prompt_tokens += stat(compaction, "promptTokens");
+        self.output_tokens += stat(compaction, "outputTokens");
     }
 
     fn finish(&mut self) {
@@ -251,6 +268,59 @@ fn replies_of(chat: &Chat) -> Vec<(Message, bool)> {
     out
 }
 
+/// The totals of the model `named` (the chat's model when it names none); its chat count goes
+/// up the first time this chat (`used`) meets it.
+fn model_entry<'a>(
+    by_model: &'a mut BTreeMap<String, ModelUsage>,
+    used: &mut Vec<String>,
+    chat: &Chat,
+    named: &str,
+) -> &'a mut ModelUsage {
+    let model = if named.is_empty() {
+        chat.model()
+    } else {
+        named
+    };
+    let model = if model.is_empty() {
+        "(no model named)"
+    } else {
+        model
+    };
+    let first = !used.iter().any(|x| x == model);
+    if first {
+        used.push(model.to_owned());
+    }
+    let u = by_model
+        .entry(model.to_owned())
+        .or_insert_with(|| ModelUsage {
+            model: model.to_owned(),
+            ..ModelUsage::default()
+        });
+    u.chats += u64::from(first);
+    u
+}
+
+/// The compaction summaries kept in `chat`: (model, its `compaction` record, created at).
+/// Summaries written by hand or saved from a draft carry no `compaction` and are not counted.
+fn summaries_of(chat: &Chat) -> Vec<(String, JsonObject, String)> {
+    let Some(JsonValue::Array(list)) = chat.get(SUMMARIES) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(JsonValue::as_object)
+        .filter_map(|o| {
+            let compaction = o.get("compaction").and_then(JsonValue::as_object)?;
+            let text = |k: &str| {
+                o.get(k)
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            Some((text("model"), compaction.clone(), text("createdAt")))
+        })
+        .collect()
+}
+
 /// Reads every chat file in `chats_dir` (with the store's size limit) and adds up its replies
 /// per model.
 pub fn read_replies(chats_dir: &Path) -> Replies {
@@ -333,33 +403,23 @@ pub fn read_replies(chats_dir: &Path) -> Replies {
         };
         let mut used: Vec<String> = Vec::new();
         for (m, hidden) in replies_of(&chat) {
-            let model = if m.model().is_empty() {
-                chat.model()
-            } else {
-                m.model()
-            };
-            let model = if model.is_empty() {
-                "(no model named)"
-            } else {
-                model
-            };
-            let u = by_model
-                .entry(model.to_owned())
-                .or_insert_with(|| ModelUsage {
-                    model: model.to_owned(),
-                    ..ModelUsage::default()
-                });
-            if !used.iter().any(|x| x == model) {
-                used.push(model.to_owned());
-                u.chats += 1;
-            }
-            u.add_reply(&m, hidden);
+            model_entry(&mut by_model, &mut used, &chat, m.model()).add_reply(&m, hidden);
+        }
+        // Review: a compaction summary is a request too, counted under the model that wrote it.
+        for (model, compaction, at) in summaries_of(&chat) {
+            model_entry(&mut by_model, &mut used, &chat, &model).add_summary(&compaction, &at);
         }
     }
-    let skipped = out.too_large_files + out.unreadable_files;
+    let skipped = out.damaged_files + out.too_large_files + out.unreadable_files;
     if skipped > 0 {
         out.complete = false;
         let mut parts = Vec::new();
+        if out.damaged_files > 0 {
+            parts.push(format!(
+                "{} that Observatory couldn’t read as a chat (damaged)",
+                out.damaged_files
+            ));
+        }
         if out.too_large_files > 0 {
             parts.push(format!(
                 "{} over the {} MB limit for one chat",
@@ -384,7 +444,7 @@ pub fn read_replies(chats_dir: &Path) -> Replies {
         m.finish();
         totals.add(m);
     }
-    totals.chats = out.chat_files - out.damaged_files - skipped;
+    totals.chats = out.chat_files - skipped;
     totals.finish();
     models.sort_by(|a, b| {
         b.output_tokens

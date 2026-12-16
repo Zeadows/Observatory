@@ -58,6 +58,10 @@ test('model rows count every request, earlier versions and flag older replies (M
   assert.match(rows['Earlier versions'], /^1 reply not shown/);
   assert.match(rows['Older replies'], /^1 reply saved before every request was recorded.*may be low$/);
   assert.equal(rows['Not counted'], undefined);
+  assert.equal(rows['Summaries'], undefined);
+  const withSummaries = Object.fromEntries(modelRows({ model: 'm', replies: 1, counted: 1, summaries: 2, requests: 3, chats: 1, prompt_tokens: 1, output_tokens: 1, eval_ms: 0, total_ms: 0 }));
+  assert.match(withSummaries['Summaries'], /^2 summaries written to compact chats, counted too/);
+  assert.equal(withSummaries['Requests to Ollama'], '3');
 });
 
 test('the source line says when totals are incomplete and what was skipped (M2)', () => {

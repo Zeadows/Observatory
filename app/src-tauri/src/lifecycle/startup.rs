@@ -391,6 +391,7 @@ impl Services {
             vectors,
             Arc::clone(&settings),
             confirmer,
+            service.running_turns(),
         );
         let safety = Arc::new(
             Safety::new(

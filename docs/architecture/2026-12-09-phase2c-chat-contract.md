@@ -288,7 +288,8 @@ eval_ms, total_ms, load_ms, prompt_eval_ms, tokens_per_sec, first_at, last_at }`
 measured off the UI thread and kept for 60 s; `fresh` measures at once. Side counts are live.
 Since review M1–M3 (2026-12-17): `folders` adds `checkpoints` and `vectors`; `replies` adds
 `too_large_files`, `unreadable_files`, `complete` and `problem` (a sentence, or null);
-`ModelUsage` adds `completed`, `legacy`, `hidden` and `requests`, and its tokens and times sum
+`ModelUsage` adds `completed`, `legacy`, `hidden`, `requests` and `summaries` (kept compaction
+summaries, whose tokens are in the totals), and its tokens and times sum
 every request of a reply (the saved reply's `usage`), falling back to `stats` for older replies.
 `recovery_get` answers `{ checkpoints: { folder, bytes, replies, maxBytes, maxReplies,
 workspaces: [{ folder, known, inList, bytes, replies, writing, oldest, newest }] }, vectors:

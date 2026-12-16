@@ -523,3 +523,80 @@ fn the_models_folder_saved_in_the_settings_is_the_one_measured() {
     // "Open folder" may show the measured folder.
     assert!(svc.open_roots().contains(&chosen));
 }
+
+#[test]
+fn a_damaged_chat_file_makes_the_totals_incomplete_and_is_named() {
+    let dir = TempDir::new();
+    let store = one_chat(
+        &dir,
+        vec![
+            Message::user("q", Vec::new()),
+            reply(
+                "qwen3:8b",
+                "2026-03-01T10:00:00.000Z",
+                Some(stats(5, 5, 5, 5)),
+                false,
+                None,
+            ),
+        ],
+    );
+    fs::write(store.dir().join("ffffffffffffffffffffffff.json"), "{broken").unwrap();
+    let r = read_replies(&dir.0.join("chats"));
+    assert_eq!((r.chat_files, r.damaged_files), (2, 1));
+    assert!(!r.complete);
+    let problem = r.problem.unwrap();
+    assert!(
+        problem.contains("1 that Observatory couldn’t read as a chat"),
+        "{problem}"
+    );
+    // The readable chat is still counted, the damaged one is not a chat.
+    assert_eq!((r.totals.replies, r.totals.chats), (1, 1));
+}
+
+#[test]
+fn kept_compaction_summaries_count_as_requests_under_their_model() {
+    let dir = TempDir::new();
+    let mut m = reply("qwen3:8b", "2026-03-01T10:00:00.000Z", None, false, None);
+    m.set("usage", usage(1, 100, 10, 100));
+    let store = one_chat(&dir, vec![Message::user("q", Vec::new()), m]);
+    let id = store.list().unwrap()[0].id.clone();
+    let summary = |model: &str, compaction: Option<(u64, u64)>| {
+        let mut o = JsonObject::new();
+        o.insert("id", new_message_id());
+        o.insert("model", model);
+        o.insert("createdAt", "2026-03-02T10:00:00.000Z");
+        if let Some((prompt, output)) = compaction {
+            let mut c = JsonObject::new();
+            c.insert("promptTokens", prompt);
+            c.insert("outputTokens", output);
+            o.insert("compaction", JsonValue::Object(c));
+        }
+        JsonValue::Object(o)
+    };
+    store
+        .update(&id, |c| {
+            c.set(
+                SUMMARIES,
+                JsonValue::Array(vec![
+                    summary("qwen3:8b", Some((900, 80))),
+                    summary("llama3.2:3b", Some((500, 40))),
+                    // Written by hand: no request, not counted.
+                    summary("", None),
+                ]),
+            );
+            true
+        })
+        .unwrap();
+    let r = read_replies(&dir.0.join("chats"));
+    assert!(r.complete);
+    let q = r.models.iter().find(|m| m.model == "qwen3:8b").unwrap();
+    assert_eq!((q.replies, q.summaries, q.requests), (1, 1, 2));
+    assert_eq!((q.prompt_tokens, q.output_tokens), (1000, 90));
+    assert_eq!(q.chats, 1);
+    let l = r.models.iter().find(|m| m.model == "llama3.2:3b").unwrap();
+    assert_eq!((l.replies, l.summaries, l.requests, l.chats), (0, 1, 1, 1));
+    assert_eq!((r.totals.summaries, r.totals.requests), (2, 3));
+    assert_eq!(r.totals.prompt_tokens, 1500);
+    // Speed comes from replies only (summaries save no times).
+    assert_eq!(q.tokens_per_sec, Some(100.0));
+}

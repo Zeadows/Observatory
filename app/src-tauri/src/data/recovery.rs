@@ -12,6 +12,7 @@
 //! folder only after a native confirmation that says what is lost. Nothing here deletes
 //! anything silently.
 
+use crate::chat::service::RunningTurns;
 use crate::dev::checkpoints::{CheckpointStore, TaskSummary};
 use crate::dev::context::Cache;
 use crate::permissions::confirm::{ConfirmPrompt, Confirmation, Confirmer, wrap_dialog_field};
@@ -23,6 +24,9 @@ use std::sync::Arc;
 /// Why no cleanup happens without a confirmation window.
 pub const NO_DIALOG: &str =
     "Deleting this needs a confirmation window, which can't be shown here. Nothing was deleted.";
+
+/// Why Undo records aren't deleted while a reply may still add to them.
+pub const REPLY_RUNNING: &str = "A reply that can change files in this folder is still running. Try again when it has finished. Nothing was deleted.";
 
 /// The page's text for a folder that is no longer (or never was) in the workspace list.
 const UNKNOWN_FOLDER: &str = "a folder that is no longer in your workspace list";
@@ -47,6 +51,7 @@ pub struct Recovery {
     vectors: Arc<Cache>,
     settings: Arc<SettingsStore>,
     confirmer: Arc<dyn Confirmer>,
+    turns: RunningTurns,
 }
 
 #[derive(Default)]
@@ -64,12 +69,14 @@ impl Recovery {
         vectors: Arc<Cache>,
         settings: Arc<SettingsStore>,
         confirmer: Arc<dyn Confirmer>,
+        turns: RunningTurns,
     ) -> Self {
         Self {
             checkpoints,
             vectors,
             settings,
             confirmer,
+            turns,
         }
     }
 
@@ -170,13 +177,30 @@ impl Recovery {
 
     /// Deletes the Undo records of one workspace folder (`""`: those whose folder is not
     /// known), after a native confirmation.
+    ///
+    /// Refused while a reply that may change files there is running (its earlier Undo copies
+    /// would go), checked before and again after the dialog. Only the records counted in the
+    /// dialog are deleted; any made while it was open are kept.
     pub fn clean_checkpoints(&self, folder: &str) -> Result<Value, String> {
-        let tasks = self.checkpoints.summaries();
-        let by_root = Self::checkpoint_folders(&tasks);
-        let Some(f) = by_root.get(folder) else {
+        // The list first, then the check: a reply that starts after it has no records in it.
+        let tasks: Vec<TaskSummary> = self
+            .checkpoints
+            .summaries()
+            .into_iter()
+            .filter(|t| t.root == folder)
+            .collect();
+        if tasks.is_empty() {
             return Err("There are no Undo records for that folder now.".to_owned());
-        };
-        let removable = f.tasks - f.writing;
+        }
+        if self.turns.in_folder(folder) {
+            return Err(REPLY_RUNNING.to_owned());
+        }
+        let shown_tasks: Vec<&TaskSummary> = tasks.iter().filter(|t| !t.writing).collect();
+        let removable = shown_tasks.len();
+        let bytes: u64 = shown_tasks.iter().map(|t| t.bytes).sum();
+        // Only these may go; records still being written are kept (and counted as kept).
+        let ids: Vec<String> = shown_tasks.iter().map(|t| t.task.clone()).collect();
+        let writing = (tasks.len() - removable) as u64;
         if removable == 0 {
             return Err(
                 "These Undo records are still being written. Try again when the reply has finished."
@@ -197,15 +221,19 @@ impl Recovery {
             title: "Delete Undo records for this folder?".into(),
             message: format!(
                 "Folder:\n{shown}\n\nThe saved copies of files changed by {what} ({}) will be deleted. Undo for those changes will no longer be available. Your project files are not changed.",
-                size_text(f.bytes)
+                size_text(bytes)
             ),
             confirm_label: "Delete Undo records".into(),
         })?;
-        let done = self.checkpoints.remove_for_root(folder);
+        // A reply may have started while the dialog was open.
+        if self.turns.in_folder(folder) {
+            return Err(REPLY_RUNNING.to_owned());
+        }
+        let done = self.checkpoints.remove_for_root(folder, &ids);
         Ok(json!({
             "replies": done.tasks,
             "bytes": done.bytes,
-            "keptWriting": done.kept_writing,
+            "keptWriting": writing + done.kept_writing,
             "failed": done.failed,
         }))
     }

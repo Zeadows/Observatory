@@ -19,6 +19,17 @@ struct Fixture {
     checkpoints: Arc<CheckpointStore>,
     vectors: Arc<Cache>,
     settings: Arc<SettingsStore>,
+    turns: RunningTurns,
+}
+
+/// Confirms after running `during` (something that happens while the dialog is open).
+struct ConfirmAfter<F: Fn() + Send + Sync>(F);
+
+impl<F: Fn() + Send + Sync> Confirmer for ConfirmAfter<F> {
+    fn confirm(&self, _: &ConfirmPrompt) -> Confirmation {
+        (self.0)();
+        Confirmation::Confirmed
+    }
 }
 
 impl Fixture {
@@ -37,6 +48,7 @@ impl Fixture {
             checkpoints: Arc::new(CheckpointStore::new(tmp.0.join("checkpoints"))),
             vectors: Arc::new(Cache::new(tmp.0.join("workspace-embeddings"))),
             settings,
+            turns: RunningTurns::default(),
             tmp,
         }
     }
@@ -47,35 +59,13 @@ impl Fixture {
             Arc::clone(&self.vectors),
             Arc::clone(&self.settings),
             confirmer,
+            self.turns.clone(),
         )
     }
 
     /// One reply's change in `root`, with an old copy of `before`.
     fn change(&self, root: &str, before: &[u8]) -> String {
-        let task = new_message_id();
-        self.checkpoints
-            .begin_step(
-                CHAT,
-                &task,
-                Step {
-                    step: 0,
-                    tool: "edit_file".into(),
-                    kind: StepKind::Modify,
-                    path: format!("{root}\\a.txt"),
-                    to: None,
-                    root: root.into(),
-                    dir: false,
-                    before_hash: Some(hash(before)),
-                    after_hash: Some(hash(b"new")),
-                    before: None,
-                    writing: false,
-                    at: String::new(),
-                    undone: false,
-                },
-                Some(before),
-            )
-            .unwrap();
-        task
+        change_in(&self.checkpoints, root, before)
     }
 
     fn vector_file(&self, root: &str, bytes: usize) -> PathBuf {
@@ -85,6 +75,34 @@ impl Fixture {
         fs::write(&path, vec![b' '; bytes]).unwrap();
         path
     }
+}
+
+/// One reply's change in `root`, with an old copy of `before`.
+fn change_in(checkpoints: &CheckpointStore, root: &str, before: &[u8]) -> String {
+    let task = new_message_id();
+    checkpoints
+        .begin_step(
+            CHAT,
+            &task,
+            Step {
+                step: 0,
+                tool: "edit_file".into(),
+                kind: StepKind::Modify,
+                path: format!("{root}\\a.txt"),
+                to: None,
+                root: root.into(),
+                dir: false,
+                before_hash: Some(hash(before)),
+                after_hash: Some(hash(b"new")),
+                before: None,
+                writing: false,
+                at: String::new(),
+                undone: false,
+            },
+            Some(before),
+        )
+        .unwrap();
+    task
 }
 
 fn row<'a>(list: &'a Value, folder: &str) -> &'a Value {
@@ -191,6 +209,86 @@ fn undo_records_are_deleted_per_folder_only_after_a_native_confirmation() {
         .clean_checkpoints(ROOT_A)
         .unwrap_err();
     assert!(err.contains("no Undo records"), "{err}");
+}
+
+#[test]
+fn undo_records_are_not_deleted_while_a_reply_may_change_that_folder() {
+    let f = Fixture::new();
+    let a = f.change(ROOT_A, b"old alpha");
+    let b = f.change(ROOT_B, b"old beta");
+    let unknown_task = new_message_id();
+    // A reply running in alpha (between tool calls, or about to delete or move a file).
+    // Windows folder names ignore case.
+    let alpha = if cfg!(windows) {
+        "c:\\PROJECTS\\alpha"
+    } else {
+        ROOT_A
+    };
+    f.turns.start_for_test(CHAT, &[alpha]);
+    let asked = Arc::new(Scripted::new(&[true]));
+    let err = f
+        .recovery(asked.clone())
+        .clean_checkpoints(ROOT_A)
+        .unwrap_err();
+    assert_eq!(err, REPLY_RUNNING);
+    assert!(asked.seen.lock().unwrap().is_empty(), "no dialog");
+    assert!(f.checkpoints.task(&a).unwrap().is_some());
+    // Another folder is not held up.
+    let done = f
+        .recovery(Arc::new(Scripted::new(&[true])))
+        .clean_checkpoints(ROOT_B)
+        .unwrap();
+    assert_eq!(done["replies"], 1);
+    assert!(f.checkpoints.task(&b).unwrap().is_none());
+    // Records with no known folder could be that reply's: refused too.
+    fs::create_dir_all(f.checkpoints.root().join(&unknown_task)).unwrap();
+    let err = f
+        .recovery(Arc::new(Scripted::new(&[true])))
+        .clean_checkpoints("")
+        .unwrap_err();
+    assert_eq!(err, REPLY_RUNNING);
+    assert!(f.checkpoints.root().join(&unknown_task).is_dir());
+    // Finished: the cleanup goes ahead.
+    f.turns.stop_for_test(CHAT);
+    let done = f
+        .recovery(Arc::new(Scripted::new(&[true])))
+        .clean_checkpoints(ROOT_A)
+        .unwrap();
+    assert_eq!(done["replies"], 1);
+}
+
+#[test]
+fn a_reply_started_while_the_dialog_is_open_stops_the_cleanup() {
+    let f = Fixture::new();
+    let a = f.change(ROOT_A, b"old alpha");
+    let turns = f.turns.clone();
+    let err = f
+        .recovery(Arc::new(ConfirmAfter(move || {
+            turns.start_for_test(CHAT, &[ROOT_A]);
+        })))
+        .clean_checkpoints(ROOT_A)
+        .unwrap_err();
+    assert_eq!(err, REPLY_RUNNING);
+    assert!(f.checkpoints.task(&a).unwrap().is_some());
+}
+
+#[test]
+fn a_record_made_while_the_dialog_is_open_is_kept() {
+    let f = Fixture::new();
+    let counted = f.change(ROOT_A, b"old alpha");
+    let made = Arc::new(std::sync::Mutex::new(String::new()));
+    let (store, during) = (Arc::clone(&f.checkpoints), Arc::clone(&made));
+    let done = f
+        .recovery(Arc::new(ConfirmAfter(move || {
+            *during.lock().unwrap() = change_in(&store, ROOT_A, b"newer alpha");
+        })))
+        .clean_checkpoints(ROOT_A)
+        .unwrap();
+    assert_eq!(done["replies"], 1, "only the record the dialog counted");
+    assert!(f.checkpoints.task(&counted).unwrap().is_none());
+    let made = made.lock().unwrap().clone();
+    assert!(!made.is_empty());
+    assert!(f.checkpoints.task(&made).unwrap().is_some());
 }
 
 #[test]

@@ -273,6 +273,8 @@ impl ChatService {
             mut skills,
             limits,
         } = plan;
+        // Settings › Data won't delete Undo records of these folders while this reply runs.
+        guard.set_folders(&setup.folders);
         let started_at = now_iso();
         let Prepared {
             history,
@@ -1057,7 +1059,7 @@ impl ChatService {
             (round.peer_ip, round.approved_peer_ip) = run.setup.destination().take_peer();
             round.ms = millis(round_started);
             round.stats = Some(outcome.stats.clone());
-            all_rounds.add(&outcome.stats);
+            all_rounds.add_round(&outcome);
             drop(inference);
             round.finish = Some(outcome.reason);
             round.retries = outcome.retries.clone();

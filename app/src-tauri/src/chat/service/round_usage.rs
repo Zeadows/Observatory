@@ -9,11 +9,12 @@
 //! "usage": { "requests": 3, "measured": 3, "promptTokens": 4500, "outputTokens": 120,
 //!            "evalMs": 900, "promptEvalMs": 400, "loadMs": 0, "totalMs": 1500 }
 //! ```
-//! `requests` counts every request that got an answer from Ollama (also a stopped or failed
-//! one); `measured` how many of them carried Ollama's counts.
+//! `requests` counts every round whose request reached Ollama (the transport sent its body; also
+//! a stopped or failed one). A round refused before sending, or one that could not connect,
+//! is not counted. `measured` is how many of them carried Ollama's counts.
 
 use observatory_chats::JsonObject;
-use observatory_ollama::TurnStats;
+use observatory_ollama::{TurnOutcome, TurnStats};
 
 /// The key on a saved reply.
 pub const USAGE_KEY: &str = "usage";
@@ -32,8 +33,16 @@ pub struct RoundUsage {
 }
 
 impl RoundUsage {
-    /// Adds one request's counts.
-    pub fn add(&mut self, stats: &TurnStats) {
+    /// Adds one round's counts, when its request was sent (a retry within the round is still
+    /// one request: Ollama answers only the last).
+    pub fn add_round(&mut self, outcome: &TurnOutcome) {
+        if !outcome.sent_attempts.is_empty() {
+            self.add(&outcome.stats);
+        }
+    }
+
+    /// Adds one sent request's counts.
+    fn add(&mut self, stats: &TurnStats) {
         self.requests += 1;
         if stats.prompt_tokens.is_some() || stats.output_tokens.is_some() {
             self.measured += 1;
@@ -93,5 +102,33 @@ mod tests {
         assert_eq!(o.get("promptTokens").and_then(|v| v.as_f64()), Some(4500.0));
         assert_eq!(o.get("outputTokens").and_then(|v| v.as_f64()), Some(60.0));
         assert_eq!(o.get("totalMs").and_then(|v| v.as_f64()), Some(60.0));
+    }
+
+    fn outcome(sent: &[u32], stats: TurnStats) -> TurnOutcome {
+        TurnOutcome {
+            sent_attempts: sent.to_vec(),
+            attempted: !sent.is_empty(),
+            reason: observatory_ollama::FinishReason::Failed,
+            stats,
+            error: None,
+            retries: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_round_that_never_reached_ollama_is_not_a_request() {
+        let mut u = RoundUsage::default();
+        // Refused before sending, or no connection: nothing went out.
+        u.add_round(&outcome(&[], TurnStats::default()));
+        assert_eq!(u.to_object(), None);
+        let mut refused = outcome(&[], TurnStats::default());
+        refused.attempted = true; // tried to connect, nothing sent
+        u.add_round(&refused);
+        assert_eq!(u.to_object(), None);
+        // Sent (after one retry) and answered: one request.
+        u.add_round(&outcome(&[2], stats(100, 5)));
+        let o = u.to_object().unwrap();
+        assert_eq!(o.get("requests").and_then(|v| v.as_f64()), Some(1.0));
+        assert_eq!(o.get("promptTokens").and_then(|v| v.as_f64()), Some(100.0));
     }
 }

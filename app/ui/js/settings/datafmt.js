@@ -77,6 +77,7 @@ export function modelRows(m) {
     ['Average speed', m.tokens_per_sec ? `${m.tokens_per_sec} tokens a second` : '–'],
   );
   if (m.hidden) rows.push(['Earlier versions', `${plural(m.hidden, 'reply', 'replies')} not shown in the chat (kept by Regenerate or an edit), counted too`]);
+  if (m.summaries) rows.push(['Summaries', `${plural(m.summaries, 'summary', 'summaries')} written to compact chats, counted too (summaries that failed or were removed are not)`]);
   if (m.legacy) rows.push(['Older replies', `${plural(m.legacy, 'reply', 'replies')} saved before every request was recorded: only the last request counts, so totals may be low`]);
   if (m.replies > m.counted) rows.push(['Not counted', `${plural(m.replies - m.counted, 'reply', 'replies')} without Ollama's counts`]);
   return rows;
@@ -92,7 +93,7 @@ export function repliesSourceText(r) {
   if (r.damaged_files) skipped.push(files(r.damaged_files, 'damaged'));
   if (r.too_large_files) skipped.push(files(r.too_large_files, 'oversized'));
   if (r.unreadable_files) skipped.push(files(r.unreadable_files, 'unreadable'));
-  const read = `Added up from the counts Ollama sent for every request of every saved reply, including earlier versions: ${files(r.chat_files, 'chat')} in ${r.folder}`;
+  const read = `Added up from the counts Ollama sent for every request of every saved reply, including earlier versions, and for every compaction summary kept: ${files(r.chat_files, 'chat')} in ${r.folder}`;
   const tail = skipped.length ? `, ${skipped.join(', ')} skipped.` : '.';
   return r.complete === false ? `Incomplete. ${read}${tail}` : `${read}${tail}`;
 }

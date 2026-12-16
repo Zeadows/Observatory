@@ -520,13 +520,18 @@ impl CheckpointStore {
         out
     }
 
-    /// M3: removes every task of the workspace folder `root` (`""`: tasks whose folder is not
-    /// known). A task with a write still in progress is kept, so an interrupted write can still
-    /// be recognised.
-    pub fn remove_for_root(&self, root: &str) -> Removed {
+    /// M3: removes the tasks `ids` of the workspace folder `root` (`""`: tasks whose folder is
+    /// not known), the ones the owner was shown and confirmed. A task created since, or one no
+    /// longer in that folder, is never removed. A task with a write still in progress is kept,
+    /// so an interrupted write can still be recognised.
+    pub fn remove_for_root(&self, root: &str, ids: &[String]) -> Removed {
         let _g = self.guard();
         let mut done = Removed::default();
-        for t in self.read_summaries().into_iter().filter(|t| t.root == root) {
+        for t in self
+            .read_summaries()
+            .into_iter()
+            .filter(|t| t.root == root && ids.contains(&t.task))
+        {
             if t.writing {
                 done.kept_writing += 1;
             } else if std::fs::remove_dir_all(self.root.join(&t.task)).is_ok() {
