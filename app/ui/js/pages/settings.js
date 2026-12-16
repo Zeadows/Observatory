@@ -31,6 +31,7 @@ import { buildPermRulesCard } from '../settings/permrules.js';
 import { buildChatData } from '../settings/chatdata.js';
 import { buildDataHealth } from '../settings/datahealth.js';
 import { buildBackup } from '../settings/backup.js';
+import { buildRecovery } from '../settings/recovery.js';
 import { buildTrash } from '../settings/trash.js';
 import { navigate } from '../shell.js';
 import { buildSettingsSearch } from '../settings/search.js';
@@ -870,6 +871,7 @@ export function startSettings(settings, {
   const backupCard = buildBackup(panels.get('data'), api); // S3: back up and restore
   localAiCard?.buildReminder(panels.get('data')); // S8a: the backup reminder
   const trashCard = buildTrash(panels.get('data'), api); // S3: deleted chats, kept 30 days
+  const recoveryCard = buildRecovery(panels.get('data'), api); // M3: Undo records, search vectors
   const chatData = buildChatData(panels.get('data'), api);
   const dataHealth = buildDataHealth(panels.get('data'), api); // S1a: damaged files
 
@@ -879,6 +881,7 @@ export function startSettings(settings, {
     else if (tab === 'data') {
       backupCard.refresh();
       trashCard.refresh();
+      recoveryCard.refresh();
       dataHealth.refresh();
     } else if (tab === 'generation') {
       syncGeneration({ fetch: true });

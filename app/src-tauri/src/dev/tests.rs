@@ -692,6 +692,12 @@ fn developer_mode_offers_tools_runs_a_lookup_and_the_reply_keeps_what_was_read()
     assert_eq!(rounds[0]["results"][0]["lookupId"], lookup["id"]);
     assert_eq!(rounds[1]["extraMessages"], 2);
     assert_eq!(request["mode"], "developer");
+    // M1: `stats` keep the last request (LOCAL's shape); `usage` adds up both.
+    assert_eq!(message["stats"]["promptTokens"], 12);
+    assert_eq!(message["usage"]["requests"], 2);
+    assert_eq!(message["usage"]["promptTokens"], 24);
+    assert_eq!(message["usage"]["outputTokens"], 100);
+    assert_eq!(message["usage"]["totalMs"], 6000);
     assert!(
         request["system"]["text"]
             .as_str()

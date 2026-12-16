@@ -5,16 +5,18 @@
 //! restore or an export: Rust asks the folder picker.
 
 use crate::bridge_util::blocking;
+use crate::data::recovery::Recovery;
 use crate::data::safety::Safety;
 use crate::data::usage::UsageService;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tauri::State;
 
-/// Managed state: the usage and safety services.
+/// Managed state: the usage and safety services, and (M3) the Undo records and search vectors.
 pub struct DataState {
     usage: Arc<UsageService>,
     safety: Arc<Safety>,
+    recovery: Option<Arc<Recovery>>,
 }
 
 impl DataState {
@@ -22,7 +24,20 @@ impl DataState {
         Self {
             usage: Arc::new(usage),
             safety,
+            recovery: None,
         }
+    }
+
+    /// M3: Settings › Data › "Undo records and search vectors".
+    pub fn with_recovery(mut self, recovery: Recovery) -> Self {
+        self.recovery = Some(Arc::new(recovery));
+        self
+    }
+
+    fn recovery(&self) -> Result<Arc<Recovery>, String> {
+        self.recovery
+            .clone()
+            .ok_or_else(|| "Undo records can't be read right now.".to_owned())
     }
 }
 
@@ -72,6 +87,42 @@ safety_command!(trash_restore_all, "trash_restore_all", |s| Ok(
 ));
 safety_command!(trash_empty, "trash_empty", |s, confirm: String| s
     .trash_empty(&confirm));
+
+// ---- M3: Undo records and workspace search vectors ----------------------------------------------
+
+/// Their sizes per workspace folder, and that backups leave them out.
+#[tauri::command]
+pub async fn recovery_get(state: State<'_, DataState>) -> Result<Value, String> {
+    let recovery = state.recovery()?;
+    blocking("recovery_get", TASK, move || Ok(recovery.inventory())).await
+}
+
+/// Deletes one folder's Undo records after a native confirmation (`folder` as listed; `""` for
+/// records whose folder is not known).
+#[tauri::command]
+pub async fn recovery_clean_checkpoints(
+    state: State<'_, DataState>,
+    folder: String,
+) -> Result<Value, String> {
+    let recovery = state.recovery()?;
+    blocking("recovery_clean_checkpoints", TASK, move || {
+        recovery.clean_checkpoints(&folder)
+    })
+    .await
+}
+
+/// Deletes one folder's search vectors after a native confirmation (`id` as listed).
+#[tauri::command]
+pub async fn recovery_clean_vectors(
+    state: State<'_, DataState>,
+    id: String,
+) -> Result<Value, String> {
+    let recovery = state.recovery()?;
+    blocking("recovery_clean_vectors", TASK, move || {
+        recovery.clean_vectors(&id)
+    })
+    .await
+}
 
 /// Shows one of Observatory's own folders (or the measured models folder) in Explorer. Any
 /// other path is refused; see `data/folders.rs`.

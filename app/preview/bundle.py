@@ -23,7 +23,7 @@ ORDER = ['js/diag.js', 'js/platform.js', 'js/dom.js', 'js/popover.js', 'js/fitdo
          'js/chat/composer.js', 'js/chat/replyactions.js', 'js/chat/commands.js',
          'js/pages/chat.js', 'js/settings/skillstab.js', 'js/settings/commandcard.js', 'js/settings/devtab.js',
          'js/settings/resetrow.js', 'js/pages/library.js', 'js/settings/uitab.js', 'js/settings/appearancetab.js', 'js/settings/profilestab.js', 'js/editmodefmt.js', 'js/editmode.js', 'js/settings/askcard.js', 'js/settings/editcard.js', 'js/settings/permrules.js', 'js/settings/chatdata.js', 'js/settings/datahealthfmt.js', 'js/settings/datahealth.js',
-         'js/settings/backupfmt.js', 'js/settings/backup.js', 'js/settings/trash.js', 'js/settings/searchfmt.js', 'js/settings/search.js',
+         'js/settings/backupfmt.js', 'js/settings/backup.js', 'js/settings/trash.js', 'js/settings/recoveryfmt.js', 'js/settings/recovery.js', 'js/settings/searchfmt.js', 'js/settings/search.js',
          'js/setup/links.js', 'js/setup/catalog.js', 'js/setup/modelref.js', 'js/setup/setupfmt.js', 'js/setup/pulls.js', 'js/localai.js', 'js/pages/loadedfmt.js', 'js/statuschipfmt.js', 'js/statuschip.js', 'js/gamemodefmt.js', 'js/titlebar.js', 'js/appmenu.js', 'js/setup/tour.js', 'js/updatesfmt.js', 'js/setup/wizard.js', 'js/setup/notices.js', 'js/settings/localaicard.js',
          'js/updates.js', 'js/settings/updatescard.js',
          'js/settings/genfactsfmt.js', 'js/settings/genfacts.js', 'js/settings/toolprofilefmt.js', 'js/settings/toolprofile.js', 'js/settings/effortcard.js', 'js/pages/settings.js',

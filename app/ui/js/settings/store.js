@@ -94,6 +94,12 @@ export function settingsApi(tauri) {
     trashRestoreAll: () => invoke('trash_restore_all'),
     /** `confirm` must be "EMPTY TRASH". { deleted }. */
     trashEmpty: (confirm) => invoke('trash_empty', { confirm }),
+    // ---- M3: Undo records and workspace search vectors (data/recovery.rs) ----
+    /** Sizes per workspace folder: { checkpoints, vectors, inBackups, confirmUnavailable }. */
+    recovery: () => invoke('recovery_get'),
+    /** Rust shows a native confirmation first; rejects with "Nothing was deleted." on Cancel. */
+    recoveryCleanCheckpoints: (folder) => invoke('recovery_clean_checkpoints', { folder }),
+    recoveryCleanVectors: (id) => invoke('recovery_clean_vectors', { id }),
     // ---- 2d-3/4: skills and Developer mode (see the contract doc, section 2d-3/4) ----
     /** Every skill, CORE.md, the switches and what skills cost per message. */
     skills: () => invoke('skills_list'),

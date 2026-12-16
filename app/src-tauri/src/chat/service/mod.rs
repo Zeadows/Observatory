@@ -276,7 +276,7 @@ pub struct ChatService {
     permissions: Arc<PermissionEngine>,
     /// H2: the model's file changes, kept so each can be undone (`<data>/checkpoints`).
     checkpoints: Arc<crate::dev::checkpoints::CheckpointStore>,
-    workspace_context: crate::dev::context::Cache,
+    workspace_context: Arc<crate::dev::context::Cache>,
     pub(crate) game: Arc<crate::game_mode::GameMode>,
     pub(crate) gpu: std::sync::OnceLock<observatory_core::gpu::GpuReader>,
 }
@@ -342,7 +342,9 @@ impl ChatService {
             checkpoints: Arc::new(crate::dev::checkpoints::CheckpointStore::new(
                 paths.checkpoints.clone(),
             )),
-            workspace_context: crate::dev::context::Cache::new(paths.workspace_embeddings.clone()),
+            workspace_context: Arc::new(crate::dev::context::Cache::new(
+                paths.workspace_embeddings.clone(),
+            )),
             settings,
             client,
             provider,
@@ -371,6 +373,20 @@ impl ChatService {
     pub fn with_policy(mut self, policy: ContextPolicy) -> Self {
         self.policy = policy;
         self
+    }
+
+    /// M3: the Undo records and workspace search vectors, for Settings › Data (their sizes per
+    /// folder and their cleanup go through the same stores and locks as the chats).
+    pub(crate) fn recovery_stores(
+        &self,
+    ) -> (
+        Arc<crate::dev::checkpoints::CheckpointStore>,
+        Arc<crate::dev::context::Cache>,
+    ) {
+        (
+            Arc::clone(&self.checkpoints),
+            Arc::clone(&self.workspace_context),
+        )
     }
 
     /// The permission engine shared with the permission commands.
@@ -1156,6 +1172,8 @@ pub(crate) use extras::export_name;
 mod commands;
 mod request;
 pub(crate) use request::graded_thinking;
+/// M1: a reply's usage over every request it made.
+pub(crate) mod round_usage;
 #[cfg(test)]
 pub(crate) use request::{OWN_HEADING, OWN_LEAD};
 pub(crate) mod toolcheck;

@@ -15,6 +15,13 @@ pub(crate) use retrieval::{
 };
 
 const MAX_WORKSPACES: usize = 8;
+
+/// A vector file's name: 64 lower-case hex digits, then `.json`.
+pub(crate) fn is_vector_file_name(name: &str) -> bool {
+    name.strip_suffix(".json").is_some_and(|stem| {
+        stem.len() == 64 && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
 const MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;
 
 pub(crate) struct Cache {
@@ -70,6 +77,55 @@ impl Cache {
             embedding_dir,
             embedding_io: Mutex::default(),
             chats: Mutex::default(),
+        }
+    }
+
+    /// M3: the vector files (name, bytes), for Settings › Data. Only names this build writes.
+    pub(crate) fn vector_files(&self) -> Vec<(String, u64)> {
+        let _io = self.embedding_io.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(entries) = std::fs::read_dir(&self.embedding_dir) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(String, u64)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let meta = std::fs::symlink_metadata(e.path()).ok()?;
+                (is_vector_file_name(&name) && meta.is_file()).then_some((name, meta.len()))
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// M3: the vector file name of a workspace folder.
+    pub(crate) fn vector_file_for(root: &str) -> String {
+        retrieval::vector_file_name(root)
+    }
+
+    /// The vectors folder (`<data>/workspace-embeddings`).
+    pub(crate) fn vector_dir(&self) -> &std::path::Path {
+        &self.embedding_dir
+    }
+
+    /// M3: deletes one vector file (they are rebuilt from the files when needed). Returns its
+    /// size; `Ok(0)` when it was already gone.
+    pub(crate) fn remove_vector_file(&self, name: &str) -> Result<u64, String> {
+        if !is_vector_file_name(name) {
+            return Err("That isn't a search vector file.".to_owned());
+        }
+        let _io = self.embedding_io.lock().unwrap_or_else(|e| e.into_inner());
+        let path = self.embedding_dir.join(name);
+        let bytes = match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => meta.len(),
+            Ok(_) => return Err("That isn't a search vector file.".to_owned()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(format!("Could not delete the search vectors: {e}")),
+        };
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(format!("Could not delete the search vectors: {e}")),
         }
     }
 

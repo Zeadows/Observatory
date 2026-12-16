@@ -319,6 +319,8 @@
 .trash-list { display: grid; }
 .trash-list[hidden] { display: none; }
 .trash-item .set-label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px var(--s3); }
+/* M3: Settings › Data › Undo records and search vectors */
+.recovery-title { margin: var(--s3) 0 0; font: 600 var(--t-sm) var(--font); }
 .trash-title { overflow-wrap: anywhere; }
 .trash-days { color: var(--text-2); font-size: var(--t-xs); font-weight: 400; white-space: nowrap; }
 .trash-days.is-soon { color: var(--warn); }

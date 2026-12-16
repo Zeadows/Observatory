@@ -52,6 +52,24 @@ gain (34 of 76 attempts against 37, within noise); running out of steps is still
 
 **Done 2026-12-13:** merged the lookup path fix, the everyday suite (now 13 tasks), bench tooling (first-run arm, shared-task comparison, full option telemetry, fairer grading) and layer-aware Fit with load verification. Ledger rows added. Next GPU step: the first everyday run, `--first-run` vs the tuned 9B, then the one-variable screen in the proposal's "Order of work".
 
+**Usage truth and data inventory (2026-12-17, branch `t3/usage-truth-data-inventory`, not merged).**
+Steps 7–8 of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md` (M1–M3):
+- M1: each saved reply gets `usage` (`chat/service/round_usage.rs`): requests, prompt/output
+  tokens and times summed over every round. `stats` keep the last successful request (LOCAL's
+  shape, the reply's speed line). `data/usage.rs` counts `usage` when present, else `stats`
+  (marked `legacy`), includes hidden versions under `branches`, and classifies stopped/failed
+  before counting tokens. turn.rs change is three lines.
+- M2: Usage reads chats with `observatory_chats::read_chat_file` (the store's 32 MiB cap and
+  decoding). Skipped files are counted (`too_large_files`, `unreadable_files`); a folder that
+  can't be listed returns `complete: false` with `problem`; the page shows an "Incomplete" note.
+- M3: `data/recovery.rs` lists checkpoints (by first step's folder) and vector files (matched
+  by hashing known folders: the workspace list plus checkpoint folders) and deletes per folder
+  after a native confirmation (`Confirmer`, the permission engine's dialog). Tasks with a write
+  in progress are kept. Commands `recovery_get`, `recovery_clean_checkpoints`,
+  `recovery_clean_vectors`; UI `settings/recovery.js`. Usage's disk card lists both folders.
+- Not done: a vector file of a folder that is in neither list shows as "a folder no longer in
+  your workspace list" (the file doesn't store its folder). No visible run of the app.
+
 **Remote workspace grants (2026-12-17, branch `t3/bind-workspace-grants-origin`, not merged).**
 Fixes H2/H4/M4 of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md`: an Ollama address on another
 computer starts with no workspace access, and Read, Change files and Run commands are granted

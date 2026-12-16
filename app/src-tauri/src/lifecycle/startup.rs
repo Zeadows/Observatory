@@ -377,13 +377,21 @@ impl Services {
             Arc::clone(logger),
             Arc::clone(&picker),
             Arc::clone(&chosen),
-            confirmer,
+            Arc::clone(&confirmer),
         )
         .map_err(failed)?;
         // S3: one chat store, upload store and trash, shared by chat and backup.
         let service = chat.service();
         let (chats, uploads, trash) = service.shared();
         let (skills, audit) = service.skills_parts();
+        // M3: Undo records and search vectors, through the chat service's own stores.
+        let (checkpoints, vectors) = service.recovery_stores();
+        let recovery = crate::data::recovery::Recovery::new(
+            checkpoints,
+            vectors,
+            Arc::clone(&settings),
+            confirmer,
+        );
         let safety = Arc::new(
             Safety::new(
                 paths,
@@ -428,7 +436,7 @@ impl Services {
             chat,
             settings_state,
             side,
-            data: DataState::new(usage, safety),
+            data: DataState::new(usage, safety).with_recovery(recovery),
             settings,
         })
     }

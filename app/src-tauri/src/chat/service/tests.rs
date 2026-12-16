@@ -356,8 +356,17 @@ fn send_creates_a_chat_titles_it_streams_and_saves_locals_shape() {
             "stopped",
             "error",
             "stats",
+            "usage",
             "request"
         ]
+    );
+    // M1: the whole reply's usage, over every request (one here).
+    assert_eq!(
+        message["usage"],
+        json!({
+            "requests": 1, "measured": 1, "promptTokens": 12, "outputTokens": 50,
+            "evalMs": 1000, "promptEvalMs": 200, "loadMs": 1000, "totalMs": 3000
+        })
     );
     let stat_names: Vec<&str> = on_disk.stats().unwrap().iter().map(|(k, _)| k).collect();
     assert_eq!(

@@ -640,6 +640,13 @@ pub(crate) fn too_big_reason(len: u64) -> String {
     )
 }
 
+/// Reads one chat file with the same limit and decoding as the store (Settings › Usage, review
+/// M2). `None` if it does not exist; [`ChatError::Damaged`] when it is over
+/// [`MAX_CHAT_FILE_BYTES`] or not a chat; [`ChatError::Io`] when it can't be read.
+pub fn read_chat_file(path: &Path) -> Result<Option<Chat>> {
+    read_chat(path)
+}
+
 /// Reads one chat file. `None` if it does not exist.
 fn read_chat(path: &Path) -> Result<Option<Chat>> {
     let bytes = match read_capped(path, MAX_CHAT_FILE_BYTES) {

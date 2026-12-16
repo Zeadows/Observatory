@@ -649,6 +649,8 @@ impl ChatService {
         let mut context_retry_used = false;
         let mut context_full = false;
         let mut last_good: Option<TurnStats> = None;
+        // M1: every request's counts, summed (the message's `usage`).
+        let mut all_rounds = super::round_usage::RoundUsage::default();
         let mut stopped = false;
         let mut error: Option<String> = None;
         let mut final_reason = FinishReason::Completed;
@@ -1055,6 +1057,7 @@ impl ChatService {
             (round.peer_ip, round.approved_peer_ip) = run.setup.destination().take_peer();
             round.ms = millis(round_started);
             round.stats = Some(outcome.stats.clone());
+            all_rounds.add(&outcome.stats);
             drop(inference);
             round.finish = Some(outcome.reason);
             round.retries = outcome.retries.clone();
@@ -2437,6 +2440,9 @@ impl ChatService {
         }
         if let Some(summary) = summary {
             message.set("agent", JsonValue::from(summary));
+        }
+        if let Some(usage) = all_rounds.to_object() {
+            message.set(super::round_usage::USAGE_KEY, JsonValue::Object(usage));
         }
         if let Some(note) = run.compaction_note.take() {
             message.set("compactionNote", note);

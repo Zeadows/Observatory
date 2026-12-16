@@ -5,6 +5,17 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+- Settings › Usage now counts every request a reply made, not only the last one, so a Coding
+  reply that read files three times counts all three. Earlier answers kept by Regenerate count
+  too, and stopped or failed replies are listed apart from finished ones. Replies saved before
+  this change still count only their last request, and Usage says so. Usage reads chats with the
+  same 32 MB limit as the chat list, and when it can't read some chat files (or the folder) it
+  says the totals are incomplete and what to check, instead of looking empty.
+- Settings › Data has a new card, Undo records and search vectors. It shows how much space the
+  copies kept for Undo and the workspace search vectors take, per project folder, and can delete
+  them one folder at a time after a Windows confirmation that says Undo for those changes will no
+  longer be available. Deleting a chat or emptying the trash never removes them, and backups
+  don't include them; the Backup and Trash cards now say so.
 - A model on another computer no longer inherits this PC’s Coding permissions. Each Ollama
   address starts with no workspace access, and I approve reading files, changing files and
   running commands for it separately in Settings › Model. Turning the connection off forgets

@@ -11,7 +11,7 @@
 // the folders now). Built once; each refresh only rewrites text.
 
 import { formatBytes, formatInt } from './prefs.js';
-import { durationText, folderText, measuredText, modelRows, sinceText, parentFolder } from './datafmt.js';
+import { durationText, folderText, measuredText, modelRows, repliesSourceText, sinceText, parentFolder } from './datafmt.js';
 import { pathButtons } from './paths.js';
 import { chatIcon } from '../chat/view.js';
 import { errorText } from '../chat/chatfmt.js';
@@ -51,6 +51,8 @@ export function startUsageTab(panel, api, settings) {
     chats: folderRow('Chats'),
     uploads: folderRow('Attached files'),
     settings: folderRow('Settings'),
+    checkpoints: folderRow('Undo records'),
+    vectors: folderRow('Search vectors'),
     logs: folderRow('Log files'),
     models: folderRow('Models (Ollama)'),
   };
@@ -118,6 +120,8 @@ export function startUsageTab(panel, api, settings) {
   const tk = card(panel, 'Tokens and time per model');
   const tkSource = el('p', 'set-desc');
   tk.append(tkSource);
+  // M2: when some chat files (or the whole folder) could not be read, say so above the totals.
+  const tkNote = note(tk);
   const tkBody = el('div', 'usage-models');
   tk.append(tkBody);
 
@@ -183,15 +187,23 @@ export function startUsageTab(panel, api, settings) {
     line(rows.uploads, folderText(f.uploads), f.uploads.path, 'files attached to messages', opens(f.uploads));
     line(rows.settings, u.settings_file.exists ? formatBytes(u.settings_file.bytes) : 'Not saved yet',
       u.settings_file.path, 'the settings file', parentFolder(u.settings_file.path));
+    // M3: older builds' answers have no such folders.
+    if (f.checkpoints) line(rows.checkpoints, folderText(f.checkpoints), f.checkpoints.path, 'copies of files from before the model changed them; not in backups', opens(f.checkpoints));
+    if (f.vectors) line(rows.vectors, folderText(f.vectors), f.vectors.path, 'workspace search data, rebuilt when needed; not in backups', opens(f.vectors));
+    setHidden(rows.checkpoints.r.row, !f.checkpoints);
+    setHidden(rows.vectors.r.row, !f.vectors);
     line(rows.logs, folderText(f.logs), f.logs.path, null, opens(f.logs));
     line(rows.models, f.models.path ? folderText(f.models) : 'unknown', f.models.path || '(no folder)',
       u.models_dir_source === 'chosen' ? 'the folder you chose' : 'Ollama’s default folder', f.models.path ? opens(f.models) : null);
     setText(measured, measuredText(u));
 
     const r = u.replies;
-    setText(tkSource, `Read from the statistics Ollama sent with each saved reply: ${formatInt(r.chat_files)} chat ${r.chat_files === 1 ? 'file' : 'files'} in ${r.folder}${r.damaged_files ? `, ${formatInt(r.damaged_files)} damaged ${r.damaged_files === 1 ? 'file' : 'files'} skipped` : ''}. Covers every saved chat.`);
+    setText(tkSource, repliesSourceText(r));
+    showNote(tkNote, r.complete === false ? (r.problem ?? 'Some chat files could not be read, so these totals are incomplete.') : '', 'warn');
     if (!r.models.length) {
-      tkBody.replaceChildren(el('p', 'set-help', 'No saved replies yet. Totals appear here after your first chat.'));
+      tkBody.replaceChildren(el('p', 'set-help', r.complete === false
+        ? 'No totals to show, because the chat files could not be read.'
+        : 'No saved replies yet. Totals appear here after your first chat.'));
     } else {
       const totals = r.models.length > 1 ? modelCells(r.totals, 'All models') : null;
       const detail = el('details', 'usage-more');
