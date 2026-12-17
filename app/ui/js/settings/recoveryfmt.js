@@ -6,7 +6,7 @@ import { formatBytes, formatInt } from './prefs.js';
 const plural = (n, one, many) => `${formatInt(n)} ${n === 1 ? one : many}`;
 
 /** The card's explanation: where these live, what deleting a chat does, what backups leave out. */
-export const RECOVERY_EXPLAIN = 'Kept on this PC beside your chats, not inside them. Deleting a chat or emptying the trash leaves them here. Backups don’t include them, so after restoring a backup (or on another PC) Undo isn’t available for changes made before.';
+export const RECOVERY_EXPLAIN = 'Kept on this PC beside your chats, not inside them. Deleting a chat or emptying the trash leaves them here. Backups don’t include them: restoring on this PC keeps the ones here, but on another PC (or once they are deleted) Undo isn’t available for changes made before.';
 
 /** Under "Undo records": what they are and how long they are kept. */
 export function checkpointsHelp(c) {

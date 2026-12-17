@@ -10,14 +10,15 @@ By default chat goes only to Ollama on this PC (`127.0.0.1`). Observatory reache
 only in these cases:
 
 - **Ollama on another computer**, if you add its address in Settings › Model. Requests to its
-  models carry your messages and attachments, and tool results once you allow it workspace
-  access. Ollama has no login and HTTP is not encrypted. The app asks before saving an address
-  it can't verify as local or private.
+  models carry what the chat sends (see the table below), and tool results once you allow it
+  workspace access. Ollama has no login and HTTP is not encrypted. The app asks before saving
+  an address it can't verify as local or private.
 - **Model search** (Models › Discover) asks ollama.com and huggingface.co, only when you search.
   Downloads go through Ollama.
-- **The update check** sends one request to github.com at start-up, only after the app has told
-  you about it. Settings › General › Updates can turn it off. On Windows a signed installer is
-  downloaded and run only as that setting says, and never without asking before it installs.
+- **The update check** makes one check with github.com at start-up (GitHub hands the request to
+  its file server, `githubusercontent.com`), only after the app has told you about it. Settings ›
+  General › Updates can turn it off. On Windows a signed installer is downloaded and run only as
+  that setting says, and never without asking before it installs.
 - **Installing Ollama** from the setup downloads its installer from ollama.com when you click
   Install (Windows).
 - **Programs that Coding runs** (tests, builds) run with your account's permissions and can
@@ -33,18 +34,18 @@ The app is built with Tauri 2: a Rust core and a plain JavaScript page with no b
 
 - **Chat** with models in Ollama on this PC or on another computer. You can attach files (PDFs
   are read with pdf.js), use skills and open a side chat. Chats start in **Chat Only**, where the
-  model has no tools. **Coding** (also called Developer mode) lets the model read and change
-  files in folders you add and run programs on this PC; see
-  [What each mode can do](#what-each-mode-can-do). Previews of HTML replies are sandboxed.
-  "What was sent" rebuilds the request behind each reply: images show as placeholders, and a
-  very large request is kept only as a summary. Chats can be pinned, searched (Ctrl+F,
-  Ctrl+Shift+F) and exported as Markdown or JSON.
+  model has no workspace tools (it can still load a skill you turned on). **Coding** (also called
+  Developer mode) lets the model read and change files in folders you add and run programs on
+  this PC; see [What each mode can do](#what-each-mode-can-do). Previews of HTML replies are
+  sandboxed. "What was sent" rebuilds the request behind each reply: images show as
+  placeholders, and a very large request is kept only as a summary. Chats can be pinned,
+  searched (Ctrl+F, Ctrl+Shift+F) and exported as Markdown or JSON.
 - **Models** lists installed models, tests their speed and tool calls on this PC, estimates
   whether a model and its context fit your memory, and finds and downloads new ones.
 - **Monitor** shows CPU, memory, GPU and VRAM over 1, 5 or 15 minutes, lists loaded models and shows GPU temperature and power
   when the driver reports them. Reply details include an estimate of board energy.
-- **Library** manages skills and standing instructions. **Labs** is optional and previews
-  experimental features.
+- **Library** manages skills. Custom instructions are in Settings › General. **Labs** is
+  optional and previews experimental features.
 - **Settings** has these tabs: General, Model, Generation, Appearance, Profiles, Interface, Developer, Usage
   (disk space and per-model totals) and Data (back up, restore, trash, Undo records and delete).
 - **Ctrl+K** opens a command palette with every page, action and chat.
@@ -60,10 +61,13 @@ there is no web backend.
 
 | Profile | Model on | Reads | Changes | Runs | Sent to the model |
 |---|---|---|---|---|---|
-| Chat Only | this PC | nothing | nothing | nothing | your messages, attachments, custom instructions and skills you turn on |
-| Chat Only | another computer | nothing | nothing | nothing | the same, over the network. An existing chat's earlier messages go only if you choose to include them |
-| Coding | this PC | files in the workspace folders you add, up to 20 lookups a reply, without asking by default. Private files (keys, `.env`, passwords), hidden files and links are never read | files in those folders, as the permission mode allows. Each change is checkpointed for Undo | programs in a workspace project after you approve, or when a saved approval or (in Auto) project trust matches | the above, plus what it read, folder paths, a project map and excerpts, and command output |
-| Coding | another computer | nothing until you allow reading for that address in Settings › Model | nothing until you allow changes for it | nothing until you allow commands for it. Auto then asks before each project check; Bypass acts as Manual | what it was allowed to read and run, sent to that computer. No automatic project excerpts |
+| Chat Only | this PC | nothing (it can load a skill you turned on) | nothing | nothing | the chat so far (older messages as a summary if you made one), attachments, custom instructions and skills you turn on |
+| Chat Only | another computer | the same | nothing | nothing | the same, over the network. When an existing chat moves there, Observatory asks before sending earlier messages or files that were for another machine |
+| Coding | this PC | files in the workspace folders you add, without asking by default: up to 20 lookups a reply (Settings › Developer allows up to 50; the effort level and its step limit can stop it sooner). Lookups skip files named like keys, `.env` or passwords, hidden files and links. Other files can still hold private text | files in those folders, as the permission mode allows. Each change is checkpointed for Undo | programs in a workspace project after you approve, or when a saved approval or (in Auto) project trust matches | the above, plus what it read, folder paths, command output and, when Observatory finds them, a project map and excerpts |
+| Coding | another computer | nothing until you allow reading for that address in Settings › Model | nothing until you allow changes for it | nothing until you allow commands for it. Auto then asks before each project check; Bypass acts as Manual | the chat, attachments, custom instructions and skills as above, the paths of the folders you allowed it, what it was allowed to read, and the output of commands it was allowed to run (even without a Read grant). No automatic project excerpts |
+
+Programs that Coding runs aren't held to the lookup filters: they can read anything your account
+can.
 
 Permission modes apply to Coding chats. The default is **Manual**.
 
@@ -85,38 +89,54 @@ chat" approvals end when Observatory closes. Turning the connection to another c
 Settings › Model forgets its approval and workspace access. When another computer changes files
 or runs a command (other than read-only Git), this PC's project trust and command approvals are
 removed for every project, in the workspace or not, since one project can load another's files.
-The next run here asks again and says files may have changed, even for a folder you add back
-later or one brought back by a restore. A trust, command or change card that was already
-waiting can't be approved after that, and nothing can be trusted or allowed while that
-computer's step is still running.
+A command that would have run on that trust or approval asks again and says files may have
+changed, even for a folder you add back later or one brought back by a restore. A trust, command
+or change card that was already waiting can't be approved after that, and nothing can be trusted
+or allowed while that computer's step is still running. Three things don't ask again: a chat in
+Bypass still runs eligible commands after the safety checks, Auto and Plan still run restricted
+read-only Git commands, and a change that reaches a project only through something outside your
+folders (a dependency or another program, say) isn't detected.
+
+**Earlier messages and another computer.** The choice to include or leave out a chat's earlier
+messages is kept per chat and per connection. There is no control to review or change it yet.
+Turning that computer's connection off and on again in Settings › Model forgets the choice for
+every chat, along with its workspace access, so the next message asks again.
 
 **What Undo can't do.** Undo restores files that the model changed with its file tools. It can't
 reverse what a program did: a build, a test, an install, files a command wrote or anything sent
-over the network. Undo records are kept up to 256 MB or 300 replies, oldest removed first, and
-backups don't include them.
+over the network. It works only while the reply's copies are still kept, the file is still as
+the model left it (or a later change to it is undone first), and its folder is still in the
+workspace. Undo records are kept up to 256 MB or 300 replies, oldest removed first, and backups
+don't include them.
 
 ## Where your data lives
 
-Everything is under `%APPDATA%\com.zead.observatory` on Windows and
-`~/.local/share/com.zead.observatory` on Linux.
+By default everything is under `%APPDATA%\com.zead.observatory` on Windows and
+`~/.local/share/com.zead.observatory` on Linux (the system's app data folder). The page's own
+WebView storage is separate (on Windows under `%LOCALAPPDATA%\com.zead.observatory`): it holds
+small page preferences such as the theme, the Settings tab, Monitor's view and Side Chat's "Can
+see main chat" choice for each computer.
 
 | What | Where | How to remove it |
 |---|---|---|
-| Chats and their attachments | `chats/`, `uploads/` | Delete a chat, or Settings › Data › Delete all chats. Both move to the trash |
-| Deleted chats | `trash/` | Removed after 30 days. Settings › Data › Trash deletes one now or empties it |
-| Undo records (copies of files before the model changed them) | `checkpoints/` | Settings › Data › Undo records and search vectors, one folder at a time. Deleting a chat or emptying the trash doesn't remove them |
+| Chats and their attachments | `chats/`, `uploads/` | Delete a chat, or Settings › Data › Delete all chats. Both move to the trash. Files attached but never sent are removed after a day, when Observatory starts |
+| The chat list | `chat-index.json` | Rebuilt from `chats/` whenever it is missing or out of date |
+| Deleted chats | `trash/` | Removed at the first start 30 days after deletion. Settings › Data › Trash deletes one now or empties it |
+| Undo records (copies of files before the model changed them) | `checkpoints/` | Settings › Data › Undo records and search vectors, by folder. A reply that changed several folders is listed under each, and deleting it removes its Undo for all of them (the dialog names them). Deleting a chat or emptying the trash doesn't remove them |
 | Search vectors for Coding context | `workspace-embeddings/` | The same card. They are rebuilt when needed |
 | Saved permissions, command approvals, trusted projects | `settings.json` | Settings › Developer |
 | Another computer's approval | `remote-ollama-approval.json` | Turn the connection off in Settings › Model |
-| "Allow for this chat" approvals, Side Chat | memory only | Closing Observatory |
-| Skills | `skills/` | Library |
+| "Allow for this chat" approvals, Side Chat's messages | memory only | Closing Observatory |
+| Skills, and a record of each skill load and change | `skills/`, `skills-audit.jsonl` (+ `skills-audit.old.jsonl`) | Skills in Library. The record moves to one older copy past 512 KB; delete the files by hand |
+| Model test results | `model-tests.json` | Delete the file by hand. Tests run again when you ask |
 | Automatic backups | `backups/` | The newest five of each kind are kept. Delete the folders by hand. Backups you make go where you choose |
 | Exports | `exports/` | Delete the files by hand |
-| Logs (never message text, prompts or file contents) | `logs/` | Rotated at 1 MiB and kept 14 days |
+| Logs (never message text, prompts or file contents) | `logs/`, or `%TEMP%\Observatory\logs` when that folder can't be used | Rotated at 1 MiB with two older files kept. At start-up an older file not written for 14 days is deleted |
 | Settings | `settings.json` | Change them in Settings. Many have a Reset beside them |
 
 A backup holds chats, attachments, settings, skills and the trash. It leaves out logs, exports,
-Undo records, search vectors and another computer's approval.
+Undo records, search vectors and another computer's approval. Restoring on this PC keeps the Undo
+records already here.
 
 Settings › Usage shows how much space chats, uploads and logs take, with Open folder and Copy path
 buttons. The export dialog has an Open folder button too.

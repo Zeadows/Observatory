@@ -215,7 +215,7 @@ export function startDevBar({ settings, formEl, headTools, tray, details, busy, 
     badge.dataset.mode = next ? 'coding' : 'chat';
     badge.replaceChildren(toolIcon(next ? 'code' : 'chat'), el('span', null, next ? 'Coding' : 'Chat Only'));
     badge.title = next ? 'Coding chat: the model has the Coding tools above the message box.'
-      : 'Chat Only: the model sees what you type and attach. No tools.';
+      : 'Chat Only: the model sees this chat, your attachments, custom instructions and skills. No workspace tools.';
     if (next) tools.append(perms.chip, compactSlot, meter);
     else {
       headTools.append(perms.chip);

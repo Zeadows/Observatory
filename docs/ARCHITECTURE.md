@@ -82,29 +82,33 @@ also logs every error with the command's name.
 
 ## The data folder
 
-One folder, `%APPDATA%\com.zead.observatory` (Tauri's `app_data_dir`), or a temporary folder
-in the self-tests. [`paths.rs`](../app/src-tauri/src/paths.rs) (`AppPaths::under`) is the
-only place that names what is inside; a test fails if another module builds these paths.
+One folder, by default `%APPDATA%\com.zead.observatory` on Windows and
+`~/.local/share/com.zead.observatory` on Linux (Tauri's `app_data_dir`), or a temporary folder
+in the self-tests. [`paths.rs`](../app/src-tauri/src/paths.rs) (`AppPaths::under`) names what
+is inside, and a test fails if another module builds these paths. The one exception is
+`remote-ollama-approval.json`, which `remote_ollama.rs` names beside `settings.json`.
 
 | Path | What |
 |---|---|
 | `chats/<id>.json` | one file per chat |
 | `chat-index.json` | the chat list cache (S6a); rebuilt whenever missing, damaged or stale |
 | `uploads/` | attached files, in LOCAL's layout |
-| `skills/`, `skills-audit.jsonl` (+ `.old`) | my skills and their audit trail |
+| `skills/`, `skills-audit.jsonl` (+ `skills-audit.old.jsonl`) | my skills and their audit trail (moved to the older copy past 512 KB) |
 | `settings.json` | LOCAL's settings plus Observatory's own keys |
 | `model-tests.json` | S13 local model test results, versioned and keyed by installed model digest |
-| `logs/observatory.log` (+ `.1`, `.2`) | the structured log |
+| `logs/observatory.log` (+ `observatory.1.log`, `observatory.2.log`) | the structured log: rotated at 1 MiB; an older file not written for 14 days is deleted at start-up. If `logs/` can't be used, the log goes to `%TEMP%\Observatory\logs` with a warning |
 | `exports/` | exported chats and diagnostics |
 | `observatory.lock` | held locked while the app runs |
 | `observatory-data.json` | the data manifest: store versions and migrations (S3) |
-| `trash/`, `backups/`, `restore/` | 30-day trash, automatic backups, a staged restore (S3) |
+| `trash/`, `backups/`, `restore/` | 30-day trash (expired entries removed at start-up), automatic backups, a staged restore (S3), which a dry run checks against the data here first without writing anything |
 | `checkpoints/` | Undo records: a copy of each file before the model changed it (H2); at most 256 MB or 300 replies, not in backups |
 | `workspace-embeddings/` | rebuildable search vectors for Coding context (H5), not in backups |
 | `remote-ollama-approval.json` | another computer's address approval and workspace access, not in backups |
 | `downloads/` | the one-click Ollama installer while it runs (S8b) |
 
-The WebView's own profile lives under `%LOCALAPPDATA%\com.zead.observatory`.
+The WebView's own profile lives under `%LOCALAPPDATA%\com.zead.observatory` on Windows. Its
+storage holds small page preferences (theme, Settings tab, Monitor view, Side Chat's "Can see
+main chat" choice per computer), apart from the data folder and not in backups.
 
 ## Chat storage format
 
@@ -127,7 +131,8 @@ call, in Rust, right before it runs:
 - capabilities **Read, Write, Execute, Network**, each with a scope (a folder or a host).
   Read has the four lookups, Write the file-change tools (`dev/edits.rs`), Execute
   `run_command` (`dev/commands.rs`). Network has nothing behind it yet
-- profiles **Chat Only** (default, no tools) and **Coding** (Read, Write and Execute in the
+- profiles **Chat Only** (default, no workspace tools; `load_skill` is offered when skills are
+  turned on) and **Coding** (Read, Write and Execute in the
   workspace folders, also called Developer mode); **Chat + Web** and **Coding + Web** can't be
   chosen until a web backend exists
 - permission modes for Coding (`mode.rs`): Manual (default), Accept edits, Plan, Auto, and
@@ -135,7 +140,10 @@ call, in Rust, right before it runs:
   setting; commands by saved command approvals and, in Auto, project trust
 - decisions deny > ask > allow; the default is deny; "Allow for this chat" approvals last for
   the session
-- raising anything needs a **native confirmation** shown by Rust, then a one-time token
+- raising a profile, saving or removing rules and granting workspace access (to this PC or
+  another computer) need a **native confirmation** shown by Rust, then a one-time token. A
+  single call's approval (a lookup, a change, a command, trusting a project) is answered on an
+  in-page card, which Rust checks again before the call runs (`chat/service/commands.rs`)
 - nothing in a chat file, a model reply, a skill, tool output or an import can change a profile
   or rule
 - grants are bound to the model server that receives the turn (H2): chat approvals, saved
@@ -205,12 +213,13 @@ I approve it. What a check sends is in the module docs and the contract's "Stage
 ## The gate, CI and the installer
 
 - **Gate:** `powershell -File scripts/check.ps1` runs fmt, clippy `-D warnings`, all Rust tests,
-  the page tests, the release build, both self-tests, the third-party files check and the
-  uninstaller's data-safety test, offline. It must end with "All checks passed".
+  the page tests, the benchmark's own unit tests (no models), the release build, both
+  self-tests, the third-party files check, the uninstaller's data-safety test and a dry run of
+  the publishing script, offline. It must end with "All checks passed".
 - **CI:** [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs the same steps except the
-  self-tests and the data-safety test, on Windows, with actions pinned by SHA. It also runs the
-  benchmark's own unit tests (`python -I -m unittest discover -s bench -t bench -p "test_*.py"`),
-  which use no model and aren't in `check.ps1`. A second job
+  self-tests, the data-safety test and the publishing dry run, on Windows, with actions pinned
+  by SHA. That includes the benchmark's unit tests
+  (`python -I -m unittest discover -s bench -t bench -p "test_*.py"`). A second job
   (S9) runs on Ubuntu 22.04: fmt, clippy, the Rust tests, the `.deb` and `.AppImage` build and
   both self-tests under xvfb, and uploads the packages.
 - **Linux (S9):** the same app; what differs is behind `cfg(target_os = "linux")` in a few

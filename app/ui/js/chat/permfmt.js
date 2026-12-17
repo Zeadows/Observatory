@@ -10,7 +10,7 @@ import { TOOL_LABEL } from './toolfmt.js';
 
 /** The profiles as the core lists them, used until its answer arrives (all but Chat Only off). */
 export const FALLBACK_PROFILES = [
-  { id: 'chatOnly', label: 'Chat Only', summary: 'The model only sees what you type and attach. No tools.', grants: [], available: true, reason: null },
+  { id: 'chatOnly', label: 'Chat Only', summary: 'The model sees this chat, your attachments, custom instructions and skills you turn on. No workspace tools.', grants: [], available: true, reason: null },
   { id: 'chatWeb', label: 'Chat + Web', summary: '', grants: ['network'], available: false, reason: 'Web access isn’t built yet.' },
   { id: 'coding', label: 'Coding', summary: '', grants: ['read', 'write'], available: false, reason: 'Loading…' },
   { id: 'codingWeb', label: 'Coding + Web', summary: '', grants: ['read', 'write', 'network'], available: false, reason: 'Web access isn’t built yet.' },

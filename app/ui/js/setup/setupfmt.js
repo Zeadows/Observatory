@@ -56,7 +56,7 @@ export function setupSaveAllowed(skipAtOpen, patch) {
  * path, and whenever it is already the setting (so the list never shows a blank choice).
  */
 export function profileChoices(path, mode) {
-  const list = [['chat', 'Chat Only (recommended): the model sees only what you type and attach']];
+  const list = [['chat', 'Chat Only (recommended): the model sees your chat, attachments, custom instructions and skills, with no workspace tools']];
   if (path === 'custom' || mode === 'developer') list.push(['developer', 'Coding: may read and change files in folders you allow and run commands, asking first by default (Developer mode)']);
   return list;
 }

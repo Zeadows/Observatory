@@ -116,7 +116,7 @@ export function buildDevTab(panel, settings, { details }) {
 
   // ---- folders -----------------------------------------------------------------------------
   const folderCard = card(panel, 'Folders the model can read',
-    `The model reads here, and changes files according to the chat’s permission mode. Up to ${MAX_FOLDERS} folders; never a whole drive, your user folder or a system folder. Private files (keys, .env, passwords), hidden files and links inside them are never read.`);
+    `The model reads here, and changes files according to the chat’s permission mode. Up to ${MAX_FOLDERS} folders; never a whole drive, your user folder or a system folder. The model’s file lookups skip files named like keys, .env or passwords, hidden files and links. Other files can still hold private text, and programs it runs aren’t limited by this.`);
   const folderList = el('ul', 'folder-list');
   const folderEmpty = el('p', 'set-help', 'No folders yet. Until you add one, Developer mode answers like a normal chat.');
   const folderBar = el('div', 'set-bar');

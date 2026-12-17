@@ -1040,7 +1040,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
   // 'noconfirm' (then it refuses, like the production stub until the native dialog lands) ----
   const CONFIRM_PENDING = 'Giving the model more access needs a confirmation window, which isn’t available in this build yet. Nothing was changed.';
   const PROFILES = [
-    { id: 'chatOnly', label: 'Chat Only', summary: 'The model only sees what you type and attach. No tools.', grants: [], available: true, reason: null },
+    { id: 'chatOnly', label: 'Chat Only', summary: 'The model sees this chat, your attachments, custom instructions and skills you turn on. No workspace tools.', grants: [], available: true, reason: null },
     { id: 'chatWeb', label: 'Chat + Web', summary: 'Chat, plus looking things up on the web.', grants: ['network'], available: false, reason: 'Web access isn’t built yet: Observatory has no web backend.' },
     { id: 'coding', label: 'Coding', summary: 'The model may read files in your workspace folders, and change them as your edit approval allows (by default it asks before each change, and every change can be undone). It can’t run programs or go online.', grants: ['read', 'write'], available: true, reason: null },
     { id: 'codingWeb', label: 'Coding + Web', summary: 'Coding, plus looking things up on the web.', grants: ['read', 'write', 'network'], available: false, reason: 'Web access isn’t built yet: Observatory has no web backend.' },

@@ -201,7 +201,7 @@ export function selectedModelBlocker(catalog, model) {
 
 export function remoteCodingNotice(model) {
   return model?.startsWith('@remote:')
-    ? 'Coding chats send the full paths of your workspace folders to this machine.' : '';
+    ? 'Coding chats send this machine the full paths of the workspace folders you allowed it to use.' : '';
 }
 
 /** Index of the last message with `role`, or -1. */
