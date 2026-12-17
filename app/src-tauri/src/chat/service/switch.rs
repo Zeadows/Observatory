@@ -64,43 +64,94 @@ pub enum Plan {
     Ask { through: String },
 }
 
-fn destination_of(message: &Message) -> Option<&str> {
-    message
-        .get("request")
-        .and_then(JsonValue::as_object)
-        .and_then(|request| request.get("destination"))
-        .and_then(JsonValue::as_str)
+/// The machine a message belongs to: an origin and the connection's `address_id` (see
+/// `remote_ollama::Approval::address_id`). `origin: None` is a message whose machine is not
+/// known (a reply saved before destinations were recorded, or a question nothing has
+/// answered that was saved before questions recorded their recipient).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Machine<'a> {
+    origin: Option<&'a str>,
+    address: Option<&'a str>,
 }
 
-/// The machine each message belongs to: a reply's recorded destination (none for replies
-/// saved before destinations were recorded), and for a question the reply that answered it.
-/// `None` marks a message no request has answered yet (the one being sent) or a non-chat role.
-fn owners(messages: &[Message]) -> Vec<Option<Option<&str>>> {
+const UNKNOWN: Machine<'static> = Machine {
+    origin: None,
+    address: None,
+};
+
+impl Machine<'_> {
+    /// H7: the same machine only when both the origin and the connection match. Turning the
+    /// connection off and on, or replacing the address, gives a new connection, so earlier
+    /// messages count as another machine's even at the same address.
+    fn is(&self, destination: &Destination) -> bool {
+        self.origin == Some(destination.origin.as_str())
+            && self.address.is_some()
+            && self.address == destination.address_id.as_deref()
+    }
+}
+
+fn machine_of<'a>(
+    fields: Option<&'a observatory_chats::JsonObject>,
+    origin: &str,
+    address: &str,
+) -> Machine<'a> {
+    let field = |key: &str| fields.and_then(|f| f.get(key)).and_then(JsonValue::as_str);
+    match field(origin) {
+        Some(found) => Machine {
+            origin: Some(found),
+            address: field(address),
+        },
+        None => UNKNOWN,
+    }
+}
+
+/// The chat message key a question's intended recipient is saved under, when it is saved.
+pub const RECIPIENT: &str = "recipient";
+
+/// H5: the recipient a question is saved for (`{ origin, address }`), so a question that is
+/// still waiting for its reply, or whose reply was never saved, still has an owner.
+pub fn recipient(destination: &Destination) -> JsonValue {
+    JsonValue::from(json!({
+        "origin": destination.origin,
+        "address": destination.address_id,
+    }))
+}
+
+/// The machine each message belongs to: a reply's recorded destination, and for a question the
+/// recipient it was saved for, else the reply that answered it. A question with neither is
+/// unknown, which counts as another machine for a remote request (H5). `None` marks a
+/// non-chat role.
+fn owners(messages: &[Message]) -> Vec<Option<Machine<'_>>> {
     let mut out = vec![None; messages.len()];
-    let mut answered_by: Option<Option<&str>> = None;
+    let mut answered_by: Option<Machine<'_>> = None;
     for (i, message) in messages.iter().enumerate().rev() {
         out[i] = match message.role() {
             "assistant" => {
-                answered_by = Some(destination_of(message));
+                let request = message.get("request").and_then(JsonValue::as_object);
+                answered_by = Some(machine_of(request, "destination", "destinationAddress"));
                 answered_by
             }
-            "user" => answered_by,
+            "user" => match message.get(RECIPIENT).and_then(JsonValue::as_object) {
+                Some(fields) => Some(machine_of(Some(fields), "origin", "address")),
+                None => Some(answered_by.unwrap_or(UNKNOWN)),
+            },
             _ => None,
         };
     }
     out
 }
 
-/// The last message that belongs to a machine other than `origin`.
-fn last_foreign(messages: &[Message], origin: &str) -> Option<usize> {
+/// The last message that belongs to a machine other than `destination`.
+fn last_foreign(messages: &[Message], destination: &Destination) -> Option<usize> {
     owners(messages)
         .iter()
-        .rposition(|owner| owner.is_some_and(|machine| machine != Some(origin)))
+        .rposition(|owner| owner.is_some_and(|machine| !machine.is(destination)))
 }
 
 /// The saved choice for this address, only while its connection lasts: turning the connection
 /// off (or replacing the address) gives it a new `address_id`, so an address that is later
-/// given to another machine on the home network does not inherit "include".
+/// given to another machine on the home network does not inherit "include". A connection with
+/// no id yet (its record could not be updated) has no saved choice.
 fn saved(chat: &Chat, destination: &Destination) -> Option<(Choice, String)> {
     let entry = chat
         .get(KEY)?
@@ -108,7 +159,7 @@ fn saved(chat: &Chat, destination: &Destination) -> Option<(Choice, String)> {
         .get(destination.origin.as_str())?
         .as_object()?;
     let address = entry.get("address").and_then(JsonValue::as_str);
-    if address != destination.address_id.as_deref() {
+    if address.is_none() || address != destination.address_id.as_deref() {
         return None;
     }
     let choice = Choice::parse(entry.get("choice")?.as_str()?).ok()?;
@@ -122,8 +173,7 @@ pub fn plan(chat: &Chat, messages: &[Message], destination: &Destination) -> Pla
     if !destination.remote {
         return Plan::All;
     }
-    let origin = destination.origin.as_str();
-    let Some(last) = last_foreign(messages, origin) else {
+    let Some(last) = last_foreign(messages, destination) else {
         return Plan::All;
     };
     let covered = saved(chat, destination).and_then(|(choice, through)| {
@@ -179,6 +229,120 @@ pub fn check(chat: &Chat, messages: &[Message], destination: &Destination) -> Re
     }
 }
 
+/// Ends a refusal about a question's files, so the page can ask: `(resendFiles <message id>)`.
+const FILES_MARK: &str = "resendFiles";
+
+/// H6: your answer for one question's files when that question is sent again to another
+/// computer (Edit, Retry, Regenerate). It names the question, so it covers only that resend.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Resend {
+    pub message_id: Option<String>,
+    pub keep: bool,
+}
+
+impl Resend {
+    /// Whether this answer is for `message_id`, and if so whether its files may go.
+    fn for_message(&self, message_id: &str) -> Option<bool> {
+        (self.message_id.as_deref() == Some(message_id)).then_some(self.keep)
+    }
+}
+
+/// The names of the files attached to `messages[index]` when sending it again to
+/// `destination` would give them to a machine other than the one they were sent for.
+/// Empty when there is nothing to ask.
+pub fn foreign_files(messages: &[Message], index: usize, destination: &Destination) -> Vec<String> {
+    let message = &messages[index];
+    if !destination.remote || message.attachments().is_empty() {
+        return Vec::new();
+    }
+    if owners(messages)[index].is_some_and(|machine| machine.is(destination)) {
+        return Vec::new();
+    }
+    message
+        .attachments()
+        .iter()
+        .map(|file| {
+            file.as_object()
+                .and_then(|f| f.get("name"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("file")
+                .to_owned()
+        })
+        .collect()
+}
+
+/// The refusal while no answer names this question's files. Plain words first, then the mark.
+pub fn files_refusal(destination: &Destination, message_id: &str, names: &[String]) -> String {
+    format!(
+        "This message's files were for another computer: {}. Choose whether to send them to {} too. ({FILES_MARK} {message_id})",
+        names.join(", "),
+        destination.origin
+    )
+}
+
+/// H6: whether `messages[index]`'s files may go to `destination` with this resend: `Ok(true)`
+/// keeps them, `Ok(false)` leaves them out (you chose that for this question), and an error
+/// asks first.
+pub fn resend_files(
+    messages: &[Message],
+    index: usize,
+    destination: &Destination,
+    answer: &Resend,
+) -> Result<bool, String> {
+    let names = foreign_files(messages, index, destination);
+    if names.is_empty() {
+        return Ok(true);
+    }
+    let id = messages[index].id();
+    answer
+        .for_message(id)
+        .ok_or_else(|| files_refusal(destination, id, &names))
+}
+
+/// H6: "Start fresh" leaves out every message up to the switch. Answering again a question
+/// that it left out would replay it, so that is refused with what to do instead.
+pub fn fresh_covers_question(
+    chat: &Chat,
+    messages: &[Message],
+    destination: &Destination,
+) -> Result<(), String> {
+    match plan(chat, messages, destination) {
+        Plan::Withhold { count, .. } if count >= messages.len() => Err(format!(
+            "You chose to start fresh on {}, so this question stays on the computer it was for. Ask it again as a new message, or edit it.",
+            destination.origin
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// M7: Approve plan asks the recipient to carry out the plan in `plan_id`, so the plan must be
+/// the chat's last reply and part of what goes to `destination`.
+pub fn plan_visible(chat: &Chat, plan_id: &str, destination: &Destination) -> Result<(), String> {
+    let messages = chat.messages();
+    let ready = messages.last().is_some_and(|last| {
+        last.id() == plan_id
+            && last.role() == "assistant"
+            && last
+                .get("agent")
+                .and_then(JsonValue::as_object)
+                .and_then(|agent| agent.get("planReady"))
+                .and_then(JsonValue::as_bool)
+                == Some(true)
+    });
+    if !ready {
+        return Err("This plan is no longer the latest reply. Ask for the plan again.".into());
+    }
+    match plan(chat, messages, destination) {
+        Plan::All | Plan::Included { .. } => Ok(()),
+        Plan::Withhold { count, .. } if count < messages.len() => Ok(()),
+        Plan::Ask { through } => Err(refusal(destination, &through)),
+        Plan::Withhold { .. } => Err(format!(
+            "You chose to start fresh on {}, so it can't see this plan. Nothing was sent and the permission mode was not changed. Approve it with a model on the computer that wrote it, or ask for a new plan here.",
+            destination.origin
+        )),
+    }
+}
+
 /// Leaves the first `count` messages out of the model's copy, with any summary that reaches
 /// into them (its text was written from them). Returns how many messages were left out.
 pub fn withhold(history: &mut [HistoryMessage], active: &mut Vec<Active>, count: usize) -> usize {
@@ -214,6 +378,31 @@ pub fn record(plan: &Plan, destination: &Destination, withheld: usize) -> Option
 }
 
 impl ChatService {
+    /// H11: whether the chat's history choice for `destination` is still the one a running
+    /// reply started with (`recorded`, its record's `historyChoice`). Checked before each
+    /// attempt to another computer, so choosing "Start fresh" during a retry's wait stops it.
+    pub(super) fn history_unchanged(
+        &self,
+        chat_id: &str,
+        destination: &Destination,
+        recorded: Option<&Value>,
+    ) -> bool {
+        let Ok(Some(chat)) = self.store.get(chat_id) else {
+            return false;
+        };
+        let field = |key: &str| recorded.and_then(|r| r.get(key)).and_then(Value::as_str);
+        match plan(&chat, chat.messages(), destination) {
+            Plan::All => recorded.is_none(),
+            Plan::Included { through } => {
+                field("choice") == Some("include") && field("through") == Some(through.as_str())
+            }
+            Plan::Withhold { through, .. } => {
+                field("choice") == Some("fresh") && field("through") == Some(through.as_str())
+            }
+            Plan::Ask { .. } => false,
+        }
+    }
+
     /// Saves your choice for this chat's earlier messages and the computer behind `model`.
     /// `through` is the message named by the refusal; it must still be in the chat and belong
     /// to another machine, so a choice is never stretched over messages you have not seen.
@@ -235,6 +424,9 @@ impl ChatService {
         if !destination.remote {
             return Err("This model runs on this PC, so there is nothing to choose.".into());
         }
+        if destination.address_id.is_none() {
+            return Err("I could not record this connection, so the choice can't be kept. Turn Ollama on another computer off and on again in Settings › Model.".into());
+        }
         let origin = destination.origin.clone();
         let mut problem = None;
         self.store
@@ -248,7 +440,7 @@ impl ChatService {
                     .messages()
                     .iter()
                     .position(|m| m.id() == through)
-                    .is_some_and(|at| owners[at].is_some_and(|m| m != Some(origin.as_str())));
+                    .is_some_and(|at| owners[at].is_some_and(|m| !m.is(&destination)));
                 if !foreign {
                     problem = Some("This chat changed. Send your message again.".to_owned());
                     return false;

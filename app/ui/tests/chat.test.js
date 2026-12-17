@@ -8,8 +8,9 @@ import { parseMarkdown, parseInline, safeHref } from '../js/chat/markdown.js';
 import {
   groupLabel, groupChats, summaryTime, normalizeStats, statsLine, seconds, rate, chooseModel,
   modelLabel, selectedModelBlocker, modelTitle, remoteCodingNotice, sizeLabel, lastIndexOfRole, errorText, resultsLabel,
-  historyChoiceAsk,
+  historyChoiceAsk, resendFilesAsk,
 } from '../js/chat/chatfmt.js';
+import { summaryDestination } from '../js/chat/compactfmt.js';
 import { newTurn, applyEvent, isLive, liveMessage, measuredFirstToken, liveStatusText } from '../js/chat/stream.js';
 
 // ---- Markdown ------------------------------------------------------------------------------
@@ -296,4 +297,26 @@ test('a refusal over earlier messages for another computer becomes the history q
   assert.deepEqual(historyChoiceAsk(new Error(err))?.through, '0123456789abcdef');
   assert.equal(historyChoiceAsk('Ollama is not running'), null);
   assert.equal(historyChoiceAsk('Bad (historyChoice ../../x)'), null);
+});
+
+test('H6: a refusal over the files of a question names every file and the computer', () => {
+  const err = "This message's files were for another computer: notes.txt, plan, v2.pdf. Choose whether to send them to http://192.168.1.20:11434 too. (resendFiles 0123456789abcdef)";
+  assert.deepEqual(resendFilesAsk(new Error(err)), {
+    messageId: '0123456789abcdef', files: ['notes.txt', 'plan', 'v2.pdf'], origin: 'http://192.168.1.20:11434', host: '192.168.1.20:11434',
+  });
+  assert.equal(resendFilesAsk('Ollama is not running'), null);
+  assert.equal(resendFilesAsk(err.replace('0123456789abcdef', '../x')), null);
+});
+
+test('H8: a summary names only the computer the model list has for the model now', () => {
+  const remote = { name: '@remote:ab:qwen3:8b', machine: 'http://192.168.1.20:11434', remote: true };
+  const local = { name: 'qwen3:8b', machine: 'This computer' };
+  const catalog = { reachable: true, models: [local, remote] };
+  assert.deepEqual(summaryDestination(catalog, remote.name), { label: remote.machine, destination: remote.machine });
+  assert.deepEqual(summaryDestination(catalog, 'qwen3:8b'), { label: 'Ollama on this computer', destination: 'local' });
+  // The other computer can't be listed now: no destination, never "this computer".
+  assert.equal(summaryDestination({ reachable: true, models: [local] }, remote.name), null);
+  assert.equal(summaryDestination({ reachable: true, models: [{ name: remote.name }] }, remote.name), null);
+  assert.equal(summaryDestination({ reachable: false, models: [local] }, 'qwen3:8b'), null);
+  assert.equal(summaryDestination(catalog, null), null);
 });

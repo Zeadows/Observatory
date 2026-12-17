@@ -5,6 +5,26 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+- Each question now records which computer it was for when it is saved, so a question still
+  waiting for its answer, or whose answer was never saved, stays with that computer: a Side
+  Chat or a later Send to another computer asks before including it or its files. Older
+  questions with no answer count as another computer's.
+- Edit, Retry and Regenerate on another computer go through the same history choice, and
+  sending a question's files again to a computer they weren't for asks first and names the
+  files (Edit can leave them out). "Start fresh" never sends an earlier question again.
+- Turning the other computer's connection off and on again, or reusing its address, counts as a
+  different computer for earlier messages and for Side Chat's sharing. Older connection records
+  get their ids once.
+- "Summarise older messages…" names the computer the model list has for the model right now
+  (never "this computer" for one it can't reach), and Rust sends nothing if that changes.
+- Side Chat, summaries and replies to another computer check the connection and the history
+  choice again before every retry, so turning the connection off or choosing "Start fresh"
+  during a retry's wait stops the next attempt. Bytes already sent can't be recalled.
+- Approve plan first checks that the computer receiving it can see the plan, and changes the
+  permission mode only then. If the approval isn't sent, the mode goes back.
+- A plain-HTTP `localhost` address for Ollama on another computer works (it was always refused).
+  Saving the same plain-HTTP host name again re-confirms it when its record never stored the
+  computer, and the refusal now says to do that.
 - Monitor: Fit now zooms in on steady lines too, so memory and VRAM show their small changes
   instead of looking the same. The status reads "Live" while readings arrive (the exact age is
   in its tooltip) instead of flicking between 0 and 1 s; it still says when readings go stale.
@@ -31,9 +51,8 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 - After another computer changes a project, the next command on this PC says why it asks
   again in every permission mode, and it says "since you allowed this command" when the
   project only had a saved approval.
-- Known limits: Regenerate after moving to another computer sends the last question again,
-  with its attachments, to that computer. Projects outside the changed folders (a sibling or
-  linked project) keep their trust after a change from another computer.
+- Known limit: projects outside the changed folders (a sibling or linked project) keep their
+  trust after a change from another computer.
 - A Coding reply says "verified" only when the tests really passed after the last change.
   A failed test run stays in the reply's note until a rerun of the same tests in the same folder
   that covers at least as much passes, even if another test runner passed in between. Only

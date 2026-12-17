@@ -6,10 +6,10 @@
 // per animation frame, and not at all while the page or the window is hidden or another chat
 // is shown. It catches up when it becomes visible.
 
-import { errorText, historyChoiceAsk, selectedModelBlocker } from './chatfmt.js';
+import { errorText, historyChoiceAsk, resendFilesAsk, selectedModelBlocker } from './chatfmt.js';
 import { newTurn, applyEvent, isLive, measuredFirstToken, liveMessage, unsavedMessage } from './stream.js';
 import { attachmentIds } from './attachfmt.js';
-import { toast } from './dialog.js';
+import { toast, filesDialog } from './dialog.js';
 import { chooseHistory } from './historychoice.js';
 import { announce } from '../announce.js';
 import { createTurnAnnouncements } from '../announcefmt.js';
@@ -20,6 +20,7 @@ const BUSY_POLL_MS = 1500; // re-check a chat whose reply this page did not star
 const SAVE_WAIT_MS = 15000; // after turn_finished; then the reply shows as interrupted
 
 const now = () => performance.now();
+const APPROVE_TEXT = 'I approve the plan in the preceding reply. Carry it out and report what you verified.';
 
 export function startTurns(ctx) {
   const { inputEl } = ctx.dom;
@@ -198,6 +199,8 @@ export function startTurns(ctx) {
    * chat_regenerate); `undo()` puts the view back if the core refuses before it starts.
    * `history: { chatId, model }` lets a refusal over earlier messages for another computer
    * ask what to send there (review step 1), save the answer and try once more (only once).
+   * `history.files` ('edit' or 'regenerate') lets a refusal over a question's files ask
+   * whether to send them again (H6); `call` then gets `{ resendFiles, keepFiles }`.
    */
   async function runTurn(view, { call, undo, pendingId = null, history = null }) {
     const ctl = {
@@ -216,19 +219,30 @@ export function startTurns(ctx) {
     ctx.markList();
     schedule(ctl);
     let asked = false;
+    let askedFiles = false;
+    let resend = {};
     for (;;) {
       try {
-        await call((ev) => onEvent(ctl, ev));
+        await call((ev) => onEvent(ctl, ev), resend);
         return;
       } catch (err) {
         const ask = historyChoiceAsk(err);
+        const files = resendFilesAsk(err);
         let shown = err;
-        if (ask && !asked && !ctl.ended && !ctl.turn.chatId && history?.chatId) {
+        const open = !ctl.ended && !ctl.turn.chatId;
+        if (ask && !asked && open && history?.chatId) {
           asked = true;
           const result = await chooseHistory(api, history, ask);
           if (result === 'saved') continue;
           // Saving failed: that one message replaces "Nothing was sent".
           if (result) shown = result;
+        } else if (files && !askedFiles && open && history?.files) {
+          askedFiles = true;
+          const choice = await filesDialog({ ...files, canLeaveOut: history.files === 'edit' });
+          if (choice) {
+            resend = { resendFiles: files.messageId, keepFiles: choice === 'keep' };
+            continue;
+          }
         }
         refused(view, ctl, shown, undo);
         return;
@@ -238,8 +252,8 @@ export function startTurns(ctx) {
 
   function refused(view, ctl, err, undo) {
     if (ctl.ended) return;
-    // Cancel on the history question: nothing was saved or sent, and the words come back.
-    const ask = historyChoiceAsk(err);
+    // Cancel on the history or files question: nothing was saved or sent, and the words come back.
+    const ask = historyChoiceAsk(err) ?? resendFilesAsk(err);
     const text = ask ? `Nothing was sent to ${ask.host}.` : errorText(err);
     if (ctl.turn.chatId) {
       // Refused after it started (should not happen): keep what was written.
@@ -286,21 +300,59 @@ export function startTurns(ctx) {
     approvals.add(view);
     view.setBusy(true);
     ctx.renderComposer();
+    // M7: the mode changes only once the recipient will see the plan, and goes back if the
+    // approval is not sent.
+    const perm = ctx.devBar.state?.();
+    const before = perm?.chat?.permissionModeOverridden ? perm.chat.permissionMode : 'default';
+    const restore = () => ctx.devBar.setMode(before, chatId).catch((err) => {
+      toast(`The permission mode could not be put back: ${errorText(err)}`, { kind: 'error' });
+    });
+    let changed = false;
     try {
+      if (!(await planReaches(chatId, model, msg.id))) return;
       await ctx.devBar.setMode(mode, chatId);
+      changed = true;
       const blocker = selectedModelBlocker(state.models, model);
       if (blocker) throw new Error(blocker);
-      sendMessage(view, 'I approve the plan in the preceding reply. Carry it out and report what you verified.', [], model);
+      sendMessage(view, APPROVE_TEXT, [], model, { approvesPlan: msg.id, onRefused: restore });
+      changed = false; // a refusal from here on puts the mode back (onRefused)
     } catch (err) {
       toast(errorText(err), { kind: 'error' });
     } finally {
+      if (changed) restore();
       approvals.delete(view);
       if (!turns.has(view)) view.setBusy(false);
       if (view === state.current) ctx.renderComposer();
     }
   }
 
-  function sendMessage(view, text, files, model, { restoreDraft = false } = {}) {
+  /**
+   * M7: whether the approval would reach a recipient that can see the plan. Rust runs every
+   * check of a real send and sends nothing. Asks the history question once if needed; any
+   * other refusal is shown and nothing changes.
+   */
+  async function planReaches(chatId, model, planId) {
+    let asked = false;
+    for (;;) {
+      try {
+        await api.send({ chatId, content: APPROVE_TEXT, model, approvesPlan: planId, checkOnly: true }, () => {});
+        return true;
+      } catch (err) {
+        const ask = historyChoiceAsk(err);
+        if (ask && !asked) {
+          asked = true;
+          const result = await chooseHistory(api, { chatId, model }, ask);
+          if (result === 'saved') continue;
+          toast(result ?? `Nothing was sent to ${ask.host}. The permission mode was not changed.`, { timeout: 7000 });
+          return false;
+        }
+        toast(errorText(err), { kind: 'error', timeout: 9000 });
+        return false;
+      }
+    }
+  }
+
+  function sendMessage(view, text, files, model, { restoreDraft = false, approvesPlan = null, onRefused = null } = {}) {
     const pendingId = `pending-${++pendingIds}`;
     const optimistic = { id: pendingId, role: 'user', content: text, createdAt: new Date().toISOString(), pending: true };
     if (files.length) optimistic.attachments = files;
@@ -311,8 +363,9 @@ export function startTurns(ctx) {
     runTurn(view, {
       pendingId,
       history: { chatId, model },
-      call: (onEv) => api.send({ chatId, content: text, model, attachments: attachmentIds(files), ...continued }, onEv),
+      call: (onEv) => api.send({ chatId, content: text, model, attachments: attachmentIds(files), approvesPlan, ...continued }, onEv),
       undo: () => {
+        onRefused?.();
         const i = view.rows.findIndex((r) => r.msg.id === pendingId);
         if (i >= 0) view.truncate(i);
         if (restoreDraft) tray.restore(files); // not used: they can be sent again
@@ -347,8 +400,8 @@ export function startTurns(ctx) {
     const model = state.selectedModel;
     runTurn(view, {
       pendingId,
-      history: { chatId, model },
-      call: (onEv) => api.edit({ chatId, messageId: msg.id, content: text, model }, onEv),
+      history: { chatId, model, files: 'edit' },
+      call: (onEv, resend) => api.edit({ chatId, messageId: msg.id, content: text, model, ...resend }, onEv),
       undo: () => view.restore(before),
     });
   }
@@ -367,8 +420,8 @@ export function startTurns(ctx) {
     const chatId = view.chat.id;
     const model = state.selectedModel;
     runTurn(view, {
-      history: { chatId, model },
-      call: (onEv) => api.regenerate({ chatId, model }, onEv),
+      history: { chatId, model, files: 'regenerate' },
+      call: (onEv, resend) => api.regenerate({ chatId, model, ...resend }, onEv),
       undo: () => view.restore(before),
     });
   }

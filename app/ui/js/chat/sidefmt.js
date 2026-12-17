@@ -67,3 +67,14 @@ export function applySideEvent(reply, ev) {
       return false;
   }
 }
+
+/**
+ * H7: the machine a Side Chat destination is, for remembered sharing and for which side
+ * messages go: this PC, or another computer's address and connection. A connection turned
+ * off and on again is a different machine.
+ */
+export function sideMachineKey(target) {
+  if (!target) return null;
+  if (!target.remote) return 'local';
+  return `remote:${target.origin}#${target.connection ?? ''}`;
+}

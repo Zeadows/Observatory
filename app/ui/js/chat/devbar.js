@@ -285,6 +285,8 @@ export function startDevBar({ settings, formEl, headTools, tray, details, busy, 
     render,
     setChat: perms.setChat,
     setMode: perms.setMode,
+    /** The permission state for the chat on screen (Approve plan restores its mode). */
+    state: perms.state,
     refresh: perms.refresh,
     chatSettings: perms.chatSettings,
   };

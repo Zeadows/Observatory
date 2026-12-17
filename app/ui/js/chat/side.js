@@ -12,7 +12,7 @@ import { renderMarkdown, LiveMarkdown } from './render.js';
 import { chatIcon } from './view.js';
 import { toast } from './dialog.js';
 import { errorText, modelDisplayName } from './chatfmt.js';
-import { sideMeta, sideHistory, applySideEvent, sideHistoryAsk } from './sidefmt.js';
+import { sideMeta, sideHistory, applySideEvent, sideHistoryAsk, sideMachineKey } from './sidefmt.js';
 import { chooseHistory } from './historychoice.js';
 import { machineName } from './modelpick.js';
 import { $ } from '../dom.js';
@@ -80,7 +80,9 @@ export function startSideChat({ api, mainChatId, isVisible, onCopy, onLink, onPr
   clearBtn.append(chatIcon('trash'));
 
   const shown = () => !panel.hidden && isVisible() && !document.hidden;
-  const machineKey = (target) => target?.remote ? `remote:${target.origin}` : target ? 'local' : null;
+  // H7: another computer is its address and its connection, so turning the connection off and
+  // on (or a reassigned address) is a different machine for sharing and for earlier messages.
+  const machineKey = (target) => sideMachineKey(target);
 
   function rememberSharing(machine) {
     shareMachine = machine;

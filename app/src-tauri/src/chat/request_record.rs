@@ -441,6 +441,9 @@ pub struct RequestRecord {
     pub started_at: String,
     pub model: String,
     pub destination: Option<String>,
+    /// H7: the connection's `address_id` (another computer only), so a later connection at
+    /// the same address counts as another machine.
+    pub destination_address: Option<String>,
     pub attempted: bool,
     pub think: Option<bool>,
     pub options: Map<String, Value>,
@@ -500,6 +503,9 @@ impl RequestRecord {
         }
         if let Some(destination) = &self.destination {
             v["destination"] = json!(destination);
+            if let Some(address) = &self.destination_address {
+                v["destinationAddress"] = json!(address);
+            }
             v["requestAttempted"] = json!(self.attempted);
         }
         if let Some(choice) = &self.history_choice {
@@ -736,6 +742,7 @@ pub fn bounded(mut v: Value) -> Value {
             "estimate",
             "possibleTruncation",
             "destination",
+            "destinationAddress",
             "requestAttempted",
             "historyChoice",
             "gpuEnergy",

@@ -299,6 +299,7 @@ impl ChatService {
             started_at: started_at.clone(),
             model: setup.wire_model().to_owned(),
             destination: Some(setup.destination().origin.clone()),
+            destination_address: setup.destination().address_id.clone(),
             // The first request's switch; H1 records each request's own in its round.
             think: setup.details.thinking.then_some(setup.think_at(0)),
             // H1: the model's tool profile, and later the corrections and why lookups stopped.
@@ -491,6 +492,14 @@ impl ChatService {
             .workspace_access(&self.settings, &settings)
             .is_none()
         {
+            return false;
+        }
+        // H11: a history choice changed meanwhile (Side Chat can ask during a reply) ends it.
+        if !self.history_unchanged(
+            &run.chat_id,
+            setup.destination(),
+            run.record.history_choice.as_ref(),
+        ) {
             return false;
         }
         if !setup.developer {

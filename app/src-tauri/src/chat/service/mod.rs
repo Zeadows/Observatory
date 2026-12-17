@@ -273,6 +273,14 @@ impl Drop for TurnGuard {
     }
 }
 
+/// The page's options for one Send (see [`ChatService::send_message`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SendOptions<'a> {
+    pub continued_from: Option<&'a str>,
+    pub approves_plan: Option<&'a str>,
+    pub check_only: bool,
+}
+
 /// Everything a turn needs once its chat is ready (user message saved, or reply dropped).
 struct TurnPlan {
     chat: Chat,
@@ -969,8 +977,9 @@ impl ChatService {
         self.send_continuing(chat_id, content, model, attachments, None, sink)
     }
 
-    /// [`Self::send_with_files`] for the app: `continued_from` names the chat a new chat was
-    /// started from with its summary, and only decides the new chat's title.
+    /// [`Self::send_with_files`] with `continued_from`: the chat a new chat was started from
+    /// with its summary, which only decides the new chat's title.
+    #[cfg(test)]
     pub fn send_continuing(
         self: &Arc<Self>,
         chat_id: Option<&str>,
@@ -980,6 +989,40 @@ impl ChatService {
         continued_from: Option<&str>,
         sink: Sink,
     ) -> Result<Value, String> {
+        self.send_message(
+            chat_id,
+            content,
+            model,
+            attachments,
+            SendOptions {
+                continued_from,
+                ..SendOptions::default()
+            },
+            sink,
+        )
+    }
+
+    /// [`Self::send_continuing`] with the rest of the page's options: `approves_plan` (M7,
+    /// Approve plan) binds the message to that plan, which must be the last reply and part of
+    /// what the recipient gets; `check_only` runs every check before saving and returns
+    /// `{ "checked": true }` without saving or sending anything.
+    pub fn send_message(
+        self: &Arc<Self>,
+        chat_id: Option<&str>,
+        content: &str,
+        model: &str,
+        attachments: &[String],
+        options: SendOptions<'_>,
+        sink: Sink,
+    ) -> Result<Value, String> {
+        let SendOptions {
+            continued_from,
+            approves_plan,
+            check_only,
+        } = options;
+        if approves_plan.is_some_and(|id| !is_valid_message_id(id)) {
+            return Err("Invalid message id".to_owned());
+        }
         let files = upload_service::resolve_new(&self.uploads, attachments)?;
         check_message(content, !files.is_empty())?;
         let (setup, limits) = self.resolve_model(model)?;
@@ -1006,6 +1049,12 @@ impl ChatService {
         }
         // Earlier messages for another machine wait for your choice before anything is saved.
         switch::check(&chat, chat.messages(), setup.destination())?;
+        if let Some(plan) = approves_plan {
+            switch::plan_visible(&chat, plan, setup.destination())?;
+        }
+        if check_only {
+            return Ok(json!({ "checked": true }));
+        }
         let guard = self.claim(chat.id())?;
         if chat_id.is_none() {
             // The profile chosen before the chat existed becomes this chat's own.
@@ -1043,9 +1092,21 @@ impl ChatService {
             .and_then(|id| self.store.get(id).ok().flatten())
             .map(|c| c.title().to_owned());
         let title = first_message_title(content, &metas, original.as_deref());
-        let message = Message::user(content, metas);
+        let mut message = Message::user(content, metas);
+        // H5: the question names its recipient now, so it has an owner even while its reply is
+        // being written, or if that reply is never saved.
+        message.set(switch::RECIPIENT, switch::recipient(setup.destination()));
         let saved = message.clone();
-        let updated = self.store.update(chat.id(), move |c| {
+        let mut problem = None;
+        let destination = setup.destination();
+        let updated = self.store.update(chat.id(), |c| {
+            // M7: the plan is checked again under the store's lock, as it is saved.
+            if let Some(plan) = approves_plan
+                && let Err(e) = switch::plan_visible(c, plan, destination)
+            {
+                problem = Some(e);
+                return false;
+            }
             c.messages_mut().push(saved);
             let users = c.messages().iter().filter(|m| m.role() == "user").count();
             if !c.title_set_by_user() && users == 1 {
@@ -1053,6 +1114,10 @@ impl ChatService {
             }
             true
         });
+        if let Some(problem) = problem {
+            self.unmark_sent(&marked, chat.id());
+            return Err(problem);
+        }
         let chat = match updated {
             Ok(Some(chat)) => chat,
             // The message was not saved, so its files were not sent: give them back, so a
@@ -1083,12 +1148,34 @@ impl ChatService {
     /// Replaces one of your messages and answers it again. S6a: any of your messages in the
     /// conversation shown can be edited; the old message and everything after it are kept as a
     /// version (`branches`), never deleted.
+    #[cfg(test)]
     pub fn edit(
         self: &Arc<Self>,
         chat_id: &str,
         message_id: &str,
         content: &str,
         model: &str,
+        sink: Sink,
+    ) -> Result<Value, String> {
+        self.edit_resending(
+            chat_id,
+            message_id,
+            content,
+            model,
+            &switch::Resend::default(),
+            sink,
+        )
+    }
+
+    /// [`Self::edit`] with your answer for the message's files (H6): sending files again to a
+    /// computer they were not sent to needs an answer that names this message.
+    pub fn edit_resending(
+        self: &Arc<Self>,
+        chat_id: &str,
+        message_id: &str,
+        content: &str,
+        model: &str,
+        resend: &switch::Resend,
         sink: Sink,
     ) -> Result<Value, String> {
         check_chat_id(chat_id)?;
@@ -1120,13 +1207,27 @@ impl ChatService {
                     problem = Some(e);
                     return false;
                 }
-                // The edited message keeps the files that were attached to it.
-                let files = c.messages()[index].attachments().to_vec();
+                // The edited message keeps the files that were attached to it, unless they were
+                // for another computer and you chose to leave them out (H6).
+                let keep =
+                    match switch::resend_files(c.messages(), index, setup.destination(), resend) {
+                        Ok(keep) => keep,
+                        Err(e) => {
+                            problem = Some(e);
+                            return false;
+                        }
+                    };
+                let files = if keep {
+                    c.messages()[index].attachments().to_vec()
+                } else {
+                    Vec::new()
+                };
                 if let Err(e) = check_message(content, !files.is_empty()) {
                     problem = Some(e);
                     return false;
                 }
-                let message = Message::user(content, files.clone());
+                let mut message = Message::user(content, files.clone());
+                message.set(switch::RECIPIENT, switch::recipient(setup.destination()));
                 // The old message and what followed it stay as a version (checked above).
                 if let Err(e) = c.fork_at(index) {
                     problem = Some(e);
@@ -1161,10 +1262,23 @@ impl ChatService {
 
     /// Answers the last user message again. S6a: a trailing reply is kept as a version
     /// (`branches`), never deleted.
+    #[cfg(test)]
     pub fn regenerate(
         self: &Arc<Self>,
         chat_id: &str,
         model: &str,
+        sink: Sink,
+    ) -> Result<Value, String> {
+        self.regenerate_resending(chat_id, model, &switch::Resend::default(), sink)
+    }
+
+    /// [`Self::regenerate`] with your answer for the question's files (H6). The question goes
+    /// again as it was, so leaving its files out means editing it instead.
+    pub fn regenerate_resending(
+        self: &Arc<Self>,
+        chat_id: &str,
+        model: &str,
+        resend: &switch::Resend,
         sink: Sink,
     ) -> Result<Value, String> {
         check_chat_id(chat_id)?;
@@ -1196,9 +1310,30 @@ impl ChatService {
                 let replaced = (last.role() == "assistant").then(|| last.id().to_owned());
                 // The reply being replaced is not sent again.
                 let kept = c.messages().len() - usize::from(replaced.is_some());
-                if let Err(e) = switch::check(c, &c.messages()[..kept], setup.destination()) {
+                // H6: the question is sent again, so it goes through the history choice like
+                // any earlier message, and "Start fresh" never replays it.
+                let sent = &c.messages()[..kept];
+                if let Err(e) = switch::check(c, sent, setup.destination())
+                    .and_then(|()| switch::fresh_covers_question(c, sent, setup.destination()))
+                {
                     problem = Some(e);
                     return false;
+                }
+                if kept > 0 && sent[kept - 1].role() == "user" {
+                    match switch::resend_files(sent, kept - 1, setup.destination(), resend) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            problem = Some(
+                                "To send this question without its files, edit it instead."
+                                    .to_owned(),
+                            );
+                            return false;
+                        }
+                        Err(e) => {
+                            problem = Some(e);
+                            return false;
+                        }
+                    }
                 }
                 if let Some(replaced) = replaced {
                     if let Some(reason) = c.read_only_reason() {

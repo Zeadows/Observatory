@@ -2,7 +2,7 @@
 // The side chat panel's DOM-free parts (chat/sidefmt.js), from LOCAL's public/js/side.js.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sawMainText, sideMeta, sideHistory, applySideEvent, sideHistoryAsk } from '../js/chat/sidefmt.js';
+import { sawMainText, sideMeta, sideHistory, applySideEvent, sideHistoryAsk, sideMachineKey } from '../js/chat/sidefmt.js';
 
 test('the note says how much of the main chat a side reply saw (LOCAL\'s words)', () => {
   assert.equal(sawMainText(null), null);
@@ -75,4 +75,15 @@ test('Side Chat says when main-chat messages for another computer were left out 
   assert.equal(sideHistoryAsk({ ...reply, mainChatId: null }), null);
   assert.equal(sideHistoryAsk({ ...reply, sideModel: undefined }), null);
   assert.equal(sideHistoryAsk(null), null);
+});
+
+test('H7: another computer is its address and its connection for Side Chat', () => {
+  const first = { model: 'm', origin: 'http://192.168.1.20:11434', remote: true, connection: 'aaaaaaaaaaaaaaaa' };
+  const again = { ...first, connection: 'bbbbbbbbbbbbbbbb' };
+  assert.notEqual(sideMachineKey(first), sideMachineKey(again), 'turned off and on: a different machine');
+  assert.equal(sideMachineKey(first), sideMachineKey({ ...first }));
+  // A value remembered by an older version (address only) never matches.
+  assert.notEqual(sideMachineKey(first), 'remote:http://192.168.1.20:11434');
+  assert.equal(sideMachineKey({ model: 'm', origin: 'http://127.0.0.1:11434', remote: false }), 'local');
+  assert.equal(sideMachineKey(null), null);
 });

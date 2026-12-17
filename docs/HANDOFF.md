@@ -97,8 +97,9 @@ per address in Settings › Model (`remote_ollama.rs`, approval file `remote-oll
 Review follow-ups done on the same branch:
 - A plain-HTTP host name is pinned to the machine recorded at approval. Before each request the
   name is looked up again; if it no longer includes that machine, nothing is sent
-  (`Pin::check`), and the connection itself always goes to the recorded IP. Approvals saved
-  before machines were recorded must be turned off and on again.
+  (`Pin::check`), and the connection itself always goes to the recorded IP. A plain-HTTP name
+  saved before machines were recorded is confirmed again by saving the same address
+  (`localhost` is never pinned: every client resolves it to loopback).
 - A change or command from another computer ends local trust for the projects around it
   (`mode::forget_trust_after_remote_change`, note kept in `projectsChangedRemotely`); the next
   local Auto run asks again and says why.
@@ -145,13 +146,35 @@ not merged).** Closes the open parts above (review steps 1, 3 and 4):
     it" or "since you allowed this command", with the Undo limit. Allow once, or saving a new
     approval in Settings, clears the "allowed" note.
   - A failed address save only says an earlier approval was removed when one existed.
-- Known limits: Regenerate after a switch re-sends the last question, including its
-  attachments, to the new computer (once its reply is removed it counts as a new message, so
-  it is not withheld). A2 (ending trust and command approvals after a remote change) covers projects
+- Known limits: A2 (ending trust and command approvals after a remote change) covers projects
   inside or around the changed folders only; sibling or linked projects outside them (another
   folder that imports these files, a path dependency, a workspace member elsewhere) keep their
   trust.
 **Still open:** not checked in the real app window or against a real second computer.
+
+**History recipient safety (2026-12-17, branch `t3/history-recipient-safety`, not merged).**
+Fixes H5–H8, H11, M7, the localhost defect and the older-approval items of
+`docs/review/ASTRA_REREVIEW_2026-12-17.md` (fix-list rows 1–2):
+- A machine is origin + connection `address_id` (`switch::Machine`). Questions save
+  `recipient: {origin, address}`; replies save `request.destinationAddress`. A question with
+  neither a recipient nor a reply is unknown (another machine's for a remote). Choices need an
+  `address_id`. `Approval::current` gives older records their ids once.
+- Edit/Regenerate: `switch::resend_files` refuses with `(resendFiles <id>)` until the page
+  passes `resendFiles` + `keepFiles` for that message (`filesDialog`). Regenerate checks the
+  trailing question too and refuses after "Start fresh" (`fresh_covers_question`).
+- Summaries: `chat_summarise` takes `destination` (`'local'` or the origin the dialog named,
+  `compactfmt.summaryDestination`); `summarise_to` refuses a mismatch.
+- Every attempt (`stream_chat_attempts`) rechecks: Side Chat `still_allowed` (connection via
+  `Destination::still_current`, copied main-chat ids still allowed), summaries likewise, main
+  turns `history_unchanged` inside `remote_request_allowed`.
+- Approve plan: `chat_send` takes `approvesPlan` and `checkOnly`; the page checks, then sets
+  the mode, then sends; a refusal restores the earlier mode (`devBar.state`).
+- Side Chat's destination carries `connection`; `sidefmt.sideMachineKey` keys sharing and
+  side messages by it.
+- Tests: `chat/service/switch_tests.rs` (fake servers, outgoing bodies, zero bodies on
+  refusal), `remote_ollama` tests (localhost save-to-request, id migration, pin refresh,
+  `still_current`), UI `plan-approval`, `chat`, `side` tests.
+- Not checked in the real window or with a real second computer.
 
 **Test evidence (2026-12-17, branch `t3/h3-test-verification-evidence`, not merged).** Fixes H3
 (step 5) of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md`. `chat/service/evidence.rs` records

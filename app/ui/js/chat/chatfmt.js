@@ -278,3 +278,19 @@ export function historyChoiceAsk(err) {
   try { if (origin) host = new URL(origin).host; } catch { /* keep the plain name */ }
   return { through: mark[1], origin, host };
 }
+
+/**
+ * H6: Rust refused to send a question's files again to another computer until you choose.
+ * Returns { messageId, files, origin, host } from the refusal's words and mark, else null.
+ */
+export function resendFilesAsk(err) {
+  const raw = typeof err === 'string' ? err : String(err?.message ?? '');
+  const mark = /\(resendFiles ([0-9a-f]{16})\)\s*$/.exec(raw);
+  if (!mark) return null;
+  const words = /were for another computer: (.*)\. Choose whether to send them to (\S+) too\./.exec(raw);
+  const files = words ? words[1].split(', ').filter(Boolean) : [];
+  const origin = words?.[2] ?? '';
+  let host = 'the other computer';
+  try { if (origin) host = new URL(origin).host; } catch { /* keep the plain name */ }
+  return { messageId: mark[1], files, origin, host };
+}

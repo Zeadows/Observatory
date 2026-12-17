@@ -111,6 +111,49 @@ export function historyDialog({ host, origin }) {
   });
 }
 
+/**
+ * H6: a question's files would go again to a computer they were not sent to (Edit, Retry,
+ * Regenerate). Names every file. Resolves 'keep', 'drop' (only when `canLeaveOut`) or null
+ * (Cancel: the safe default, focused, and what Esc and the backdrop do).
+ */
+export function filesDialog({ host, origin, files, canLeaveOut }) {
+  return new Promise((resolve) => {
+    const count = files.length === 1 ? 'this file' : `these ${files.length} files`;
+    const { dlg, form, actions, cancel, ok } = buildDialog({
+      title: `Send ${count} to ${host}?`,
+      message: `They were attached for another computer. Sending again gives ${origin || host} their contents.`
+        + (canLeaveOut ? '' : ' To send the question without them, edit it instead.'),
+    });
+    let result = null;
+    const list = document.createElement('ul');
+    list.className = 'dialog-files';
+    for (const name of files) {
+      const li = document.createElement('li');
+      li.textContent = name;
+      list.append(li);
+    }
+    form.append(list);
+    ok.textContent = files.length === 1 ? 'Send the file' : 'Send the files';
+    if (canLeaveOut) {
+      const drop = document.createElement('button');
+      drop.type = 'button';
+      drop.className = 'btn';
+      drop.textContent = 'Leave them out';
+      drop.addEventListener('click', () => { result = 'drop'; dlg.close(); });
+      actions.insertBefore(drop, ok);
+    }
+    form.append(actions);
+    cancel.addEventListener('click', () => dlg.close());
+    form.addEventListener('submit', () => { result = 'keep'; });
+    dlg.addEventListener('close', () => {
+      dlg.remove();
+      resolve(result);
+    });
+    dlg.showModal();
+    cancel.focus();
+  });
+}
+
 /** Resolves the trimmed text, or null when cancelled. Empty text cannot be saved. */
 export function promptDialog({ title, label, value = '', confirmLabel = 'Save', maxLength = 120 }) {
   return new Promise((resolve) => {

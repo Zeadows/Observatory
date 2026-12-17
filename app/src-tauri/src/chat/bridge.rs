@@ -233,6 +233,7 @@ pub async fn chat_delete(state: State<'_, ChatState>, id: String) -> Result<bool
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // one argument per field the page sends
 pub async fn chat_send(
     state: State<'_, ChatState>,
     chat_id: Option<String>,
@@ -240,16 +241,22 @@ pub async fn chat_send(
     model: String,
     attachments: Option<Vec<String>>,
     continued_from: Option<String>,
+    approves_plan: Option<String>,
+    check_only: Option<bool>,
     on_event: Channel<Value>,
 ) -> Result<Value, String> {
     off_main(state.service(), "chat_send", TASK, move |s| {
         let files = attachments.unwrap_or_default();
-        s.send_continuing(
+        s.send_message(
             chat_id.as_deref(),
             &content,
             &model,
             &files,
-            continued_from.as_deref(),
+            crate::chat::service::SendOptions {
+                continued_from: continued_from.as_deref(),
+                approves_plan: approves_plan.as_deref(),
+                check_only: check_only.unwrap_or(false),
+            },
             sink(on_event),
         )
     })
@@ -257,16 +264,30 @@ pub async fn chat_send(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // one argument per field the page sends
 pub async fn chat_edit(
     state: State<'_, ChatState>,
     chat_id: String,
     message_id: String,
     content: String,
     model: String,
+    resend_files: Option<String>,
+    keep_files: Option<bool>,
     on_event: Channel<Value>,
 ) -> Result<Value, String> {
     off_main(state.service(), "chat_edit", TASK, move |s| {
-        s.edit(&chat_id, &message_id, &content, &model, sink(on_event))
+        let resend = crate::chat::service::switch::Resend {
+            message_id: resend_files,
+            keep: keep_files.unwrap_or(false),
+        };
+        s.edit_resending(
+            &chat_id,
+            &message_id,
+            &content,
+            &model,
+            &resend,
+            sink(on_event),
+        )
     })
     .await
 }
@@ -276,10 +297,16 @@ pub async fn chat_regenerate(
     state: State<'_, ChatState>,
     chat_id: String,
     model: String,
+    resend_files: Option<String>,
+    keep_files: Option<bool>,
     on_event: Channel<Value>,
 ) -> Result<Value, String> {
     off_main(state.service(), "chat_regenerate", TASK, move |s| {
-        s.regenerate(&chat_id, &model, sink(on_event))
+        let resend = crate::chat::service::switch::Resend {
+            message_id: resend_files,
+            keep: keep_files.unwrap_or(false),
+        };
+        s.regenerate_resending(&chat_id, &model, &resend, sink(on_event))
     })
     .await
 }
@@ -416,9 +443,10 @@ pub async fn chat_summarise(
     first_id: String,
     last_id: String,
     model: String,
+    destination: String,
 ) -> Result<Value, String> {
     off_main(state.service(), "chat_summarise", TASK, move |s| {
-        s.summarise(&chat_id, &first_id, &last_id, &model)
+        s.summarise_to(&chat_id, &first_id, &last_id, &model, &destination)
     })
     .await
 }
