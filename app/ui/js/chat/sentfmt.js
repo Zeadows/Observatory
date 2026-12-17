@@ -185,18 +185,42 @@ export function agentStopText(stop) {
   }[stop];
 }
 
+/**
+ * Review (2026-12-17): how far the request got, from Rust's one record (`delivery`): refused or
+ * stopped before sending, tried with no answer, or answered. Older records only say whether a
+ * connection was tried: one with counts back from Ollama arrived; for any other it is 'unknown'.
+ */
+export function deliveryOf(req) {
+  if (req.delivery === 'notSent' || req.delivery === 'unconfirmed' || req.delivery === 'answered') return req.delivery;
+  if (req.requestAttempted === false) return 'notSent';
+  const counted = (Array.isArray(req.rounds) ? req.rounds : [])
+    .some((r) => num(r?.promptTokens) || num(r?.outputTokens));
+  return counted || req.requestAttempted === undefined ? 'answered' : 'unknown';
+}
+
 /** The header facts: [label, value] pairs. */
 export function summaryRows(req) {
   const rows = [['Model', req.model || '?']];
+  const delivery = deliveryOf(req);
   if (typeof req.destination === 'string') {
-    rows.push([req.requestAttempted === false ? 'Would have gone to' : 'Sent to', req.destination]);
+    rows.push({
+      notSent: ['Would have gone to', `${req.destination} · not sent`],
+      unconfirmed: ['Tried to send to', `${req.destination} · no answer came, so it may not have arrived`],
+      answered: ['Sent to', req.destination],
+      unknown: ['Tried to send to', `${req.destination} · this older record doesn’t say whether it arrived`],
+    }[delivery]);
   }
   // Review step 1: what you chose for messages written for another machine.
   const history = req.historyChoice;
   if (history && typeof history === 'object') {
     rows.push(['Earlier messages', history.choice === 'fresh'
       ? `${fmt(history.withheld)} not sent: they were for another computer, and you chose Start fresh`
-      : 'Sent, as you chose: they were for another computer']);
+      : {
+        notSent: 'Included, as you chose, but this request was not sent',
+        unconfirmed: 'Included, as you chose (they were for another computer), but the request may not have arrived',
+        answered: 'Sent, as you chose: they were for another computer',
+        unknown: 'Included, as you chose (they were for another computer), but the request may not have arrived',
+      }[delivery]]);
   }
   const modeLabels = { manual: 'Manual', 'accept-edits': 'Accept edits', plan: 'Plan', auto: 'Auto', bypass: 'Bypass permissions' };
   const effortLabels = { low: 'Low', medium: 'Medium', high: 'High' };
@@ -214,7 +238,11 @@ export function summaryRows(req) {
   rows.push(['Thinking', graded ?? (req.think === null || req.think === undefined ? 'Not supported by this model' : req.think ? 'On' : 'Off')]);
   if (req.contextLimit) rows.push(['Memory (context)', `${fmt(req.contextLimit)} tokens`]);
   const rounds = Array.isArray(req.rounds) ? req.rounds.length : 0;
-  rows.push(['Requests', rounds === 1 ? '1 (no tools used)' : `${fmt(rounds)} (tools were used in between)`]);
+  const requests = rounds === 1 ? '1 (no tools used)' : `${fmt(rounds)} (tools were used in between)`;
+  // Each attempt Ollama answered (a "busy" answer that was retried is one more).
+  const answered = (Array.isArray(req.rounds) ? req.rounds : []).reduce((n, r) => n + (num(r?.answeredAttempts) ? r.answeredAttempts : 0), 0);
+  const counted = Array.isArray(req.rounds) && req.rounds.some((r) => num(r?.answeredAttempts));
+  rows.push(['Requests', counted && answered !== rounds ? `${requests} · Ollama answered ${fmt(answered)}` : requests]);
   if (typeof req.totalMs === 'number') rows.push(['Total time', msText(req.totalMs)]);
   if (req.gpuEnergy) {
     const { wattHours, cost } = req.gpuEnergy;

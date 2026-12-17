@@ -1692,10 +1692,10 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
   // ---- M3: Undo records and search vectors (the native confirmation is Rust's; the mock agrees) ----
   const recovery = has('norecovery') ? { checkpoints: [], vectors: [] } : {
     checkpoints: [
-      { folder: 'C:\\Users\\you\\code\\weather-app', known: true, inList: true, bytes: 1_840_000, replies: 11, writing: 0,
-        oldest: iso(now - 9 * DAY), newest: iso(now - 2 * HOUR) },
-      { folder: 'D:\\old\\site', known: true, inList: false, bytes: 470_000, replies: 3, writing: 0,
-        oldest: iso(now - 30 * DAY), newest: iso(now - 29 * DAY) },
+      { folder: 'C:\\Users\\you\\code\\weather-app', known: true, inList: true, bytes: 1_840_000, replies: 11, shared: 1, writing: 0,
+        interrupted: 0, oldest: iso(now - 9 * DAY), newest: iso(now - 2 * HOUR) },
+      { folder: 'D:\\old\\site', known: true, inList: false, bytes: 470_000, replies: 3, shared: 1, writing: 0,
+        interrupted: 1, oldest: iso(now - 30 * DAY), newest: iso(now - 29 * DAY) },
     ],
     vectors: [
       { id: `${'a'.repeat(64)}.json`, folder: 'C:\\Users\\you\\code\\weather-app', inList: true, bytes: 1_500_000 },
@@ -1706,11 +1706,16 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
     const base = 'C:\\Users\\you\\AppData\\Roaming\\com.zead.observatory';
     const total = (list, k) => list.reduce((n, x) => n + x[k], 0);
     return {
-      checkpoints: { folder: `${base}\\checkpoints`, bytes: total(recovery.checkpoints, 'bytes'),
-        replies: total(recovery.checkpoints, 'replies'), maxBytes: 256 * 1024 * 1024, maxReplies: 300,
-        workspaces: structuredClone(recovery.checkpoints) },
+      // ?recoveryunreadable: the Undo records folder can't be read (no sizes, never "nothing saved").
+      checkpoints: has('recoveryunreadable')
+        ? { folder: `${base}\\checkpoints`, bytes: null, replies: null, unreadable: true, maxBytes: 256 * 1024 * 1024, maxReplies: 300,
+          problem: 'Observatory’s Undo records folder is a link, a junction or not a folder, so it could lead somewhere else. Observatory won’t list or delete anything in it. Nothing was deleted.',
+          workspaces: [] }
+        : { folder: `${base}\\checkpoints`, bytes: total(recovery.checkpoints, 'bytes'), unreadable: false, problem: null,
+          replies: total(recovery.checkpoints, 'replies') - 1, maxBytes: 256 * 1024 * 1024, maxReplies: 300,
+          workspaces: structuredClone(recovery.checkpoints) },
       vectors: { folder: `${base}\\workspace-embeddings`, bytes: total(recovery.vectors, 'bytes'), files: recovery.vectors.length,
-        workspaces: structuredClone(recovery.vectors) },
+        unreadable: false, problem: null, workspaces: structuredClone(recovery.vectors) },
       inBackups: false, confirmUnavailable: null,
     };
   };
@@ -1834,12 +1839,12 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         const w = recovery.checkpoints.find((x) => x.folder === (a.folder ?? ''));
         if (!w) throw 'There are no Undo records for that folder now.';
         recovery.checkpoints = recovery.checkpoints.filter((x) => x !== w);
-        return { replies: w.replies, bytes: w.bytes, keptWriting: 0, failed: 0 };
+        return { replies: w.replies, bytes: w.bytes, keptWriting: 0, changed: 0, failed: 0, otherFolders: [] };
       }
       case 'recovery_clean_vectors': {
         const w = recovery.vectors.find((x) => x.id === a.id);
         recovery.vectors = recovery.vectors.filter((x) => x !== w);
-        return { bytes: w?.bytes ?? 0 };
+        return { bytes: w?.bytes ?? 0, removed: !!w };
       }
       default: {
         const s = await safety(cmd, a);

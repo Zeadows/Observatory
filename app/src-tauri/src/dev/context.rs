@@ -24,6 +24,9 @@ pub(crate) fn is_vector_file_name(name: &str) -> bool {
 }
 const MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;
 
+/// The vector files (name, bytes), and why the list may be incomplete.
+pub(crate) type VectorScan = (Vec<(String, u64)>, Option<String>);
+
 pub(crate) struct Cache {
     workspaces: Mutex<HashMap<String, Workspace>>,
     /// Bumped by every [`Cache::invalidate`], so a walk that overlapped an edit does not
@@ -81,21 +84,53 @@ impl Cache {
     }
 
     /// M3: the vector files (name, bytes), for Settings › Data. Only names this build writes.
-    pub(crate) fn vector_files(&self) -> Vec<(String, u64)> {
+    /// H10: `Err` when the folder can't be listed or isn't an ordinary folder in the data
+    /// folder; `.1` says when some entries couldn't be read (the list may be incomplete).
+    pub(crate) fn scan_vector_files(&self) -> Result<VectorScan, String> {
         let _io = self.embedding_io.lock().unwrap_or_else(|e| e.into_inner());
-        let Ok(entries) = std::fs::read_dir(&self.embedding_dir) else {
-            return Vec::new();
-        };
-        let mut out: Vec<(String, u64)> = entries
-            .flatten()
-            .filter_map(|e| {
-                let name = e.file_name().into_string().ok()?;
-                let meta = std::fs::symlink_metadata(e.path()).ok()?;
-                (is_vector_file_name(&name) && meta.is_file()).then_some((name, meta.len()))
-            })
-            .collect();
+        if !crate::dev::checkpoints::check_store_dir(&self.embedding_dir, "search vectors")? {
+            return Ok((Vec::new(), None));
+        }
+        let entries = std::fs::read_dir(&self.embedding_dir).map_err(|e| {
+            format!(
+                "Observatory couldn’t list its search vectors ({e}), so their size isn’t known. Nothing was deleted."
+            )
+        })?;
+        let mut skipped = 0u64;
+        let mut out: Vec<(String, u64)> = Vec::new();
+        for e in entries {
+            let Ok(e) = e else {
+                skipped += 1;
+                continue;
+            };
+            let Ok(name) = e.file_name().into_string() else {
+                continue;
+            };
+            if !is_vector_file_name(&name) {
+                continue;
+            }
+            match std::fs::symlink_metadata(e.path()) {
+                Ok(meta) if meta.is_file() && !crate::win_fs::is_link(&meta) => {
+                    out.push((name, meta.len()));
+                }
+                _ => skipped += 1,
+            }
+        }
         out.sort();
-        out
+        let problem = (skipped > 0).then(|| {
+            format!(
+                "{skipped} search vector {} couldn’t be read or {} a link, so this list may be incomplete. Links are never followed or deleted.",
+                if skipped == 1 { "file" } else { "files" },
+                if skipped == 1 { "is" } else { "are" },
+            )
+        });
+        Ok((out, problem))
+    }
+
+    /// The vector files that could be listed (none when the folder can't be).
+    #[cfg(test)]
+    pub(crate) fn vector_files(&self) -> Vec<(String, u64)> {
+        self.scan_vector_files().map(|(f, _)| f).unwrap_or_default()
     }
 
     /// M3: the vector file name of a workspace folder.
@@ -109,22 +144,43 @@ impl Cache {
     }
 
     /// M3: deletes one vector file (they are rebuilt from the files when needed). Returns its
-    /// size; `Ok(0)` when it was already gone.
-    pub(crate) fn remove_vector_file(&self, name: &str) -> Result<u64, String> {
+    /// size; `Ok(None)` when it was already gone (a removed empty file is `Some(0)`). H10:
+    /// refused when the folder isn't an ordinary folder in the data folder.
+    pub(crate) fn remove_vector_file(&self, name: &str) -> Result<Option<u64>, String> {
         if !is_vector_file_name(name) {
             return Err("That isn't a search vector file.".to_owned());
         }
+        use crate::dev::checkpoints::{StoreDir, inspect_store_dir};
         let _io = self.embedding_io.lock().unwrap_or_else(|e| e.into_inner());
+        let store = || match inspect_store_dir(&self.embedding_dir, "search vectors")? {
+            StoreDir::Missing => Ok(None),
+            StoreDir::Ordinary(real) => Ok(Some(real)),
+            StoreDir::Linked(_, problem) => Err(problem),
+        };
+        let Some(real_store) = store()? else {
+            return Ok(None);
+        };
         let path = self.embedding_dir.join(name);
         let bytes = match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() => meta.len(),
+            Ok(meta) if meta.is_file() && !crate::win_fs::is_link(&meta) => meta.len(),
             Ok(_) => return Err("That isn't a search vector file.".to_owned()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(format!("Could not delete the search vectors: {e}")),
         };
+        // Review 2026-12-17: checked again immediately before the delete, so a link swapped
+        // in since is caught: the same ordinary folder, and the file really in it.
+        let moved = || {
+            "The search vectors folder changed while it was being cleaned up, so nothing was deleted."
+                .to_owned()
+        };
+        if store()?.as_ref() != Some(&real_store)
+            || !std::fs::canonicalize(&path).is_ok_and(|p| p.parent() == Some(real_store.as_path()))
+        {
+            return Err(moved());
+        }
         match std::fs::remove_file(&path) {
-            Ok(()) => Ok(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Ok(()) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("Could not delete the search vectors: {e}")),
         }
     }

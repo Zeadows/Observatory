@@ -50,6 +50,25 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 - A plain-HTTP `localhost` address for Ollama on another computer works (it was always refused).
   Saving the same plain-HTTP host name again re-confirms it when its record never stored the
   computer, and the refusal now says to do that.
+- Settings › Data checks that the Undo records and search vector folders are ordinary folders
+  inside Observatory's data folder (not links) before listing or deleting anything, never
+  follows a link, and removes only the files it wrote. A reply that changed several folders is
+  listed under each, and deleting it names every folder that loses Undo. A record cut off while
+  saving can now be removed after a warning, and replies that can't change files no longer
+  block cleanup. A folder that can't be read says so instead of looking empty.
+- "What was sent" now tells a request refused before sending, one that never got an answer,
+  and one Ollama answered apart, and Usage counts only requests Ollama answered. Tokens read,
+  tokens written and time are each marked "not measured" when Ollama sent no count, so totals
+  say they are incomplete instead of counting those as zero; Ollama's time and the whole
+  reply's time are shown separately.
+- A reply sent while Ollama was off now counts as not sent, and older records that say a
+  request was never tried no longer mark Usage incomplete. Replies Ollama never answered are
+  named in a plain note instead of an "Incomplete" warning.
+- An Undo records folder you linked elsewhere no longer blocks edits: copies are still saved
+  there and only Observatory's own oldest files are removed to make room. Settings › Data still
+  won't clean it up, and says why. Each delete re-checks the folders right before it happens.
+- The Undo cleanup dialog no longer names other folders for records it is keeping because
+  they are still being written.
 - Monitor: Fit now zooms in on steady lines too, so memory and VRAM show their small changes
   instead of looking the same. The status reads "Live" while readings arrive (the exact age is
   in its tooltip) instead of flicking between 0 and 1 s; it still says when readings go stale.

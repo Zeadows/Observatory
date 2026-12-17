@@ -14,12 +14,23 @@ export function checkpointsHelp(c) {
   return `Copies of your files from before the model changed them, so each change can be undone.${limit}`;
 }
 
-export const VECTORS_HELP = 'Numbers worked out from a workspace’s files for local search. They are rebuilt from your files when needed, so deleting them doesn’t affect Undo.';
+export const VECTORS_HELP = 'Numbers worked out from a workspace’s files for local search. They are rebuilt from your files when needed, so deleting them doesn’t affect Undo. A search already running when you delete them may save them again.';
 
 /** The heading line of a store: "12 MB · 3 folders", or that nothing is kept. */
 export function storeSummary(bytes, rows, empty) {
   if (!rows?.length) return empty;
   return `${formatBytes(bytes)} · ${plural(rows.length, 'folder', 'folders')}`;
+}
+
+/**
+ * Review (2026-12-17): the heading line of a store as Rust read it. A store that couldn't be
+ * read never looks empty: it says so, with no size. One read only in part says that too.
+ */
+export function storeStatus(store, empty) {
+  if (!store) return '';
+  if (store.unreadable) return 'Couldn’t read this folder, so what it holds and its size aren’t known.';
+  const line = storeSummary(store.bytes, store.workspaces, empty);
+  return store.problem ? `${line} · incomplete` : line;
 }
 
 /** A row's folder label. */
@@ -39,7 +50,10 @@ export function checkpointDetail(row) {
   const to = row.newest && day(row.newest);
   if (from && to) parts.push(from === to ? `on ${from}` : `${from} to ${to}`);
   if (row.folder && !row.inList) parts.push('not in your workspace list now');
+  // M6: a reply's record is kept whole, so these go together with the other folders' Undo.
+  if (row.shared) parts.push(`${plural(row.shared, 'reply', 'replies')} also changed other folders`);
   if (row.writing) parts.push(`${plural(row.writing, 'change', 'changes')} still being saved (kept)`);
+  if (row.interrupted) parts.push(`${plural(row.interrupted, 'reply', 'replies')} stopped while saving a file`);
   return parts.join(' · ');
 }
 
@@ -53,11 +67,16 @@ export function vectorDetail(row) {
 /** What a finished cleanup says. */
 export function checkpointsCleaned(r) {
   const parts = [`Deleted Undo records of ${plural(r.replies, 'reply', 'replies')} (${formatBytes(r.bytes)}).`];
+  const others = r.otherFolders?.length ?? 0;
+  if (others && r.replies) parts.push(`Undo for their changes in ${plural(others, 'other folder', 'other folders')} went with them.`);
   if (r.keptWriting) parts.push(`${plural(r.keptWriting, 'record was', 'records were')} still being saved and kept.`);
-  if (r.failed) parts.push(`${plural(r.failed, 'record', 'records')} couldn’t be deleted; try again later.`);
+  if (r.changed) parts.push(`${plural(r.changed, 'record', 'records')} changed while you were deciding and ${r.changed === 1 ? 'was' : 'were'} kept.`);
+  if (r.failed) parts.push(`${plural(r.failed, 'record', 'records')} couldn’t be deleted completely; files Observatory didn’t write were left alone.`);
   return parts.join(' ');
 }
 
+/** A removed empty file is removed; only `removed: false` means it was already gone. */
 export function vectorsCleaned(r) {
-  return r.bytes ? `Deleted search vectors (${formatBytes(r.bytes)}).` : 'Those search vectors were already gone.';
+  if (r.removed === false || (r.removed === undefined && !r.bytes)) return 'Those search vectors were already gone.';
+  return `Deleted search vectors (${formatBytes(r.bytes ?? 0)}).`;
 }

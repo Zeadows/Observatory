@@ -1046,3 +1046,23 @@ fn automatic_compaction_waits_for_overflow_when_the_context_limit_is_assumed() {
     assert_eq!(estimate["estimate"]["effective"], 4096);
     assert_eq!(estimate["canAutoCompact"], true);
 }
+
+/// Review §4 (2026-12-17): only folders a reply can write count as busy for Settings › Data's
+/// Undo cleanup. A Chat Only or read-only reply with workspace folders blocks nothing.
+#[test]
+fn only_folders_a_reply_can_write_block_undo_cleanup() {
+    let fake = context_fake(100_000);
+    let dir = TempDir::new();
+    let svc = service_with(fake.addr, &dir, 1);
+    let (mut setup, _) = svc.resolve_model("qwen3:8b").unwrap();
+    setup.folders = vec!["C:/work".into(), "C:/notes".into()];
+    // Chat Only: folders chosen, but no tools at all.
+    (setup.developer, setup.reads, setup.edits, setup.commands) = (false, false, false, false);
+    assert!(svc.writable_folders(&setup).is_empty());
+    // Read-only: it can look, never change.
+    (setup.developer, setup.reads) = (true, true);
+    assert!(svc.writable_folders(&setup).is_empty());
+    // Coding with write access: every folder it may change.
+    (setup.edits, setup.commands) = (true, true);
+    assert_eq!(svc.writable_folders(&setup), ["C:/work", "C:/notes"]);
+}

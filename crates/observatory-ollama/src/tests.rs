@@ -422,6 +422,10 @@ fn busy_replies_are_retried_before_any_content() {
     assert_eq!(outcome.reason, FinishReason::Completed);
     assert_eq!(text(&events), "after retry");
     assert_eq!(server.join().unwrap().len(), 3);
+    // Review (2026-12-17): Ollama received all three; only the last one streamed.
+    assert_eq!(outcome.answered_attempts, [1, 2, 3]);
+    assert!(outcome.streamed);
+    assert_eq!(outcome.delivery(), crate::Delivery::Answered);
     // S5 (D16): each retry is announced before its wait and recorded in the outcome.
     let retries: Vec<(u32, u32, String)> = events
         .iter()
@@ -575,10 +579,14 @@ fn nothing_listening_is_retried_visibly_then_fails() {
         .unwrap();
     let started = Instant::now();
     let (outcome, events) = run(port, &fast_config());
-    let error = outcome.error.unwrap();
+    let error = outcome.error.clone().unwrap();
     assert_eq!(error.kind, ErrorKind::NotRunning);
     assert_eq!(error.message, "Ollama is not running");
     assert_eq!(outcome.retries.len(), 2);
+    // Nothing was listening, so nothing could have arrived: not sent (review 2026-12-17).
+    assert!(!outcome.attempted);
+    assert!(outcome.answered_attempts.is_empty() && !outcome.streamed);
+    assert_eq!(outcome.delivery(), crate::Delivery::NotSent);
     let notices: Vec<&str> = events
         .iter()
         .filter_map(|e| match e {
@@ -622,6 +630,39 @@ fn a_silent_server_is_retried_before_the_first_byte_only() {
     assert_eq!(text(&events), "late");
     assert_eq!(outcome.retries.len(), 1);
     assert_eq!(server.join().unwrap().len(), 2);
+    // The silent first attempt was sent but never answered.
+    assert_eq!(outcome.sent_attempts, [1, 2]);
+    assert_eq!(outcome.answered_attempts, [2]);
+}
+
+#[test]
+fn a_silent_server_leaves_delivery_unconfirmed() {
+    // Connected and sent, but no answer came: it may have arrived (review 2026-12-17).
+    let mut config = StreamConfig {
+        first_byte_timeout: Duration::from_millis(300),
+        ..fast_config()
+    };
+    config.retry.max_attempts = 1;
+    let (addr, server) = serve(vec![silent_until_the_client_leaves()]);
+    let (outcome, _) = run(addr, &config);
+    assert_eq!(outcome.error.as_ref().unwrap().kind, ErrorKind::Timeout);
+    assert!(outcome.attempted && outcome.answered_attempts.is_empty());
+    assert_eq!(outcome.delivery(), crate::Delivery::Unconfirmed);
+    server.join().unwrap();
+}
+
+#[test]
+fn a_request_refused_before_sending_is_never_attempted() {
+    let client = OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap();
+    let outcome = client.stream_chat_attempts(
+        &CancelToken::new(),
+        &fast_config(),
+        || Err(OllamaError::new(ErrorKind::RequestRefused, "changed")),
+        |_| {},
+    );
+    assert!(!outcome.attempted);
+    assert!(outcome.sent_attempts.is_empty() && outcome.answered_attempts.is_empty());
+    assert_eq!(outcome.delivery(), crate::Delivery::NotSent);
 }
 
 #[test]

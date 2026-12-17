@@ -372,13 +372,49 @@ pub const MAX_ATTEMPTS: u32 = 3;
 /// "busy" replies fail fast and keep all [`MAX_ATTEMPTS`].
 pub const MAX_TIMEOUT_RETRIES: u32 = 1;
 
+/// Review (2026-12-17): what happened to a request on its way to Ollama, the one record that
+/// "What was sent" and Settings › Usage both read. Ordered: a reply's requests together take
+/// the furthest any of them got.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Delivery {
+    /// Nothing left this computer: refused before sending (connection or access changed,
+    /// a game running), nothing listening (Ollama off), or stopped before connecting.
+    #[default]
+    NotSent,
+    /// A connection was tried but Ollama never answered, so the request may or may not have
+    /// arrived (the connection failed, timed out or was stopped first).
+    Unconfirmed,
+    /// Ollama answered (any status), so it received the request.
+    Answered,
+}
+
+impl Delivery {
+    /// The id saved in a request record.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::NotSent => "notSent",
+            Self::Unconfirmed => "unconfirmed",
+            Self::Answered => "answered",
+        }
+    }
+}
+
 /// The result of a turn, matching its `TurnFinished` event.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TurnOutcome {
-    /// One-based attempts whose body the transport accepted for sending.
+    /// One-based attempts whose body the transport accepted for sending. A remote transport
+    /// accepts a body while it is still connecting, so this is not proof of delivery: see
+    /// `answered_attempts`.
     pub sent_attempts: Vec<u32>,
-    /// Whether a model request was attempted, including connection failures.
+    /// Whether a model request may have reached Ollama: any failure except one where nothing
+    /// could have arrived (refused before sending, nothing listening, stopped first).
     pub attempted: bool,
+    /// One-based attempts that Ollama answered (any status line): those it received.
+    pub answered_attempts: Vec<u32>,
+    /// Ollama accepted the request and started streaming the reply, so its counts belong
+    /// to this turn (an answer with an error status carries none).
+    pub streamed: bool,
     pub reason: FinishReason,
     pub stats: TurnStats,
     /// Why the turn failed, when it did.
@@ -386,6 +422,19 @@ pub struct TurnOutcome {
     /// Attempts that failed temporarily and were retried, in order (empty when the first
     /// attempt got through).
     pub retries: Vec<RetryRecord>,
+}
+
+impl TurnOutcome {
+    /// How far this turn's request got (see [`Delivery`]).
+    pub fn delivery(&self) -> Delivery {
+        if !self.answered_attempts.is_empty() {
+            Delivery::Answered
+        } else if self.attempted {
+            Delivery::Unconfirmed
+        } else {
+            Delivery::NotSent
+        }
+    }
 }
 
 /// The `overflow` detail of an error event: `{needed, available}` for a context overflow.
@@ -470,6 +519,15 @@ fn wait_unless_cancelled(d: Duration, cancel: &CancelToken) -> bool {
     !cancel.is_cancelled()
 }
 
+/// What the attempts of one turn reached (see [`TurnOutcome`]).
+#[derive(Default)]
+struct Dispatch {
+    attempted: bool,
+    sent: Vec<u32>,
+    answered: Vec<u32>,
+    streamed: bool,
+}
+
 impl OllamaClient {
     /// Streams one chat turn. Events go to `on_event` on the calling thread, as they arrive.
     pub fn stream_chat(
@@ -500,8 +558,7 @@ impl OllamaClient {
         let started = Instant::now();
         let mut stats = TurnStats::default();
         let mut retries = Vec::new();
-        let mut attempted = false;
-        let mut sent_attempts = Vec::new();
+        let mut dispatch = Dispatch::default();
         let result = self.run_turn(
             &mut body_for_attempt,
             cancel,
@@ -509,8 +566,7 @@ impl OllamaClient {
             started,
             &mut stats,
             &mut retries,
-            &mut attempted,
-            &mut sent_attempts,
+            &mut dispatch,
             &mut on_event,
         );
         let (reason, error) = match result {
@@ -532,8 +588,10 @@ impl OllamaClient {
             stats: stats.clone(),
         });
         TurnOutcome {
-            sent_attempts,
-            attempted,
+            sent_attempts: dispatch.sent,
+            attempted: dispatch.attempted,
+            answered_attempts: dispatch.answered,
+            streamed: dispatch.streamed,
             reason,
             stats,
             error,
@@ -550,6 +608,7 @@ impl OllamaClient {
         config: &StreamConfig,
         attempted: &mut bool,
         sent: &mut bool,
+        answered: &mut bool,
     ) -> Result<Conn> {
         let connection = self.connect(
             "POST",
@@ -558,12 +617,23 @@ impl OllamaClient {
             cancel,
             config.first_byte_timeout,
         );
-        if !matches!(&connection, Err(err) if err.kind == ErrorKind::Cancelled) {
+        // Stopped first, refused by the caller's policy, or nothing listening (the
+        // connection was refused, or the name could not be found): nothing could have
+        // arrived, so it was not sent. Any other failure may have reached Ollama.
+        let nothing_arrived = matches!(
+            &connection,
+            Err(err) if matches!(
+                err.kind,
+                ErrorKind::Cancelled | ErrorKind::RequestRefused | ErrorKind::NotRunning
+            )
+        );
+        if !nothing_arrived {
             *attempted = true;
         }
         let mut conn = connection?;
         *sent = true;
         let head = conn.read_head()?;
+        *answered = true;
         if (200..300).contains(&head.status) {
             return Ok(conn);
         }
@@ -582,8 +652,7 @@ impl OllamaClient {
         started: Instant,
         stats: &mut TurnStats,
         retries: &mut Vec<RetryRecord>,
-        attempted: &mut bool,
-        sent_attempts: &mut Vec<u32>,
+        dispatch: &mut Dispatch,
         on_event: &mut impl FnMut(ChatEvent),
     ) -> Result<FinishReason> {
         let max_attempts = config.retry.max_attempts.clamp(1, MAX_ATTEMPTS);
@@ -596,13 +665,26 @@ impl OllamaClient {
                 return Err(OllamaError::cancelled());
             }
             let body = body_for_attempt()?;
-            let mut sent = false;
-            let opened = self.open_stream(&body, cancel, config, attempted, &mut sent);
+            let (mut sent, mut answered) = (false, false);
+            let opened = self.open_stream(
+                &body,
+                cancel,
+                config,
+                &mut dispatch.attempted,
+                &mut sent,
+                &mut answered,
+            );
             if sent {
-                sent_attempts.push(attempt);
+                dispatch.sent.push(attempt);
+            }
+            if answered {
+                dispatch.answered.push(attempt);
             }
             let error = match opened {
-                Ok(conn) => break conn,
+                Ok(conn) => {
+                    dispatch.streamed = true;
+                    break conn;
+                }
                 Err(e) => e,
             };
             let timed_out = error.kind == ErrorKind::Timeout;

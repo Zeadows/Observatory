@@ -273,8 +273,8 @@ impl ChatService {
             mut skills,
             limits,
         } = plan;
-        // Settings › Data won't delete Undo records of these folders while this reply runs.
-        guard.set_folders(&setup.folders);
+        // Settings › Data won't delete Undo records of the folders this reply can change.
+        guard.set_folders(&self.writable_folders(&setup));
         let started_at = now_iso();
         let Prepared {
             history,
@@ -1074,7 +1074,9 @@ impl ChatService {
                 round_started.elapsed().as_millis(),
                 &outcome,
             );
-            run.record.attempted |= outcome.attempted;
+            let delivery = outcome.delivery();
+            run.record.delivery = run.record.delivery.max(delivery);
+            round.delivery = Some((delivery, outcome.answered_attempts.len()));
             (round.peer_ip, round.approved_peer_ip) = run.setup.destination().take_peer();
             round.ms = millis(round_started);
             round.stats = Some(outcome.stats.clone());
@@ -2326,6 +2328,7 @@ impl ChatService {
         }
         sink(finished);
         run.record.total_ms = millis(started);
+        all_rounds.elapsed_ms = Some(run.record.total_ms);
         if let Some(record) = &mut run.record.workspace_context
             && record.get("message").is_some()
             && !run.record.rounds.iter().any(|round| {

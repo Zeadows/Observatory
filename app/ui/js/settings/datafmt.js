@@ -52,12 +52,44 @@ export function measuredText(usage, now = Date.now()) {
   return `Measured ${age < 5 ? 'a moment' : `${age} s`} ago (${time}). Results are kept for ${usage.cache_seconds ?? 60} s; Measure again reads the folders now.`;
 }
 
+const plural = (n, one, many) => `${formatInt(n)} ${n === 1 ? one : many}`;
+
+/**
+ * Review (2026-12-17): replies with no counts at all that may still have reached Ollama. Older
+ * answers have no `unmeasured_replies`: every reply without counts is one then.
+ */
+const unmeasuredReplies = (m) => m.unmeasured_replies ?? Math.max(0, (m.replies ?? 0) - (m.counted ?? 0));
+
+/**
+ * Replies tried but never answered by Ollama: no counts came back, so there is nothing to add.
+ * Not a gap in the totals, so it has its own wording (review 2026-12-17).
+ */
+export function unansweredText(m) {
+  const n = m?.unanswered_replies ?? 0;
+  return n ? `${plural(n, 'reply', 'replies')} got no answer from Ollama, so ${n === 1 ? 'it has' : 'they have'} no counts to add.` : '';
+}
+
+/** Whether some of these totals were not measured (so they are incomplete, not zero). */
+export function isIncomplete(m) {
+  return !!(m && (m.input_unmeasured || m.output_unmeasured || m.time_unmeasured || unmeasuredReplies(m)));
+}
+
+/** A total, with how many requests it leaves out: "4,500 · 1 request not measured". */
+function measured(value, missing) {
+  return missing ? `${value} · ${plural(missing, 'request', 'requests')} not measured` : value;
+}
+
+/** A table cell: the number, marked when it leaves something out. */
+export function cellText(value, missing) {
+  return missing ? `${value} (incomplete)` : value;
+}
+
 /**
  * The rows of one model's totals (or the all-models totals), label → value. Tokens and times
- * add up every request a reply made (review M1), for every version kept.
+ * add up every request a reply made (review M1), for every version kept. A count Ollama didn't
+ * send is "not measured", never zero, and input, output and time are each said apart.
  */
 export function modelRows(m) {
-  const plural = (n, one, many) => `${formatInt(n)} ${n === 1 ? one : many}`;
   const rows = [
     ['Replies saved', `${formatInt(m.replies)}${m.chats ? ` in ${plural(m.chats, 'chat', 'chats')}` : ''}`],
   ];
@@ -70,22 +102,32 @@ export function modelRows(m) {
   }
   if (m.requests && m.requests !== m.counted) rows.push(['Requests to Ollama', formatInt(m.requests)]);
   rows.push(
-    ['Tokens read', formatInt(m.prompt_tokens)],
-    ['Tokens written', formatInt(m.output_tokens)],
-    ['Time writing', durationText(m.eval_ms)],
-    ['Time in total', durationText(m.total_ms)],
-    ['Average speed', m.tokens_per_sec ? `${m.tokens_per_sec} tokens a second` : '–'],
+    ['Tokens read', measured(formatInt(m.prompt_tokens), m.input_unmeasured)],
+    ['Tokens written', measured(formatInt(m.output_tokens), m.output_unmeasured)],
+    ['Time writing', measured(durationText(m.eval_ms), m.time_unmeasured)],
+    ['Time in Ollama', measured(durationText(m.total_ms), m.time_unmeasured)],
   );
+  // Separate from Ollama's own time: the whole reply, Send to end, tools included.
+  if (m.elapsed_replies) {
+    const older = (m.replies ?? 0) - m.elapsed_replies;
+    rows.push(['Reply time, Send to end', older > 0
+      ? `${durationText(m.elapsed_ms)} · ${plural(older, 'older reply', 'older replies')} not included`
+      : durationText(m.elapsed_ms)]);
+  }
+  rows.push(['Average speed', m.tokens_per_sec ? `${m.tokens_per_sec} tokens a second` : '–']);
   if (m.hidden) rows.push(['Earlier versions', `${plural(m.hidden, 'reply', 'replies')} not shown in the chat (kept by Regenerate or an edit), counted too`]);
-  if (m.summaries) rows.push(['Summaries', `${plural(m.summaries, 'summary', 'summaries')} written to compact chats, counted too (summaries that failed or were removed are not)`]);
+  if (m.summaries) rows.push(['Summaries', `${plural(m.summaries, 'summary', 'summaries')} written to compact chats, counted too (summaries that failed or were removed are not). Their tokens are counted; their times aren’t saved, so the times leave them out`]);
   if (m.legacy) rows.push(['Older replies', `${plural(m.legacy, 'reply', 'replies')} saved before every request was recorded: only the last request counts, so totals may be low`]);
-  if (m.replies > m.counted) rows.push(['Not counted', `${plural(m.replies - m.counted, 'reply', 'replies')} without Ollama's counts`]);
+  const unknown = unmeasuredReplies(m);
+  if (unknown) rows.push(['Not counted', `${plural(unknown, 'reply', 'replies')} without Ollama's counts`]);
+  if (m.unanswered_replies) rows.push(['No answer', unansweredText(m)]);
   return rows;
 }
 
 /**
  * The line under "Tokens and time per model": where the numbers come from and, when some chat
- * files could not be read, that the totals are incomplete (review M2).
+ * files could not be read or some counts were not measured, that the totals are incomplete
+ * (review M2, and 2026-12-17).
  */
 export function repliesSourceText(r) {
   const files = (n, what) => `${formatInt(n)} ${what}${n === 1 ? ' file' : ' files'}`;
@@ -93,9 +135,14 @@ export function repliesSourceText(r) {
   if (r.damaged_files) skipped.push(files(r.damaged_files, 'damaged'));
   if (r.too_large_files) skipped.push(files(r.too_large_files, 'oversized'));
   if (r.unreadable_files) skipped.push(files(r.unreadable_files, 'unreadable'));
-  const read = `Added up from the counts Ollama sent for every request of every saved reply, including earlier versions, and for every compaction summary kept: ${files(r.chat_files, 'chat')} in ${r.folder}`;
+  const read = `Added up from the counts Ollama sent for every request it answered, for every saved reply, including earlier versions, and for every compaction summary kept: ${files(r.chat_files, 'chat')} in ${r.folder}`;
   const tail = skipped.length ? `, ${skipped.join(', ')} skipped.` : '.';
-  return r.complete === false ? `Incomplete. ${read}${tail}` : `${read}${tail}`;
+  const unmeasured = isIncomplete(r.totals)
+    ? ' Some requests came back without counts (often a stopped reply), so those totals are incomplete, not zero.'
+    : '';
+  const unanswered = unansweredText(r.totals);
+  const extra = unanswered ? ` ${unanswered}` : '';
+  return r.complete === false || unmeasured ? `Incomplete. ${read}${tail}${unmeasured}${extra}` : `${read}${tail}${extra}`;
 }
 
 /** "Since 14:02" for the side chat's in-memory counts. */

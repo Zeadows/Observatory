@@ -18,11 +18,19 @@
 //! A task is one reply (its id is the reply's message id). The store is capped
 //! ([`MAX_STORE_BYTES`], [`MAX_TASKS`]); the oldest tasks are removed to make room for each
 //! step. The task being written is never removed.
+//!
+//! Review H10 (2026-12-17): Settings › Data lists and cleans up the store only when it is an
+//! ordinary folder directly inside the data folder, never a link or junction that leads
+//! elsewhere ([`check_store_dir`]). A store the owner linked elsewhere still saves copies, so
+//! Undo keeps working, and pruning there works the same narrow way. Entries that are links are
+//! left alone, a record is read with a size cap, and a task folder is removed file by file
+//! (only the names this store writes, never following a link, each after re-checking the store
+//! and the folder), then removed only if that left it empty.
 
 use observatory_chats::{is_valid_chat_id, is_valid_message_id, now_iso};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 /// The most the store may hold (all tasks together).
@@ -31,6 +39,147 @@ pub const MAX_STORE_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_TASKS: usize = 300;
 /// The most steps one task records.
 pub const MAX_STEPS: usize = 200;
+/// H10: the largest task record read (200 steps of paths and hashes need far less).
+pub const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Review H10: what one of Observatory's own stores (`what`, for messages: "Undo records")
+/// is on disk. `Linked` carries the reason it can't be cleaned up from Settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StoreDir {
+    /// It doesn't exist yet.
+    Missing,
+    /// An ordinary folder directly inside the data folder, at this real path.
+    Ordinary(PathBuf),
+    /// A folder reached through a link or junction (on it or further up), at this real path.
+    Linked(PathBuf, String),
+}
+
+/// Review H10: inspects a store folder without trusting a link. `Err` when it can't be read
+/// or isn't a folder at all.
+pub(crate) fn inspect_store_dir(dir: &Path, what: &str) -> Result<StoreDir, String> {
+    let meta = match std::fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(StoreDir::Missing),
+        Err(e) => {
+            return Err(format!(
+                "Observatory couldn’t read its {what} folder ({e}), so it can’t say what is kept there. Nothing was deleted."
+            ));
+        }
+    };
+    let elsewhere = || {
+        let undo = if what == "Undo records" {
+            " Undo still works: copies are saved there, and only the oldest of Observatory’s own files are removed to make room."
+        } else {
+            ""
+        };
+        format!(
+            "Observatory’s {what} folder is a link, a junction or not a folder, so it could lead somewhere else. Observatory won’t list or delete anything in it from Settings, so nothing was deleted.{undo} To clean it up here, replace it with an ordinary folder, then restart Observatory: {}",
+            dir.display()
+        )
+    };
+    let check_failed = |e: std::io::Error| {
+        format!("Observatory couldn’t check its {what} folder ({e}). Nothing was deleted.")
+    };
+    if crate::win_fs::is_link(&meta) {
+        // A link: usable as a folder only when it leads to one.
+        return match std::fs::metadata(dir) {
+            Ok(target) if target.is_dir() => std::fs::canonicalize(dir)
+                .map(|real| StoreDir::Linked(real, elsewhere()))
+                .map_err(check_failed),
+            Ok(_) => Err(elsewhere()),
+            Err(e) => Err(check_failed(e)),
+        };
+    }
+    if !meta.is_dir() {
+        return Err(elsewhere());
+    }
+    // A link further up (between the data folder and the store) shows as a different path.
+    let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
+        return Err(elsewhere());
+    };
+    let same_name = |real: &Path| {
+        real.file_name().is_some_and(|n| {
+            if cfg!(windows) {
+                n.to_string_lossy()
+                    .eq_ignore_ascii_case(&name.to_string_lossy())
+            } else {
+                n == name
+            }
+        })
+    };
+    match (std::fs::canonicalize(dir), std::fs::canonicalize(parent)) {
+        (Ok(real), Ok(parent)) if real.parent() == Some(&parent) && same_name(&real) => {
+            Ok(StoreDir::Ordinary(real))
+        }
+        (Ok(real), Ok(_)) => Ok(StoreDir::Linked(real, elsewhere())),
+        (Err(e), _) | (_, Err(e)) => Err(check_failed(e)),
+    }
+}
+
+/// Review H10: whether `dir` is safe to list and delete in from Settings: an ordinary folder
+/// directly inside the data folder. `Ok(false)`: it doesn't exist yet; a linked one is `Err`.
+pub(crate) fn check_store_dir(dir: &Path, what: &str) -> Result<bool, String> {
+    match inspect_store_dir(dir, what)? {
+        StoreDir::Missing => Ok(false),
+        StoreDir::Ordinary(_) => Ok(true),
+        StoreDir::Linked(_, problem) => Err(problem),
+    }
+}
+
+/// One task for pruning: (created at, task id, bytes).
+type AgedTask = (String, String, u64);
+
+/// The store as it was when its tasks were listed: its real path, and whether it was reached
+/// through a link. Every removal re-checks both (review 2026-12-17).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Anchor {
+    real: PathBuf,
+    linked: bool,
+}
+
+/// An ordinary file or folder, never a link (from `symlink_metadata`).
+fn real(meta: &std::fs::Metadata) -> bool {
+    !crate::win_fs::is_link(meta)
+}
+
+/// The file names this store writes in a task folder.
+fn is_store_file(name: &str) -> bool {
+    name == "task.json"
+        || name == "task.json.tmp"
+        || name
+            .strip_suffix(".before")
+            .or_else(|| name.strip_suffix(".after"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A task record, read through no link and with [`MAX_RECORD_BYTES`]. `Ok(None)`: none there.
+fn read_record_file(file: &Path) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+    match std::fs::symlink_metadata(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_text("read a checkpoint", &e)),
+        Ok(meta) if !real(&meta) || !meta.is_file() => {
+            return Err("The checkpoint record for this reply isn’t an ordinary file.".to_owned());
+        }
+        Ok(meta) if meta.len() > MAX_RECORD_BYTES => {
+            return Err("The checkpoint record for this reply is too large to read.".to_owned());
+        }
+        Ok(_) => {}
+    }
+    let mut bytes = Vec::new();
+    match std::fs::File::open(file) {
+        Ok(f) => f
+            .take(MAX_RECORD_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| io_text("read a checkpoint", &e))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_text("read a checkpoint", &e)),
+    };
+    if bytes.len() as u64 > MAX_RECORD_BYTES {
+        return Err("The checkpoint record for this reply is too large to read.".to_owned());
+    }
+    Ok(Some(bytes))
+}
 
 /// What one step did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,20 +278,48 @@ pub struct Task {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TaskSummary {
     pub task: String,
-    /// The workspace folder of the task's first step (`""` when not known).
-    pub root: String,
+    /// The chat of the reply (`""` when its record can't be read).
+    pub chat: String,
+    /// Review M6: every workspace folder the reply changed files in, in the order of its first
+    /// change there (empty when not known). One reply's record is kept whole, so deleting it
+    /// removes Undo in all of them.
+    pub roots: Vec<String>,
     pub bytes: u64,
     pub created_at: String,
     /// A write started and its completion was not recorded.
     pub writing: bool,
 }
 
-/// M3: what [`CheckpointStore::remove_for_root`] did.
+impl TaskSummary {
+    /// Listed under `root` (`""`: the records whose folder isn't known).
+    pub fn in_root(&self, root: &str) -> bool {
+        if root.is_empty() {
+            self.roots.is_empty()
+        } else {
+            self.roots.iter().any(|r| r == root)
+        }
+    }
+}
+
+/// M3/H10: what listing the store found. `problem` when the list is incomplete (some entries
+/// couldn't be read) or the store couldn't be listed at all (`unreadable`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scan {
+    pub tasks: Vec<TaskSummary>,
+    pub unreadable: bool,
+    pub problem: Option<String>,
+    /// Where the listed tasks really are (none when nothing could be listed).
+    anchor: Option<Anchor>,
+}
+
+/// M3: what [`CheckpointStore::remove_tasks`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Removed {
     pub tasks: u64,
     pub bytes: u64,
     pub kept_writing: u64,
+    /// Records that changed while the dialog was open (a new folder, a new write): kept.
+    pub changed: u64,
     pub failed: u64,
 }
 
@@ -210,12 +387,64 @@ impl CheckpointStore {
 
     fn read_task(&self, task: &str) -> Result<Option<Task>, String> {
         let file = self.task_dir(task)?.join("task.json");
-        match std::fs::read(&file) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
+        match read_record_file(&file)? {
+            Some(bytes) => serde_json::from_slice(&bytes)
                 .map(Some)
                 .map_err(|e| format!("The checkpoint record for this reply is damaged: {e}")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(io_text("read a checkpoint", &e)),
+            None => Ok(None),
+        }
+    }
+
+    /// Review 2026-12-17: whether the store and `dir` are still as they were listed (the
+    /// store at the same real path, still ordinary or still the same link; `dir` an ordinary
+    /// folder directly in it). Checked immediately before each removal, so a link swapped in
+    /// part-way is caught.
+    fn still_anchored(&self, anchor: &Anchor, dir: &Path) -> bool {
+        let store = match inspect_store_dir(&self.root, "Undo records") {
+            Ok(StoreDir::Ordinary(real)) => !anchor.linked && real == anchor.real,
+            Ok(StoreDir::Linked(real, _)) => anchor.linked && real == anchor.real,
+            _ => false,
+        };
+        store
+            && std::fs::symlink_metadata(dir).is_ok_and(|m| real(&m) && m.is_dir())
+            && std::fs::canonicalize(dir).is_ok_and(|d| d.parent() == Some(anchor.real.as_path()))
+    }
+
+    /// H10: removes one task folder without following a link: only the files this store
+    /// writes (each removed only while [`Self::still_anchored`]), then the folder if that left
+    /// it empty. Never recursive. False when anything is left.
+    fn remove_task_dir(&self, anchor: &Anchor, task: &str) -> bool {
+        let Ok(dir) = self.task_dir(task) else {
+            return false;
+        };
+        match std::fs::symlink_metadata(&dir) {
+            Ok(meta) if real(&meta) && meta.is_dir() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            _ => return false,
+        }
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if !is_store_file(&name) {
+                    continue;
+                }
+                let ordinary_file =
+                    std::fs::symlink_metadata(e.path()).is_ok_and(|m| real(&m) && m.is_file());
+                if !ordinary_file {
+                    continue;
+                }
+                if !self.still_anchored(anchor, &dir) {
+                    return false;
+                }
+                let _ = std::fs::remove_file(dir.join(&name));
+            }
+        }
+        if !self.still_anchored(anchor, &dir) {
+            return false;
+        }
+        match std::fs::remove_dir(&dir) {
+            Ok(()) => true,
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
         }
     }
 
@@ -365,8 +594,8 @@ impl CheckpointStore {
             };
             t.steps.retain(|s| s.step != n);
             if t.steps.is_empty() {
-                if let Ok(dir) = self.task_dir(task) {
-                    let _ = std::fs::remove_dir_all(dir);
+                if let Some(anchor) = self.read_summaries(true).anchor {
+                    self.remove_task_dir(&anchor, task);
                 }
             } else if self.write_task(&t).is_ok()
                 && let Ok(dir) = self.task_dir(task)
@@ -417,38 +646,26 @@ impl CheckpointStore {
         Ok(())
     }
 
-    /// Bytes and tasks in the store, oldest task first.
-    fn tasks_by_age(&self) -> Vec<(String, String, u64)> {
-        let Ok(entries) = std::fs::read_dir(&self.root) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if !is_valid_message_id(&name) {
-                continue;
-            }
-            let dir = e.path();
-            let mut bytes = 0;
-            if let Ok(files) = std::fs::read_dir(&dir) {
-                for f in files.flatten() {
-                    bytes += f.metadata().map_or(0, |m| m.len());
-                }
-            }
-            let created = std::fs::read(dir.join("task.json"))
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Task>(&b).ok())
-                .map(|t| t.created_at)
-                .unwrap_or_default();
-            out.push((created, name, bytes));
+    /// Bytes and tasks in the store, oldest task first, and where they are. Review 2026-12-17:
+    /// a store the owner linked elsewhere is used too, so Undo keeps working; pruning there
+    /// removes only the store's own file names ([`Self::remove_task_dir`]).
+    fn tasks_by_age(&self) -> Result<(Vec<AgedTask>, Option<Anchor>), String> {
+        let scan = self.read_summaries(true);
+        if scan.unreadable {
+            return Err(scan.problem.unwrap_or_default());
         }
+        let mut out: Vec<AgedTask> = scan
+            .tasks
+            .into_iter()
+            .map(|t| (t.created_at, t.task, t.bytes))
+            .collect();
         out.sort();
-        out
+        Ok((out, scan.anchor))
     }
 
     /// Removes the oldest tasks (never `keep`) until the new record and snapshots fit.
     fn prune(&self, keep: &str, incoming: u64) -> Result<(), String> {
-        let tasks = self.tasks_by_age();
+        let (tasks, anchor) = self.tasks_by_age()?;
         let kept = tasks.iter().find(|t| t.1 == keep);
         let full = || "There isn't room to save this change's checkpoint.".to_owned();
         if kept.map_or(0, |t| t.2).saturating_add(incoming) > self.max_bytes || self.max_tasks == 0
@@ -464,7 +681,10 @@ impl CheckpointStore {
             if name == keep {
                 continue;
             }
-            if std::fs::remove_dir_all(self.root.join(&name)).is_ok() {
+            if anchor
+                .as_ref()
+                .is_some_and(|anchor| self.remove_task_dir(anchor, &name))
+            {
                 total = total.saturating_sub(bytes);
                 count -= 1;
             }
@@ -475,39 +695,87 @@ impl CheckpointStore {
         Ok(())
     }
 
-    /// M3: every task as Settings › Data lists it (no file content), oldest first. A task
-    /// belongs to the workspace folder of its first step.
-    pub fn summaries(&self) -> Vec<TaskSummary> {
+    /// M3: every task as Settings › Data lists it (no file content), oldest first, under every
+    /// workspace folder it changed (M6).
+    /// A store reached through a link is refused here (`unreadable`, with why), so Settings
+    /// never lists or cleans it up.
+    pub fn summaries(&self) -> Scan {
         let _g = self.guard();
-        self.read_summaries()
+        self.read_summaries(false)
     }
 
-    fn read_summaries(&self) -> Vec<TaskSummary> {
-        let Ok(entries) = std::fs::read_dir(&self.root) else {
-            return Vec::new();
+    /// `linked_ok`: also list a store reached through a link (for saving and pruning only).
+    fn read_summaries(&self, linked_ok: bool) -> Scan {
+        let mut scan = Scan::default();
+        let anchor = match inspect_store_dir(&self.root, "Undo records") {
+            Ok(StoreDir::Ordinary(real)) => Anchor {
+                real,
+                linked: false,
+            },
+            Ok(StoreDir::Linked(real, _)) if linked_ok => Anchor { real, linked: true },
+            Ok(StoreDir::Missing) => return scan,
+            Ok(StoreDir::Linked(_, problem)) | Err(problem) => {
+                scan.unreadable = true;
+                scan.problem = Some(problem);
+                return scan;
+            }
         };
-        let mut out = Vec::new();
-        for e in entries.flatten() {
+        scan.anchor = Some(anchor);
+        let entries = match std::fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(e) => {
+                scan.unreadable = true;
+                scan.problem = Some(format!(
+                    "Observatory couldn’t list its Undo records ({e}), so their size isn’t known. Nothing was deleted."
+                ));
+                return scan;
+            }
+        };
+        let mut skipped = 0u64;
+        for e in entries {
+            let Ok(e) = e else {
+                skipped += 1;
+                continue;
+            };
             let name = e.file_name().to_string_lossy().into_owned();
             if !is_valid_message_id(&name) {
                 continue;
             }
             let dir = e.path();
-            let mut bytes = 0;
-            if let Ok(files) = std::fs::read_dir(&dir) {
-                for f in files.flatten() {
-                    bytes += f.metadata().map_or(0, |m| m.len());
+            // Never into a link, whatever it points to.
+            match std::fs::symlink_metadata(&dir) {
+                Ok(meta) if real(&meta) && meta.is_dir() => {}
+                _ => {
+                    skipped += 1;
+                    continue;
                 }
             }
-            let task = std::fs::read(dir.join("task.json"))
+            let mut bytes = 0;
+            match std::fs::read_dir(&dir) {
+                Ok(files) => {
+                    for f in files {
+                        match f.and_then(|f| std::fs::symlink_metadata(f.path())) {
+                            Ok(m) if real(&m) && m.is_file() => bytes += m.len(),
+                            Ok(_) => {}
+                            Err(_) => skipped += 1,
+                        }
+                    }
+                }
+                Err(_) => skipped += 1,
+            }
+            let task = read_record_file(&dir.join("task.json"))
                 .ok()
+                .flatten()
                 .and_then(|b| serde_json::from_slice::<Task>(&b).ok());
-            out.push(TaskSummary {
-                root: task
-                    .as_ref()
-                    .and_then(|t| t.steps.first())
-                    .map(|s| s.root.clone())
-                    .unwrap_or_default(),
+            let mut roots: Vec<String> = Vec::new();
+            for step in task.iter().flat_map(|t| &t.steps) {
+                if !step.root.is_empty() && !roots.contains(&step.root) {
+                    roots.push(step.root.clone());
+                }
+            }
+            scan.tasks.push(TaskSummary {
+                chat: task.as_ref().map(|t| t.chat.clone()).unwrap_or_default(),
+                roots,
                 writing: task
                     .as_ref()
                     .is_some_and(|t| t.steps.iter().any(|s| s.writing)),
@@ -516,39 +784,55 @@ impl CheckpointStore {
                 bytes,
             });
         }
-        out.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.task.cmp(&b.task)));
-        out
+        if skipped > 0 {
+            scan.problem = Some(format!(
+                "{skipped} {} in the Undo records couldn’t be read or {} a link, so this list may be incomplete and the sizes low. Links are never followed or deleted.",
+                if skipped == 1 { "item" } else { "items" },
+                if skipped == 1 { "is" } else { "are" },
+            ));
+        }
+        scan.tasks
+            .sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.task.cmp(&b.task)));
+        scan
     }
 
-    /// M3: removes the tasks `ids` of the workspace folder `root` (`""`: tasks whose folder is
-    /// not known), the ones the owner was shown and confirmed. A task created since, or one no
-    /// longer in that folder, is never removed. A task with a write still in progress is kept,
-    /// so an interrupted write can still be recognised.
-    pub fn remove_for_root(&self, root: &str, ids: &[String]) -> Removed {
+    /// M3/M6: removes the tasks the owner was shown and confirmed, each only while it is as it
+    /// was shown (the same folders, and a write in progress only when it was shown as
+    /// interrupted). A task created since is never in `shown`. H10: nothing is removed when the
+    /// store isn't an ordinary folder in the data folder.
+    pub fn remove_tasks(&self, shown: &[TaskSummary]) -> Result<Removed, String> {
         let _g = self.guard();
+        let scan = self.read_summaries(false);
+        if scan.unreadable {
+            return Err(scan.problem.unwrap_or_default());
+        }
+        let Some(anchor) = scan.anchor.clone() else {
+            return Ok(Removed::default());
+        };
         let mut done = Removed::default();
-        for t in self
-            .read_summaries()
-            .into_iter()
-            .filter(|t| t.root == root && ids.contains(&t.task))
-        {
-            if t.writing {
+        for was in shown {
+            let Some(now) = scan.tasks.iter().find(|t| t.task == was.task) else {
+                continue;
+            };
+            if now.writing && !was.writing {
                 done.kept_writing += 1;
-            } else if std::fs::remove_dir_all(self.root.join(&t.task)).is_ok() {
+            } else if now.roots != was.roots || now.writing != was.writing {
+                done.changed += 1;
+            } else if self.remove_task_dir(&anchor, &now.task) {
                 done.tasks += 1;
-                done.bytes += t.bytes;
+                done.bytes += now.bytes;
             } else {
                 done.failed += 1;
             }
         }
-        done
+        Ok(done)
     }
 
     /// The store's size and task count.
     #[cfg(test)]
     pub fn usage(&self) -> (u64, usize) {
         let _g = self.guard();
-        let tasks = self.tasks_by_age();
+        let (tasks, _) = self.tasks_by_age().unwrap();
         (tasks.iter().map(|t| t.2).sum(), tasks.len())
     }
 }
@@ -688,6 +972,47 @@ mod tests {
         assert!(err.contains("room to save"), "{err}");
         assert_eq!(store.task(&task_id(2)).unwrap().unwrap().steps.len(), 2);
         assert!(store.usage().0 <= 4_000);
+    }
+
+    /// Review 2026-12-17: a junction swapped in after the store was listed is caught right
+    /// before the delete, and nothing behind it is removed.
+    #[test]
+    fn a_store_swapped_for_a_link_after_listing_is_not_deleted_in() {
+        let dir = TempDir::new();
+        let root = dir.0.join("checkpoints");
+        let store = CheckpointStore::new(&root);
+        let t = task_id(5);
+        store
+            .begin_step(CHAT, &t, step(StepKind::Create), None)
+            .unwrap();
+        let anchor = store.read_summaries(false).anchor.unwrap();
+        // The real store moves away; a junction to a look-alike takes its place.
+        let elsewhere = dir.0.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join(&t)).unwrap();
+        std::fs::write(elsewhere.join(&t).join("task.json"), b"not ours").unwrap();
+        std::fs::rename(&root, dir.0.join("moved")).unwrap();
+        if !crate::test_support::junction_or_skip(&root, &elsewhere, "a swapped Undo store") {
+            return;
+        }
+        assert!(!store.remove_task_dir(&anchor, &t));
+        assert!(elsewhere.join(&t).join("task.json").exists());
+        // A task folder swapped for a link inside the real store is caught the same way.
+        // A junction (Windows) goes with remove_dir, a symbolic link (Linux) with remove_file.
+        std::fs::remove_dir(&root)
+            .or_else(|_| std::fs::remove_file(&root))
+            .unwrap();
+        std::fs::rename(dir.0.join("moved"), &root).unwrap();
+        let anchor = store.read_summaries(false).anchor.unwrap();
+        std::fs::rename(root.join(&t), dir.0.join("moved-task")).unwrap();
+        if !crate::test_support::junction_or_skip(
+            &root.join(&t),
+            &elsewhere.join(&t),
+            "a swapped task folder",
+        ) {
+            return;
+        }
+        assert!(!store.remove_task_dir(&anchor, &t));
+        assert!(elsewhere.join(&t).join("task.json").exists());
     }
 
     #[test]

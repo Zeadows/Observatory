@@ -229,6 +229,12 @@ impl RunningTurns {
         })
     }
 
+    /// Whether a reply is running in `chat` (whatever it may change). A record still marked
+    /// "writing" whose chat has no running reply was interrupted.
+    pub fn chat_running(&self, chat: &str) -> bool {
+        lock(&self.0).contains_key(chat)
+    }
+
     /// A running reply in `chat_id` that may change `folders` (tests elsewhere).
     #[cfg(test)]
     pub fn start_for_test(&self, chat_id: &str, folders: &[&str]) {
@@ -558,6 +564,28 @@ impl ChatService {
             });
         }
         setup
+    }
+
+    /// Review §4 (2026-12-17): the folders this reply can change files in, so only those count
+    /// as busy for Settings › Data's Undo cleanup. A Chat Only or read-only reply changes
+    /// nothing; another computer only where you allowed it to write.
+    fn writable_folders(&self, setup: &Setup) -> Vec<String> {
+        if !setup.edits {
+            return Vec::new();
+        }
+        if !setup.destination().remote {
+            return setup.folders.clone();
+        }
+        let access = setup
+            .destination()
+            .workspace_access(&self.settings, &setup.settings)
+            .unwrap_or_default();
+        setup
+            .folders
+            .iter()
+            .filter(|f| access.includes(Capability::Write, f))
+            .cloned()
+            .collect()
     }
 
     fn turn_policy(

@@ -90,6 +90,63 @@ Steps 7–8 of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md` (M1–M3):
 - Not done: a vector file of a folder that is in neither list shows as "a folder no longer in
   your workspace list" (the file doesn't store its folder). No visible run of the app.
 
+**Cleanup safety and delivery truth (2026-12-17, branch `t3/cleanup-usage-delivery-state`, not merged).**
+Fix-list rows 5–6 of `docs/review/ASTRA_REREVIEW_2026-12-17.md` (H10, M6, §3 Usage/delivery, §4):
+- H10: `dev/checkpoints.rs::check_store_dir` requires each store to be an ordinary folder
+  (no link, junction or reparse point) whose canonical path is directly in the canonical data
+  folder. Listing, pruning and removal refuse otherwise; startup warns (`check_folders`).
+  Entries that are links are skipped and reported; task records are read with a 4 MiB cap
+  (`MAX_RECORD_BYTES`); a task folder is removed file by file (only `task.json`, `task.json.tmp`,
+  `<n>.before`, `<n>.after`, never through a link), then `remove_dir` (never `remove_dir_all`).
+  Vectors use the same check (`Cache::scan_vector_files`, `remove_vector_file` → `Option`).
+- M6: `TaskSummary.roots` lists every root a task touched; inventory shows it under each root
+  (`shared`), totals count it once. `Recovery::clean_checkpoints` names every other root in the
+  dialog, checks running turns in all of them, and `CheckpointStore::remove_tasks` deletes a
+  task only if its roots and writing state still match what the dialog showed (`changed`).
+- §4: running turns record only writable folders (`ChatService::writable_folders`, one line in
+  turn.rs). A record still marked writing whose chat isn't running (`RunningTurns::chat_running`)
+  is "interrupted": shown as such and removable after a dialog that says what that means.
+- Unreadable stores come back as `unreadable: true` with null sizes and a `problem`; the page
+  says "Couldn't read" instead of "nothing saved". A removed empty vector file says deleted.
+- Delivery: `observatory_ollama::Delivery` (`notSent`/`unconfirmed`/`answered`) from
+  `TurnOutcome.answered_attempts` (a status line was read) is the one record. RequestRecord
+  saves `delivery` (plus `requestAttempted` for old readers) and each round's `delivery` and
+  `answeredAttempts`; `chat/sentfmt.js` never says "Sent" for a refused or unanswered request.
+  `RoundUsage` counts answered attempts as requests and measures input/output/time separately
+  (`streamed`, `inputMeasured`, `outputMeasured`, `timeMeasured`, `elapsedMs`); Usage reports
+  `*_unmeasured`, `unmeasured_replies` and `elapsed_ms`, and the page marks totals incomplete.
+  The chat count is counted directly (no underflow); error text no longer names Windows.
+- Small compile-only touch in `side_chat/service.rs` (two new `TurnOutcome` fields).
+- Not done: identity of a same-name task folder replaced during the dialog is not compared
+  (roots/writing are); no Linux run of the link tests (junction helper makes a symlink there).
+- Follow-up fixes (same branch, reviewer findings):
+  - Delivery: a connection refused / nothing listening (`ErrorKind::NotRunning`) or a policy
+    refusal (`RequestRefused`) no longer sets `TurnOutcome.attempted`, so it is `notSent`
+    (`open_stream` in `crates/observatory-ollama/src/chat.rs`). Usage treats `delivery:
+    "notSent"` and older `requestAttempted: false` as not sent; `unconfirmed` replies with no
+    counts go to the new `unanswered_replies` (plain "got no answer" note, not "Incomplete");
+    only records with neither field stay `unmeasured_replies`.
+  - Linked Undo store (owner decision): `inspect_store_dir` returns `Missing` / `Ordinary(real)`
+    / `Linked(real, why)`. Saving and pruning (`read_summaries(true)`) work through a linked
+    store; Settings listing and cleanup (`summaries()`, `remove_tasks`) still refuse it with a
+    message that says Undo keeps working. Startup warning unchanged. Vectors still refuse a
+    linked folder everywhere (`check_store_dir`).
+  - Deletes re-check right before each removal: `CheckpointStore::still_anchored` (the store at
+    the same real path and still ordinary or still the same link; the task folder an ordinary
+    folder whose canonical parent is that store) before every file and the final `remove_dir`;
+    `remove_vector_file` re-inspects the folder and the file's canonical parent before deleting.
+    Not done: handle-anchored deletion (open the folder once, delete relative to that handle).
+    Std has no portable API for it, so a swap in the tiny gap between a check and its delete
+    is still possible. The exposure is limited to files with the store's own names
+    (`task.json`, `task.json.tmp`, `<n>.before`, `<n>.after`, or a vector file name) in a single
+    folder, never recursive and never through a link inside.
+  - The cleanup dialog's other-folders list (and `otherFolders`) counts only records it will
+    delete, not ones kept because they are still writing.
+  - New tests: unconfirmed vs not-sent in the Ollama crate; old `requestAttempted` and
+    `unconfirmed` shapes in usage_tests; `unansweredText` in data.test.js; edit through a linked
+    store + narrow pruning + refused cleanup; swapped store/task folder after listing;
+    `writable_folders` for Chat Only, read-only and Coding; kept-writing record in two folders.
+
 **Remote workspace grants (2026-12-17, branch `t3/bind-workspace-grants-origin`, not merged).**
 Fixes H2/H4/M4 of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md`: an Ollama address on another
 computer starts with no workspace access, and Read, Change files and Run commands are granted

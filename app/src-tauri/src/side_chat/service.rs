@@ -511,6 +511,8 @@ impl SideChatService {
             TurnOutcome {
                 sent_attempts: Vec::new(),
                 attempted: false,
+                answered_attempts: Vec::new(),
+                streamed: false,
                 reason: FinishReason::Failed,
                 stats: Default::default(),
                 error: Some(OllamaError::new(ErrorKind::Protocol, GAME_ACTIVE)),
