@@ -13,7 +13,7 @@
 //! to this PC needs no choice.
 
 use super::*;
-use crate::chat::context::Active;
+use crate::chat::context::{self, Active};
 use crate::remote_ollama::Destination;
 use observatory_chats::now_iso;
 use observatory_ollama::HistoryMessage;
@@ -34,6 +34,8 @@ const NO_RECORD: &str = "I could not record this connection, so nothing was save
 
 /// M7: the plan an approval names is not the chat's last reply.
 pub const PLAN_GONE: &str = "This plan is no longer the latest reply. Ask for the plan again.";
+/// F7: the plan is covered by a saved summary, so the model would see the summary instead.
+pub const PLAN_SUMMARISED: &str = "This plan is inside a summary, so the model would not see it. Nothing was sent and the permission mode was not changed. Undo the summary, or ask for the plan again.";
 
 /// The chat message key listing the computers you chose to send a question's files to again
 /// (`[{ origin, address }]`), so a later Retry there doesn't ask again (H6).
@@ -198,7 +200,9 @@ fn last_foreign(messages: &[Message], destination: &Destination) -> Option<usize
 /// off (or replacing the address) gives it a new `address_id`, so an address that is later
 /// given to another machine on the home network does not inherit "include". A connection with
 /// no id yet (its record could not be updated) has no saved choice.
-fn saved(chat: &Chat, destination: &Destination) -> Option<(Choice, String)> {
+/// Also returns the summaries the choice was made with (none for a choice saved before
+/// summaries were recorded).
+fn saved(chat: &Chat, destination: &Destination) -> Option<(Choice, String, Vec<String>)> {
     let entry = chat
         .get(KEY)?
         .as_object()?
@@ -210,7 +214,48 @@ fn saved(chat: &Chat, destination: &Destination) -> Option<(Choice, String)> {
     }
     let choice = Choice::parse(entry.get("choice")?.as_str()?).ok()?;
     let through = entry.get("through")?.as_str()?.to_owned();
-    Some((choice, through))
+    let summaries = match entry.get(SUMMARIES_CHOSEN) {
+        Some(JsonValue::Array(ids)) => ids
+            .iter()
+            .filter_map(JsonValue::as_str)
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    };
+    Some((choice, through, summaries))
+}
+
+/// F10: the `choice` that puts back the previous one.
+const UNDO: &str = "undo";
+/// The choice key holding the choice it replaced.
+const PREVIOUS: &str = "previous";
+
+/// The choice key listing the summaries a choice was made with.
+const SUMMARIES_CHOSEN: &str = "summaries";
+
+/// Summary provenance (final review 2026-12-17): a saved summary is text written or edited on
+/// this PC, so it counts as this PC's even when it replaces the other computer's own messages.
+/// It goes to `destination` only under a choice made after it was saved. Returns the last
+/// message a summary that no choice covers stands in for. A summary that "Start fresh" leaves
+/// out anyway is not counted.
+fn unchosen_summary(
+    active: &[Active],
+    saved: Option<&(Choice, String, Vec<String>)>,
+    messages: &[Message],
+) -> Option<usize> {
+    let withheld = match saved {
+        Some((Choice::Fresh, through, _)) => messages
+            .iter()
+            .position(|m| m.id() == through)
+            .map_or(0, |at| at + 1),
+        _ => 0,
+    };
+    active
+        .iter()
+        .filter(|a| a.first >= withheld)
+        .filter(|a| saved.is_none_or(|(_, _, ids)| !ids.contains(&a.summary.id)))
+        .map(|a| a.last)
+        .max()
 }
 
 /// The plan for a request to `destination` whose conversation is `messages` (the chat's
@@ -219,13 +264,17 @@ pub fn plan(chat: &Chat, messages: &[Message], destination: &Destination) -> Pla
     if !destination.remote {
         return Plan::All;
     }
-    let Some(last) = last_foreign(messages, destination) else {
+    let entry = saved(chat, destination);
+    let summary = unchosen_summary(&context::active(chat), entry.as_ref(), messages);
+    let Some(last) = last_foreign(messages, destination).max(summary) else {
         return Plan::All;
     };
-    let covered = saved(chat, destination).and_then(|(choice, through)| {
-        let at = messages.iter().position(|m| m.id() == through)?;
-        (at >= last).then_some((choice, through, at))
-    });
+    let covered = entry
+        .filter(|_| summary.is_none())
+        .and_then(|(choice, through, _)| {
+            let at = messages.iter().position(|m| m.id() == through)?;
+            (at >= last).then_some((choice, through, at))
+        });
     match covered {
         Some((Choice::Include, through, _)) => Plan::Included { through },
         Some((Choice::Fresh, through, at)) => Plan::Withhold {
@@ -236,6 +285,23 @@ pub fn plan(chat: &Chat, messages: &[Message], destination: &Destination) -> Pla
             through: messages[last].id().to_owned(),
         },
     }
+}
+
+/// [`refusal`], naming a summary saved on this PC when that is what needs the choice.
+pub fn ask(chat: &Chat, destination: &Destination, through: &str) -> String {
+    let messages = chat.messages();
+    let foreign = messages
+        .iter()
+        .position(|m| m.id() == through)
+        .is_some_and(|at| owners(messages)[at].is_some_and(|m| !m.is(destination)));
+    if foreign {
+        return refusal(destination, through);
+    }
+    format!(
+        "This chat has a summary saved on this PC that {origin} has not seen. Choose whether to send them to {origin} before this reply. ({MARK} {through}{})",
+        mark_address(destination),
+        origin = destination.origin,
+    )
 }
 
 /// The refusal while no choice is saved. Plain words first; the page reads the mark at the end.
@@ -271,7 +337,7 @@ pub fn left_out(
 /// Fails with [`refusal`] when `messages` may not go to `destination` yet.
 pub fn check(chat: &Chat, messages: &[Message], destination: &Destination) -> Result<(), String> {
     match plan(chat, messages, destination) {
-        Plan::Ask { through } => Err(refusal(destination, &through)),
+        Plan::Ask { through } => Err(ask(chat, destination, &through)),
         _ => Ok(()),
     }
 }
@@ -430,10 +496,18 @@ pub fn plan_visible(chat: &Chat, plan_id: &str, destination: &Destination) -> Re
     if !ready {
         return Err(PLAN_GONE.into());
     }
+    // F7: a summary in its place means the model gets the summary, not the plan.
+    let at = messages.len() - 1;
+    if context::active(chat)
+        .iter()
+        .any(|a| a.first <= at && at <= a.last)
+    {
+        return Err(PLAN_SUMMARISED.into());
+    }
     match plan(chat, messages, destination) {
         Plan::All | Plan::Included { .. } => Ok(()),
         Plan::Withhold { count, .. } if count < messages.len() => Ok(()),
-        Plan::Ask { through } => Err(refusal(destination, &through)),
+        Plan::Ask { through } => Err(ask(chat, destination, &through)),
         Plan::Withhold { .. } => Err(format!(
             "You chose to start fresh on {}, so it can't see this plan. Nothing was sent and the permission mode was not changed. Approve it with a model on the computer that wrote it, or ask for a new plan here.",
             destination.origin
@@ -534,6 +608,9 @@ impl ChatService {
         if !is_valid_message_id(through) {
             return Err("Invalid message id".to_owned());
         }
+        if choice == UNDO {
+            return self.undo_history_choice(chat_id, model, through, address);
+        }
         let choice = Choice::parse(choice)?;
         let settings = self.settings.get().map_err(store_error)?;
         let destination =
@@ -552,11 +629,12 @@ impl ChatService {
                     return false;
                 }
                 let owners = owners(chat.messages());
-                let foreign = chat
-                    .messages()
-                    .iter()
-                    .position(|m| m.id() == through)
-                    .is_some_and(|at| owners[at].is_some_and(|m| !m.is(&destination)));
+                let active = context::active(chat);
+                let at = chat.messages().iter().position(|m| m.id() == through);
+                let foreign = at.is_some_and(|at| {
+                    owners[at].is_some_and(|m| !m.is(&destination))
+                        || active.iter().any(|a| a.last == at)
+                });
                 if !foreign {
                     problem = Some("This chat changed. Send your message again.".to_owned());
                     return false;
@@ -566,11 +644,24 @@ impl ChatService {
                     .map(JsonValue::to_serde_json)
                     .filter(Value::is_object)
                     .unwrap_or_else(|| json!({}));
+                // The summaries up to `through` are part of what you chose about.
+                let summaries: Vec<&str> = active
+                    .iter()
+                    .filter(|a| at.is_some_and(|at| a.last <= at))
+                    .map(|a| a.summary.id.as_str())
+                    .collect();
+                // F10: the choice it replaces, so a request you then cancel can put it back.
+                let mut previous = all.get(origin.as_str()).cloned().unwrap_or(Value::Null);
+                if let Some(entry) = previous.as_object_mut() {
+                    entry.remove(PREVIOUS);
+                }
                 all[origin.as_str()] = json!({
                     "choice": choice.id(),
                     "through": through,
                     "address": destination.address_id,
                     "at": now_iso(),
+                    SUMMARIES_CHOSEN: summaries,
+                    PREVIOUS: previous,
                 });
                 chat.set(KEY, JsonValue::from(all));
                 true
@@ -581,5 +672,70 @@ impl ChatService {
             return Err(problem);
         }
         Ok(json!({ "choice": choice.id(), "origin": origin }))
+    }
+
+    /// F10: puts back the choice that the one for `through` replaced (none, if there was none),
+    /// when the request it was made for was cancelled before anything was sent. Only the latest
+    /// choice can be undone, once, and only for the same connection.
+    fn undo_history_choice(
+        &self,
+        chat_id: &str,
+        model: &str,
+        through: &str,
+        address: Option<&str>,
+    ) -> Result<Value, String> {
+        let settings = self.settings.get().map_err(store_error)?;
+        let destination =
+            remote_ollama::Destination::from_id(&self.settings, &settings, &self.client, model)?;
+        if !destination.remote {
+            return Err("This model runs on this PC, so there is nothing to choose.".into());
+        }
+        same_connection(&destination, address)?;
+        let origin = destination.origin.clone();
+        let mut undone = false;
+        let mut problem = None;
+        self.store
+            .update(chat_id, |chat| {
+                if let Some(reason) = chat.read_only_reason() {
+                    problem = Some(reason);
+                    return false;
+                }
+                let Some(mut all) = chat
+                    .get(KEY)
+                    .map(JsonValue::to_serde_json)
+                    .filter(Value::is_object)
+                else {
+                    return false;
+                };
+                let Some(entry) = all.get(origin.as_str()).and_then(Value::as_object) else {
+                    return false;
+                };
+                if entry.get("through").and_then(Value::as_str) != Some(through)
+                    || entry.get("address").and_then(Value::as_str) != address
+                    || !entry.contains_key(PREVIOUS)
+                {
+                    return false;
+                }
+                let previous = entry[PREVIOUS].clone();
+                let map = all.as_object_mut().expect("checked above");
+                if previous.is_object() {
+                    map.insert(origin.clone(), previous);
+                } else {
+                    map.remove(origin.as_str());
+                }
+                if map.is_empty() {
+                    chat.remove(KEY);
+                } else {
+                    chat.set(KEY, JsonValue::from(all));
+                }
+                undone = true;
+                true
+            })
+            .map_err(store_error)?
+            .ok_or_else(|| NOT_FOUND.to_owned())?;
+        if let Some(problem) = problem {
+            return Err(problem);
+        }
+        Ok(json!({ "choice": UNDO, "origin": origin, "undone": undone }))
     }
 }

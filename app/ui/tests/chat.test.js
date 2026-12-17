@@ -295,7 +295,12 @@ test('a refusal over earlier messages for another computer becomes the history q
   const err = "This chat's earlier messages were for another computer. Choose whether to send them to http://192.168.1.20:11434 before this reply. (historyChoice 0123456789abcdef fedcba9876543210)";
   // The mark names the message and the connection the question is about.
   assert.deepEqual(historyChoiceAsk(err), {
-    through: '0123456789abcdef', origin: 'http://192.168.1.20:11434', host: '192.168.1.20:11434', address: 'fedcba9876543210',
+    through: '0123456789abcdef', origin: 'http://192.168.1.20:11434', host: '192.168.1.20:11434', address: 'fedcba9876543210', summary: false,
+  });
+  // Summary provenance: Rust's wording for a summary saved on this PC is the same question.
+  const summary = 'This chat has a summary saved on this PC that http://192.168.1.20:11434 has not seen. Choose whether to send them to http://192.168.1.20:11434 before this reply. (historyChoice 0123456789abcdef fedcba9876543210)';
+  assert.deepEqual(historyChoiceAsk(summary), {
+    through: '0123456789abcdef', origin: 'http://192.168.1.20:11434', host: '192.168.1.20:11434', address: 'fedcba9876543210', summary: true,
   });
   assert.deepEqual(historyChoiceAsk(new Error(err))?.through, '0123456789abcdef');
   // A connection with no lasting id has none in the mark (Rust then refuses every answer).

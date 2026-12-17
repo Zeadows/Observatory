@@ -18,17 +18,31 @@ IDs (F1…F22) used below.
 
 - Preparing release 0.6.0: the workspace version (`Cargo.toml`) is 0.6.0; 0.5.1 is still the
   published version. The final review (`docs/review/ASTRA_FINAL_REVIEW_2026-12-17.md`, NO-GO,
-  F1–F12) is being fixed on four branches (F-A: F3, F7, F10, F12; F-B: F4, F5; F-C: F6, F8, F9,
-  F11; F-D: F1, F2), each reviewed by Opus before merging; no further Astra round unless asked.
-  A per-chat "Ask next time" control for the history choice comes after F-A.
+  F1–F12) is being fixed on four branches, each reviewed by Opus before merging; no further
+  Astra round unless asked.
+  - Merged: F4, F5 (restore writes the safety state before its commit point; launches re-check
+    the remote change count under `mode::launch_lock`) and F3, F7, F10, F12 plus summary
+    provenance (removing a folder gives the connection a new scope id and each remote request
+    checks every folder/capability pair the reply started with: `Setup::remote_grants`,
+    `remote_request_allowed`; `switch::plan_visible` refuses a plan covered by a summary; a
+    history choice records the summaries it covered; `chat_history_choice` with `undo` puts the
+    replaced choice back when the attempt sends nothing; `permpicker.restore` never widens and
+    always puts the profile back).
+  - Waiting: F-C (F6, F8, F9, F11, strict link tests) and F-D (F1, F2).
+  - A per-chat "Ask next time" control for the history choice comes next.
 - Done for the release: VISION is local and open source only (no cloud providers); review
   screenshots (`docs/review/**/*-shots/`) are ignored and stay on this PC; the calibration note
   was checked (no hardware or personal paths); a failed Linux signing puts the earlier
   signature back (`scripts/publish-release.ps1`, tested in `scripts/test-publish-release.ps1`).
-- Still to do: merge F-A to F-D, the per-chat control, release notes `docs/releases/v0.6.0.md`,
+- Still to do: merge F-C and F-D, the per-chat control, release notes `docs/releases/v0.6.0.md`,
   the full candidate gate, the installer and checksums (`docs/RELEASING.md` §4–7), then check
-  the recipient labels, the re-approval card, the mixed test warning and the multi-folder Undo
-  dialog in the real window at narrow width and large type.
+  the recipient labels, the re-approval card, the mixed test warning, the multi-folder Undo
+  dialog and the history dialog's summary wording in the real window at narrow width and large
+  type.
+- Small follow-ups from the reviews (not blocking): Side Chat can leave out more than it needs
+  when a summary question is open; a remote run whose end fails to save blocks local launches
+  until restart; the undo of a history choice is not cleared by a successful send in Rust
+  (only the page stops it).
 - **Never checked:** the real window for any of the 2026-12-17 work, a real second computer,
   and the link and junction tests on Linux.
 - **Known gaps kept on purpose:** cleanup deletes after a re-check, not relative to an open

@@ -1471,3 +1471,239 @@ fn a_check_without_a_chat_creates_no_chat() {
     assert!(svc.list(None).unwrap().is_empty(), "no chat was created");
     assert!(local.chat_bodies().is_empty());
 }
+
+/// Approve plan with the given options, on `model`.
+fn approve_plan(
+    svc: &Arc<ChatService>,
+    id: &str,
+    plan: &str,
+    model: &str,
+    check_only: bool,
+) -> Result<Receiver<Value>, String> {
+    let (tx, rx) = mpsc::channel();
+    svc.send_message(
+        Some(id),
+        "I approve the plan in the preceding reply.",
+        model,
+        &[],
+        SendOptions {
+            approves_plan: Some(plan),
+            check_only,
+            ..SendOptions::default()
+        },
+        Box::new(move |v| {
+            let _ = tx.send(v);
+        }),
+    )
+    .map(|_| rx)
+}
+
+/// F7 (final review 2026-12-17): a saved summary over the plan means the model would get the
+/// summary, not the plan, so Approve plan is refused, here on this PC. Nothing is sent. After
+/// Undo the plan itself is in the request body.
+#[test]
+fn approving_a_summarised_plan_is_refused_until_the_plan_is_sent_again() {
+    let local = server("PLAN: 1. edit main.rs 2. run tests");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (id, _) = send(&svc, None, "Plan the change", "qwen3:8b").unwrap();
+    let chat = svc.store.get(&id).unwrap().unwrap();
+    let (first, plan) = (
+        chat.messages()[0].id().to_owned(),
+        chat.messages()[1].id().to_owned(),
+    );
+    svc.store
+        .update(&id, |c| {
+            c.messages_mut()[1].set("agent", JsonValue::from(json!({"planReady": true})));
+            true
+        })
+        .unwrap();
+    let saved = svc
+        .summary_save(&id, &first, &plan, "We talked about a change.", "")
+        .unwrap();
+    let before = chats(&local).len();
+    for check_only in [true, false] {
+        let error = approve_plan(&svc, &id, &plan, "qwen3:8b", check_only).unwrap_err();
+        assert_eq!(error, switch::PLAN_SUMMARISED);
+    }
+    assert_eq!(chats(&local).len(), before, "nothing was sent");
+    assert_eq!(svc.store.get(&id).unwrap().unwrap().messages().len(), 2);
+
+    let summary = saved["summaries"][0]["id"].as_str().unwrap();
+    svc.summary_remove(&id, summary).unwrap();
+    let rx = approve_plan(&svc, &id, &plan, "qwen3:8b", false).unwrap();
+    until_saved(&rx);
+    let body = chats(&local).last().unwrap().to_string();
+    assert!(body.contains("PLAN: 1."), "{body}");
+    assert!(!body.contains("We talked about a change."));
+}
+
+/// Summary provenance (final review 2026-12-17): a chat that only ever used the other computer
+/// needs no history question, until a summary is saved here in place of its messages. That text
+/// was written on this PC, so the next send asks first and nothing goes until you choose. An
+/// earlier choice does not cover a summary saved after it. This PC is never asked.
+#[test]
+fn a_summary_saved_on_this_pc_needs_a_choice_before_it_goes_to_another_computer() {
+    let local = server("local answer");
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (_, model) = use_remote(&svc, &remote);
+    let (id, _) = send(&svc, None, "First question", &model).unwrap();
+    let (_, _) = send(&svc, Some(&id), "Second question", &model).unwrap();
+    assert_eq!(chats(&remote).len(), 2, "its own messages need no choice");
+    let chat = svc.store.get(&id).unwrap().unwrap();
+    let (first, last) = (
+        chat.messages()[0].id().to_owned(),
+        chat.messages()[1].id().to_owned(),
+    );
+    svc.summary_save(&id, &first, &last, "EDITED HERE: my private note.", "")
+        .unwrap();
+
+    let error = send(&svc, Some(&id), "Third question", &model).unwrap_err();
+    assert!(error.contains("has a summary saved on this PC"), "{error}");
+    assert_eq!(through(&error), last);
+    assert_eq!(chats(&remote).len(), 2, "nothing was sent");
+    assert_eq!(svc.store.get(&id).unwrap().unwrap().messages().len(), 4);
+
+    // This PC never asks.
+    send(&svc, Some(&id), "Local question", "qwen3:8b").unwrap();
+    assert!(
+        chats(&local)
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("EDITED HERE")
+    );
+
+    // The PC's own messages now need a choice too; Include covers them and the summary.
+    let error = send(&svc, Some(&id), "Third question", &model).unwrap_err();
+    svc.choose_history(&id, &model, "include", &through(&error))
+        .unwrap();
+    send(&svc, Some(&id), "Third question", &model).unwrap();
+    assert!(
+        chats(&remote)
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("EDITED HERE")
+    );
+
+    // A summary saved after that choice is asked about again.
+    let chat = svc.store.get(&id).unwrap().unwrap();
+    let n = chat.messages().len();
+    let (first, last) = (
+        chat.messages()[n - 2].id().to_owned(),
+        chat.messages()[n - 1].id().to_owned(),
+    );
+    svc.summary_save(&id, &first, &last, "A SECOND NOTE.", "")
+        .unwrap();
+    let sent = chats(&remote).len();
+    let error = send(&svc, Some(&id), "Fourth question", &model).unwrap_err();
+    assert!(error.contains("has a summary saved on this PC"), "{error}");
+    assert_eq!(through(&error), last);
+    assert_eq!(chats(&remote).len(), sent, "nothing was sent");
+
+    // Start fresh leaves the summary out with the messages it stands for.
+    svc.choose_history(&id, &model, "fresh", &last).unwrap();
+    send(&svc, Some(&id), "Fourth question", &model).unwrap();
+    let body = chats(&remote).last().unwrap().to_string();
+    assert!(
+        !body.contains("A SECOND NOTE.") && !body.contains("EDITED HERE"),
+        "{body}"
+    );
+}
+
+/// F10 (final review 2026-12-17): "Get a reply on another computer" for an unanswered local
+/// question with a file asks about history, then about the file. Cancelling the file question
+/// puts the history choice back (the page sends `undo`), so an ordinary Send afterwards asks
+/// again and the file is not sent. Without the undo it would go through history.
+#[test]
+fn cancelling_the_files_question_puts_the_history_choice_back() {
+    let local = server(SECRET);
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let file = text_upload(&svc, "plan.txt", "FILE-SECRET-4411");
+    let (id, _) = send_files(&svc, None, "ORPHAN question", "qwen3:8b", &[file]);
+    svc.store
+        .update(&id, |c| {
+            c.messages_mut().pop(); // the reply was never saved
+            true
+        })
+        .unwrap();
+    let question = svc.store.get(&id).unwrap().unwrap().messages()[0]
+        .id()
+        .to_owned();
+    let (_, model) = use_remote(&svc, &remote);
+    let shown = address(&svc, &model);
+
+    // Without the undo, the choice saved for the first question stays: that is the problem.
+    let control = |undo: bool| {
+        let error = svc.regenerate(&id, &model, Box::new(|_| {})).unwrap_err();
+        assert_eq!(through(&error), question);
+        svc.choose_history(&id, &model, "include", &question)
+            .unwrap();
+        let error = svc.regenerate(&id, &model, Box::new(|_| {})).unwrap_err();
+        assert_eq!(files_for(&error), question, "then the files question");
+        // Cancel on the files question.
+        if undo {
+            let undone = svc
+                .choose_history_for(&id, &model, "undo", &question, shown.as_deref())
+                .unwrap();
+            assert_eq!(undone["undone"], true);
+        }
+    };
+    control(false);
+    assert!(
+        svc.store
+            .get(&id)
+            .unwrap()
+            .unwrap()
+            .get(switch::KEY)
+            .is_some(),
+        "Include is still saved"
+    );
+    svc.store
+        .update(&id, |c| {
+            c.remove(switch::KEY);
+            true
+        })
+        .unwrap();
+
+    control(true);
+    assert!(
+        svc.store
+            .get(&id)
+            .unwrap()
+            .unwrap()
+            .get(switch::KEY)
+            .is_none(),
+        "nothing is left saved"
+    );
+    let error = send(&svc, Some(&id), "Hello there", &model).unwrap_err();
+    assert_eq!(through(&error), question, "an ordinary Send asks again");
+    assert!(chats(&remote).is_empty(), "nothing was sent, file or text");
+
+    // Undo is once only, for the latest choice and the same connection.
+    svc.choose_history(&id, &model, "fresh", &question).unwrap();
+    svc.choose_history(&id, &model, "include", &question)
+        .unwrap();
+    assert!(
+        svc.choose_history_for(&id, &model, "undo", &question, Some("0000000000000000"))
+            .unwrap_err()
+            .contains("changed while you were choosing")
+    );
+    svc.choose_history_for(&id, &model, "undo", &question, shown.as_deref())
+        .unwrap();
+    let again = svc
+        .choose_history_for(&id, &model, "undo", &question, shown.as_deref())
+        .unwrap();
+    assert_eq!(again["undone"], false);
+    send(&svc, Some(&id), "Hello there", &model).unwrap();
+    let text = chats(&remote)[0]["messages"].to_string();
+    assert!(
+        !text.contains("ORPHAN") && !text.contains("FILE-SECRET"),
+        "Start fresh came back: {text}"
+    );
+}

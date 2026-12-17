@@ -250,7 +250,7 @@ impl ChatService {
         let (left_out, ask) = super::switch::left_out(&chat, chat.messages(), setup.destination());
         if first < left_out {
             return Err(match ask {
-                Some(through) => super::switch::refusal(setup.destination(), &through),
+                Some(through) => super::switch::ask(&chat, setup.destination(), &through),
                 None => format!(
                     "You chose to start fresh on {}, so messages from before the switch are not sent there. Pick later messages, or a model on this PC.",
                     setup.destination().origin

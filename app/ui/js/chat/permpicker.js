@@ -22,6 +22,9 @@ import { el, setText, setHidden } from '../dom.js';
  * remote() → the picked model is on another computer, onChange() → the permission state
  * changed }. Returns { setChat(id), refresh(), render(), state(), chatSettings(), adopt(state) }.
  */
+/** Modes Rust asks you to confirm before a chat uses them. */
+const WIDER = new Set(['accept-edits', 'auto', 'bypass']);
+
 export function startPermissions({ settings, headTools, busy, remote = () => false, onChange }) {
   const api = settings.api;
   let chatId = null;
@@ -125,11 +128,35 @@ export function startPermissions({ settings, headTools, busy, remote = () => fal
     };
   }
 
-  /** Puts back a profile and mode from `snapshot`. */
+  /**
+   * Puts back a profile and mode from `snapshot`. F12: Rust keeps the mode separately from the
+   * profile, so the mode goes back first, while the chat is still Coding; a later switch back
+   * to Coding then finds the earlier mode. Putting things back never asks to widen them: an
+   * earlier mode that would need confirmation stays at the narrower one in use now.
+   */
   async function restore(before, target = chatId) {
-    if (before.profile === 'coding') return setMode(before.mode, target);
-    const result = await api.permissionSetProfile(target, before.profile, 'chat');
-    if (target === chatId) adopt(result);
+    let result = perm;
+    // Only the chat on screen is known here: for another chat the mode stays as it is, which
+    // never widens it (the approved plan's mode is Manual or Accept edits).
+    const here = target === chatId;
+    const now = result?.chat?.permissionMode;
+    const setting = result?.chat?.permissionModeOverridden ? now : 'default';
+    const wanted = before.mode === 'default' ? result?.defaultPermissionMode : before.mode;
+    const widens = WIDER.has(wanted) && wanted !== now;
+    let modeError = null;
+    if (here && before.mode !== setting && !widens) {
+      try {
+        result = await api.permissionSetMode(target, before.mode);
+        if (target === chatId) adopt(result);
+      } catch (err) {
+        modeError = err; // the profile still goes back below
+      }
+    }
+    if (before.profile !== 'coding') {
+      result = await api.permissionSetProfile(target, before.profile, 'chat');
+      if (target === chatId) adopt(result);
+    }
+    if (modeError) throw modeError;
     return result;
   }
 

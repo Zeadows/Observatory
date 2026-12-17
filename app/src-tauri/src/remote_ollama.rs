@@ -421,6 +421,9 @@ pub fn prune_workspace(store: &SettingsStore) -> Result<(), String> {
         changed |= folders.len() != before;
     }
     if changed {
+        // F3: as with a direct toggle, a narrowed grant ends the scope of in-flight replies, so
+        // a folder removed and added back mid-reply cannot send what was already read from it.
+        approval.connection_id = Some(observatory_chats::new_message_id());
         approval.write(store)?;
     }
     Ok(())
@@ -1576,8 +1579,15 @@ mod tests {
         .unwrap();
         let canonical = workspace(&granted)[0].clone();
         assert!(workspace_granted(&store, &id, &local, &canonical));
+        let scope = |store: &SettingsStore| Approval::read(store, origin).unwrap().connection_id;
+        let started = scope(&store);
+        // Adding a folder that narrows nothing keeps in-flight replies going.
+        crate::dev::service::folder_add(&store, &path).unwrap();
+        assert_eq!(scope(&store), started);
 
         crate::dev::service::folder_remove(&store, &json!({"path": canonical})).unwrap();
+        // F3: a narrowed grant ends the scope of in-flight replies, as a direct toggle does.
+        assert_ne!(scope(&store), started);
         crate::dev::service::folder_add(&store, &path).unwrap();
         assert!(!workspace_granted(&store, &id, &local, &canonical));
         let status = Config::read(&store.get().unwrap())

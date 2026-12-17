@@ -289,7 +289,7 @@ impl ChatService {
         // Review step 1: the request itself never carries another machine's messages
         // without your saved choice (the send checks this before saving, too).
         if let super::switch::Plan::Ask { through } = &history_plan {
-            return Err(super::switch::refusal(setup.destination(), through));
+            return Err(super::switch::ask(&chat, setup.destination(), through));
         }
         let summaries: Vec<Value> = active.iter().map(Active::to_json).collect();
         let mut described =
@@ -506,7 +506,17 @@ impl ChatService {
             return true;
         }
         let state = self.turn_policy(&run.chat_id, setup, Some(&settings));
-        setup.folders.len() == state.workspace.len()
+        // F3: every folder and capability this reply started with must still be granted, so a
+        // folder removed meanwhile (even if added back) ends it while other folders remain.
+        let still_granted = setup.remote_grants.iter().all(|(cap, folder)| {
+            state.workspace.contains(folder)
+                && state
+                    .remote
+                    .as_ref()
+                    .is_some_and(|access| access.includes(*cap, folder))
+        });
+        still_granted
+            && setup.folders.len() == state.workspace.len()
             && (!setup.reads || state.profile().grants_capability(Capability::Read))
             && (!setup.edits
                 || state.profile().grants_capability(Capability::Write)
