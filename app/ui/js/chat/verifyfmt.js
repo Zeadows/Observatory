@@ -172,10 +172,15 @@ export function unverifiedText(msg) {
 
 /**
  * One final status for a reply: the warning line ('' when none) and the label at the end of the
- * summary. A reply with a warning never also reads "Verified" or as finished work.
+ * summary. A reply with a warning never also reads "Verified" or as finished work. A full run
+ * whose only gap is tests the project ignores by design reads "Verified (1 ignored)".
  */
 export function finalStatus(msg, end) {
   const warning = unverifiedText(msg);
+  const ignored = msg?.agent?.testEvidence?.ignored;
+  if (!warning && msg?.agent?.stop === 'verified' && Number.isInteger(ignored) && ignored > 0) {
+    return { warning, label: `${end} (${ignored} ignored)` };
+  }
   if (!warning) return { warning, label: end };
   if (end === 'Run complete') return { warning, label: 'Run ended' };
   if (['verified', 'partial'].includes(msg?.agent?.stop)) {

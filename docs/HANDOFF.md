@@ -84,9 +84,21 @@ when unknown) apart, and `skips_allowed` decides when a pass with ignored tests 
 names from `Summary::name`). `satisfied` accepts the requested check or a wider one in any
 folder after the last change (in the request's `cwd` when it has one); a pass with skips meets
 it only partly. npm `pre`/`post` hooks are read with the script. `count_line` reads only whole
-summary lines, after `strip_ansi`. Open limit: a full run with ignored tests is still Partial,
-never Verified, so this repo's own `cargo test` (one ignored test) ends Partial. JS:
-`folderKey` and `wholeWorkspace` in `verifyfmt.js` (no Cargo.toml check there, unlike Rust).
+summary lines, after `strip_ansi`. JS: `folderKey` and `wholeWorkspace` in `verifyfmt.js` (no
+Cargo.toml check there, unlike Rust).
+Ignored by design (same branch): `Evidence::complete` accepts a full, uncut, unfiltered pass
+whose skips the summary counted (`ignored: Some(n)`: cargo `#[ignore]`, pytest skipped and
+xfailed, node skip/todo, jest/vitest skipped/todo, mocha pending, Go `--- SKIP`); it verifies
+unless `more_skipped` finds an earlier passing full run of the same check (any revision, failed
+runs are no baseline) with fewer, which gives Partial "N more tests were skipped than before".
+`Verdict::ignored` is saved as `testEvidence.ignored` (Verified only); `finalStatus` shows
+"Verified (N ignored)". A requested check is met the same way. Clearing a failure is unchanged
+apart from one rule: `Run::binaries` (cargo `running N tests` … `test result` per binary, with its
+`Running` line when printed; unknown when cut or a binary printed no result) lets a pass clear a
+cargo failure when every binary the failure ran ran again in the same order (same `Running` line
+when both print one) with the same test count and no more ignored (`same_binaries_ignoring_no_more`),
+so a quiet `cargo test -q` fix-and-rerun ends Verified. Cargo test names carry their `Running` line,
+so a same-named test in another crate no longer counts as the failing one.
 
 **Usage truth and data inventory (2026-12-17, branch `t3/usage-truth-data-inventory`, not merged).**
 Steps 7–8 of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md` (M1–M3):

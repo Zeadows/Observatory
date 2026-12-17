@@ -12,10 +12,12 @@
 //! folder covers at least as much, whatever ran in between. Naming files narrows a run that named
 //! none, so it never clears that one. Tests filtered out of the selection are judged by the
 //! selection itself; ignored or skipped tests only when the failing tests cannot be among them;
-//! a cut-short run never clears. A run in a parent folder clears a failure only when it provably
-//! tested that folder too (`cargo test --workspace` at the workspace root). Every test command the
-//! user asked for needs a pass of that check or a wider one. The reply's status line and the
-//! chat's warning both come from this record.
+//! a cut-short run never clears. Tests the project ignores by design (`#[ignore]`, pytest skip and
+//! xfail, node and jest skip and todo, Go SKIP) do not stop a full run from verifying, unless more
+//! were skipped than in an earlier full pass of the same check. A run in a parent folder clears a
+//! failure only when it provably tested that folder too (`cargo test --workspace` at the workspace
+//! root). Every test command the user asked for needs a pass of that check or a wider one. The
+//! reply's status line and the chat's warning both come from this record.
 
 use super::agent::{Suite, command_form, is_check};
 use crate::dev::policy;
@@ -283,9 +285,23 @@ struct Run {
     /// No test results at all: the build or collection failed before any test ran.
     no_results: bool,
     names: Names,
+    /// Cargo's test binaries in the order they ran, when every one showed its counts.
+    binaries: Option<Vec<Binary>>,
     outcome: Outcome,
     revision: usize,
+    /// Position in the reply's runs.
+    index: usize,
     name: String,
+}
+
+/// One cargo test binary's summary: `running N tests` … `test result: …`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Binary {
+    /// Its `Running …` or `Doc-tests …` line; `cargo test -q` prints none.
+    label: Option<String>,
+    total: u64,
+    ignored: u64,
+    failed: bool,
 }
 
 /// Test names the output lists (cargo `test a::b ... ok`, pytest `FAILED t.py::test_x`).
@@ -335,6 +351,28 @@ impl Run {
             || !failing.is_empty()
                 && self.names.ignored.len() as u64 == ignored
                 && failing.is_disjoint(&self.names.ignored)
+            || self.same_binaries_ignoring_no_more(failure)
+    }
+
+    /// Cargo stops at the first failing test binary, so a failure can show fewer ignored tests
+    /// than a full pass. The failing tests were in the binaries the failure ran; when each of those
+    /// ran again here, in the same order, with the same number of tests and no more ignored, none
+    /// of the failing tests can be among this run's ignored ones. Binaries are matched by their
+    /// `Running` lines when both runs print them, otherwise by position (`cargo test -q`).
+    fn same_binaries_ignoring_no_more(&self, failure: &Run) -> bool {
+        let (Some(failed), Some(again)) = (&failure.binaries, &self.binaries) else {
+            return false;
+        };
+        failure.suite == Suite::Cargo
+            && failure.outcome == Outcome::Failed
+            && !failure.cut
+            && failed.iter().any(|binary| binary.failed)
+            && again.len() >= failed.len()
+            && failed.iter().zip(again).all(|(before, now)| {
+                before.total == now.total
+                    && now.ignored <= before.ignored
+                    && (before.label.is_none() || now.label.is_none() || before.label == now.label)
+            })
     }
 
     /// A full `cargo test --workspace` at a workspace root also tests a member folder below it.
@@ -390,6 +428,10 @@ pub(super) struct Verdict {
     missing: Vec<String>,
     /// Tests ran, but a command that may change files ran after them.
     stale: bool,
+    /// Tests the verifying runs ignored by design: "Verified (1 ignored)".
+    pub(super) ignored: u64,
+    /// A full pass skipped this many more tests than an earlier full pass of the same check.
+    more_skipped: u64,
 }
 
 impl Verdict {
@@ -401,6 +443,8 @@ impl Verdict {
             unconfirmed: Vec::new(),
             missing: Vec::new(),
             stale: false,
+            ignored: 0,
+            more_skipped: 0,
         }
     }
 
@@ -441,6 +485,17 @@ impl Verdict {
                     list(self.missing.clone()).0
                 )
             }
+            TestStatus::Partial if self.more_skipped > 0 => {
+                let tests = if self.more_skipped == 1 {
+                    "test was"
+                } else {
+                    "tests were"
+                };
+                format!(
+                    "Partially verified: the tests passed, but {} more {tests} skipped than before.",
+                    self.more_skipped
+                )
+            }
             TestStatus::Partial => {
                 "Partially verified: the tests that ran passed, but the full suite did not run."
                     .into()
@@ -477,8 +532,8 @@ impl Verdict {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Request {
     Passed,
-    /// It passed, but tests were skipped or left out.
-    Skipped,
+    /// It passed, but tests were left out, or this many more skipped than before.
+    Skipped(u64),
 }
 
 pub(super) struct Evidence {
@@ -515,7 +570,7 @@ impl Evidence {
                 if let Some(id) = step.get("id").and_then(JsonValue::as_str) {
                     evidence.ids.push(id.to_owned());
                 }
-                if let Some(run) = record(&command, evidence.revision) {
+                if let Some(run) = record(&command, evidence.revision, evidence.runs.len()) {
                     evidence.runs.push(run);
                 }
             } else if may_change_files(&command) {
@@ -536,13 +591,33 @@ impl Evidence {
         root.is_none_or(|root| policy::key(&run.cwd) == policy::key(root))
     }
 
-    /// The full suite ran: no filters, nothing filtered out or skipped, output not cut.
+    /// The full suite ran: no filters, nothing filtered out, output not cut, and every skip
+    /// counted by the runner's summary (tests ignored by design, shown with the result).
     fn complete(run: &Run, root: Option<&Path>) -> bool {
         run.coverage.full
             && !run.cut
             && !run.filtered
-            && run.ignored == Some(0)
+            && run.ignored.is_some()
             && Self::at_root(run, root)
+    }
+
+    /// How many more tests this pass skipped than the fewest an earlier full pass of the same
+    /// check skipped: a newly ignored test. Failed runs are no baseline, as they may stop early.
+    fn more_skipped(&self, run: &Run) -> u64 {
+        let Some(ignored) = run.ignored else {
+            return 0;
+        };
+        self.runs[..run.index]
+            .iter()
+            .filter(|earlier| {
+                earlier.same_check(run)
+                    && earlier.outcome == Outcome::Passed
+                    && !earlier.cut
+                    && !earlier.filtered
+            })
+            .filter_map(|earlier| earlier.ignored)
+            .min()
+            .map_or(0, |least| ignored.saturating_sub(least))
     }
 
     /// Failures in any folder that no later passing run has covered. Coverage is judged per
@@ -578,9 +653,17 @@ impl Evidence {
     /// Coverage of one changed project, failures aside.
     fn root_verdict(&self, root: Option<&Path>) -> Verdict {
         let current = self.current(root);
-        let verified = current
+        let complete: Vec<&Run> = current
             .iter()
-            .any(|run| run.outcome == Outcome::Passed && Self::complete(run, root));
+            .copied()
+            .filter(|run| run.outcome == Outcome::Passed && Self::complete(run, root))
+            .collect();
+        let verifying: Vec<&Run> = complete
+            .iter()
+            .copied()
+            .filter(|run| self.more_skipped(run) == 0)
+            .collect();
+        let verified = !verifying.is_empty();
         let passed = current.iter().any(|run| run.outcome == Outcome::Passed);
         let latest = |outcome| {
             current
@@ -594,6 +677,12 @@ impl Evidence {
             unconfirmed: latest(Outcome::Unconfirmed),
             stale: self.command_changed
                 && self.within(root).any(|run| run.revision < self.revision),
+            ignored: verifying.iter().filter_map(|run| run.ignored).sum(),
+            more_skipped: complete
+                .iter()
+                .map(|run| self.more_skipped(run))
+                .max()
+                .unwrap_or(0),
             ..Verdict::new(if verified {
                 TestStatus::Verified
             } else if passed {
@@ -640,12 +729,17 @@ impl Evidence {
             merged.empty.extend(verdict.empty);
             merged.unconfirmed.extend(verdict.unconfirmed);
             merged.stale |= verdict.stale;
+            merged.ignored += verdict.ignored;
+            merged.more_skipped = merged.more_skipped.max(verdict.more_skipped);
         }
         let mut skipped = false;
         for command in requested {
             match self.satisfied(command) {
                 Some(Request::Passed) => {}
-                Some(Request::Skipped) => skipped = true,
+                Some(Request::Skipped(more)) => {
+                    skipped = true;
+                    merged.more_skipped = merged.more_skipped.max(more);
+                }
                 None => merged.missing.extend(
                     words(command)
                         .zip(command["program"].as_str())
@@ -655,6 +749,9 @@ impl Evidence {
         }
         if status == TestStatus::Verified && (skipped || !merged.missing.is_empty()) {
             status = TestStatus::Partial;
+        }
+        if status != TestStatus::Verified {
+            merged.ignored = 0;
         }
         let projects: Vec<&PathBuf> = roots.iter().flatten().collect();
         merged.failed = self
@@ -683,8 +780,9 @@ impl Evidence {
 
     /// A pass of the requested check, or a wider one, since the last change, in the folder it
     /// names (any folder when it names none: the changed projects need their own evidence
-    /// anyway). None when there is no such pass; `Skipped` when every such pass skipped tests or
-    /// left some out of a full run, so the request is only partly met.
+    /// anyway). None when there is no such pass; `Skipped` when every such pass left tests out of
+    /// a full run, skipped some the summary did not count, or skipped more than before, so the
+    /// request is only partly met.
     fn satisfied(&self, requested: &Value) -> Option<Request> {
         let (Some((suite, full)), Some(args)) = (command_form(requested), words(requested)) else {
             return Some(Request::Passed);
@@ -708,19 +806,20 @@ impl Evidence {
                         .is_none_or(|folder| policy::key(&run.cwd) == policy::key(folder))
             })
             .collect();
-        if passes
-            .iter()
-            .any(|run| run.ignored == Some(0) && !(wanted.full && run.filtered))
-        {
+        if passes.iter().any(|run| {
+            run.ignored.is_some() && !(wanted.full && run.filtered) && self.more_skipped(run) == 0
+        }) {
             Some(Request::Passed)
         } else {
-            (!passes.is_empty()).then_some(Request::Skipped)
+            let more = passes.iter().map(|run| self.more_skipped(run)).max();
+            more.map(Request::Skipped)
         }
     }
 
     /// Passing runs of the requested check since the last change, counted back from the latest.
     /// Repeated identical runs each count. A narrower pass in between neither counts nor stops
-    /// the count; anything else of that runner in that folder does.
+    /// the count; anything else of that runner in that folder does, a pass that skipped more
+    /// tests than before included.
     pub(super) fn passes(&self, requested: &Value) -> usize {
         let Some((suite, coverage, root)) = Self::requested(requested) else {
             return 0;
@@ -740,6 +839,7 @@ impl Evidence {
                 run.outcome == Outcome::Passed
                     && Self::complete(run, Some(&root))
                     && run.coverage.covers(&coverage)
+                    && self.more_skipped(run) == 0
             })
             .count()
     }
@@ -754,11 +854,11 @@ impl Evidence {
             .filter(|run| run.revision == self.revision && run.suite == suite)
             .any(|run| {
                 if coverage.full {
-                    // Whatever its outcome, the launch selected everything and showed no skips.
+                    // Whatever its outcome, the launch selected everything; tests ignored by
+                    // design do not make it narrower.
                     run.coverage.full
                         && !run.cut
                         && !run.filtered
-                        && run.ignored.is_none_or(|n| n == 0)
                         && Self::at_root(run, Some(&root))
                         && run.coverage.covers(&coverage)
                 } else {
@@ -786,7 +886,11 @@ impl Evidence {
                 json!({"check": name, "state": if *unfinished { "didntFinish" } else { "failed" }})
             })
             .collect();
-        json!({"ids": self.ids, "open": open, "allFolders": true})
+        let mut saved = json!({"ids": self.ids, "open": open, "allFolders": true});
+        if verdict.status == TestStatus::Verified && verdict.ignored > 0 {
+            saved["ignored"] = json!(verdict.ignored);
+        }
+        saved
     }
 }
 
@@ -798,7 +902,7 @@ fn words(command: &Value) -> Option<Vec<String>> {
         .collect()
 }
 
-fn record(command: &Value, revision: usize) -> Option<Run> {
+fn record(command: &Value, revision: usize, index: usize) -> Option<Run> {
     if command["launched"] != true {
         return None;
     }
@@ -839,10 +943,13 @@ fn record(command: &Value, revision: usize) -> Option<Run> {
         // build failed first. Other runners' output is not that predictable.
         no_results: suite == Suite::Cargo && summary.ran.is_none_or(|n| n == 0),
         names: summary.names,
+        binaries: (suite == Suite::Cargo && !cut && summary.binaries_counted)
+            .then_some(summary.binaries),
         cwd,
         suite,
         outcome,
         revision,
+        index,
     })
 }
 
@@ -924,11 +1031,20 @@ struct Summary {
     filtered: bool,
     mentions_skip: bool,
     names: Names,
+    /// Cargo test binaries, and whether each `test result` line followed its `running N tests`.
+    binaries: Vec<Binary>,
+    binaries_counted: bool,
+    /// The `Running …` line and test count of the binary whose result is still to come.
+    label: Option<String>,
+    running: Option<u64>,
 }
 
 impl Summary {
     fn of(command: &Value) -> Self {
-        let mut summary = Self::default();
+        let mut summary = Self {
+            binaries_counted: true,
+            ..Self::default()
+        };
         let mut go_packages = 0;
         for line in outputs(command) {
             let line = line.trim();
@@ -941,6 +1057,7 @@ impl Summary {
         if go_packages > 0 {
             summary.add(0);
         }
+        summary.binaries_counted &= summary.running.is_none() && !summary.binaries.is_empty();
         summary
     }
 
@@ -972,15 +1089,44 @@ impl Summary {
             self.add(0);
             return false;
         }
-        // Cargo prints one "test result" line per test binary, doc tests included.
+        // Cargo prints `Running <target> (<path>)` (not with -q), then `running N tests`, then
+        // one "test result" line per test binary, doc tests included.
+        if trimmed.starts_with("Running ") && trimmed.ends_with(')')
+            || trimmed.starts_with("Doc-tests ")
+        {
+            // A binary that started but printed no result (it crashed) leaves the list unknown.
+            self.binaries_counted &= self.running.is_none();
+            self.label = Some(trimmed.to_owned());
+            return false;
+        }
+        if let Some(count) = trimmed
+            .strip_prefix("running ")
+            .and_then(|rest| rest.strip_suffix(" tests").or(rest.strip_suffix(" test")))
+            .and_then(|count| count.parse::<u64>().ok())
+        {
+            self.binaries_counted &= self.running.is_none();
+            self.running = Some(count);
+            return false;
+        }
         if let Some(rest) = trimmed.strip_prefix("test result:") {
             let words = split(rest);
+            let ignored = number_before(&words, "ignored").unwrap_or(0);
             self.add(
                 number_before(&words, "passed").unwrap_or(1)
                     + number_before(&words, "failed").unwrap_or(1),
             );
-            self.ignored += number_before(&words, "ignored").unwrap_or(0);
+            self.ignored += ignored;
             self.filtered |= number_before(&words, "filtered").is_some_and(|n| n > 0);
+            let label = self.label.take();
+            match self.running.take() {
+                Some(total) => self.binaries.push(Binary {
+                    label,
+                    total,
+                    ignored,
+                    failed: words.first().is_some_and(|word| word == "failed"),
+                }),
+                None => self.binaries_counted = false,
+            }
             return false;
         }
         // node --test: "# tests 4" (TAP) or "ℹ tests 4" (spec), and its skip and todo counts.
@@ -1050,8 +1196,14 @@ impl Summary {
 
     /// Test names: cargo `test a::b ... ok` and `---- a::b stdout ----`, pytest
     /// `FAILED t.py::test_x - …` and, verbose, `t.py::test_x PASSED`.
+    /// Cargo's names carry the binary's `Running` line when there is one, so a test of the same
+    /// name in another crate is not that test.
     fn name(&mut self, line: &str) {
         let names = &mut self.names;
+        let cargo = |name: &str| match &self.label {
+            Some(binary) => format!("{binary} {name}"),
+            None => name.to_owned(),
+        };
         if let Some(rest) = line.strip_prefix("test ")
             && let Some((name, result)) = rest.split_once(" ... ")
         {
@@ -1061,14 +1213,14 @@ impl Summary {
                 Some("ignored") => &mut names.ignored,
                 _ => return,
             };
-            set.insert(name.trim().to_owned());
+            set.insert(cargo(name.trim()));
             return;
         }
         if let Some(name) = line
             .strip_prefix("---- ")
             .and_then(|rest| rest.strip_suffix(" stdout ----"))
         {
-            names.failed.insert(name.trim().to_owned());
+            names.failed.insert(cargo(name.trim()));
             return;
         }
         if let Some(rest) = line.strip_prefix("FAILED ") {
@@ -1135,9 +1287,9 @@ fn count_line(line: &str) -> Option<Vec<(u64, Count)>> {
             .or_else(|| label.strip_prefix("test "))
             .unwrap_or(&label);
         let kind = match word {
-            "passed" | "passing" | "pass" | "failed" | "failing" | "fail" | "xpassed"
-            | "xfailed" => Count::Ran,
-            "skipped" | "skip" | "pending" | "todo" | "ignored" => Count::Ignored,
+            "passed" | "passing" | "pass" | "failed" | "failing" | "fail" | "xpassed" => Count::Ran,
+            // pytest's xfail marks a test the project expects to fail: ignored by design.
+            "skipped" | "skip" | "pending" | "todo" | "ignored" | "xfailed" => Count::Ignored,
             "deselected" => Count::Filtered,
             "specs" | "spec" => {
                 specs = Some(count);

@@ -168,6 +168,15 @@ test('a reply with a warning never also reads Verified', () => {
     { warning: quiet, label: 'Not verified' });
   assert.deepEqual(finalStatus({ agent: { stop: 'verified', testEvidence: evidence }, lookups: [] }, 'Verified'),
     { warning: '', label: 'Verified' });
+  // Tests ignored by design are counted in the label, never with a warning.
+  const ignored = { ...evidence, ignored: 1 };
+  assert.deepEqual(finalStatus({ agent: { stop: 'verified', testEvidence: ignored }, lookups: [] }, 'Verified'),
+    { warning: '', label: 'Verified (1 ignored)' });
+  assert.deepEqual(finalStatus({ agent: { stop: 'verified', testEvidence: ignored }, lookups: clippy }, 'Verified'),
+    { warning: 'Not verified: cargo clippy failed', label: 'Not verified' });
+  const skipped = 'Partially verified: the tests passed, but 2 more tests were skipped than before.';
+  assert.deepEqual(finalStatus({ agent: { stop: 'partial', statusLine: skipped, testEvidence: ignored } }, 'Partially verified'),
+    { warning: skipped, label: 'Partially verified' });
   assert.deepEqual(finalStatus({ agent: { stop: 'completed' }, lookups: clippy }, 'Run complete'),
     { warning: 'Not verified: cargo clippy failed', label: 'Run ended' });
   assert.deepEqual(finalStatus({ agent: { stop: 'outOfSteps' }, lookups: clippy }, 'Out of steps'),

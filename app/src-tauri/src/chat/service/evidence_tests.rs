@@ -884,9 +884,10 @@ fn ignored_tests_clear_a_failure_only_when_the_failing_tests_cannot_be_among_the
         &root.0,
         "test result: FAILED. 40 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out",
     );
-    // The same check with the same ignored count clears it; it still is not the full suite.
+    // The same check with the same ignored count clears it, and a test ignored by design does
+    // not stop the full suite from verifying.
     let found = verdict(&[fail.clone(), edit(), pass.clone()], &root);
-    assert_eq!(found.status, TestStatus::Partial);
+    assert_eq!((found.status, found.ignored), (TestStatus::Verified, 1));
     // More ignored than the failure showed, with nothing to tell which: still open.
     let none_ignored = cargo("g", &[], 101, &root.0, CARGO_FAIL);
     assert_eq!(
@@ -897,7 +898,7 @@ fn ignored_tests_clear_a_failure_only_when_the_failing_tests_cannot_be_among_the
     // first failing test binary, so a failure can show fewer).
     assert_eq!(
         status(&[pass.clone(), none_ignored.clone(), edit(), pass.clone()]),
-        TestStatus::Partial
+        TestStatus::Verified
     );
     // The output names the failing test as passed, or lists the ignored ones and it is not one.
     let named_fail = "test a::fails ... FAILED\ntest result: FAILED. 1 passed; 1 failed; 0 ignored";
@@ -906,7 +907,7 @@ fn ignored_tests_clear_a_failure_only_when_the_failing_tests_cannot_be_among_the
                   test result: ok. 2 passed; 0 failed; 1 ignored";
     assert_eq!(
         status(&[named_fail.clone(), cargo("i", &[], 0, &root.0, listed)]),
-        TestStatus::Partial
+        TestStatus::Verified
     );
     let hidden = "test a::fails ... ignored\ntest result: ok. 1 passed; 0 failed; 1 ignored";
     assert_eq!(
@@ -921,7 +922,7 @@ fn ignored_tests_clear_a_failure_only_when_the_failing_tests_cannot_be_among_the
         &root.0,
         "error[E0308]: mismatched types\nerror: could not compile `app`",
     );
-    assert_eq!(status(&[build, pass.clone()]), TestStatus::Partial);
+    assert_eq!(status(&[build, pass.clone()]), TestStatus::Verified);
     // Pytest's verbose and short summaries name tests too.
     let fail = run(
         "l",
@@ -941,7 +942,7 @@ fn ignored_tests_clear_a_failure_only_when_the_failing_tests_cannot_be_among_the
             fail.clone(),
             run("m", "pytest", &["-v"], 0, &root.0, skipped_other)
         ]),
-        TestStatus::Partial
+        TestStatus::Verified
     );
     assert_eq!(
         status(&[
@@ -1017,7 +1018,7 @@ fn a_requested_check_is_met_by_a_pass_of_it_or_a_wider_one_in_any_folder() {
         Evidence::new(&steps).verdict(&changed, &cargo_asked).status,
         TestStatus::Verified
     );
-    // A pass that ignored tests meets it only partly.
+    // A pass whose only gap is tests ignored by design meets it.
     let ignored = cargo(
         "d",
         &[],
@@ -1025,9 +1026,18 @@ fn a_requested_check_is_met_by_a_pass_of_it_or_a_wider_one_in_any_folder() {
         &b,
         "test result: ok. 2 passed; 0 failed; 1 ignored",
     );
-    let found = Evidence::new(&[ignored, full]).verdict(&changed, &cargo_asked);
-    assert_eq!(found.status, TestStatus::Partial);
+    let found = Evidence::new(&[ignored.clone(), full.clone()]).verdict(&changed, &cargo_asked);
+    assert_eq!(found.status, TestStatus::Verified);
     assert!(found.missing.is_empty());
+    // One that skipped more than a pass of it before the last change meets it only partly, and
+    // says why.
+    let before = cargo("e", &[], 0, &b, CARGO_OK);
+    let found = Evidence::new(&[before, edit(), ignored, full]).verdict(&changed, &cargo_asked);
+    assert_eq!(found.status, TestStatus::Partial);
+    assert_eq!(
+        found.note(true, false).as_deref(),
+        Some("Partially verified: the tests passed, but 1 more test was skipped than before.")
+    );
 }
 
 #[test]
@@ -1060,44 +1070,49 @@ fn counts_come_from_runner_summary_lines_only() {
     let root = TempDir::in_workspace();
     let status = |output: &str| {
         let steps = [edit(), run("a", "npm", &["test"], 0, &root.0, output)];
-        verdict(&steps, &root).status
+        let found = verdict(&steps, &root);
+        (found.status, found.ignored)
     };
+    // Skips the summary counts are ignored by design: Verified, with the count shown.
     for (output, expected) in [
         // Jasmine.
-        ("3 specs, 0 failures", TestStatus::Verified),
+        ("3 specs, 0 failures", (TestStatus::Verified, 0)),
         (
             "Finished in 0.01 seconds\n3 specs, 0 failures, 1 pending spec",
-            TestStatus::Partial,
+            (TestStatus::Verified, 1),
         ),
         (
             "2 specs, 0 failures, 2 pending specs",
-            TestStatus::NotVerified,
+            (TestStatus::NotVerified, 0),
         ),
         // AVA.
-        ("  3 tests passed", TestStatus::Verified),
-        ("  2 tests passed\n  1 test skipped", TestStatus::Partial),
+        ("  3 tests passed", (TestStatus::Verified, 0)),
+        (
+            "  2 tests passed\n  1 test skipped",
+            (TestStatus::Verified, 1),
+        ),
         // Vitest, jest and mocha.
         (
             " Test Files  1 passed (1)\n      Tests  3 passed | 1 skipped (4)",
-            TestStatus::Partial,
+            (TestStatus::Verified, 1),
         ),
         (
             "Tests:       1 skipped, 3 passed, 4 total",
-            TestStatus::Partial,
+            (TestStatus::Verified, 1),
         ),
-        ("  3 passing (12ms)\n  1 pending", TestStatus::Partial),
+        ("  3 passing (12ms)\n  1 pending", (TestStatus::Verified, 1)),
         // Coloured pytest output.
         (
             "\u{1b}[32m===== \u{1b}[32m\u{1b}[1m3 passed\u{1b}[0m\u{1b}[32m in 0.12s\u{1b}[0m\u{1b}[32m =====\u{1b}[0m",
-            TestStatus::Verified,
+            (TestStatus::Verified, 0),
         ),
         // Log lines that only look like counts.
-        ("2 passed validation", TestStatus::NotVerified),
+        ("2 passed validation", (TestStatus::NotVerified, 0)),
         (
             "Checked config: 2 passed validation, 0 failed lookups",
-            TestStatus::NotVerified,
+            (TestStatus::NotVerified, 0),
         ),
-        ("Server says 3 passed checks", TestStatus::NotVerified),
+        ("Server says 3 passed checks", (TestStatus::NotVerified, 0)),
     ] {
         assert_eq!(status(output), expected, "{output:?}");
     }
@@ -1108,4 +1123,252 @@ fn counts_come_from_runner_summary_lines_only() {
         verdict(&[edit(), cargo("b", &[], 0, &root.0, coloured)], &root).status,
         TestStatus::Verified
     );
+}
+
+// Tests the project ignores by design (2026-12-17): a full run whose only gap is those ends
+// Verified with the count shown, without clearing failures, cut output or filtered runs.
+
+/// `cargo test --workspace` in this repository: several binaries, one ignored test.
+const WORKSPACE_PASS: &str =
+    "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.31s
+     Running unittests src\\main.rs (target\\debug\\deps\\observatory_app-1a2b3c.exe)
+
+running 3 tests
+test chat::a ... ok
+test chat::b ... ok
+test chat::c ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
+     Running unittests src\\lib.rs (target\\debug\\deps\\observatory_chats-4d5e6f.exe)
+
+running 2 tests
+test store::a ... ok
+test store::slow ... ignored, needs a model
+
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests observatory_chats
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+";
+
+/// The same suite with `-q`: no `Running` lines and no test names.
+fn quiet(results: &[(u64, u64, u64)]) -> String {
+    results
+        .iter()
+        .map(|(passed, failed, ignored)| {
+            let total = passed + failed + ignored;
+            let word = if total == 1 { "test" } else { "tests" };
+            let state = if *failed > 0 { "FAILED" } else { "ok" };
+            format!(
+                "\nrunning {total} {word}\n...\ntest result: {state}. {passed} passed; {failed} failed; \
+                 {ignored} ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_full_run_whose_only_gap_is_tests_ignored_by_design_is_verified_with_the_count() {
+    let root = TempDir::in_workspace();
+    let workspace = |id, exit, out: &str| cargo(id, &["--workspace"], exit, &root.0, out);
+    let found = verdict(&[edit(), workspace("a", 0, WORKSPACE_PASS)], &root);
+    assert_eq!((found.status, found.ignored), (TestStatus::Verified, 1));
+    assert_eq!(found.note(true, false), None);
+    let saved = Evidence::new(&[edit(), workspace("a", 0, WORKSPACE_PASS)]).json(&found);
+    assert_eq!(saved["ignored"], 1);
+    // Without ignored tests the saved evidence carries no count.
+    let found = verdict(&[edit(), cargo("b", &[], 0, &root.0, CARGO_OK)], &root);
+    let saved = Evidence::new(&[edit(), cargo("b", &[], 0, &root.0, CARGO_OK)]).json(&found);
+    assert_eq!(
+        (found.status, saved.get("ignored")),
+        (TestStatus::Verified, None)
+    );
+
+    // Other runners' skips by design: pytest skip and xfail, node skip and todo, Go SKIP.
+    for (program, args, output, ignored) in [
+        (
+            "pytest",
+            vec![],
+            "=== 3 passed, 1 skipped, 1 xfailed in 0.10s ===",
+            2,
+        ),
+        (
+            "node",
+            vec!["--test"],
+            "# tests 5\n# pass 3\n# skipped 1\n# todo 1",
+            2,
+        ),
+        (
+            "go",
+            vec!["test", "./..."],
+            "--- SKIP: TestSlow (0.00s)\nok  \texample.com/a\t0.01s",
+            1,
+        ),
+    ] {
+        let found = verdict(
+            &[edit(), run("p", program, &args, 0, &root.0, output)],
+            &root,
+        );
+        assert_eq!(
+            (found.status, found.ignored),
+            (TestStatus::Verified, ignored),
+            "{output}"
+        );
+    }
+    // Only xfailed tests: none ran.
+    let xfail = run("x", "pytest", &[], 0, &root.0, "=== 2 xfailed in 0.10s ===");
+    assert_eq!(
+        verdict(&[edit(), xfail], &root).status,
+        TestStatus::NotVerified
+    );
+
+    // Nothing else is weakened: a filtered run, cut output and a skip the summary did not count.
+    let filtered = cargo(
+        "f",
+        &["parser"],
+        0,
+        &root.0,
+        "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 40 filtered out",
+    );
+    let cut = JsonValue::from(json!({"id": "c", "command": {
+        "program": "cargo", "args": ["test", "--workspace"], "cwd": root.0, "launched": true,
+        "status": "exited", "exitCode": 0, "stdout": WORKSPACE_PASS, "truncated": true}}));
+    let uncounted = run(
+        "u",
+        "pytest",
+        &[],
+        0,
+        &root.0,
+        "skipped 2 slow tests\n3 passed in 0.1s",
+    );
+    for step in [filtered, cut, uncounted] {
+        assert_eq!(
+            verdict(&[edit(), step.clone()], &root).status,
+            TestStatus::Partial,
+            "{step:?}"
+        );
+    }
+}
+
+#[test]
+fn more_tests_skipped_than_an_earlier_full_pass_is_partial_with_the_reason() {
+    let root = TempDir::in_workspace();
+    let pass = |id, ignored| {
+        let out = format!("test result: ok. 40 passed; 0 failed; {ignored} ignored; 0 measured");
+        cargo(id, &["--workspace"], 0, &root.0, &out)
+    };
+    let found = verdict(&[pass("a", 1), edit(), pass("b", 3)], &root);
+    assert_eq!(found.status, TestStatus::Partial);
+    assert_eq!(
+        found.note(true, false).as_deref(),
+        Some("Partially verified: the tests passed, but 2 more tests were skipped than before.")
+    );
+    // The same or fewer skips verify; another check's skips are no baseline.
+    let found = verdict(&[pass("a", 1), edit(), pass("b", 1)], &root);
+    assert_eq!((found.status, found.ignored), (TestStatus::Verified, 1));
+    let other = cargo("o", &[], 0, &root.0, CARGO_OK);
+    assert_eq!(
+        verdict(&[other, edit(), pass("b", 1)], &root).status,
+        TestStatus::Verified
+    );
+    // A failed run may stop early, so its lower count is no baseline either.
+    let fail = cargo("f", &["--workspace"], 101, &root.0, CARGO_FAIL);
+    let found = verdict(&[fail, edit(), pass("b", 0)], &root);
+    assert_eq!(found.status, TestStatus::Verified);
+}
+
+#[test]
+fn a_quiet_cargo_rerun_clears_a_failure_when_each_binary_that_ran_ignores_no_more() {
+    let root = TempDir::in_workspace();
+    let q = |id, exit, results: &[(u64, u64, u64)]| {
+        cargo(id, &["--workspace", "-q"], exit, &root.0, &quiet(results))
+    };
+    // Cargo stopped at the second binary; the ignored test is in the third.
+    let fail = q("f", 101, &[(3, 0, 0), (1, 1, 0)]);
+    let fixed = q("p", 0, &[(3, 0, 0), (2, 0, 0), (1, 0, 1), (0, 0, 0)]);
+    let found = verdict(&[fail.clone(), edit(), fixed], &root);
+    assert_eq!((found.status, found.ignored), (TestStatus::Verified, 1));
+    // The failing test now ignored, or a binary with other tests at that place: still failed.
+    for rerun in [
+        q("i", 0, &[(3, 0, 0), (1, 0, 1), (1, 0, 1)]),
+        q("t", 0, &[(3, 0, 0), (3, 0, 0), (1, 0, 1)]),
+        q("s", 0, &[(3, 0, 1)]),
+    ] {
+        let steps = [fail.clone(), edit(), rerun];
+        assert_eq!(
+            verdict(&steps, &root).status,
+            TestStatus::Failed,
+            "{steps:?}"
+        );
+    }
+    // A binary that started but printed no result (a crash) leaves the binaries unknown.
+    let crashed = cargo(
+        "c",
+        &["--workspace", "-q"],
+        101,
+        &root.0,
+        &format!(
+            "{}\nrunning 2 tests\nerror: test failed (exit code: 0xc0000005)",
+            quiet(&[(1, 1, 0)])
+        ),
+    );
+    let rerun = q("r", 0, &[(2, 0, 0), (1, 0, 1)]);
+    assert_eq!(
+        verdict(&[crashed, edit(), rerun], &root).status,
+        TestStatus::Failed
+    );
+    // Cut output never clears.
+    let cut = JsonValue::from(json!({"id": "k", "command": {
+        "program": "cargo", "args": ["test", "--workspace", "-q"], "cwd": root.0, "launched": true,
+        "status": "exited", "exitCode": 0, "truncated": true,
+        "stdout": quiet(&[(3, 0, 0), (2, 0, 0), (1, 0, 1)])}}));
+    assert_eq!(
+        verdict(&[fail, edit(), cut], &root).status,
+        TestStatus::Failed
+    );
+}
+
+#[test]
+fn a_rerun_with_running_lines_matches_binaries_by_name() {
+    let root = TempDir::in_workspace();
+    let fail =
+        "     Running unittests src\\main.rs (target\\debug\\deps\\observatory_app-1a2b3c.exe)
+
+running 3 tests
+test chat::a ... ok
+test chat::b ... FAILED
+test chat::c ... ok
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+";
+    let fail = cargo("f", &["--workspace"], 101, &root.0, fail);
+    let found = verdict(
+        &[
+            fail.clone(),
+            edit(),
+            cargo("p", &["--workspace"], 0, &root.0, WORKSPACE_PASS),
+        ],
+        &root,
+    );
+    assert_eq!((found.status, found.ignored), (TestStatus::Verified, 1));
+    // Without the names to tell (here the ignored test's line is missing), the binaries decide:
+    // the same counts in a binary with another name are not that binary.
+    let unnamed = WORKSPACE_PASS.replace("test store::slow ... ignored, needs a model\n", "");
+    let steps = [
+        fail.clone(),
+        edit(),
+        cargo("u", &["--workspace"], 0, &root.0, &unnamed),
+    ];
+    assert_eq!(verdict(&steps, &root).status, TestStatus::Verified);
+    let renamed = unnamed.replace("src\\main.rs", "src\\bin\\other.rs");
+    let steps = [
+        fail,
+        edit(),
+        cargo("r", &["--workspace"], 0, &root.0, &renamed),
+    ];
+    assert_eq!(verdict(&steps, &root).status, TestStatus::Failed);
 }

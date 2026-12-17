@@ -24,6 +24,14 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   AVA, and with colour codes), so a log line like "2 passed validation" no longer counts.
   Older saved replies compare folders the way Windows does and accept `cargo test --workspace`
   above a member folder.
+- Tests a project skips on purpose no longer stop a reply from reading Verified. A full test run
+  whose only gap is ignored or skipped tests (`#[ignore]`, pytest skip and xfail, Node and Jest
+  skip and todo, Go SKIP) now ends "Verified (1 ignored)", so this project's own `cargo test`
+  can verify. It is "Partially verified" instead when more tests were skipped than in an earlier
+  full run ("2 more tests were skipped than before"). Failures still need a rerun in which the
+  failing tests could not have been skipped, and filtered or cut-short runs still do not count.
+  A quiet `cargo test -q` that failed and then passed on a rerun now clears the failure when each
+  test binary that ran before ran again with the same tests and no more ignored.
 - Monitor: Fit now zooms in on steady lines too, so memory and VRAM show their small changes
   instead of looking the same. The status reads "Live" while readings arrive (the exact age is
   in its tooltip) instead of flicking between 0 and 1 s; it still says when readings go stale.
