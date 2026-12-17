@@ -5,231 +5,168 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
-- When another computer changes files or runs a command, I now end project trust and saved
-  command approvals for every project, not only the one it touched, because one project can
-  load another's files. That includes projects outside the workspace (a folder added back later
-  asks again) and trust a backup restore brings back: each grant remembers when it was given,
-  and one older than the latest change asks again. Trust is ended again when that step
-  finishes, and at launch if the app closed while it ran; a restore can't undo that record.
-  Nothing can be trusted or allowed while that computer's step is still running. A trust,
-  command or file-change card that was already waiting (in another chat in the same folder,
-  say) can no longer be approved afterwards, and the next ask says files "may have changed",
-  including for projects that were never trusted. Allow once clears that note for the project
-  it ran in, not for the whole workspace folder. Saving a command approval in Settings says so
-  too, and is refused if another computer changes something while its dialog is open. The approval bar
-  above the message box now shows the recipient, that warning and the command's working folder,
-  like the full card. A lookup for another computer no longer offers "Allow for this chat",
-  which was always refused, and the permission chip shows Manual (and why) when a chat set to
-  Bypass uses a model on another computer.
-- Each question now records which computer it was for when it is saved, so a question still
-  waiting for its answer, or whose answer was never saved, stays with that computer: a Side
-  Chat or a later Send to another computer asks before including it or its files. Older
-  questions with no answer count as another computer's.
-- Edit, Retry and Regenerate on another computer go through the same history choice, and
-  sending a question's files again to a computer they weren't for asks first and names the
-  files (Edit can leave them out). "Start fresh" never sends an earlier question again.
-- Turning the other computer's connection off and on again, or reusing its address, counts as a
-  different computer for earlier messages and for Side Chat's sharing. Older connection records
-  get their ids once.
-- "Summarise older messages…" names the computer the model list has for the model right now
-  (never "this computer" for one it can't reach), and Rust sends nothing if that changes.
-- Side Chat, summaries and replies to another computer check the connection and the history
-  choice again before every retry, so turning the connection off or choosing "Start fresh"
-  during a retry's wait stops the next attempt. Bytes already sent can't be recalled.
-- Approve plan first checks that the computer receiving it can see the plan, and changes the
-  permission mode only then. If the approval isn't sent, or the mode is only half saved, the
-  chat's profile and mode both go back. The check alone never creates a chat.
-- "Summarise older messages…" works again with a model on another computer (it always said to
-  choose an available model).
-- A history or files answer is for the connection the question named: if the other computer's
-  connection is turned off and on while the question is open, nothing is saved or sent and you
-  are asked again. Once you choose to send a question's files to a computer, Retry and
-  Regenerate there don't ask again.
-- If the other computer's connection record can't be saved, a message for it is refused before
-  anything is saved, instead of being saved and then refused with its files marked sent.
-- A plain-HTTP `localhost` address for Ollama on another computer works (it was always refused).
-  Saving the same plain-HTTP host name again re-confirms it when its record never stored the
-  computer, and the refusal now says to do that.
-- Settings › Data checks that the Undo records and search vector folders are ordinary folders
-  inside Observatory's data folder (not links) before listing or deleting anything, never
-  follows a link, and removes only the files it wrote. A reply that changed several folders is
-  listed under each, and deleting it names every folder that loses Undo. A record cut off while
-  saving can now be removed after a warning, and replies that can't change files no longer
-  block cleanup. A folder that can't be read says so instead of looking empty.
-- "What was sent" now tells a request refused before sending, one that never got an answer,
-  and one Ollama answered apart, and Usage counts only requests Ollama answered. Tokens read,
-  tokens written and time are each marked "not measured" when Ollama sent no count, so totals
-  say they are incomplete instead of counting those as zero; Ollama's time and the whole
-  reply's time are shown separately.
-- A reply sent while Ollama was off now counts as not sent, and older records that say a
-  request was never tried no longer mark Usage incomplete. Replies Ollama never answered are
-  named in a plain note instead of an "Incomplete" warning.
-- An Undo records folder you linked elsewhere no longer blocks edits: copies are still saved
-  there and only Observatory's own oldest files are removed to make room. Settings › Data still
-  won't clean it up, and says why. Each delete re-checks the folders right before it happens.
-- The Undo cleanup dialog no longer names other folders for records it is keeping because
-  they are still being written.
-- Coding's test status now needs real evidence. A test command that exits successfully but
-  shows no test results says so ("succeeded, but its output did not show any test results")
-  instead of Verified. A failing test in any folder stays reported until a full rerun of the
-  same check in that folder passes; a rerun that skipped tests or was cut short, a default run
-  after a failing named test file, and Node discovery after `node run-tests.mjs` no longer
-  clear it. Every test command you ask for needs its own pass. `npm run lint` and similar
-  scripts count as possibly changing files unless the script in package.json is a known
-  read-only command. A reply no longer shows a warning next to "Verified": it has one final
-  label, and older saved replies match passes by runner and folder.
-- Follow-up to the test status fix. A rerun that names a few files (`pytest tests/test_a.py`)
-  no longer clears a failure of the whole suite (`pytest`); only the same or a wider run does.
-  A narrowed rerun of the same check (`cargo test parser`, `pytest -k one`) now clears its own
-  failure, and a rerun with ignored tests clears one when the failing tests cannot be among
-  them. A test command you ask for counts as done when that same command, or a wider one,
-  passes. `npm run lint` counts as possibly changing files when its `prelint` or `postlint`
-  hook might. Test counts are read only from the runner's summary lines (now also Jasmine and
-  AVA, and with colour codes), so a log line like "2 passed validation" no longer counts.
-  Older saved replies compare folders the way Windows does and accept `cargo test --workspace`
-  above a member folder.
-- Tests a project skips on purpose no longer stop a reply from reading Verified. A full test run
-  whose only gap is ignored or skipped tests (`#[ignore]`, pytest skip and xfail, Node and Jest
-  skip and todo, Go SKIP) now ends "Verified (1 ignored)", so this project's own `cargo test`
-  can verify. It is "Partially verified" instead when more tests were skipped than in an earlier
-  full run ("2 more tests were skipped than before"). Failures still need a rerun in which the
-  failing tests could not have been skipped, and filtered or cut-short runs still do not count.
-  A quiet `cargo test -q` that failed and then passed on a rerun now clears the failure when each
-  test binary that ran before ran again with the same tests and no more ignored.
-- Closed ways a test that was turned off could still read Verified. Plain `go test ./...` does
-  not list skipped tests, so after a failure it now ends "Partially verified: go test doesn't
-  list skipped tests; run go test -v ./... to confirm"; `go test -v ./...` counts as a full run
-  and lists each test. A cargo test binary that crashed after it started is no longer taken for
-  a build error. unittest's expected failures and unexpected successes count as ignored. Reruns
-  that only add `-q`, `--offline`, `--locked`, `--color`, reporters and similar options are the
-  same check, so they cannot reset the "more skipped than before" count, and one clean variant
-  no longer hides a run that skipped more. Only a pass on the same files as the failure counts
-  as its skip baseline. A test command you ask for now has to pass in the changed project, or in
-  the chat's folder.
-- Monitor: Fit now zooms in on steady lines too, so memory and VRAM show their small changes
-  instead of looking the same. The status reads "Live" while readings arrive (the exact age is
-  in its tooltip) instead of flicking between 0 and 1 s; it still says when readings go stale.
-- The README now says plainly what each mode can read, change and run, on this PC and on
-  another computer, what is sent, the defaults, how to reset them, what Undo can't reverse,
-  every time Observatory reaches beyond this PC, and where each kind of data is kept and how to
-  remove it. The architecture, roadmap and vision documents and a few lines in the app that
-  still called Coding read-only now match what it does. CI also runs the benchmark's own unit
-  tests (no models).
-- When an existing chat moves to a model on another computer, I ask before sending its earlier
-  messages there: include the history, start fresh with only new messages, or cancel. Earlier
-  replies can hold file contents, folder paths and command output from another machine. The
-  choice is checked where the request is built, and "What was sent" shows how many messages I
-  left out. Moving back to this PC needs no choice.
-- When another computer changes files or runs a command in a project, I also remove the saved
-  command approvals for that project (and for programs inside the changed folders), so the
-  next run on this PC asks. The trust-again card says that the run uses this PC with your
-  account's access and that Undo cannot reverse what a program does.
-- Saving a new Ollama address writes its approval before the address, so a failed save can no
-  longer leave an old approval's workspace access behind to return without a confirmation.
-- Side Chat's "Can see main chat" and "Summarise older messages…" follow the same history
-  choice. With no choice yet, Side Chat leaves those messages out and offers the choice in
-  its panel. Turning the Ollama connection off forgets the choices made for that address.
-- After another computer changes a project, the next command on this PC says why it asks
-  again in every permission mode, and it says "since you allowed this command" when the
-  project only had a saved approval.
-- Known limit: projects outside the changed folders (a sibling or linked project) keep their
-  trust after a change from another computer.
-- A Coding reply says "verified" only when the tests really passed after the last change.
-  A failed test run stays in the reply's note until a rerun of the same tests in the same folder
-  that covers at least as much passes, even if another test runner passed in between. Only
-  `cargo test --workspace` at the workspace root also clears a failure in a member folder.
-  A run that found no tests, a narrower run than the test I asked for, and a pass followed by a
-  command that may have changed files no longer count. Read-only checks such as
-  `cargo fmt --check`, `cargo clippy`, `tsc --noEmit`, `npm run lint` and `git -C <dir> status`
-  keep a pass current. The warning in the chat uses the same result.
-- Settings › Usage now counts every request a reply made, not only the last one, so a Coding
-  reply that read files three times counts all three. Earlier answers kept by Regenerate count
-  too, and stopped or failed replies are listed apart from finished ones. Replies saved before
-  this change still count only their last request, and Usage says so. A request that never
-  reached Ollama isn't counted. Summaries written to compact a chat count too, under the model
-  that wrote them, while they are kept. Usage reads chats with the same 32 MB limit as the chat
-  list, and when it can't read some chat files (damaged, too large or blocked) or the folder, it
-  says the totals are incomplete and what to check, instead of looking empty.
-- Settings › Data has a new card, Undo records and search vectors. It shows how much space the
-  copies kept for Undo and the workspace search vectors take, per project folder, and can delete
-  them one folder at a time after a Windows confirmation that says Undo for those changes will no
-  longer be available. It won't delete a folder's records while a reply that can change files
-  there is still running, and it only deletes the records the confirmation counted. Deleting a
-  chat or emptying the trash never removes them, and backups don't include them; the Backup and
-  Trash cards now say so.
-- A model on another computer no longer inherits this PC’s Coding permissions. Each Ollama
-  address starts with no workspace access, and I approve reading files, changing files and
-  running commands for it separately in Settings › Model. Turning the connection off forgets
-  its approval and workspace access. With another computer, Auto asks before each project
-  check and Bypass works like Manual. Removing a saved ask or deny rule now needs a native
-  confirmation. A plain-HTTP name stays tied to the machine I approved: if it starts pointing
-  elsewhere, I send nothing. When another computer changes files or runs a command in a
-  project, this PC asks again before running that project’s tests. Another computer gets the
-  diff review at the end of a Coding reply only if it may read the folders it changed.
-  Removing a workspace folder also removes its access for other computers.
-- I keep each chat's model choice separate from the default. Side Chat shows the model and
-  computer before you send. If the computer changes, I ask you to turn main-chat sharing on
-  again and keep earlier side messages with the computer that received them.
-- I use each model’s attention layers and the memory available on this PC to estimate context
-  sizes. When you apply a size, I check it by loading the model in local Ollama when available
-  and try a smaller size if a model expected to fit on the graphics card uses system memory.
-- I can bench Coding with fresh Observatory defaults and compare shared tasks across models.
-  The bench records tool arguments, sent sampling options and loaded context. I see both
-  all-tasks and scored everyday pass rates, and shared comparisons flag differing run settings
-  and unreliable intervals.
-- In Coding, I correct an unambiguous repeated workspace name in lookup and file change paths
-  and show where the tool ran.
-- I measure everyday Coding with 13 plain-English tasks and independent offline grading.
-  The loose calculator now needs evidence of a GUI and all four operations. A missing
-  model-added dependency counts as a failed attempt.
+Mostly safety and honesty fixes from the 2026-12-17 reviews, plus Coding improvements measured
+on the bench. Not yet checked in the real window or against a real second computer, and the
+link-safety tests have not run on Linux.
 
-**5e batch 2**
-- In Coding, I correct common command formatting mistakes and show the original and corrected
-  command in approvals and results, written as plain commands. A change that only fixes a
-  value's type, or would leave nothing to run, is not shown as a correction.
-- While files have changed and the requested test has not run on the latest revision, I keep the
-  last three steps and the last command slots for that test and a focused repair. Once the full
-  test has run on the latest revision, the hold ends. It comes back if another change happens.
-  With no change and no requested test, no command slot is held back.
-- I ask for test feedback before a second whole-file rewrite of a file with at least eight lines.
-  Edits to small files are never counted as rewrites.
-- Near the context limit, I retire an earlier read or file payload only when a later full read or
-  whole-file write of the same file is in the request, so a small edit never removes the only full
-  copy. What was sent records the retirements. If context fills during a reply, I retry once when
-  I can free space.
-- Measured with two repetitions: no replies cut off by a full context (6 before), and no change in
-  pass rate (34 of 76 attempts, 37 before, within noise). Report: `docs/bench/2026-12-12-after-5e-batch2.md`.
+### Ollama on another computer
 
-**5e batch 1**
-- Chat and Coding give different guidance about running code. Only the unchanged starter
-  instructions are updated on existing installs.
-- Coding finds flat pytest suites and uses named test commands. The reply reports whether
-  the latest tests passed, failed, ran only part of the suite or never ran after the edit.
-- Tool definitions stay stable through a reply, and follow-ups keep the model's own words
-  alongside its calls.
-- Bench results include the Ollama settings visible to the bench, the run's stop reason,
-  the full last model response and changes to protected tests.
-- Measured with two repetitions: agent 7/8 both times (baseline 5/8), coding 12 and 11 of 30
-  (baseline 10). No run was marked verified while failing, and 86% of prompt tokens came from
-  Ollama's cache. Report: `docs/bench/2026-12-12-after-5e-batch1.md`.
+- **Workspace access is its own.** A model on another computer no longer inherits this PC's
+  Coding permissions. Each Ollama address starts with none, and I allow reading files, changing
+  files and running commands for it separately in Settings › Model. Turning the connection off
+  forgets its approval and workspace access, and removing a workspace folder removes that
+  folder's access too. With another computer, Auto asks before each project check, Bypass works
+  like Manual (the permission chip says so), and a lookup offers only "Allow once". It gets the
+  diff review at the end of a Coding reply only if it may read every folder it changed.
+- **The machine stays the one I approved.** A plain-HTTP host name is tied to the machine
+  recorded when I approved it: if the name starts pointing elsewhere, nothing is sent. Saving
+  the same address again records the machine for an older approval. A plain-HTTP `localhost`
+  address works (it was always refused). A new address's approval is written before the address,
+  so a failed save can't leave an old approval's access behind. If the connection record can't be
+  saved, a message for it is refused before anything is saved.
+- **Earlier messages go there only by choice.** When an existing chat's next message goes to
+  another computer and it holds messages for a different machine, I'm asked first: include the
+  history, start fresh, or cancel. Each question records the computer it was for, so a question
+  that was never answered stays with that computer; older unanswered questions count as another
+  computer's. Edit, Retry, Regenerate, Side Chat's "Can see main chat" and "Summarise older
+  messages…" follow the same choice, and "Start fresh" never sends an earlier question again.
+  "What was sent" shows how many messages were left out. Moving back to this PC needs no choice.
+- **Files are named before they are resent.** Sending a question's files to a computer they
+  weren't for asks first and names them (Edit can leave them out). Once I choose to send them
+  there, Retry and Regenerate there don't ask again.
+- **A reconnection is a new computer.** Turning the connection off and on, or reusing its
+  address, counts as a different computer for earlier messages and Side Chat's sharing. An
+  answer to a history or files question is refused if the connection changed while it was open.
+  Older connection records get their ids once.
+- **Each attempt is checked again.** Side Chat, summaries and replies check the connection and
+  the history choice before every retry, so turning the connection off or choosing "Start
+  fresh" during a retry's wait stops the next attempt. Bytes already sent can't be recalled.
+- Side Chat shows its model and computer before sending, and keeps earlier side messages with
+  the computer that received them. Each chat's model choice is kept apart from the default.
+- "Summarise older messages…" works with a model on another computer again, names the computer
+  it will use, and sends nothing if that changes.
+- Approve plan first checks that the receiving computer can see the plan and only then changes
+  the permission mode. If the approval isn't sent, the chat's profile and mode go back.
 
-- Prepared the stage 5d harness check with native cache and first-token capture, task-level
-  reliability, a verified 30-exercise Polyglot sample, run manifests and interleaved
-  effort comparisons.
-- Ran the harness check calibration (Medium, one repetition, 82 minutes): tool 19/20, project
-  10/10, agent 3/8, coding 11/30. Most coding failures hit the step ceiling; seven claimed
-  success over failing tests. Report: `docs/bench/2026-12-12-calibration.md`.
+### Trust and approvals after another computer's change
 
-**Polish D**
+- When another computer changes files or runs a command (other than read-only Git), I end
+  project trust and saved command approvals for every project on this PC, in the workspace or
+  not, because one project can load another's files. Each grant remembers when it was given,
+  so one older than the latest change asks again wherever it comes from, including a backup
+  restore or a folder added back later. Trust ends again when that step finishes, and at launch
+  if the app closed while it ran.
+- Nothing can be trusted or allowed while that computer's step is running, and a trust, command
+  or file-change card that was already waiting (in another chat in the same folder, say) can no
+  longer be approved afterwards. Saving a command approval in Settings is refused if a change
+  happens while its dialog is open.
+- The next ask says files "may have changed" and why, in every permission mode, and that the run
+  uses this PC with my account's access and Undo can't reverse what a program does. Allow once
+  clears the note only for the project it ran in. The approval bar shows the recipient, that
+  warning and the command's working folder, like the full card.
+- Removing a saved ask or deny rule needs a native confirmation.
+- Limits: a chat in Bypass still runs eligible commands without asking, Auto and Plan still run
+  restricted read-only Git, and a change that reaches a project only from outside my folders
+  isn't detected.
+
+### Test status in Coding replies
+
+- A reply reads "Verified" only when the runner's summary shows tests that passed after the last
+  change. A command that exits successfully without showing test results says so instead.
+- A failing test in any folder stays reported until a rerun of the same check, or a wider one, in
+  that folder passes. A rerun that was cut short, filtered more narrowly, or could have skipped
+  the failing tests doesn't clear it; a narrowed rerun of the same check clears only its own
+  failure. Each test command I ask for needs its own pass in the changed project (or the chat's
+  folder). A pass followed by a command that may have changed files no longer counts.
+- Tests a project skips on purpose (`#[ignore]`, pytest skip and xfail, Node and Jest skip and
+  todo, Go SKIP, unittest expected failures) end "Verified (N ignored)". It is "Partially
+  verified" when more tests were skipped than in an earlier full run of the same check, and
+  after a plain `go test ./...` clears a failure (it doesn't list skipped tests).
+- Read-only checks (`cargo fmt --check`, `cargo clippy`, `tsc --noEmit`, `git status`, package
+  scripts that are a known read-only command with no hooks that might write) keep a pass current.
+- Counts are read only from summary lines (also Jasmine and AVA, with colour codes). Verified
+  means the tests the runner reported passed; it can't tell whether they test the right thing.
+
+### Usage and "What was sent"
+
+- "What was sent" tells apart a request refused before sending, one that got no answer and one
+  Ollama answered. A reply sent while Ollama was off counts as not sent.
+- Settings › Usage counts each request Ollama answered in a reply, not only the last, including
+  earlier answers kept by Regenerate and kept summaries (under the model that wrote them).
+  Replies saved before this change count only their last request, and Usage says so.
+- Tokens read, tokens written and time are each marked "not measured" when Ollama sent no count,
+  so totals say they are incomplete instead of counting zero. Ollama's time and the whole reply's
+  time are shown separately. Replies that got no answer are named in a plain note.
+- Usage reads chats with the chat list's 32 MB limit, and says what to check when some chat
+  files or the folder can't be read, instead of looking empty.
+
+### Undo records and search vectors
+
+- A new card in Settings › Data shows the space the Undo copies and the workspace search vectors
+  take, per folder, and deletes them after a native confirmation that says Undo for those changes
+  will no longer be available. A reply that changed several folders is listed under each, and
+  deleting it removes its Undo in all of them; the dialog names every folder.
+- Cleanup won't touch a folder while a reply that can change files there is running, deletes
+  only the records the dialog counted, and re-checks right before each delete. It works only on
+  ordinary folders inside Observatory's data folder, never follows a link, and removes only the
+  files Observatory wrote. A record cut off while saving can be removed after a warning, and a
+  folder that can't be read says so.
+- An Undo records folder linked elsewhere still saves copies and prunes its own oldest files, but
+  Settings won't clean it up, and says why.
+- Deleting a chat or emptying the trash never removes these records, and backups don't include
+  them; the Backup and Trash cards say so.
+
+### Coding
+
+- Chat and Coding get different guidance about running code (only unchanged starter
+  instructions are updated on existing installs). Coding finds flat pytest suites and uses the
+  test command I name.
+- Tool definitions stay stable through a reply, and follow-ups keep the model's own words beside
+  its calls.
+- Common command formatting mistakes are corrected, with the original and corrected command in
+  approvals and results. A repeated workspace name in lookup and file-change paths is corrected
+  too, and the result shows where the tool ran.
+- While a requested test hasn't run on the latest change, the last three steps and command slots
+  are kept for it and a focused repair. I'm asked for test feedback before a second whole-file
+  rewrite of a file of eight lines or more.
+- Near the context limit, an earlier read is retired only when a later full copy of the same file
+  is in the request, and "What was sent" records it. If context fills during a reply, I retry
+  once when space can be freed.
+- Measured with two repetitions each: after batch 1, agent 7/8 both times (baseline 5/8) and
+  coding 12 and 11 of 30 (baseline 10); after batch 2, no replies cut off by a full context (6
+  before) and no pass-rate change (34 of 76, 37 before, within noise). Reports are in
+  `docs/bench/`.
+
+### Models, Monitor and the bench
+
+- Context sizes are estimated from each model's attention layers and the memory available, and
+  checked on Apply by loading the model in local Ollama, trying a smaller size if a model
+  expected to fit on the graphics card uses system memory.
+- Monitor's Fit zooms in on steady lines too, and the status reads "Live" while readings arrive.
+- The bench can run Coding with fresh defaults, compare shared tasks across models, and records
+  tool arguments, sent options and loaded context. An everyday suite of 13 plain-English tasks
+  is graded offline. The stage 5d harness check tooling and its calibration report
+  (`docs/bench/2026-12-12-calibration.md`) are in.
+
+### Chat (Polish D)
+
 - A reply reads in the order it happened: text, the steps it led to, then the next text.
-- Step chips no longer stretch beside an approval card.
-- Approvals are worded by what is waiting: a change, a command or a lookup.
-- A waiting step also shows in a bar above the message box, with Allow, Deny and Show details.
-- A chat started from a summary is titled after the original chat, not the summary text.
-- A reply says "Not verified" when a check didn't run or didn't pass.
-- The approval bar names exactly what Allow approves: the full path, and a move's destination.
+- Approvals are worded by what is waiting and name exactly what Allow approves. A waiting step
+  also shows in a bar above the message box, with Allow, Deny and Show details.
+- A chat started from a summary is titled after the original chat. A reply says "Not verified"
+  when a check didn't run or didn't pass.
 
-**Planned** (order in `docs/architecture/2026-12-10-roadmap-and-placement.md`)
+### Documentation
+
+- The README says what each mode can read, change, run and send on this PC and on another
+  computer, the defaults and how to reset them, what Undo can't reverse, every time Observatory
+  reaches beyond this PC, and where each kind of data is kept and how to remove it. The other
+  documents and a few in-app lines now match the code. The gate and CI run the benchmark's own
+  unit tests (no models).
+
+### Planned
+
+Order in `docs/architecture/2026-12-10-roadmap-and-placement.md`.
 - S15, S16, then MCP plug-ins; harness stages for model routing, project memory, web search,
   sub-agents, browser use and computer use.
 - Chat branching, knowledge collections, agent replay, Arena, quick-ask hotkey with background
