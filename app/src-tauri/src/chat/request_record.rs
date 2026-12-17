@@ -782,6 +782,21 @@ pub fn bounded(mut v: Value) -> Value {
                 .collect();
             small.insert("agentSteps".into(), json!(steps));
         }
+        // A record for this PC keeps how far it got per round only: the summary keeps the
+        // furthest one, so it doesn't read like an older record that never said.
+        if !small.contains_key("delivery")
+            && let Some(rounds) = v["rounds"].as_array()
+        {
+            const ORDER: [&str; 3] = ["notSent", "unconfirmed", "answered"];
+            let furthest = rounds
+                .iter()
+                .filter_map(|r| r["delivery"].as_str())
+                .filter_map(|d| ORDER.iter().position(|o| *o == d))
+                .max();
+            if let Some(i) = furthest {
+                small.insert("delivery".into(), Value::from(ORDER[i]));
+            }
+        }
         let mut compact = Value::Object(small);
         if size(&compact) > MAX_RECORD_BYTES
             && let Some(commands) = compact["commands"].as_array_mut()

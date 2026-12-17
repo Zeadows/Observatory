@@ -339,6 +339,9 @@ pub struct TaskSummary {
     pub identity: String,
     /// The files the record names (empty when not `owned`).
     own: Vec<String>,
+    /// The folder holds only files the record names (and could be listed whole), so pruning
+    /// can remove the reply entirely instead of leaving a folder without its record.
+    complete: bool,
 }
 
 impl TaskSummary {
@@ -727,7 +730,9 @@ impl CheckpointStore {
             .tasks
             .into_iter()
             .map(|t| {
-                let own = (t.owned && !t.writing).then_some(t.own);
+                // A folder that also holds files its record doesn't name is kept whole: pruning
+                // it would delete the record and its Undo but free nothing for certain.
+                let own = (t.owned && !t.writing && t.complete).then_some(t.own);
                 (t.created_at, t.task, t.bytes, own)
             })
             .collect();
@@ -864,6 +869,8 @@ impl CheckpointStore {
             let mut bytes = 0;
             // F11: every file's name, size and time, so a replacement is told apart.
             let mut listed: Vec<String> = Vec::new();
+            let mut names: Vec<String> = Vec::new();
+            let skipped_before = skipped;
             match std::fs::read_dir(&dir) {
                 Ok(files) => {
                     for f in files {
@@ -876,6 +883,7 @@ impl CheckpointStore {
                                 if real(&m) && m.is_file() {
                                     bytes += m.len();
                                 }
+                                names.push(f.file_name().to_string_lossy().into_owned());
                                 let at = m
                                     .modified()
                                     .ok()
@@ -912,6 +920,7 @@ impl CheckpointStore {
                 .filter(|_| owned)
                 .map(own_files)
                 .unwrap_or_default();
+            let complete = skipped == skipped_before && names.iter().all(|n| own.contains(n));
             let mut roots: Vec<String> = Vec::new();
             for step in task.iter().flat_map(|t| &t.steps) {
                 if !step.root.is_empty() && !roots.contains(&step.root) {
@@ -930,6 +939,7 @@ impl CheckpointStore {
                 owned,
                 identity,
                 own,
+                complete,
             });
         }
         if skipped > 0 {
@@ -1179,13 +1189,17 @@ mod tests {
             .unwrap();
         std::fs::write(root.join(task_id(10)).join("7.before"), b"unmatched").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(3));
-        // Its own files go; the one its record doesn't name stays, so the folder does too and
-        // no room was made: the change is refused rather than deleting anything else.
+        // A folder that also holds a file its record doesn't name is kept whole: deleting its
+        // own files would lose its Undo and free nothing for certain. The change is refused.
         let err = store
             .begin_step(CHAT, &task_id(11), step(StepKind::Create), None)
             .unwrap_err();
         assert!(err.contains("Undo records are full"), "{err}");
-        assert!(store.task(&task_id(10)).unwrap().is_none(), "pruned");
+        assert!(err.contains("2 entries"), "{err}");
+        assert!(
+            store.task(&task_id(10)).unwrap().is_some(),
+            "its Undo is kept"
+        );
         assert!(
             root.join(task_id(10)).join("7.before").exists(),
             "a file its record doesn't name stays"
