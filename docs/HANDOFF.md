@@ -18,7 +18,7 @@ IDs (F1…F22) used below.
 
 - Preparing release 0.6.0: the workspace version (`Cargo.toml`) is 0.6.0; 0.5.1 is still the
   published version. The final review (`docs/review/ASTRA_FINAL_REVIEW_2026-12-17.md`, NO-GO,
-  F1–F12) is being fixed on four branches, each reviewed by Opus before merging; no further
+  F1–F12) was fixed on four branches, each reviewed by Opus before merging; no further
   Astra round unless asked.
   - Merged: F4, F5 (restore writes the safety state before its commit point; launches re-check
     the remote change count under `mode::launch_lock`) and F3, F7, F10, F12 plus summary
@@ -37,13 +37,15 @@ IDs (F1…F22) used below.
     Usage speed pairs each request's output with its own writing time). The reply timer still
     starts after model choice and saving the question, so Usage calls it "Reply time, tools
     included"; strict link runs on Linux and in CI are still unverified.
-  - Waiting: F-D (F1, F2).
+  - Merged: F1, F2 (Verified needs reported passes in the runner's own format; a known
+    failure stays open through filtered reruns, unnamed skips for any runner, refused runs and
+    removed folders; a failed Jest/Vitest test file is a failure even with exit code 0).
   - A per-chat "Ask next time" control for the history choice comes next.
 - Done for the release: VISION is local and open source only (no cloud providers); review
   screenshots (`docs/review/**/*-shots/`) are ignored and stay on this PC; the calibration note
   was checked (no hardware or personal paths); a failed Linux signing puts the earlier
   signature back (`scripts/publish-release.ps1`, tested in `scripts/test-publish-release.ps1`).
-- Still to do: merge F-D, the per-chat control, release notes `docs/releases/v0.6.0.md`,
+- Still to do: the per-chat control, release notes `docs/releases/v0.6.0.md`,
   the full candidate gate, the installer and checksums (`docs/RELEASING.md` §4–7), then check
   the recipient labels, the re-approval card, the mixed test warning, the multi-folder Undo
   dialog and the history dialog's summary wording in the real window at narrow width and large
