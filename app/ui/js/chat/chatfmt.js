@@ -292,7 +292,9 @@ export function historyChoiceAsk(err) {
   const origin = /send them to (\S+) before/.exec(raw)?.[1] ?? '';
   let host = 'the other computer';
   try { if (origin) host = new URL(origin).host; } catch { /* keep the plain name */ }
-  return { through: mark[1], origin, host, address: mark[2] ?? null };
+  // Summary provenance: the choice is about a summary saved on this PC.
+  const summary = /has a summary saved on this PC/.test(raw);
+  return { through: mark[1], origin, host, address: mark[2] ?? null, summary };
 }
 
 /**

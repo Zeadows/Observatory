@@ -289,7 +289,7 @@ impl ChatService {
         // Review step 1: the request itself never carries another machine's messages
         // without your saved choice (the send checks this before saving, too).
         if let super::switch::Plan::Ask { through } = &history_plan {
-            return Err(super::switch::refusal(setup.destination(), through));
+            return Err(super::switch::ask(&chat, setup.destination(), through));
         }
         let summaries: Vec<Value> = active.iter().map(Active::to_json).collect();
         let mut described =

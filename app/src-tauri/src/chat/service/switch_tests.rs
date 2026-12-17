@@ -1471,3 +1471,145 @@ fn a_check_without_a_chat_creates_no_chat() {
     assert!(svc.list(None).unwrap().is_empty(), "no chat was created");
     assert!(local.chat_bodies().is_empty());
 }
+
+/// Approve plan with the given options, on `model`.
+fn approve_plan(
+    svc: &Arc<ChatService>,
+    id: &str,
+    plan: &str,
+    model: &str,
+    check_only: bool,
+) -> Result<Receiver<Value>, String> {
+    let (tx, rx) = mpsc::channel();
+    svc.send_message(
+        Some(id),
+        "I approve the plan in the preceding reply.",
+        model,
+        &[],
+        SendOptions {
+            approves_plan: Some(plan),
+            check_only,
+            ..SendOptions::default()
+        },
+        Box::new(move |v| {
+            let _ = tx.send(v);
+        }),
+    )
+    .map(|_| rx)
+}
+
+/// F7 (final review 2026-12-17): a saved summary over the plan means the model would get the
+/// summary, not the plan, so Approve plan is refused, here on this PC. Nothing is sent. After
+/// Undo the plan itself is in the request body.
+#[test]
+fn approving_a_summarised_plan_is_refused_until_the_plan_is_sent_again() {
+    let local = server("PLAN: 1. edit main.rs 2. run tests");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (id, _) = send(&svc, None, "Plan the change", "qwen3:8b").unwrap();
+    let chat = svc.store.get(&id).unwrap().unwrap();
+    let (first, plan) = (
+        chat.messages()[0].id().to_owned(),
+        chat.messages()[1].id().to_owned(),
+    );
+    svc.store
+        .update(&id, |c| {
+            c.messages_mut()[1].set("agent", JsonValue::from(json!({"planReady": true})));
+            true
+        })
+        .unwrap();
+    let saved = svc
+        .summary_save(&id, &first, &plan, "We talked about a change.", "")
+        .unwrap();
+    let before = chats(&local).len();
+    for check_only in [true, false] {
+        let error = approve_plan(&svc, &id, &plan, "qwen3:8b", check_only).unwrap_err();
+        assert_eq!(error, switch::PLAN_SUMMARISED);
+    }
+    assert_eq!(chats(&local).len(), before, "nothing was sent");
+    assert_eq!(svc.store.get(&id).unwrap().unwrap().messages().len(), 2);
+
+    let summary = saved["summaries"][0]["id"].as_str().unwrap();
+    svc.summary_remove(&id, summary).unwrap();
+    let rx = approve_plan(&svc, &id, &plan, "qwen3:8b", false).unwrap();
+    until_saved(&rx);
+    let body = chats(&local).last().unwrap().to_string();
+    assert!(body.contains("PLAN: 1."), "{body}");
+    assert!(!body.contains("We talked about a change."));
+}
+
+/// Summary provenance (final review 2026-12-17): a chat that only ever used the other computer
+/// needs no history question, until a summary is saved here in place of its messages. That text
+/// was written on this PC, so the next send asks first and nothing goes until you choose. An
+/// earlier choice does not cover a summary saved after it. This PC is never asked.
+#[test]
+fn a_summary_saved_on_this_pc_needs_a_choice_before_it_goes_to_another_computer() {
+    let local = server("local answer");
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (_, model) = use_remote(&svc, &remote);
+    let (id, _) = send(&svc, None, "First question", &model).unwrap();
+    let (_, _) = send(&svc, Some(&id), "Second question", &model).unwrap();
+    assert_eq!(chats(&remote).len(), 2, "its own messages need no choice");
+    let chat = svc.store.get(&id).unwrap().unwrap();
+    let (first, last) = (
+        chat.messages()[0].id().to_owned(),
+        chat.messages()[1].id().to_owned(),
+    );
+    svc.summary_save(&id, &first, &last, "EDITED HERE: my private note.", "")
+        .unwrap();
+
+    let error = send(&svc, Some(&id), "Third question", &model).unwrap_err();
+    assert!(error.contains("has a summary saved on this PC"), "{error}");
+    assert_eq!(through(&error), last);
+    assert_eq!(chats(&remote).len(), 2, "nothing was sent");
+    assert_eq!(svc.store.get(&id).unwrap().unwrap().messages().len(), 4);
+
+    // This PC never asks.
+    send(&svc, Some(&id), "Local question", "qwen3:8b").unwrap();
+    assert!(
+        chats(&local)
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("EDITED HERE")
+    );
+
+    // The PC's own messages now need a choice too; Include covers them and the summary.
+    let error = send(&svc, Some(&id), "Third question", &model).unwrap_err();
+    svc.choose_history(&id, &model, "include", &through(&error))
+        .unwrap();
+    send(&svc, Some(&id), "Third question", &model).unwrap();
+    assert!(
+        chats(&remote)
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("EDITED HERE")
+    );
+
+    // A summary saved after that choice is asked about again.
+    let chat = svc.store.get(&id).unwrap().unwrap();
+    let n = chat.messages().len();
+    let (first, last) = (
+        chat.messages()[n - 2].id().to_owned(),
+        chat.messages()[n - 1].id().to_owned(),
+    );
+    svc.summary_save(&id, &first, &last, "A SECOND NOTE.", "")
+        .unwrap();
+    let sent = chats(&remote).len();
+    let error = send(&svc, Some(&id), "Fourth question", &model).unwrap_err();
+    assert!(error.contains("has a summary saved on this PC"), "{error}");
+    assert_eq!(through(&error), last);
+    assert_eq!(chats(&remote).len(), sent, "nothing was sent");
+
+    // Start fresh leaves the summary out with the messages it stands for.
+    svc.choose_history(&id, &model, "fresh", &last).unwrap();
+    send(&svc, Some(&id), "Fourth question", &model).unwrap();
+    let body = chats(&remote).last().unwrap().to_string();
+    assert!(
+        !body.contains("A SECOND NOTE.") && !body.contains("EDITED HERE"),
+        "{body}"
+    );
+}
