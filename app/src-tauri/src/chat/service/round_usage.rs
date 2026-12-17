@@ -6,12 +6,21 @@
 //! no `usage`; Usage then falls back to `stats` and says those totals may be low.
 //!
 //! ```json
-//! "usage": { "requests": 3, "measured": 3, "promptTokens": 4500, "outputTokens": 120,
-//!            "evalMs": 900, "promptEvalMs": 400, "loadMs": 0, "totalMs": 1500 }
+//! "usage": { "requests": 3, "streamed": 3, "measured": 3, "inputMeasured": 3,
+//!            "outputMeasured": 3, "timeMeasured": 3, "promptTokens": 4500,
+//!            "outputTokens": 120, "evalMs": 900, "promptEvalMs": 400, "loadMs": 0,
+//!            "totalMs": 1500, "elapsedMs": 2100 }
 //! ```
-//! `requests` counts every round whose request reached Ollama (the transport sent its body; also
-//! a stopped or failed one). A round refused before sending, or one that could not connect,
-//! is not counted. `measured` is how many of them carried Ollama's counts.
+//! `requests` counts every request Ollama answered ([`Delivery::Answered`]), so a "busy" answer
+//! that was retried within a round counts as one more. A round refused before sending, or one
+//! Ollama never answered, is not counted. `streamed` is how many rounds Ollama started to
+//! answer with a reply: only those carry counts. Of them, `inputMeasured`, `outputMeasured` and
+//! `timeMeasured` carried Ollama's prompt count, output count and time; a stopped stream often
+//! carries none, and Usage then says the totals are incomplete instead of counting it as zero.
+//! `measured` (either count) is kept for older readers. `totalMs` is Ollama's own time;
+//! `elapsedMs` is the whole reply from Send to the end, tools included.
+//!
+//! [`Delivery::Answered`]: observatory_ollama::Delivery::Answered
 
 use observatory_chats::JsonObject;
 use observatory_ollama::{TurnOutcome, TurnStats};
@@ -23,30 +32,40 @@ pub const USAGE_KEY: &str = "usage";
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoundUsage {
     pub requests: u64,
+    pub streamed: u64,
     pub measured: u64,
+    pub input_measured: u64,
+    pub output_measured: u64,
+    pub time_measured: u64,
     pub prompt_tokens: u64,
     pub output_tokens: u64,
     pub eval_ms: u64,
     pub prompt_eval_ms: u64,
     pub load_ms: u64,
     pub total_ms: u64,
+    /// The whole reply, Send to end (set once, when the reply is saved).
+    pub elapsed_ms: Option<u64>,
 }
 
 impl RoundUsage {
-    /// Adds one round's counts, when its request was sent (a retry within the round is still
-    /// one request: Ollama answers only the last).
+    /// Adds one round: each attempt Ollama answered is a request it received, and the round's
+    /// counts belong to the one it streamed.
     pub fn add_round(&mut self, outcome: &TurnOutcome) {
-        if !outcome.sent_attempts.is_empty() {
-            self.add(&outcome.stats);
+        self.requests += outcome.answered_attempts.len() as u64;
+        if outcome.streamed {
+            self.add_streamed(&outcome.stats);
         }
     }
 
-    /// Adds one sent request's counts.
-    fn add(&mut self, stats: &TurnStats) {
-        self.requests += 1;
+    /// Adds the counts of one streamed request (one that may be missing some of them).
+    fn add_streamed(&mut self, stats: &TurnStats) {
+        self.streamed += 1;
         if stats.prompt_tokens.is_some() || stats.output_tokens.is_some() {
             self.measured += 1;
         }
+        self.input_measured += u64::from(stats.prompt_tokens.is_some());
+        self.output_measured += u64::from(stats.output_tokens.is_some());
+        self.time_measured += u64::from(stats.total_ms.is_some());
         let n = |v: Option<u64>| v.unwrap_or(0);
         self.prompt_tokens = self.prompt_tokens.saturating_add(n(stats.prompt_tokens));
         self.output_tokens = self.output_tokens.saturating_add(n(stats.output_tokens));
@@ -56,20 +75,27 @@ impl RoundUsage {
         self.total_ms = self.total_ms.saturating_add(n(stats.total_ms));
     }
 
-    /// The saved object, or `None` when no request was answered.
+    /// The saved object, or `None` when Ollama answered no request.
     pub fn to_object(&self) -> Option<JsonObject> {
         if self.requests == 0 {
             return None;
         }
         let mut o = JsonObject::new();
         o.insert("requests", self.requests);
+        o.insert("streamed", self.streamed);
         o.insert("measured", self.measured);
+        o.insert("inputMeasured", self.input_measured);
+        o.insert("outputMeasured", self.output_measured);
+        o.insert("timeMeasured", self.time_measured);
         o.insert("promptTokens", self.prompt_tokens);
         o.insert("outputTokens", self.output_tokens);
         o.insert("evalMs", self.eval_ms);
         o.insert("promptEvalMs", self.prompt_eval_ms);
         o.insert("loadMs", self.load_ms);
         o.insert("totalMs", self.total_ms);
+        if let Some(ms) = self.elapsed_ms {
+            o.insert("elapsedMs", ms);
+        }
         Some(o)
     }
 }
@@ -77,6 +103,7 @@ impl RoundUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use observatory_ollama::Delivery;
 
     fn stats(prompt: u64, output: u64) -> TurnStats {
         TurnStats {
@@ -88,26 +115,16 @@ mod tests {
         }
     }
 
-    #[test]
-    fn three_rounds_add_up_and_an_unmeasured_one_still_counts_as_a_request() {
-        let mut u = RoundUsage::default();
-        assert_eq!(u.to_object(), None);
-        u.add(&stats(1000, 10));
-        u.add(&stats(1500, 20));
-        u.add(&stats(2000, 30));
-        u.add(&TurnStats::default());
-        let o = u.to_object().unwrap();
-        assert_eq!(o.get("requests").and_then(|v| v.as_f64()), Some(4.0));
-        assert_eq!(o.get("measured").and_then(|v| v.as_f64()), Some(3.0));
-        assert_eq!(o.get("promptTokens").and_then(|v| v.as_f64()), Some(4500.0));
-        assert_eq!(o.get("outputTokens").and_then(|v| v.as_f64()), Some(60.0));
-        assert_eq!(o.get("totalMs").and_then(|v| v.as_f64()), Some(60.0));
+    fn get(o: &JsonObject, k: &str) -> Option<f64> {
+        o.get(k).and_then(|v| v.as_f64())
     }
 
-    fn outcome(sent: &[u32], stats: TurnStats) -> TurnOutcome {
+    fn outcome(answered: &[u32], streamed: bool, stats: TurnStats) -> TurnOutcome {
         TurnOutcome {
-            sent_attempts: sent.to_vec(),
-            attempted: !sent.is_empty(),
+            sent_attempts: answered.to_vec(),
+            attempted: !answered.is_empty(),
+            answered_attempts: answered.to_vec(),
+            streamed,
             reason: observatory_ollama::FinishReason::Failed,
             stats,
             error: None,
@@ -116,19 +133,72 @@ mod tests {
     }
 
     #[test]
-    fn a_round_that_never_reached_ollama_is_not_a_request() {
+    fn three_rounds_add_up_and_an_unmeasured_one_is_counted_as_not_measured() {
         let mut u = RoundUsage::default();
-        // Refused before sending, or no connection: nothing went out.
-        u.add_round(&outcome(&[], TurnStats::default()));
         assert_eq!(u.to_object(), None);
-        let mut refused = outcome(&[], TurnStats::default());
-        refused.attempted = true; // tried to connect, nothing sent
+        u.add_round(&outcome(&[1], true, stats(1000, 10)));
+        u.add_round(&outcome(&[1], true, stats(1500, 20)));
+        u.add_round(&outcome(&[1], true, stats(2000, 30)));
+        // A stopped stream: Ollama answered, but sent no counts.
+        u.add_round(&outcome(&[1], true, TurnStats::default()));
+        u.elapsed_ms = Some(5000);
+        let o = u.to_object().unwrap();
+        assert_eq!(get(&o, "requests"), Some(4.0));
+        assert_eq!(get(&o, "streamed"), Some(4.0));
+        assert_eq!(get(&o, "measured"), Some(3.0));
+        assert_eq!(get(&o, "inputMeasured"), Some(3.0));
+        assert_eq!(get(&o, "outputMeasured"), Some(3.0));
+        assert_eq!(get(&o, "timeMeasured"), Some(3.0));
+        assert_eq!(get(&o, "promptTokens"), Some(4500.0));
+        assert_eq!(get(&o, "outputTokens"), Some(60.0));
+        assert_eq!(get(&o, "totalMs"), Some(60.0));
+        assert_eq!(get(&o, "elapsedMs"), Some(5000.0));
+    }
+
+    #[test]
+    fn input_output_and_time_are_measured_separately() {
+        let mut u = RoundUsage::default();
+        u.add_round(&outcome(
+            &[1],
+            true,
+            TurnStats {
+                output_tokens: Some(7),
+                ..TurnStats::default()
+            },
+        ));
+        let o = u.to_object().unwrap();
+        assert_eq!(get(&o, "measured"), Some(1.0));
+        assert_eq!(get(&o, "inputMeasured"), Some(0.0));
+        assert_eq!(get(&o, "outputMeasured"), Some(1.0));
+        assert_eq!(get(&o, "timeMeasured"), Some(0.0));
+    }
+
+    #[test]
+    fn only_requests_ollama_answered_are_counted() {
+        let mut u = RoundUsage::default();
+        // Refused before sending: nothing went out.
+        let refused = outcome(&[], false, TurnStats::default());
+        assert_eq!(refused.delivery(), Delivery::NotSent);
         u.add_round(&refused);
         assert_eq!(u.to_object(), None);
-        // Sent (after one retry) and answered: one request.
-        u.add_round(&outcome(&[2], stats(100, 5)));
+        // Tried to connect (a remote transport may even have taken the body), never answered.
+        let mut failed = outcome(&[], false, TurnStats::default());
+        failed.attempted = true;
+        failed.sent_attempts = vec![1];
+        assert_eq!(failed.delivery(), Delivery::Unconfirmed);
+        u.add_round(&failed);
+        assert_eq!(u.to_object(), None);
+        // "Busy", then answered after a retry: two requests reached Ollama, one streamed.
+        u.add_round(&outcome(&[1, 2], true, stats(100, 5)));
         let o = u.to_object().unwrap();
-        assert_eq!(o.get("requests").and_then(|v| v.as_f64()), Some(1.0));
-        assert_eq!(o.get("promptTokens").and_then(|v| v.as_f64()), Some(100.0));
+        assert_eq!(get(&o, "requests"), Some(2.0));
+        assert_eq!(get(&o, "streamed"), Some(1.0));
+        assert_eq!(get(&o, "promptTokens"), Some(100.0));
+        // An answer with an error status (no stream) is a request with no counts to miss.
+        u.add_round(&outcome(&[1], false, TurnStats::default()));
+        let o = u.to_object().unwrap();
+        assert_eq!(get(&o, "requests"), Some(3.0));
+        assert_eq!(get(&o, "streamed"), Some(1.0));
+        assert_eq!(get(&o, "inputMeasured"), Some(1.0));
     }
 }

@@ -64,6 +64,9 @@ pub struct Round {
     pub stable_prefix: Option<bool>,
     pub workspace_context_removed: bool,
     pub workspace_context_attempts: Vec<(u32, bool)>,
+    /// Review (2026-12-17): how far this round's request got, and how many of its attempts
+    /// Ollama answered (a retried "busy" answer is one more). `None` in records made before.
+    pub delivery: Option<(observatory_ollama::Delivery, usize)>,
     pub token_breakdown: Option<Value>,
     pub(super) retired: Vec<super::context::Retirement>,
     pub context_full: bool,
@@ -135,6 +138,10 @@ impl Round {
         }
         if let (Some(think), Some(o)) = (self.think, v.as_object_mut()) {
             o.insert("think".into(), Value::Bool(think));
+        }
+        if let Some((delivery, answered)) = self.delivery {
+            v["delivery"] = json!(delivery.id());
+            v["answeredAttempts"] = json!(answered);
         }
         v
     }
@@ -441,7 +448,9 @@ pub struct RequestRecord {
     pub started_at: String,
     pub model: String,
     pub destination: Option<String>,
-    pub attempted: bool,
+    /// Review (2026-12-17): the furthest any of this reply's requests got: refused before
+    /// sending, tried without an answer, or answered (see [`observatory_ollama::Delivery`]).
+    pub delivery: observatory_ollama::Delivery,
     pub think: Option<bool>,
     pub options: Map<String, Value>,
     pub mode: String,
@@ -500,7 +509,9 @@ impl RequestRecord {
         }
         if let Some(destination) = &self.destination {
             v["destination"] = json!(destination);
-            v["requestAttempted"] = json!(self.attempted);
+            // `requestAttempted` for older readers; `delivery` says whether it arrived.
+            v["requestAttempted"] = json!(self.delivery != observatory_ollama::Delivery::NotSent);
+            v["delivery"] = json!(self.delivery.id());
         }
         if let Some(choice) = &self.history_choice {
             v["historyChoice"] = choice.clone();
@@ -737,6 +748,7 @@ pub fn bounded(mut v: Value) -> Value {
             "possibleTruncation",
             "destination",
             "requestAttempted",
+            "delivery",
             "historyChoice",
             "gpuEnergy",
             "commands",

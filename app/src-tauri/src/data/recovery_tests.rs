@@ -291,12 +291,9 @@ fn a_record_made_while_the_dialog_is_open_is_kept() {
     assert!(f.checkpoints.task(&made).unwrap().is_some());
 }
 
-#[test]
-fn a_record_still_being_written_is_kept() {
-    let f = Fixture::new();
-    let done = f.change(ROOT_A, b"old");
+fn begin_writing(checkpoints: &CheckpointStore, root: &str) -> String {
     let task = new_message_id();
-    f.checkpoints
+    checkpoints
         .begin_write(
             CHAT,
             &task,
@@ -304,9 +301,9 @@ fn a_record_still_being_written_is_kept() {
                 step: 0,
                 tool: "write_file".into(),
                 kind: StepKind::Modify,
-                path: format!("{ROOT_A}\\b.txt"),
+                path: format!("{root}\\b.txt"),
                 to: None,
-                root: ROOT_A.into(),
+                root: root.into(),
                 dir: false,
                 before_hash: Some(hash(b"before")),
                 after_hash: Some(hash(b"after")),
@@ -319,6 +316,16 @@ fn a_record_still_being_written_is_kept() {
             b"after",
         )
         .unwrap();
+    task
+}
+
+#[test]
+fn a_record_still_being_written_is_kept_and_an_interrupted_one_can_be_removed() {
+    let f = Fixture::new();
+    let done = f.change(ROOT_A, b"old");
+    let task = begin_writing(&f.checkpoints, ROOT_A);
+    // Its reply is still running (here between writes, changing no folder right now).
+    f.turns.start_for_test(CHAT, &[]);
     let result = f
         .recovery(Arc::new(Scripted::new(&[true])))
         .clean_checkpoints(ROOT_A)
@@ -329,6 +336,341 @@ fn a_record_still_being_written_is_kept() {
     );
     assert!(f.checkpoints.task(&done).unwrap().is_none());
     assert!(f.checkpoints.task(&task).unwrap().is_some());
+    // The reply ended without finishing the write: listed as interrupted, never stuck.
+    f.turns.stop_for_test(CHAT);
+    let inv = f.recovery(Arc::new(NoDialog)).inventory();
+    let a = row(&inv["checkpoints"]["workspaces"], ROOT_A);
+    assert_eq!(
+        (a["interrupted"].as_u64(), a["writing"].as_u64()),
+        (Some(1), Some(0))
+    );
+    // Declined: kept, and the dialog says what removing it means.
+    let asked = Arc::new(Scripted::new(&[false]));
+    f.recovery(asked.clone())
+        .clean_checkpoints(ROOT_A)
+        .unwrap_err();
+    let prompt = asked.seen.lock().unwrap()[0].clone();
+    assert!(
+        prompt
+            .message
+            .contains("1 reply stopped while saving a file"),
+        "{}",
+        prompt.message
+    );
+    assert!(f.checkpoints.task(&task).unwrap().is_some());
+    let result = f
+        .recovery(Arc::new(Scripted::new(&[true])))
+        .clean_checkpoints(ROOT_A)
+        .unwrap();
+    assert_eq!(
+        (result["replies"].as_u64(), result["keptWriting"].as_u64()),
+        (Some(1), Some(0))
+    );
+    assert!(f.checkpoints.task(&task).unwrap().is_none());
+}
+
+/// Review §4: a Chat Only or read-only reply changes no files, so it doesn't hold up cleanup.
+#[test]
+fn a_reply_that_cannot_change_files_does_not_block_cleanup() {
+    let f = Fixture::new();
+    let a = f.change(ROOT_A, b"old alpha");
+    f.turns.start_for_test(CHAT, &[]);
+    let done = f
+        .recovery(Arc::new(Scripted::new(&[true])))
+        .clean_checkpoints(ROOT_A)
+        .unwrap();
+    assert_eq!(done["replies"], 1);
+    assert!(f.checkpoints.task(&a).unwrap().is_none());
+}
+
+/// One reply that changed files in both `first` and `second`.
+fn change_in_two(checkpoints: &CheckpointStore, first: &str, second: &str) -> String {
+    let task = change_in(checkpoints, first, b"old first");
+    let s = Step {
+        step: 0,
+        tool: "edit_file".into(),
+        kind: StepKind::Modify,
+        path: format!("{second}\\b.txt"),
+        to: None,
+        root: second.into(),
+        dir: false,
+        before_hash: Some(hash(b"old second")),
+        after_hash: Some(hash(b"new")),
+        before: None,
+        writing: false,
+        at: String::new(),
+        undone: false,
+    };
+    checkpoints
+        .begin_step(CHAT, &task, s, Some(b"old second"))
+        .unwrap();
+    task
+}
+
+/// Review M6: a reply that changed two folders is listed under both, counted once, and
+/// deleting it from either names the other folder and what it loses.
+#[test]
+fn a_reply_that_changed_two_folders_is_listed_under_both_and_its_deletion_names_both() {
+    let f = Fixture::new();
+    let both = change_in_two(&f.checkpoints, ROOT_A, ROOT_B);
+    let only_b = f.change(ROOT_B, b"old beta");
+    let inv = f.recovery(Arc::new(NoDialog)).inventory();
+    let c = &inv["checkpoints"];
+    assert_eq!(c["replies"], 2, "counted once in the total");
+    let a = row(&c["workspaces"], ROOT_A);
+    let b = row(&c["workspaces"], ROOT_B);
+    assert_eq!(
+        (a["replies"].as_u64(), a["shared"].as_u64()),
+        (Some(1), Some(1))
+    );
+    assert_eq!(
+        (b["replies"].as_u64(), b["shared"].as_u64()),
+        (Some(2), Some(1))
+    );
+    let total = c["bytes"].as_u64().unwrap();
+    assert!(a["bytes"].as_u64().unwrap() + b["bytes"].as_u64().unwrap() > total);
+
+    // Cleaning B names A too.
+    let asked = Arc::new(Scripted::new(&[false]));
+    f.recovery(asked.clone())
+        .clean_checkpoints(ROOT_B)
+        .unwrap_err();
+    let prompt = asked.seen.lock().unwrap()[0].clone();
+    assert_eq!(prompt.title, "Delete Undo records for these folders?");
+    assert!(prompt.message.contains(ROOT_B), "{}", prompt.message);
+    assert!(
+        prompt.message.contains(&format!(
+            "Of these, 1 reply also changed files in:\n{ROOT_A}"
+        )),
+        "{}",
+        prompt.message
+    );
+    assert!(
+        prompt
+            .message
+            .contains("Undo for its changes in those folders will no longer be available"),
+        "{}",
+        prompt.message
+    );
+    // A reply running in A (the other folder) blocks it too.
+    f.turns
+        .start_for_test("bbbbbbbbbbbbbbbbbbbbbbbb", &[ROOT_A]);
+    let err = f
+        .recovery(Arc::new(Scripted::new(&[true])))
+        .clean_checkpoints(ROOT_B)
+        .unwrap_err();
+    assert_eq!(err, REPLY_RUNNING);
+    f.turns.stop_for_test("bbbbbbbbbbbbbbbbbbbbbbbb");
+    let done = f
+        .recovery(Arc::new(Scripted::new(&[true])))
+        .clean_checkpoints(ROOT_B)
+        .unwrap();
+    assert_eq!(done["replies"], 2);
+    assert_eq!(done["otherFolders"], json!([ROOT_A]));
+    assert!(f.checkpoints.task(&both).unwrap().is_none());
+    assert!(f.checkpoints.task(&only_b).unwrap().is_none());
+    // Nothing is left under A either.
+    let inv = f.recovery(Arc::new(NoDialog)).inventory();
+    assert_eq!(inv["checkpoints"]["replies"], 0);
+}
+
+/// Review M6: a record that gained a folder while the dialog was open is kept.
+#[test]
+fn a_record_that_reached_another_folder_during_the_dialog_is_kept() {
+    let f = Fixture::new();
+    let task = f.change(ROOT_A, b"old alpha");
+    let store = Arc::clone(&f.checkpoints);
+    let t = task.clone();
+    let done = f
+        .recovery(Arc::new(ConfirmAfter(move || {
+            let s = Step {
+                step: 0,
+                tool: "edit_file".into(),
+                kind: StepKind::Create,
+                path: format!("{ROOT_B}\\c.txt"),
+                to: None,
+                root: ROOT_B.into(),
+                dir: false,
+                before_hash: None,
+                after_hash: Some(hash(b"new")),
+                before: None,
+                writing: false,
+                at: String::new(),
+                undone: false,
+            };
+            store.begin_step(CHAT, &t, s, None).unwrap();
+        })))
+        .clean_checkpoints(ROOT_A)
+        .unwrap();
+    assert_eq!(
+        (done["replies"].as_u64(), done["changed"].as_u64()),
+        (Some(0), Some(1))
+    );
+    assert!(f.checkpoints.task(&task).unwrap().is_some());
+}
+
+/// Review H10: when the store itself leads somewhere else, nothing there is listed or deleted.
+#[test]
+fn a_linked_checkpoints_folder_is_refused_and_nothing_behind_it_is_deleted() {
+    let f = Fixture::new();
+    let elsewhere = f.tmp.0.join("elsewhere");
+    let victim = elsewhere.join("0123456789abcdef");
+    fs::create_dir_all(&victim).unwrap();
+    fs::write(victim.join("keep.txt"), b"unrelated").unwrap();
+    if !crate::test_support::junction_or_skip(
+        f.checkpoints.root(),
+        &elsewhere,
+        "a linked Undo records folder",
+    ) {
+        return;
+    }
+    let inv = f.recovery(Arc::new(NoDialog)).inventory();
+    let c = &inv["checkpoints"];
+    assert_eq!(c["unreadable"], true);
+    assert!(c["replies"].is_null() && c["bytes"].is_null(), "{c}");
+    assert!(c["problem"].as_str().unwrap().contains("is a link"), "{c}");
+    let asked = Arc::new(Scripted::new(&[true]));
+    let err = f.recovery(asked.clone()).clean_checkpoints("").unwrap_err();
+    assert!(err.contains("won’t list or delete anything"), "{err}");
+    assert!(asked.seen.lock().unwrap().is_empty(), "no dialog");
+    assert!(victim.join("keep.txt").exists());
+    // A new change isn't saved through it either (pruning would delete there).
+    let s = Step {
+        step: 0,
+        tool: "edit_file".into(),
+        kind: StepKind::Create,
+        path: format!("{ROOT_A}\\a.txt"),
+        to: None,
+        root: ROOT_A.into(),
+        dir: false,
+        before_hash: None,
+        after_hash: Some(hash(b"new")),
+        before: None,
+        writing: false,
+        at: String::new(),
+        undone: false,
+    };
+    assert!(
+        f.checkpoints
+            .begin_step(CHAT, &new_message_id(), s, None)
+            .is_err()
+    );
+    assert!(victim.join("keep.txt").exists());
+    // Start-up warns about it.
+    let paths = crate::paths::AppPaths::under(&f.tmp.0);
+    let warnings = crate::lifecycle::startup::check_folders(&paths).unwrap();
+    assert!(
+        warnings.iter().any(|w| w.title.contains("Undo records")),
+        "{warnings:?}"
+    );
+}
+
+/// Review H10: a link inside the store, with a task's name, is never entered or deleted, and a
+/// folder without a record loses only files this store writes.
+#[test]
+fn links_and_unknown_files_inside_the_store_are_left_alone() {
+    let f = Fixture::new();
+    let kept = f.change(ROOT_A, b"old");
+    let outside = f.tmp.0.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("keep.txt"), b"unrelated").unwrap();
+    let linked = f.checkpoints.root().join("fedcba9876543210");
+    let made = crate::test_support::junction_or_skip(&linked, &outside, "a linked task folder");
+    // A task-named folder with no record, holding a store file and a file the store never writes.
+    let stray = f.checkpoints.root().join("00000000000000aa");
+    fs::create_dir_all(&stray).unwrap();
+    fs::write(stray.join("1.before"), b"old").unwrap();
+    fs::write(stray.join("notes.txt"), b"not ours").unwrap();
+    let inv = f.recovery(Arc::new(NoDialog)).inventory();
+    let c = &inv["checkpoints"];
+    assert_eq!(c["unreadable"], false);
+    if made {
+        assert!(
+            c["problem"]
+                .as_str()
+                .unwrap()
+                .contains("Links are never followed"),
+            "{c}"
+        );
+    }
+    let unknown = row(&c["workspaces"], "");
+    assert_eq!(unknown["replies"], 1, "the stray folder, not the link");
+    let done = f
+        .recovery(Arc::new(Scripted::new(&[true])))
+        .clean_checkpoints("")
+        .unwrap();
+    assert_eq!(
+        (done["replies"].as_u64(), done["failed"].as_u64()),
+        (Some(0), Some(1))
+    );
+    assert!(!stray.join("1.before").exists());
+    assert!(
+        stray.join("notes.txt").exists(),
+        "never deleted recursively"
+    );
+    assert!(outside.join("keep.txt").exists());
+    if made {
+        assert!(linked.exists());
+    }
+    assert!(f.checkpoints.task(&kept).unwrap().is_some());
+}
+
+/// H10: an oversized record is never parsed (its folder is listed without a known folder).
+#[test]
+fn an_oversized_record_is_not_read() {
+    let f = Fixture::new();
+    let task = f.change(ROOT_A, b"old");
+    let file = f.checkpoints.root().join(&task).join("task.json");
+    let mut big = fs::read(&file).unwrap();
+    big.resize(
+        crate::dev::checkpoints::MAX_RECORD_BYTES as usize + 10,
+        b' ',
+    );
+    fs::write(&file, big).unwrap();
+    assert!(f.checkpoints.task(&task).unwrap_err().contains("too large"));
+    let inv = f.recovery(Arc::new(NoDialog)).inventory();
+    assert_eq!(row(&inv["checkpoints"]["workspaces"], "")["replies"], 1);
+}
+
+/// Review §3: a store that can't be read says so, with no sizes, instead of "nothing saved".
+#[test]
+fn unreadable_stores_are_reported_not_shown_as_empty() {
+    let f = Fixture::new();
+    fs::write(f.checkpoints.root(), b"a file where the folder should be").unwrap();
+    let vectors = f.tmp.0.join("workspace-embeddings");
+    fs::write(&vectors, b"a file too").unwrap();
+    let inv = f.recovery(Arc::new(NoDialog)).inventory();
+    for store in ["checkpoints", "vectors"] {
+        let s = &inv[store];
+        assert_eq!(s["unreadable"], true, "{store}: {s}");
+        assert!(s["bytes"].is_null(), "{store}: {s}");
+        assert!(s["problem"].is_string(), "{store}: {s}");
+    }
+    let err = f
+        .recovery(Arc::new(Scripted::new(&[true])))
+        .clean_vectors(&Cache::vector_file_for(ROOT_A))
+        .unwrap_err();
+    assert!(err.contains("search vectors folder"), "{err}");
+}
+
+#[test]
+fn a_linked_vectors_folder_is_refused() {
+    let f = Fixture::new();
+    let elsewhere = f.tmp.0.join("elsewhere-vectors");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let id = Cache::vector_file_for(ROOT_A);
+    fs::write(elsewhere.join(&id), b"[]").unwrap();
+    if !crate::test_support::junction_or_skip(
+        &f.tmp.0.join("workspace-embeddings"),
+        &elsewhere,
+        "a linked search vectors folder",
+    ) {
+        return;
+    }
+    let inv = f.recovery(Arc::new(NoDialog)).inventory();
+    assert_eq!(inv["vectors"]["unreadable"], true);
+    assert!(f.vectors.remove_vector_file(&id).is_err());
+    assert!(elsewhere.join(&id).exists());
 }
 
 #[test]
@@ -347,7 +689,10 @@ fn search_vectors_are_deleted_one_folder_at_a_time_after_confirmation() {
 
     let seen = Arc::new(Scripted::new(&[true]));
     let done = f.recovery(seen.clone()).clean_vectors(&id).unwrap();
-    assert_eq!(done["bytes"], 100);
+    assert_eq!(
+        (done["bytes"].as_u64(), done["removed"].as_bool()),
+        (Some(100), Some(true))
+    );
     assert!(!alpha.exists());
     assert!(other.exists());
     let prompt = seen.seen.lock().unwrap()[0].clone();
@@ -357,6 +702,24 @@ fn search_vectors_are_deleted_one_folder_at_a_time_after_confirmation() {
         "{}",
         prompt.message
     );
+    assert!(
+        prompt
+            .message
+            .contains("a search already running in this folder may save them again"),
+        "{}",
+        prompt.message
+    );
+    // An empty vector file removed is removed, not "already gone".
+    let empty = f.vector_file(ROOT_B, 0);
+    let done = f
+        .recovery(Arc::new(Scripted::new(&[true])))
+        .clean_vectors(&Cache::vector_file_for(ROOT_B))
+        .unwrap();
+    assert_eq!(
+        (done["bytes"].as_u64(), done["removed"].as_bool()),
+        (Some(0), Some(true))
+    );
+    assert!(!empty.exists());
 
     // Only vector file names are accepted.
     for bad in ["..\\settings.json", "settings.json", "", &id.to_uppercase()] {

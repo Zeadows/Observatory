@@ -360,11 +360,16 @@ fn send_creates_a_chat_titles_it_streams_and_saves_locals_shape() {
             "request"
         ]
     );
-    // M1: the whole reply's usage, over every request (one here).
+    // M1: the whole reply's usage, over every request (one here), with each count's
+    // measurement and the whole reply's time (which varies) apart.
+    let mut usage = message["usage"].clone();
+    assert!(usage["elapsedMs"].is_u64(), "{usage}");
+    usage.as_object_mut().unwrap().remove("elapsedMs");
     assert_eq!(
-        message["usage"],
+        usage,
         json!({
-            "requests": 1, "measured": 1, "promptTokens": 12, "outputTokens": 50,
+            "requests": 1, "streamed": 1, "measured": 1, "inputMeasured": 1,
+            "outputMeasured": 1, "timeMeasured": 1, "promptTokens": 12, "outputTokens": 50,
             "evalMs": 1000, "promptEvalMs": 200, "loadMs": 1000, "totalMs": 3000
         })
     );
@@ -1119,6 +1124,10 @@ fn remote_reply_uses_its_bound_server_and_records_the_destination() {
     let reply = &chat["messages"][1];
     assert_eq!(reply["request"]["destination"], origin);
     assert_eq!(reply["request"]["requestAttempted"], true);
+    assert_eq!(reply["request"]["delivery"], "answered");
+    assert_eq!(reply["request"]["rounds"][0]["delivery"], "answered");
+    assert_eq!(reply["request"]["rounds"][0]["answeredAttempts"], 1);
+    assert_eq!(reply["usage"]["requests"], 1);
     assert_eq!(
         reply["request"]["rounds"][0]["peerIp"],
         remote.addr.ip().to_string()
@@ -1171,6 +1180,11 @@ fn stopping_a_reply_during_its_initial_game_pause_records_no_request_attempt() {
     let chat = stored_chat(&svc, start["chat"]["id"].as_str().unwrap());
     let request = &chat["messages"][1]["request"];
     assert_eq!(request["requestAttempted"], false);
+    assert_eq!(request["delivery"], "notSent");
+    assert!(
+        chat["messages"][1]["usage"].is_null(),
+        "nothing reached Ollama"
+    );
     assert_eq!(request["gpuEnergy"]["wattHours"], Value::Null);
     assert!(fake.chat_bodies().is_empty());
 }
@@ -1595,4 +1609,41 @@ fn real_ollama_lists_models() {
         StreamConfig::default(),
     );
     eprintln!("{}", serde_json::to_string_pretty(&svc.models()).unwrap());
+}
+
+/// Review (2026-12-17): "What was sent" and Usage tell a request Ollama never answered from one
+/// it answered with an error, and from one that streamed.
+#[test]
+fn a_request_with_no_answer_is_unconfirmed_and_an_error_answer_is_received() {
+    // The connection is accepted, then closed with no answer at all.
+    let silent = ollama(false, |s| {
+        let _ = s.shutdown(std::net::Shutdown::Both);
+    });
+    let dir = TempDir::new();
+    let svc = service(silent.addr, &dir);
+    let (sink, rx) = channel();
+    let start = svc.send(None, "Hello?", "qwen3:8b", sink).unwrap();
+    until_saved(&rx);
+    let chat = stored_chat(&svc, start["chat"]["id"].as_str().unwrap());
+    let reply = &chat["messages"][1];
+    assert_eq!(reply["request"]["requestAttempted"], true);
+    assert_eq!(reply["request"]["delivery"], "unconfirmed");
+    assert_eq!(reply["request"]["rounds"][0]["answeredAttempts"], 0);
+    assert!(reply["usage"].is_null(), "not counted as a request");
+
+    // Ollama answers with an error: it received the request, and nothing was measured.
+    let refusing = ollama(false, |s| {
+        json_reply(s, 500, &json!({"error": "model failed to load"}));
+    });
+    let dir = TempDir::new();
+    let svc = service(refusing.addr, &dir);
+    let (sink, rx) = channel();
+    let start = svc.send(None, "Hello?", "qwen3:8b", sink).unwrap();
+    until_saved(&rx);
+    let chat = stored_chat(&svc, start["chat"]["id"].as_str().unwrap());
+    let reply = &chat["messages"][1];
+    assert_eq!(reply["request"]["delivery"], "answered");
+    assert_eq!(reply["usage"]["requests"], 1);
+    assert_eq!(reply["usage"]["streamed"], 0);
+    assert!(reply["usage"]["elapsedMs"].is_u64());
 }

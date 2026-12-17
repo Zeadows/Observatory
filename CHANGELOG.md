@@ -5,6 +5,17 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+- Settings › Data checks that the Undo records and search vector folders are ordinary folders
+  inside Observatory's data folder (not links) before listing or deleting anything, never
+  follows a link, and removes only the files it wrote. A reply that changed several folders is
+  listed under each, and deleting it names every folder that loses Undo. A record cut off while
+  saving can now be removed after a warning, and replies that can't change files no longer
+  block cleanup. A folder that can't be read says so instead of looking empty.
+- "What was sent" now tells a request refused before sending, one that never got an answer,
+  and one Ollama answered apart, and Usage counts only requests Ollama answered. Tokens read,
+  tokens written and time are each marked "not measured" when Ollama sent no count, so totals
+  say they are incomplete instead of counting those as zero; Ollama's time and the whole
+  reply's time are shown separately.
 - Monitor: Fit now zooms in on steady lines too, so memory and VRAM show their small changes
   instead of looking the same. The status reads "Live" while readings arrive (the exact age is
   in its tooltip) instead of flicking between 0 and 1 s; it still says when readings go stale.

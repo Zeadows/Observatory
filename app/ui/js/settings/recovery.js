@@ -8,7 +8,7 @@ import { card, button, note, showNote } from './ui.js';
 import { toast } from '../chat/dialog.js';
 import { errorText } from '../chat/chatfmt.js';
 import {
-  RECOVERY_EXPLAIN, VECTORS_HELP, checkpointsHelp, storeSummary, folderLabel, checkpointDetail,
+  RECOVERY_EXPLAIN, VECTORS_HELP, checkpointsHelp, storeStatus, folderLabel, checkpointDetail,
   vectorDetail, checkpointsCleaned, vectorsCleaned,
 } from './recoveryfmt.js';
 
@@ -25,10 +25,12 @@ export function buildRecovery(panel, api) {
     const helpEl = el('p', 'set-help', help);
     const summary = el('p', 'set-help');
     summary.setAttribute('role', 'status');
+    // Why the list is incomplete or couldn't be read (Rust's words), when it is.
+    const problem = note(box);
     const list = el('div', 'trash-list');
     list.setAttribute('role', 'list');
-    box.append(head, helpEl, summary, list);
-    return { helpEl, summary, list };
+    box.append(head, helpEl, summary, problem, list);
+    return { helpEl, summary, problem, list };
   };
   const undo = section('Undo records', checkpointsHelp(null));
   const vectors = section('Search vectors', VECTORS_HELP);
@@ -57,8 +59,10 @@ export function buildRecovery(panel, api) {
     const c = inv.checkpoints;
     const v = inv.vectors;
     undo.helpEl.textContent = checkpointsHelp(c);
-    undo.summary.textContent = storeSummary(c.bytes, c.workspaces, 'No Undo records saved.');
-    vectors.summary.textContent = storeSummary(v.bytes, v.workspaces, 'No search vectors saved.');
+    undo.summary.textContent = storeStatus(c, 'No Undo records saved.');
+    vectors.summary.textContent = storeStatus(v, 'No search vectors saved.');
+    showNote(undo.problem, c.problem ?? '', 'warn');
+    showNote(vectors.problem, v.problem ?? '', 'warn');
     undo.list.replaceChildren();
     for (const w of c.workspaces) {
       folderRow(undo.list, folderLabel(w), checkpointDetail(w), () => cleanCheckpoints(w), 'Delete…');

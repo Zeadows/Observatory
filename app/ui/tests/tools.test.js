@@ -265,19 +265,36 @@ test('the request inspector links harness verification to its command record', (
   assert.deepEqual(sentView({ rounds: [{}] }).verification, []);
 });
 
-test('What was sent distinguishes an unattempted destination from a sent request', () => {
+test('What was sent tells a refused, a failed and a delivered request apart', () => {
   const destination = 'http://remote.test';
-  assert.deepEqual(summaryRows({ destination, requestAttempted: false })[1], ['Would have gone to', destination]);
-  assert.deepEqual(summaryRows({ destination, requestAttempted: true })[1], ['Sent to', destination]);
-  assert.deepEqual(summaryRows({ destination })[1], ['Sent to', destination]);
+  const row = (req) => summaryRows({ destination, ...req })[1];
+  // Rust's record: refused or stopped before sending, tried with no answer, answered.
+  assert.deepEqual(row({ delivery: 'notSent', requestAttempted: false }), ['Would have gone to', `${destination} · not sent`]);
+  assert.deepEqual(row({ delivery: 'unconfirmed', requestAttempted: true }),
+    ['Tried to send to', `${destination} · no answer came, so it may not have arrived`]);
+  assert.deepEqual(row({ delivery: 'answered', requestAttempted: true }), ['Sent to', destination]);
+  // Older records: an attempt is not proof of delivery unless Ollama's counts came back.
+  assert.equal(row({ requestAttempted: false })[0], 'Would have gone to');
+  assert.equal(row({ requestAttempted: true, rounds: [{}] })[0], 'Tried to send to');
+  assert.match(row({ requestAttempted: true, rounds: [{}] })[1], /doesn’t say whether it arrived/);
+  assert.deepEqual(row({ requestAttempted: true, rounds: [{ promptTokens: 10 }] }), ['Sent to', destination]);
+  assert.deepEqual(row({}), ['Sent to', destination]);
+  // Two attempts in one round reached Ollama (a "busy" answer, then the reply).
+  const requests = summaryRows({ delivery: 'answered', rounds: [{ answeredAttempts: 2 }] }).find(([k]) => k === 'Requests');
+  assert.equal(requests[1], '1 (no tools used) · Ollama answered 2');
+  const plain = summaryRows({ delivery: 'answered', rounds: [{ answeredAttempts: 1 }] }).find(([k]) => k === 'Requests');
+  assert.equal(plain[1], '1 (no tools used)');
 });
 
 test('What was sent says what you chose for messages written for another computer', () => {
-  const row = (historyChoice) => summaryRows({ destination: 'http://remote.test', historyChoice })
+  const row = (historyChoice, delivery = 'answered') => summaryRows({ destination: 'http://remote.test', historyChoice, delivery })
     .find(([k]) => k === 'Earlier messages');
   assert.equal(row(undefined), undefined);
   assert.match(row({ choice: 'fresh', withheld: 4 })[1], /^4 not sent: .*Start fresh/);
   assert.match(row({ choice: 'include', withheld: 0 })[1], /^Sent, as you chose/);
+  // Never "Sent" for a request that was refused or never answered.
+  assert.equal(row({ choice: 'include', withheld: 0 }, 'notSent')[1], 'Included, as you chose, but this request was not sent');
+  assert.match(row({ choice: 'include', withheld: 0 }, 'unconfirmed')[1], /may not have arrived$/);
 });
 
 test('What was sent shows the connected peer and its IP at approval when it changed', () => {

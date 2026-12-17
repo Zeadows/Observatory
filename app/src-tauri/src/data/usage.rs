@@ -110,9 +110,23 @@ pub struct ModelUsage {
     pub prompt_tokens: u64,
     pub output_tokens: u64,
     pub eval_ms: u64,
+    /// Ollama's own time for the requests (loading, reading and writing).
     pub total_ms: u64,
     pub load_ms: u64,
     pub prompt_eval_ms: u64,
+    /// Review (2026-12-17): requests Ollama answered whose count was not sent (often a
+    /// stopped reply), so `prompt_tokens`, `output_tokens` and the times are incomplete, not
+    /// zero for them. Each is counted separately.
+    pub input_unmeasured: u64,
+    pub output_unmeasured: u64,
+    pub time_unmeasured: u64,
+    /// Replies with no counts at all that may still have reached Ollama (saved before
+    /// delivery was recorded, or never answered). A reply refused before sending isn't one.
+    pub unmeasured_replies: u64,
+    /// Whole replies from Send to the end (tools included), over `elapsed_replies` of them;
+    /// replies saved before this was recorded aren't in it.
+    pub elapsed_ms: u64,
+    pub elapsed_replies: u64,
     /// Output tokens per second of writing, over the replies that have both numbers.
     pub tokens_per_sec: Option<f64>,
     pub first_at: Option<String>,
@@ -141,6 +155,12 @@ impl ModelUsage {
         self.total_ms += other.total_ms;
         self.load_ms += other.load_ms;
         self.prompt_eval_ms += other.prompt_eval_ms;
+        self.input_unmeasured += other.input_unmeasured;
+        self.output_unmeasured += other.output_unmeasured;
+        self.time_unmeasured += other.time_unmeasured;
+        self.unmeasured_replies += other.unmeasured_replies;
+        self.elapsed_ms += other.elapsed_ms;
+        self.elapsed_replies += other.elapsed_replies;
         self.speed_tokens += other.speed_tokens;
         self.speed_ms += other.speed_ms;
         for at in [&other.first_at, &other.last_at].into_iter().flatten() {
@@ -161,13 +181,16 @@ impl ModelUsage {
     }
 
     /// Adds one kept compaction summary: the request that wrote it and its token counts (only
-    /// tokens are saved with a summary, so the times and the speed don't include it).
+    /// tokens are saved with a summary, so the times and the speed don't include it; the page
+    /// says so from `summaries`). A missing count is not measured, not zero.
     fn add_summary(&mut self, compaction: &JsonObject, at: &str) {
         self.summaries += 1;
         self.requests += 1;
         self.seen_at(at);
         self.prompt_tokens += stat(compaction, "promptTokens");
         self.output_tokens += stat(compaction, "outputTokens");
+        self.input_unmeasured += u64::from(!has(compaction, "promptTokens"));
+        self.output_unmeasured += u64::from(!has(compaction, "outputTokens"));
     }
 
     fn finish(&mut self) {
@@ -190,14 +213,39 @@ impl ModelUsage {
         }
         let usage = m.get(USAGE_KEY).and_then(JsonValue::as_object);
         let Some(counts) = usage.or(m.stats()) else {
+            // No counts: unknown unless the record shows nothing was sent (or never had a
+            // request at all, as a reply refused before sending).
+            let delivery = m
+                .get("request")
+                .and_then(JsonValue::as_object)
+                .and_then(|r| r.get("delivery"))
+                .and_then(JsonValue::as_str);
+            if delivery != Some("notSent") {
+                self.unmeasured_replies += 1;
+            }
             return;
         };
         self.counted += 1;
-        if usage.is_some() {
-            self.requests += stat(counts, "requests");
+        if let Some(usage) = usage {
+            let requests = stat(usage, "requests");
+            self.requests += requests;
+            // Older `usage` objects: every request streamed, and `measured` covers both counts.
+            let streamed = count_or(usage, "streamed", requests);
+            let measured = count_or(usage, "measured", streamed);
+            let missing = |key: &str| streamed.saturating_sub(count_or(usage, key, measured));
+            self.input_unmeasured += missing("inputMeasured");
+            self.output_unmeasured += missing("outputMeasured");
+            self.time_unmeasured += missing("timeMeasured");
+            if has(usage, "elapsedMs") {
+                self.elapsed_ms += stat(usage, "elapsedMs");
+                self.elapsed_replies += 1;
+            }
         } else {
             self.legacy += 1;
             self.requests += 1;
+            self.input_unmeasured += u64::from(!has(counts, "promptTokens"));
+            self.output_unmeasured += u64::from(!has(counts, "outputTokens"));
+            self.time_unmeasured += u64::from(!has(counts, "totalMs"));
         }
         let output = stat(counts, "outputTokens");
         let eval = stat(counts, "evalMs");
@@ -224,12 +272,29 @@ pub struct Replies {
     pub damaged_files: u64,
     /// Files over the 32 MB limit for one chat; never read.
     pub too_large_files: u64,
-    /// Files Windows would not let Observatory read.
+    /// Files (or folder entries) Observatory was not allowed to read.
     pub unreadable_files: u64,
     pub complete: bool,
     pub problem: Option<String>,
     pub models: Vec<ModelUsage>,
     pub totals: ModelUsage,
+}
+
+/// Whether `key` holds a number (a count Ollama sent), zero included.
+fn has(stats: &JsonObject, key: &str) -> bool {
+    stats
+        .get(key)
+        .and_then(JsonValue::as_f64)
+        .is_some_and(f64::is_finite)
+}
+
+/// `key`'s count, or `fallback` when it isn't saved.
+fn count_or(stats: &JsonObject, key: &str, fallback: u64) -> u64 {
+    if has(stats, key) {
+        stat(stats, key)
+    } else {
+        fallback
+    }
 }
 
 fn stat(stats: &JsonObject, key: &str) -> u64 {
@@ -344,12 +409,15 @@ pub fn read_replies(chats_dir: &Path) -> Replies {
         Err(e) => {
             out.complete = false;
             out.problem = Some(format!(
-                "Observatory couldn’t open the chats folder ({e}), so these totals are missing. Check that the folder exists and that your Windows account can open it, then choose Measure again."
+                "Observatory couldn’t open the chats folder ({e}), so these totals are missing. Check that the folder exists and that your user account can open it, then choose Measure again."
             ));
             return out;
         }
     };
     let mut names: Vec<String> = Vec::new();
+    // Counted directly: an entry that failed to list is unreadable but never a chat file, so
+    // subtracting the skipped from the files could go below zero.
+    let mut parsed: u64 = 0;
     for entry in entries {
         let Ok(entry) = entry else {
             out.unreadable_files += 1;
@@ -401,6 +469,7 @@ pub fn read_replies(chats_dir: &Path) -> Replies {
                 continue;
             }
         };
+        parsed += 1;
         let mut used: Vec<String> = Vec::new();
         for (m, hidden) in replies_of(&chat) {
             model_entry(&mut by_model, &mut used, &chat, m.model()).add_reply(&m, hidden);
@@ -429,7 +498,7 @@ pub fn read_replies(chats_dir: &Path) -> Replies {
         }
         if out.unreadable_files > 0 {
             parts.push(format!(
-                "{} that Windows wouldn’t let Observatory read",
+                "{} that Observatory wasn’t allowed to read",
                 out.unreadable_files
             ));
         }
@@ -444,7 +513,7 @@ pub fn read_replies(chats_dir: &Path) -> Replies {
         m.finish();
         totals.add(m);
     }
-    totals.chats = out.chat_files - skipped;
+    totals.chats = parsed;
     totals.finish();
     models.sort_by(|a, b| {
         b.output_tokens

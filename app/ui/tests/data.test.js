@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  durationText, folderText, measuredText, modelRows, repliesSourceText,
+  durationText, folderText, measuredText, modelRows, repliesSourceText, isIncomplete, cellText,
 } from '../js/settings/datafmt.js';
 
 test('long durations read as seconds, minutes or hours', () => {
@@ -73,4 +73,37 @@ test('the source line says when totals are incomplete and what was skipped (M2)'
   });
   assert.match(partial, /^Incomplete\. /);
   assert.match(partial, /1 damaged file, 1 oversized file, 1 unreadable file skipped\.$/);
+});
+
+test('counts Ollama did not send are "not measured", never zero, and totals say incomplete', () => {
+  // Two requests answered; the second (a stopped reply) came back with no counts.
+  const m = {
+    model: 'm', replies: 1, counted: 1, stopped: 1, completed: 0, requests: 2, chats: 1, prompt_tokens: 900,
+    output_tokens: 40, eval_ms: 400, total_ms: 800, input_unmeasured: 1, output_unmeasured: 1, time_unmeasured: 1,
+    unmeasured_replies: 0, elapsed_ms: 6000, elapsed_replies: 1,
+  };
+  const rows = Object.fromEntries(modelRows(m));
+  assert.equal(rows['Tokens read'], '900 · 1 request not measured');
+  assert.equal(rows['Tokens written'], '40 · 1 request not measured');
+  assert.equal(rows['Time in Ollama'], '0.8 s · 1 request not measured');
+  // Model time and the whole reply's time are separate.
+  assert.equal(rows['Reply time, Send to end'], '6.0 s');
+  assert.equal(rows['Not counted'], undefined);
+  assert.ok(isIncomplete(m));
+  assert.equal(cellText('900', 1), '900 (incomplete)');
+  assert.equal(cellText('900', 0), '900');
+  const source = repliesSourceText({ complete: true, chat_files: 1, folder: 'f', totals: m });
+  assert.match(source, /^Incomplete\. /);
+  assert.match(source, /incomplete, not zero\.$/);
+  // Measured in full: no warning.
+  const full = { ...m, input_unmeasured: 0, output_unmeasured: 0, time_unmeasured: 0 };
+  assert.ok(!isIncomplete(full));
+  assert.doesNotMatch(repliesSourceText({ complete: true, chat_files: 1, folder: 'f', totals: full }), /Incomplete/);
+  // A reply refused before sending isn't an unknown; older answers without the field still are.
+  assert.ok(!isIncomplete({ ...full, replies: 2, unmeasured_replies: 0 }));
+  assert.ok(isIncomplete({ replies: 2, counted: 1 }));
+  // Summaries' times aren't saved: the rows say the times leave them out.
+  assert.match(Object.fromEntries(modelRows({ ...full, summaries: 1 }))['Summaries'], /times leave them out$/);
+  // Older replies without a whole-reply time are named.
+  assert.match(Object.fromEntries(modelRows({ ...full, replies: 3 }))['Reply time, Send to end'], /2 older replies not included$/);
 });

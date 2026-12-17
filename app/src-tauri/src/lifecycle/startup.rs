@@ -251,6 +251,23 @@ pub fn check_folders(paths: &AppPaths) -> Result<Vec<Fault>, Fault> {
             warnings.push(file_in_the_way(path, what, effect));
         }
     }
+    // Review H10: Undo records and search vectors are listed and deleted from Settings › Data,
+    // so each must be an ordinary folder here, not a link to somewhere else.
+    for (path, what) in [
+        (&paths.checkpoints, "Undo records"),
+        (&paths.workspace_embeddings, "search vectors"),
+    ] {
+        if let Err(detail) = crate::dev::checkpoints::check_store_dir(path, what) {
+            warnings.push(
+                Fault::new(
+                    "folder",
+                    format!("The {what} folder can’t be used safely"),
+                    detail,
+                )
+                .at(path),
+            );
+        }
+    }
     Ok(warnings)
 }
 

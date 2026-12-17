@@ -600,3 +600,108 @@ fn kept_compaction_summaries_count_as_requests_under_their_model() {
     // Speed comes from replies only (summaries save no times).
     assert_eq!(q.tokens_per_sec, Some(100.0));
 }
+
+/// Review (2026-12-17): a request Ollama answered without its counts is "not measured", never
+/// zero, and each of input, output and time is tracked on its own.
+#[test]
+fn unmeasured_counts_are_tracked_separately_and_never_read_as_free() {
+    let dir = TempDir::new();
+    // Two requests answered; the second was stopped mid-stream and sent no counts.
+    let mut partial = reply("qwen3:8b", "2026-03-01T10:00:00.000Z", None, true, None);
+    let mut u = JsonObject::new();
+    for (k, v) in [
+        ("requests", 2u64),
+        ("streamed", 2),
+        ("measured", 1),
+        ("inputMeasured", 1),
+        ("outputMeasured", 1),
+        ("timeMeasured", 0),
+        ("promptTokens", 900),
+        ("outputTokens", 40),
+        ("evalMs", 400),
+        ("totalMs", 0),
+        ("elapsedMs", 6000),
+    ] {
+        u.insert(k, v);
+    }
+    partial.set("usage", JsonValue::Object(u));
+    // No counts, and the record says nothing was sent: not an unknown.
+    let mut refused = reply(
+        "qwen3:8b",
+        "2026-03-01T11:00:00.000Z",
+        None,
+        false,
+        Some("x"),
+    );
+    let mut request = JsonObject::new();
+    request.insert("delivery", "notSent");
+    refused.set("request", JsonValue::Object(request));
+    // No counts and no delivery saved (older, or never answered): unknown.
+    let unknown = reply("qwen3:8b", "2026-03-01T12:00:00.000Z", None, true, None);
+    one_chat(
+        &dir,
+        vec![
+            Message::user("q", Vec::new()),
+            partial,
+            Message::user("q", Vec::new()),
+            refused,
+            Message::user("q", Vec::new()),
+            unknown,
+        ],
+    );
+    let r = read_replies(&dir.0.join("chats"));
+    let q = &r.models[0];
+    assert_eq!(q.requests, 2);
+    assert_eq!(
+        (q.input_unmeasured, q.output_unmeasured, q.time_unmeasured),
+        (1, 1, 2)
+    );
+    assert_eq!(q.unmeasured_replies, 1);
+    assert_eq!((q.elapsed_ms, q.elapsed_replies), (6000, 1));
+    assert_eq!(r.totals.time_unmeasured, 2);
+}
+
+#[test]
+fn older_usage_objects_fall_back_to_measured_and_summaries_without_counts_are_unmeasured() {
+    let dir = TempDir::new();
+    let mut m = reply("qwen3:8b", "2026-03-01T10:00:00.000Z", None, false, None);
+    let mut u = JsonObject::new();
+    for (k, v) in [
+        ("requests", 3u64),
+        ("measured", 2),
+        ("promptTokens", 100),
+        ("outputTokens", 10),
+    ] {
+        u.insert(k, v);
+    }
+    m.set("usage", JsonValue::Object(u));
+    one_chat(&dir, vec![Message::user("q", Vec::new()), m]);
+    let r = read_replies(&dir.0.join("chats"));
+    let q = &r.models[0];
+    assert_eq!(
+        (q.input_unmeasured, q.output_unmeasured, q.time_unmeasured),
+        (1, 1, 1)
+    );
+    assert_eq!(q.elapsed_replies, 0);
+}
+
+/// Review (2026-12-17): the chat count is the chats actually read, so skipped files (and a
+/// failed folder entry, which is never a chat file) can't push it below zero.
+#[test]
+fn the_chat_count_is_the_chats_read_not_files_minus_skipped() {
+    let dir = TempDir::new();
+    one_chat(&dir, vec![Message::user("q", Vec::new())]);
+    let chats = dir.0.join("chats");
+    fs::write(
+        chats.join(format!("{}.json", "b".repeat(24))),
+        b"{ not json",
+    )
+    .unwrap();
+    let r = read_replies(&chats);
+    assert!(!r.complete);
+    assert_eq!(r.damaged_files, 1);
+    assert_eq!(r.totals.chats, 1);
+    // Neutral wording on every system.
+    let problem = r.problem.unwrap();
+    assert!(!problem.contains("Windows"), "{problem}");
+}
