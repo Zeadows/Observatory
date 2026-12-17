@@ -1393,6 +1393,24 @@ fn removing_one_or_all_restrictive_rules_requires_native_confirmation() {
 // The turn: decided right before each tool runs
 // ---------------------------------------------------------------------------------------------
 
+/// The trust-card tests run `node --check check.js`, which Auto treats as a trustable project
+/// check only when `node` is installed where Observatory trusts a launcher (the system folder or
+/// Program Files on Windows, /usr/bin and similar on Linux). A `node` found first on PATH
+/// anywhere else, such as a version manager's folder or a CI tool cache, is never trusted: Auto
+/// then asks with its generic card and the trust card these tests check would never appear.
+/// Stop with that reason instead of a confusing card mismatch or a timeout.
+fn require_trusted_node(dir: &str) {
+    let call = json!({"program": "node", "args": ["--check", "check.js"], "cwd": "."});
+    let plan = crate::dev::commands::Plan::prepare(&[dir.to_owned()], &call)
+        .unwrap_or_else(|error| panic!("node --check could not be prepared: {error}"));
+    assert!(
+        plan.project_check().is_some(),
+        "these tests need node installed in a trusted place (Program Files or the system \
+         folder), first on PATH; found {}",
+        plan.executable.display()
+    );
+}
+
 fn tool_messages(body: &Value) -> usize {
     body["messages"]
         .as_array()
@@ -1754,6 +1772,7 @@ fn a_trusted_check_asks_again_after_another_computer_changed_the_project() {
 ",
     )
     .unwrap();
+    require_trusted_node(&p.dir);
     let remote = tool_model(|body, s| {
         let line = if tool_messages(body) == 0 {
             tool_call_line(
@@ -1860,6 +1879,7 @@ fn a_waiting_trust_card_cannot_trust_code_another_computer_changed_meanwhile() {
         )
         .unwrap();
     }
+    require_trusted_node(&p.dir);
     let remote = tool_model(|body, s| {
         let line = if tool_messages(body) == 0 {
             tool_call_line(
@@ -1981,6 +2001,7 @@ fn a_trust_card_is_refused_in_either_order_after_a_remote_change() {
 ",
     )
     .unwrap();
+    require_trusted_node(&p.dir);
     let local = tool_model(|body, s| {
         let line = if tool_messages(body) == 0 {
             tool_call_line(
@@ -3044,6 +3065,7 @@ fn trust_is_not_saved_while_another_computers_step_is_running() {
     let root = std::path::Path::new(&p.dir);
     fs::write(root.join("package.json"), "{}").unwrap();
     fs::write(root.join("check.js"), "const ok = 1;\n").unwrap();
+    require_trusted_node(&p.dir);
     let local = tool_model(|body, s| {
         let line = if tool_messages(body) == 0 {
             tool_call_line(
@@ -3247,6 +3269,7 @@ fn a_remote_change_in_another_chat_stops_an_approved_launch(point: &'static str,
     let root = std::path::Path::new(&p.dir);
     fs::write(root.join("package.json"), "{}").unwrap();
     fs::write(root.join("check.js"), "const ok = 1;\n").unwrap();
+    require_trusted_node(&p.dir);
     let call = json!({"program": "node", "args": ["--check", "check.js"], "cwd": "."});
     let key = crate::dev::commands::Plan::prepare(std::slice::from_ref(&p.dir), &call)
         .unwrap()
