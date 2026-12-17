@@ -2,7 +2,7 @@
 
 With no saved model, Chat and Side Chat use the first installed local model in the Ollama list shown by Observatory that can chat (embedding-only models are passed over). The fallback is not saved. With no installed model, the existing install prompt applies.
 
-Last updated 2026-12-17 (every branch described below is merged into `main`; 0.5.1 is still the published version). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
+Last updated 2026-12-17 (preparing 0.6.0; 0.5.1 is still the published version). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
 history, tags and branches (`phase0-tauri-spike`, `master` and others below) are in the private
 `Zeadows/Observatory-archive`. Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
@@ -16,29 +16,24 @@ IDs (F1…F22) used below.
 
 ## Current state (2026-12-17)
 
-- `main` holds all the work described in this file; no branch is waiting to merge. The
-  published version and the workspace version (`Cargo.toml`) are both 0.5.1.
-- The re-review (`docs/review/ASTRA_REREVIEW_2026-12-17.md`) said NO-GO for 0.6.0 until H3 and
-  H5–H11 were fixed. Its fix-list rows 1–6 are merged: history recipient per question and
-  reconnects as a new machine, summary destination and per-attempt rechecks, remote approval
-  state (grants older than a remote change ask everywhere, waiting cards expire), positive test
-  evidence ("Verified (N ignored)"), cleanup anchored to checked stores with multi-folder Undo
-  listed, and Delivery states in "What was sent" and Usage. The §5 documentation and in-app text
-  corrections are merged too (README, ARCHITECTURE, ROADMAP, VISION, CHANGELOG).
-- **Before a 0.6.0 release (fix-list row 7 and §8):** set the version; the Linux publishing path
-  still removes a supplied signature and signs again (`scripts/publish-release.ps1`); 42 review
-  PNGs are still tracked; the calibration details in `docs/bench/2026-12-12-calibration.md`
-  were not revisited; confirm the distribution contents and the update channel; run the full
-  candidate gate; check the two recipient labels, the re-approval card, the mixed test warning
-  and the multi-folder Undo deletion dialog in the real window at narrow width and large type.
+- Preparing release 0.6.0: the workspace version (`Cargo.toml`) is 0.6.0; 0.5.1 is still the
+  published version. The final review (`docs/review/ASTRA_FINAL_REVIEW_2026-12-17.md`, NO-GO,
+  F1–F12) is being fixed on four branches (F-A: F3, F7, F10, F12; F-B: F4, F5; F-C: F6, F8, F9,
+  F11; F-D: F1, F2), each reviewed by Opus before merging; no further Astra round unless asked.
+  A per-chat "Ask next time" control for the history choice comes after F-A.
+- Done for the release: VISION is local and open source only (no cloud providers); review
+  screenshots (`docs/review/**/*-shots/`) are ignored and stay on this PC; the calibration note
+  was checked (no hardware or personal paths); a failed Linux signing puts the earlier
+  signature back (`scripts/publish-release.ps1`, tested in `scripts/test-publish-release.ps1`).
+- Still to do: merge F-A to F-D, the per-chat control, release notes `docs/releases/v0.6.0.md`,
+  the full candidate gate, the installer and checksums (`docs/RELEASING.md` §4–7), then check
+  the recipient labels, the re-approval card, the mixed test warning and the multi-folder Undo
+  dialog in the real window at narrow width and large type.
 - **Never checked:** the real window for any of the 2026-12-17 work, a real second computer,
   and the link and junction tests on Linux.
-- **Known gaps kept on purpose:** there is no per-chat control to review or reset the history
-  choice for another computer (turning the connection off and on resets it for every chat);
-  cleanup deletes after a re-check, not relative to an open folder handle, so a swap in the gap
-  between the two is still possible (limited to the store's own file names, never recursive).
-  VISION still mentions optional cloud providers later, which needs a decision against the
-  local and open-source direction.
+- **Known gaps kept on purpose:** cleanup deletes after a re-check, not relative to an open
+  folder handle, so a swap in the gap between the two is still possible (limited to the store's
+  own file names, never recursive).
 - **Afterwards (row 8):** measure idle load, long histories and task success per unit of time
   and tokens before expanding the harness.
 
