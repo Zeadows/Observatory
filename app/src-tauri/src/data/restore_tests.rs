@@ -181,6 +181,7 @@ fn a_failure_while_applying_rolls_everything_back() {
         Step::Place("settings.json".into()),
         Step::Place("uploads".into()),
         Step::Verified,
+        Step::SafetyState,
         Step::Commit,
     ] {
         let (_tmp, paths, folder, _backed, now) = changed_since_backup();
@@ -224,9 +225,10 @@ fn a_crash_at_any_step_is_rolled_back_at_the_next_start() {
     };
     assert!(steps.len() >= 8, "{steps:?}");
     assert_eq!(
-        steps[steps.len() - 4..],
+        steps[steps.len() - 5..],
         [
             Step::Verified,
+            Step::SafetyState,
             Step::Commit,
             Step::Committed,
             Step::RollbackRemoved
@@ -730,4 +732,153 @@ fn a_restore_keeps_the_record_of_changes_from_another_computer() {
     assert!(!mode::remote_step_running(&settings));
     assert!(mode::trusted_projects(&settings).is_empty());
     assert!(mode::changed_remotely(&settings, &project));
+}
+
+/// F4: the backup trusted a project; a later change from another computer ended that trust.
+/// Whether or not the owner keeps the current permissions, and wherever the restore is cut off
+/// or fails, the backup's trust never comes back into effect: the safety state is written
+/// before the commit point, so after the commit it is already in the restored settings.
+#[test]
+fn an_interrupted_or_failed_restore_never_brings_back_revoked_trust() {
+    use crate::permissions::mode;
+    let cases = [
+        (Step::SafetyState, Stop::Crash),
+        (
+            Step::SafetyState,
+            Stop::Fail("simulated failed write".into()),
+        ),
+        (Step::Commit, Stop::Crash),
+        (Step::Committed, Stop::Crash),
+        (Step::RollbackRemoved, Stop::Crash),
+    ];
+    for keep in [true, false] {
+        for (at, stop) in cases.iter().cloned() {
+            let label = format!("keep {keep}, {stop:?} at {at:?}");
+            let tmp = TempDir::new();
+            let paths = fx::data_folder(&tmp.0);
+            let project = tmp.0.join("app");
+            fs::create_dir_all(&project).unwrap();
+            let folders = [project.to_str().unwrap().to_owned()];
+            let store = observatory_chats::SettingsStore::open(&paths.data).unwrap();
+            store
+                .update(|s| mode::grant_trust(s, "cargo", &project))
+                .unwrap();
+            let w = backup::write(
+                &paths.data,
+                &tmp.0.join("elsewhere"),
+                "Observatory-backup-1",
+                "manual",
+                &manifest::known(),
+                &NoLocks,
+            )
+            .unwrap();
+            // A change from another computer, finished: trust in the project ends.
+            store
+                .update(|s| {
+                    let id = mode::begin_remote_change(s, &folders);
+                    mode::end_remote_change(s, id, &folders);
+                })
+                .unwrap();
+            let generation = mode::change_generation(&store.get().unwrap());
+            assert!(!mode::project_is_trusted(
+                &store.get().unwrap(),
+                "cargo",
+                &project
+            ));
+
+            let (checked, _) = dry_run(&paths, Path::new(&w.folder)).unwrap();
+            stage_with(&paths, &checked, &checked.manifest_sha256, keep).unwrap();
+            let hook = |s: &Step| if *s == at { Err(stop.clone()) } else { Ok(()) };
+            let first = apply_with(&paths, &hook);
+            if stop == Stop::Crash {
+                assert_eq!(first, vec![], "{label}");
+                // Cut off after the commit point, the restored settings already hold the
+                // safety state: the next start only tidies up. Before it, the next start rolls
+                // back first, before any store opens.
+                if matches!(at, Step::Committed | Step::RollbackRemoved) {
+                    let between = store.get().unwrap();
+                    assert!(
+                        !mode::project_is_trusted(&between, "cargo", &project),
+                        "{label}: trusted right after the commit point"
+                    );
+                }
+                let notices = apply_at_start(&paths);
+                assert!(!notices.is_empty(), "{label}");
+            } else {
+                assert!(
+                    first[0].title.contains("could not be finished"),
+                    "{label}: {first:?}"
+                );
+                assert!(
+                    first[0].detail.contains("simulated failed write"),
+                    "{label}"
+                );
+            }
+            let settings = store.get().unwrap();
+            assert!(
+                !mode::project_is_trusted(&settings, "cargo", &project),
+                "{label}: Auto must still ask"
+            );
+            assert!(
+                mode::change_generation(&settings) >= generation,
+                "{label}: the change count was rolled back"
+            );
+            assert!(!paths.restore.join("journal.json").exists(), "{label}");
+        }
+    }
+}
+
+/// F4: a restore that completes with "Keep current permissions" writes the kept settings and
+/// the change record in the same write, before the commit point.
+#[test]
+fn keep_current_permissions_is_in_place_at_the_commit_point() {
+    use crate::permissions::mode;
+    let tmp = TempDir::new();
+    let paths = fx::data_folder(&tmp.0);
+    let project = tmp.0.join("app");
+    fs::create_dir_all(&project).unwrap();
+    let store = observatory_chats::SettingsStore::open(&paths.data).unwrap();
+    store
+        .update(|s| mode::grant_trust(s, "cargo", &project))
+        .unwrap();
+    let w = backup::write(
+        &paths.data,
+        &tmp.0.join("elsewhere"),
+        "Observatory-backup-1",
+        "manual",
+        &manifest::known(),
+        &NoLocks,
+    )
+    .unwrap();
+    // Locally the trust is withdrawn (no remote change involved).
+    store
+        .update(|s| {
+            s.set(
+                mode::TRUST_KEY,
+                observatory_chats::JsonValue::from(json!([])),
+            )
+        })
+        .unwrap();
+    let (checked, _) = dry_run(&paths, Path::new(&w.folder)).unwrap();
+    stage_with(&paths, &checked, &checked.manifest_sha256, true).unwrap();
+    let seen = RefCell::new(None);
+    let hook = |s: &Step| {
+        if *s == Step::Commit {
+            *seen.borrow_mut() = Some(mode::project_is_trusted(
+                &store.get().unwrap(),
+                "cargo",
+                &project,
+            ));
+        }
+        Ok(())
+    };
+    let notices = apply_with(&paths, &hook);
+    assert!(notices[0].title.contains("Restored"), "{notices:?}");
+    assert!(notices[0].detail.contains("were kept as they were"));
+    assert_eq!(*seen.borrow(), Some(false), "kept before the commit point");
+    assert!(!mode::project_is_trusted(
+        &store.get().unwrap(),
+        "cargo",
+        &project
+    ));
 }

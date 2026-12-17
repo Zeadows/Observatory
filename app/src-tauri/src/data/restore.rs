@@ -44,8 +44,10 @@
 //! `allowedFolders`, `askBeforeLookup`, `permissionRules`). The check lists every difference
 //! (`permissions` in the report, see `permissions::restore`). When the backup's are broader,
 //! staging needs the native confirmation; without it `pending.json` records `keepPermissions`
-//! and, right after the commit point, the permission settings in use just before the restore
-//! are written back into the restored `settings.json`.
+//! and, after the placed files are checked and before the commit point, the permission
+//! settings in use just before the restore are written back into the restored
+//! `settings.json`, together with the record of changes from another computer (F4). A crash
+//! before that write is committed rolls everything back; a failed write fails the restore.
 
 use crate::data::backup::{self, CheckOptions, Checked, NoLocks};
 use crate::data::layout::{self, is_state_top, join_rel};
@@ -384,6 +386,9 @@ pub enum Step {
     MoveAside(String),
     Place(String),
     Verified,
+    /// About to write the safety state (kept permissions, the record of changes from another
+    /// computer) into the restored `settings.json`, still before the commit point (F4).
+    SafetyState,
     /// About to write the `committed` journal (the commit point).
     Commit,
     /// Committed; about to keep the files that are not data and remove the rollback copy.
@@ -726,6 +731,11 @@ fn apply_pending(paths: &AppPaths, hook: Hook<'_>) -> Vec<Notice> {
             }
         }
         hook(&Step::Verified)?;
+        // F4: the safety state goes into the restored settings before the commit point, so
+        // the backup's own grants are never in effect on their own: a crash before the commit
+        // rolls everything back, and a failed write is a failed restore (rolled back too).
+        hook(&Step::SafetyState)?;
+        write_safety_state(paths, keep_permissions.as_ref(), &remote_state).map_err(fail)?;
         hook(&Step::Commit)?;
         let mut done = journal.clone();
         done["phase"] = json!("committed");
@@ -742,10 +752,9 @@ fn apply_pending(paths: &AppPaths, hook: Hook<'_>) -> Vec<Notice> {
                 "Observatory now has the data from the backup made {}. Your data from before the restore was backed up to {}.",
                 checked.manifest.created_at, pre.name
             );
-            if let Some(kept) = &keep_permissions {
-                restored.push_str(&put_back_permissions(paths, kept));
+            if keep_permissions.is_some() {
+                restored.push_str(" Your permission settings (profile, folders, asking, saved permissions, Allow an unsigned Ollama) were kept as they were, as you chose.");
             }
-            restored.push_str(&carry_remote_state(paths, &remote_state));
             match finish_commit(paths, hook) {
                 Ok((kept, name)) => vec![notice(
                     "Restored from your backup",
@@ -783,39 +792,33 @@ fn apply_pending(paths: &AppPaths, hook: Hook<'_>) -> Vec<Notice> {
     }
 }
 
-/// H9: writes the record of changes from another computer from before the restore into the
-/// restored `settings.json`. Returns a sentence for the notice only when that fails.
-fn carry_remote_state(paths: &AppPaths, before: &Value) -> String {
+/// F4 and H9: writes the safety state from before the restore into the restored
+/// `settings.json`, in one write: the kept permission settings when the owner did not confirm
+/// the backup's broader ones (S2b), and the record of changes from another computer, which a
+/// restore never rolls back. Written only when the restored settings would differ. An error
+/// stops the restore before its commit point.
+fn write_safety_state(
+    paths: &AppPaths,
+    kept: Option<&Value>,
+    before: &Value,
+) -> Result<(), String> {
     use crate::permissions::mode::carry_remote_state as carry;
-    let put = observatory_chats::SettingsStore::open(&paths.data).and_then(|store| {
-        let mut merged = store.get()?;
-        let unchanged = merged.clone();
-        carry(&mut merged, before);
-        // Written only when the restored settings would roll something back.
-        if merged == unchanged {
-            return Ok(());
+    let merge = |s: &mut observatory_chats::Settings| {
+        if let Some(kept) = kept {
+            crate::permissions::restore::put_back(s, kept);
         }
-        store.update(|s| carry(s, before)).map(|_| ())
-    });
-    match put {
-        Ok(_) => String::new(),
-        Err(e) => format!(
-            " Observatory could not keep its record of changes from another computer ({e}); check trusted projects and command approvals in Settings › Developer."
-        ),
+        carry(s, before);
+    };
+    let store = observatory_chats::SettingsStore::open(&paths.data).map_err(|e| e.to_string())?;
+    let restored = store.get().map_err(|e| e.to_string())?;
+    let mut merged = restored.clone();
+    merge(&mut merged);
+    if merged == restored {
+        return Ok(());
     }
-}
-
-/// Writes the kept permission settings into the restored `settings.json` (S2b). Returns the
-/// sentence for the notice.
-fn put_back_permissions(paths: &AppPaths, kept: &Value) -> String {
-    let put = observatory_chats::SettingsStore::open(&paths.data)
-        .and_then(|store| store.update(|s| crate::permissions::restore::put_back(s, kept)));
-    match put {
-        Ok(_) => " Your permission settings (profile, folders, asking, saved permissions, Allow an unsigned Ollama) were kept as they were, as you chose.".to_owned(),
-        Err(e) => format!(
-            " Your earlier permission settings could not be put back ({e}); check Settings › Developer."
-        ),
-    }
+    store.update(merge).map(|_| ()).map_err(|e| {
+        format!("the permission settings in use before the restore could not be kept ({e})")
+    })
 }
 
 #[cfg(test)]
