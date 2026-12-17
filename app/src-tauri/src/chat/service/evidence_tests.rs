@@ -756,3 +756,356 @@ fn package_scripts_count_as_read_only_only_when_their_body_is() {
         assert_eq!(changes(program, args), changed, "{program} {args:?}");
     }
 }
+
+// H3 follow-up review (2026-12-17): narrower reruns, filtered and ignored tests, requested checks,
+// npm hooks and summary lines.
+
+#[test]
+fn a_narrower_rerun_never_clears_a_wider_failure() {
+    let root = TempDir::in_workspace();
+    let status = |steps: &[JsonValue]| verdict(steps, &root).status;
+    for (failed, narrower, output) in [
+        (
+            &["pytest"][..],
+            &["pytest", "tests/test_a.py"][..],
+            "1 passed in 0.01s",
+        ),
+        (
+            &["node", "--test"],
+            &["node", "--test", "a.test.js"],
+            "# tests 1",
+        ),
+        (
+            &["python", "-m", "unittest"],
+            &["python", "-m", "unittest", "tests.test_a"],
+            "Ran 1 test in 0.001s\n\nOK",
+        ),
+        (
+            &["pytest", "-k", "one"],
+            &["pytest", "-k", "one", "x.py"],
+            "1 passed in 0.01s",
+        ),
+    ] {
+        let fail = run(
+            "a",
+            failed[0],
+            &failed[1..],
+            1,
+            &root.0,
+            "1 failed in 0.01s",
+        );
+        let pass = run("b", narrower[0], &narrower[1..], 0, &root.0, output);
+        assert_eq!(
+            status(&[fail.clone(), pass]),
+            TestStatus::Failed,
+            "{narrower:?}"
+        );
+        // The same check again, or a wider one, does clear it.
+        let again = run("c", failed[0], &failed[1..], 0, &root.0, output);
+        assert_ne!(status(&[fail, again]), TestStatus::Failed, "{failed:?}");
+    }
+    // More files than the failing run named is wider.
+    let fail = run(
+        "a",
+        "node",
+        &["--test", "a.test.js"],
+        1,
+        &root.0,
+        "# tests 1",
+    );
+    let more = run(
+        "b",
+        "node",
+        &["--test", "a.test.js", "b.test.js"],
+        0,
+        &root.0,
+        "# tests 2",
+    );
+    assert_eq!(status(&[fail, more]), TestStatus::Partial);
+}
+
+const CARGO_PARSER_FAIL: &str = "running 1 test\ntest parser::reads ... FAILED\n\nfailures:\n\n\
+---- parser::reads stdout ----\nassertion failed\n\nfailures:\n    parser::reads\n\n\
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 40 filtered out; finished in 0.01s";
+const CARGO_PARSER_OK: &str = "running 1 test\ntest parser::reads ... ok\n\n\
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 40 filtered out; finished in 0.01s";
+
+#[test]
+fn a_narrowed_rerun_of_the_same_check_clears_its_own_failure() {
+    let root = TempDir::in_workspace();
+    let fail = cargo("a", &["parser"], 101, &root.0, CARGO_PARSER_FAIL);
+    let pass = cargo("b", &["parser"], 0, &root.0, CARGO_PARSER_OK);
+    let found = verdict(&[edit(), fail.clone(), pass], &root);
+    assert_eq!(found.status, TestStatus::Partial);
+    assert_eq!(
+        found.note(true, false).as_deref(),
+        Some("Partially verified: the tests that ran passed, but the full suite did not run.")
+    );
+    let fail = run(
+        "c",
+        "pytest",
+        &["-k", "one"],
+        1,
+        &root.0,
+        "=== 1 failed, 5 deselected in 0.10s ===",
+    );
+    let pass = run(
+        "d",
+        "pytest",
+        &["-k", "one"],
+        0,
+        &root.0,
+        "=== 1 passed, 5 deselected in 0.05s ===",
+    );
+    assert_eq!(verdict(&[fail, pass], &root).status, TestStatus::Partial);
+    // A full run with tests filtered out is not the full suite.
+    let filtered = run(
+        "e",
+        "pytest",
+        &[],
+        0,
+        &root.0,
+        "3 passed, 2 deselected in 0.1s",
+    );
+    assert_eq!(verdict(&[filtered], &root).status, TestStatus::Partial);
+}
+
+#[test]
+fn ignored_tests_clear_a_failure_only_when_the_failing_tests_cannot_be_among_them() {
+    let root = TempDir::in_workspace();
+    let status = |steps: &[JsonValue]| verdict(steps, &root).status;
+    // This repository's own suite ignores one test.
+    let ignored_one = "test result: ok. 41 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out";
+    let pass = cargo("p", &[], 0, &root.0, ignored_one);
+    let fail = cargo(
+        "f",
+        &[],
+        101,
+        &root.0,
+        "test result: FAILED. 40 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out",
+    );
+    // The same check with the same ignored count clears it; it still is not the full suite.
+    let found = verdict(&[fail.clone(), edit(), pass.clone()], &root);
+    assert_eq!(found.status, TestStatus::Partial);
+    // More ignored than the failure showed, with nothing to tell which: still open.
+    let none_ignored = cargo("g", &[], 101, &root.0, CARGO_FAIL);
+    assert_eq!(
+        status(&[none_ignored.clone(), pass.clone()]),
+        TestStatus::Failed
+    );
+    // Unless an earlier run of the same check showed that many ignored (cargo stops at the
+    // first failing test binary, so a failure can show fewer).
+    assert_eq!(
+        status(&[pass.clone(), none_ignored.clone(), edit(), pass.clone()]),
+        TestStatus::Partial
+    );
+    // The output names the failing test as passed, or lists the ignored ones and it is not one.
+    let named_fail = "test a::fails ... FAILED\ntest result: FAILED. 1 passed; 1 failed; 0 ignored";
+    let named_fail = cargo("h", &[], 101, &root.0, named_fail);
+    let listed = "test a::fails ... ok\ntest b::slow ... ignored\n\
+                  test result: ok. 2 passed; 0 failed; 1 ignored";
+    assert_eq!(
+        status(&[named_fail.clone(), cargo("i", &[], 0, &root.0, listed)]),
+        TestStatus::Partial
+    );
+    let hidden = "test a::fails ... ignored\ntest result: ok. 1 passed; 0 failed; 1 ignored";
+    assert_eq!(
+        status(&[named_fail, cargo("j", &[], 0, &root.0, hidden)]),
+        TestStatus::Failed
+    );
+    // A build error ran no tests, so no test can have been hidden.
+    let build = cargo(
+        "k",
+        &[],
+        101,
+        &root.0,
+        "error[E0308]: mismatched types\nerror: could not compile `app`",
+    );
+    assert_eq!(status(&[build, pass.clone()]), TestStatus::Partial);
+    // Pytest's verbose and short summaries name tests too.
+    let fail = run(
+        "l",
+        "pytest",
+        &[],
+        1,
+        &root.0,
+        "FAILED tests/test_a.py::test_x - assert 1 == 2\n=== 1 failed, 2 passed in 0.1s ===",
+    );
+    let skipped_other = "tests/test_a.py::test_x PASSED [ 33%]\n\
+                         tests/test_a.py::test_y SKIPPED (slow) [ 66%]\n\
+                         tests/test_a.py::test_z PASSED [100%]\n=== 2 passed, 1 skipped in 0.1s ===";
+    let skipped_failing = "tests/test_a.py::test_x SKIPPED (slow) [ 50%]\n\
+                           tests/test_a.py::test_z PASSED [100%]\n=== 1 passed, 1 skipped in 0.1s ===";
+    assert_eq!(
+        status(&[
+            fail.clone(),
+            run("m", "pytest", &["-v"], 0, &root.0, skipped_other)
+        ]),
+        TestStatus::Partial
+    );
+    assert_eq!(
+        status(&[
+            fail,
+            run("n", "pytest", &["-v"], 0, &root.0, skipped_failing)
+        ]),
+        TestStatus::Failed
+    );
+    // Cut output never clears, even with matching counts.
+    let cut = JsonValue::from(json!({"id": "o", "command": {
+        "program": "cargo", "args": ["test"], "cwd": root.0, "launched": true,
+        "status": "exited", "exitCode": 0, "stdout": ignored_one, "truncated": true}}));
+    assert_eq!(status(&[fail_with(&root), cut]), TestStatus::Failed);
+}
+
+fn fail_with(root: &TempDir) -> JsonValue {
+    cargo(
+        "f",
+        &[],
+        101,
+        &root.0,
+        "test result: FAILED. 40 passed; 1 failed; 1 ignored",
+    )
+}
+
+#[test]
+fn a_requested_check_is_met_by_a_pass_of_it_or_a_wider_one_in_any_folder() {
+    let root = TempDir::in_workspace();
+    let a = root.0.join("a");
+    let b = root.0.join("b");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let changed: BTreeSet<String> = [a.to_str().unwrap().to_owned()].into_iter().collect();
+    let file = [json!({"program": "pytest", "args": ["tests/test_x.py"]})];
+    let narrow = run(
+        "x",
+        "pytest",
+        &["tests/test_x.py"],
+        0,
+        &a,
+        "1 passed in 0.01s",
+    );
+    let full = run("y", "pytest", &[], 0, &a, "3 passed in 0.02s");
+    let found = Evidence::new(std::slice::from_ref(&narrow)).verdict(&changed, &file);
+    assert!(found.missing.is_empty());
+    assert_eq!(found.status, TestStatus::Partial);
+    assert_eq!(
+        Evidence::new(&[narrow.clone(), full.clone()])
+            .verdict(&changed, &file)
+            .status,
+        TestStatus::Verified
+    );
+    // Another file, or a pass before the last change, is not it.
+    let other = run(
+        "z",
+        "pytest",
+        &["tests/test_y.py"],
+        0,
+        &a,
+        "1 passed in 0.01s",
+    );
+    for steps in [
+        vec![other, full.clone()],
+        vec![narrow, edit(), full.clone()],
+    ] {
+        let found = Evidence::new(&steps).verdict(&changed, &file);
+        assert_eq!(found.missing, ["pytest tests/test_x.py"], "{steps:?}");
+    }
+    // A requested `cargo test` that passed in a folder that was not changed.
+    let cargo_asked = [json!({"program": "cargo", "args": ["test"]})];
+    let steps = [cargo("c", &[], 0, &b, CARGO_OK), full.clone()];
+    assert_eq!(
+        Evidence::new(&steps).verdict(&changed, &cargo_asked).status,
+        TestStatus::Verified
+    );
+    // A pass that ignored tests meets it only partly.
+    let ignored = cargo(
+        "d",
+        &[],
+        0,
+        &b,
+        "test result: ok. 2 passed; 0 failed; 1 ignored",
+    );
+    let found = Evidence::new(&[ignored, full]).verdict(&changed, &cargo_asked);
+    assert_eq!(found.status, TestStatus::Partial);
+    assert!(found.missing.is_empty());
+}
+
+#[test]
+fn npm_pre_and_post_hooks_count_as_part_of_the_script() {
+    let root = TempDir::in_workspace();
+    let pass = cargo("a", &[], 0, &root.0, CARGO_OK);
+    std::fs::write(
+        root.0.join("package.json"),
+        r#"{"scripts": {
+            "lint": "eslint .", "prelint": "prettier --write .",
+            "check": "tsc --noEmit", "postcheck": "node gen.mjs",
+            "typecheck": "tsc --noEmit", "pretypecheck": "eslint .",
+            "precheckless": "node gen.mjs"
+        }}"#,
+    )
+    .unwrap();
+    for (args, changed) in [
+        (&["run", "lint"][..], true),
+        (&["run", "check"], true),
+        (&["run", "typecheck"], false),
+    ] {
+        let steps = [pass.clone(), command("npm", args, &root.0)];
+        let status = verdict(&steps, &root).status;
+        assert_eq!(status != TestStatus::Verified, changed, "{args:?}");
+    }
+}
+
+#[test]
+fn counts_come_from_runner_summary_lines_only() {
+    let root = TempDir::in_workspace();
+    let status = |output: &str| {
+        let steps = [edit(), run("a", "npm", &["test"], 0, &root.0, output)];
+        verdict(&steps, &root).status
+    };
+    for (output, expected) in [
+        // Jasmine.
+        ("3 specs, 0 failures", TestStatus::Verified),
+        (
+            "Finished in 0.01 seconds\n3 specs, 0 failures, 1 pending spec",
+            TestStatus::Partial,
+        ),
+        (
+            "2 specs, 0 failures, 2 pending specs",
+            TestStatus::NotVerified,
+        ),
+        // AVA.
+        ("  3 tests passed", TestStatus::Verified),
+        ("  2 tests passed\n  1 test skipped", TestStatus::Partial),
+        // Vitest, jest and mocha.
+        (
+            " Test Files  1 passed (1)\n      Tests  3 passed | 1 skipped (4)",
+            TestStatus::Partial,
+        ),
+        (
+            "Tests:       1 skipped, 3 passed, 4 total",
+            TestStatus::Partial,
+        ),
+        ("  3 passing (12ms)\n  1 pending", TestStatus::Partial),
+        // Coloured pytest output.
+        (
+            "\u{1b}[32m===== \u{1b}[32m\u{1b}[1m3 passed\u{1b}[0m\u{1b}[32m in 0.12s\u{1b}[0m\u{1b}[32m =====\u{1b}[0m",
+            TestStatus::Verified,
+        ),
+        // Log lines that only look like counts.
+        ("2 passed validation", TestStatus::NotVerified),
+        (
+            "Checked config: 2 passed validation, 0 failed lookups",
+            TestStatus::NotVerified,
+        ),
+        ("Server says 3 passed checks", TestStatus::NotVerified),
+    ] {
+        assert_eq!(status(output), expected, "{output:?}");
+    }
+    // Coloured cargo output keeps its counts and names.
+    let coloured = "test a::b ... \u{1b}[32mok\u{1b}[0m\n\
+                    test result: \u{1b}[32mok\u{1b}[0m. 3 passed; 0 failed; 0 ignored";
+    assert_eq!(
+        verdict(&[edit(), cargo("b", &[], 0, &root.0, coloured)], &root).status,
+        TestStatus::Verified
+    );
+}

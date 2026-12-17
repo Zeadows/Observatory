@@ -134,6 +134,24 @@ test('older replies: a pass in another folder or of the project script does not 
   assert.equal(older([inFolder('a', 'node', ['run-tests.mjs'], 1, 'C:/a'), inFolder('b', 'node', ['run-tests.mjs'], 0, 'C:/a')]), '');
 });
 
+test('older replies: folders compare as the host compares them', () => {
+  const older = (lookups) => unverifiedText({ agent: { testStatus: 'verified' }, lookups });
+  // Windows paths without case, either separator, with or without a trailing slash.
+  assert.equal(older([inFolder('a', 'cargo', ['test'], 101, 'C:\\Work\\App'), inFolder('b', 'cargo', ['test'], 0, 'c:/work/app/')]), '');
+  // Linux paths keep their case.
+  assert.equal(older([inFolder('a', 'cargo', ['test'], 101, '/work/App'), inFolder('b', 'cargo', ['test'], 0, '/work/app')]),
+    'Not verified: cargo test failed');
+  // `cargo test --workspace` above a member covers it; a plain or filtered run there does not.
+  const member = inFolder('a', 'cargo', ['test'], 101, 'C:\\work\\crates\\api');
+  assert.equal(older([member, inFolder('b', 'cargo', ['test', '--workspace'], 0, 'C:/Work')]), '');
+  assert.equal(older([member, inFolder('b', 'cargo', ['test'], 0, 'C:/work')]), 'Not verified: cargo test failed');
+  assert.equal(older([member, inFolder('b', 'cargo', ['test', '--workspace', 'parser'], 0, 'C:/work')]), 'Not verified: cargo test failed');
+  assert.equal(older([member, inFolder('b', 'cargo', ['test', '--workspace'], 0, 'C:/work/crates/ap')]), 'Not verified: cargo test failed');
+  // Another runner's workspace-wide pass is not cargo's.
+  assert.equal(older([inFolder('a', 'pytest', [], 1, 'C:/work/py'), inFolder('b', 'cargo', ['test', '--workspace'], 0, 'C:/work')]),
+    'Not verified: pytest failed');
+});
+
 test('a reply with a warning never also reads Verified', () => {
   const clippy = [inFolder('c', 'cargo', ['clippy'], 1, 'C:/a')];
   const evidence = { ids: [], open: [], allFolders: true };

@@ -14,6 +14,16 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   scripts count as possibly changing files unless the script in package.json is a known
   read-only command. A reply no longer shows a warning next to "Verified": it has one final
   label, and older saved replies match passes by runner and folder.
+- Follow-up to the test status fix. A rerun that names a few files (`pytest tests/test_a.py`)
+  no longer clears a failure of the whole suite (`pytest`); only the same or a wider run does.
+  A narrowed rerun of the same check (`cargo test parser`, `pytest -k one`) now clears its own
+  failure, and a rerun with ignored tests clears one when the failing tests cannot be among
+  them. A test command you ask for counts as done when that same command, or a wider one,
+  passes. `npm run lint` counts as possibly changing files when its `prelint` or `postlint`
+  hook might. Test counts are read only from the runner's summary lines (now also Jasmine and
+  AVA, and with colour codes), so a log line like "2 passed validation" no longer counts.
+  Older saved replies compare folders the way Windows does and accept `cargo test --workspace`
+  above a member folder.
 - Monitor: Fit now zooms in on steady lines too, so memory and VRAM show their small changes
   instead of looking the same. The status reads "Live" while readings arrive (the exact age is
   in its tooltip) instead of flicking between 0 and 1 s; it still says when readings go stale.

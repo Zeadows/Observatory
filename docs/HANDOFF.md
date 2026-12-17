@@ -77,6 +77,16 @@ with none). Package scripts are read-only only when their package.json body is a
 read-only command. The host still schedules only the first requested command; `turn.rs`
 change is two lines. JS: `verifyfmt.js` `finalStatus` gives the one label `view.js` shows, and
 older evidence (no `allFolders`) matches by runner and folder.
+Follow-up after review (same branch): `Coverage::names_more_files` needs the failed run to name
+files itself (`names_files`); `Run` keeps `cut`, `filtered` and `ignored` (summary count, None
+when unknown) apart, and `skips_allowed` decides when a pass with ignored tests clears a failure
+(count no higher than the failure's or an earlier same-check run's, a cargo build error, or test
+names from `Summary::name`). `satisfied` accepts the requested check or a wider one in any
+folder after the last change (in the request's `cwd` when it has one); a pass with skips meets
+it only partly. npm `pre`/`post` hooks are read with the script. `count_line` reads only whole
+summary lines, after `strip_ansi`. Open limit: a full run with ignored tests is still Partial,
+never Verified, so this repo's own `cargo test` (one ignored test) ends Partial. JS:
+`folderKey` and `wholeWorkspace` in `verifyfmt.js` (no Cargo.toml check there, unlike Rust).
 
 **Usage truth and data inventory (2026-12-17, branch `t3/usage-truth-data-inventory`, not merged).**
 Steps 7–8 of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md` (M1–M3):

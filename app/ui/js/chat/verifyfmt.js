@@ -60,22 +60,46 @@ function testRunner(command) {
   return p === 'go' && args[0] === 'test' ? 'go' : '';
 }
 
-const folder = (command) => String(command?.cwd ?? '').replace(/[\\/]+$/, '');
+/**
+ * A folder for comparing: `/` separators, no trailing slash, and without case for Windows
+ * paths (a drive letter, a UNC share or any backslash), as the host compares them.
+ */
+export function folderKey(cwd) {
+  const text = String(cwd ?? '');
+  const windows = /^[a-z]:/i.test(text) || text.includes('\\');
+  const key = text.replace(/[\\/]+/g, '/').replace(/(.)\/$/, '$1');
+  return windows ? key.toLowerCase() : key;
+}
+
+/** `cargo test --workspace` (or `--all`) with no filter: it also tests member folders below. */
+function wholeWorkspace(command) {
+  const { args } = words(command);
+  const end = args.indexOf('--');
+  const cargoArgs = args.slice(1, end < 0 ? args.length : end);
+  return testRunner(command) === 'cargo'
+    && cargoArgs.some((a) => a === '--workspace' || a === '--all')
+    && cargoArgs.every((a) => a.startsWith('-'));
+}
 
 /**
  * For replies saved before the host's evidence covered every folder: a test run counts as
- * superseded only if a later run of the same runner passed in the same folder, so another
- * runner's or another folder's failure stays shown.
+ * superseded only if a later run of the same runner passed in the same folder, or a later
+ * `cargo test --workspace` passed in a folder above it, so another runner's or another
+ * folder's failure stays shown.
  */
 function laterPasses(lookups) {
-  const lastPass = new Map(); // runner and folder → index of its latest passing run
+  const passes = []; // runner, folder and index of each passing test run
   lookups.forEach((step, index) => {
     const runner = step?.command ? testRunner(step.command) : '';
-    if (runner && !outcome(step)) lastPass.set(`${runner}\n${folder(step.command)}`, index);
+    if (runner && !outcome(step)) {
+      passes.push({ runner, folder: folderKey(step.command.cwd), workspace: wholeWorkspace(step.command), index });
+    }
   });
   return (command, index) => {
     const runner = testRunner(command);
-    return Boolean(runner) && (lastPass.get(`${runner}\n${folder(command)}`) ?? -1) > index;
+    const here = folderKey(command.cwd);
+    const below = (p) => p.workspace && here.startsWith(p.folder.endsWith('/') ? p.folder : `${p.folder}/`);
+    return Boolean(runner) && passes.some((p) => p.index > index && p.runner === runner && (p.folder === here || below(p)));
   };
 }
 
@@ -123,7 +147,7 @@ export function unverifiedText(msg) {
     const command = step?.command;
     if (!command || !(scheduled.has(step.id) || isCheckCommand(command))) return;
     if (settled(step, index)) return;
-    const cwd = String(command.cwd ?? '');
+    const cwd = folderKey(command.cwd);
     const state = outcome(step);
     const { program, args } = words(command);
     // A later passing test, build or lint also compiled what `cargo check` checks.
