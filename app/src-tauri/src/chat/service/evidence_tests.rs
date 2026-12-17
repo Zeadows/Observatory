@@ -2316,3 +2316,81 @@ fn package_test_hooks_that_may_change_files_count_as_changes() {
         assert_eq!(evidence.passes(&requested), 1, "{scripts}");
     }
 }
+
+/// Final review F2, any runner: matching skip counts clear an earlier failure only when every
+/// skipped test is named, because the skipped one could be the test that failed.
+#[test]
+fn a_rerun_with_unnamed_skips_does_not_confirm_a_failure_fixed() {
+    let root = TempDir::in_workspace();
+    let fail = run(
+        "a",
+        "pytest",
+        &[],
+        1,
+        &root.0,
+        "FAILED t.py::test_a\n=== 1 failed, 1 passed, 1 skipped in 0.1s ===",
+    );
+    let pass = run(
+        "b",
+        "pytest",
+        &[],
+        0,
+        &root.0,
+        "=== 2 passed, 1 skipped in 0.1s ===",
+    );
+    let v = verdict(&[fail.clone(), edit(), pass], &root);
+    assert_eq!(v.status, TestStatus::Partial);
+    assert!(
+        v.note(true, false)
+            .unwrap()
+            .contains("didn't name its skipped tests"),
+        "{:?}",
+        v.note(true, false)
+    );
+    // With nothing skipped the rerun ran every test, so it clears the failure.
+    let clean = run("c", "pytest", &[], 0, &root.0, "=== 3 passed in 0.1s ===");
+    assert_eq!(
+        verdict(&[fail, edit(), clean], &root).status,
+        TestStatus::Verified
+    );
+}
+
+/// Final review F1: a test file that failed to load is a failure even when every test that
+/// ran passed and the script swallowed the exit code (`jest || true`).
+#[test]
+fn a_failed_test_file_is_a_failure_even_with_exit_code_zero() {
+    let root = TempDir::in_workspace();
+    for (program, args, out) in [
+        (
+            "npm",
+            &["test"][..],
+            "Test Suites: 1 failed, 1 passed, 2 total\nTests:       4 passed, 4 total",
+        ),
+        (
+            "npm",
+            &["test"][..],
+            " Test Files  1 failed | 1 passed (2)\n      Tests  4 passed (4)",
+        ),
+        (
+            "npm",
+            &["test"][..],
+            " Test Files  1 passed (1)\n      Tests  4 passed (4)\n     Errors  1 error",
+        ),
+    ] {
+        let step = run("a", program, args, 0, &root.0, out);
+        assert_ne!(
+            verdict(&[edit(), step], &root).status,
+            TestStatus::Verified,
+            "{out}"
+        );
+    }
+    let ok = run(
+        "b",
+        "npm",
+        &["test"],
+        0,
+        &root.0,
+        "Test Suites: 2 passed, 2 total\nTests:       4 passed, 4 total",
+    );
+    assert_eq!(verdict(&[edit(), ok], &root).status, TestStatus::Verified);
+}

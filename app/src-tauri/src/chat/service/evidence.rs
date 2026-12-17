@@ -20,8 +20,8 @@
 //! pytest skip and xfail, node and jest skip and todo, Go SKIP) do not stop a full run from
 //! verifying, unless more were skipped than in an earlier full pass of the same check (cosmetic
 //! options such as `-q` or `--offline` do not make another check). Plain `go test` lists no
-//! tests, only packages, so it verifies only partly; `cargo test -q` names neither tests nor
-//! binaries, so a failure it clears is only partly verified. A run in a parent folder clears a
+//! tests, only packages, so it verifies only partly; a rerun that skipped tests without naming
+//! them (`cargo test -q`, pytest without -v, node --test) clears a failure only partly. A run in a parent folder clears a
 //! failure only when it provably tested that folder too (`cargo test --workspace` at the root of
 //! a workspace whose `members` list that package). Every test command the user asked for needs
 //! its latest run since the last change, of that check or a wider one, to pass, in a changed
@@ -421,6 +421,9 @@ enum Doubt {
     /// Cargo's output did not name its tests or test binaries (`cargo test -q`), so the rerun's
     /// ignored tests and binaries could only be matched by count and position.
     CargoNames,
+    /// The runner didn't name its skipped tests (pytest without -v, node --test), so a skipped
+    /// test could be the one that failed.
+    SkipNames,
 }
 
 /// Whether a later run clears a failure.
@@ -548,10 +551,12 @@ impl Run {
             }))
             .find(|run| bound(run));
         let by_count = baseline.map(|base| {
-            if same_names(base) == Some(true) || self.suite != Suite::Cargo {
+            if same_names(base) == Some(true) {
                 Clearance::Yes
-            } else {
+            } else if self.suite == Suite::Cargo {
                 Clearance::Unsure(Doubt::CargoNames)
+            } else {
+                Clearance::Unsure(Doubt::SkipNames)
             }
         });
         match (by_count, self.same_binaries(failure)) {
@@ -892,6 +897,12 @@ impl Verdict {
             TestStatus::Partial if self.doubt == Some(Doubt::CargoNames) => {
                 "Partially verified: cargo test didn't name its tests, so the earlier failure \
                  isn't confirmed fixed; run cargo test without -q to confirm."
+                    .into()
+            }
+            TestStatus::Partial if self.doubt == Some(Doubt::SkipNames) => {
+                "Partially verified: the test run didn't name its skipped tests, so the earlier \
+                 failure isn't confirmed fixed; run the tests with names shown (for example \
+                 pytest -v) to confirm."
                     .into()
             }
             TestStatus::Partial if self.more_skipped > 0 => {
@@ -1817,6 +1828,22 @@ impl Summary {
 
     /// pytest, jest, vitest, mocha, bun, AVA and Jasmine count lines (`count_line`).
     fn counts(&mut self, trimmed: &str) {
+        // jest `Test Suites: 1 failed, 1 passed, 2 total`, vitest `Test Files  1 failed | 1
+        // passed (2)` and `Errors  1 error`: a test file that failed to run is a failure even
+        // when every test that did run passed (and the script swallowed the exit code).
+        for prefix in ["Test Suites:", "Test Files ", "Errors "] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                if let Some(counts) = count_line(rest.trim_start()) {
+                    self.recognised = true;
+                    for (count, kind) in counts {
+                        if kind == Count::Failed {
+                            self.failed += count;
+                        }
+                    }
+                }
+                return;
+            }
+        }
         if let Some(counts) = count_line(trimmed) {
             self.recognised = true;
             for (count, kind) in counts {

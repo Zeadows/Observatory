@@ -92,7 +92,10 @@ link-safety tests have not run on Linux.
   todo, Go SKIP, unittest expected failures) end "Verified (N ignored)" when other tests passed.
   It is "Partially verified" when more tests were skipped than in an earlier full run of the
   same check, after a plain `go test ./...` (it lists packages, not tests; `go test -v ./...`
-  can verify), and when `cargo test -q` clears a failure (it doesn't name its tests).
+  can verify), and when a rerun with skipped tests clears a failure but doesn't name the skipped
+  ones (`cargo test -q`, pytest without `-v`, `node --test`), since a skipped test could be the
+  one that failed. A Jest or Vitest test file that failed to run counts as a failure even when
+  the script hides the exit code.
 - Read-only checks (`cargo fmt --check`, `cargo clippy`, `tsc --noEmit`, `git status`, package
   scripts that are a known read-only command with no hooks that might write) keep a pass current.
 - Counts are read only from summary lines (also Jasmine and AVA, with colour codes). Verified
