@@ -41,6 +41,7 @@ import { startEmptyState } from '../chat/emptystate.js';
 import { startTurns } from '../chat/turns.js';
 import { startCompaction } from '../chat/compact.js';
 import { startComposer } from '../chat/composer.js';
+import { startHistoryNote } from '../chat/historynote.js';
 import { startReplyActions } from '../chat/replyactions.js';
 import { startAskBar } from '../chat/askbar.js';
 import { chatCommands } from '../chat/commands.js';
@@ -94,6 +95,7 @@ export function startChat(tauri, settings) {
     renameBtn: $('#chat-rename'),
     modelEl: $('#chat-model'),
     destinationNoteEl: $('#chat-destination-note'),
+    historyNoteEl: $('#chat-history-note'),
     bannerEl: $('#chat-banner'),
     scrollEl: $('#chat-scroll'),
     jumpEl: $('#chat-jump'),
@@ -392,6 +394,22 @@ export function startChat(tauri, settings) {
       failed?.(errorText(err));
       toast(errorText(err), { kind: 'error' });
     }
+  });
+
+  // The saved history choice for another computer, with "Ask next time" (chat/historynote.js).
+  ctx.historyNote = startHistoryNote({
+    api,
+    el: dom.historyNoteEl,
+    textEl: dom.historyNoteEl.querySelector('.history-note-text'),
+    button: dom.historyNoteEl.querySelector('button'),
+    chat: () => state.current?.chat.id ?? null,
+    model: () => state.selectedModel,
+    version: () => {
+      const view = state.current;
+      const messages = view?.chat.messages ?? [];
+      return `${messages.length}|${messages.at(-1)?.id ?? ''}|${Boolean(view && (turns.has(view) || waiting.has(view)))}`;
+    },
+    afterForget: () => inputEl.focus(),
   });
 
   Object.assign(ctx, startComposer(ctx));

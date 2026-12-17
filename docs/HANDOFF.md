@@ -40,14 +40,20 @@ IDs (F1…F22) used below.
   - Merged: F1, F2 (Verified needs reported passes in the runner's own format; a known
     failure stays open through filtered reruns, unnamed skips for any runner, refused runs and
     removed folders; a failed Jest/Vitest test file is a failure even with exit code 0).
-  - A per-chat "Ask next time" control for the history choice comes next.
+  - Merged: a per-chat "Ask next time" line above
+    the message box (`chat/historynote.js`, `#chat-history-note`) shows the history choice saved
+    for the connection in use now and deletes it for that chat and connection only.
+    `chat_history_choice` got two values: `saved` (reads it, changes nothing) and `forget`
+    (deletes the entry and its undo backup; refused if the connection changed). Tested in
+    `switch_tests.rs` and `app/ui/tests/historynote.test.js`; not seen in the real window. A reply already running keeps the
+    choice it started with.
 - Done for the release: VISION is local and open source only (no cloud providers); review
   screenshots (`docs/review/**/*-shots/`) are ignored and stay on this PC; the calibration note
   was checked (no hardware or personal paths); a failed Linux signing puts the earlier
   signature back (`scripts/publish-release.ps1`, tested in `scripts/test-publish-release.ps1`).
-- Still to do: the per-chat control, release notes `docs/releases/v0.6.0.md`,
+- Still to do: release notes `docs/releases/v0.6.0.md`,
   the full candidate gate, the installer and checksums (`docs/RELEASING.md` §4–7), then check
-  the recipient labels, the re-approval card, the mixed test warning, the multi-folder Undo
+  the recipient labels, the "Ask next time" line, the re-approval card, the mixed test warning, the multi-folder Undo
   dialog and the history dialog's summary wording in the real window at narrow width and large
   type.
 - Small follow-ups from the reviews (not blocking): Side Chat can leave out more than it needs

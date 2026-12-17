@@ -37,6 +37,13 @@ link-safety tests have not run on Linux.
   that computer's own messages, I'm asked the same question, and a choice made before the
   summary was saved doesn't cover it. If I cancel a later question in the same attempt (the
   files question, say) and nothing is sent, the history choice I just made is put back.
+- **"Ask next time" for one chat.** While a model on another computer is picked, a short line
+  above the message box says what the open chat has saved for it ("Earlier messages go to
+  192.168.1.20:11434: you chose to include them (up to 14:02).", or that I started fresh) with
+  an "Ask next time" button. It deletes that chat's choice for that connection only, so the
+  next message there asks again and nothing is sent until I answer; other chats and other
+  computers keep theirs. Before, the only way back was turning the connection off and on,
+  which forgot the choice for every chat.
 - **Files are named before they are resent.** Sending a question's files to a computer they
   weren't for asks first and names them (Edit can leave them out). Once I choose to send them
   there, Retry and Regenerate there don't ask again. A file name with a comma no longer shows

@@ -1707,3 +1707,127 @@ fn cancelling_the_files_question_puts_the_history_choice_back() {
         "Start fresh came back: {text}"
     );
 }
+
+/// Answers the history question with `choice` and sends again, so the chat has a choice saved
+/// for the computer behind `model`.
+fn choose_and_send(svc: &Arc<ChatService>, id: &str, model: &str, choice: &str) {
+    let error = send(svc, Some(id), "Hello", model).unwrap_err();
+    svc.choose_history(id, model, choice, &through(&error))
+        .unwrap();
+    send(svc, Some(id), "Hello", model).unwrap();
+}
+
+/// "Ask next time": `forget` deletes only this chat's choice for the connection in use now.
+/// Other chats and the choice for another computer stay, an undo can't bring it back, and the
+/// next request there asks again and sends nothing until answered.
+#[test]
+fn ask_next_time_forgets_only_this_chats_choice_for_this_connection() {
+    let local = server(SECRET);
+    let first = server("first answer");
+    let second = server("second answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (a, _) = send(&svc, None, "Read my secret file", "qwen3:8b").unwrap();
+    let (b, _) = send(&svc, None, "Read my secret file too", "qwen3:8b").unwrap();
+    let (first_origin, model) = use_remote(&svc, &first);
+    choose_and_send(&svc, &a, &model, "include");
+    let (second_origin, model) = use_remote(&svc, &second);
+    choose_and_send(&svc, &a, &model, "fresh");
+    choose_and_send(&svc, &b, &model, "include");
+    let shown = address(&svc, &model);
+
+    // What the control shows for chat A on the second computer.
+    let saved = svc
+        .choose_history_for(&a, &model, "saved", "", None)
+        .unwrap();
+    assert_eq!(saved["saved"]["choice"], "fresh");
+    assert_eq!(saved["saved"]["origin"], second_origin.as_str());
+    assert_eq!(saved["saved"]["address"].as_str(), shown.as_deref());
+    assert!(saved["saved"]["throughAt"].is_string(), "{saved}");
+    assert!(saved["saved"]["at"].is_string(), "{saved}");
+    let through_a = saved["saved"]["through"].as_str().unwrap().to_owned();
+
+    // A connection that changed since the control was drawn: nothing is removed.
+    let stale = svc.choose_history_for(&a, &model, "forget", "", Some("00000000000000aa"));
+    assert!(stale.unwrap_err().contains("changed"), "a stale connection");
+    assert!(
+        !svc.choose_history_for(&a, &model, "saved", "", None)
+            .unwrap()["saved"]
+            .is_null()
+    );
+
+    let forgot = svc
+        .choose_history_for(&a, &model, "forget", "", shown.as_deref())
+        .unwrap();
+    assert_eq!(forgot["forgotten"], true);
+    assert_eq!(forgot["origin"], second_origin.as_str());
+    assert!(
+        svc.choose_history_for(&a, &model, "saved", "", None)
+            .unwrap()["saved"]
+            .is_null()
+    );
+    // Twice: nothing left to forget, and no error.
+    let again = svc
+        .choose_history_for(&a, &model, "forget", "", shown.as_deref())
+        .unwrap();
+    assert_eq!(again["forgotten"], false);
+    // The undo backup went with it: undo puts nothing back.
+    let undone = svc
+        .choose_history_for(&a, &model, "undo", &through_a, shown.as_deref())
+        .unwrap();
+    assert_eq!(undone["undone"], false);
+    assert!(
+        svc.choose_history_for(&a, &model, "saved", "", None)
+            .unwrap()["saved"]
+            .is_null()
+    );
+
+    // Chat B and chat A's choice for the first computer are untouched.
+    assert_eq!(
+        svc.choose_history_for(&b, &model, "saved", "", None)
+            .unwrap()["saved"]["choice"],
+        "include"
+    );
+    let stored = svc.store.get(&a).unwrap().unwrap();
+    let all = stored.get(switch::KEY).unwrap().to_serde_json();
+    assert_eq!(all[first_origin.as_str()]["choice"], "include", "{all}");
+    assert!(all.get(second_origin.as_str()).is_none(), "{all}");
+
+    // The next request from chat A asks again, and nothing reaches the second computer.
+    let before = chats(&second).len();
+    let error = send(&svc, Some(&a), "Hello again", &model).unwrap_err();
+    assert!(error.contains("historyChoice"), "{error}");
+    assert_eq!(chats(&second).len(), before, "nothing was sent");
+    // Chat B still sends without asking.
+    send(&svc, Some(&b), "Hello again", &model).unwrap();
+    assert_eq!(chats(&second).len(), before + 1);
+}
+
+/// `saved` shows nothing for a model on this PC or a chat with no choice, and `forget` is
+/// refused for a model on this PC.
+#[test]
+fn saved_and_forget_with_nothing_saved() {
+    let local = server(SECRET);
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (id, _) = send(&svc, None, "Hello", "qwen3:8b").unwrap();
+    let saved = svc
+        .choose_history_for(&id, "qwen3:8b", "saved", "", None)
+        .unwrap();
+    assert!(saved["saved"].is_null());
+    assert!(
+        svc.choose_history_for(&id, "qwen3:8b", "forget", "", None)
+            .is_err()
+    );
+    let (_, model) = use_remote(&svc, &remote);
+    assert!(
+        svc.choose_history_for(&id, &model, "saved", "", None)
+            .unwrap()["saved"]
+            .is_null()
+    );
+    let forgot = svc
+        .choose_history_for(&id, &model, "forget", "", address(&svc, &model).as_deref())
+        .unwrap();
+    assert_eq!(forgot["forgotten"], false);
+}

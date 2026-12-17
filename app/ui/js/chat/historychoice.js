@@ -5,6 +5,17 @@
 import { historyDialog } from './dialog.js';
 import { errorText } from './chatfmt.js';
 
+// The saved-choice line above the message box (historynote.js) redraws when a choice changes.
+const listeners = new Set();
+/** Calls `fn` whenever a choice is saved, put back or forgotten here. Returns the unsubscribe. */
+export function onHistoryChange(fn) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+export function historyChanged() {
+  for (const fn of listeners) fn();
+}
+
 /**
  * Asks about `ask` (from historyChoiceAsk, or `{ through, origin, host, address }`) for the chat
  * `chatId` and the computer behind `model`, and saves the answer. Resolves 'saved', null when
@@ -16,6 +27,7 @@ export async function chooseHistory(api, { chatId, model }, ask) {
   if (!choice) return null;
   try {
     await api.historyChoice(chatId, model, choice, ask.through, ask.address ?? null);
+    historyChanged();
     return 'saved';
   } catch (err) {
     return `Your choice was not saved, so nothing was sent. ${errorText(err)}`;
@@ -30,6 +42,7 @@ export async function chooseHistory(api, { chatId, model }, ask) {
 export async function undoHistory(api, { chatId, model }, ask) {
   try {
     const r = await api.historyChoice(chatId, model, 'undo', ask.through, ask.address ?? null);
+    historyChanged();
     // Rust says whether it put the earlier choice back (not for another connection, or twice).
     return r?.undone === false ? 'Your history choice is still saved.' : 'Your history choice was not kept.';
   } catch (err) {

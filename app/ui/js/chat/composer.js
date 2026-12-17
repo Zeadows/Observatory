@@ -40,6 +40,7 @@ export function startComposer(ctx) {
 
   function renderComposer() {
     ctx.scheduleEstimate?.(); // S5: the meter follows the draft and its files (debounced)
+    ctx.historyNote?.sync(); // the saved history choice follows the chat, model and replies
     const ctl = state.current && turns.get(state.current);
     const wait = state.current && waiting.get(state.current);
     const stopMode = Boolean(ctl || wait);

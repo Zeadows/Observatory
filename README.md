@@ -103,9 +103,11 @@ folders (a dependency or another program, say) isn't detected.
 messages is kept per chat and per connection. A summary you save counts as this PC's text, so
 it is asked about too before it goes to another computer, even in a chat that only used that
 computer. If you cancel a later question in the same attempt and nothing is sent, the choice
-you just made is put back. There is no control to review or change it yet.
-Turning that computer's connection off and on again in Settings › Model forgets the choice for
-every chat, along with its workspace access, so the next message asks again.
+you just made is put back. While a model on that computer is picked, a line above the message
+box says what the open chat has saved for it, and **Ask next time** forgets it for that chat
+and connection only, so the next message there asks again. Turning that computer's connection
+off and on again in Settings › Model forgets the choice for every chat, along with its
+workspace access.
 
 **What Undo can't do.** Undo restores files that the model changed with its file tools. It can't
 reverse what a program did: a build, a test, an install, files a command wrote or anything sent
