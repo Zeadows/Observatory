@@ -562,6 +562,17 @@ impl ChatService {
                     || (setup.edits && access.includes(Capability::Write, f))
                     || (setup.commands && access.includes(Capability::Execute, f))
             });
+            let offered = [
+                (setup.reads, Capability::Read),
+                (setup.edits, Capability::Write),
+                (setup.commands, Capability::Execute),
+            ];
+            setup.remote_grants = Vec::new();
+            for (_, cap) in offered.into_iter().filter(|(on, _)| *on) {
+                for folder in setup.folders.iter().filter(|f| access.includes(cap, f)) {
+                    setup.remote_grants.push((cap, folder.clone()));
+                }
+            }
         }
         setup
     }
@@ -1465,3 +1476,6 @@ mod s6a_tests;
 
 #[cfg(test)]
 mod switch_tests;
+
+#[cfg(test)]
+mod remote_scope_tests;

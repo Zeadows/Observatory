@@ -506,7 +506,17 @@ impl ChatService {
             return true;
         }
         let state = self.turn_policy(&run.chat_id, setup, Some(&settings));
-        setup.folders.len() == state.workspace.len()
+        // F3: every folder and capability this reply started with must still be granted, so a
+        // folder removed meanwhile (even if added back) ends it while other folders remain.
+        let still_granted = setup.remote_grants.iter().all(|(cap, folder)| {
+            state.workspace.contains(folder)
+                && state
+                    .remote
+                    .as_ref()
+                    .is_some_and(|access| access.includes(*cap, folder))
+        });
+        still_granted
+            && setup.folders.len() == state.workspace.len()
             && (!setup.reads || state.profile().grants_capability(Capability::Read))
             && (!setup.edits
                 || state.profile().grants_capability(Capability::Write)

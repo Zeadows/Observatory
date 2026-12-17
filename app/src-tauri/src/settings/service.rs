@@ -100,6 +100,9 @@ pub struct Setup {
     pub edits: bool,
     pub reads: bool,
     pub commands: bool,
+    /// F3: for a reply on another computer, each folder and capability it was granted when it
+    /// started. Every pair must still be granted before each request is sent.
+    pub remote_grants: Vec<(crate::permissions::model::Capability, String)>,
     /// Lookups per reply (Developer mode): H1, the model's tool profile's budget, never above
     /// Settings › Developer's "Lookups per reply".
     pub max_lookups: u64,
@@ -187,6 +190,7 @@ pub fn resolve_setup(settings: &Settings, details: ModelDetails) -> Setup {
         reads: true,
         commands: crate::permissions::mode::Mode::default_for(settings)
             == crate::permissions::mode::Mode::Plan,
+        remote_grants: Vec::new(),
         max_lookups: tools.budget,
         tools,
         settings: settings.clone(),
