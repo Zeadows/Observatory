@@ -37,6 +37,38 @@ pub const GRANTS_KEY: &str = "approvalGenerations";
 pub const REMOTE_STEP_RUNNING: &str =
     "A change or command from another computer is still running. Try again when it has finished.";
 
+/// F5: held while a change or command from another computer is recorded as starting or
+/// finishing (the change count rises), and while a program approved here is checked and
+/// started. A launch therefore either sees the change and refuses, or starts before it.
+/// Never taken while the settings lock is held.
+static LAUNCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn launch_lock() -> std::sync::MutexGuard<'static, ()> {
+    LAUNCH_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// F5: whether a program approved under change count `approved` may start now: no change
+/// from another computer since, and (for a program started here) none still running.
+pub fn launch_still_approved(
+    settings: &Settings,
+    approved: Option<u64>,
+    local: bool,
+) -> Result<(), &'static str> {
+    if local && remote_step_running(settings) {
+        return Err(REMOTE_STEP_RUNNING);
+    }
+    if Some(change_generation(settings)) != approved {
+        return Err(CHANGED_BEFORE_START);
+    }
+    Ok(())
+}
+
+/// F5: refused at the start of a program because another computer changed something after it
+/// was approved.
+pub const CHANGED_BEFORE_START: &str = "Files may have changed on another computer after this was approved, so it was not run. Try again for a fresh approval.";
+
 /// What a project had here before another computer changed it (the next ask says which).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemoteChange {

@@ -268,15 +268,35 @@ mod tests {
     }
 }
 
+/// F5: checked immediately before the program is created, while the launch lock that changes
+/// from another computer also take is held. An error stops the launch with that reason.
+pub type LaunchCheck<'a> = dyn Fn() -> Result<(), String> + 'a;
+
 pub fn run(plan: &Plan, limits: &Value, cancel: &CancelToken) -> Output {
-    run_inner(plan, limits, cancel, false)
+    run_inner(plan, limits, cancel, false, None)
+}
+
+/// [`run`] with a check at the moment of launch (see [`LaunchCheck`]).
+pub fn run_checked(
+    plan: &Plan,
+    limits: &Value,
+    cancel: &CancelToken,
+    check: &LaunchCheck<'_>,
+) -> Output {
+    run_inner(plan, limits, cancel, false, Some(check))
 }
 
 pub fn run_readonly_git(plan: &Plan, limits: &Value, cancel: &CancelToken) -> Output {
-    run_inner(plan, limits, cancel, true)
+    run_inner(plan, limits, cancel, true, None)
 }
 
-fn run_inner(plan: &Plan, limits: &Value, cancel: &CancelToken, readonly_git: bool) -> Output {
+fn run_inner(
+    plan: &Plan,
+    limits: &Value,
+    cancel: &CancelToken,
+    readonly_git: bool,
+    check: Option<&LaunchCheck<'_>>,
+) -> Output {
     let start = Instant::now();
     let cap = limits["outputBytes"].as_u64().unwrap_or(8192) as usize;
     let seconds = limits["seconds"].as_u64().unwrap_or(120);
@@ -286,7 +306,7 @@ fn run_inner(plan: &Plan, limits: &Value, cancel: &CancelToken, readonly_git: bo
     let mut stderr = Tail::default();
     let mut error = None;
     let mut launched = false;
-    let status = match launch(plan, cancel, readonly_git) {
+    let status = match launch(plan, cancel, readonly_git, check) {
         Err(e) => {
             error = Some(e);
             if cancel.is_cancelled() {
@@ -383,6 +403,7 @@ fn launch(
     plan: &Plan,
     cancel: &CancelToken,
     readonly_git: bool,
+    check: Option<&LaunchCheck<'_>>,
 ) -> Result<(Child, platform::Tree), String> {
     let folder = checked_folder(&plan.place)?;
     super::safety::validate(plan).map_err(str::to_owned)?;
@@ -408,6 +429,17 @@ fn launch(
     if cancel.is_cancelled() {
         return Err("Stopped before launch.".into());
     }
+    #[cfg(test)]
+    crate::test_support::pauses::hit("launch", &plan.place.root);
+    // F5: the approval is checked again under the launch lock, held until the program exists.
+    let _held = match check {
+        Some(check) => {
+            let held = crate::permissions::mode::launch_lock();
+            check()?;
+            Some(held)
+        }
+        None => None,
+    };
     platform::spawn(cmd, &folder, plan).map_err(|e| format!("Could not start program: {e}"))
 }
 

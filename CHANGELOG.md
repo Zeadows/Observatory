@@ -58,10 +58,17 @@ link-safety tests have not run on Linux.
   so one older than the latest change asks again wherever it comes from, including a backup
   restore or a folder added back later. Trust ends again when that step finishes, and at launch
   if the app closed while it ran.
+- A restore writes this record, and the permission settings you chose to keep, before the
+  restore counts as done. If it is cut off or that write fails, the restore is undone, so
+  older trust from the backup never comes back on its own.
 - Nothing can be trusted or allowed while that computer's step is running, and a trust, command
   or file-change card that was already waiting (in another chat in the same folder, say) can no
   longer be approved afterwards. Saving a command approval in Settings is refused if a change
   happens while its dialog is open.
+- An approval lasts only until the program starts. Allow once, or Auto's own Allow, is checked
+  again at the moment of starting: if another computer changed something since, in any chat,
+  the program doesn't start and the next try asks again. While that computer's step is
+  running, programs here don't start either (Bypass and read-only Git aside).
 - The next ask says files "may have changed" and why, in every permission mode, and that the run
   uses this PC with my account's access and Undo can't reverse what a program does. Allow once
   clears the note only for the project it ran in. The approval bar shows the recipient, that

@@ -107,3 +107,35 @@ impl Drop for TempDir {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+/// F5: pauses at named points in the code under test, keyed by a folder so tests running in
+/// parallel never meet. A hook runs once, on the thread that reaches the point.
+pub mod pauses {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    type Hook = Box<dyn FnOnce() + Send>;
+    static HOOKS: Mutex<Vec<(&'static str, PathBuf, Hook)>> = Mutex::new(Vec::new());
+
+    pub fn set(point: &'static str, folder: &Path, hook: impl FnOnce() + Send + 'static) {
+        HOOKS
+            .lock()
+            .unwrap()
+            .push((point, folder.to_path_buf(), Box::new(hook)));
+    }
+
+    pub fn hit(point: &str, folder: &Path) {
+        let hook = {
+            let mut hooks = HOOKS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            hooks
+                .iter()
+                .position(|(p, f, _)| *p == point && f == folder)
+                .map(|i| hooks.remove(i).2)
+        };
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}

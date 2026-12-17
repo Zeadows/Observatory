@@ -90,9 +90,11 @@ Settings › Model forgets its approval and workspace access. When another compu
 or runs a command (other than read-only Git), this PC's project trust and command approvals are
 removed for every project, in the workspace or not, since one project can load another's files.
 A command that would have run on that trust or approval asks again and says files may have
-changed, even for a folder you add back later or one brought back by a restore. A trust, command
-or change card that was already waiting can't be approved after that, and nothing can be trusted
-or allowed while that computer's step is still running. Three things don't ask again: a chat in
+changed, even for a folder you add back later or one brought back by a restore (also one that
+was cut off partway). A trust, command or change card that was already waiting can't be
+approved after that, and nothing can be trusted, allowed or started while that computer's step
+is still running. An approval is checked once more as the program starts, so a change in
+another chat between your answer and the start stops it. Three things don't ask again: a chat in
 Bypass still runs eligible commands after the safety checks, Auto and Plan still run restricted
 read-only Git commands, and a change that reaches a project only through something outside your
 folders (a dependency or another program, say) isn't detected.
