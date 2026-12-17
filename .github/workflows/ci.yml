@@ -55,11 +55,6 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-
       - name: Cache cargo registry and build output
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -83,6 +78,14 @@ jobs:
 
       - name: Rust tests
         run: cargo test --workspace --locked
+
+      # After the Rust tests on purpose: setup-node puts its Node first on PATH from the tool cache
+      # (C:\hostedtoolcache), and Observatory never trusts a launcher there for project checks.
+      # The Rust tests use the image's Node in Program Files, where an installed Node lives.
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
 
       - name: UI tests
         run: node --test "app/ui/tests/*.test.js"
