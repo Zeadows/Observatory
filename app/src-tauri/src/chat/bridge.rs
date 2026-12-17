@@ -273,12 +273,14 @@ pub async fn chat_edit(
     model: String,
     resend_files: Option<String>,
     keep_files: Option<bool>,
+    resend_address: Option<String>,
     on_event: Channel<Value>,
 ) -> Result<Value, String> {
     off_main(state.service(), "chat_edit", TASK, move |s| {
         let resend = crate::chat::service::switch::Resend {
             message_id: resend_files,
             keep: keep_files.unwrap_or(false),
+            address: resend_address,
         };
         s.edit_resending(
             &chat_id,
@@ -299,12 +301,14 @@ pub async fn chat_regenerate(
     model: String,
     resend_files: Option<String>,
     keep_files: Option<bool>,
+    resend_address: Option<String>,
     on_event: Channel<Value>,
 ) -> Result<Value, String> {
     off_main(state.service(), "chat_regenerate", TASK, move |s| {
         let resend = crate::chat::service::switch::Resend {
             message_id: resend_files,
             keep: keep_files.unwrap_or(false),
+            address: resend_address,
         };
         s.regenerate_resending(&chat_id, &model, &resend, sink(on_event))
     })
@@ -312,7 +316,8 @@ pub async fn chat_regenerate(
 }
 
 /// Review step 1: your choice for a chat's earlier messages when its model is on another
-/// computer: `include` sends them, `fresh` leaves out everything up to `through`.
+/// computer: `include` sends them, `fresh` leaves out everything up to `through`. `address`
+/// is the connection the question was about; if it changed, nothing is saved.
 #[tauri::command]
 pub async fn chat_history_choice(
     state: State<'_, ChatState>,
@@ -320,9 +325,10 @@ pub async fn chat_history_choice(
     model: String,
     choice: String,
     through: String,
+    address: Option<String>,
 ) -> Result<Value, String> {
     off_main(state.service(), "chat_history_choice", TASK, move |s| {
-        s.choose_history(&chat_id, &model, &choice, &through)
+        s.choose_history_for(&chat_id, &model, &choice, &through, address.as_deref())
     })
     .await
 }

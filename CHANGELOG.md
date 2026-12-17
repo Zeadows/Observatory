@@ -21,7 +21,16 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   choice again before every retry, so turning the connection off or choosing "Start fresh"
   during a retry's wait stops the next attempt. Bytes already sent can't be recalled.
 - Approve plan first checks that the computer receiving it can see the plan, and changes the
-  permission mode only then. If the approval isn't sent, the mode goes back.
+  permission mode only then. If the approval isn't sent, or the mode is only half saved, the
+  chat's profile and mode both go back. The check alone never creates a chat.
+- "Summarise older messages…" works again with a model on another computer (it always said to
+  choose an available model).
+- A history or files answer is for the connection the question named: if the other computer's
+  connection is turned off and on while the question is open, nothing is saved or sent and you
+  are asked again. Once you choose to send a question's files to a computer, Retry and
+  Regenerate there don't ask again.
+- If the other computer's connection record can't be saved, a message for it is refused before
+  anything is saved, instead of being saved and then refused with its files marked sent.
 - A plain-HTTP `localhost` address for Ollama on another computer works (it was always refused).
   Saving the same plain-HTTP host name again re-confirms it when its record never stored the
   computer, and the refusal now says to do that.

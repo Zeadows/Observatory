@@ -64,11 +64,12 @@ test('Side Chat says when main-chat messages for another computer were left out 
 
   const reply = {
     destination: 'http://192.168.1.20:11434', mainChatId: 'chat1', sideModel: 'remote:x',
-    sawMainChat: { included: 0, total: 2, leftOut: 2, choose: '0123456789abcdef' },
+    sawMainChat: { included: 0, total: 2, leftOut: 2, choose: '0123456789abcdef', chooseAddress: 'fedcba9876543210' },
   };
+  // The answer names the connection the side reply was sent over.
   assert.deepEqual(sideHistoryAsk(reply), {
     chatId: 'chat1', model: 'remote:x',
-    ask: { through: '0123456789abcdef', origin: 'http://192.168.1.20:11434', host: '192.168.1.20:11434' },
+    ask: { through: '0123456789abcdef', origin: 'http://192.168.1.20:11434', host: '192.168.1.20:11434', address: 'fedcba9876543210' },
   });
   // Nothing to choose: a fresh start, Side Chat without the main chat, or no model.
   assert.equal(sideHistoryAsk({ ...reply, sawMainChat: { ...reply.sawMainChat, choose: null } }), null);

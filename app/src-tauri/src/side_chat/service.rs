@@ -385,12 +385,18 @@ impl SideChatService {
             });
         }
         let saw_main = main_chat_id.map(|_| {
-            json!({
+            let mut saw = json!({
                 "included": background.len(),
                 "total": main_total,
                 "leftOut": left_out,
                 "choose": choose,
-            })
+            });
+            // The connection a choice would be for, so a choice made after it changed is
+            // refused (see `switch::choose_history_for`).
+            if choose.is_some() {
+                saw["chooseAddress"] = json!(setup.destination().address_id);
+            }
+            saw
         });
         let intro = if background.is_empty() {
             INTRO_ALONE

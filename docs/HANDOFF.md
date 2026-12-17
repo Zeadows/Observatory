@@ -174,6 +174,15 @@ Fixes H5–H8, H11, M7, the localhost defect and the older-approval items of
 - Tests: `chat/service/switch_tests.rs` (fake servers, outgoing bodies, zero bodies on
   refusal), `remote_ollama` tests (localhost save-to-request, id migration, pin refresh,
   `still_current`), UI `plan-approval`, `chat`, `side` tests.
+- Review follow-ups (same branch): `ModelInfo.remote` reaches the page (shared fixture
+  `ui/tests/fixtures/chat-models-remote.json`, Rust + Node tests), so remote summaries work.
+  The `historyChoice` / `resendFiles` marks end with the connection's `address_id`; the page
+  sends it back (`address`, `resendAddress`, Side Chat `sawMainChat.chooseAddress`) and
+  `switch::same_connection` refuses a changed one. `switch::usable` refuses a remote with no
+  `address_id` before anything is saved. `checkOnly` without a chat returns before creating
+  one. Approve plan's undo uses `devBar.snapshot`/`restore` (profile and mode); a half-saved
+  `setMode` throws `partial`. Regenerate with an explicit "send the files" records
+  `filesSentTo: [{origin, address}]` on the question.
 - Not checked in the real window or with a real second computer.
 
 **Test evidence (2026-12-17, branch `t3/h3-test-verification-evidence`, not merged).** Fixes H3

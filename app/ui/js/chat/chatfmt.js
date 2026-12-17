@@ -258,6 +258,20 @@ export function outboundLinkDialog(shown, href, { deceptive = false, readFiles =
 }
 
 /**
+ * The page's model list from `chat_models`' answer (Rust's ModelsReply). Each model keeps
+ * every field Rust sent: `machine`, and `remote` for a model on the other computer.
+ */
+export function modelsFromReply(result) {
+  return {
+    reachable: Boolean(result?.reachable),
+    version: result?.version ?? null,
+    models: Array.isArray(result?.models) ? result.models : [],
+    error: result?.error ?? null,
+    remoteError: result?.remote_error ?? null,
+  };
+}
+
+/**
  * A plain-English message from a rejected invoke (Tauri rejects with a string). Since S6b it is
  * cleaned by errorfmt.js: no Rust debug text, stack lines or raw profile paths reach the page.
  */
@@ -267,30 +281,33 @@ export function errorText(err) {
 
 /**
  * Review step 1: the core refused because this chat's earlier messages were for another
- * machine and no choice is saved for the new computer. `{ through, origin, host }`, or null.
+ * machine and no choice is saved for the new computer. `{ through, origin, host, address }`,
+ * or null. `address` is the connection the question is about: the answer names it, so Rust
+ * refuses an answer given after the connection changed.
  */
 export function historyChoiceAsk(err) {
   const raw = typeof err === 'string' ? err : String(err?.message ?? '');
-  const mark = /\(historyChoice ([0-9a-f]{16})\)\s*$/.exec(raw);
+  const mark = /\(historyChoice ([0-9a-f]{16})(?: ([0-9a-f]{16}))?\)\s*$/.exec(raw);
   if (!mark) return null;
   const origin = /send them to (\S+) before/.exec(raw)?.[1] ?? '';
   let host = 'the other computer';
   try { if (origin) host = new URL(origin).host; } catch { /* keep the plain name */ }
-  return { through: mark[1], origin, host };
+  return { through: mark[1], origin, host, address: mark[2] ?? null };
 }
 
 /**
  * H6: Rust refused to send a question's files again to another computer until you choose.
- * Returns { messageId, files, origin, host } from the refusal's words and mark, else null.
+ * Returns { messageId, files, origin, host, address } from the refusal's words and mark, else
+ * null (`address`: the connection, as for historyChoiceAsk).
  */
 export function resendFilesAsk(err) {
   const raw = typeof err === 'string' ? err : String(err?.message ?? '');
-  const mark = /\(resendFiles ([0-9a-f]{16})\)\s*$/.exec(raw);
+  const mark = /\(resendFiles ([0-9a-f]{16})(?: ([0-9a-f]{16}))?\)\s*$/.exec(raw);
   if (!mark) return null;
   const words = /were for another computer: (.*)\. Choose whether to send them to (\S+) too\./.exec(raw);
   const files = words ? words[1].split(', ').filter(Boolean) : [];
   const origin = words?.[2] ?? '';
   let host = 'the other computer';
   try { if (origin) host = new URL(origin).host; } catch { /* keep the plain name */ }
-  return { messageId: mark[1], files, origin, host };
+  return { messageId: mark[1], files, origin, host, address: mark[2] ?? null };
 }

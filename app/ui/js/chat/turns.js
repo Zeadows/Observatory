@@ -200,7 +200,7 @@ export function startTurns(ctx) {
    * `history: { chatId, model }` lets a refusal over earlier messages for another computer
    * ask what to send there (review step 1), save the answer and try once more (only once).
    * `history.files` ('edit' or 'regenerate') lets a refusal over a question's files ask
-   * whether to send them again (H6); `call` then gets `{ resendFiles, keepFiles }`.
+   * whether to send them again (H6); `call` then gets `{ resendFiles, keepFiles, resendAddress }`.
    */
   async function runTurn(view, { call, undo, pendingId = null, history = null }) {
     const ctl = {
@@ -240,7 +240,7 @@ export function startTurns(ctx) {
           askedFiles = true;
           const choice = await filesDialog({ ...files, canLeaveOut: history.files === 'edit' });
           if (choice) {
-            resend = { resendFiles: files.messageId, keepFiles: choice === 'keep' };
+            resend = { resendFiles: files.messageId, keepFiles: choice === 'keep', resendAddress: files.address };
             continue;
           }
         }
@@ -302,15 +302,21 @@ export function startTurns(ctx) {
     ctx.renderComposer();
     // M7: the mode changes only once the recipient will see the plan, and goes back if the
     // approval is not sent.
-    const perm = ctx.devBar.state?.();
-    const before = perm?.chat?.permissionModeOverridden ? perm.chat.permissionMode : 'default';
-    const restore = () => ctx.devBar.setMode(before, chatId).catch((err) => {
+    // The undo puts back both the profile and the mode as they were.
+    const before = ctx.devBar.snapshot();
+    const restore = () => ctx.devBar.restore(before, chatId).catch((err) => {
       toast(`The permission mode could not be put back: ${errorText(err)}`, { kind: 'error' });
     });
     let changed = false;
     try {
       if (!(await planReaches(chatId, model, msg.id))) return;
-      await ctx.devBar.setMode(mode, chatId);
+      try {
+        await ctx.devBar.setMode(mode, chatId);
+      } catch (err) {
+        // The profile changed but the mode didn't: that is put back too.
+        changed = Boolean(err?.partial);
+        throw err;
+      }
       changed = true;
       const blocker = selectedModelBlocker(state.models, model);
       if (blocker) throw new Error(blocker);

@@ -87,8 +87,23 @@ fn send(
 
 /// The message id the refusal asks about.
 fn through(error: &str) -> String {
-    let (_, tail) = error.rsplit_once("(historyChoice ").expect(error);
-    tail.trim_end_matches(')').to_owned()
+    mark(error, "(historyChoice ").0
+}
+
+/// A refusal's mark: the message id and the connection id after it.
+fn mark(error: &str, start: &str) -> (String, Option<String>) {
+    let (_, tail) = error.rsplit_once(start).expect(error);
+    let mut words = tail.trim_end_matches(')').split(' ');
+    let id = words.next().unwrap_or_default().to_owned();
+    (id, words.next().map(str::to_owned))
+}
+
+/// The connection id of the other computer behind `model` now.
+fn address(svc: &ChatService, model: &str) -> Option<String> {
+    let settings = svc.settings.get().unwrap();
+    crate::remote_ollama::Destination::from_id(&svc.settings, &settings, &svc.client, model)
+        .unwrap()
+        .address_id
 }
 
 fn chats(fake: &FakeOllama) -> Vec<Value> {
@@ -549,8 +564,7 @@ fn send_files(
 
 /// The files mark's message id.
 fn files_for(error: &str) -> String {
-    let (_, tail) = error.rsplit_once("(resendFiles ").expect(error);
-    tail.trim_end_matches(')').to_owned()
+    mark(error, "(resendFiles ").0
 }
 
 /// H5: a question saved for this PC whose answer is still being written belongs to this PC,
@@ -688,6 +702,7 @@ fn editing_on_another_computer_names_the_files_before_sending_them_again() {
     let error = edit(switch::Resend {
         message_id: Some("0123456789abcdef".into()),
         keep: true,
+        address: address(&svc, &model),
     })
     .unwrap_err();
     assert!(error.contains("resendFiles"), "{error}");
@@ -696,6 +711,7 @@ fn editing_on_another_computer_names_the_files_before_sending_them_again() {
     edit(switch::Resend {
         message_id: Some(question.clone()),
         keep: false,
+        address: address(&svc, &model),
     })
     .unwrap();
     let text = chats(&remote)[0]["messages"].to_string();
@@ -721,6 +737,7 @@ fn editing_on_another_computer_names_the_files_before_sending_them_again() {
         &switch::Resend {
             message_id: Some(question.clone()),
             keep: true,
+            address: address(&svc, &model),
         },
         Box::new(move |v| {
             let _ = tx.send(v);
@@ -755,6 +772,7 @@ fn regenerating_on_another_computer_names_the_files_too() {
     let leave_out = switch::Resend {
         message_id: Some(question.clone()),
         keep: false,
+        address: address(&svc, &model),
     };
     let error = svc
         .regenerate_resending(&id, &model, &leave_out, Box::new(|_| {}))
@@ -770,6 +788,7 @@ fn regenerating_on_another_computer_names_the_files_too() {
         &switch::Resend {
             message_id: Some(question),
             keep: true,
+            address: address(&svc, &model),
         },
         Box::new(move |v| {
             let _ = tx.send(v);
@@ -1118,4 +1137,231 @@ fn changing_the_history_choice_during_a_retry_stops_the_next_attempt() {
             .contains("changed"),
         "{reply}"
     );
+}
+
+/// Review follow-up: a history choice is for the connection the question named. If the
+/// connection is turned off and on while the question is open, the answer is refused and
+/// nothing is saved; the next send asks about the new connection.
+#[test]
+fn a_history_choice_made_while_the_connection_changed_is_not_saved() {
+    let local = server(SECRET);
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (id, _) = send(&svc, None, "Read my secret file", "qwen3:8b").unwrap();
+    let (_, model) = use_remote(&svc, &remote);
+    let error = send(&svc, Some(&id), "Hello there", &model).unwrap_err();
+    let (asked_through, shown) = mark(&error, "(historyChoice ");
+    assert!(shown.is_some(), "the mark names the connection: {error}");
+    assert_eq!(shown, address(&svc, &model));
+
+    // The dialog is open; the connection is turned off and on again.
+    crate::remote_ollama::save(&svc.settings, &Value::Null, |_| unreachable!()).unwrap();
+    let (_, model) = use_remote(&svc, &remote);
+    assert_ne!(address(&svc, &model), shown);
+    let refused = svc
+        .choose_history_for(&id, &model, "include", &asked_through, shown.as_deref())
+        .unwrap_err();
+    assert!(
+        refused.contains("changed while you were choosing"),
+        "{refused}"
+    );
+    assert_eq!(svc.store.get(&id).unwrap().unwrap().get(switch::KEY), None);
+    // No connection named at all is refused too.
+    assert!(
+        svc.choose_history_for(&id, &model, "include", &asked_through, None)
+            .is_err()
+    );
+    assert!(chats(&remote).is_empty(), "nothing was sent");
+
+    // Asked again: that answer names the new connection and is saved.
+    let error = send(&svc, Some(&id), "Hello there", &model).unwrap_err();
+    let (again, now) = mark(&error, "(historyChoice ");
+    svc.choose_history_for(&id, &model, "fresh", &again, now.as_deref())
+        .unwrap();
+    send(&svc, Some(&id), "Hello there", &model).unwrap();
+}
+
+/// Review follow-up: the answer about a question's files is for the connection the question
+/// named. After a reconnect it is refused and nothing is sent.
+#[test]
+fn a_files_answer_made_while_the_connection_changed_sends_nothing() {
+    let local = server(SECRET);
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let file = text_upload(&svc, "notes.txt", "FILE-SECRET-8080");
+    let (id, _) = send_files(&svc, None, "Read this", "qwen3:8b", &[file]);
+    let question = svc.store.get(&id).unwrap().unwrap().messages()[0]
+        .id()
+        .to_owned();
+    let (_, model) = use_remote(&svc, &remote);
+    svc.choose_history(&id, &model, "include", &question)
+        .unwrap();
+    let error = svc.regenerate(&id, &model, Box::new(|_| {})).unwrap_err();
+    let (asked, shown) = mark(&error, "(resendFiles ");
+    assert_eq!(asked, question);
+    assert_eq!(shown, address(&svc, &model));
+
+    crate::remote_ollama::save(&svc.settings, &Value::Null, |_| unreachable!()).unwrap();
+    let (_, model) = use_remote(&svc, &remote);
+    svc.choose_history(&id, &model, "include", &question)
+        .unwrap();
+    let stale = switch::Resend {
+        message_id: Some(question.clone()),
+        keep: true,
+        address: shown,
+    };
+    let refused = svc
+        .regenerate_resending(&id, &model, &stale, Box::new(|_| {}))
+        .unwrap_err();
+    assert!(
+        refused.contains("changed while you were choosing"),
+        "{refused}"
+    );
+    assert!(chats(&remote).is_empty(), "nothing was sent");
+    assert_eq!(svc.store.get(&id).unwrap().unwrap().messages().len(), 2);
+}
+
+/// Review follow-up (H6): once you chose to send a question's files to a computer, Retry and
+/// Regenerate there send them without asking again. A new connection asks again.
+#[test]
+fn files_you_chose_to_send_to_a_computer_are_not_asked_about_again_there() {
+    let local = server(SECRET);
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let file = text_upload(&svc, "notes.txt", "FILE-SECRET-9191");
+    let (id, _) = send_files(&svc, None, "Read this", "qwen3:8b", &[file]);
+    let question = svc.store.get(&id).unwrap().unwrap().messages()[0]
+        .id()
+        .to_owned();
+    let (_, model) = use_remote(&svc, &remote);
+    svc.choose_history(&id, &model, "include", &question)
+        .unwrap();
+    let regenerate = |resend: &switch::Resend| {
+        let (tx, rx) = mpsc::channel();
+        svc.regenerate_resending(
+            &id,
+            &model,
+            resend,
+            Box::new(move |v| {
+                let _ = tx.send(v);
+            }),
+        )
+        .map(|_| until_saved(&rx))
+    };
+    assert!(
+        regenerate(&switch::Resend::default()).is_err(),
+        "asked the first time"
+    );
+    regenerate(&switch::Resend {
+        message_id: Some(question.clone()),
+        keep: true,
+        address: address(&svc, &model),
+    })
+    .unwrap();
+    // The next Retry to the same computer and connection doesn't ask.
+    regenerate(&switch::Resend::default()).unwrap();
+    assert_eq!(chats(&remote).len(), 2);
+    assert!(
+        chats(&remote)[1]["messages"]
+            .to_string()
+            .contains("FILE-SECRET-9191")
+    );
+
+    // A new connection at the same address asks again.
+    crate::remote_ollama::save(&svc.settings, &Value::Null, |_| unreachable!()).unwrap();
+    let (_, model) = use_remote(&svc, &remote);
+    svc.choose_history(&id, &model, "include", &question)
+        .unwrap();
+    let error = svc
+        .regenerate_resending(&id, &model, &switch::Resend::default(), Box::new(|_| {}))
+        .unwrap_err();
+    assert_eq!(files_for(&error), question);
+    assert_eq!(chats(&remote).len(), 2);
+}
+
+/// Review follow-up: when the connection's record can't be saved (it has no lasting id),
+/// a question for that computer is refused before anything is saved, and its files are not
+/// marked sent.
+#[test]
+fn a_connection_without_a_record_saves_no_question() {
+    use observatory_chats::fault::{self, Fault};
+    let local = server(SECRET);
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (origin, model) = use_remote(&svc, &remote);
+    let (id, _) = send(&svc, None, "First question", &model).unwrap();
+    let before = svc.store.get(&id).unwrap().unwrap().messages().len();
+    // A record from an older version, with no ids, that can't be updated now.
+    let record = svc
+        .settings
+        .file()
+        .with_file_name("remote-ollama-approval.json");
+    std::fs::write(
+        &record,
+        json!({"origin": origin, "peer_ip": null}).to_string(),
+    )
+    .unwrap();
+    let _fault = fault::inject(&record, Fault::CrashBeforeRename);
+    assert_eq!(address(&svc, &model), None);
+
+    let file = text_upload(&svc, "notes.txt", "FILE-SECRET-4040");
+    let attached = [file.clone()];
+    let error = svc
+        .send_with_files(Some(&id), "Read this", &model, &attached, Box::new(|_| {}))
+        .unwrap_err();
+    assert!(
+        error.contains("could not record this connection"),
+        "{error}"
+    );
+    assert_eq!(
+        svc.store.get(&id).unwrap().unwrap().messages().len(),
+        before
+    );
+    let error = svc
+        .send_with_files(None, "A new chat", &model, &[], Box::new(|_| {}))
+        .unwrap_err();
+    assert!(error.contains("could not record"), "{error}");
+    assert_eq!(svc.list(None).unwrap().len(), 1, "no chat was created");
+    assert!(svc.regenerate(&id, &model, Box::new(|_| {})).is_err());
+    assert_eq!(chats(&remote).len(), 1, "nothing more was sent");
+
+    // Once the record can be saved, the same file can still be sent (in a new chat: the new
+    // connection id makes the first chat's messages another connection's).
+    drop(_fault);
+    let (_, saved) = send_files(&svc, None, "Read this", &model, &attached);
+    assert_eq!(saved["role"], "assistant");
+}
+
+/// Review follow-up (M7): Approve plan's check for a chat that doesn't exist yet creates
+/// nothing.
+#[test]
+fn a_check_without_a_chat_creates_no_chat() {
+    let local = server("local answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let check = |plan: Option<&str>| {
+        svc.send_message(
+            None,
+            "Approved. Carry out the plan.",
+            "qwen3:8b",
+            &[],
+            SendOptions {
+                approves_plan: plan,
+                check_only: true,
+                ..SendOptions::default()
+            },
+            Box::new(|_| {}),
+        )
+    };
+    assert_eq!(check(None).unwrap(), json!({ "checked": true }));
+    assert_eq!(
+        check(Some("0123456789abcdef")).unwrap_err(),
+        switch::PLAN_GONE
+    );
+    assert!(svc.list(None).unwrap().is_empty(), "no chat was created");
+    assert!(local.chat_bodies().is_empty());
 }

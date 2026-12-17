@@ -163,10 +163,29 @@ pub struct ModelInfo {
     pub display_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
+    /// Whether the model runs on the other computer; `machine` is then its address, which is
+    /// what a summary is bound to (H8).
+    pub remote: bool,
     pub size_bytes: Option<u64>,
     pub family: Option<String>,
     pub parameter_size: Option<String>,
     pub quantization: Option<String>,
+}
+
+impl ModelInfo {
+    /// A model from the list with the other computer in use, as the page gets it.
+    pub fn listed(model: remote_ollama::ListedModel) -> Self {
+        Self {
+            display_name: model.remote.then_some(model.info.name),
+            machine: Some(model.machine),
+            remote: model.remote,
+            name: model.id,
+            size_bytes: model.info.size,
+            family: model.info.family,
+            parameter_size: model.info.parameter_size,
+            quantization: model.info.quantization,
+        }
+    }
 }
 
 /// `chat_models`' answer. Ollama being off is an answer, not an error.
@@ -636,19 +655,7 @@ impl ChatService {
             return ModelsReply {
                 reachable: catalog.reachable,
                 version: catalog.version,
-                models: catalog
-                    .models
-                    .into_iter()
-                    .map(|model| ModelInfo {
-                        display_name: model.remote.then_some(model.info.name),
-                        machine: Some(model.machine),
-                        name: model.id,
-                        size_bytes: model.info.size,
-                        family: model.info.family,
-                        parameter_size: model.info.parameter_size,
-                        quantization: model.info.quantization,
-                    })
-                    .collect(),
+                models: catalog.models.into_iter().map(ModelInfo::listed).collect(),
                 error: catalog.error,
                 remote_error: catalog.remote_error,
             };
@@ -677,6 +684,7 @@ impl ChatService {
                 .map(|m| ModelInfo {
                     name: m.name,
                     machine: Some("This computer".to_owned()),
+                    remote: false,
                     display_name: None,
                     size_bytes: m.size,
                     family: m.family,
@@ -1026,9 +1034,20 @@ impl ChatService {
         let files = upload_service::resolve_new(&self.uploads, attachments)?;
         check_message(content, !files.is_empty())?;
         let (setup, limits) = self.resolve_model(model)?;
+        // A question for another computer is saved with its connection, so a connection
+        // with no lasting id is refused before anything is saved or a file is marked sent.
+        switch::usable(setup.destination())?;
         let setup = self.with_profile(setup, chat_id);
         // A /name that isn't a turned-on skill is refused before anything is saved.
         let skills = self.skills_for(&setup, content, chat_id)?;
+        // A check for a chat that doesn't exist yet creates nothing: there is no earlier
+        // message to check, and no plan to approve.
+        if check_only && chat_id.is_none() {
+            if approves_plan.is_some() {
+                return Err(switch::PLAN_GONE.to_owned());
+            }
+            return Ok(json!({ "checked": true }));
+        }
         let chat = match chat_id {
             None => self
                 .store
@@ -1183,6 +1202,7 @@ impl ChatService {
             return Err("Invalid message id".to_owned());
         }
         let (setup, limits) = self.resolve_model(model)?;
+        switch::usable(setup.destination())?;
         let setup = self.with_profile(setup, Some(chat_id));
         let skills = self.skills_for(&setup, content, Some(chat_id))?;
         let guard = self.claim(chat_id)?;
@@ -1283,6 +1303,7 @@ impl ChatService {
     ) -> Result<Value, String> {
         check_chat_id(chat_id)?;
         let (setup, limits) = self.resolve_model(model)?;
+        switch::usable(setup.destination())?;
         let setup = self.with_profile(setup, Some(chat_id));
         let existing = self
             .store
@@ -1319,9 +1340,14 @@ impl ChatService {
                     problem = Some(e);
                     return false;
                 }
+                // H6: once you chose to send the question's files to this computer, the
+                // question remembers it, so the next Retry there doesn't ask again.
+                let mut note_files = false;
                 if kept > 0 && sent[kept - 1].role() == "user" {
+                    let asked =
+                        !switch::foreign_files(sent, kept - 1, setup.destination()).is_empty();
                     match switch::resend_files(sent, kept - 1, setup.destination(), resend) {
-                        Ok(true) => {}
+                        Ok(true) => note_files = asked,
                         Ok(false) => {
                             problem = Some(
                                 "To send this question without its files, edit it instead."
@@ -1350,6 +1376,9 @@ impl ChatService {
                 if c.messages().last().map(Message::role) != Some("user") {
                     problem = Some(NOTHING_TO_REGENERATE.to_owned());
                     return false;
+                }
+                if note_files && let Some(question) = c.messages_mut().last_mut() {
+                    switch::note_files_sent(question, setup.destination());
                 }
                 true
             })

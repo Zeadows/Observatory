@@ -7,7 +7,7 @@ globalThis.document ??= { querySelector: () => null };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const APPROVE = 'I approve the plan in the preceding reply. Carry it out and report what you verified.';
 
-function setup({ send = () => {}, state: perm = undefined } = {}) {
+function setup({ send = () => {}, state: perm = undefined, setMode = null } = {}) {
   const msg = { id: 'plan', agent: { planReady: true } };
   const view = {
     chat: { id: 'first' }, rows: [{ msg }],
@@ -24,8 +24,18 @@ function setup({ send = () => {}, state: perm = undefined } = {}) {
   const ctx = {
     dom: { inputEl: { value: 'An unsent draft' } }, state, turns: new Map(), waiting: new Map(),
     devBar: {
-      setMode(mode, chat) { calls.push(['mode', mode, chat]); return mode === 'accept-edits' || mode === 'manual' ? modeSaved : Promise.resolve(); },
+      setMode(mode, chat) {
+        calls.push(['mode', mode, chat]);
+        if (setMode) return setMode(mode);
+        return mode === 'accept-edits' || mode === 'manual' ? modeSaved : Promise.resolve();
+      },
       state: () => perm,
+      // As permpicker.js: the chat's profile and mode, and putting them back.
+      snapshot: () => ({
+        profile: perm?.chat?.profile ?? 'chatOnly',
+        mode: perm?.chat?.permissionModeOverridden ? perm.chat.permissionMode : 'default',
+      }),
+      restore(before, chat) { calls.push(['restore', before, chat]); return Promise.resolve(); },
     },
     api: { send(request) { calls.push(['send', request]); return send(request); } },
     renderComposer() {}, renderStage() {}, scrollToBottom() {}, markList() {},
@@ -73,7 +83,7 @@ test('plan approval leaves the mode alone when the recipient could not see the p
 
 test('plan approval puts the mode back when the approval itself is refused', async () => {
   const { msg, view, calls, saveMode, turns } = setup({
-    state: { chat: { permissionMode: 'plan', permissionModeOverridden: true } },
+    state: { chat: { profile: 'coding', permissionMode: 'plan', permissionModeOverridden: true } },
     send: (request) => {
       if (!request.checkOnly) throw new Error('The chat changed. Send again.');
     },
@@ -84,9 +94,34 @@ test('plan approval puts the mode back when the approval itself is refused', asy
   await pending;
   await tick();
   assert.deepEqual(calls.map((c) => c.slice(0, 2).map(String)), [
-    ['send', '[object Object]'], ['mode', 'accept-edits'], ['send', '[object Object]'], ['mode', 'plan'],
+    ['send', '[object Object]'], ['mode', 'accept-edits'], ['send', '[object Object]'], ['restore', '[object Object]'],
   ]);
+  assert.deepEqual(calls.at(-1), ['restore', { profile: 'coding', mode: 'plan' }, 'first']);
   assert.equal(view.rows.length, 1, 'the optimistic message is gone');
+});
+
+test('plan approval puts the profile back too when the mode was only half changed', async () => {
+  // A Chat Only chat: the profile became Coding, then saving the mode failed.
+  const { msg, view, calls, turns } = setup({
+    state: { chat: { profile: 'chatOnly', permissionMode: 'default', permissionModeOverridden: false } },
+    setMode: () => Promise.reject(Object.assign(new Error('Could not save the mode.'), { partial: true })),
+  });
+  await turns.approvePlan(view, msg, 'accept-edits');
+  await tick();
+  assert.deepEqual(calls.map((c) => c[0]), ['send', 'mode', 'restore']);
+  assert.deepEqual(calls.at(-1), ['restore', { profile: 'chatOnly', mode: 'default' }, 'first']);
+  assert.equal(view.busy, false);
+  assert.equal(view.rows.length, 1, 'nothing was sent');
+});
+
+test('plan approval changes nothing back when nothing was changed', async () => {
+  const { msg, view, calls, turns } = setup({
+    state: { chat: { profile: 'coding', permissionMode: 'plan', permissionModeOverridden: true } },
+    setMode: () => Promise.reject(new Error('Could not save the mode.')),
+  });
+  await turns.approvePlan(view, msg, 'manual');
+  await tick();
+  assert.deepEqual(calls.map((c) => c[0]), ['send', 'mode']);
 });
 
 test('plan approval refuses a read-only chat before changing permissions', async () => {
