@@ -1,4 +1,4 @@
-# Observatory v0.5.1 (preview)
+# Observatory v0.6.0 (preview)
 
 **Your local AI, fully in view.**
 
