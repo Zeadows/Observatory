@@ -78,7 +78,7 @@ export function startEmptyState(ctx) {
       emptyParts.h.textContent = dev ? 'What should I look up?' : 'What can I help with?';
       const n = folders.length;
       emptyParts.p.textContent = !dev
-        ? 'No tools: the model sees only what you type and attach.'
+        ? 'No workspace tools: the model sees this chat, your attachments, custom instructions and skills you turn on.'
         : n
           ? `Developer mode: the model can read the ${n === 1 ? 'folder' : `${n} folders`} above the message box. Coding profiles can also change files and ask first by default.`
           : 'Developer mode: add a folder above the message box so the model can read it. Coding profiles can also change files and ask first by default.';

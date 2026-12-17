@@ -285,9 +285,9 @@ test('an unavailable model blocks all reply actions even when another machine is
 });
 
 test('the remote picker discloses Coding workspace paths', () => {
-  assert.match(modelTitle({ name: '@remote:deadbeef:same:latest' }), /full paths of your workspace folders/);
+  assert.match(modelTitle({ name: '@remote:deadbeef:same:latest' }), /full paths of the workspace folders you allowed/);
   assert.doesNotMatch(modelTitle({ name: 'same:latest' }), /workspace folders/);
-  assert.match(remoteCodingNotice('@remote:deadbeef:same:latest'), /full paths of your workspace folders/);
+  assert.match(remoteCodingNotice('@remote:deadbeef:same:latest'), /full paths of the workspace folders you allowed/);
   assert.equal(remoteCodingNotice('same:latest'), '');
 });
 

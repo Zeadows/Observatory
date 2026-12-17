@@ -55,7 +55,7 @@ export function startPermissions({ settings, headTools, busy, remote = () => fal
     const mode = effectiveMode(perm, remote());
     const isCoding = p.id === 'coding';
     const text = isCoding ? mode?.label ?? 'Manual' : p.label;
-    const title = isCoding ? mode?.summary ?? text : 'Chat Only: no tools';
+    const title = isCoding ? mode?.summary ?? text : 'Chat Only: no workspace tools';
     chip.dataset.mode = isCoding ? mode?.id ?? 'manual' : 'chat-only';
     setHidden(banner, !isCoding || mode?.id !== 'bypass');
     setText(label, text);

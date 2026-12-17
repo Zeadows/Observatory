@@ -3,7 +3,7 @@
 **Your local AI, fully in view.**
 
 *A living document. It records the intended direction; the design is expected to change as
-features are built and tried. Last revised 2026-12-17 (principles 1 and 10 and the access
+features are built and tried. Last revised 2026-12-17 (principles marked as goals; principles 1, 5 and 6 and the access
 levels match what is built; decisions already made are recorded).*
 
 ## Purpose
@@ -41,11 +41,16 @@ alternatives (Task Manager, terminal commands, scattered web UIs).
 
 ## Principles
 
+These are the goals I build towards, not guarantees that every part already meets. What the
+app does today, and what it promises, is in the README.
+
 1. **Local-first, offline-capable.** By default everything runs on the workstation: no cloud
    services, no accounts, no telemetry. The app builds and runs with no internet connection
    once it is prepared. It reaches beyond this PC only in cases it has explained first: Ollama
-   on another computer I add, a model search I start, and the update check, which starts only
-   after it has been explained and can be turned off. The README lists every case.
+   on another computer I add, a model search I start, a model download I start (Ollama fetches
+   it), the Ollama installer when I click Install, programs a Coding chat runs (they can reach
+   the network like any program I start), and the update check, which starts only after it has
+   been explained and can be turned off. The README lists every case.
 2. **Observe before operate.** Read-only features come first. Actions (starting services,
    pulling models, running experiments) come later, one at a time, each behind explicit
    approval and a clear undo or confirmation.
@@ -56,12 +61,14 @@ alternatives (Task Manager, terminal commands, scattered web UIs).
 4. **Lightweight and responsive.** Never query hardware, files or services on the UI thread.
    Sample at modest rates, repaint only when something changes, keep memory bounded. The
    app should be something you can leave open all day without noticing its cost.
-5. **Private by default.** Read the minimum needed. Never read credentials, environment
-   variables or process command lines. Content that may be sensitive (agent transcripts,
+5. **Private by default.** Read the minimum needed. Never read credentials or process command
+   lines. Read environment variables only where a feature needs them: folder locations, and
+   the short allow-list passed on to programs Coding runs (`dev/commands.rs`). Content that may be sensitive (agent transcripts,
    prompts) is only read after I opt in to that source.
 6. **Modular, not over-built.** Shared foundations (background workers, freshness rules,
    formatting, status badges, charts) are built when a second user of them is in sight, not
-   for hypothetical futures. Few dependencies, all permissively licensed.
+   for hypothetical futures. Few dependencies, permissively licensed where possible: the few MPL-2.0 crates are used
+   unmodified and listed in `THIRD-PARTY-NOTICES.md`.
 7. **Looks and feels good.** Visual quality is a requirement, not polish for later: a token-
    based design system, considered typography, designed empty/loading/error states, and every
    screen reviewed from real renders at small and large window sizes.
@@ -112,7 +119,7 @@ Each step up widens what the app touches, so each new step needs my approval.
 | L1 | HTTP to known services on `127.0.0.1` | Ollama | **In use** (Ollama). Prometheus and ComfyUI are future |
 | L2 | Read local files I point it at | Coding's workspace folders, files I attach | **In use** (per folder) |
 | L3 | Perform actions with explicit confirmation | change files, run commands, start Ollama, download a model | **In use**, each behind an approval or a mode I confirmed |
-| L4 | Talk to other machines | Ollama on another computer, model search, the update check | **In use**, each explained first; the update check can be turned off. A Machines page is future |
+| L4 | Talk to other machines | Ollama on another computer, model search, model downloads (through Ollama), the Ollama installer, the update check; programs Coding runs can also reach the network | **In use**, each explained first; the update check can be turned off. A Machines page is future |
 
 ## What the workspaces become
 

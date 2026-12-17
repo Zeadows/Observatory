@@ -164,7 +164,7 @@ impl ProfileId {
     pub fn summary(self) -> &'static str {
         match self {
             Self::ChatOnly => {
-                "The model sees only what you type and attach. No tools: it can't read files, run anything or go online."
+                "The model sees this chat, your attachments, your custom instructions and skills you turn on. No workspace tools: it can't read your files, run anything or go online."
             }
             Self::ChatWeb => {
                 "Chat Only, plus web search and pages. Anything sent to the web leaves this PC."

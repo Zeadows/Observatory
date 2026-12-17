@@ -310,9 +310,10 @@ export function startMeter(ctx) {
     }
     const explain = document.createElement('p');
     explain.className = 'context-explain';
-    explain.textContent = 'Every message re-sends the whole chat to the model. Observatory asks Ollama to refuse a request '
+    explain.textContent = 'Every message sends the chat so far to the model again, with a summary in place of the messages it covers '
+      + 'and without messages you chose to leave out for another computer. Observatory asks Ollama to refuse a request '
       + 'that does not fit rather than quietly drop the oldest messages. To make room, summarise older messages '
-      + '(the originals are kept and Undo brings them back), start a new chat, or give the model more context.';
+      + '(the originals stay in the chat, and removing the summary sends them again), start a new chat, or give the model more context.';
     const actions = document.createElement('div');
     actions.className = 'dialog-actions';
     const closeThen = (fn) => () => {

@@ -305,7 +305,8 @@ export function startCompaction(ctx) {
     const ok = await confirmDialog({
       title: 'Send the original messages again?',
       message: `The summary of messages ${a.first + 1}–${a.last + 1} is removed and its text is deleted. `
-        + 'The original messages were never changed and are sent again from the next message on.',
+        + 'The original messages were never changed and are sent again from the next message on, '
+        + 'except any this chat leaves out for another computer.',
       confirmLabel: 'Remove summary',
     });
     if (!ok) return;

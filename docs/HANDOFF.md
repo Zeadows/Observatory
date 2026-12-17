@@ -2,7 +2,7 @@
 
 With no saved model, Chat and Side Chat use the first installed local model in the Ollama list shown by Observatory that can chat (embedding-only models are passed over). The fallback is not saved. With no installed model, the existing install prompt applies.
 
-Last updated 2026-12-12 (0.5.1 published; Polish D merged; harness check calibrated). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
+Last updated 2026-12-17 (every branch described below is merged into `main`; 0.5.1 is still the published version). Active branch `main` on the public repo, which started fresh on 2026-12-11. The earlier
 history, tags and branches (`phase0-tauri-spike`, `master` and others below) are in the private
 `Zeadows/Observatory-archive`. Read `docs/audits/2026-12-08-engineering-audit.md` for the finding
 IDs (F1…F22) used below.
@@ -14,9 +14,37 @@ IDs (F1…F22) used below.
 `docs/architecture/2026-12-09-d20-mcp-design.md`; the review programme
 `docs/review/2026-12-09/` (plan, decisions, ledger); the harness plan `docs/architecture/2026-12-10-harness-plan.md`; effort and permission modes `docs/architecture/2026-12-10-effort-and-permissions.md`; command safety lists `docs/architecture/2026-12-10-command-safety-lists.md`; roadmap and where features live `docs/architecture/2026-12-10-roadmap-and-placement.md`; deferred items `docs/BACKLOG.md`; what changed `CHANGELOG.md`.
 
+## Current state (2026-12-17)
+
+- `main` holds all the work described in this file; no branch is waiting to merge. The
+  published version and the workspace version (`Cargo.toml`) are both 0.5.1.
+- The re-review (`docs/review/ASTRA_REREVIEW_2026-12-17.md`) said NO-GO for 0.6.0 until H3 and
+  H5–H11 were fixed. Its fix-list rows 1–6 are merged: history recipient per question and
+  reconnects as a new machine, summary destination and per-attempt rechecks, remote approval
+  state (grants older than a remote change ask everywhere, waiting cards expire), positive test
+  evidence ("Verified (N ignored)"), cleanup anchored to checked stores with multi-folder Undo
+  listed, and Delivery states in "What was sent" and Usage. The §5 documentation and in-app text
+  corrections are merged too (README, ARCHITECTURE, ROADMAP, VISION, CHANGELOG).
+- **Before a 0.6.0 release (fix-list row 7 and §8):** set the version; the Linux publishing path
+  still removes a supplied signature and signs again (`scripts/publish-release.ps1`); 42 review
+  PNGs are still tracked; the calibration details in `docs/bench/2026-12-12-calibration.md`
+  were not revisited; confirm the distribution contents and the update channel; run the full
+  candidate gate; check the two recipient labels, the re-approval card, the mixed test warning
+  and the multi-folder Undo deletion dialog in the real window at narrow width and large type.
+- **Never checked:** the real window for any of the 2026-12-17 work, a real second computer,
+  and the link and junction tests on Linux.
+- **Known gaps kept on purpose:** there is no per-chat control to review or reset the history
+  choice for another computer (turning the connection off and on resets it for every chat);
+  cleanup deletes after a re-check, not relative to an open folder handle, so a swap in the gap
+  between the two is still possible (limited to the store's own file names, never recursive).
+  VISION still mentions optional cloud providers later, which needs a decision against the
+  local and open-source direction.
+- **Afterwards (row 8):** measure idle load, long histories and task success per unit of time
+  and tokens before expanding the harness.
+
 ## Harness check tooling
 
-Stage 5d is prepared on `bench-v2`. The runner records native prompt cache counts
+Stage 5d's tooling is merged (from `bench-v2`). The runner records native prompt cache counts
 and time to first streamed output, writes a manifest, and reports pass^k and
 per-repetition Wilson intervals. The interleaved effort comparison matches tasks
 and model digests and reports a paired interval and exact McNemar test. The seeded
@@ -52,7 +80,7 @@ gain (34 of 76 attempts against 37, within noise); running out of steps is still
 
 **Done 2026-12-13:** merged the lookup path fix, the everyday suite (now 13 tasks), bench tooling (first-run arm, shared-task comparison, full option telemetry, fairer grading) and layer-aware Fit with load verification. Ledger rows added. Next GPU step: the first everyday run, `--first-run` vs the tuned 9B, then the one-variable screen in the proposal's "Order of work".
 
-**Docs truth and bench CI (2026-12-17, branch `t3/docs-truth-bench-ci`, not merged).** Steps 6
+**Docs truth and bench CI (2026-12-17, branch `t3/docs-truth-bench-ci`, since merged).** Steps 6
 and 10a of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md` (M5). README now has one table of what
 each profile can read, change and run on this PC and on another computer, the permission modes,
 resets, the limits of Undo, every outside connection, and where each kind of data is kept and how
@@ -62,10 +90,10 @@ check reach beyond this PC; phases 3–4 are built; decisions already made are r
 in-app strings that still called Coding read-only or promised "everything stays on this PC" were
 corrected. Four superseded design records carry a "Historical" line. CI's Windows job runs the
 bench unit tests (`python -I -m unittest discover -s bench -t bench -p "test_*.py"`, 35 tests,
-no models); `scripts/check.ps1` does not run them yet. Released notes in `docs/releases/` were left
+no models); `scripts/check.ps1` now runs them too. Released notes in `docs/releases/` were left
 as they were: each describes its own version.
 
-**Test evidence (2026-12-17, branch `t3/prevent-false-verification`, not merged).** H3 points
+**Test evidence (2026-12-17, branch `t3/prevent-false-verification`, since merged).** H3 points
 1–5 and fix-list row 4 of `docs/review/ASTRA_REREVIEW_2026-12-17.md`. `chat/service/evidence.rs`:
 exit 0 needs a recognised count (`tests_ran`; otherwise `Unconfirmed`, NotVerified with its own
 line); failures are open across all folders (named "… in <folder>" outside the changed
@@ -114,7 +142,7 @@ a failure cleared only by such passes (`cleared_unseen`) caps Verified at Partia
 `go test -v` note. A requested check with no `cwd` must pass in a changed project; turn.rs gives
 it the chat's single workspace folder when nothing changed, else any folder counts.
 
-**Usage truth and data inventory (2026-12-17, branch `t3/usage-truth-data-inventory`, not merged).**
+**Usage truth and data inventory (2026-12-17, branch `t3/usage-truth-data-inventory`, since merged).**
 Steps 7–8 of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md` (M1–M3):
 - M1: each saved reply gets `usage` (`chat/service/round_usage.rs`): requests, prompt/output
   tokens and times summed over every round. `stats` keep the last successful request (LOCAL's
@@ -139,7 +167,7 @@ Steps 7–8 of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md` (M1–M3):
 - Not done: a vector file of a folder that is in neither list shows as "a folder no longer in
   your workspace list" (the file doesn't store its folder). No visible run of the app.
 
-**Cleanup safety and delivery truth (2026-12-17, branch `t3/cleanup-usage-delivery-state`, not merged).**
+**Cleanup safety and delivery truth (2026-12-17, branch `t3/cleanup-usage-delivery-state`, since merged).**
 Fix-list rows 5–6 of `docs/review/ASTRA_REREVIEW_2026-12-17.md` (H10, M6, §3 Usage/delivery, §4):
 - H10: `dev/checkpoints.rs::check_store_dir` requires each store to be an ordinary folder
   (no link, junction or reparse point) whose canonical path is directly in the canonical data
@@ -196,7 +224,7 @@ Fix-list rows 5–6 of `docs/review/ASTRA_REREVIEW_2026-12-17.md` (H10, M6, §3 
     store + narrow pruning + refused cleanup; swapped store/task folder after listing;
     `writable_folders` for Chat Only, read-only and Coding; kept-writing record in two folders.
 
-**Remote workspace grants (2026-12-17, branch `t3/bind-workspace-grants-origin`, not merged).**
+**Remote workspace grants (2026-12-17, branch `t3/bind-workspace-grants-origin`, since merged).**
 Fixes H2/H4/M4 of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md`: an Ollama address on another
 computer starts with no workspace access, and Read, Change files and Run commands are granted
 per address in Settings › Model (`remote_ollama.rs`, approval file `remote-ollama-approval.json`).
@@ -217,7 +245,7 @@ Review follow-ups done on the same branch:
   settings change or you press Retry (Rust still checks on send), and names the other
   computer by host with the full address in the tooltip, like the model picker.
 **Remote history and trust follow-ups (2026-12-17, branch `t3/remote-history-grant-safety`,
-not merged).** Closes the open parts above (review steps 1, 3 and 4):
+since merged).** Closes the open parts above (review steps 1, 3 and 4):
 - History on switch (`chat/service/switch.rs`): a reply's `request.destination` says which
   machine it belongs to; a question belongs to the reply that answered it. When an existing
   chat's next request goes to another computer and earlier messages belong to a different
@@ -258,7 +286,7 @@ not merged).** Closes the open parts above (review steps 1, 3 and 4):
   trust. (Superseded by "Remote approval state" below: every workspace folder now loses it.)
 **Still open:** not checked in the real app window or against a real second computer.
 
-**History recipient safety (2026-12-17, branch `t3/history-recipient-safety`, not merged).**
+**History recipient safety (2026-12-17, branch `t3/history-recipient-safety`, since merged).**
 Fixes H5–H8, H11, M7, the localhost defect and the older-approval items of
 `docs/review/ASTRA_REREVIEW_2026-12-17.md` (fix-list rows 1–2):
 - A machine is origin + connection `address_id` (`switch::Machine`). Questions save
@@ -291,7 +319,7 @@ Fixes H5–H8, H11, M7, the localhost defect and the older-approval items of
   `filesSentTo: [{origin, address}]` on the question.
 - Not checked in the real window or with a real second computer.
 
-**Test evidence (2026-12-17, branch `t3/h3-test-verification-evidence`, not merged).** Fixes H3
+**Test evidence (2026-12-17, branch `t3/h3-test-verification-evidence`, since merged).** Fixes H3
 (step 5) of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md`. `chat/service/evidence.rs` records
 each recognised test launch by folder, runner, coverage (filters, `--workspace`,
 `--all-features`, `--include-ignored`; `--release` must match) and revision. Applied edits and
@@ -305,7 +333,7 @@ count towards `checks`. The user's own test command sets the coverage needed. Th
 failures); `verifyfmt.js` leaves those steps to it. Older replies without it keep a runner-aware
 fallback. `agent.rs` keeps thin wrappers for the turn loop.
 
-**Remote approval state (2026-12-17, branch `t3/fix-remote-approval-state`, not merged).** H9 and
+**Remote approval state (2026-12-17, branch `t3/fix-remote-approval-state`, since merged).** H9 and
 the decision-text items of `docs/review/ASTRA_REREVIEW_2026-12-17.md` (fix-list row 3):
 - `permissions/mode.rs`: a remote change or non-read-only remote command ends trust and
   `commandRules` for every usable workspace folder, notes them in `foldersChangedRemotely`
@@ -345,9 +373,8 @@ the decision-text items of `docs/review/ASTRA_REREVIEW_2026-12-17.md` (fix-list 
   now carries the record, so it is not lost). Not checked in the real window or against a real
   second computer.
 
-**In flight (2026-12-13, now superseded by the line above):**
-- Experiments run from `private-notes/checklists/harness-experiments-2026-12-13.ps1`. `after-5e2-high` (9B, High effort) is finished, but its timings are skewed by builds that ran at the same time. `after-5e2-qwen4` is partway through. The bench resumes: rerun the script and it skips finished keys. Then compare both against `after-5e2` with `bench/compare.py` and write the report.
-- Two branches are reviewed and waiting to merge after the runs: `t3/lookup-path-correction` (5cbc914) and `t3/everyday-bench-suite` (3d41983, the "everyday tasks" suite). After merging, run the full gate, then do a first everyday run with `--suite everyday --repeat 2`.
+**In flight on 2026-12-13 (done):** the two branches waiting then, `t3/lookup-path-correction`
+and `t3/everyday-bench-suite`, are merged.
 
 ## Done (audit stages 0–3)
 
@@ -367,7 +394,7 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
 
 ## Current status
 
-**Polish D: a Coding chat in 0.5.1 (2026-12-12, branch `polish-d`, not merged).**
+**Polish D: a Coding chat in 0.5.1 (2026-12-12, branch `polish-d`, since merged).**
 
 - **A reply reads in the order it happened.** Each stored lookup and skill record carries
   `textAt`, how many UTF-16 characters of the reply had been written when the step happened
@@ -405,7 +432,7 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
   transcript by eye, and the Linux build. Screens, clicks and keys were checked headlessly in
   the preview bundle with mock data.
 
-**Polish C: second round of 0.5.0 feedback (2026-12-11, branch `polish-c`, not merged).**
+**Polish C: second round of 0.5.0 feedback (2026-12-11, branch `polish-c`, since merged).**
 
 - **"Import from LOCAL" is removed. Do not restore it.** LOCAL was my earlier app.
   The import was redundant and unused. Gone: the Settings > Data card, the
@@ -442,7 +469,7 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
   button, Alt+F4 and taskbar close against the running app, a real update restart, a real
   Ollama (embedding models and the side chat), and the Linux build of these changes.
 
-**Polish A: fixes from using 0.5.0 (2026-12-11, branch `polish-a`, not merged).**
+**Polish A: fixes from using 0.5.0 (2026-12-11, branch `polish-a`, since merged).**
 
 - **Game mode flicker, and models unloading after replies (one cause).** The graphics rule in
   `game_mode_windows.rs` skipped only process names starting with `ollama`, but Ollama runs a
@@ -496,7 +523,7 @@ Gate for every stage: `cargo fmt --check`, zero compiler warnings,
   default; see `docs/bench/README.md`), never inside a worktree.
 - The stage sections below are history, newest first.
 
-**Polish B: my interface feedback on 0.5.0 (branch `polish-b`, not merged).**
+**Polish B: my interface feedback on 0.5.0 (branch `polish-b`, since merged).**
 - **One popover** (`ui/js/popover.js`) serves the permission, effort and model pickers: opens
   below its chip or above when there is no room, closes on a pick, Esc, outside click, focus
   leaving or a page change. Without a search box focus moves along the options and number keys
@@ -549,7 +576,7 @@ damaged `model-tests.json` is moved aside to `model-tests.json.bad` at the next 
 refuses while that model downloads (shared download/delete claims) and unloads a loaded model
 first.
 
-**S12b personalisation (2026-12-10, branch `s12b-appearance`, not merged).** Themes, colours,
+**S12b personalisation (2026-12-10, branch `s12b-appearance`, since merged).** Themes, colours,
 text, layout, custom CSS, safe mode, an "Edit appearance" mode and app profiles. No new crates,
 no new JS libraries, no new page permission. Contract: "Stage S12b" in
 `docs/architecture/2026-12-09-phase2c-chat-contract.md`. Screenshots (browser preview):
@@ -598,7 +625,7 @@ no new JS libraries, no new page permission. Contract: "Stage S12b" in
   (Rust tests use a fixed picker); `adoptedStyleSheets` on Linux WebKitGTK (the page says so if
   it is missing); a screen reader in edit mode; Windows contrast themes with a custom theme.
 
-**S12a UI shell redesign (2026-12-10, branch `s12a-ui`, not merged).** One top bar, one
+**S12a UI shell redesign (2026-12-10, branch `s12a-ui`, since merged).** One top bar, one
 sidebar, the chat controls in the message box, one Local AI status chip, a reading width and a
 centred start screen. No new crates and no new JS libraries. Screenshots (browser preview, dark
 and light, 1280 and 2560 wide): `docs/review/2026-12-09/s12a-shots/`.
@@ -684,7 +711,7 @@ and light, 1280 and 2560 wide): `docs/review/2026-12-09/s12a-shots/`.
   The 20,000-chat list in the new sidebar was not timed again (the list code is unchanged; only
   its container moved). A person looking at it in the real app.
 
-**S11 maths and coloured code (2026-12-10, branch `s11-math`, not merged).** Replies draw
+**S11 maths and coloured code (2026-12-10, branch `s11-math`, since merged).** Replies draw
 LaTeX maths with **KaTeX 0.19.1** and colour fenced code with **Prism 1.30.0**, both MIT and
 vendored like pdf.js under `app/ui/vendor/katex/` and `app/ui/vendor/prism/`. Each folder's
 `SOURCE.txt` records the npm tarball, its registry sha512 `dist.integrity` (both matched), the
@@ -979,7 +1006,7 @@ The proxy settings exempt loopback with `NO_PROXY`. The model gets several failu
 an explicit notice when a tool budget closes. The reply shows command exit codes, timeout limits
 and signal deaths, and labels cancellation “Stop reply”.
 
-**H2 write, edit and undo (2026-12-10, branch `h2-edits`, not merged; builds on H1).** Results:
+**H2 write, edit and undo (2026-12-10, branch `h2-edits`, since merged; builds on H1).** Results:
 `docs/bench/2026-12-10-h2.md` (project 9B 9/20 to 17/20, Qwen4 10/20 to 20/20; coding 9B 0/20 to 1/20,
 Qwen4 8/20; fixed prompt 1,625 to 2,219 tokens). Contract: "Stage H2" in
 `docs/architecture/2026-12-09-phase2c-chat-contract.md`.
@@ -1028,7 +1055,7 @@ Qwen4 8/20; fixed prompt 1,625 to 2,219 tokens). Contract: "Stage H2" in
   processes can still change file contents after hashing or replace the directory entry
   between that identity check and the syscall.
 
-**H1 reliable tool calls (2026-12-10, branch `h1-tools`, not merged).** Results:
+**H1 reliable tool calls (2026-12-10, branch `h1-tools`, since merged).** Results:
 `docs/bench/2026-12-10-h1.md` (9B tool 37/40 to 39/40, read-only project 8/10 to 9/10,
 answered-without-looking 8 to 0, budget hits 6 to 0; Qwen4 unchanged at its ceiling).
 - Every tool call in Developer mode is checked before it runs
@@ -1082,7 +1109,7 @@ licences: `docs/bench/README.md`; first results: `docs/bench/2026-12-10-pilot.md
   `unknown_tool`) and sometimes answers without looking. Observatory sends `think: false`; the
   others let the model think. Next: H1 onwards report before/after with `bench/compare.py`.
 
-**S10 Monitor while chatting (2026-12-10, branch `s10-monitor`, not merged).** This follows 0.2.0. Commits: `cbd1322` (core: pop-out window, its capability, the strip
+**S10 Monitor while chatting (2026-12-10, branch `s10-monitor`, since merged).** This follows 0.2.0. Commits: `cbd1322` (core: pop-out window, its capability, the strip
 switch) and the next commit on the branch (page, tests, docs). Shapes: contract doc, "Stage S10".
 - **Settings › Generation** shows "About <model>" under the context limit: the Model tab's
   facts (same labels, `aboutRows`), LOCAL's plan ceiling, "Fits on the graphics card
@@ -1376,7 +1403,7 @@ steps: `docs/RELEASING.md` section 13.
   install on a real PC, the real window, a screen reader. Gate (`scripts/check.ps1`, no key) after the review fixes: all passed; 655 Rust tests (7 ignored), 306 UI tests, both self-tests, data-safety 40/0/2, publish-release dry run 36 checks; `check-installer.ps1` passed on a keyless installer build.
 
 **S8a setup wizard and Local AI On/Off (2026-12-09, branch `worktree-agent-a877d8a7137ca8c66`,
-not merged; review verdict "merge" after the review fixes below).** Commits: `d5ca9cb` (process
+since merged; review verdict "merge" after the review fixes below).** Commits: `d5ca9cb` (process
 trees in their own Job Object; Ollama pull with progress and cancel), `6a1c34f` (settings keys
 `setup`, `localAi`, `sideChat`, `backupReminder`, `lastBackupAt`), `f54a517` (the `local_ai`
 module: supervisor, system check, downloads, six commands), `5dfd54b` (backup-time fix, setup
@@ -1526,7 +1553,7 @@ Decisions D1, D8 and D13; contract doc section "Stage S1b".
   pausing on a real minimise/restore, and the fatal error page in a real window.
 
 **2026-12-09: Stage S7a (documentation, design notes, egui retirement) built in a worktree,
-not merged.** Plan section 7, Wave 5; D18, D20, D7. No new crates or npm packages.
+since merged.** Plan section 7, Wave 5; D18, D20, D7. No new crates or npm packages.
 - **New docs:** `docs/ARCHITECTURE.md` (crates, process, webview and bridge, data folder,
   chat format, permissions, provider, event log and logs, self-tests, gate, installer),
   `docs/ADDING-A-COMMAND.md` (the eleven steps, checked against `chat_version_switch`),
@@ -1557,7 +1584,7 @@ not merged.** Plan section 7, Wave 5; D18, D20, D7. No new crates or npm package
   first, per-tool allow, scripts and package runners, secrets in the environment, `rmcp` or
   hand-written, real isolation later, remote servers).
 
-**2026-12-09: Stage S6a (performance and history) built in a worktree, not merged.**
+**2026-12-09: Stage S6a (performance and history) built in a worktree, since merged.**
 Report 04 F2/R2 and the branching item; contract doc section "Stage S6a". No new crates or npm
 packages. Branch `worktree-agent-afa1351f5d0464c6e`; phase0-tauri-spike (with S6b) merged into it
 in `4a6ef9c` with no conflicts.
@@ -1667,7 +1694,7 @@ in `4a6ef9c` with no conflicts.
   `preview/mock.js`, `preview/bundle.py`, `js/shell.js`, `js/selftest.js`, `js/pages/monitor.js`
   (one selector), `telemetry/bridge.rs`, `diag/selftest.rs`, `diag/mod.rs`.
 
-**2026-12-09: Stage S5 (context and inference reliability) built in a worktree, not merged.**
+**2026-12-09: Stage S5 (context and inference reliability) built in a worktree, since merged.**
 Decisions D15, D16, D21; evidence 09-d14; contract doc section "Stage S5". No new crates.
 - **S2b merged in** (phase0-tauri-spike at milestone/rev-s2b). Both sides kept: `Round` has
   `retries` and `permissions`; send, edit, regenerate and the estimate resolve the model then
@@ -1718,7 +1745,7 @@ Decisions D15, D16, D21; evidence 09-d14; contract doc section "Stage S5". No ne
 - **Needs a live check (agents must not contact the real Ollama):** see "S5 live check" under
   Not done yet.
 
-**2026-12-09: Stage S6b (accessibility and interface polish) built in a worktree, not merged.**
+**2026-12-09: Stage S6b (accessibility and interface polish) built in a worktree, since merged.**
 Review 05 findings A1–A5, S4, M1–M6, T1, T3, C4; plan section 7 (Wave 4). No new crates or
 packages. S6a (chat list, transcript, branching) ran in parallel in another worktree.
 - **Focus and contrast.** `:focus-visible` is a solid 2 px outline in `--focus-ring`, 2 px out
@@ -1866,7 +1893,7 @@ Decisions D4–D7, D22, D23. Full write-up: `docs/RELEASING.md` (section 8 is th
 - D6 switched to `embedBootstrapper` plus the `0.0.0.0` repair hook (see D6 above).
 
 **2026-12-09: Stage S2b (permission engine) built in worktree branch
-`worktree-agent-afbb85c95f0dc1cb4`, S3 and S4 merged in; not merged to `phase0-tauri-spike` yet.**
+`worktree-agent-afbb85c95f0dc1cb4`, S3 and S4 merged in; since merged.**
 Decisions D3, D3a, D17; contract doc section "Stage S2b" (commands, shapes, the old-settings
 mapping). Rust in `app/src-tauri/src/permissions/`; tests in `permissions/tests.rs` (33 tests).
 - **Engine.** Capabilities read/write/execute/network with folder or host scopes; deny > ask >
@@ -1915,7 +1942,7 @@ mapping). Rust in `app/src-tauri/src/permissions/`; tests in `permissions/tests.
   "Allow for this chat" needs no dialog (session scope, answering an ask Rust raised). A
   restore's kept permissions are the ones in use at the next start, not at staging.
 
-**2026-12-09: Stage S3 (data safety) built on branch `s3-data`, not merged yet.**
+**2026-12-09: Stage S3 (data safety) built on branch `s3-data`, since merged.**
 Decisions D2, D3, D9–D13; contract doc section "Stage S3". Rust in `app/src-tauri/src/data/`
 (`layout`, `manifest`, `backup`, `restore`, `trash`, `smart_import`, `picker`, `safety`), store
 primitives in `crates/observatory-chats` (`store.rs`, `uploads.rs`, `uploads_import.rs`).
@@ -2406,14 +2433,15 @@ the review and addendum on `unified-architecture` were approved on 2026-12-09.
 
 - **Planned changes after 0.2.0 (2026-12-10):**
   1. **Monitor while chatting:** built in S10 on branch `s10-monitor` (strip and pop-out; see
-     Current status), not merged. **Still open:** a monitor that keeps running on its own when
+     Current status), since merged. **Still open:** a monitor that keeps running on its own when
      Observatory's main window is closed (tray mode), a later stage.
   2. **Model facts on the Generation tab:** built in S10 (same branch).
 - **Stage 6 done 2026-12-09:** MIT OR Apache-2.0, copyright "zead" (all credits go to "zead"; the repo stays private for now). `THIRD-PARTY-NOTICES.md` lists
   the shipped crates (generated from `cargo metadata --filter-platform x86_64-pc-windows-msvc`,
   normal deps of observatory-app) and pdf.js. Since S4 `scripts/update-third-party.ps1` regenerates it
-  and `THIRD-PARTY-LICENSES.txt` (full texts, shipped by the installer). Remote: private
-  https://github.com/Zeadows/Observatory (default branch `phase0-tauri-spike`).
+  and `THIRD-PARTY-LICENSES.txt` (full texts, shipped by the installer). Remote then: private
+  https://github.com/Zeadows/Observatory (default branch `phase0-tauri-spike`); since 2026-12-11
+  that history is in `Zeadows/Observatory-archive` and the public repo uses `main`.
 - **Phase 5 decisions** (ACP crate, OpenCode permission config and network opt-outs).
 - **Installer built 2026-12-09** after the clean-up: `cargo tauri build --bundles nsis -- --locked --offline`
   from `app/src-tauri` gives `target/release/bundle/nsis/Observatory_0.0.1_x64-setup.exe` (4.33 MiB;
@@ -2431,7 +2459,7 @@ the review and addendum on `unified-architecture` were approved on 2026-12-09.
 - **My remaining checks:** the first chat against the real Ollama, and a look at the real window
   (every screen since Phase 2 was checked only in the preview bundle and the hidden self-tests).
 - **Small leftovers:** some width `@media` rules still overlap the width classes; typed errors in Rust (start from
-  `bridge_util.rs`); chat-list index after import (item 8); reply branching; Monitor
+  `bridge_util.rs`); reply branching; Monitor
   temperature/power history. Residual security risks are listed under Security review.
 
 ## Conventions for the next agent
