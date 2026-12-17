@@ -788,8 +788,32 @@ fn an_interrupted_or_failed_restore_never_brings_back_revoked_trust() {
 
             let (checked, _) = dry_run(&paths, Path::new(&w.folder)).unwrap();
             stage_with(&paths, &checked, &checked.manifest_sha256, keep).unwrap();
-            let hook = |s: &Step| if *s == at { Err(stop.clone()) } else { Ok(()) };
+            // What the restored settings say at the commit point, whatever stops the run.
+            let at_commit = RefCell::new(None);
+            let hook = |s: &Step| {
+                if *s == Step::Commit {
+                    let now = store.get().unwrap();
+                    *at_commit.borrow_mut() = Some((
+                        mode::project_is_trusted(&now, "cargo", &project),
+                        mode::change_generation(&now),
+                    ));
+                }
+                if *s == at { Err(stop.clone()) } else { Ok(()) }
+            };
             let first = apply_with(&paths, &hook);
+            if let Some((trusted, seen)) = *at_commit.borrow() {
+                assert!(!trusted, "{label}: trusted at the commit point");
+                assert!(
+                    seen >= generation,
+                    "{label}: change count behind at the commit point"
+                );
+            } else {
+                assert_eq!(
+                    at,
+                    Step::SafetyState,
+                    "{label}: never reached the commit point"
+                );
+            }
             if stop == Stop::Crash {
                 assert_eq!(first, vec![], "{label}");
                 // Cut off after the commit point, the restored settings already hold the
