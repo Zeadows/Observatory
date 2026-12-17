@@ -15,3 +15,6 @@
 /bench/work/
 /bench/results/
 /bench/**/__pycache__/
+
+# Review screenshots stay local (they can show personal chats or paths)
+docs/review/**/*-shots/
