@@ -90,12 +90,14 @@ fn through(error: &str) -> String {
     mark(error, "(historyChoice ").0
 }
 
-/// A refusal's mark: the message id and the connection id after it.
+/// A refusal's mark: the message id and the connection id after it. The first mark, as the page
+/// reads it: the words before it hold no names, and a file name in the list after it may.
 fn mark(error: &str, start: &str) -> (String, Option<String>) {
-    let (_, tail) = error.rsplit_once(start).expect(error);
+    let (_, tail) = error.split_once(start).expect(error);
     let mut words = tail.trim_end_matches(')').split(' ');
     let id = words.next().unwrap_or_default().to_owned();
-    (id, words.next().map(str::to_owned))
+    let address = words.next().filter(|w| !w.starts_with('['));
+    (id, address.map(str::to_owned))
 }
 
 /// The connection id of the other computer behind `model` now.
@@ -567,6 +569,13 @@ fn files_for(error: &str) -> String {
     mark(error, "(resendFiles ").0
 }
 
+/// The file names the files mark lists (a JSON list after the ids).
+fn files_listed(error: &str) -> Vec<String> {
+    let (_, tail) = error.split_once("(resendFiles ").expect(error);
+    let list = &tail[tail.find('[').expect(error)..tail.len() - 1];
+    serde_json::from_str(list).expect(error)
+}
+
 /// H5: a question saved for this PC whose answer is still being written belongs to this PC,
 /// so a remote Side Chat with "Can see main chat" leaves it out.
 #[test]
@@ -703,6 +712,7 @@ fn editing_on_another_computer_names_the_files_before_sending_them_again() {
         message_id: Some("0123456789abcdef".into()),
         keep: true,
         address: address(&svc, &model),
+        files: Some(vec!["notes.txt".into()]),
     })
     .unwrap_err();
     assert!(error.contains("resendFiles"), "{error}");
@@ -712,6 +722,7 @@ fn editing_on_another_computer_names_the_files_before_sending_them_again() {
         message_id: Some(question.clone()),
         keep: false,
         address: address(&svc, &model),
+        files: Some(vec!["notes.txt".into()]),
     })
     .unwrap();
     let text = chats(&remote)[0]["messages"].to_string();
@@ -738,6 +749,7 @@ fn editing_on_another_computer_names_the_files_before_sending_them_again() {
             message_id: Some(question.clone()),
             keep: true,
             address: address(&svc, &model),
+            files: Some(vec!["notes.txt".into()]),
         },
         Box::new(move |v| {
             let _ = tx.send(v);
@@ -747,6 +759,96 @@ fn editing_on_another_computer_names_the_files_before_sending_them_again() {
     until_saved(&rx);
     let text = chats(&remote).last().unwrap()["messages"].to_string();
     assert!(text.contains("FILE-SECRET-6262"), "{text}");
+}
+
+/// H6 follow-up: a file name holding a comma, quotes, brackets or great length stays one name in
+/// the question (a JSON list, never words split on commas), and the answer covers exactly the
+/// files the question named: an answer for other names asks again and sends nothing.
+#[test]
+fn the_files_question_keeps_each_name_whole_and_the_answer_binds_to_those_files() {
+    let local = server(SECRET);
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let long = format!("{}.txt", "long name ".repeat(40));
+    let names = [
+        "a, b.txt".to_owned(),
+        "say \"hi\" [v2] (resendFiles 0123456789abcdef).txt".to_owned(),
+        long,
+    ];
+    let files: Vec<String> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| text_upload(&svc, name, &format!("FILE-SECRET-{i}")))
+        .collect();
+    let (id, _) = send_files(&svc, None, "Read these", "qwen3:8b", &files);
+    let chat = svc.store.get(&id).unwrap().unwrap();
+    let question = chat.messages()[0].id().to_owned();
+    let stored: Vec<String> = chat.messages()[0]
+        .attachments()
+        .iter()
+        .map(|f| {
+            f.as_object()
+                .and_then(|o| o.get("name"))
+                .and_then(JsonValue::as_str)
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(stored.len(), 3);
+    assert!(stored[0].contains(','), "{stored:?}");
+    let (_, model) = use_remote(&svc, &remote);
+    svc.choose_history(&id, &model, "include", &question)
+        .unwrap();
+    let regenerate = |resend: &switch::Resend| {
+        let (tx, rx) = mpsc::channel();
+        svc.regenerate_resending(
+            &id,
+            &model,
+            resend,
+            Box::new(move |v| {
+                let _ = tx.send(v);
+            }),
+        )
+        .map(|_| until_saved(&rx))
+    };
+    let error = regenerate(&switch::Resend::default()).unwrap_err();
+    assert_eq!(files_for(&error), question);
+    assert_eq!(files_listed(&error), stored, "each name once, whole");
+    // The words never list the names, so none can be read as two files.
+    assert!(
+        !error
+            .split("(resendFiles ")
+            .next()
+            .unwrap()
+            .contains("a, b"),
+        "{error}"
+    );
+
+    // An answer naming other files (or none) is not an answer for these: it asks again.
+    let answer = |files: Option<Vec<String>>| switch::Resend {
+        message_id: Some(question.clone()),
+        keep: true,
+        address: address(&svc, &model),
+        files,
+    };
+    let split: Vec<String> = vec![
+        "a".into(),
+        "b.txt".into(),
+        stored[1].clone(),
+        stored[2].clone(),
+    ];
+    for wrong in [None, Some(split), Some(stored[..2].to_vec())] {
+        let error = regenerate(&answer(wrong)).unwrap_err();
+        assert_eq!(files_listed(&error), stored);
+    }
+    assert!(chats(&remote).is_empty(), "nothing was sent");
+
+    regenerate(&answer(Some(stored.clone()))).unwrap();
+    let sent = chats(&remote)[0]["messages"].to_string();
+    for i in 0..3 {
+        assert!(sent.contains(&format!("FILE-SECRET-{i}")), "{sent}");
+    }
 }
 
 /// H6: Regenerate on another computer, with the question's file: after the history choice,
@@ -773,6 +875,7 @@ fn regenerating_on_another_computer_names_the_files_too() {
         message_id: Some(question.clone()),
         keep: false,
         address: address(&svc, &model),
+        files: Some(vec!["notes.txt".into()]),
     };
     let error = svc
         .regenerate_resending(&id, &model, &leave_out, Box::new(|_| {}))
@@ -789,6 +892,7 @@ fn regenerating_on_another_computer_names_the_files_too() {
             message_id: Some(question),
             keep: true,
             address: address(&svc, &model),
+            files: Some(vec!["notes.txt".into()]),
         },
         Box::new(move |v| {
             let _ = tx.send(v);
@@ -1211,6 +1315,7 @@ fn a_files_answer_made_while_the_connection_changed_sends_nothing() {
         message_id: Some(question.clone()),
         keep: true,
         address: shown,
+        files: Some(vec!["notes.txt".into()]),
     };
     let refused = svc
         .regenerate_resending(&id, &model, &stale, Box::new(|_| {}))
@@ -1259,6 +1364,7 @@ fn files_you_chose_to_send_to_a_computer_are_not_asked_about_again_there() {
         message_id: Some(question.clone()),
         keep: true,
         address: address(&svc, &model),
+        files: Some(vec!["notes.txt".into()]),
     })
     .unwrap();
     // The next Retry to the same computer and connection doesn't ask.

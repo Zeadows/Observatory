@@ -293,9 +293,12 @@ Fixes H5–H8, H11, M7, the localhost defect and the older-approval items of
   `recipient: {origin, address}`; replies save `request.destinationAddress`. A question with
   neither a recipient nor a reply is unknown (another machine's for a remote). Choices need an
   `address_id`. `Approval::current` gives older records their ids once.
-- Edit/Regenerate: `switch::resend_files` refuses with `(resendFiles <id>)` until the page
-  passes `resendFiles` + `keepFiles` for that message (`filesDialog`). Regenerate checks the
-  trailing question too and refuses after "Start fresh" (`fresh_covers_question`).
+- Edit/Regenerate: `switch::resend_files` refuses with `(resendFiles <id> <address> <names>)`
+  until the page passes `resendFiles` + `keepFiles` + `resendNames` for that message
+  (`filesDialog`). `<names>` is a JSON list and the only place the names appear (never joined
+  into the words), and the answer counts only when `resendNames` equals the question's files
+  now. Regenerate checks the trailing question too and refuses after "Start fresh"
+  (`fresh_covers_question`).
 - Summaries: `chat_summarise` takes `destination` (`'local'` or the origin the dialog named,
   `compactfmt.summaryDestination`); `summarise_to` refuses a mismatch.
 - Every attempt (`stream_chat_attempts`) rechecks: Side Chat `still_allowed` (connection via

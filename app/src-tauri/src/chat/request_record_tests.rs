@@ -581,7 +581,7 @@ fn a_changed_earlier_message_is_caught_by_the_fingerprint() {
         body["notes"][0]
             .as_str()
             .unwrap()
-            .contains("has changed since it was sent"),
+            .contains("has changed since the reply was written"),
         "{:?}",
         body["notes"]
     );

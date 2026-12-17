@@ -37,7 +37,7 @@ function pre(text, className = 'preview-text sent-pre') {
 }
 
 export const IMAGE_NOTE = 'Pictures appear as placeholders such as <image: photo.png, 120 KiB>: '
-  + 'their data was sent to the model but is never copied here.';
+  + 'their data is part of the request but is never copied here.';
 
 /**
  * "Copy request (JSON)" for one round: the exact body sent to Ollama's /api/chat, rebuilt by the
@@ -47,7 +47,7 @@ function copyRequestButton(load, roundIndex, onBody) {
   const wrap = el('div', 'sent-copy');
   const b = el('button', 'btn btn-small', 'Copy request (JSON)');
   b.type = 'button';
-  b.title = 'The body for this request’s last sent attempt. ' + IMAGE_NOTE;
+  b.title = 'The body for this request’s last attempt. ' + IMAGE_NOTE;
   const status = el('span', 'sent-copy-status');
   status.setAttribute('role', 'status');
   b.addEventListener('click', async () => {
@@ -113,7 +113,7 @@ export function openSentView(msg, { requestBody = null } = {}) {
       ];
       // The budgets apply to the map and excerpt text; the message as sent adds its label and
       // the escaping that marks it as data.
-      if (typeof context.sentChars === 'number') factsRows.push(['Message as sent', `${charsText(context.sentChars)} after the user's message`]);
+      if (typeof context.sentChars === 'number') factsRows.push([`Message as ${view.sentWords.past}`, `${charsText(context.sentChars)} after the user's message`]);
       facts(workspace, factsRows);
     }
     if (context.excerpts?.length) {
@@ -128,7 +128,7 @@ export function openSentView(msg, { requestBody = null } = {}) {
   }
   if (view.system) {
     const sys = section(body, 'System prompt', view.system.text
-      ? `${charsText(view.system.chars)}, sent first.${view.system.parts.length ? ` Made of: ${view.system.parts.join(' · ')}.` : ''}`
+      ? `${charsText(view.system.chars)}, ${view.sentWords.past} first.${view.system.parts.length ? ` Made of: ${view.system.parts.join(' · ')}.` : ''}`
       : 'None: no custom instructions, skills or Developer mode lines.');
     if (view.system.note) sys.append(el('p', 'set-note set-note-warn', view.system.note));
     if (view.system.text) {
@@ -202,7 +202,7 @@ export function openSentView(msg, { requestBody = null } = {}) {
     ms.append(status);
     if (loadBody) {
       loadBody().then((b) => {
-        const rebuilt = rebuiltMessages(b);
+        const rebuilt = rebuiltMessages(b, view.delivery);
         fillMessages(rebuilt.messages);
         status.textContent = rebuilt.messagesLeftOut
           ? leftOutText(rebuilt.messagesLeftOut)
@@ -217,7 +217,7 @@ export function openSentView(msg, { requestBody = null } = {}) {
 
   const rs = section(body, view.rounds.length > 1 ? 'Requests and tool rounds' : 'Request');
   if (loadBody) {
-    rs.append(el('p', 'sent-sub', `“Copy request (JSON)” rebuilds the last body sent for each request. ${IMAGE_NOTE}`));
+    rs.append(el('p', 'sent-sub', `“Copy request (JSON)” rebuilds the last body for each request. ${IMAGE_NOTE}`));
     const how = el('p', 'sent-sub sent-how');
     how.hidden = true;
     const warn = el('p', 'set-note set-note-warn');

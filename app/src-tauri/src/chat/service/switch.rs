@@ -277,7 +277,8 @@ pub fn check(chat: &Chat, messages: &[Message], destination: &Destination) -> Re
 }
 
 /// Ends a refusal about a question's files, so the page can ask:
-/// `(resendFiles <message id> <connection id>)`.
+/// `(resendFiles <message id> <connection id> <names>)`, where `<names>` is a JSON list of the
+/// file names, so a name holding a comma or a bracket is still one name.
 const FILES_MARK: &str = "resendFiles";
 
 /// H6: your answer for one question's files when that question is sent again to another
@@ -288,12 +289,17 @@ pub struct Resend {
     pub keep: bool,
     /// The connection the question was about (from the refusal's mark).
     pub address: Option<String>,
+    /// The file names the question listed (from the refusal's mark). The answer covers exactly
+    /// those files: if the question's files differ now, it asks again.
+    pub files: Option<Vec<String>>,
 }
 
 impl Resend {
-    /// Whether this answer is for `message_id`, and if so whether its files may go.
-    fn for_message(&self, message_id: &str) -> Option<bool> {
-        (self.message_id.as_deref() == Some(message_id)).then_some(self.keep)
+    /// Whether this answer is for `message_id` with exactly the files `names`, and if so whether
+    /// its files may go.
+    fn for_message(&self, message_id: &str, names: &[String]) -> Option<bool> {
+        (self.message_id.as_deref() == Some(message_id) && self.files.as_deref() == Some(names))
+            .then_some(self.keep)
     }
 }
 
@@ -358,13 +364,15 @@ pub fn foreign_files(messages: &[Message], index: usize, destination: &Destinati
         .collect()
 }
 
-/// The refusal while no answer names this question's files. Plain words first, then the mark.
+/// The refusal while no answer names this question's files. Plain words first, then the mark,
+/// which carries the names as a JSON list (never joined into the words, where a name with a
+/// comma would read as two files).
 pub fn files_refusal(destination: &Destination, message_id: &str, names: &[String]) -> String {
     format!(
-        "This message's files were for another computer: {}. Choose whether to send them to {} too. ({FILES_MARK} {message_id}{})",
-        names.join(", "),
+        "This message's files were for another computer. Choose whether to send them to {} too. ({FILES_MARK} {message_id}{} {})",
         destination.origin,
-        mark_address(destination)
+        mark_address(destination),
+        serde_json::Value::from(names.to_vec())
     )
 }
 
@@ -383,7 +391,7 @@ pub fn resend_files(
     }
     let id = messages[index].id();
     let keep = answer
-        .for_message(id)
+        .for_message(id, &names)
         .ok_or_else(|| files_refusal(destination, id, &names))?;
     same_connection(destination, answer.address.as_deref())?;
     Ok(keep)

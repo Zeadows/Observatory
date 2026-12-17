@@ -10,7 +10,7 @@ import {
   switchesChanged, checkSkillForm, skillCountText, coreCountText, devState, lookupsValue, baseName, sizeText,
   estimateTokens, DEFAULT_MAX_LOOKUPS,
 } from '../js/chat/toolfmt.js';
-import { sentView, messageView, roundView, summaryRows, optionsLines, msText, charsText } from '../js/chat/sentfmt.js';
+import { sentView, messageView, roundView, summaryRows, optionsLines, msText, charsText, rebuiltMessages, deliveryOf } from '../js/chat/sentfmt.js';
 import { newTurn, applyEvent, liveMessage } from '../js/chat/stream.js';
 import { commandFacts, commandPath, commandAskText, COMMAND_ACCESS, CHANGED_TRUST_NOTE, CHANGED_APPROVAL_NOTE, CHANGED_FOLDER_NOTE } from '../js/chat/commandsteps.js';
 
@@ -295,6 +295,124 @@ test('What was sent says what you chose for messages written for another compute
   // Never "Sent" for a request that was refused or never answered.
   assert.equal(row({ choice: 'include', withheld: 0 }, 'notSent')[1], 'Included, as you chose, but this request was not sent');
   assert.match(row({ choice: 'include', withheld: 0 }, 'unconfirmed')[1], /may not have arrived$/);
+});
+
+// Review follow-up: every "sent" word in the inspector comes from the one Delivery state, so a
+// request that was not sent, or got no answer, never also reads "Sent as written".
+const PLANS = {
+  all: {},
+  included: { historyChoice: { choice: 'include', through: 'q0', origin: 'http://remote.test', withheld: 0 } },
+  withheld: {
+    historyChoice: { choice: 'fresh', through: 'a0', origin: 'http://remote.test', withheld: 2 },
+    lead: [
+      { role: 'user', skipped: 'it was for another computer, and you chose to start fresh on this one' },
+      { role: 'assistant', skipped: 'it was for another computer, and you chose to start fresh on this one' },
+    ],
+  },
+  // Refused at the history question: nothing was chosen and nothing went.
+  asked: { delivery: 'notSent', requestAttempted: false },
+};
+const DELIVERIES = {
+  notSent: { delivery: 'notSent', requestAttempted: false },
+  unconfirmed: { delivery: 'unconfirmed', requestAttempted: true },
+  answered: { delivery: 'answered', requestAttempted: true },
+};
+
+function inspectorRecord(delivery, plan) {
+  const { lead = [], ...planFields } = PLANS[plan];
+  return {
+    model: 'qwen3:8b',
+    destination: 'http://remote.test',
+    ...DELIVERIES[delivery],
+    ...planFields,
+    messages: [
+      ...lead,
+      { role: 'user', chars: 12, same: true },
+      { role: 'assistant', chars: 30, same: true, note: 'its reasoning is not sent again' },
+      { role: 'user', chars: 340, ownChars: 20, sentHead: '[file]', images: 1, attachments: [
+        { name: 'gone.txt', sent: 'a note that the file is no longer on this PC' },
+        { name: 'p.png', kind: 'image', sent: 'the image itself' },
+      ] },
+    ],
+    summaries: [{ firstIndex: 0, lastIndex: 1, count: 2, chars: 4, text: 'gist' }],
+    rounds: [{ extraMessages: 2, finish: 'stopped', delivery: PLANS[plan].delivery ?? DELIVERIES[delivery].delivery,
+      retries: [{ attempt: 1, error: 'Ollama is busy (HTTP 503)', waitedMs: 1000 }] }],
+  };
+}
+
+/** Every line the inspector shows for a record, as text. */
+function inspectorText(req) {
+  const v = sentView(req);
+  return [
+    ...v.summary.flat(),
+    ...v.messages.flatMap((m) => [m.line, ...m.details, ...m.files.map((f) => f.line)]),
+    ...v.rounds.flatMap((r) => [...r.lines, ...r.retries, r.finish]),
+    ...v.summaries.map((x) => x.line),
+    `x ${v.sentWords.past} first`, `Message as ${v.sentWords.past}`,
+  ];
+}
+
+// "Sent" as a claim, with the negations ("not sent", "is not sent again") taken out first.
+const claimsSent = (line) => /\bsent\b|went through/i.test(line.replace(/\bnot sent\b/gi, ''));
+
+test('What was sent never says "sent" for a request that was not sent or got no answer', () => {
+  for (const plan of Object.keys(PLANS)) {
+    for (const delivery of Object.keys(DELIVERIES)) {
+      const req = inspectorRecord(delivery, plan);
+      const state = deliveryOf(req);
+      const lines = inspectorText(req);
+      const where = `${delivery} × ${plan}`;
+      if (state === 'answered') {
+        assert.ok(lines.includes('Sent as written · 12 characters'), where);
+        assert.ok(lines.some((l) => l.startsWith('Sent with changes')), where);
+        assert.ok(!lines.some((l) => /would have gone|may not have arrived/i.test(l)), where);
+      } else {
+        assert.deepEqual(lines.filter(claimsSent), [], where);
+        assert.ok(lines.includes('Included as written · 12 characters'), where);
+        assert.ok(lines.some((l) => /not sent|may not have arrived/.test(l)), `${where}: the overview says how far it got`);
+      }
+      // Messages left out read "Not sent" whatever happened to the request.
+      if (plan === 'withheld') {
+        const v = sentView(req);
+        assert.match(v.messages[0].line, /^Not sent: it was for another computer/, where);
+        assert.match(v.summary.find(([k]) => k === 'Earlier messages')[1], /^2 not sent: .*Start fresh/, where);
+      }
+      if (plan === 'included') {
+        const row = sentView(req).summary.find(([k]) => k === 'Earlier messages')[1];
+        assert.equal(row.startsWith('Sent'), state === 'answered', where);
+      }
+      if (plan === 'all' || plan === 'asked') {
+        assert.equal(sentView(req).summary.find(([k]) => k === 'Earlier messages'), undefined, where);
+      }
+    }
+  }
+});
+
+test('What was sent reads old records without a delivery the same careful way', () => {
+  const base = { model: 'm', messages: [{ role: 'user', chars: 3, same: true }] };
+  const line = (req) => sentView({ ...base, ...req }).messages[0].line;
+  // Before `requestAttempted`: written for this PC, and answered (Usage counted them).
+  assert.equal(line({}), 'Sent as written · 3 characters');
+  assert.equal(line({ requestAttempted: false, destination: 'http://r.test' }), 'Included as written · 3 characters');
+  // Tried, with no count back: it doesn't say whether it arrived, so it doesn't say "Sent".
+  const unknown = { requestAttempted: true, destination: 'http://r.test', rounds: [{}] };
+  assert.equal(deliveryOf(unknown), 'unknown');
+  assert.equal(line(unknown), 'Included as written · 3 characters');
+  assert.deepEqual(inspectorText({ ...base, ...unknown }).filter(claimsSent), []);
+  assert.equal(line({ ...unknown, rounds: [{ promptTokens: 9 }] }), 'Sent as written · 3 characters');
+  // A request for this PC keeps its Delivery state per round only, and says it in the overview.
+  const local = { rounds: [{ delivery: 'notSent', finish: 'failed' }] };
+  assert.equal(deliveryOf(local), 'notSent');
+  assert.equal(line(local), 'Included as written · 3 characters');
+  assert.deepEqual(sentView({ ...base, ...local }).summary[1], ['Delivery', 'Not sent']);
+  assert.equal(deliveryOf({ rounds: [{ delivery: 'notSent' }, { delivery: 'answered' }] }), 'answered');
+  assert.equal(sentView({ ...base, rounds: [{ delivery: 'answered' }] }).summary.some(([k]) => k === 'Delivery'), false);
+  // The list rebuilt for a compact record follows the same state.
+  assert.equal(rebuiltMessages({ messages: base.messages }, 'unconfirmed').messages[0].line, 'Included as written · 3 characters');
+  assert.equal(rebuiltMessages({ messages: base.messages }).messages[0].line, 'Sent as written · 3 characters');
+  // Rust's reason for a summarised message is not doubled.
+  assert.equal(messageView({ role: 'user', skipped: 'not sent: the summary of messages 1–2 was sent instead' }, 0).line,
+    'Not sent: the summary of messages 1–2 was sent instead.');
 });
 
 test('What was sent shows the connected peer and its IP at approval when it changed', () => {

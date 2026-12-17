@@ -36,11 +36,12 @@ export function chatApi(tauri) {
     /**
      * `resendFiles` + `keepFiles`: your answer for that message's files (H6), else omit.
      * `resendAddress`: the connection the question was about (from its mark).
+     * `resendNames`: the file names the question listed; Rust accepts the answer only for those.
      */
-    edit: ({ chatId, messageId, content, model, resendFiles = null, keepFiles = null, resendAddress = null }, onEvent) =>
-      invoke('chat_edit', { chatId, messageId, content, model, resendFiles, keepFiles, resendAddress, onEvent: channel(onEvent) }),
-    regenerate: ({ chatId, model, resendFiles = null, keepFiles = null, resendAddress = null }, onEvent) =>
-      invoke('chat_regenerate', { chatId, model, resendFiles, keepFiles, resendAddress, onEvent: channel(onEvent) }),
+    edit: ({ chatId, messageId, content, model, resendFiles = null, keepFiles = null, resendAddress = null, resendNames = null }, onEvent) =>
+      invoke('chat_edit', { chatId, messageId, content, model, resendFiles, keepFiles, resendAddress, resendNames, onEvent: channel(onEvent) }),
+    regenerate: ({ chatId, model, resendFiles = null, keepFiles = null, resendAddress = null, resendNames = null }, onEvent) =>
+      invoke('chat_regenerate', { chatId, model, resendFiles, keepFiles, resendAddress, resendNames, onEvent: channel(onEvent) }),
     /**
      * Review step 1: what this chat sends to the computer behind `model` ('include' its
      * earlier messages, or 'fresh': only new ones). `through` and `address` (the connection)

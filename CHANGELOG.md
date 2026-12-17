@@ -33,7 +33,9 @@ link-safety tests have not run on Linux.
   "What was sent" shows how many messages were left out. Moving back to this PC needs no choice.
 - **Files are named before they are resent.** Sending a question's files to a computer they
   weren't for asks first and names them (Edit can leave them out). Once I choose to send them
-  there, Retry and Regenerate there don't ask again.
+  there, Retry and Regenerate there don't ask again. A file name with a comma no longer shows
+  as two files in that question, and the answer covers exactly the files it listed: if they
+  changed, it asks again.
 - **A reconnection is a new computer.** Turning the connection off and on, or reusing its
   address, counts as a different computer for earlier messages and Side Chat's sharing. An
   answer to a history or files question is refused if the connection changed while it was open.
@@ -90,7 +92,10 @@ link-safety tests have not run on Linux.
 ### Usage and "What was sent"
 
 - "What was sent" tells apart a request refused before sending, one that got no answer and one
-  Ollama answered. A reply sent while Ollama was off counts as not sent.
+  Ollama answered. A reply sent while Ollama was off counts as not sent. Lines about messages,
+  pictures, summaries and attempts follow the same state: they say "Included" rather than
+  "Sent" for a request that wasn't sent or got no answer, so it can no longer read "not sent"
+  and "Sent as written" at once. A request on this PC that wasn't answered says so too.
 - Settings › Usage counts each request Ollama answered in a reply, not only the last, including
   earlier answers kept by Regenerate and kept summaries (under the model that wrote them).
   Replies saved before this change count only their last request, and Usage says so.
