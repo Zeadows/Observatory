@@ -71,7 +71,31 @@ export function unansweredText(m) {
 
 /** Whether some of these totals were not measured (so they are incomplete, not zero). */
 export function isIncomplete(m) {
-  return !!(m && (m.input_unmeasured || m.output_unmeasured || m.time_unmeasured || unmeasuredReplies(m)));
+  return !!(m && (m.input_unmeasured || m.output_unmeasured || m.time_unmeasured || m.eval_unmeasured
+    || m.speed_left_out || m.speed_approximate || unmeasuredReplies(m)));
+}
+
+/** F9: "Time writing" has its own coverage; older totals only know Ollama's total time. */
+export const evalUnmeasured = (m) => m.eval_unmeasured ?? m.time_unmeasured;
+
+/**
+ * Final review F9: the speed, said as exactly as it was measured. Each request's output goes
+ * with its own writing time; requests that sent no writing time are left out (and said), and
+ * older replies whose requests can't be paired make it approximate.
+ */
+export function speedText(m) {
+  if (!m?.tokens_per_sec) return m?.speed_left_out ? `– · ${plural(m.speed_left_out, 'request', 'requests')} sent no writing time` : '–';
+  const parts = [`${m.speed_approximate ? 'about ' : ''}${m.tokens_per_sec} tokens a second`];
+  if (m.speed_left_out) parts.push(`${plural(m.speed_left_out, 'request', 'requests')} without a writing time left out`);
+  if (m.speed_approximate) parts.push(`approximate: ${plural(m.speed_approximate, 'older reply', 'older replies')} saved only totals for several requests`);
+  return parts.join(' · ');
+}
+
+/** The table's speed cell: the number, marked when it is approximate or leaves requests out. */
+export function speedCell(m) {
+  if (!m?.tokens_per_sec) return '–';
+  if (m.speed_approximate) return `~${m.tokens_per_sec}`;
+  return cellText(`${m.tokens_per_sec}`, m.speed_left_out);
 }
 
 /** A total, with how many requests it leaves out: "4,500 · 1 request not measured". */
@@ -104,17 +128,18 @@ export function modelRows(m) {
   rows.push(
     ['Tokens read', measured(formatInt(m.prompt_tokens), m.input_unmeasured)],
     ['Tokens written', measured(formatInt(m.output_tokens), m.output_unmeasured)],
-    ['Time writing', measured(durationText(m.eval_ms), m.time_unmeasured)],
+    ['Time writing', measured(durationText(m.eval_ms), evalUnmeasured(m))],
     ['Time in Ollama', measured(durationText(m.total_ms), m.time_unmeasured)],
   );
-  // Separate from Ollama's own time: the whole reply, Send to end, tools included.
+  // Separate from Ollama's own time: the whole reply, tools included. F9: it starts once the
+  // model is chosen and the question saved, so it isn't called "Send to end".
   if (m.elapsed_replies) {
     const older = (m.replies ?? 0) - m.elapsed_replies;
-    rows.push(['Reply time, Send to end', older > 0
+    rows.push(['Reply time, tools included', older > 0
       ? `${durationText(m.elapsed_ms)} · ${plural(older, 'older reply', 'older replies')} not included`
       : durationText(m.elapsed_ms)]);
   }
-  rows.push(['Average speed', m.tokens_per_sec ? `${m.tokens_per_sec} tokens a second` : '–']);
+  rows.push(['Average speed', speedText(m)]);
   if (m.hidden) rows.push(['Earlier versions', `${plural(m.hidden, 'reply', 'replies')} not shown in the chat (kept by Regenerate or an edit), counted too`]);
   if (m.summaries) rows.push(['Summaries', `${plural(m.summaries, 'summary', 'summaries')} written to compact chats, counted too (summaries that failed or were removed are not). Their tokens are counted; their times aren’t saved, so the times leave them out`]);
   if (m.legacy) rows.push(['Older replies', `${plural(m.legacy, 'reply', 'replies')} saved before every request was recorded: only the last request counts, so totals may be low`]);

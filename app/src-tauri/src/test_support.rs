@@ -77,10 +77,23 @@ pub fn junction(link: &std::path::Path, target: &std::path::Path) -> bool {
     std::os::unix::fs::symlink(target, link).is_ok()
 }
 
-/// [`junction`] that fails the test when it can't be made under [`links_required`].
+/// Final review §6: with `OBSERVATORY_REQUIRE_JUNCTION_TESTS=1` (set by `scripts/check.ps1`
+/// when it could make a junction here, which needs no special rights) a junction test that
+/// can't make its junction FAILS instead of skipping, so a passing gate means every junction
+/// assertion ran. [`links_required`] implies it.
+pub fn junctions_required() -> bool {
+    links_required()
+        || std::env::var("OBSERVATORY_REQUIRE_JUNCTION_TESTS").is_ok_and(|v| v.trim() == "1")
+}
+
+/// [`junction`] that fails the test when it can't be made under [`junctions_required`].
 pub fn junction_or_skip(link: &std::path::Path, target: &std::path::Path, what: &str) -> bool {
     let made = junction(link, target);
     if !made {
+        assert!(
+            !junctions_required(),
+            "{what}: the junction could not be made, and OBSERVATORY_REQUIRE_JUNCTION_TESTS=1 forbids skipping"
+        );
         link_test_skipped(what);
     }
     made

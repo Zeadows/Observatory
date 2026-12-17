@@ -107,7 +107,10 @@ reverse what a program did: a build, a test, an install, files a command wrote o
 over the network. It works only while the reply's copies are still kept, the file is still as
 the model left it (or a later change to it is undone first), and its folder is still in the
 workspace. Undo records are kept up to 256 MB or 300 replies, oldest removed first, and backups
-don't include them.
+don't include them. Only records Observatory can confirm it wrote are removed to make room, and
+only the files each one names; a reply still saving a file is kept. When nothing else can go,
+the change is refused with an "Undo records are full" message instead. If the Undo folder is a
+link and holds anything Observatory can't confirm, nothing there is removed to make room.
 
 ## Where your data lives
 
@@ -139,7 +142,9 @@ Undo records, search vectors and another computer's approval. Restoring on this 
 records already here.
 
 Settings › Usage shows how much space chats, uploads and logs take, with Open folder and Copy path
-buttons. The export dialog has an Open folder button too.
+buttons. Its speed divides each request's written tokens by that request's own writing time. A
+request that sent no writing time is left out and named, and older replies that saved only
+totals for several requests make the speed approximate (marked "about" or "~"). The export dialog has an Open folder button too.
 
 ## Build, test, run
 

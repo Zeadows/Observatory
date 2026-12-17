@@ -25,6 +25,19 @@ IDs (F1…F22) used below.
   evidence ("Verified (N ignored)"), cleanup anchored to checked stores with multi-folder Undo
   listed, and Delivery states in "What was sent" and Usage. The §5 documentation and in-app text
   corrections are merged too (README, ARCHITECTURE, ROADMAP, VISION, CHANGELOG).
+- The final review (`docs/review/ASTRA_FINAL_REVIEW_2026-12-17.md`) is NO-GO again. Its rows 3
+  and 6 are done on branch `t3/undo-pruning-delivery-accuracy`: pruning removes only proved
+  Undo records (readable, naming their own folder, not mid-write) and only the files each names,
+  and a linked store with anything unproved refuses the change with "Undo records are full"
+  (F6); cleanup consent is tied to each record's bytes and file list, and to a vector file's
+  size and time, with partial deletions reported (F11); `scripts/check.ps1` sets
+  `OBSERVATORY_REQUIRE_JUNCTION_TESTS=1` when this user can make a junction, so junction tests
+  fail instead of skipping (§6); each request round in "What was sent" uses its own Delivery
+  state and older records with no sign of an answer are "unknown" (F8); Usage speed pairs each
+  request's output with its own writing time, names requests left out and marks older totals
+  "about" (F9). Not done there: the reply timer still starts after model choice and saving the
+  question (`turn.rs`, a parallel builder's file), so Usage now calls it "Reply time, tools
+  included" instead of "Send to end"; strict link runs on Linux are still unverified.
 - **Before a 0.6.0 release (fix-list row 7 and §8):** set the version; the Linux publishing path
   still removes a supplied signature and signs again (`scripts/publish-release.ps1`); 42 review
   PNGs are still tracked; the calibration details in `docs/bench/2026-12-12-calibration.md`

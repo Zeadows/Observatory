@@ -120,6 +120,15 @@ pub struct ModelUsage {
     pub input_unmeasured: u64,
     pub output_unmeasured: u64,
     pub time_unmeasured: u64,
+    /// Final review F9: requests Ollama answered that sent no writing time, so "Time writing"
+    /// is incomplete for them (separate from `time_unmeasured`, Ollama's total).
+    pub eval_unmeasured: u64,
+    /// F9: requests that wrote tokens without a writing time of their own: the speed leaves
+    /// them out instead of dividing their tokens by another request's time.
+    pub speed_left_out: u64,
+    /// F9: older replies (saved before speed samples were paired) whose requests' times can't
+    /// be matched to their output: the speed is approximate when any are in it.
+    pub speed_approximate: u64,
     /// Replies with no counts at all whose fate is unknown (saved before delivery was
     /// recorded). A reply refused before sending, or one Ollama never answered, isn't one.
     pub unmeasured_replies: u64,
@@ -130,7 +139,8 @@ pub struct ModelUsage {
     /// replies saved before this was recorded aren't in it.
     pub elapsed_ms: u64,
     pub elapsed_replies: u64,
-    /// Output tokens per second of writing, over the replies that have both numbers.
+    /// Output tokens per second of writing, over the requests that sent both numbers (F9:
+    /// each request's output with its own writing time).
     pub tokens_per_sec: Option<f64>,
     pub first_at: Option<String>,
     pub last_at: Option<String>,
@@ -161,6 +171,9 @@ impl ModelUsage {
         self.input_unmeasured += other.input_unmeasured;
         self.output_unmeasured += other.output_unmeasured;
         self.time_unmeasured += other.time_unmeasured;
+        self.eval_unmeasured += other.eval_unmeasured;
+        self.speed_left_out += other.speed_left_out;
+        self.speed_approximate += other.speed_approximate;
         self.unmeasured_replies += other.unmeasured_replies;
         self.unanswered_replies += other.unanswered_replies;
         self.elapsed_ms += other.elapsed_ms;
@@ -234,6 +247,8 @@ impl ModelUsage {
             return;
         };
         self.counted += 1;
+        let output = stat(counts, "outputTokens");
+        let eval = stat(counts, "evalMs");
         if let Some(usage) = usage {
             let requests = stat(usage, "requests");
             self.requests += requests;
@@ -244,6 +259,26 @@ impl ModelUsage {
             self.input_unmeasured += missing("inputMeasured");
             self.output_unmeasured += missing("outputMeasured");
             self.time_unmeasured += missing("timeMeasured");
+            // F9: writing time on its own; older objects only know Ollama's total.
+            self.eval_unmeasured += if has(usage, "evalMeasured") {
+                streamed.saturating_sub(stat(usage, "evalMeasured"))
+            } else {
+                missing("timeMeasured")
+            };
+            if has(usage, "decodeTokens") && has(usage, "decodeMs") {
+                // Paired per request when it was saved.
+                self.add_speed(stat(usage, "decodeTokens"), stat(usage, "decodeMs"));
+                self.speed_left_out += stat(usage, "decodeUnpaired");
+            } else if streamed <= 1 {
+                // One request: its output and its writing time belong together.
+                self.add_single_speed(output, eval);
+            } else if output > 0 && eval > 0 {
+                // Older, several requests: the totals can't be matched up request by request.
+                self.add_speed(output, eval);
+                self.speed_approximate += 1;
+            } else if output > 0 {
+                self.speed_left_out += streamed;
+            }
             if has(usage, "elapsedMs") {
                 self.elapsed_ms += stat(usage, "elapsedMs");
                 self.elapsed_replies += 1;
@@ -254,18 +289,31 @@ impl ModelUsage {
             self.input_unmeasured += u64::from(!has(counts, "promptTokens"));
             self.output_unmeasured += u64::from(!has(counts, "outputTokens"));
             self.time_unmeasured += u64::from(!has(counts, "totalMs"));
+            self.eval_unmeasured += u64::from(!has(counts, "evalMs"));
+            self.add_single_speed(output, eval);
         }
-        let output = stat(counts, "outputTokens");
-        let eval = stat(counts, "evalMs");
         self.prompt_tokens += stat(counts, "promptTokens");
         self.output_tokens += output;
         self.eval_ms += eval;
         self.total_ms += stat(counts, "totalMs");
         self.load_ms += stat(counts, "loadMs");
         self.prompt_eval_ms += stat(counts, "promptEvalMs");
+    }
+
+    /// One speed sample: output tokens over the writing time of the same requests.
+    fn add_speed(&mut self, tokens: u64, ms: u64) {
+        if tokens > 0 && ms > 0 {
+            self.speed_tokens += tokens;
+            self.speed_ms += ms;
+        }
+    }
+
+    /// One request's output and writing time; tokens with no time are left out, and counted.
+    fn add_single_speed(&mut self, output: u64, eval: u64) {
         if output > 0 && eval > 0 {
-            self.speed_tokens += output;
-            self.speed_ms += eval;
+            self.add_speed(output, eval);
+        } else if output > 0 {
+            self.speed_left_out += 1;
         }
     }
 }

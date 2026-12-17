@@ -20,6 +20,12 @@
 //! `measured` (either count) is kept for older readers. `totalMs` is Ollama's own time;
 //! `elapsedMs` is the whole reply from Send to the end, tools included.
 //!
+//! Final review F9: speed is only ever output over the writing time of the SAME request.
+//! `evalMeasured` counts requests that sent a writing time (separate from `timeMeasured`, which
+//! is Ollama's total). `decodeTokens` / `decodeMs` add up only requests that sent both an output
+//! count and a writing time; `decodeUnpaired` counts requests that wrote tokens without a
+//! writing time, which the speed leaves out (and Usage says so).
+//!
 //! [`Delivery::Answered`]: observatory_ollama::Delivery::Answered
 
 use observatory_chats::JsonObject;
@@ -37,6 +43,13 @@ pub struct RoundUsage {
     pub input_measured: u64,
     pub output_measured: u64,
     pub time_measured: u64,
+    /// F9: requests that sent a writing time (`eval_duration`).
+    pub eval_measured: u64,
+    /// F9: output tokens and writing time of the requests that sent both (the speed's samples).
+    pub decode_tokens: u64,
+    pub decode_ms: u64,
+    /// F9: requests that wrote tokens but sent no writing time: left out of the speed.
+    pub decode_unpaired: u64,
     pub prompt_tokens: u64,
     pub output_tokens: u64,
     pub eval_ms: u64,
@@ -66,6 +79,15 @@ impl RoundUsage {
         self.input_measured += u64::from(stats.prompt_tokens.is_some());
         self.output_measured += u64::from(stats.output_tokens.is_some());
         self.time_measured += u64::from(stats.total_ms.is_some());
+        self.eval_measured += u64::from(stats.eval_ms.is_some());
+        match (stats.output_tokens, stats.eval_ms) {
+            (Some(tokens), Some(ms)) if tokens > 0 && ms > 0 => {
+                self.decode_tokens = self.decode_tokens.saturating_add(tokens);
+                self.decode_ms = self.decode_ms.saturating_add(ms);
+            }
+            (Some(tokens), _) if tokens > 0 => self.decode_unpaired += 1,
+            _ => {}
+        }
         let n = |v: Option<u64>| v.unwrap_or(0);
         self.prompt_tokens = self.prompt_tokens.saturating_add(n(stats.prompt_tokens));
         self.output_tokens = self.output_tokens.saturating_add(n(stats.output_tokens));
@@ -87,6 +109,10 @@ impl RoundUsage {
         o.insert("inputMeasured", self.input_measured);
         o.insert("outputMeasured", self.output_measured);
         o.insert("timeMeasured", self.time_measured);
+        o.insert("evalMeasured", self.eval_measured);
+        o.insert("decodeTokens", self.decode_tokens);
+        o.insert("decodeMs", self.decode_ms);
+        o.insert("decodeUnpaired", self.decode_unpaired);
         o.insert("promptTokens", self.prompt_tokens);
         o.insert("outputTokens", self.output_tokens);
         o.insert("evalMs", self.eval_ms);
@@ -171,6 +197,34 @@ mod tests {
         assert_eq!(get(&o, "inputMeasured"), Some(0.0));
         assert_eq!(get(&o, "outputMeasured"), Some(1.0));
         assert_eq!(get(&o, "timeMeasured"), Some(0.0));
+    }
+
+    /// Final review F9: two requests write 50 tokens each; only one sent a writing time. The
+    /// speed's samples are that request alone, and the other is counted as left out.
+    #[test]
+    fn speed_samples_pair_output_with_the_same_requests_writing_time() {
+        let mut u = RoundUsage::default();
+        let timed = TurnStats {
+            output_tokens: Some(50),
+            eval_ms: Some(1000),
+            total_ms: Some(1200),
+            ..TurnStats::default()
+        };
+        let untimed = TurnStats {
+            output_tokens: Some(50),
+            total_ms: Some(1500),
+            ..TurnStats::default()
+        };
+        u.add_round(&outcome(&[1], true, timed));
+        u.add_round(&outcome(&[1], true, untimed));
+        let o = u.to_object().unwrap();
+        assert_eq!(get(&o, "outputTokens"), Some(100.0));
+        assert_eq!(get(&o, "evalMs"), Some(1000.0));
+        assert_eq!(get(&o, "timeMeasured"), Some(2.0));
+        assert_eq!(get(&o, "evalMeasured"), Some(1.0));
+        assert_eq!(get(&o, "decodeTokens"), Some(50.0));
+        assert_eq!(get(&o, "decodeMs"), Some(1000.0));
+        assert_eq!(get(&o, "decodeUnpaired"), Some(1.0));
     }
 
     #[test]

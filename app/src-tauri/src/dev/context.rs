@@ -17,6 +17,21 @@ pub(crate) use retrieval::{
 const MAX_WORKSPACES: usize = 8;
 
 /// A vector file's name: 64 lower-case hex digits, then `.json`.
+/// F11: an ordinary file's size and last change time (nanoseconds), never through a link.
+fn file_identity(path: &Path) -> Option<(u64, u128)> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || crate::win_fs::is_link(&meta) {
+        return None;
+    }
+    let at = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some((meta.len(), at))
+}
+
 pub(crate) fn is_vector_file_name(name: &str) -> bool {
     name.strip_suffix(".json").is_some_and(|stem| {
         stem.len() == 64 && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -143,10 +158,26 @@ impl Cache {
         &self.embedding_dir
     }
 
+    /// F11: a vector file's identity (size and last change), read without following a link.
+    /// `None` when it isn't an ordinary file there.
+    pub(crate) fn vector_identity(&self, name: &str) -> Option<(u64, u128)> {
+        if !is_vector_file_name(name) {
+            return None;
+        }
+        let _io = self.embedding_io.lock().unwrap_or_else(|e| e.into_inner());
+        file_identity(&self.embedding_dir.join(name))
+    }
+
     /// M3: deletes one vector file (they are rebuilt from the files when needed). Returns its
     /// size; `Ok(None)` when it was already gone (a removed empty file is `Some(0)`). H10:
-    /// refused when the folder isn't an ordinary folder in the data folder.
-    pub(crate) fn remove_vector_file(&self, name: &str) -> Result<Option<u64>, String> {
+    /// refused when the folder isn't an ordinary folder in the data folder. F11: with
+    /// `expected`, refused when the file was replaced or rewritten since (a different size or
+    /// time), so the confirmation only ever covers the bytes it was about.
+    pub(crate) fn remove_vector_file(
+        &self,
+        name: &str,
+        expected: Option<(u64, u128)>,
+    ) -> Result<Option<u64>, String> {
         if !is_vector_file_name(name) {
             return Err("That isn't a search vector file.".to_owned());
         }
@@ -177,6 +208,12 @@ impl Cache {
             || !std::fs::canonicalize(&path).is_ok_and(|p| p.parent() == Some(real_store.as_path()))
         {
             return Err(moved());
+        }
+        if expected.is_some_and(|was| file_identity(&path) != Some(was)) {
+            return Err(
+                "Those search vectors were saved again while you were deciding, so they were kept. Open the list again to check."
+                    .to_owned(),
+            );
         }
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(Some(bytes)),

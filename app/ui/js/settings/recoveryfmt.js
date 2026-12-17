@@ -70,8 +70,9 @@ export function checkpointsCleaned(r) {
   const others = r.otherFolders?.length ?? 0;
   if (others && r.replies) parts.push(`Undo for their changes in ${plural(others, 'other folder', 'other folders')} went with them.`);
   if (r.keptWriting) parts.push(`${plural(r.keptWriting, 'record was', 'records were')} still being saved and kept.`);
-  if (r.changed) parts.push(`${plural(r.changed, 'record', 'records')} changed while you were deciding and ${r.changed === 1 ? 'was' : 'were'} kept.`);
-  if (r.failed) parts.push(`${plural(r.failed, 'record', 'records')} couldn’t be deleted completely; files Observatory didn’t write were left alone.`);
+  if (r.changed) parts.push(`${plural(r.changed, 'record', 'records')} changed or ${r.changed === 1 ? 'was' : 'were'} replaced while you were deciding, so ${r.changed === 1 ? 'it was' : 'they were'} kept. Open the list again to check.`);
+  if (r.partial) parts.push(`${plural(r.partial, 'record was', 'records were')} only partly deleted: Undo for ${r.partial === 1 ? 'it' : 'them'} is gone, and files Observatory didn’t write were left alone.`);
+  if (r.failed) parts.push(`${plural(r.failed, 'record', 'records')} couldn’t be deleted; files Observatory didn’t write were left alone.`);
   return parts.join(' ');
 }
 
