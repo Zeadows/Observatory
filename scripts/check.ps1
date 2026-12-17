@@ -10,7 +10,8 @@
     1. toolchain version (warns when rustc is not the pinned 1.100.1)
     2. cargo fmt --check
     3. cargo clippy -D warnings
-    4. cargo test --workspace
+    4. cargo test --workspace (with OBSERVATORY_REQUIRE_JUNCTION_TESTS=1 when this user can
+       make a junction, so junction tests fail instead of skipping)
     5. node --test (UI tests) and the bench unit tests (Python, no models)
     6. release build of observatory-app
     7. both headless self-tests (skip with -NoSelfTests); they never open a window, use a
@@ -43,6 +44,32 @@ function Invoke-Step([string]$name, [scriptblock]$body) {
     try { & $body; $code = $LASTEXITCODE } finally { $ErrorActionPreference = $old }
     if ($code -ne 0) { Write-Host "FAILED: $name (exit $code)" -ForegroundColor Red; exit 1 }
     Write-Host ("ok: {0} ({1:N0} s)" -f $name, ((Get-Date) - $start).TotalSeconds) -ForegroundColor Green
+}
+
+# Final review §6: whether this user can make a folder junction (no admin needed on Windows; a
+# symbolic link to a folder stands in on Linux). When it can, the link tests must not skip.
+function Test-CanMakeJunction {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ('observatory-junction-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    try {
+        New-Item -ItemType Directory -Path (Join-Path $dir 'target') -Force | Out-Null
+        $link = Join-Path $dir 'link'
+        if ($env:OS -eq 'Windows_NT') {
+            & cmd /C mklink /J "$link" (Join-Path $dir 'target') | Out-Null
+            $ok = ($LASTEXITCODE -eq 0)
+        } else {
+            New-Item -ItemType SymbolicLink -Path $link -Target (Join-Path $dir 'target') -ErrorAction Stop | Out-Null
+            $ok = $true
+        }
+        return ($ok -and (Test-Path -LiteralPath $link))
+    } catch {
+        return $false
+    } finally {
+        $global:LASTEXITCODE = 0
+        # The junction itself first (removing it never touches its target), then the rest.
+        $link = Join-Path $dir 'link'
+        if (Test-Path -LiteralPath $link) { [IO.Directory]::Delete($link) }
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Invoke-SelfTest([string]$name, [hashtable]$extraEnv) {
@@ -85,7 +112,17 @@ try {
     }
     Invoke-Step 'cargo fmt --check' { cargo fmt --all --check }
     Invoke-Step 'cargo clippy -D warnings' { cargo clippy --workspace --all-targets --locked --offline -- -D warnings }
-    Invoke-Step 'cargo test' { cargo test --workspace --locked --offline }
+    Invoke-Step 'cargo test' {
+        $strict = Test-CanMakeJunction
+        $savedStrict = $env:OBSERVATORY_REQUIRE_JUNCTION_TESTS
+        if ($strict) {
+            Write-Host 'junctions can be made here: junction tests must run (OBSERVATORY_REQUIRE_JUNCTION_TESTS=1)'
+            $env:OBSERVATORY_REQUIRE_JUNCTION_TESTS = '1'
+        } else {
+            Write-Warning 'this user could not make a junction, so junction tests may skip (look for SKIPPED lines)'
+        }
+        try { cargo test --workspace --locked --offline } finally { $env:OBSERVATORY_REQUIRE_JUNCTION_TESTS = $savedStrict }
+    }
     Invoke-Step 'node --test' { node --test 'app/ui/tests/*.test.js' }
     Invoke-Step 'bench unit tests' { python -I -m unittest discover -s bench -t bench -p 'test_*.py' }
     Invoke-Step 'release build' { cargo build -p observatory-app --release --locked --offline }

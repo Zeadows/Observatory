@@ -11,7 +11,7 @@
 // the folders now). Built once; each refresh only rewrites text.
 
 import { formatBytes, formatInt } from './prefs.js';
-import { durationText, folderText, measuredText, modelRows, repliesSourceText, sinceText, parentFolder, cellText, isIncomplete, unansweredText } from './datafmt.js';
+import { durationText, folderText, measuredText, modelRows, repliesSourceText, sinceText, parentFolder, cellText, isIncomplete, unansweredText, evalUnmeasured, speedCell } from './datafmt.js';
 import { pathButtons } from './paths.js';
 import { chatIcon } from '../chat/view.js';
 import { errorText } from '../chat/chatfmt.js';
@@ -167,8 +167,8 @@ export function startUsageTab(panel, api, settings) {
     formatInt(m.replies),
     cellText(formatInt(m.prompt_tokens), m.input_unmeasured),
     cellText(formatInt(m.output_tokens), m.output_unmeasured),
-    cellText(durationText(m.eval_ms), m.time_unmeasured),
-    m.tokens_per_sec ? `${m.tokens_per_sec}` : '–',
+    cellText(durationText(m.eval_ms), evalUnmeasured(m)),
+    speedCell(m),
   ];
   const HEAD = ['Model', 'Replies', 'Tokens read', 'Tokens written', 'Time writing', 'Tokens/s'];
 

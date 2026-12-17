@@ -28,13 +28,22 @@ IDs (F1…F22) used below.
     history choice records the summaries it covered; `chat_history_choice` with `undo` puts the
     replaced choice back when the attempt sends nothing; `permpicker.restore` never widens and
     always puts the profile back).
-  - Waiting: F-C (F6, F8, F9, F11, strict link tests) and F-D (F1, F2).
+  - Merged: F6, F8, F9, F11 and §6 (pruning removes only proved Undo records, only the files
+    each names, and never a folder holding files its record doesn't name; a linked store with
+    anything unproved refuses with "Undo records are full"; cleanup consent is tied to each
+    record's bytes and file list and to a vector file's size and time; `scripts/check.ps1` sets
+    `OBSERVATORY_REQUIRE_JUNCTION_TESTS=1` when it can make a junction; each request round in
+    "What was sent" uses its own Delivery state and a summary-only record keeps the furthest;
+    Usage speed pairs each request's output with its own writing time). The reply timer still
+    starts after model choice and saving the question, so Usage calls it "Reply time, tools
+    included"; strict link runs on Linux and in CI are still unverified.
+  - Waiting: F-D (F1, F2).
   - A per-chat "Ask next time" control for the history choice comes next.
 - Done for the release: VISION is local and open source only (no cloud providers); review
   screenshots (`docs/review/**/*-shots/`) are ignored and stay on this PC; the calibration note
   was checked (no hardware or personal paths); a failed Linux signing puts the earlier
   signature back (`scripts/publish-release.ps1`, tested in `scripts/test-publish-release.ps1`).
-- Still to do: merge F-C and F-D, the per-chat control, release notes `docs/releases/v0.6.0.md`,
+- Still to do: merge F-D, the per-chat control, release notes `docs/releases/v0.6.0.md`,
   the full candidate gate, the installer and checksums (`docs/RELEASING.md` §4–7), then check
   the recipient labels, the re-approval card, the mixed test warning, the multi-folder Undo
   dialog and the history dialog's summary wording in the real window at narrow width and large

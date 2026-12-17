@@ -341,6 +341,7 @@ impl Recovery {
             "keptWriting": writing + done.kept_writing,
             "changed": done.changed,
             "failed": done.failed,
+            "partial": done.partial,
             "otherFolders": others,
         }))
     }
@@ -353,6 +354,10 @@ impl Recovery {
         }
         let (files, _) = self.vectors.scan_vector_files()?;
         let Some((_, bytes)) = files.into_iter().find(|(name, _)| name == id) else {
+            return Err("There are no search vectors for that folder now.".to_owned());
+        };
+        // F11: what the dialog is about; a file saved again meanwhile is kept.
+        let Some(identity) = self.vectors.vector_identity(id) else {
             return Err("There are no search vectors for that folder now.".to_owned());
         };
         let listed = self.workspace_list();
@@ -370,7 +375,7 @@ impl Recovery {
             ),
             confirm_label: "Delete search vectors".into(),
         })?;
-        let removed = self.vectors.remove_vector_file(id)?;
+        let removed = self.vectors.remove_vector_file(id, Some(identity))?;
         Ok(json!({ "bytes": removed.unwrap_or(0), "removed": removed.is_some() }))
     }
 }

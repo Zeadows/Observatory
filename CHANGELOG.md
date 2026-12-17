@@ -113,13 +113,19 @@ link-safety tests have not run on Linux.
   Ollama answered. A reply sent while Ollama was off counts as not sent. Lines about messages,
   pictures, summaries and attempts follow the same state: they say "Included" rather than
   "Sent" for a request that wasn't sent or got no answer, so it can no longer read "not sent"
-  and "Sent as written" at once. A request on this PC that wasn't answered says so too.
+  and "Sent as written" at once. A request on this PC that wasn't answered says so too. Each
+  request in a reply is labelled by how far it got itself, so a later request that was refused
+  or got no answer doesn't say "sent" because an earlier one was answered. An older record that
+  shows no sign of an answer reads "doesn't say whether it arrived" rather than "Sent".
 - Settings › Usage counts each request Ollama answered in a reply, not only the last, including
   earlier answers kept by Regenerate and kept summaries (under the model that wrote them).
   Replies saved before this change count only their last request, and Usage says so.
 - Tokens read, tokens written and time are each marked "not measured" when Ollama sent no count,
   so totals say they are incomplete instead of counting zero. Ollama's time and the whole reply's
-  time are shown separately. Replies that got no answer are named in a plain note.
+  time are shown separately. Replies that got no answer are named in a plain note. Writing time
+  has its own "not measured" count, and the speed divides each request's tokens only by that
+  request's writing time: requests without one are left out and named, and older replies that
+  saved only totals make the speed "about" a number.
 - Usage reads chats with the chat list's 32 MB limit, and says what to check when some chat
   files or the folder can't be read, instead of looking empty.
 
@@ -134,8 +140,18 @@ link-safety tests have not run on Linux.
   ordinary folders inside Observatory's data folder, never follows a link, and removes only the
   files Observatory wrote. A record cut off while saving can be removed after a warning, and a
   folder that can't be read says so.
-- An Undo records folder linked elsewhere still saves copies and prunes its own oldest files, but
-  Settings won't clean it up, and says why.
+- Making room for a new Undo copy removes only records Observatory can confirm it wrote (a
+  readable record that names its own folder), only the files that record names, and never a
+  reply still saving a file. Anything else is kept and still counts, so a change that can't fit
+  is refused with "Undo records are full" instead.
+- An Undo records folder linked elsewhere still saves copies and prunes its own oldest files when
+  everything in it is confirmed. If it holds anything else, nothing there is removed and the
+  change is refused with that message. Settings won't clean it up, and says why.
+- The cleanup dialog's choice covers exactly the records it showed: a record replaced under the
+  same name while it is open (other content or files) is kept, and so are search vectors saved
+  again meanwhile. A record only partly deleted is reported as such.
+- The full local check makes the link tests fail instead of skipping when this Windows user can
+  make a junction.
 - Deleting a chat or emptying the trash never removes these records, and backups don't include
   them; the Backup and Trash cards say so.
 

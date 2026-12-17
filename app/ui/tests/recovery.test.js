@@ -69,6 +69,11 @@ test('rows name replies shared with other folders and interrupted writes; result
   assert.match(d, /1 reply stopped while saving a file/);
   const r = checkpointsCleaned({ replies: 2, bytes: 10, keptWriting: 0, changed: 1, failed: 1, otherFolders: ['C:\\q'] });
   assert.match(r, /Undo for their changes in 1 other folder went with them\./);
-  assert.match(r, /1 record changed while you were deciding and was kept\./);
+  assert.match(r, /1 record changed or was replaced while you were deciding, so it was kept\./);
   assert.match(r, /files Observatory didn’t write were left alone/);
+  // F11: partial deletions are reported apart from failures.
+  const p = checkpointsCleaned({ replies: 0, bytes: 0, keptWriting: 0, changed: 2, partial: 1, failed: 0 });
+  assert.match(p, /2 records changed or were replaced while you were deciding, so they were kept\./);
+  assert.match(p, /1 record was only partly deleted: Undo for it is gone/);
+  assert.doesNotMatch(p, /couldn’t be deleted;/);
 });

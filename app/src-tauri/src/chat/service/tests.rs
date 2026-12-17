@@ -370,7 +370,8 @@ fn send_creates_a_chat_titles_it_streams_and_saves_locals_shape() {
         json!({
             "requests": 1, "streamed": 1, "measured": 1, "inputMeasured": 1,
             "outputMeasured": 1, "timeMeasured": 1, "promptTokens": 12, "outputTokens": 50,
-            "evalMs": 1000, "promptEvalMs": 200, "loadMs": 1000, "totalMs": 3000
+            "evalMs": 1000, "promptEvalMs": 200, "loadMs": 1000, "totalMs": 3000,
+            "evalMeasured": 1, "decodeTokens": 50, "decodeMs": 1000, "decodeUnpaired": 0
         })
     );
     let stat_names: Vec<&str> = on_disk.stats().unwrap().iter().map(|(k, _)| k).collect();

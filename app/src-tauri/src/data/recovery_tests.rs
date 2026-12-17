@@ -555,6 +555,49 @@ fn a_record_that_reached_another_folder_during_the_dialog_is_kept() {
     assert!(f.checkpoints.task(&task).unwrap().is_some());
 }
 
+/// Final review F11: a record replaced under the same name while the dialog is open (same
+/// folder, different content) is kept: the confirmation covered other bytes.
+#[test]
+fn a_record_replaced_under_the_same_name_during_the_dialog_is_kept() {
+    let f = Fixture::new();
+    let task = f.change(ROOT_A, b"old alpha");
+    let file = f.checkpoints.root().join(&task).join("task.json");
+    let snapshot = f.checkpoints.root().join(&task).join("1.before");
+    let (rec, snap) = (file.clone(), snapshot.clone());
+    let done = f
+        .recovery(Arc::new(ConfirmAfter(move || {
+            // Same id and roots; another chat and another saved copy.
+            let text = fs::read_to_string(&rec)
+                .unwrap()
+                .replace(CHAT, "bbbbbbbbbbbbbbbbbbbbbbbb");
+            fs::write(&rec, text).unwrap();
+            fs::write(&snap, b"a different saved copy").unwrap();
+        })))
+        .clean_checkpoints(ROOT_A)
+        .unwrap();
+    assert_eq!(
+        (done["replies"].as_u64(), done["changed"].as_u64()),
+        (Some(0), Some(1))
+    );
+    assert!(file.exists() && snapshot.exists());
+}
+
+/// Final review F11: search vectors saved again while the dialog is open are kept.
+#[test]
+fn search_vectors_saved_again_during_the_dialog_are_kept() {
+    let f = Fixture::new();
+    let path = f.vector_file(ROOT_A, 100);
+    let p = path.clone();
+    let err = f
+        .recovery(Arc::new(ConfirmAfter(move || {
+            fs::write(&p, vec![b'x'; 140]).unwrap();
+        })))
+        .clean_vectors(&Cache::vector_file_for(ROOT_A))
+        .unwrap_err();
+    assert!(err.contains("saved again while you were deciding"), "{err}");
+    assert_eq!(fs::read(&path).unwrap().len(), 140);
+}
+
 /// Review H10: when the store itself leads somewhere else, Settings lists and deletes nothing
 /// there. Review 2026-12-17: a linked store never blocks normal work, so a change is still
 /// saved through it, and pruning there removes only the store's own file names.
@@ -608,14 +651,35 @@ fn a_linked_checkpoints_folder_keeps_undo_working_but_is_never_cleaned_up() {
     assert!(f.checkpoints.task(&task).unwrap().is_some());
     assert!(elsewhere.join(&task).join("task.json").exists());
     assert!(victim.join("keep.txt").exists());
-    // Pruning through the link (room for two replies) removes only the store's own names:
-    // the stray folder keeps its other file, so the reply after it goes too.
+    // Final review F6: the linked store holds a folder with no record, so ownership can't be
+    // proved there: pruning (room for two replies) deletes nothing and the change is refused
+    // with a plain "out of room for Undo" message.
     let small =
         crate::dev::checkpoints::CheckpointStore::new(f.checkpoints.root()).with_limits(1 << 20, 2);
+    let err = small
+        .begin_step(CHAT, &new_message_id(), s.clone(), None)
+        .unwrap_err();
+    assert!(err.contains("Undo records are full"), "{err}");
+    assert!(err.contains("can’t confirm it wrote"), "{err}");
+    assert!(
+        victim.join("1.before").exists(),
+        "an unproved file is never pruned"
+    );
+    assert!(victim.join("keep.txt").exists());
+    assert!(
+        f.checkpoints.task(&task).unwrap().is_some(),
+        "no real task went either"
+    );
+    // Once every entry there is the store's own, pruning through the link works as usual.
+    fs::remove_dir_all(&victim).unwrap();
+    let older = new_message_id();
+    small.begin_step(CHAT, &older, s.clone(), None).unwrap();
     small.begin_step(CHAT, &new_message_id(), s, None).unwrap();
-    assert!(!victim.join("1.before").exists(), "the oldest was pruned");
-    assert!(victim.join("keep.txt").exists(), "never recursive");
-    assert!(f.checkpoints.task(&task).unwrap().is_none());
+    assert!(
+        f.checkpoints.task(&task).unwrap().is_none(),
+        "the oldest was pruned"
+    );
+    assert!(f.checkpoints.task(&older).unwrap().is_some());
     // Start-up still warns about it.
     let paths = crate::paths::AppPaths::under(&f.tmp.0);
     let warnings = crate::lifecycle::startup::check_folders(&paths).unwrap();
@@ -659,9 +723,14 @@ fn links_and_unknown_files_inside_the_store_are_left_alone() {
         .recovery(Arc::new(Scripted::new(&[true])))
         .clean_checkpoints("")
         .unwrap();
+    // F11: some files went and one was left, so it is reported as partial, not as a failure.
     assert_eq!(
-        (done["replies"].as_u64(), done["failed"].as_u64()),
-        (Some(0), Some(1))
+        (
+            done["replies"].as_u64(),
+            done["partial"].as_u64(),
+            done["failed"].as_u64()
+        ),
+        (Some(0), Some(1), Some(0))
     );
     assert!(!stray.join("1.before").exists());
     assert!(
@@ -729,7 +798,7 @@ fn a_linked_vectors_folder_is_refused() {
     }
     let inv = f.recovery(Arc::new(NoDialog)).inventory();
     assert_eq!(inv["vectors"]["unreadable"], true);
-    assert!(f.vectors.remove_vector_file(&id).is_err());
+    assert!(f.vectors.remove_vector_file(&id, None).is_err());
     assert!(elsewhere.join(&id).exists());
 }
 

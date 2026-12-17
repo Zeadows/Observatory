@@ -191,7 +191,8 @@ export function agentStopText(stop) {
 /**
  * Review (2026-12-17): how far the request got, from Rust's one record (`delivery`): refused or
  * stopped before sending, tried with no answer, or answered. Older records only say whether a
- * connection was tried: one with counts back from Ollama arrived; for any other it is 'unknown'.
+ * connection was tried: one with counts back from Ollama arrived; for any other it is 'unknown'
+ * (final review F8: also when the record doesn't even say a connection was tried).
  */
 export function deliveryOf(req) {
   if (DELIVERY_ORDER.includes(req.delivery)) return req.delivery;
@@ -200,8 +201,26 @@ export function deliveryOf(req) {
   // A record for this PC keeps it per request round only; the reply's is the furthest one got.
   const per = rounds.map((r) => DELIVERY_ORDER.indexOf(r?.delivery)).filter((i) => i >= 0);
   if (per.length) return DELIVERY_ORDER[Math.max(...per)];
-  const counted = rounds.some((r) => num(r?.promptTokens) || num(r?.outputTokens));
-  return counted || req.requestAttempted === undefined ? 'answered' : 'unknown';
+  return rounds.some(answeredEvidence) ? 'answered' : 'unknown';
+}
+
+/** An older round shows Ollama answered: counts came back, or it finished with an answer. */
+function answeredEvidence(r) {
+  return Boolean(num(r?.promptTokens) || num(r?.outputTokens) || r?.finish === 'completed' || r?.finish === 'length limit');
+}
+
+/**
+ * Final review F8: how far one request round got. Rust records it per round, so a later round
+ * that was refused or got no answer says so even when an earlier one was answered. A record
+ * without it: a single round shares the reply's state; in a longer one, a round with counts
+ * back or an answered finish was answered and any other is 'unknown' (never "sent" without
+ * evidence).
+ */
+export function roundDeliveryOf(round, replyDelivery, total) {
+  if (DELIVERY_ORDER.includes(round?.delivery)) return round.delivery;
+  if (total <= 1) return replyDelivery;
+  if (replyDelivery === 'notSent') return 'notSent';
+  return answeredEvidence(round) ? 'answered' : 'unknown';
 }
 
 const DELIVERY_ORDER = ['notSent', 'unconfirmed', 'answered'];
@@ -461,7 +480,8 @@ export function sentView(req) {
     // core to rebuild the list (chat_request_body's `messages`).
     messagesPending: !Array.isArray(req.messages) && Boolean(req.history) && typeof req.history === 'object',
     messageCount: typeof req.history?.count === 'number' ? req.history.count : null,
-    rounds: rounds.map((r, i) => roundView(r, i, rounds.length, delivery)),
+    // F8: each round by its own state, so a later refused request never says "sent".
+    rounds: rounds.map((r, i) => roundView(r, i, rounds.length, roundDeliveryOf(r, delivery, rounds.length))),
     verification: verificationRows(req.agent?.verification, req.commands),
     workspaceContext: workspace?.message && allRemoved
       ? { note: 'Workspace context was omitted after Read access was revoked.' }

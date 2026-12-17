@@ -734,3 +734,66 @@ fn the_chat_count_is_the_chats_read_not_files_minus_skipped() {
     let problem = r.problem.unwrap();
     assert!(!problem.contains("Windows"), "{problem}");
 }
+
+/// Final review F9: two requests wrote 50 tokens each; only one sent a writing time (1 s). The
+/// speed is 50 tokens a second from that request alone, never 100 tokens over its one second,
+/// and the other request is counted as left out. An older reply whose several requests can't
+/// be paired makes the speed approximate.
+#[test]
+fn speed_pairs_each_requests_output_with_its_own_writing_time() {
+    let usage = |pairs: &[(&str, u64)]| {
+        let mut u = JsonObject::new();
+        for (k, v) in pairs {
+            u.insert(*k, *v);
+        }
+        JsonValue::Object(u)
+    };
+    let dir = TempDir::new();
+    let mut paired = reply("qwen3:8b", "2026-03-01T10:00:00.000Z", None, false, None);
+    paired.set(
+        "usage",
+        usage(&[
+            ("requests", 2),
+            ("streamed", 2),
+            ("measured", 2),
+            ("inputMeasured", 2),
+            ("outputMeasured", 2),
+            ("timeMeasured", 2),
+            ("evalMeasured", 1),
+            ("outputTokens", 100),
+            ("evalMs", 1000),
+            ("totalMs", 2700),
+            ("decodeTokens", 50),
+            ("decodeMs", 1000),
+            ("decodeUnpaired", 1),
+        ]),
+    );
+    one_chat(&dir, vec![Message::user("q", Vec::new()), paired]);
+    let r = read_replies(&dir.0.join("chats"));
+    let q = &r.models[0];
+    assert_eq!(q.tokens_per_sec, Some(50.0));
+    assert_eq!((q.speed_left_out, q.speed_approximate), (1, 0));
+    assert_eq!((q.eval_unmeasured, q.time_unmeasured), (1, 0));
+
+    // Saved before pairing: two requests, totals only.
+    let dir = TempDir::new();
+    let mut older = reply("qwen3:8b", "2026-03-01T10:00:00.000Z", None, false, None);
+    older.set(
+        "usage",
+        usage(&[
+            ("requests", 2),
+            ("streamed", 2),
+            ("measured", 2),
+            ("timeMeasured", 2),
+            ("outputTokens", 100),
+            ("evalMs", 1000),
+            ("totalMs", 2700),
+        ]),
+    );
+    one_chat(&dir, vec![Message::user("q", Vec::new()), older]);
+    let r = read_replies(&dir.0.join("chats"));
+    let q = &r.models[0];
+    assert_eq!(q.tokens_per_sec, Some(100.0));
+    assert_eq!((q.speed_left_out, q.speed_approximate), (0, 1));
+    assert_eq!(r.totals.speed_approximate, 1);
+}

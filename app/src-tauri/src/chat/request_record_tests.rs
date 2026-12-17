@@ -316,6 +316,25 @@ fn nothing_but_a_summary_is_kept_when_even_trimming_is_not_enough() {
     assert!(v["trimmed"].as_str().unwrap().contains("only its summary"));
 }
 
+/// A record for this PC keeps how far it got per round only; its summary keeps the furthest,
+/// so "What was sent" doesn't call a new record an older one that never said.
+#[test]
+fn a_summary_only_record_keeps_how_far_the_request_got() {
+    let mut rounds: Vec<Value> = (0..2000)
+        .map(|_| json!({"toolsOffered": ["x".repeat(200)], "delivery": "notSent"}))
+        .collect();
+    rounds[0]["delivery"] = json!("answered");
+    let v = bounded(json!({ "version": 1, "model": "m", "rounds": rounds }));
+    assert!(v.get("rounds").is_none());
+    assert_eq!(v["delivery"], "answered");
+    // A record that already says keeps its own word.
+    let v = bounded(json!({
+        "version": 1, "delivery": "unconfirmed",
+        "rounds": (0..2000).map(|_| json!({"toolsOffered": ["x".repeat(200)], "delivery": "answered"})).collect::<Vec<_>>(),
+    }));
+    assert_eq!(v["delivery"], "unconfirmed");
+}
+
 // ---- S1a: compact records (review 04 F1), one-pass trimming (R10), failed saves --------------
 
 use crate::chat::request_body;

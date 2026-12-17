@@ -10,7 +10,7 @@ import {
   switchesChanged, checkSkillForm, skillCountText, coreCountText, devState, lookupsValue, baseName, sizeText,
   estimateTokens, DEFAULT_MAX_LOOKUPS,
 } from '../js/chat/toolfmt.js';
-import { sentView, messageView, roundView, summaryRows, optionsLines, msText, charsText, rebuiltMessages, deliveryOf } from '../js/chat/sentfmt.js';
+import { sentView, messageView, roundView, summaryRows, optionsLines, msText, charsText, rebuiltMessages, deliveryOf, roundDeliveryOf } from '../js/chat/sentfmt.js';
 import { newTurn, applyEvent, liveMessage } from '../js/chat/stream.js';
 import { commandFacts, commandPath, commandAskText, COMMAND_ACCESS, CHANGED_TRUST_NOTE, CHANGED_APPROVAL_NOTE, CHANGED_FOLDER_NOTE } from '../js/chat/commandsteps.js';
 
@@ -278,7 +278,9 @@ test('What was sent tells a refused, a failed and a delivered request apart', ()
   assert.equal(row({ requestAttempted: true, rounds: [{}] })[0], 'Tried to send to');
   assert.match(row({ requestAttempted: true, rounds: [{}] })[1], /doesn’t say whether it arrived/);
   assert.deepEqual(row({ requestAttempted: true, rounds: [{ promptTokens: 10 }] }), ['Sent to', destination]);
-  assert.deepEqual(row({}), ['Sent to', destination]);
+  // Final review F8: no evidence either way is not "sent"; an answered finish is evidence.
+  assert.equal(row({})[0], 'Tried to send to');
+  assert.deepEqual(row({ rounds: [{ finish: 'completed' }] }), ['Sent to', destination]);
   // Two attempts in one round reached Ollama (a "busy" answer, then the reply).
   const requests = summaryRows({ delivery: 'answered', rounds: [{ answeredAttempts: 2 }] }).find(([k]) => k === 'Requests');
   assert.equal(requests[1], '1 (no tools used) · Ollama answered 2');
@@ -391,8 +393,11 @@ test('What was sent never says "sent" for a request that was not sent or got no 
 test('What was sent reads old records without a delivery the same careful way', () => {
   const base = { model: 'm', messages: [{ role: 'user', chars: 3, same: true }] };
   const line = (req) => sentView({ ...base, ...req }).messages[0].line;
-  // Before `requestAttempted`: written for this PC, and answered (Usage counted them).
-  assert.equal(line({}), 'Sent as written · 3 characters');
+  // Final review F8: a record that says nothing about delivery and has no counts back is not
+  // claimed as sent; counts back from Ollama prove it arrived.
+  assert.equal(deliveryOf({}), 'unknown');
+  assert.equal(line({}), 'Included as written · 3 characters');
+  assert.equal(line({ rounds: [{ promptTokens: 9 }] }), 'Sent as written · 3 characters');
   assert.equal(line({ requestAttempted: false, destination: 'http://r.test' }), 'Included as written · 3 characters');
   // Tried, with no count back: it doesn't say whether it arrived, so it doesn't say "Sent".
   const unknown = { requestAttempted: true, destination: 'http://r.test', rounds: [{}] };
@@ -413,6 +418,30 @@ test('What was sent reads old records without a delivery the same careful way', 
   // Rust's reason for a summarised message is not doubled.
   assert.equal(messageView({ role: 'user', skipped: 'not sent: the summary of messages 1–2 was sent instead' }, 0).line,
     'Not sent: the summary of messages 1–2 was sent instead.');
+});
+
+test('F8: each request round is labelled by its own delivery, not the reply’s best', () => {
+  // Round 1 answered and asked for a lookup; round 2, carrying its result, was refused.
+  const req = { model: 'm', delivery: 'answered', destination: 'http://r.test', rounds: [
+    { delivery: 'answered', toolsOffered: ['read_file'], promptTokens: 5 },
+    { delivery: 'notSent', extraMessages: 2, toolsOffered: [] },
+  ] };
+  const v = sentView(req);
+  assert.equal(v.delivery, 'answered');
+  assert.ok(v.rounds[1].lines.includes('Also included: 2 messages from earlier lookups in this reply.'), v.rounds[1].lines.join('|'));
+  assert.ok(!v.rounds[1].lines.some(claimsSent));
+  // Tried with no answer reads the same careful way; an answered later round says "sent".
+  assert.ok(sentView({ ...req, rounds: [req.rounds[0], { ...req.rounds[1], delivery: 'unconfirmed' }] })
+    .rounds[1].lines.includes('Also included: 2 messages from earlier lookups in this reply.'));
+  assert.ok(sentView({ ...req, rounds: [req.rounds[0], { ...req.rounds[1], delivery: 'answered' }] })
+    .rounds[1].lines.includes('Also sent: 2 messages from earlier lookups in this reply.'));
+  // Older records without a per-round state: only a round with counts back is "sent".
+  assert.equal(roundDeliveryOf({}, 'answered', 1), 'answered');
+  assert.equal(roundDeliveryOf({ outputTokens: 3 }, 'answered', 2), 'answered');
+  assert.equal(roundDeliveryOf({}, 'answered', 2), 'unknown');
+  assert.equal(roundDeliveryOf({ outputTokens: 3 }, 'notSent', 2), 'notSent');
+  const legacy = sentView({ model: 'm', requestAttempted: true, rounds: [{ promptTokens: 5 }, { extraMessages: 1 }] });
+  assert.ok(legacy.rounds[1].lines.includes('Also included: 1 message from earlier lookups in this reply.'));
 });
 
 test('What was sent shows the connected peer and its IP at approval when it changed', () => {

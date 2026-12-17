@@ -385,7 +385,8 @@ fn an_argument_cannot_reach_outside_via_a_project_link() {
     let dir = temp();
     let outside = temp();
     let link = dir.0.join("linked");
-    if !crate::test_support::junction_or_skip(&outside.0, &link, "command path fixture") {
+    // Final review §6: the link first, then its target (this was reversed, so it always skipped).
+    if !crate::test_support::junction_or_skip(&link, &outside.0, "command path fixture") {
         return;
     }
     let mut plan = plan(&dir, &fixture("output_fixture"));

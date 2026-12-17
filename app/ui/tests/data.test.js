@@ -4,7 +4,33 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   durationText, folderText, measuredText, modelRows, repliesSourceText, isIncomplete, cellText, unansweredText,
+  speedText, speedCell,
 } from '../js/settings/datafmt.js';
+
+test('F9: speed and writing time say what they leave out, never a precise wrong number', () => {
+  // The review's case: 100 tokens over two requests, only one (50 tokens) with 1 s of writing.
+  const m = {
+    model: 'm', replies: 1, counted: 1, requests: 2, chats: 1, prompt_tokens: 10, output_tokens: 100,
+    eval_ms: 1000, total_ms: 2700, input_unmeasured: 0, output_unmeasured: 0, time_unmeasured: 0,
+    eval_unmeasured: 1, speed_left_out: 1, speed_approximate: 0, unmeasured_replies: 0, tokens_per_sec: 50,
+  };
+  const rows = Object.fromEntries(modelRows(m));
+  assert.equal(rows['Average speed'], '50 tokens a second · 1 request without a writing time left out');
+  assert.equal(rows['Time writing'], '1.0 s · 1 request not measured');
+  assert.equal(rows['Time in Ollama'], '2.7 s');
+  assert.ok(isIncomplete(m));
+  assert.equal(speedCell(m), '50 (incomplete)');
+  // Older totals that can't be paired: approximate, and marked.
+  const old = { ...m, eval_unmeasured: undefined, speed_left_out: 0, speed_approximate: 2, tokens_per_sec: 100 };
+  assert.equal(speedText(old), 'about 100 tokens a second · approximate: 2 older replies saved only totals for several requests');
+  assert.equal(speedCell(old), '~100');
+  assert.equal(Object.fromEntries(modelRows(old))['Time writing'], '1.0 s', 'falls back to the total-time count');
+  assert.ok(isIncomplete(old));
+  // Nothing to pair at all.
+  assert.equal(speedText({ tokens_per_sec: null, speed_left_out: 3 }), '– · 3 requests sent no writing time');
+  assert.equal(speedText({ tokens_per_sec: 40 }), '40 tokens a second');
+  assert.equal(speedCell({ tokens_per_sec: 40 }), '40');
+});
 
 test('long durations read as seconds, minutes or hours', () => {
   assert.equal(durationText(1500), '1.5 s');
@@ -87,7 +113,7 @@ test('counts Ollama did not send are "not measured", never zero, and totals say 
   assert.equal(rows['Tokens written'], '40 · 1 request not measured');
   assert.equal(rows['Time in Ollama'], '0.8 s · 1 request not measured');
   // Model time and the whole reply's time are separate.
-  assert.equal(rows['Reply time, Send to end'], '6.0 s');
+  assert.equal(rows['Reply time, tools included'], '6.0 s');
   assert.equal(rows['Not counted'], undefined);
   assert.ok(isIncomplete(m));
   assert.equal(cellText('900', 1), '900 (incomplete)');
@@ -105,7 +131,7 @@ test('counts Ollama did not send are "not measured", never zero, and totals say 
   // Summaries' times aren't saved: the rows say the times leave them out.
   assert.match(Object.fromEntries(modelRows({ ...full, summaries: 1 }))['Summaries'], /times leave them out$/);
   // Older replies without a whole-reply time are named.
-  assert.match(Object.fromEntries(modelRows({ ...full, replies: 3 }))['Reply time, Send to end'], /2 older replies not included$/);
+  assert.match(Object.fromEntries(modelRows({ ...full, replies: 3 }))['Reply time, tools included'], /2 older replies not included$/);
 });
 
 test('replies Ollama never answered are said plainly, not as incomplete totals', () => {

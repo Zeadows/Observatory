@@ -26,6 +26,13 @@
 //! left alone, a record is read with a size cap, and a task folder is removed file by file
 //! (only the names this store writes, never following a link, each after re-checking the store
 //! and the folder), then removed only if that left it empty.
+//!
+//! Final review F6/F11 (2026-12-17): automatic pruning deletes only tasks whose ownership is
+//! proved: a readable, well-formed record naming its own folder, with no write in progress.
+//! Only the files that record names go. Unknown folders are kept (they still count towards the
+//! limit). In a linked store with anything it can't prove, nothing is pruned and the change is
+//! refused with an "out of room for Undo" message. Settings cleanup deletes a task only while
+//! its identity (record bytes and file list) is the one shown in the dialog.
 
 use observatory_chats::{is_valid_chat_id, is_valid_message_id, now_iso};
 use serde::{Deserialize, Serialize};
@@ -126,8 +133,45 @@ pub(crate) fn check_store_dir(dir: &Path, what: &str) -> Result<bool, String> {
     }
 }
 
-/// One task for pruning: (created at, task id, bytes).
-type AgedTask = (String, String, u64);
+/// One task for pruning: (created at, task id, bytes, the files its record owns; `None` when
+/// its ownership isn't proved or a write is in progress, so pruning never deletes it).
+type AgedTask = (String, String, u64, Option<Vec<String>>);
+
+/// F6: the files a well-formed record names in its own folder: the record, its temporary
+/// name, and each step's snapshots.
+fn own_files(t: &Task) -> Vec<String> {
+    let mut names = vec!["task.json".to_owned(), "task.json.tmp".to_owned()];
+    for s in &t.steps {
+        names.push(format!("{}.before", s.step));
+        names.push(format!("{}.after", s.step));
+    }
+    names
+}
+
+/// F6: a record this store wrote for the folder `name`: it names that folder, a valid chat,
+/// and every snapshot it points to has the store's own name for its step.
+fn is_own_record(t: &Task, name: &str) -> bool {
+    t.task == name
+        && is_valid_chat_id(&t.chat)
+        && !t.created_at.is_empty()
+        && t.steps.iter().all(|s| {
+            s.step > 0
+                && s.before
+                    .as_ref()
+                    .is_none_or(|b| *b == format!("{}.before", s.step))
+        })
+}
+
+/// What removing one task folder did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    /// The folder is gone.
+    Gone,
+    /// Some files went, but the folder is still there.
+    Partial,
+    /// Nothing was removed.
+    Untouched,
+}
 
 /// The store as it was when its tasks were listed: its real path, and whether it was reached
 /// through a link. Every removal re-checks both (review 2026-12-17).
@@ -288,6 +332,16 @@ pub struct TaskSummary {
     pub created_at: String,
     /// A write started and its completion was not recorded.
     pub writing: bool,
+    /// F6: the record is readable, well-formed and names this folder.
+    pub owned: bool,
+    /// F11: the record's bytes and the folder's files (names, sizes, times), so a cleanup
+    /// deletes only what the dialog was about.
+    pub identity: String,
+    /// The files the record names (empty when not `owned`).
+    own: Vec<String>,
+    /// The folder holds only files the record names (and could be listed whole), so pruning
+    /// can remove the reply entirely instead of leaving a folder without its record.
+    complete: bool,
 }
 
 impl TaskSummary {
@@ -318,9 +372,13 @@ pub struct Removed {
     pub tasks: u64,
     pub bytes: u64,
     pub kept_writing: u64,
-    /// Records that changed while the dialog was open (a new folder, a new write): kept.
+    /// Records that changed while the dialog was open (a new folder, a new write, or replaced
+    /// by different content under the same name): kept.
     pub changed: u64,
+    /// Nothing could be removed.
     pub failed: u64,
+    /// Some files went but others were left (Undo for that reply is gone).
+    pub partial: u64,
 }
 
 /// SHA-256 as lower-case hex.
@@ -412,20 +470,29 @@ impl CheckpointStore {
 
     /// H10: removes one task folder without following a link: only the files this store
     /// writes (each removed only while [`Self::still_anchored`]), then the folder if that left
-    /// it empty. Never recursive. False when anything is left.
-    fn remove_task_dir(&self, anchor: &Anchor, task: &str) -> bool {
+    /// it empty. Never recursive. F6: with `only`, just those names (the files a proved record
+    /// owns).
+    fn remove_task_dir(&self, anchor: &Anchor, task: &str, only: Option<&[String]>) -> Outcome {
         let Ok(dir) = self.task_dir(task) else {
-            return false;
+            return Outcome::Untouched;
         };
         match std::fs::symlink_metadata(&dir) {
             Ok(meta) if real(&meta) && meta.is_dir() => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
-            _ => return false,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Outcome::Gone,
+            _ => return Outcome::Untouched,
         }
+        let mut removed = false;
+        let left = |removed: bool| {
+            if removed {
+                Outcome::Partial
+            } else {
+                Outcome::Untouched
+            }
+        };
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for e in entries.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
-                if !is_store_file(&name) {
+                if !is_store_file(&name) || only.is_some_and(|only| !only.contains(&name)) {
                     continue;
                 }
                 let ordinary_file =
@@ -434,17 +501,20 @@ impl CheckpointStore {
                     continue;
                 }
                 if !self.still_anchored(anchor, &dir) {
-                    return false;
+                    return left(removed);
                 }
-                let _ = std::fs::remove_file(dir.join(&name));
+                if std::fs::remove_file(dir.join(&name)).is_ok() {
+                    removed = true;
+                }
             }
         }
         if !self.still_anchored(anchor, &dir) {
-            return false;
+            return left(removed);
         }
         match std::fs::remove_dir(&dir) {
-            Ok(()) => true,
-            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            Ok(()) => Outcome::Gone,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Outcome::Gone,
+            Err(_) => left(removed),
         }
     }
 
@@ -592,10 +662,11 @@ impl CheckpointStore {
             let Some(s) = t.steps.iter().find(|s| s.step == n).cloned() else {
                 return;
             };
+            let own = own_files(&t);
             t.steps.retain(|s| s.step != n);
             if t.steps.is_empty() {
                 if let Some(anchor) = self.read_summaries(true).anchor {
-                    self.remove_task_dir(&anchor, task);
+                    self.remove_task_dir(&anchor, task, Some(&own));
                 }
             } else if self.write_task(&t).is_ok()
                 && let Ok(dir) = self.task_dir(task)
@@ -646,51 +717,96 @@ impl CheckpointStore {
         Ok(())
     }
 
-    /// Bytes and tasks in the store, oldest task first, and where they are. Review 2026-12-17:
-    /// a store the owner linked elsewhere is used too, so Undo keeps working; pruning there
-    /// removes only the store's own file names ([`Self::remove_task_dir`]).
-    fn tasks_by_age(&self) -> Result<(Vec<AgedTask>, Option<Anchor>), String> {
+    /// Bytes and tasks in the store, oldest task first, where they are, and whether every
+    /// entry was proved to be the store's own (F6). Review 2026-12-17: a store the owner linked
+    /// elsewhere is used too, so Undo keeps working.
+    fn tasks_by_age(&self) -> Result<(Vec<AgedTask>, Option<Anchor>, bool), String> {
         let scan = self.read_summaries(true);
         if scan.unreadable {
             return Err(scan.problem.unwrap_or_default());
         }
+        let all_proved = scan.problem.is_none() && scan.tasks.iter().all(|t| t.owned);
         let mut out: Vec<AgedTask> = scan
             .tasks
             .into_iter()
-            .map(|t| (t.created_at, t.task, t.bytes))
+            .map(|t| {
+                // A folder that also holds files its record doesn't name is kept whole: pruning
+                // it would delete the record and its Undo but free nothing for certain.
+                let own = (t.owned && !t.writing && t.complete).then_some(t.own);
+                (t.created_at, t.task, t.bytes, own)
+            })
             .collect();
         out.sort();
-        Ok((out, scan.anchor))
+        Ok((out, scan.anchor, all_proved))
     }
 
     /// Removes the oldest tasks (never `keep`) until the new record and snapshots fit.
+    ///
+    /// F6: only tasks whose record proves they are this store's own, with no write in
+    /// progress, and only the files that record names. Anything else stays and still counts.
+    /// In a linked store nothing is removed unless every entry is proved.
     fn prune(&self, keep: &str, incoming: u64) -> Result<(), String> {
-        let (tasks, anchor) = self.tasks_by_age()?;
+        let (tasks, anchor, all_proved) = self.tasks_by_age()?;
         let kept = tasks.iter().find(|t| t.1 == keep);
-        let full = || "There isn't room to save this change's checkpoint.".to_owned();
+        let unknown = tasks
+            .iter()
+            .filter(|t| t.1 != keep && t.3.is_none())
+            .count();
+        let linked = anchor.as_ref().is_some_and(|a| a.linked);
+        let full = |linked_refused: bool| {
+            let mut text = "There isn’t room to save this change’s checkpoint, so it wasn’t made: Undo records are full.".to_owned();
+            if linked_refused {
+                text.push_str(&format!(
+                    " The Undo records folder is a link or junction and holds items Observatory can’t confirm it wrote, so it deletes nothing there to make room. Delete old Undo records there yourself, or replace the link with an ordinary folder and restart Observatory: {}",
+                    self.root.display()
+                ));
+            } else if unknown > 0 {
+                text.push_str(&format!(
+                    " {unknown} {} in the store {} Observatory can’t confirm it wrote, or {} still being saved, so {} kept. Settings › Data can delete {}.",
+                    if unknown == 1 { "entry" } else { "entries" },
+                    if unknown == 1 { "is one" } else { "are ones" },
+                    if unknown == 1 { "is" } else { "are" },
+                    if unknown == 1 { "it was" } else { "they were" },
+                    if unknown == 1 { "it" } else { "them" },
+                ));
+            }
+            text
+        };
         if kept.map_or(0, |t| t.2).saturating_add(incoming) > self.max_bytes || self.max_tasks == 0
         {
-            return Err(full());
+            return Err(
+                "There isn’t room to save this change’s checkpoint: it is larger than the Undo records limit, so it wasn’t made."
+                    .to_owned(),
+            );
         }
         let mut total: u64 = tasks.iter().map(|t| t.2).sum();
         let mut count = tasks.len() + usize::from(kept.is_none());
-        for (_, name, bytes) in tasks {
-            if count <= self.max_tasks && total.saturating_add(incoming) <= self.max_bytes {
+        let fits = |count: usize, total: u64| {
+            count <= self.max_tasks && total.saturating_add(incoming) <= self.max_bytes
+        };
+        if fits(count, total) {
+            return Ok(());
+        }
+        if linked && !all_proved {
+            return Err(full(true));
+        }
+        for (_, name, bytes, own) in tasks {
+            if fits(count, total) {
                 break;
             }
-            if name == keep {
+            let Some(own) = own.filter(|_| name != keep) else {
                 continue;
-            }
-            if anchor
-                .as_ref()
-                .is_some_and(|anchor| self.remove_task_dir(anchor, &name))
-            {
+            };
+            let Some(anchor) = anchor.as_ref() else {
+                break;
+            };
+            if self.remove_task_dir(anchor, &name, Some(&own)) == Outcome::Gone {
                 total = total.saturating_sub(bytes);
                 count -= 1;
             }
         }
-        if count > self.max_tasks || total.saturating_add(incoming) > self.max_bytes {
-            return Err(full());
+        if !fits(count, total) {
+            return Err(full(false));
         }
         Ok(())
     }
@@ -751,22 +867,60 @@ impl CheckpointStore {
                 }
             }
             let mut bytes = 0;
+            // F11: every file's name, size and time, so a replacement is told apart.
+            let mut listed: Vec<String> = Vec::new();
+            let mut names: Vec<String> = Vec::new();
+            let skipped_before = skipped;
             match std::fs::read_dir(&dir) {
                 Ok(files) => {
                     for f in files {
-                        match f.and_then(|f| std::fs::symlink_metadata(f.path())) {
-                            Ok(m) if real(&m) && m.is_file() => bytes += m.len(),
-                            Ok(_) => {}
+                        let Ok(f) = f else {
+                            skipped += 1;
+                            continue;
+                        };
+                        match std::fs::symlink_metadata(f.path()) {
+                            Ok(m) => {
+                                if real(&m) && m.is_file() {
+                                    bytes += m.len();
+                                }
+                                names.push(f.file_name().to_string_lossy().into_owned());
+                                let at = m
+                                    .modified()
+                                    .ok()
+                                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                    .map_or(0, |d| d.as_nanos());
+                                listed.push(format!(
+                                    "{}\0{}\0{}\0{at}",
+                                    f.file_name().to_string_lossy(),
+                                    m.is_file(),
+                                    m.len()
+                                ));
+                            }
                             Err(_) => skipped += 1,
                         }
                     }
                 }
                 Err(_) => skipped += 1,
             }
-            let task = read_record_file(&dir.join("task.json"))
-                .ok()
-                .flatten()
-                .and_then(|b| serde_json::from_slice::<Task>(&b).ok());
+            listed.sort();
+            let record = read_record_file(&dir.join("task.json")).ok().flatten();
+            let identity = {
+                let mut h = Sha256::new();
+                h.update(record.as_deref().map_or(&b"no record"[..], |b| b));
+                for l in &listed {
+                    h.update(b"\n");
+                    h.update(l.as_bytes());
+                }
+                h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+            };
+            let task = record.and_then(|b| serde_json::from_slice::<Task>(&b).ok());
+            let owned = task.as_ref().is_some_and(|t| is_own_record(t, &name));
+            let own = task
+                .as_ref()
+                .filter(|_| owned)
+                .map(own_files)
+                .unwrap_or_default();
+            let complete = skipped == skipped_before && names.iter().all(|n| own.contains(n));
             let mut roots: Vec<String> = Vec::new();
             for step in task.iter().flat_map(|t| &t.steps) {
                 if !step.root.is_empty() && !roots.contains(&step.root) {
@@ -782,6 +936,10 @@ impl CheckpointStore {
                 created_at: task.map(|t| t.created_at).unwrap_or_default(),
                 task: name,
                 bytes,
+                owned,
+                identity,
+                own,
+                complete,
             });
         }
         if skipped > 0 {
@@ -799,7 +957,9 @@ impl CheckpointStore {
     /// M3/M6: removes the tasks the owner was shown and confirmed, each only while it is as it
     /// was shown (the same folders, and a write in progress only when it was shown as
     /// interrupted). A task created since is never in `shown`. H10: nothing is removed when the
-    /// store isn't an ordinary folder in the data folder.
+    /// store isn't an ordinary folder in the data folder. F11: a task replaced under the same
+    /// name (different record bytes or files) counts as changed and is kept; one only partly
+    /// removed is counted as partial.
     pub fn remove_tasks(&self, shown: &[TaskSummary]) -> Result<Removed, String> {
         let _g = self.guard();
         let scan = self.read_summaries(false);
@@ -816,13 +976,23 @@ impl CheckpointStore {
             };
             if now.writing && !was.writing {
                 done.kept_writing += 1;
-            } else if now.roots != was.roots || now.writing != was.writing {
+            } else if now.roots != was.roots
+                || now.writing != was.writing
+                || now.identity != was.identity
+            {
                 done.changed += 1;
-            } else if self.remove_task_dir(&anchor, &now.task) {
-                done.tasks += 1;
-                done.bytes += now.bytes;
             } else {
-                done.failed += 1;
+                // A proved record loses only its own files; an unknown folder (shown as such)
+                // only the names this store writes.
+                let only = now.owned.then_some(now.own.as_slice());
+                match self.remove_task_dir(&anchor, &now.task, only) {
+                    Outcome::Gone => {
+                        done.tasks += 1;
+                        done.bytes += now.bytes;
+                    }
+                    Outcome::Partial => done.partial += 1,
+                    Outcome::Untouched => done.failed += 1,
+                }
             }
         }
         Ok(done)
@@ -832,7 +1002,7 @@ impl CheckpointStore {
     #[cfg(test)]
     pub fn usage(&self) -> (u64, usize) {
         let _g = self.guard();
-        let (tasks, _) = self.tasks_by_age().unwrap();
+        let (tasks, _, _) = self.tasks_by_age().unwrap();
         (tasks.iter().map(|t| t.2).sum(), tasks.len())
     }
 }
@@ -974,6 +1144,102 @@ mod tests {
         assert!(store.usage().0 <= 4_000);
     }
 
+    /// Final review F6: pruning deletes only tasks whose record proves they are the store's
+    /// own, never one still being written, and only the files that record names. Unknown
+    /// folders still count, so a change that can't fit is refused instead of deleting them.
+    #[test]
+    fn pruning_deletes_only_proved_records_and_their_own_files() {
+        let dir = TempDir::new();
+        let store = CheckpointStore::new(dir.0.join("checkpoints")).with_limits(1 << 20, 2);
+        let root = store.root().to_owned();
+        // No record; a damaged record; a record naming another folder.
+        let unknown = |n: u8, record: Option<&str>| {
+            let d = root.join(task_id(n));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("1.before"), b"not ours").unwrap();
+            if let Some(r) = record {
+                std::fs::write(d.join("task.json"), r).unwrap();
+            }
+            d
+        };
+        let none = unknown(1, None);
+        let damaged = unknown(2, Some("{ not json"));
+        let foreign = serde_json::to_string(&Task {
+            chat: CHAT.into(),
+            task: task_id(99),
+            created_at: "2000-01-01T00:00:00Z".into(),
+            steps: Vec::new(),
+        })
+        .unwrap();
+        let elsewhere = unknown(3, Some(&foreign));
+        let err = store
+            .begin_step(CHAT, &task_id(10), step(StepKind::Create), None)
+            .unwrap_err();
+        assert!(err.contains("Undo records are full"), "{err}");
+        assert!(err.contains("3 entries"), "{err}");
+        for d in [&none, &damaged, &elsewhere] {
+            assert!(d.join("1.before").exists(), "{}", d.display());
+        }
+        assert!(store.task(&task_id(10)).unwrap().is_none());
+        // Room for proved tasks: the oldest proved one goes, with only the files it names.
+        std::fs::remove_dir_all(&none).unwrap();
+        std::fs::remove_dir_all(&damaged).unwrap();
+        store
+            .begin_step(CHAT, &task_id(10), step(StepKind::Create), None)
+            .unwrap();
+        std::fs::write(root.join(task_id(10)).join("7.before"), b"unmatched").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        // A folder that also holds a file its record doesn't name is kept whole: deleting its
+        // own files would lose its Undo and free nothing for certain. The change is refused.
+        let err = store
+            .begin_step(CHAT, &task_id(11), step(StepKind::Create), None)
+            .unwrap_err();
+        assert!(err.contains("Undo records are full"), "{err}");
+        assert!(err.contains("2 entries"), "{err}");
+        assert!(
+            store.task(&task_id(10)).unwrap().is_some(),
+            "its Undo is kept"
+        );
+        assert!(
+            root.join(task_id(10)).join("7.before").exists(),
+            "a file its record doesn't name stays"
+        );
+        assert!(elsewhere.join("1.before").exists());
+        // With only proved tasks, the oldest goes and the change is saved.
+        std::fs::remove_dir_all(root.join(task_id(10))).unwrap();
+        std::fs::remove_dir_all(&elsewhere).unwrap();
+        store
+            .begin_step(CHAT, &task_id(15), step(StepKind::Create), None)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        store
+            .begin_step(CHAT, &task_id(11), step(StepKind::Create), None)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        store
+            .begin_step(CHAT, &task_id(16), step(StepKind::Create), None)
+            .unwrap();
+        assert!(store.task(&task_id(15)).unwrap().is_none(), "oldest proved");
+        assert!(store.task(&task_id(11)).unwrap().is_some());
+        std::fs::remove_dir_all(root.join(task_id(16))).unwrap();
+        // A task with a write in progress is never pruned.
+        let mut w = step(StepKind::Modify);
+        w.before_hash = Some(hash(b"old"));
+        store
+            .begin_write(CHAT, &task_id(12), w, Some(b"old"), b"new")
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        store
+            .begin_step(CHAT, &task_id(13), step(StepKind::Create), None)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        store
+            .begin_step(CHAT, &task_id(14), step(StepKind::Create), None)
+            .unwrap();
+        assert!(store.task(&task_id(11)).unwrap().is_none(), "oldest proved");
+        assert!(store.task(&task_id(12)).unwrap().is_some(), "still writing");
+    }
+
     /// Review 2026-12-17: a junction swapped in after the store was listed is caught right
     /// before the delete, and nothing behind it is removed.
     #[test]
@@ -994,7 +1260,7 @@ mod tests {
         if !crate::test_support::junction_or_skip(&root, &elsewhere, "a swapped Undo store") {
             return;
         }
-        assert!(!store.remove_task_dir(&anchor, &t));
+        assert_ne!(store.remove_task_dir(&anchor, &t, None), Outcome::Gone);
         assert!(elsewhere.join(&t).join("task.json").exists());
         // A task folder swapped for a link inside the real store is caught the same way.
         // A junction (Windows) goes with remove_dir, a symbolic link (Linux) with remove_file.
@@ -1011,7 +1277,7 @@ mod tests {
         ) {
             return;
         }
-        assert!(!store.remove_task_dir(&anchor, &t));
+        assert_ne!(store.remove_task_dir(&anchor, &t, None), Outcome::Gone);
         assert!(elsewhere.join(&t).join("task.json").exists());
     }
 
