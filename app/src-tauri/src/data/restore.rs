@@ -663,6 +663,13 @@ fn apply_pending(paths: &AppPaths, hook: Hook<'_>) -> Vec<Notice> {
                 &paths.settings,
             ))
         });
+    // H9: the record of changes from another computer (the change count, steps in progress,
+    // the notes) is never rolled back by a restore: trust and approvals in the backup were
+    // given before the changes since, so they ask again, and a step cut off by a crash is
+    // still checked at launch.
+    let remote_state = crate::permissions::mode::remote_state(
+        &crate::permissions::restore::read_settings(&paths.settings),
+    );
     let existed = state_entries(&paths.data);
     let aside = rollback_dir(paths);
     if fs::symlink_metadata(&aside).is_ok() {
@@ -738,6 +745,7 @@ fn apply_pending(paths: &AppPaths, hook: Hook<'_>) -> Vec<Notice> {
             if let Some(kept) = &keep_permissions {
                 restored.push_str(&put_back_permissions(paths, kept));
             }
+            restored.push_str(&carry_remote_state(paths, &remote_state));
             match finish_commit(paths, hook) {
                 Ok((kept, name)) => vec![notice(
                     "Restored from your backup",
@@ -772,6 +780,28 @@ fn apply_pending(paths: &AppPaths, hook: Hook<'_>) -> Vec<Notice> {
                 ),
             }]
         }
+    }
+}
+
+/// H9: writes the record of changes from another computer from before the restore into the
+/// restored `settings.json`. Returns a sentence for the notice only when that fails.
+fn carry_remote_state(paths: &AppPaths, before: &Value) -> String {
+    use crate::permissions::mode::carry_remote_state as carry;
+    let put = observatory_chats::SettingsStore::open(&paths.data).and_then(|store| {
+        let mut merged = store.get()?;
+        let unchanged = merged.clone();
+        carry(&mut merged, before);
+        // Written only when the restored settings would roll something back.
+        if merged == unchanged {
+            return Ok(());
+        }
+        store.update(|s| carry(s, before)).map(|_| ())
+    });
+    match put {
+        Ok(_) => String::new(),
+        Err(e) => format!(
+            " Observatory could not keep its record of changes from another computer ({e}); check trusted projects and command approvals in Settings › Developer."
+        ),
     }
 }
 

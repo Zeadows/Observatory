@@ -146,20 +146,22 @@ impl ChatService {
                         .map(|s| crate::permissions::mode::change_generation(&s))
                         == generation
                 };
+                // Whatever rule asks (Manual's plain ask too), say when another computer
+                // changed this project since it was trusted or a command was saved for it.
+                // The folder it was looked up for is the one Allow once marks as checked.
+                let note = snapshot.as_ref().and_then(|s| {
+                    let folder = plan
+                        .project_check()
+                        .map_or_else(|| plan.place.abs.clone(), |(_, project)| project);
+                    crate::permissions::mode::command_note(s, &folder, &plan.place.root)
+                });
                 let scope = ask::AskScope {
                     profile: verdict.profile.id().into(),
                     capability: "execute".into(),
                     folders: verdict.scope.clone(),
                     rule: verdict.rule.into(),
                     remote_origin: destination.remote.then(|| destination.origin.clone()),
-                    // Whatever rule asks (Manual's plain ask too), say when another computer
-                    // changed this project since it was trusted or a command was saved for it.
-                    changed_since: snapshot.as_ref().and_then(|s| {
-                        use crate::permissions::mode::remote_change;
-                        plan.project_check()
-                            .and_then(|(_, project)| remote_change(s, &project))
-                            .or_else(|| remote_change(s, &plan.place.root))
-                    }),
+                    changed_since: note.as_ref().map(|(change, _)| *change),
                 };
                 let still_allowed = || {
                     let fresh = decide(Some(&plan)).0;
@@ -199,11 +201,17 @@ impl ChatService {
                             break 'result ("refused", format!("Refused: {}", verdict.reason));
                         };
                         let mut stale = false;
+                        let mut running = false;
                         if let Err(error) = self.settings.update(|s| {
                             use crate::permissions::mode::{self, Mode};
                             // Checked again as trust is saved, under the settings lock.
                             if Some(mode::change_generation(s)) != generation {
                                 stale = true;
+                                return;
+                            }
+                            // A step from another computer still running may write after this.
+                            if mode::remote_step_running(s) {
+                                running = true;
                                 return;
                             }
                             if self.permissions.mode_for(Some(chat), s) != Mode::Auto
@@ -215,15 +223,16 @@ impl ChatService {
                             {
                                 return;
                             }
-                            let mut projects = mode::trusted_projects(s);
-                            if !mode::project_is_trusted(s, runner, &project) {
-                                projects.push(mode::project_grant(runner, &project));
-                                s.set(mode::TRUST_KEY, JsonValue::from(json!(projects)));
-                            }
-                            mode::clear_remote_change(s, &project);
+                            mode::grant_trust(s, runner, &project);
                         }) {
                             verdict.decision = Decision::Deny;
                             verdict.reason = format!("Could not save project trust: {error}");
+                            break 'result ("refused", format!("Refused: {}", verdict.reason));
+                        }
+                        if running {
+                            answer = Some("revoked");
+                            verdict.decision = Decision::Deny;
+                            verdict.reason = crate::permissions::mode::REMOTE_STEP_RUNNING.into();
                             break 'result ("refused", format!("Refused: {}", verdict.reason));
                         }
                         if stale {
@@ -238,13 +247,11 @@ impl ChatService {
                         answer = Some("once");
                         // You saw the "may have changed" note and chose to run it.
                         use crate::permissions::mode::{self, RemoteChange};
-                        if matches!(
-                            scope.changed_since,
-                            Some(RemoteChange::Allowed | RemoteChange::Changed)
-                        ) {
+                        if let Some((RemoteChange::Allowed | RemoteChange::Changed, folder)) = &note
+                        {
                             let _ = self.settings.update(|s| {
                                 if Some(mode::change_generation(s)) == generation {
-                                    mode::clear_approval_change(s, &plan.place.root);
+                                    mode::clear_approval_change(s, folder);
                                 }
                             });
                         }
@@ -281,7 +288,7 @@ impl ChatService {
             }
 
             // S2/H9: a command from another computer may change project files. Trust and
-            // saved command approvals in every workspace folder end before it starts (nothing
+            // saved command approvals for every project end before it starts (nothing
             // runs if that cannot be saved) and again once it has finished, in case trust was
             // given while it ran.
             let remote_run = destination.remote && verdict.rule != "safeGit";

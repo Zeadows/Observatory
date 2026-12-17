@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 /// The settings keys that carry permissions.
-pub const KEYS: [&str; 10] = [
+pub const KEYS: [&str; 11] = [
     "mode",
     "allowedFolders",
     "askBeforeLookup",
@@ -29,6 +29,7 @@ pub const KEYS: [&str; 10] = [
     super::mode::MODE_KEY,
     super::mode::CHAT_MODES_KEY,
     super::mode::TRUST_KEY,
+    super::mode::GRANTS_KEY,
     crate::remote_ollama::KEY,
 ];
 
@@ -249,6 +250,7 @@ pub fn keep(now: &Settings) -> Value {
         (super::mode::MODE_KEY): super::mode::Mode::default_for(now).id(),
         (super::mode::CHAT_MODES_KEY): now.get(super::mode::CHAT_MODES_KEY).and_then(JsonValue::as_object),
         (super::mode::TRUST_KEY): super::mode::trusted_projects(now),
+        (super::mode::GRANTS_KEY): now.get(super::mode::GRANTS_KEY).map(JsonValue::to_serde_json),
         KEEP_ALLOW_UNSIGNED: now.local_ai_flag(ALLOW_UNSIGNED),
         (crate::remote_ollama::KEY): now.get(crate::remote_ollama::KEY).map(JsonValue::to_serde_json),
     })
@@ -264,6 +266,7 @@ pub fn put_back(settings: &mut Settings, kept: &Value) {
             super::mode::MODE_KEY
                 | super::mode::CHAT_MODES_KEY
                 | super::mode::TRUST_KEY
+                | super::mode::GRANTS_KEY
                 | crate::remote_ollama::KEY
         ) {
             settings.set(key, JsonValue::Null);

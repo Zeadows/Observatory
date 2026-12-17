@@ -2918,5 +2918,315 @@ mod linux_confirmation {
     }
 }
 
+/// A confirmer that answers yes and, while its dialog is open, runs the next scripted change
+/// to the settings (another computer's change landing meanwhile, say).
+struct MidDialog {
+    store: Arc<SettingsStore>,
+    during: std::sync::Mutex<std::collections::VecDeque<fn(&mut Settings)>>,
+    seen: std::sync::Mutex<Vec<ConfirmPrompt>>,
+}
+
+impl Confirmer for MidDialog {
+    fn confirm(&self, prompt: &ConfirmPrompt) -> Confirmation {
+        self.seen.lock().unwrap().push(prompt.clone());
+        if let Some(change) = self.during.lock().unwrap().pop_front() {
+            self.store.update(change).unwrap();
+        }
+        Confirmation::Confirmed
+    }
+}
+
+fn service_mid_dialog(
+    fake: &FakeOllama,
+    data: &TempDir,
+    during: &[fn(&mut Settings)],
+) -> (Arc<ChatService>, Arc<MidDialog>) {
+    let store = Arc::new(SettingsStore::open(&data.0).unwrap());
+    let confirmer = Arc::new(MidDialog {
+        store: Arc::clone(&store),
+        during: std::sync::Mutex::new(during.iter().copied().collect()),
+        seen: std::sync::Mutex::new(Vec::new()),
+    });
+    let svc = Arc::new(
+        ChatService::new(
+            ChatStore::open(&data.0).unwrap(),
+            store,
+            OllamaClient::new(fake.addr).unwrap(),
+            fast_config(),
+        )
+        .with_confirmer(Arc::clone(&confirmer) as Arc<dyn Confirmer>)
+        .with_logger(Logger::open(&data.0).unwrap()),
+    );
+    (svc, confirmer)
+}
+
+/// H9 review: saving a command approval in Settings is refused when another computer changes
+/// something while the dialog is open, says "may have changed" in the dialog when the project
+/// has that note, and is refused while another computer's step is still running. Saved
+/// otherwise, the approval counts from now.
+#[test]
+fn a_command_approval_saved_in_settings_checks_the_remote_change_count() {
+    use crate::permissions::mode::{self, RemoteChange, remote_change};
+    let p = project();
+    let root = std::path::Path::new(&p.dir);
+    fs::write(root.join("package.json"), "{}").unwrap();
+    let call = json!({"program": "node", "args": ["--check", "check.js"], "cwd": "."});
+    let plan = crate::dev::commands::Plan::prepare(std::slice::from_ref(&p.dir), &call).unwrap();
+    let rule = json!([{
+        "project": plan.place.root,
+        "executable": plan.executable,
+        "argPrefix": ["--check"],
+    }]);
+    let fake = answer_model();
+    let data = TempDir::new();
+    fn remote(s: &mut Settings) {
+        let folders: Vec<String> = s.allowed_folders().into_iter().map(str::to_owned).collect();
+        mode::forget_trust_after_remote_change(s, &folders);
+    }
+    fn nothing(_: &mut Settings) {}
+    let (svc, confirmer) = service_mid_dialog(&fake, &data, &[remote, nothing, nothing]);
+    existing_developer(&svc, &[&p.dir], false);
+    let store = svc.settings_store();
+
+    // A change from another computer while the dialog is open: not saved.
+    let refused = service::set_command_rules(&svc, json!([]), rule.clone()).unwrap_err();
+    assert!(refused.contains("may have changed"), "{refused}");
+    let settings = store.get().unwrap();
+    assert!(crate::dev::commands::rules(&settings).is_empty());
+    assert_eq!(
+        remote_change(&settings, &plan.place.root),
+        Some(RemoteChange::Changed)
+    );
+
+    // Now the project has the note: the dialog says so, and the save counts from now.
+    service::set_command_rules(&svc, json!([]), rule.clone()).unwrap();
+    let seen = confirmer.seen.lock().unwrap().clone();
+    assert!(
+        !seen[0].message.contains("may have changed"),
+        "{}",
+        seen[0].message
+    );
+    assert!(
+        seen[1]
+            .message
+            .contains("may have changed files in this project"),
+        "{}",
+        seen[1].message
+    );
+    let settings = store.get().unwrap();
+    let saved = crate::dev::commands::rules(&settings);
+    assert_eq!(saved.len(), 1);
+    assert!(mode::rule_is_current(&settings, &saved[0]));
+    assert_eq!(remote_change(&settings, &plan.place.root), None);
+
+    // While another computer's step runs, a new approval is not saved.
+    store
+        .update(|s| {
+            mode::begin_remote_change(s, std::slice::from_ref(&p.dir));
+        })
+        .unwrap();
+    let refused = service::set_command_rules(&svc, json!([]), rule).unwrap_err();
+    assert_eq!(refused, mode::REMOTE_STEP_RUNNING);
+}
+
+/// H9 review: while a change or command from another computer is still running, a trust card
+/// answered here does not save trust (the step may write after it), and nothing runs. Once
+/// the step has finished, trusting works.
+#[test]
+fn trust_is_not_saved_while_another_computers_step_is_running() {
+    use crate::permissions::mode::{self, project_is_trusted};
+    let p = project();
+    let root = std::path::Path::new(&p.dir);
+    fs::write(root.join("package.json"), "{}").unwrap();
+    fs::write(root.join("check.js"), "const ok = 1;\n").unwrap();
+    let local = tool_model(|body, s| {
+        let line = if tool_messages(body) == 0 {
+            tool_call_line(
+                "run_command",
+                json!({"program": "node", "args": ["--check", "check.js"], "cwd": "."}),
+            )
+        } else {
+            json!({"message": {"role": "assistant", "content": "checked"}})
+        };
+        stream_lines(s, &[line]);
+    });
+    let data = TempDir::new();
+    let svc = service_with(&local, &data, Arc::new(Scripted::new(&[])));
+    let store = svc.settings_store();
+    existing_developer(&svc, &[&p.dir], false);
+    let mut step = 0;
+    store
+        .update(|s| {
+            s.set(mode::MODE_KEY, "auto");
+            step = mode::begin_remote_change(s, std::slice::from_ref(&p.dir));
+        })
+        .unwrap();
+    let trust_once = |expect_ok: bool| {
+        let (rx, chat) = start_with_model(&svc, None, "qwen3:8b");
+        loop {
+            let event = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_ne!(event["type"], "saved", "the check must ask before it runs");
+            let lookup = &event["lookup"];
+            if lookup["status"] == "asking" {
+                assert_eq!(lookup["scope"]["rule"], "trustProject");
+                assert!(
+                    svc.answer_lookup_scoped(
+                        &chat,
+                        lookup["id"].as_str().unwrap(),
+                        Answer::TrustProject
+                    )
+                    .unwrap()
+                );
+                break;
+            }
+        }
+        let events = until_saved(&rx);
+        if !expect_ok {
+            assert!(events.iter().all(|e| e["lookup"]["status"] != "running"));
+        }
+        events.last().unwrap()["message"]["lookups"][0].clone()
+    };
+    let command = trust_once(false);
+    assert_eq!(command["ok"], false, "{command}");
+    assert!(
+        command["permission"]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("still running")),
+        "{command}"
+    );
+    assert!(!project_is_trusted(
+        &store.get().unwrap(),
+        "javascript",
+        root
+    ));
+
+    store
+        .update(|s| mode::end_remote_change(s, step, std::slice::from_ref(&p.dir)))
+        .unwrap();
+    let command = trust_once(true);
+    assert_eq!(command["ok"], true, "{command}");
+    assert!(project_is_trusted(
+        &store.get().unwrap(),
+        "javascript",
+        root
+    ));
+}
+
+/// H9 review: a waiting file-change card is tied to the remote change count like command and
+/// trust cards. Answered after another computer's change (before the recheck sees it), it is
+/// refused and nothing is written.
+#[test]
+fn a_waiting_change_card_is_refused_after_a_remote_change() {
+    let p = project();
+    let root = std::path::Path::new(&p.dir);
+    let local = tool_model(|body, s| {
+        let line = if tool_messages(body) == 0 {
+            tool_call_line(
+                "write_file",
+                json!({"path": "new.txt", "content": "hello\n"}),
+            )
+        } else {
+            json!({"message": {"role": "assistant", "content": "written"}})
+        };
+        stream_lines(s, &[line]);
+    });
+    let data = TempDir::new();
+    let svc = service_with(&local, &data, Arc::new(Scripted::new(&[])));
+    let store = svc.settings_store();
+    existing_developer(&svc, &[&p.dir], false);
+    store
+        .update(|s| s.set(super::mode::MODE_KEY, "manual"))
+        .unwrap();
+    let (rx, chat) = start_with_model(&svc, None, "qwen3:8b");
+    let card = loop {
+        let event = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_ne!(event["type"], "saved", "the change must ask first");
+        if event["lookup"]["status"] == "asking" {
+            break event["lookup"]["id"].as_str().unwrap().to_owned();
+        }
+    };
+    store
+        .update(|s| {
+            super::mode::forget_trust_after_remote_change(s, std::slice::from_ref(&p.dir));
+        })
+        .unwrap();
+    assert!(
+        svc.answer_lookup(&chat, &card, true).unwrap(),
+        "the card was still waiting"
+    );
+    let events = until_saved(&rx);
+    let change = &events.last().unwrap()["message"]["lookups"][0];
+    assert_eq!(change["ok"], false, "{change}");
+    assert!(
+        change["output"]
+            .as_str()
+            .is_some_and(|o| o.contains("may have changed on another computer")),
+        "{change}"
+    );
+    assert!(!root.join("new.txt").exists());
+}
+
+/// H9 review: Allow once for a command in a project inside a workspace folder clears that
+/// project's "may have changed" note, and only that one: another project in the same
+/// workspace folder still hears it.
+#[test]
+fn allow_once_in_a_subfolder_project_clears_only_its_own_note() {
+    use crate::permissions::mode::{RemoteChange, remote_change};
+    let p = project();
+    let root = std::path::Path::new(&p.dir);
+    let app = root.join("app");
+    let lib = root.join("lib");
+    for dir in [&app, &lib] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("package.json"), "{}").unwrap();
+        fs::write(dir.join("check.js"), "const ok = 1;\n").unwrap();
+    }
+    let local = tool_model(|body, s| {
+        let line = if tool_messages(body) == 0 {
+            tool_call_line(
+                "run_command",
+                json!({"program": "node", "args": ["--check", "check.js"], "cwd": "app"}),
+            )
+        } else {
+            json!({"message": {"role": "assistant", "content": "checked"}})
+        };
+        stream_lines(s, &[line]);
+    });
+    let data = TempDir::new();
+    let svc = service_with(&local, &data, Arc::new(Scripted::new(&[])));
+    let store = svc.settings_store();
+    existing_developer(&svc, &[&p.dir], false);
+    store
+        .update(|s| {
+            s.set(super::mode::MODE_KEY, "manual");
+            super::mode::forget_trust_after_remote_change(s, std::slice::from_ref(&p.dir));
+        })
+        .unwrap();
+    let (rx, chat) = start_with_model(&svc, None, "qwen3:8b");
+    loop {
+        let event = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_ne!(event["type"], "saved", "the command must ask first");
+        let lookup = &event["lookup"];
+        if lookup["status"] == "asking" {
+            assert_eq!(lookup["scope"]["changedSince"], "changed");
+            assert!(
+                svc.answer_lookup(&chat, lookup["id"].as_str().unwrap(), true)
+                    .unwrap()
+            );
+            break;
+        }
+    }
+    let events = until_saved(&rx);
+    let command = &events.last().unwrap()["message"]["lookups"][0];
+    assert_eq!(command["ok"], true, "{command}");
+    let settings = store.get().unwrap();
+    let app = app.canonicalize().unwrap();
+    assert_eq!(remote_change(&settings, &app), None);
+    assert_eq!(
+        remote_change(&settings, &lib.canonicalize().unwrap()),
+        Some(RemoteChange::Changed)
+    );
+}
+
 #[path = "h2_tests.rs"]
 mod h2;

@@ -183,9 +183,29 @@ the decision-text items of `docs/review/ASTRA_REREVIEW_2026-12-17.md` (fix-list 
 - UI: remote lookups offer Allow once only (`canChat`); the approval bar shows working folder,
   recipient and the changed warning (`askfmt.askNotes`); wording says "may have changed"; the
   permission chip shows the effective mode (`permfmt.effectiveMode`, Bypass → Manual remotely).
-- Not done: pending *change* (write) cards are not tied to the generation. If the save after a
-  remote run fails, trust given during the run lasts until the next launch, which ends it.
-  Not checked in the real window or against a real second computer.
+- Review fixes (same branch, second commit): every trust entry and `commandRules` entry is
+  tagged in `approvalGenerations` with the generation it was given at (`grant_trust`,
+  `tag_rules`); one older than `remoteChangeGeneration` counts as not given (asks with the
+  note), wherever the project is, and launch drops it (`forget_stale_grants`). A remote change
+  now ends all trust and approvals, not only workspace ones. No count means 0, so local-only
+  users see no change. Allow once marks the folder the note was looked up for
+  (`mode::command_note`: the checked project, or the command's folder), not the workspace
+  root. Settings' command-approval save refuses if the generation moved during the dialog, and
+  the dialog shows the note. Trust and approvals are refused while `remoteChangesInProgress`
+  is non-empty (`REMOTE_STEP_RUNNING`). A restore keeps the generation, steps in progress and
+  notes from before it (`mode::carry_remote_state`, `data/restore.rs`). Waiting file-change
+  cards are tied to the generation like command cards. Tests:
+  `a_grant_older_than_a_remote_change_asks_wherever_its_project_is`,
+  `allow_once_clears_the_changed_note_only_for_the_project_it_checked`,
+  `permissions::tests::{a_command_approval_saved_in_settings_checks_the_remote_change_count,
+  trust_is_not_saved_while_another_computers_step_is_running,
+  a_waiting_change_card_is_refused_after_a_remote_change,
+  allow_once_in_a_subfolder_project_clears_only_its_own_note}`,
+  `data::restore::tests::a_restore_keeps_the_record_of_changes_from_another_computer`.
+- Not done: if the save after a remote run fails, trust given during the run lasts until the
+  next launch, which ends it. The crash check still runs after a pending restore (the restore
+  now carries the record, so it is not lost). Not checked in the real window or against a real
+  second computer.
 
 **In flight (2026-12-13, now superseded by the line above):**
 - Experiments run from `private-notes/checklists/harness-experiments-2026-12-13.ps1`. `after-5e2-high` (9B, High effort) is finished, but its timings are skewed by builds that ran at the same time. `after-5e2-qwen4` is partway through. The bench resumes: rerun the script and it skips finished keys. Then compare both against `after-5e2` with `bench/compare.py` and write the report.

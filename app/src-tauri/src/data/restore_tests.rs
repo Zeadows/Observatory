@@ -667,3 +667,67 @@ fn undo_records_and_search_vectors_are_left_out_of_backups_and_kept_by_a_restore
     );
     assert_eq!(fs::read(&vectors).unwrap(), b"{\"version\":2}");
 }
+
+/// H9 review: a restore never rolls back the record of changes from another computer. The
+/// backup's trust was given before a later change, so it asks again; a step cut off by a
+/// crash before the restore is still checked at launch.
+#[test]
+fn a_restore_keeps_the_record_of_changes_from_another_computer() {
+    use crate::permissions::mode;
+    let tmp = TempDir::new();
+    let paths = fx::data_folder(&tmp.0);
+    let project = tmp.0.join("app");
+    fs::create_dir_all(&project).unwrap();
+    let folders = [project.to_str().unwrap().to_owned()];
+    {
+        let store = observatory_chats::SettingsStore::open(&paths.data).unwrap();
+        store
+            .update(|s| mode::grant_trust(s, "cargo", &project))
+            .unwrap();
+        assert!(mode::project_is_trusted(
+            &store.get().unwrap(),
+            "cargo",
+            &project
+        ));
+    }
+    let w = backup::write(
+        &paths.data,
+        &tmp.0.join("elsewhere"),
+        "Observatory-backup-1",
+        "manual",
+        &manifest::known(),
+        &NoLocks,
+    )
+    .unwrap();
+    {
+        // Another computer's step starts, and the app stops before it finishes.
+        let store = observatory_chats::SettingsStore::open(&paths.data).unwrap();
+        store
+            .update(|s| {
+                mode::begin_remote_change(s, &folders);
+            })
+            .unwrap();
+    }
+    let (checked, _) = dry_run(&paths, Path::new(&w.folder)).unwrap();
+    stage(&paths, &checked, &checked.manifest_sha256).unwrap();
+    let notices = apply_at_start(&paths);
+    assert!(notices[0].title.contains("Restored"), "{notices:?}");
+
+    let store = observatory_chats::SettingsStore::open(&paths.data).unwrap();
+    let settings = store.get().unwrap();
+    assert_eq!(mode::change_generation(&settings), 1);
+    assert!(mode::remote_step_running(&settings));
+    assert_eq!(
+        mode::trusted_projects(&settings).len(),
+        1,
+        "the backup's entry"
+    );
+    assert!(!mode::project_is_trusted(&settings, "cargo", &project));
+    assert!(mode::changed_remotely(&settings, &project));
+    // Launch's check: the step is handled and the old entry goes, its note stays.
+    mode::recheck_store_at_launch(&store).unwrap();
+    let settings = store.get().unwrap();
+    assert!(!mode::remote_step_running(&settings));
+    assert!(mode::trusted_projects(&settings).is_empty());
+    assert!(mode::changed_remotely(&settings, &project));
+}

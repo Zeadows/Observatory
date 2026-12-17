@@ -541,7 +541,7 @@ pub fn command_verdict_for(
     } else if !remote
         && crate::dev::commands::rules(settings)
             .iter()
-            .any(|r| r.matches(plan))
+            .any(|r| r.matches(plan) && super::mode::rule_is_current(settings, r))
     {
         (
             Decision::Allow,

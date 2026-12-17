@@ -857,13 +857,13 @@ fn h4_auto_test_trust_is_project_scoped_and_revocable() {
 
 /// S2/H9: a change made by a model on another computer ends trust in the projects around it
 /// and, since folder separation does not prove one project cannot load another's files, in
-/// every other project of the workspace too, so the next local Auto run asks again and says
-/// why. A project outside the workspace keeps its trust. Trusting again clears the note.
+/// every other project too, inside the workspace or not, so the next local Auto run asks
+/// again and says why. Trusting again clears the note.
 #[test]
 fn a_remote_change_ends_project_trust_until_trusted_again() {
     use crate::permissions::mode::{
         Mode, RemoteChange, TRUST_KEY, changed_remotely, clear_remote_change,
-        forget_trust_after_remote_change, project_grant, remote_change,
+        forget_trust_after_remote_change, grant_trust, project_grant, remote_change,
     };
     let dir = temp();
     let other = temp();
@@ -905,21 +905,21 @@ fn a_remote_change_ends_project_trust_until_trusted_again() {
     );
     assert!(changed_remotely(&settings, &plan.place.root));
     assert!(crate::permissions::mode::change_generation(&settings) > generation);
-    // An unrelated project in the same workspace loses its trust too; one outside keeps it.
-    assert_eq!(
-        crate::permissions::mode::trusted_projects(&settings),
-        [outside.0.to_str().unwrap()]
-    );
+    // An unrelated project in the same workspace loses its trust too, and so does one
+    // outside it (it can load the changed files, or come back into the workspace later).
+    assert!(crate::permissions::mode::trusted_projects(&settings).is_empty());
     assert!(changed_remotely(&settings, &other.0));
-    assert_eq!(remote_change(&settings, &outside.0), None);
+    assert_eq!(
+        remote_change(&settings, &outside.0),
+        Some(RemoteChange::Trusted)
+    );
     // Restoring the trust entry alone does not skip the ask while the note remains.
     let mut restored = settings.clone();
     restored.set(TRUST_KEY, JsonValue::from(json!([dir.0])));
     assert_eq!(auto(&restored).rule, "trustProject");
 
     // Trusting it again here (as the ask's Trust answer does) clears the note.
-    settings.set(TRUST_KEY, JsonValue::from(json!([dir.0])));
-    clear_remote_change(&mut settings, &plan.place.root);
+    grant_trust(&mut settings, "cargo", &plan.place.root);
     assert!(!changed_remotely(&settings, &plan.place.root));
     assert_eq!(auto(&settings).rule, "trustedProject");
     // Nothing trusted nearby: nothing is removed, but the folder is still noted, so a project
@@ -990,8 +990,9 @@ fn launch_ends_trust_given_while_an_unfinished_remote_change_ran() {
 }
 
 /// Review step 2/4: a change from another computer also removes the saved command approvals
-/// that could run the changed code, so the next local run asks. Approvals for other projects
-/// stay, and so does an entry this version cannot read.
+/// that could run the changed code, so the next local run asks. Since H9, approvals for other
+/// projects go too (one project can load another's files); an entry this version cannot read
+/// stays.
 #[test]
 fn a_remote_change_removes_command_approvals_that_could_run_the_changed_code() {
     use crate::permissions::mode::{
@@ -1024,7 +1025,8 @@ fn a_remote_change_removes_command_approvals_that_could_run_the_changed_code() {
     let manual = |s: &Settings| command_verdict(verdict.clone(), &plan, s, Mode::Manual);
     assert_eq!(manual(&settings).rule, "commandAllowList");
 
-    // The changed folder is inside the project: its approval goes, the other one stays.
+    // The changed folder is inside the project: its approval goes, and so does the one for
+    // another project (it can load the changed files).
     let changed = dir.0.join("src");
     std::fs::create_dir_all(&changed).unwrap();
     assert!(forget_trust_after_remote_change(
@@ -1034,10 +1036,14 @@ fn a_remote_change_removes_command_approvals_that_could_run_the_changed_code() {
     let asked = manual(&settings);
     assert_eq!(asked.decision, Decision::Ask);
     assert_ne!(asked.rule, "commandAllowList");
-    assert_eq!(rules(&settings), [rule(&other)]);
+    assert!(rules(&settings).is_empty());
+    assert_eq!(
+        remote_change(&settings, &other.0),
+        Some(RemoteChange::Allowed)
+    );
     assert_eq!(
         settings.get(RULES).unwrap().as_array().unwrap().len(),
-        2,
+        1,
         "the unreadable entry is kept"
     );
     // It was never trusted: the next ask says "since you allowed it", not "trusted".
@@ -1166,5 +1172,159 @@ fn h5_py_compile_writes_bytecode_outside_the_project() {
     assert!(
         !ENV.contains(&"PYTHONPYCACHEPREFIX"),
         "the allowlist is not widened"
+    );
+}
+
+/// H9 review: trust and a saved approval given before a change from another computer ask
+/// again wherever their project is. The attack: a trusted app loads ../lib; the app leaves
+/// the workspace; the other computer changes lib; the app is added back. Auto must not run it
+/// under the old trust. A grant put back as it was (a restore, a hand edit) is older than the
+/// change and asks too. Nothing changes for anyone who never used another computer.
+#[test]
+fn a_grant_older_than_a_remote_change_asks_wherever_its_project_is() {
+    use crate::permissions::mode::{
+        GENERATION_KEY, Mode, RemoteChange, TRUST_KEY, changed_remotely, forget_stale_grants,
+        forget_trust_after_remote_change, grant_trust, project_grant, project_is_trusted,
+        remote_change, rule_is_current, tag_rules,
+    };
+    let app = temp();
+    let lib = temp();
+    std::fs::write(app.0.join("Cargo.toml"), "").unwrap();
+    let app_folder = app.0.to_str().unwrap().to_owned();
+    let lib_folder = lib.0.to_str().unwrap().to_owned();
+    let plan = Plan::prepare(
+        std::slice::from_ref(&app_folder),
+        &json!({"program": "cargo", "args": ["test", "--offline"], "cwd": "."}),
+    )
+    .unwrap();
+    let verdict = crate::permissions::engine::Verdict {
+        decision: Decision::Ask,
+        rule: "askCommand",
+        reason: String::new(),
+        capability: Some(Capability::Execute),
+        profile: ProfileId::Coding,
+        scope: vec![app_folder.clone()],
+    };
+    let auto = |settings: &Settings| command_verdict(verdict.clone(), &plan, settings, Mode::Auto);
+    let rule = Rule {
+        project: app_folder.clone(),
+        executable: plan.executable.to_str().unwrap().into(),
+        arg_prefix: vec!["test".into()],
+    };
+
+    // Purely local: plain entries (no count) keep working, and nothing is stale.
+    let mut local = Settings::default();
+    local.set(
+        TRUST_KEY,
+        JsonValue::from(json!([project_grant("cargo", &plan.place.root)])),
+    );
+    local.set(RULES, JsonValue::from(json!([rule])));
+    assert_eq!(auto(&local).rule, "trustedProject");
+    assert!(rule_is_current(&local, &rule));
+    let before = local.clone();
+    assert!(!forget_stale_grants(&mut local));
+    assert_eq!(local, before);
+
+    let mut settings = Settings::default();
+    settings.set(
+        "allowedFolders",
+        JsonValue::from(json!([app_folder, lib_folder])),
+    );
+    grant_trust(&mut settings, "cargo", &plan.place.root);
+    settings.set(RULES, JsonValue::from(json!([rule])));
+    tag_rules(&mut settings, std::slice::from_ref(&rule));
+    assert_eq!(auto(&settings).rule, "trustedProject");
+
+    // The app leaves the workspace; the other computer changes lib; the app comes back.
+    settings.set("allowedFolders", JsonValue::from(json!([lib_folder])));
+    assert!(forget_trust_after_remote_change(
+        &mut settings,
+        std::slice::from_ref(&lib_folder)
+    ));
+    settings.set(
+        "allowedFolders",
+        JsonValue::from(json!([app_folder, lib_folder])),
+    );
+    let asked = auto(&settings);
+    assert_eq!(
+        (asked.decision, asked.rule),
+        (Decision::Ask, "trustProject")
+    );
+    assert!(
+        asked.reason.contains("another computer"),
+        "{}",
+        asked.reason
+    );
+    assert_eq!(
+        remote_change(&settings, &plan.place.root),
+        Some(RemoteChange::Trusted)
+    );
+    assert!(rules(&settings).is_empty());
+
+    // Put back as they were (no notes left): still older than the change, so still asked.
+    let mut put_back = Settings::default();
+    put_back.set(GENERATION_KEY, JsonValue::from(json!(1)));
+    put_back.set(
+        TRUST_KEY,
+        JsonValue::from(json!([project_grant("cargo", &plan.place.root)])),
+    );
+    put_back.set(RULES, JsonValue::from(json!([rule])));
+    assert!(!project_is_trusted(&put_back, "cargo", &plan.place.root));
+    assert!(changed_remotely(&put_back, &plan.place.root));
+    assert_eq!(auto(&put_back).rule, "trustProject");
+    assert!(!rule_is_current(&put_back, &rule));
+    let manual = command_verdict(verdict.clone(), &plan, &put_back, Mode::Manual);
+    assert_ne!(manual.rule, "commandAllowList");
+    // Launch drops them and keeps the notes.
+    assert!(forget_stale_grants(&mut put_back));
+    assert!(crate::permissions::mode::trusted_projects(&put_back).is_empty());
+    assert!(rules(&put_back).is_empty());
+    assert!(changed_remotely(&put_back, &plan.place.root));
+
+    // Trusting again after the change counts.
+    grant_trust(&mut settings, "cargo", &plan.place.root);
+    assert_eq!(auto(&settings).rule, "trustedProject");
+}
+
+/// H9 review: Allow once for a project in a subfolder of a workspace folder marks that
+/// project as checked, not the workspace folder, so its note goes and the other projects
+/// there keep theirs. A note that came only from a saved approval for the workspace folder is
+/// looked up there.
+#[test]
+fn allow_once_clears_the_changed_note_only_for_the_project_it_checked() {
+    use crate::permissions::mode::{
+        APPROVAL_CHANGED_KEY, RemoteChange, clear_approval_change, command_note,
+        forget_trust_after_remote_change, remote_change,
+    };
+    let root = temp();
+    let app = root.0.join("app");
+    let lib = root.0.join("lib");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::create_dir_all(&lib).unwrap();
+    let mut settings = Settings::default();
+    forget_trust_after_remote_change(&mut settings, &[root.0.to_str().unwrap().to_owned()]);
+    assert_eq!(
+        command_note(&settings, &app, &root.0),
+        Some((RemoteChange::Changed, app.clone()))
+    );
+    clear_approval_change(&mut settings, &app);
+    assert_eq!(command_note(&settings, &app, &root.0), None);
+    assert_eq!(
+        command_note(&settings, &lib, &root.0),
+        Some((RemoteChange::Changed, lib.clone()))
+    );
+    assert_eq!(
+        remote_change(&settings, &root.0),
+        Some(RemoteChange::Changed)
+    );
+
+    let mut allowed = Settings::default();
+    allowed.set(
+        APPROVAL_CHANGED_KEY,
+        JsonValue::from(json!([root.0.to_str().unwrap()])),
+    );
+    assert_eq!(
+        command_note(&allowed, &app, &root.0),
+        Some((RemoteChange::Allowed, root.0.clone()))
     );
 }

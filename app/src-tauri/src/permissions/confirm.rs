@@ -42,7 +42,9 @@ pub enum RaiseAction {
         scope: Scope,
     },
     /// Save one explicit executable and argument-prefix rule for a project.
-    CommandRule(crate::dev::commands::Rule),
+    /// A saved command approval; `true` when another computer may have changed its project
+    /// since it was last checked here (the dialog says so).
+    CommandRule(crate::dev::commands::Rule, bool),
     RemoteWorkspace {
         origin: String,
         capability: Capability,
@@ -470,10 +472,15 @@ impl RaiseAction {
                 ),
                 "Always allow".to_owned(),
             ),
-            Self::CommandRule(rule) => (
+            Self::CommandRule(rule, changed) => (
                 "Save command approval?".into(),
                 format!(
-                    "Matching commands can start without asking. Extra arguments after the prefix are allowed. Programs can access files and the network with your account's permissions.\n\nExecutable: {}\nArguments must start with: {}\nProject: {}\n\n{ONLY_IF_YOU}",
+                    "Matching commands can start without asking. Extra arguments after the prefix are allowed. Programs can access files and the network with your account's permissions.{}\n\nExecutable: {}\nArguments must start with: {}\nProject: {}\n\n{ONLY_IF_YOU}",
+                    if *changed {
+                        " A model on another computer may have changed files in this project since it was last checked here."
+                    } else {
+                        ""
+                    },
                     command_rule_text(serde_json::json!(rule.executable)),
                     command_rule_text(serde_json::json!(rule.arg_prefix)),
                     command_rule_text(serde_json::json!(rule.project))
@@ -492,11 +499,11 @@ impl RaiseAction {
                     ),
                     Capability::Write => (
                         "Change files",
-                        "The model can create, edit, move or delete files in these folders on your PC. It receives paths and change results. The selected permission mode controls which edits ask first. Structured edits can be undone while the Undo copy is available. Your own tests and builds may later run what it changes, and one project can load another's files. So after any change it makes, project trust and saved command approvals end in all your workspace folders, and the next run here asks again.",
+                        "The model can create, edit, move or delete files in these folders on your PC. It receives paths and change results. The selected permission mode controls which edits ask first. Structured edits can be undone while the Undo copy is available. Your own tests and builds may later run what it changes, and one project can load another's files. So after any change it makes, project trust and saved command approvals end for every project, in your workspace or not, and the next run here asks again.",
                     ),
                     Capability::Execute => (
                         "Run commands",
-                        "The model can request programs on your PC, starting in these folders. It receives command output, which can contain file contents. Programs can access other files and the network with your account's permissions. Undo cannot reverse command effects. A command may change files, so after each one (except read-only Git), project trust and saved command approvals end in all your workspace folders, and the next run here asks again.",
+                        "The model can request programs on your PC, starting in these folders. It receives command output, which can contain file contents. Programs can access other files and the network with your account's permissions. Undo cannot reverse command effects. A command may change files, so after each one (except read-only Git), project trust and saved command approvals end for every project, in your workspace or not, and the next run here asks again.",
                     ),
                     Capability::Network => unreachable!("network access is unavailable"),
                 };

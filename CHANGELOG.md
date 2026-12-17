@@ -6,11 +6,17 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 ## Unreleased
 
 - When another computer changes files or runs a command, I now end project trust and saved
-  command approvals in every workspace folder, not only the project it touched, because one
-  project can load another's files. Trust is ended again when that step finishes, and at launch
-  if the app closed while it ran. A trust or command card that was already waiting (in another
-  chat in the same folder, say) can no longer be approved afterwards, and the next ask says
-  files "may have changed", including for projects that were never trusted. The approval bar
+  command approvals for every project, not only the one it touched, because one project can
+  load another's files. That includes projects outside the workspace (a folder added back later
+  asks again) and trust a backup restore brings back: each grant remembers when it was given,
+  and one older than the latest change asks again. Trust is ended again when that step
+  finishes, and at launch if the app closed while it ran; a restore can't undo that record.
+  Nothing can be trusted or allowed while that computer's step is still running. A trust,
+  command or file-change card that was already waiting (in another chat in the same folder,
+  say) can no longer be approved afterwards, and the next ask says files "may have changed",
+  including for projects that were never trusted. Allow once clears that note for the project
+  it ran in, not for the whole workspace folder. Saving a command approval in Settings says so
+  too, and is refused if another computer changes something while its dialog is open. The approval bar
   above the message box now shows the recipient, that warning and the command's working folder,
   like the full card. A lookup for another computer no longer offers "Allow for this chat",
   which was always refused, and the permission chip shows Manual (and why) when a chat set to
