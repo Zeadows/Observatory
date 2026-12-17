@@ -168,6 +168,10 @@ link-safety tests have not run on Linux.
   reaches beyond this PC, and where each kind of data is kept and how to remove it. The other
   documents and a few in-app lines now match the code. The gate and CI run the benchmark's own
   unit tests (no models).
+- Observatory is local and open source only: the vision no longer mentions cloud model
+  providers. Review screenshots stay on my PC and are no longer in the repository.
+- Publishing a release with Linux packages no longer loses a signature that was already there
+  when signing fails: it moves aside and comes back.
 
 ### Planned
 

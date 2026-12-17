@@ -225,23 +225,43 @@ if ($LinuxDir) {
     $linuxSigned = $linuxFiles[-1] # the AppImage, or the .deb when it is the only package
     $what = if ($NoAppImage) { 'the .deb' } else { 'the AppImage' }
     $linuxSigFile = "$linuxSigned.sig"
-    if (Test-Path -LiteralPath $linuxSigFile) { Remove-Item -LiteralPath $linuxSigFile -Force } # never reuse an old one
-    $saved = $env:TAURI_SIGNING_PRIVATE_KEY
-    $env:TAURI_SIGNING_PRIVATE_KEY = $null # the CLI takes the key from TAURI_SIGNING_PRIVATE_KEY_PATH; both set is refused
-    $savedPreference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue' # the CLI's progress on stderr isn't a failure; its exit code is
-    try {
-        & cargo tauri signer sign --app-version $Version $linuxSigned
-        $signed = $LASTEXITCODE
-    } finally {
-        $ErrorActionPreference = $savedPreference
-        $env:TAURI_SIGNING_PRIVATE_KEY = $saved
+    # Never reuse an old signature, but don't lose it either: it moves aside and comes back if
+    # signing fails, so a failed run leaves the folder as it was.
+    $linuxSigBackup = $null
+    if (Test-Path -LiteralPath $linuxSigFile) {
+        $linuxSigBackup = "$linuxSigFile.before-publish"
+        Move-Item -LiteralPath $linuxSigFile -Destination $linuxSigBackup -Force
     }
-    if ($signed -ne 0) { Stop-Release "cargo tauri signer sign failed for $what (exit $signed)" }
-    if (-not (Test-Path -LiteralPath $linuxSigFile -PathType Leaf)) { Stop-Release "signing wrote no signature: $linuxSigFile" }
-    $linuxSig = Read-UpdateSignature $linuxSigFile
-    if ((Get-SignatureKeyId $linuxSig $linuxSigFile) -ne (Get-SignatureKeyId $sig $Signature)) {
-        Stop-Release "$what was signed with another key than the installer: $linuxSigFile (set TAURI_SIGNING_PRIVATE_KEY_PATH to the updater key)"
+    $linuxSigOk = $false
+    try { # every stop below (exit) still runs the finally, which puts the folder back as it was
+        $saved = $env:TAURI_SIGNING_PRIVATE_KEY
+        $env:TAURI_SIGNING_PRIVATE_KEY = $null # the CLI takes the key from TAURI_SIGNING_PRIVATE_KEY_PATH; both set is refused
+        $savedPreference = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue' # the CLI's progress on stderr isn't a failure; its exit code is
+        try {
+            & cargo tauri signer sign --app-version $Version $linuxSigned
+            $signed = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $savedPreference
+            $env:TAURI_SIGNING_PRIVATE_KEY = $saved
+        }
+        if ($signed -ne 0) { Stop-Release "cargo tauri signer sign failed for $what (exit $signed)" }
+        if (-not (Test-Path -LiteralPath $linuxSigFile -PathType Leaf)) { Stop-Release "signing wrote no signature: $linuxSigFile" }
+        $linuxSig = Read-UpdateSignature $linuxSigFile
+        if ((Get-SignatureKeyId $linuxSig $linuxSigFile) -ne (Get-SignatureKeyId $sig $Signature)) {
+            Stop-Release "$what was signed with another key than the installer: $linuxSigFile (set TAURI_SIGNING_PRIVATE_KEY_PATH to the updater key)"
+        }
+        $linuxSigOk = $true
+    } finally {
+        if (-not $linuxSigOk) {
+            if (Test-Path -LiteralPath $linuxSigFile) { Remove-Item -LiteralPath $linuxSigFile -Force } # a rejected new signature never stays
+            if ($linuxSigBackup) {
+                Move-Item -LiteralPath $linuxSigBackup -Destination $linuxSigFile -Force
+                Write-Host "restored:  $linuxSigFile (the signature that was there before)" -ForegroundColor Yellow
+            }
+        } elseif ($linuxSigBackup) {
+            Remove-Item -LiteralPath $linuxSigBackup -Force
+        }
     }
     Write-Host "signed:    $linuxSigFile"
 }

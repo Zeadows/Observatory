@@ -25,7 +25,8 @@
     release (an AppImage in the folder is ignored and said so; the versions list is neither
     needed nor attached), the .deb is signed the same way and latest.json's linux-x86_64 entry
     points at it; -NoAppImage without -LinuxDir, no .deb, a wrong header or version, no key, a
-    failed signing, no signature, a non-minisign signature or another key stop it;
+    failed signing, no signature, a non-minisign signature or another key stop it (and put back
+    any signature that was there before, so a failed run leaves the folder as it was);
   - CI's workflow never mentions the signing key;
   - the release overlay only turns on createUpdaterArtifacts, and tauri.conf.json doesn't;
   - the script only checks the key variables (set, names a file) and passes the path on: it
@@ -191,8 +192,11 @@ try {
     Refused 'Linux packages without the key path' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', $linux) 'TAURI_SIGNING_PRIVATE_KEY_PATH is not set'
     Refused 'Linux packages with a key path that is no file' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', $linux) 'does not name a file' @{ TAURI_SIGNING_PRIVATE_KEY_PATH = (Join-Path $tmp 'no-such-file') }
     Check 'no key, no signing' (-not (Test-Path -LiteralPath $cargoMark))
+    [IO.File]::WriteAllText("$appimage.sig", 'the signature that was there', $utf8)
     Refused 'a failed signing' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', $linux) 'signer sign failed for the AppImage' (Merge-Env $signEnv @{ STANDIN_EXIT = '3' })
+    Check 'a failed signing puts the old signature back' ((Test-Path -LiteralPath "$appimage.sig") -and [IO.File]::ReadAllText("$appimage.sig") -eq 'the signature that was there' -and -not (Test-Path -LiteralPath "$appimage.sig.before-publish"))
     Refused 'a signing that wrote nothing' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', $linux) 'signing wrote no signature' (Merge-Env $signEnv @{ STANDIN_NO_SIG = '1' })
+    Check 'a signing that wrote nothing puts the old signature back' ([IO.File]::ReadAllText("$appimage.sig") -eq 'the signature that was there')
     # The same signature with another key id (bytes 2..9 of the minisign blob).
     $sigLines = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($sigText)).Split("`n")
     $blob = [Convert]::FromBase64String($sigLines[1].Trim())
@@ -201,6 +205,7 @@ try {
     $otherKeySig = Join-Path $tmp 'other-key.sig'
     [IO.File]::WriteAllText($otherKeySig, [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($sigLines -join "`n")), $utf8)
     Refused 'an AppImage signed with another key' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', $linux) 'signed with another key than the installer' (Merge-Env $signEnv @{ STANDIN_SIG = $otherKeySig })
+    Check 'a wrong-key signature never stays; the old one is back' ([IO.File]::ReadAllText("$appimage.sig") -eq 'the signature that was there' -and -not (Test-Path -LiteralPath "$appimage.sig.before-publish"))
     $notMinisign = Join-Path $tmp 'not-minisign.sig'
     [IO.File]::WriteAllText($notMinisign, [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('just some text')), $utf8)
     Refused 'an AppImage signature that is not minisign' @('-Installer', $installer, '-Notes', $notes, '-LinuxDir', $linux) 'isn.t a minisign signature' (Merge-Env $signEnv @{ STANDIN_SIG = $notMinisign })
