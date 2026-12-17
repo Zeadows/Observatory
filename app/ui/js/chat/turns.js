@@ -200,7 +200,7 @@ export function startTurns(ctx) {
    * `history: { chatId, model }` lets a refusal over earlier messages for another computer
    * ask what to send there (review step 1), save the answer and try once more (only once).
    * `history.files` ('edit' or 'regenerate') lets a refusal over a question's files ask
-   * whether to send them again (H6); `call` then gets `{ resendFiles, keepFiles, resendAddress }`.
+   * whether to send them again (H6); `call` then gets `{ resendFiles, keepFiles, resendAddress, resendNames }`.
    */
   async function runTurn(view, { call, undo, pendingId = null, history = null }) {
     const ctl = {
@@ -240,7 +240,7 @@ export function startTurns(ctx) {
           askedFiles = true;
           const choice = await filesDialog({ ...files, canLeaveOut: history.files === 'edit' });
           if (choice) {
-            resend = { resendFiles: files.messageId, keepFiles: choice === 'keep', resendAddress: files.address };
+            resend = { resendFiles: files.messageId, keepFiles: choice === 'keep', resendAddress: files.address, resendNames: files.files };
             continue;
           }
         }

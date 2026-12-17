@@ -298,15 +298,19 @@ export function historyChoiceAsk(err) {
 /**
  * H6: Rust refused to send a question's files again to another computer until you choose.
  * Returns { messageId, files, origin, host, address } from the refusal's words and mark, else
- * null (`address`: the connection, as for historyChoiceAsk).
+ * null (`address`: the connection, as for historyChoiceAsk). The mark carries the names as a
+ * JSON list, so a name with a comma stays one name; the answer sends that list back, and Rust
+ * accepts it only for exactly those files. The words before the mark hold no file names, so
+ * the first mark is Rust's own, even when a name looks like one.
  */
 export function resendFilesAsk(err) {
   const raw = typeof err === 'string' ? err : String(err?.message ?? '');
-  const mark = /\(resendFiles ([0-9a-f]{16})(?: ([0-9a-f]{16}))?\)\s*$/.exec(raw);
+  const mark = /\(resendFiles ([0-9a-f]{16})(?: ([0-9a-f]{16}))? (\[.*\])\)\s*$/s.exec(raw);
   if (!mark) return null;
-  const words = /were for another computer: (.*)\. Choose whether to send them to (\S+) too\./.exec(raw);
-  const files = words ? words[1].split(', ').filter(Boolean) : [];
-  const origin = words?.[2] ?? '';
+  let files;
+  try { files = JSON.parse(mark[3]); } catch { return null; }
+  if (!Array.isArray(files) || !files.length || !files.every((f) => typeof f === 'string')) return null;
+  const origin = /Choose whether to send them to (\S+) too\. \(resendFiles /.exec(raw)?.[1] ?? '';
   let host = 'the other computer';
   try { if (origin) host = new URL(origin).host; } catch { /* keep the plain name */ }
   return { messageId: mark[1], files, origin, host, address: mark[2] ?? null };

@@ -274,6 +274,7 @@ pub async fn chat_edit(
     resend_files: Option<String>,
     keep_files: Option<bool>,
     resend_address: Option<String>,
+    resend_names: Option<Vec<String>>,
     on_event: Channel<Value>,
 ) -> Result<Value, String> {
     off_main(state.service(), "chat_edit", TASK, move |s| {
@@ -281,6 +282,7 @@ pub async fn chat_edit(
             message_id: resend_files,
             keep: keep_files.unwrap_or(false),
             address: resend_address,
+            files: resend_names,
         };
         s.edit_resending(
             &chat_id,
@@ -295,6 +297,7 @@ pub async fn chat_edit(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // one argument per field the page sends
 pub async fn chat_regenerate(
     state: State<'_, ChatState>,
     chat_id: String,
@@ -302,6 +305,7 @@ pub async fn chat_regenerate(
     resend_files: Option<String>,
     keep_files: Option<bool>,
     resend_address: Option<String>,
+    resend_names: Option<Vec<String>>,
     on_event: Channel<Value>,
 ) -> Result<Value, String> {
     off_main(state.service(), "chat_regenerate", TASK, move |s| {
@@ -309,6 +313,7 @@ pub async fn chat_regenerate(
             message_id: resend_files,
             keep: keep_files.unwrap_or(false),
             address: resend_address,
+            files: resend_names,
         };
         s.regenerate_resending(&chat_id, &model, &resend, sink(on_event))
     })

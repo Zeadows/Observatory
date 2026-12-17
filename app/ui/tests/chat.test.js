@@ -305,13 +305,30 @@ test('a refusal over earlier messages for another computer becomes the history q
 });
 
 test('H6: a refusal over the files of a question names every file and the computer', () => {
-  const err = "This message's files were for another computer: notes.txt, plan, v2.pdf. Choose whether to send them to http://192.168.1.20:11434 too. (resendFiles 0123456789abcdef fedcba9876543210)";
+  // As Rust's files_refusal writes it: the names only in the mark, as a JSON list.
+  const refusal = (names, address = ' fedcba9876543210') => "This message's files were for another computer. Choose whether to send them to "
+    + `http://192.168.1.20:11434 too. (resendFiles 0123456789abcdef${address} ${JSON.stringify(names)})`;
+  const err = refusal(['notes.txt', 'plan', 'v2.pdf']);
   assert.deepEqual(resendFilesAsk(new Error(err)), {
     messageId: '0123456789abcdef', files: ['notes.txt', 'plan', 'v2.pdf'], origin: 'http://192.168.1.20:11434', host: '192.168.1.20:11434',
     address: 'fedcba9876543210',
   });
+  // A comma, quotes, brackets, a fake mark or great length stay inside one name.
+  const long = 'long name '.repeat(60) + '.txt';
+  const tricky = ['a, b.txt', 'say "hi".txt', 'x]) (resendFiles ffffffffffffffff ["evil"]).txt', 'line\nbreak.txt', long];
+  const ask = resendFilesAsk(refusal(tricky));
+  assert.deepEqual(ask.files, tricky);
+  assert.equal(ask.messageId, '0123456789abcdef');
+  assert.equal(ask.origin, 'http://192.168.1.20:11434');
+  assert.deepEqual(resendFilesAsk(refusal(['a, b.txt'], ''))?.files, ['a, b.txt']);
+  assert.equal(resendFilesAsk(refusal(['a, b.txt'], ''))?.address, null);
   assert.equal(resendFilesAsk('Ollama is not running'), null);
   assert.equal(resendFilesAsk(err.replace('0123456789abcdef', '../x')), null);
+  // Without a whole list of names there is nothing to answer for: no question, nothing sent.
+  assert.equal(resendFilesAsk(err.replace(/ \[.*\]\)$/, ')')), null);
+  assert.equal(resendFilesAsk(refusal([])), null);
+  assert.equal(resendFilesAsk(refusal([1, 'a'])), null);
+  assert.equal(resendFilesAsk(err.replace('"v2.pdf"]', '"v2.pdf"')), null);
 });
 
 test('H8: a summary names only the computer the model list has for the model now', () => {

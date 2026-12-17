@@ -110,7 +110,10 @@ export function retryLines(r) {
   if (!list.length) return [];
   const lines = list.map((x) => `Attempt ${x.attempt ?? '?'} did not start (${x.error || 'Ollama did not answer'})`
     + `${num(x.waitedMs) && x.waitedMs > 0 ? `; tried again after ${msText(x.waitedMs)}` : ''}.`);
-  lines.push(`Attempt ${list.length + 1} ${r.finish === 'failed' ? 'failed as well; Observatory stopped trying' : 'went through'}.`);
+  // The last attempt as the round's own Delivery state has it (older rounds: by how it ended).
+  const last = r.finish === 'failed' ? 'failed as well; Observatory stopped trying'
+    : { notSent: 'was not sent', unconfirmed: 'got no answer' }[r.delivery] ?? 'went through';
+  lines.push(`Attempt ${list.length + 1} ${last}.`);
   return lines;
 }
 
@@ -156,12 +159,12 @@ function tokenBreakdownRows(breakdown) {
 }
 
 /** S5: the summaries sent in place of older messages: [{ line, text }]. */
-export function summaryLines(list) {
+export function summaryLines(list, delivery = 'answered') {
   return (Array.isArray(list) ? list : []).filter((s) => s && typeof s === 'object').map((s) => {
     const n = num(s.count) ? s.count : (num(s.lastIndex) && num(s.firstIndex) ? s.lastIndex - s.firstIndex + 1 : null);
     return {
       line: `Summary of messages ${num(s.firstIndex) ? s.firstIndex + 1 : '?'}–${num(s.lastIndex) ? s.lastIndex + 1 : '?'}`
-        + ` sent instead of ${n === null ? 'the originals' : `those ${fmt(n)} messages`} · ${charsText(s.chars ?? (s.text ?? '').length)}`,
+        + ` ${sentWords(delivery).past} instead of ${n === null ? 'the originals' : `those ${fmt(n)} messages`} · ${charsText(s.chars ?? (s.text ?? '').length)}`,
       text: typeof s.text === 'string' ? s.text : '',
       ...(s.compaction && {
         compaction: {
@@ -191,11 +194,26 @@ export function agentStopText(stop) {
  * connection was tried: one with counts back from Ollama arrived; for any other it is 'unknown'.
  */
 export function deliveryOf(req) {
-  if (req.delivery === 'notSent' || req.delivery === 'unconfirmed' || req.delivery === 'answered') return req.delivery;
+  if (DELIVERY_ORDER.includes(req.delivery)) return req.delivery;
   if (req.requestAttempted === false) return 'notSent';
-  const counted = (Array.isArray(req.rounds) ? req.rounds : [])
-    .some((r) => num(r?.promptTokens) || num(r?.outputTokens));
+  const rounds = Array.isArray(req.rounds) ? req.rounds : [];
+  // A record for this PC keeps it per request round only; the reply's is the furthest one got.
+  const per = rounds.map((r) => DELIVERY_ORDER.indexOf(r?.delivery)).filter((i) => i >= 0);
+  if (per.length) return DELIVERY_ORDER[Math.max(...per)];
+  const counted = rounds.some((r) => num(r?.promptTokens) || num(r?.outputTokens));
   return counted || req.requestAttempted === undefined ? 'answered' : 'unknown';
+}
+
+const DELIVERY_ORDER = ['notSent', 'unconfirmed', 'answered'];
+
+/**
+ * The words every "sent" line uses, from the one Delivery state, so no line says "Sent" for a
+ * request that was not sent or got no answer: those say what the request included instead.
+ */
+export function sentWords(delivery) {
+  return delivery === 'answered'
+    ? { verb: 'Sent', past: 'sent' }
+    : { verb: 'Included', past: 'included' };
 }
 
 /** The header facts: [label, value] pairs. */
@@ -209,6 +227,13 @@ export function summaryRows(req) {
       answered: ['Sent to', req.destination],
       unknown: ['Tried to send to', `${req.destination} · this older record doesn’t say whether it arrived`],
     }[delivery]);
+  } else if (delivery !== 'answered') {
+    // A request for this PC: say it too, since the lines below then say "Included", not "Sent".
+    rows.push(['Delivery', {
+      notSent: 'Not sent',
+      unconfirmed: 'No answer came, so it may not have arrived',
+      unknown: 'This older record doesn’t say whether it arrived',
+    }[delivery]]);
   }
   // Review step 1: what you chose for messages written for another machine.
   const history = req.historyChoice;
@@ -281,21 +306,26 @@ export function toolUseRows(tools) {
   return rows;
 }
 
-/** One stored message and what the model got for it. */
-export function messageView(m, index) {
+/**
+ * One stored message and what the model got for it. `delivery` (deliveryOf) decides whether
+ * its line says "Sent" or only "Included"; a message left out always says "Not sent".
+ */
+export function messageView(m, index, delivery = 'answered') {
+  const words = sentWords(delivery);
   const who = m.role === 'user' ? 'You' : m.role === 'assistant' ? 'Model' : m.role || '?';
   const out = { who, index, sent: !m.skipped, line: '', details: [], files: [] };
   if (m.skipped) {
-    out.line = `Not sent: ${m.skipped}.`;
+    // Rust's reason for a summarised message already starts "not sent: ".
+    out.line = `Not sent: ${String(m.skipped).replace(/^not sent: /, '')}.`;
     return out;
   }
-  if (m.same) out.line = `Sent as written · ${charsText(m.chars)}`;
+  if (m.same) out.line = `${words.verb} as written · ${charsText(m.chars)}`;
   else {
-    out.line = `Sent with changes · ${charsText(m.chars)} (your text: ${charsText(m.ownChars ?? 0)})`;
+    out.line = `${words.verb} with changes · ${charsText(m.chars)} (your text: ${charsText(m.ownChars ?? 0)})`;
     if (m.sentHead) out.details.push(`It starts: ${m.sentHead}${(m.chars ?? 0) > m.sentHead.length ? '…' : ''}`);
   }
   if (m.note) out.details.push(m.note.charAt(0).toUpperCase() + m.note.slice(1) + '.');
-  if (m.images) out.details.push(`${fmt(m.images)} image${m.images === 1 ? '' : 's'} sent as pictures.`);
+  if (m.images) out.details.push(`${fmt(m.images)} image${m.images === 1 ? '' : 's'} ${words.past} as pictures.`);
   for (const f of m.attachments ?? []) {
     if (f.kind === 'image') {
       out.files.push({ name: f.name || 'image', line: `Image · ${f.sent || 'sent'}`, head: null });
@@ -307,18 +337,18 @@ export function messageView(m, index) {
         head: f.head ?? null,
       });
     } else {
-      out.files.push({ name: f.name || 'file', line: f.sent ? `Sent: ${f.sent}` : 'Attached', head: null });
+      out.files.push({ name: f.name || 'file', line: f.sent ? `${words.verb}: ${f.sent}` : 'Attached', head: null });
     }
   }
   return out;
 }
 
 /** One request round: what was offered, what the model asked for, what came back. */
-export function roundView(r, i, total) {
+export function roundView(r, i, total, delivery = 'answered') {
   const offered = r.toolsOffered ?? [];
   const lines = [];
   lines.push(offered.length ? `Tools offered: ${offered.join(', ')}` : 'No tools offered: the model had to answer.');
-  if (r.extraMessages) lines.push(`Also sent: ${fmt(r.extraMessages)} message${r.extraMessages === 1 ? '' : 's'} from earlier lookups in this reply.`);
+  if (r.extraMessages) lines.push(`Also ${sentWords(delivery).past}: ${fmt(r.extraMessages)} message${r.extraMessages === 1 ? '' : 's'} from earlier lookups in this reply.`);
   if (typeof r.think === 'boolean') lines.push(`Thinking for this request: ${r.think ? 'on' : 'off'}.`);
   if (['low', 'medium', 'high'].includes(r.think)) lines.push(`Thinking for this request: ${r.think}.`);
   const attempts = r.workspaceContextAttempts ?? [];
@@ -380,10 +410,10 @@ export function roundView(r, i, total) {
  * The Messages section from `chat_request_body`'s answer (a compact record's list, rebuilt
  * from the chat): the message views, how many were left out, and the core's own notes.
  */
-export function rebuiltMessages(body) {
+export function rebuiltMessages(body, delivery = 'answered') {
   const list = Array.isArray(body?.messages) ? body.messages : [];
   return {
-    messages: list.map(messageView),
+    messages: list.map((m, i) => messageView(m, i, delivery)),
     messagesLeftOut: typeof body?.messagesLeftOut === 'number' ? body.messagesLeftOut : 0,
     exact: body?.exact === true,
   };
@@ -409,9 +439,13 @@ export function sentView(req) {
   const system = req.system ?? null;
   const rounds = Array.isArray(req.rounds) ? req.rounds : [];
   const workspace = req.workspaceContext;
+  const delivery = deliveryOf(req);
   const allRemoved = rounds.length > 0 && rounds.every((round) => round.workspaceContextRemoved
     && !round.workspaceContextAttempts?.some((attempt) => attempt.included));
   return {
+    // The one Delivery state every "sent" word below comes from (the view reads it too).
+    delivery,
+    sentWords: sentWords(delivery),
     summary: summaryRows(req),
     options: optionsLines(req.options),
     system: system && {
@@ -421,13 +455,13 @@ export function sentView(req) {
       note: system.note ?? null,
       partial: Boolean(system.textTrimmed),
     },
-    messages: (Array.isArray(req.messages) ? req.messages : []).map(messageView),
+    messages: (Array.isArray(req.messages) ? req.messages : []).map((m, i) => messageView(m, i, delivery)),
     messagesLeftOut: req.messagesLeftOut ?? 0,
     // Records since S1a keep a fingerprint instead of the list (`history`): the view asks the
     // core to rebuild the list (chat_request_body's `messages`).
     messagesPending: !Array.isArray(req.messages) && Boolean(req.history) && typeof req.history === 'object',
     messageCount: typeof req.history?.count === 'number' ? req.history.count : null,
-    rounds: rounds.map((r, i) => roundView(r, i, rounds.length)),
+    rounds: rounds.map((r, i) => roundView(r, i, rounds.length, delivery)),
     verification: verificationRows(req.agent?.verification, req.commands),
     workspaceContext: workspace?.message && allRemoved
       ? { note: 'Workspace context was omitted after Read access was revoked.' }
@@ -436,7 +470,7 @@ export function sentView(req) {
     // S5
     estimate: estimateRows(req.estimate, rounds[0]?.promptTokens ?? null),
     truncation: truncationText(req.possibleTruncation),
-    summaries: summaryLines(req.summaries),
+    summaries: summaryLines(req.summaries, delivery),
     compaction: req.compaction ?? null,
   };
 }

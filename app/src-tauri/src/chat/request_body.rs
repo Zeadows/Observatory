@@ -122,7 +122,7 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
     let vision = record.get("vision").and_then(Value::as_bool);
     if vision.is_none() {
         notes.push(
-            "Whether the model could see images was not recorded; images are shown as sent to a model that can."
+            "Whether the model could see images was not recorded; images are shown as they go to a model that can."
                 .to_owned(),
         );
     }
@@ -290,7 +290,9 @@ pub fn rebuild(chat: &Chat, message_id: &str, uploads: &UploadStore) -> Result<V
     ];
     let mut rebuilt = vec!["the conversation, from this chat and its attached files"];
     if compact {
-        stored.push("a fingerprint of the conversation as sent, and the messages new in that turn");
+        stored.push(
+            "a fingerprint of the conversation in the request, and the messages new in that turn",
+        );
         rebuilt.push("the list of earlier messages, checked against that fingerprint");
     } else {
         stored.push("the list of messages");
@@ -374,14 +376,14 @@ fn check_history(
         .map(|n| n as usize);
     let Some(count) = count else {
         notes.push(
-            "The record does not say how many messages were sent, so the conversation could not be checked."
+            "The record does not say how many messages the request held, so the conversation could not be checked."
                 .to_owned(),
         );
         return;
     };
     if count != chat.messages().len() {
         notes.push(format!(
-            "The chat had {count} messages before this reply when it was sent, and has {} now.",
+            "The chat had {count} messages before this reply was written, and has {} now.",
             chat.messages().len()
         ));
         return;
@@ -389,7 +391,7 @@ fn check_history(
     let kept = text(record.get("history").unwrap_or(&Value::Null), "fingerprint");
     if kept != Some(fingerprint_with(chat.messages(), history, spans).as_str()) {
         notes.push(
-            "The conversation before this reply has changed since it was sent (a message was changed, or an attached file changed or went), so the conversation shown may not be exactly what was sent."
+            "The conversation before this reply has changed since the reply was written (a message was changed, or an attached file changed or went), so the conversation shown may not be exactly what the request held."
                 .to_owned(),
         );
     }
@@ -414,7 +416,7 @@ fn check_messages(
         .unwrap_or(0) as usize;
     if kept.len() + left_out != chat.messages().len() {
         notes.push(format!(
-            "The chat had {} messages before this reply when it was sent, and has {} now.",
+            "The chat had {} messages before this reply was written, and has {} now.",
             kept.len() + left_out,
             chat.messages().len()
         ));
@@ -440,7 +442,7 @@ fn check_messages(
     }
     if differ > 0 {
         notes.push(format!(
-            "{differ} message(s) differ from what was recorded (an attached file may have changed or gone), so the conversation shown may not be exactly what was sent."
+            "{differ} message(s) differ from what was recorded (an attached file may have changed or gone), so the conversation shown may not be exactly what the request held."
         ));
     }
     if left_out > 0 {
