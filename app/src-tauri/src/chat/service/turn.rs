@@ -2291,7 +2291,17 @@ impl ChatService {
         let test_evidence =
             (run.setup.edits && (last_change > 0 || agent::attempted_test(&lookups))).then(|| {
                 let evidence = agent::Evidence::new(&lookups);
-                let verdict = evidence.verdict(&changed_projects, &requested_tests);
+                // A requested check counts in a changed project, else in the chat's one folder.
+                let folder = match run.workspace_folders.as_slice() {
+                    [only] if changed_projects.is_empty() => Some(only),
+                    _ => None,
+                };
+                let requested: Vec<Value> = requested_tests
+                    .iter()
+                    .map(|test| agent::test_command(folder?, Some(test)))
+                    .collect::<Option<_>>()
+                    .unwrap_or_else(|| requested_tests.clone());
+                let verdict = evidence.verdict(&changed_projects, &requested);
                 (evidence.json(&verdict), verdict)
             });
         let test_status = test_evidence.as_ref().map(|(_, verdict)| verdict.status);

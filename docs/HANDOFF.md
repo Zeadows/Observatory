@@ -99,6 +99,20 @@ cargo failure when every binary the failure ran ran again in the same order (sam
 when both print one) with the same test count and no more ignored (`same_binaries_ignoring_no_more`),
 so a quiet `cargo test -q` fix-and-rerun ends Verified. Cargo test names carry their `Running` line,
 so a same-named test in another crate no longer counts as the failing one.
+False-Verified fixes (same branch): `same_check` compares `Coverage::same_tests`, which ignores
+cosmetic/environment options (`check_words`: cargo `-q`/`-v`/`--offline`/`--locked`/`--frozen`/
+`--color`/`--no-fail-fast`/`--nocapture`, pytest `-q`/`-v`/`-s`/`-r…`/`--tb`, node and package
+reporters, Go `-v`; `--all` reads as `--workspace`). `root_verdict` verifies only when no full
+pass since the last change skipped more than its baseline; `satisfied` judges the latest pass of
+each check. `skips_allowed` takes as baseline only passing, uncut, unfiltered runs of the same
+check in the failure's revision before it. Cargo `no_results` needs no `running N tests` line
+(`Summary::started`); Go `no_results` means only `[build failed]`/`[setup failed]` packages.
+unittest `expected failures` and `unexpected successes` count as ignored. Go: `go test -v ./...`
+is full (`agent::test_form`); `Summary::go` reads `=== RUN` and `--- PASS/FAIL/SKIP`, naming each
+test with its package from the `ok`/`FAIL` line after it. Plain output sets `Run::skips_hidden`;
+a failure cleared only by such passes (`cleared_unseen`) caps Verified at Partial with the
+`go test -v` note. A requested check with no `cwd` must pass in a changed project; turn.rs gives
+it the chat's single workspace folder when nothing changed, else any folder counts.
 
 **Usage truth and data inventory (2026-12-17, branch `t3/usage-truth-data-inventory`, not merged).**
 Steps 7–8 of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md` (M1–M3):

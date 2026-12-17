@@ -969,7 +969,7 @@ fn fail_with(root: &TempDir) -> JsonValue {
 }
 
 #[test]
-fn a_requested_check_is_met_by_a_pass_of_it_or_a_wider_one_in_any_folder() {
+fn a_requested_check_is_met_by_a_pass_of_it_or_a_wider_one_in_a_changed_project() {
     let root = TempDir::in_workspace();
     let a = root.0.join("a");
     let b = root.0.join("b");
@@ -1011,19 +1011,40 @@ fn a_requested_check_is_met_by_a_pass_of_it_or_a_wider_one_in_any_folder() {
         let found = Evidence::new(&steps).verdict(&changed, &file);
         assert_eq!(found.missing, ["pytest tests/test_x.py"], "{steps:?}");
     }
-    // A requested `cargo test` that passed in a folder that was not changed.
+    // A requested `cargo test` that passed only in a folder that was not changed is not it;
+    // with no changed project, any folder still counts.
     let cargo_asked = [json!({"program": "cargo", "args": ["test"]})];
     let steps = [cargo("c", &[], 0, &b, CARGO_OK), full.clone()];
+    let found = Evidence::new(&steps).verdict(&changed, &cargo_asked);
     assert_eq!(
-        Evidence::new(&steps).verdict(&changed, &cargo_asked).status,
+        (found.status, found.missing.clone()),
+        (TestStatus::Partial, vec!["cargo test".to_owned()])
+    );
+    assert_eq!(
+        Evidence::new(&steps)
+            .verdict(&BTreeSet::new(), &cargo_asked)
+            .status,
         TestStatus::Verified
+    );
+    // The folder the request names decides, when it has one.
+    let in_b = [json!({"program": "cargo", "args": ["test"], "cwd": b})];
+    assert_eq!(
+        Evidence::new(&steps).verdict(&changed, &in_b).status,
+        TestStatus::Verified
+    );
+    let in_a = [json!({"program": "cargo", "args": ["test"], "cwd": a})];
+    assert_eq!(
+        Evidence::new(&steps)
+            .verdict(&BTreeSet::new(), &in_a)
+            .status,
+        TestStatus::Partial
     );
     // A pass whose only gap is tests ignored by design meets it.
     let ignored = cargo(
         "d",
         &[],
         0,
-        &b,
+        &a,
         "test result: ok. 2 passed; 0 failed; 1 ignored",
     );
     let found = Evidence::new(&[ignored.clone(), full.clone()]).verdict(&changed, &cargo_asked);
@@ -1031,7 +1052,7 @@ fn a_requested_check_is_met_by_a_pass_of_it_or_a_wider_one_in_any_folder() {
     assert!(found.missing.is_empty());
     // One that skipped more than a pass of it before the last change meets it only partly, and
     // says why.
-    let before = cargo("e", &[], 0, &b, CARGO_OK);
+    let before = cargo("e", &[], 0, &a, CARGO_OK);
     let found = Evidence::new(&[before, edit(), ignored, full]).verdict(&changed, &cargo_asked);
     assert_eq!(found.status, TestStatus::Partial);
     assert_eq!(
@@ -1202,12 +1223,7 @@ fn a_full_run_whose_only_gap_is_tests_ignored_by_design_is_verified_with_the_cou
             "# tests 5\n# pass 3\n# skipped 1\n# todo 1",
             2,
         ),
-        (
-            "go",
-            vec!["test", "./..."],
-            "--- SKIP: TestSlow (0.00s)\nok  \texample.com/a\t0.01s",
-            1,
-        ),
+        ("go", vec!["test", "-v", "./..."], GO_VERBOSE_SKIP, 1),
     ] {
         let found = verdict(
             &[edit(), run("p", program, &args, 0, &root.0, output)],
@@ -1275,6 +1291,51 @@ fn more_tests_skipped_than_an_earlier_full_pass_is_partial_with_the_reason() {
         verdict(&[other, edit(), pass("b", 1)], &root).status,
         TestStatus::Verified
     );
+    // Options that only change output, caching or the network are the same check, so they are
+    // no way around the baseline.
+    let out = "test result: ok. 40 passed; 0 failed; 3 ignored; 0 measured";
+    for args in [
+        &["--workspace", "-q"][..],
+        &["--workspace", "--offline", "--locked"],
+        &["--all", "--frozen"],
+        &["--workspace", "--", "--nocapture"],
+    ] {
+        let steps = [pass("a", 1), edit(), cargo("v", args, 0, &root.0, out)];
+        let found = verdict(&steps, &root);
+        assert_eq!(found.status, TestStatus::Partial, "{args:?}");
+        assert_eq!(found.more_skipped, 2, "{args:?}");
+    }
+    // The normalised check: cosmetic and environment options drop out, coverage stays.
+    let key = |suite, args: &[&str]| {
+        check_words(
+            suite,
+            &args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(
+        key(
+            Suite::Cargo,
+            &["--all", "--color", "always", "-q", "--", "--color=never"]
+        ),
+        key(Suite::Cargo, &["--workspace"])
+    );
+    assert_ne!(key(Suite::Cargo, &["--release"]), key(Suite::Cargo, &[]));
+    assert_eq!(
+        key(
+            Suite::Pytest,
+            &["-q", "-rA", "--tb=short", "--tb", "line", "-v"]
+        ),
+        key(Suite::Pytest, &[])
+    );
+    assert_ne!(key(Suite::Pytest, &["-k", "one"]), key(Suite::Pytest, &[]));
+    assert_eq!(
+        key(
+            Suite::Node,
+            &["--test-reporter", "spec", "--test-reporter=dot"]
+        ),
+        key(Suite::Node, &[])
+    );
+    assert_eq!(key(Suite::Go, &["-v", "./..."]), key(Suite::Go, &["./..."]));
     // A failed run may stop early, so its lower count is no baseline either.
     let fail = cargo("f", &["--workspace"], 101, &root.0, CARGO_FAIL);
     let found = verdict(&[fail, edit(), pass("b", 0)], &root);
@@ -1371,4 +1432,262 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
         cargo("r", &["--workspace"], 0, &root.0, &renamed),
     ];
     assert_eq!(verdict(&steps, &root).status, TestStatus::Failed);
+}
+
+/// Real `go test` output. Plain `go test ./...` lists only failures and package lines.
+const GO_FAIL: &str = "--- FAIL: TestParse (0.00s)
+    parse_test.go:12: got 1, want 2
+FAIL
+FAIL\texample.com/app/parse\t0.10s
+ok  \texample.com/app/store\t0.12s
+FAIL
+";
+const GO_PLAIN_OK: &str = "ok  \texample.com/app/parse\t0.11s
+ok  \texample.com/app/store\t0.12s
+";
+/// `go test -v ./...`: every test with its result.
+const GO_VERBOSE_OK: &str = "=== RUN   TestParse
+--- PASS: TestParse (0.00s)
+PASS
+ok  \texample.com/app/parse\t0.11s
+=== RUN   TestPut
+--- PASS: TestPut (0.00s)
+PASS
+ok  \texample.com/app/store\t0.12s
+";
+const GO_VERBOSE_SKIP: &str = "=== RUN   TestA
+--- PASS: TestA (0.00s)
+=== RUN   TestSlow
+    a_test.go:9: slow
+--- SKIP: TestSlow (0.00s)
+PASS
+ok  \texample.com/a\t0.01s
+";
+
+fn go(id: &str, args: &[&str], exit: i32, stdout: &str, cwd: &Path) -> JsonValue {
+    let mut words = vec!["test"];
+    words.extend_from_slice(args);
+    run(id, "go", &words, exit, cwd, stdout)
+}
+
+#[test]
+fn plain_go_test_clears_a_failure_only_partly_because_it_lists_no_skips() {
+    let root = TempDir::in_workspace();
+    let fail = go("f", &["./..."], 1, GO_FAIL, &root.0);
+    let plain = go("p", &["./..."], 0, GO_PLAIN_OK, &root.0);
+    // Without a failure, plain go test verifies.
+    assert_eq!(
+        verdict(&[edit(), plain.clone()], &root).status,
+        TestStatus::Verified
+    );
+    // After one, the failing test may since have been given t.Skip(): plain output cannot tell.
+    let found = verdict(&[fail.clone(), edit(), plain.clone()], &root);
+    assert_eq!(found.status, TestStatus::Partial);
+    assert_eq!(
+        found.note(true, false).as_deref(),
+        Some(
+            "Partially verified: go test doesn't list skipped tests; run go test -v ./... to \
+             confirm."
+        )
+    );
+    // `go test -v ./...` is a full run that lists each test: the failing one passing verifies,
+    // also after the plain rerun, and a skip elsewhere is shown with the result.
+    let verbose = go("v", &["-v", "./..."], 0, GO_VERBOSE_OK, &root.0);
+    assert_eq!(
+        verdict(&[fail.clone(), edit(), verbose.clone()], &root).status,
+        TestStatus::Verified
+    );
+    assert_eq!(
+        verdict(&[fail.clone(), edit(), plain, verbose], &root).status,
+        TestStatus::Verified
+    );
+    let other_skipped = GO_VERBOSE_OK.replace(
+        "PASS\nok  \texample.com/app/store",
+        "=== RUN   TestSlow\n--- SKIP: TestSlow (0.00s)\nPASS\nok  \texample.com/app/store",
+    );
+    let found = verdict(
+        &[
+            fail.clone(),
+            edit(),
+            go("o", &["./...", "-v"], 0, &other_skipped, &root.0),
+        ],
+        &root,
+    );
+    assert_eq!((found.status, found.ignored), (TestStatus::Verified, 1));
+    // The failing test skipped, or a test of that name skipped in its package, stays failed.
+    let skipped = GO_VERBOSE_OK.replace(
+        "--- PASS: TestParse",
+        "    parse_test.go:5: flaky\n--- SKIP: TestParse",
+    );
+    assert_eq!(
+        verdict(
+            &[
+                fail,
+                edit(),
+                go("s", &["-v", "./..."], 0, &skipped, &root.0)
+            ],
+            &root
+        )
+        .status,
+        TestStatus::Failed
+    );
+    // A package that did not build ran no tests, so a plain rerun verifies.
+    let build = go(
+        "b",
+        &["./..."],
+        1,
+        "# example.com/app/parse\nparse/parse.go:3:1: syntax error: unexpected }\n\
+         FAIL\texample.com/app/parse [build failed]\nFAIL\n",
+        &root.0,
+    );
+    let plain = go("p", &["./..."], 0, GO_PLAIN_OK, &root.0);
+    assert_eq!(
+        verdict(&[build, edit(), plain], &root).status,
+        TestStatus::Verified
+    );
+}
+
+#[test]
+fn a_cargo_test_binary_that_crashed_is_not_a_build_error() {
+    let root = TempDir::in_workspace();
+    let crash = cargo(
+        "c",
+        &[],
+        101,
+        &root.0,
+        "     Running unittests src\\lib.rs (target\\debug\\deps\\app-1a2b.exe)
+
+running 3 tests
+test a ... ok
+error: test failed, to rerun pass `--lib`
+
+Caused by:
+  process didn't exit successfully: `target\\debug\\deps\\app-1a2b.exe` (exit code: 0xc0000409)
+",
+    );
+    let ignored = "     Running unittests src\\lib.rs (target\\debug\\deps\\app-1a2b.exe)
+
+running 3 tests
+test a ... ok
+test b ... ignored
+test c ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+";
+    let rerun = cargo("r", &[], 0, &root.0, ignored);
+    assert_eq!(
+        verdict(&[crash, edit(), rerun.clone()], &root).status,
+        TestStatus::Failed
+    );
+    // A build error ran no tests, so the same rerun verifies with its ignored test.
+    let build = cargo(
+        "e",
+        &[],
+        101,
+        &root.0,
+        "error[E0425]: cannot find value `x` in this scope\nerror: could not compile `app`",
+    );
+    let found = verdict(&[build, edit(), rerun], &root);
+    assert_eq!((found.status, found.ignored), (TestStatus::Verified, 1));
+}
+
+#[test]
+fn unittest_expected_failures_count_as_ignored() {
+    let root = TempDir::in_workspace();
+    let unittest = |id, exit, summary: &str| {
+        let out = format!(
+            "..x\n{}\nRan 3 tests in 0.001s\n\n{summary}\n",
+            "-".repeat(70)
+        );
+        run(id, "python", &["-m", "unittest"], exit, &root.0, &out)
+    };
+    let found = verdict(
+        &[edit(), unittest("x", 0, "OK (expected failures=1)")],
+        &root,
+    );
+    assert_eq!((found.status, found.ignored), (TestStatus::Verified, 1));
+    let found = verdict(
+        &[
+            edit(),
+            unittest(
+                "y",
+                0,
+                "OK (skipped=1, expected failures=1, unexpected successes=1)",
+            ),
+        ],
+        &root,
+    );
+    assert_eq!((found.status, found.ignored), (TestStatus::Verified, 3));
+    // Compared with an earlier pass, and no way to clear a failure.
+    let found = verdict(
+        &[
+            unittest("a", 0, "OK"),
+            edit(),
+            unittest("b", 0, "OK (expected failures=1)"),
+        ],
+        &root,
+    );
+    assert_eq!((found.status, found.more_skipped), (TestStatus::Partial, 1));
+    let found = verdict(
+        &[
+            unittest("f", 1, "FAILED (failures=1)"),
+            edit(),
+            unittest("b", 0, "OK (expected failures=1)"),
+        ],
+        &root,
+    );
+    assert_eq!(found.status, TestStatus::Failed);
+}
+
+#[test]
+fn a_clean_variant_does_not_hide_a_run_that_skipped_more() {
+    let root = TempDir::in_workspace();
+    let pass = |id, args: &[&str], ignored| {
+        let out = format!("test result: ok. 40 passed; 0 failed; {ignored} ignored; 0 measured");
+        cargo(id, args, 0, &root.0, &out)
+    };
+    // The brief's case: an edit adds #[ignore], then a quiet rerun.
+    let found = verdict(&[pass("a", &[], 0), edit(), pass("b", &["-q"], 1)], &root);
+    assert_eq!((found.status, found.more_skipped), (TestStatus::Partial, 1));
+    // A wider check with no baseline of its own does not make up for it.
+    let steps = [
+        pass("a", &[], 0),
+        edit(),
+        pass("b", &[], 1),
+        pass("w", &["--workspace"], 1),
+    ];
+    let found = verdict(&steps, &root);
+    assert_eq!((found.status, found.more_skipped), (TestStatus::Partial, 1));
+    // Once the extra skip goes away, any variant of the check shows it.
+    let mut steps = steps.to_vec();
+    steps.push(pass("c", &["--offline", "-q"], 0));
+    let found = verdict(&steps, &root);
+    assert_eq!((found.status, found.ignored), (TestStatus::Verified, 1));
+    // A requested check follows the same rule.
+    let asked = [json!({"program": "cargo", "args": ["test"]})];
+    let steps = [
+        pass("a", &[], 0),
+        edit(),
+        pass("b", &["-q"], 1),
+        pass("c", &["--offline"], 1),
+    ];
+    let found = Evidence::new(&steps).verdict(&projects(&root), &asked);
+    assert_eq!((found.status, found.more_skipped), (TestStatus::Partial, 1));
+}
+
+#[test]
+fn only_a_pass_on_the_failures_own_files_is_a_skip_baseline() {
+    let root = TempDir::in_workspace();
+    let pass = |id, ignored| {
+        let out = format!("test result: ok. 40 passed; 0 failed; {ignored} ignored; 0 measured");
+        cargo(id, &[], 0, &root.0, &out)
+    };
+    let fail = cargo("f", &[], 101, &root.0, CARGO_FAIL);
+    // An old pass with one ignored test does not let the failing test be ignored later.
+    let steps = [pass("a", 1), edit(), fail.clone(), edit(), pass("b", 1)];
+    assert_eq!(verdict(&steps, &root).status, TestStatus::Failed);
+    // A pass on the same files as the failure, before it, does.
+    let steps = [edit(), pass("a", 1), fail, edit(), pass("b", 1)];
+    let found = verdict(&steps, &root);
+    assert_eq!((found.status, found.ignored), (TestStatus::Verified, 1));
 }

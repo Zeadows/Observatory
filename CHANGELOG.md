@@ -32,6 +32,16 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   failing tests could not have been skipped, and filtered or cut-short runs still do not count.
   A quiet `cargo test -q` that failed and then passed on a rerun now clears the failure when each
   test binary that ran before ran again with the same tests and no more ignored.
+- Closed ways a test that was turned off could still read Verified. Plain `go test ./...` does
+  not list skipped tests, so after a failure it now ends "Partially verified: go test doesn't
+  list skipped tests; run go test -v ./... to confirm"; `go test -v ./...` counts as a full run
+  and lists each test. A cargo test binary that crashed after it started is no longer taken for
+  a build error. unittest's expected failures and unexpected successes count as ignored. Reruns
+  that only add `-q`, `--offline`, `--locked`, `--color`, reporters and similar options are the
+  same check, so they cannot reset the "more skipped than before" count, and one clean variant
+  no longer hides a run that skipped more. Only a pass on the same files as the failure counts
+  as its skip baseline. A test command you ask for now has to pass in the changed project, or in
+  the chat's folder.
 - Monitor: Fit now zooms in on steady lines too, so memory and VRAM show their small changes
   instead of looking the same. The status reads "Live" while readings arrive (the exact age is
   in its tooltip) instead of flicking between 0 and 1 s; it still says when readings go stale.

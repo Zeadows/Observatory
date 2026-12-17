@@ -229,7 +229,11 @@ fn test_form(program: &str, args: &[&str]) -> Option<(Suite, bool)> {
             (Suite::Package, rest.is_empty())
         }
         ("bun", ["test", rest @ ..] | ["run", "test", rest @ ..]) => (Suite::Bun, rest.is_empty()),
-        ("go", ["test", rest @ ..]) => (Suite::Go, matches!(rest, ["./..."])),
+        // `-v` only lists each test, so its SKIP lines show what plain output hides.
+        ("go", ["test", rest @ ..]) => (
+            Suite::Go,
+            matches!(rest, ["./..."] | ["-v", "./..."] | ["./...", "-v"]),
+        ),
         _ => return None,
     })
 }
