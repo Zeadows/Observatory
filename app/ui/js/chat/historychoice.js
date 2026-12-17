@@ -29,8 +29,9 @@ export async function chooseHistory(api, { chatId, model }, ask) {
  */
 export async function undoHistory(api, { chatId, model }, ask) {
   try {
-    await api.historyChoice(chatId, model, 'undo', ask.through, ask.address ?? null);
-    return 'Your history choice was not kept.';
+    const r = await api.historyChoice(chatId, model, 'undo', ask.through, ask.address ?? null);
+    // Rust says whether it put the earlier choice back (not for another connection, or twice).
+    return r?.undone === false ? 'Your history choice is still saved.' : 'Your history choice was not kept.';
   } catch (err) {
     return `Your history choice is still saved: ${errorText(err)}`;
   }

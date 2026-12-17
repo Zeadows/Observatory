@@ -136,16 +136,27 @@ export function startPermissions({ settings, headTools, busy, remote = () => fal
    */
   async function restore(before, target = chatId) {
     let result = perm;
+    // Only the chat on screen is known here: for another chat the mode stays as it is, which
+    // never widens it (the approved plan's mode is Manual or Accept edits).
+    const here = target === chatId;
     const now = result?.chat?.permissionMode;
+    const setting = result?.chat?.permissionModeOverridden ? now : 'default';
     const wanted = before.mode === 'default' ? result?.defaultPermissionMode : before.mode;
     const widens = WIDER.has(wanted) && wanted !== now;
-    if (!widens) {
-      result = await api.permissionSetMode(target, before.mode);
+    let modeError = null;
+    if (here && before.mode !== setting && !widens) {
+      try {
+        result = await api.permissionSetMode(target, before.mode);
+        if (target === chatId) adopt(result);
+      } catch (err) {
+        modeError = err; // the profile still goes back below
+      }
+    }
+    if (before.profile !== 'coding') {
+      result = await api.permissionSetProfile(target, before.profile, 'chat');
       if (target === chatId) adopt(result);
     }
-    if (before.profile === 'coding') return result;
-    result = await api.permissionSetProfile(target, before.profile, 'chat');
-    if (target === chatId) adopt(result);
+    if (modeError) throw modeError;
     return result;
   }
 

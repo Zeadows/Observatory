@@ -156,7 +156,7 @@ function chipDocument() {
 
 /**
  * As Rust stores it: a chat's profile and its mode override are separate, lowering the profile
- * keeps the override, and a mode that widens what the chat may do needs a confirmation.
+ * keeps the override, and a mode that widens what the chat may do (or Bypass) needs a confirmation.
  */
 function rustPermissions({ profile, override = null, defaultMode = 'manual' }) {
   const store = { profile, override, asked: [] };
@@ -174,7 +174,8 @@ function rustPermissions({ profile, override = null, defaultMode = 'manual' }) {
     async permissionSetProfile(chat, id) { store.profile = id; return state(); },
     async permissionSetMode(chat, id) {
       const to = id === 'default' ? defaultMode : id;
-      if (['accept-edits', 'auto', 'bypass'].includes(to) && to !== state().chat.permissionMode) store.asked.push(to);
+      // Bypass always asks (permissions/service.rs); the others only when they widen.
+      if (to === 'bypass' || (['accept-edits', 'auto'].includes(to) && to !== state().chat.permissionMode)) store.asked.push(to);
       store.override = id === 'default' ? null : id;
       return state();
     },
@@ -227,4 +228,47 @@ test('putting a mode back never asks to widen it', async (t) => {
   assert.deepEqual(store.asked, []);
   assert.equal(store.override, 'manual', 'the narrower mode stays');
   assert.equal(store.profile, 'coding');
+});
+
+test('putting back a Chat Only chat whose mode never changed asks nothing and lowers the profile', async (t) => {
+  const dom = chipDocument();
+  const before = globalThis.document;
+  globalThis.document = dom;
+  t.after(() => { globalThis.document = before; });
+  // An old Bypass setting is still stored; only the profile changed before the approval stopped.
+  const { store, api } = rustPermissions({ profile: 'chatOnly', override: 'bypass' });
+  const perms = startPermissions({ settings: { api, adopt() {}, onChange() {} }, headTools: dom.createElement(), busy: () => false });
+  perms.setChat('first');
+  await tick();
+  const snap = perms.snapshot();
+  await api.permissionSetProfile('first', 'coding');
+  perms.setChat('first');
+  await tick();
+  await perms.restore(snap);
+  assert.deepEqual(store.asked, [], 'no Bypass confirmation');
+  assert.equal(store.profile, 'chatOnly');
+});
+
+test('the profile goes back even when putting the mode back fails', async (t) => {
+  const dom = chipDocument();
+  const before = globalThis.document;
+  globalThis.document = dom;
+  t.after(() => { globalThis.document = before; });
+  const { store, api } = rustPermissions({ profile: 'chatOnly' });
+  const perms = startPermissions({ settings: { api, adopt() {}, onChange() {} }, headTools: dom.createElement(), busy: () => false });
+  perms.setChat('first');
+  await tick();
+  const snap = perms.snapshot();
+  await perms.setMode('accept-edits');
+  api.permissionSetMode = async () => { throw new Error('declined'); };
+  await assert.rejects(perms.restore(snap), /declined/);
+  assert.equal(store.profile, 'chatOnly', 'Chat Only again, so nothing wider applies');
+});
+
+test('putting a choice back that Rust did not undo says the choice is still saved', async () => {
+  const { undoHistory } = await import('../js/chat/historychoice.js');
+  const said = await undoHistory({ historyChoice: async () => ({ choice: 'undo', undone: false }) }, { chatId: 'c', model: 'm' }, { through: 'x' });
+  assert.equal(said, 'Your history choice is still saved.');
+  const kept = await undoHistory({ historyChoice: async () => ({ choice: 'undo', undone: true }) }, { chatId: 'c', model: 'm' }, { through: 'x' });
+  assert.equal(kept, 'Your history choice was not kept.');
 });
