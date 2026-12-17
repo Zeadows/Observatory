@@ -5,9 +5,19 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+### Planned
+
+Order in `docs/architecture/2026-12-10-roadmap-and-placement.md`.
+- S15, S16, then MCP plug-ins; harness stages for model routing, project memory, web search,
+  sub-agents, browser use and computer use.
+- Chat branching, knowledge collections, agent replay, Arena, quick-ask hotkey with background
+  jobs; later characters, voice, Workflows.
+
+## 0.6.0 (2026-12-17)
+
 Mostly safety and honesty fixes from the 2026-12-17 reviews, plus Coding improvements measured
 on the bench. Not yet checked in the real window or against a real second computer, and the
-link-safety tests have not run on Linux.
+link-safety tests have not run on Linux. Release notes: `docs/releases/v0.6.0.md`.
 
 ### Ollama on another computer
 
@@ -225,14 +235,6 @@ link-safety tests have not run on Linux.
   providers. Review screenshots stay on my PC and are no longer in the repository.
 - Publishing a release with Linux packages no longer loses a signature that was already there
   when signing fails: it moves aside and comes back.
-
-### Planned
-
-Order in `docs/architecture/2026-12-10-roadmap-and-placement.md`.
-- S15, S16, then MCP plug-ins; harness stages for model routing, project memory, web search,
-  sub-agents, browser use and computer use.
-- Chat branching, knowledge collections, agent replay, Arena, quick-ask hotkey with background
-  jobs; later characters, voice, Workflows.
 
 ## 0.5.1 (2026-12-11)
 
