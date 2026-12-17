@@ -104,7 +104,8 @@ export async function startMonitor(tauri, { onError, autoReport = true }) {
 
   function renderStatus(sample) {
     const fresh = freshness(sample);
-    setStatus('monitor', { ...fresh, title: 'How old the newest CPU, memory and GPU reading is' });
+    const { age, ...status } = fresh;
+    setStatus('monitor', { ...status, title: age ? `${age} (CPU, memory and GPU)` : 'How old the newest CPU, memory and GPU reading is' });
     return fresh;
   }
 

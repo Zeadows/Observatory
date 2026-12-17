@@ -74,7 +74,7 @@ export function freshness(sample) {
   const secs = (age / 1000).toFixed(1);
   return age >= STALE_AFTER_MS
     ? { state: 'stale', text: `Stale · last update ${secs} s ago` }
-    : { state: 'fresh', text: `Updated ${secs} s ago` };
+    : { state: 'fresh', text: 'Live', age: `Newest reading ${secs} s ago` };
 }
 
 /**
