@@ -65,6 +65,19 @@ bench unit tests (`python -I -m unittest discover -s bench -t bench -p "test_*.p
 no models); `scripts/check.ps1` does not run them yet. Released notes in `docs/releases/` were left
 as they were: each describes its own version.
 
+**Test evidence (2026-12-17, branch `t3/prevent-false-verification`, not merged).** H3 points
+1–5 and fix-list row 4 of `docs/review/ASTRA_REREVIEW_2026-12-17.md`. `chat/service/evidence.rs`:
+exit 0 needs a recognised count (`tests_ran`; otherwise `Unconfirmed`, NotVerified with its own
+line); failures are open across all folders (named "… in <folder>" outside the changed
+projects; saved evidence carries `allFolders: true`); clearing needs a complete, unskipped,
+uncut pass whose coverage includes the failure (named files must be rerun); `node run-tests.mjs`
+is its own suite (`Suite::NodeScript`); `verdict` takes every requested command
+(`agent::requested_tests`) and needs a complete pass of each in a changed project (any folder
+with none). Package scripts are read-only only when their package.json body is a single
+read-only command. The host still schedules only the first requested command; `turn.rs`
+change is two lines. JS: `verifyfmt.js` `finalStatus` gives the one label `view.js` shows, and
+older evidence (no `allFolders`) matches by runner and folder.
+
 **Usage truth and data inventory (2026-12-17, branch `t3/usage-truth-data-inventory`, not merged).**
 Steps 7–8 of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md` (M1–M3):
 - M1: each saved reply gets `usage` (`chat/service/round_usage.rs`): requests, prompt/output

@@ -39,7 +39,10 @@ export function checkName(command) {
   return line.length > 60 ? `${line.slice(0, 57)}…` : line;
 }
 
-/** The runner of a test-suite run (not a build or a lint): cargo test, pytest, node --test, npm test, bun test; else ''. */
+/**
+ * The runner of a test-suite run (not a build or a lint): cargo test, pytest, node --test,
+ * a project's own `node run-tests.mjs`, npm test, bun test; else ''.
+ */
 function testRunner(command) {
   const { program, args } = words(command);
   const p = String(program).toLowerCase().replace(/\.(exe|cmd)$/, '');
@@ -47,7 +50,9 @@ function testRunner(command) {
   const python = ['python', 'python3', 'py'].includes(p) && args[0] === '-m';
   if (p === 'pytest' || (python && args[1] === 'pytest')) return 'pytest';
   if (python && args[1] === 'unittest') return 'unittest';
-  if (p === 'node' && (args.includes('--test') || /test/i.test(String(args[0] ?? '')))) return 'node';
+  if (p === 'node' && args.includes('--test')) return 'node';
+  // A project's own script is not Node's discovery, as on the host.
+  if (p === 'node' && /test/i.test(String(args[0] ?? ''))) return `node ${args[0]}`;
   const script = args[0] === 'run' ? args[1] : args[0];
   // Bun's own runner is not the package's test script, as on the host.
   if (p === 'bun' && script === 'test') return 'bun';
@@ -55,21 +60,42 @@ function testRunner(command) {
   return p === 'go' && args[0] === 'test' ? 'go' : '';
 }
 
+const folder = (command) => String(command?.cwd ?? '').replace(/[\\/]+$/, '');
+
 /**
- * Replies saved before the host kept test evidence: when the host said "verified", a test run is
- * dropped only if a later run of the same runner passed, so another runner's failure stays shown.
+ * For replies saved before the host's evidence covered every folder: a test run counts as
+ * superseded only if a later run of the same runner passed in the same folder, so another
+ * runner's or another folder's failure stays shown.
  */
-function olderTestPasses(msg, lookups, hostTests) {
-  if (hostTests || msg?.agent?.testStatus !== 'verified') return () => false;
-  const lastPass = new Map(); // runner → index of its latest passing run
+function laterPasses(lookups) {
+  const lastPass = new Map(); // runner and folder → index of its latest passing run
   lookups.forEach((step, index) => {
     const runner = step?.command ? testRunner(step.command) : '';
-    if (runner && !outcome(step)) lastPass.set(runner, index);
+    if (runner && !outcome(step)) lastPass.set(`${runner}\n${folder(step.command)}`, index);
   });
   return (command, index) => {
     const runner = testRunner(command);
-    return Boolean(runner) && (lastPass.get(runner) ?? -1) > index;
+    return Boolean(runner) && (lastPass.get(`${runner}\n${folder(command)}`) ?? -1) > index;
   };
+}
+
+/** Which test steps this line leaves out because the host, or a later pass, accounts for them. */
+function settledTests(msg, lookups) {
+  const evidence = msg?.agent?.testEvidence;
+  const hostTests = Array.isArray(evidence?.ids) ? new Set(evidence.ids) : null;
+  // The host's `open` lists every unresolved failure in any folder: its steps are left to it.
+  if (hostTests && evidence.allFolders === true) return (step) => hostTests.has(step.id);
+  const passedLater = laterPasses(lookups);
+  // Older evidence listed only the changed projects' failures, so a failure elsewhere is shown
+  // here unless the host named that check or the same runner later passed in the same folder.
+  if (hostTests) {
+    const named = new Set((Array.isArray(evidence.open) ? evidence.open : []).map((o) => o?.check));
+    return (step, index) => hostTests.has(step.id)
+      && (named.has(checkName(step.command)) || passedLater(step.command, index));
+  }
+  // Replies saved before the host kept evidence: only when it said "verified".
+  if (msg?.agent?.testStatus !== 'verified') return () => false;
+  return (step, index) => passedLater(step.command, index);
 }
 
 function outcome(step) {
@@ -88,16 +114,15 @@ export function unverifiedText(msg) {
   // Newer replies carry the host's test evidence: the test steps it judged and the failures still
   // open. Those steps are left to it, so this line cannot disagree with the host's verdict.
   const evidence = msg?.agent?.testEvidence;
-  const hostTests = Array.isArray(evidence?.ids) ? new Set(evidence.ids) : null;
   const records = Array.isArray(msg?.agent?.verification) ? msg.agent.verification : [];
   const scheduled = new Set(records.filter((r) => r?.kind !== 'review').map((r) => r?.lookupId).filter(Boolean));
   const lookups = Array.isArray(msg?.lookups) ? msg.lookups : [];
-  const passedLater = olderTestPasses(msg, lookups, hostTests);
+  const settled = settledTests(msg, lookups);
   const checks = new Map(); // command line and folder → { name, state }
   lookups.forEach((step, index) => {
     const command = step?.command;
     if (!command || !(scheduled.has(step.id) || isCheckCommand(command))) return;
-    if (hostTests ? hostTests.has(step.id) : passedLater(command, index)) return;
+    if (settled(step, index)) return;
     const cwd = String(command.cwd ?? '');
     const state = outcome(step);
     const { program, args } = words(command);
@@ -109,7 +134,7 @@ export function unverifiedText(msg) {
       name: checkName(command), state, cwd, compileOnly: program === 'cargo' && args[0] === 'check',
     });
   });
-  const open = hostTests && Array.isArray(evidence.open) ? evidence.open : [];
+  const open = Array.isArray(evidence?.ids) && Array.isArray(evidence.open) ? evidence.open : [];
   const bad = open.map((o) => `${o?.check} ${o?.state === 'didntFinish' ? 'didn’t finish' : 'failed'}`);
   bad.push(...[...checks.values()].filter((c) => c.state).map((c) => `${c.name} ${c.state}`));
   for (const r of records) {
@@ -119,6 +144,20 @@ export function unverifiedText(msg) {
   if (!said.length) return '';
   const more = said.length > NAMED ? ` and ${said.length - NAMED} more` : '';
   return `Not verified: ${said.slice(0, NAMED).join(', ')}${more}`;
+}
+
+/**
+ * One final status for a reply: the warning line ('' when none) and the label at the end of the
+ * summary. A reply with a warning never also reads "Verified" or as finished work.
+ */
+export function finalStatus(msg, end) {
+  const warning = unverifiedText(msg);
+  if (!warning) return { warning, label: end };
+  if (end === 'Run complete') return { warning, label: 'Run ended' };
+  if (['verified', 'partial'].includes(msg?.agent?.stop)) {
+    return { warning, label: warning.startsWith('Partially verified') ? 'Partially verified' : 'Not verified' };
+  }
+  return { warning, label: end };
 }
 
 /** Display the saved check line outside the model's Markdown. */

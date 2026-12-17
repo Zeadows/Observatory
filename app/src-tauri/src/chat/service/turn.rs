@@ -77,8 +77,8 @@ mod reserve_tests {
     #[test]
     fn reserve_names_the_requested_flags_and_protects_the_last_command() {
         let mut test =
-            agent::requested_test("Run `cargo test --locked --offline -- --include-ignored`.")
-                .unwrap();
+            agent::requested_tests("Run `cargo test --locked --offline -- --include-ignored`.")
+                .remove(0);
         test["cwd"] = json!(".");
         let note = final_check_note(3, std::slice::from_ref(&test));
         assert!(
@@ -670,12 +670,16 @@ impl ChatService {
         // S5: the kind of failure the page can act on (a context overflow), with its detail.
         let mut failure: Option<(&str, Value)> = None;
         let with_tools = run.request.get("tools").is_some();
-        let requested_test = chat
+        // H3: the host schedules the first test command the user asked for; the final status
+        // needs a pass of every one.
+        let requested_tests = chat
             .messages()
             .iter()
             .rev()
             .find(|m| m.role() == "user")
-            .and_then(|m| agent::requested_test(m.content()));
+            .map(|m| agent::requested_tests(m.content()))
+            .unwrap_or_default();
+        let requested_test = requested_tests.first().cloned();
         let max_lookups = usize::try_from(run.setup.max_lookups).unwrap_or(usize::MAX);
         // Security review 2026-12-09: every tool call counts, unknown and refused ones too.
         // H2: changes have their own budget (only when this chat may change files).
@@ -2287,7 +2291,7 @@ impl ChatService {
         let test_evidence =
             (run.setup.edits && (last_change > 0 || agent::attempted_test(&lookups))).then(|| {
                 let evidence = agent::Evidence::new(&lookups);
-                let verdict = evidence.verdict(&changed_projects, requested_test.as_ref());
+                let verdict = evidence.verdict(&changed_projects, &requested_tests);
                 (evidence.json(&verdict), verdict)
             });
         let test_status = test_evidence.as_ref().map(|(_, verdict)| verdict.status);

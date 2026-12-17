@@ -12,7 +12,7 @@ import { renderMarkdown, LiveMarkdown } from './render.js';
 import { statsLine } from './chatfmt.js';
 import { liveStatusText } from './stream.js';
 import { replyTimeline } from './timelinefmt.js';
-import { answerWithSeparateCheckLine, unverifiedText } from './verifyfmt.js';
+import { answerWithSeparateCheckLine, finalStatus } from './verifyfmt.js';
 import { chipsRow, LiveChips, lookupChip, changesBar } from './toolchips.js';
 import { commandSteps } from './commandsteps.js';
 import { openSentView } from './sentview.js';
@@ -476,10 +476,10 @@ export class ChatView {
       const counts = [count(agent.lookups, 'lookup'), count(agent.changes, 'change'), count(agent.commands, 'command attempt')].filter(Boolean);
       const end = agentStopText(agent.stop)
         ?? (agent.planReady ? 'Plan ready' : 'Run complete');
-      const unverified = unverifiedText(msg);
-      if (unverified) el.append(div('agent-unverified', unverified));
-      const shown = unverified && end === 'Run complete' ? 'Run ended' : end;
-      el.append(div('agent-summary set-help', [shown, ...counts, elapsed].join(' · ')));
+      // H3: one final status from the same evidence: the warning and the label never disagree.
+      const { warning, label } = finalStatus(msg, end);
+      if (warning) el.append(div('agent-unverified', warning));
+      el.append(div('agent-summary set-help', [label, ...counts, elapsed].join(' · ')));
     }
 
     const status = div('msg-status');

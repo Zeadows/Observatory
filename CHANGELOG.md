@@ -5,6 +5,15 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+- Coding's test status now needs real evidence. A test command that exits successfully but
+  shows no test results says so ("succeeded, but its output did not show any test results")
+  instead of Verified. A failing test in any folder stays reported until a full rerun of the
+  same check in that folder passes; a rerun that skipped tests or was cut short, a default run
+  after a failing named test file, and Node discovery after `node run-tests.mjs` no longer
+  clear it. Every test command you ask for needs its own pass. `npm run lint` and similar
+  scripts count as possibly changing files unless the script in package.json is a known
+  read-only command. A reply no longer shows a warning next to "Verified": it has one final
+  label, and older saved replies match passes by runner and folder.
 - Monitor: Fit now zooms in on steady lines too, so memory and VRAM show their small changes
   instead of looking the same. The status reads "Live" while readings arrive (the exact age is
   in its tooltip) instead of flicking between 0 and 1 s; it still says when readings go stale.
