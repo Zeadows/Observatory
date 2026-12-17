@@ -7,24 +7,34 @@ export const COMMAND_ACCESS = 'Observatory checks the starting folder. Programs 
  * since. Shown with COMMAND_ACCESS (what a run can reach on this PC).
  */
 export const CHANGED_TRUST_TITLE = 'Trust this project again?';
-export const CHANGED_TRUST_NOTE = 'A model on another computer changed files in this project since you trusted it. Its tests, builds and code checks run on this PC with your account’s access, so they would run the changed code. Undo can put back recorded file edits, but it cannot reverse what a program does.';
+export const CHANGED_TRUST_NOTE = 'A model on another computer may have changed files in this project since you trusted it. Its tests, builds and code checks run on this PC with your account’s access, so they would run any changed code. Undo can put back recorded file edits, but it cannot reverse what a program does.';
 /** The same ask for a project that only had a saved command approval (never trusted). */
 export const CHANGED_APPROVAL_TITLE = 'Allow this command again?';
-export const CHANGED_APPROVAL_NOTE = 'A model on another computer changed files in this project since you allowed this command, so its saved approval was removed. The command runs on this PC with your account’s access and could run the changed code. Undo can put back recorded file edits, but it cannot reverse what a program does.';
+export const CHANGED_APPROVAL_NOTE = 'A model on another computer may have changed files in this project since you allowed this command, so its saved approval was removed. The command runs on this PC with your account’s access and could run any changed code. Undo can put back recorded file edits, but it cannot reverse what a program does.';
+/** H9: a project with neither trust nor a saved approval, in a folder another computer may have changed. */
+export const CHANGED_FOLDER_NOTE = 'A model on another computer may have changed files in your workspace since you last approved this project. The command runs on this PC with your account’s access and could run any changed code. Undo can put back recorded file edits, but it cannot reverse what a program does.';
+
+/** The same warnings in a few words, for the approval bar above the message box. */
+export const CHANGED_SHORT = {
+  trusted: 'Another computer may have changed this project since you trusted it.',
+  allowed: 'Another computer may have changed this project since you allowed this command.',
+  changed: 'Another computer may have changed files in your workspace.',
+};
 
 /**
- * The title and note for a command ask, from its scope: `changedSince` is 'trusted', 'allowed'
- * or null. `{ title, note }`; `note` is null when nothing changed since.
+ * The title and note for a command ask, from its scope: `changedSince` is 'trusted', 'allowed',
+ * 'changed' or null. `{ title, note }`; `note` is null when nothing may have changed since.
  */
 export function commandAskText(scope) {
   const since = scope?.changedSince;
+  const note = { trusted: CHANGED_TRUST_NOTE, allowed: CHANGED_APPROVAL_NOTE, changed: CHANGED_FOLDER_NOTE }[since] ?? null;
   if (scope?.canTrustProject) {
     return since === 'trusted'
-      ? { title: CHANGED_TRUST_TITLE, note: CHANGED_TRUST_NOTE }
-      : { title: 'Trust this project to run its tests, builds and code checks?', note: since === 'allowed' ? CHANGED_APPROVAL_NOTE : null };
+      ? { title: CHANGED_TRUST_TITLE, note }
+      : { title: 'Trust this project to run its tests, builds and code checks?', note };
   }
-  if (since === 'allowed') return { title: CHANGED_APPROVAL_TITLE, note: CHANGED_APPROVAL_NOTE };
-  return { title: 'Allow this command?', note: since === 'trusted' ? CHANGED_TRUST_NOTE : null };
+  if (since === 'allowed') return { title: CHANGED_APPROVAL_TITLE, note };
+  return { title: 'Allow this command?', note };
 }
 
 export function commandLine(command) {

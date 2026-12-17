@@ -3,7 +3,7 @@
 
 import { TOOL_LABEL, baseName } from './toolfmt.js';
 import { changeCountsText } from './difffmt.js';
-import { commandLine } from './commandsteps.js';
+import { commandLine, commandPath, CHANGED_SHORT } from './commandsteps.js';
 
 const ARG_LABEL = { path: 'Path', query: 'Text to find', pattern: 'File name pattern', max_results: 'At most' };
 
@@ -40,16 +40,35 @@ export function askTitle(lookup) {
 }
 
 /**
- * Where a waiting change lands, in full: the bar shows it under the title so a single click
- * never approves something the title doesn't name (a move's destination, the folder). Commands
- * and lookups show their full title instead, so this is '' for them.
+ * Where a waiting step lands, in full: the bar shows it under the title so a single click
+ * never approves something the title doesn't name (a move's destination, the folder, the
+ * folder a command starts in). Lookups show their full title instead, so this is '' for them.
  */
 export function askWhere(lookup) {
-  if (askKind(lookup) !== 'change') return '';
+  const kind = askKind(lookup);
+  if (kind === 'command') {
+    const cwd = commandPath(lookup.args?.cwd);
+    return cwd ? `In ${cwd}` : '';
+  }
+  if (kind !== 'change') return '';
   const change = lookup.change ?? {};
   const from = String(change.path ?? lookup.args?.path ?? lookup.args?.from ?? '');
   const to = change.to ?? lookup.args?.to;
   return to ? `${from} → ${to}` : from;
+}
+
+/**
+ * What else the full card says that matters before one click: who gets the result (a model on
+ * another computer) and whether that computer may have changed the project since you approved
+ * it. Lines for the bar, in order; [] when neither applies.
+ */
+export function askNotes(lookup) {
+  const notes = [];
+  const origin = lookup?.scope?.remoteOrigin;
+  if (typeof origin === 'string' && origin) notes.push(`Recipient: ${origin}`);
+  const since = CHANGED_SHORT[lookup?.scope?.changedSince];
+  if (since) notes.push(since);
+  return notes;
 }
 
 /** The reply's status line while it waits. */

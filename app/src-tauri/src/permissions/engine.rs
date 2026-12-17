@@ -523,7 +523,7 @@ pub fn command_verdict_for(
             (
                 Decision::Ask,
                 "trustProject",
-                "A model on another computer changed files in this project. Trust it again to run its tests, builds and code checks?",
+                "A model on another computer may have changed files in this project. Trust it again to run its tests, builds and code checks?",
             )
         } else if super::mode::project_is_trusted(settings, runner, &project) {
             (
@@ -541,7 +541,7 @@ pub fn command_verdict_for(
     } else if !remote
         && crate::dev::commands::rules(settings)
             .iter()
-            .any(|r| r.matches(plan))
+            .any(|r| r.matches(plan) && super::mode::rule_is_current(settings, r))
     {
         (
             Decision::Allow,

@@ -116,6 +116,30 @@ export function indicatorText(perm) {
   return { label: p.label, title: parts.join(' ') };
 }
 
+/** Why the chip shows Manual for a chat set to Bypass while its model is on another computer. */
+export const REMOTE_BYPASS_NOTE = 'Bypass is set for this chat, but requests to another computer use Manual.';
+
+/**
+ * The permission mode a reply in this chat actually gets: `{ id, label, summary, configured }`,
+ * or null before the state arrives. Rust runs Bypass as Manual for a model on another computer
+ * (`remote`), so the chip says Manual then, and why.
+ */
+export function effectiveMode(perm, remote) {
+  const modes = Array.isArray(perm?.permissionModes) ? perm.permissionModes : [];
+  const set = modes.find((entry) => entry?.id === perm?.chat?.permissionMode);
+  if (!set) return null;
+  if (remote && set.id === 'bypass') {
+    const manual = modes.find((entry) => entry?.id === 'manual');
+    return {
+      id: 'manual',
+      label: manual?.label ?? 'Manual',
+      summary: [manual?.summary, REMOTE_BYPASS_NOTE].filter(Boolean).join(' '),
+      configured: set.id,
+    };
+  }
+  return { id: set.id, label: set.label, summary: set.summary, configured: set.id };
+}
+
 /** The line under the picker's title: where the choice applies. */
 export function pickerWhere(perm) {
   return perm?.chat?.id
@@ -168,10 +192,11 @@ export function askScopeButtons(tool, scope) {
     return list;
   }
   const name = (TOOL_LABEL[tool] || 'this lookup').toLowerCase();
-  const list = [
-    { scope: 'once', label: 'Allow once', title: 'Run this lookup only.' },
-    { scope: 'chat', label: 'Allow for this chat', title: `Allow ${name} in the same folders for the rest of this chat, until Observatory closes.` },
-  ];
+  const list = [{ scope: 'once', label: 'Allow once', title: 'Run this lookup only.' }];
+  // Only what Rust accepts: a lookup for another computer is allowed once (`canChat: false`).
+  if (scope?.canChat !== false) {
+    list.push({ scope: 'chat', label: 'Allow for this chat', title: `Allow ${name} in the same folders for the rest of this chat, until Observatory closes.` });
+  }
   if (scope?.canAlways === true) {
     const [folder] = scope.folders;
     list.push({ scope: 'always', label: 'Always for this folder', title: `Always allow ${name} in ${folder}, without asking. Asks you to confirm first; listed in Settings › Developer › Saved permissions.` });

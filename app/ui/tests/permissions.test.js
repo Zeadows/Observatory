@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import {
   FALLBACK_PROFILES, profileList, profileById, chatProfile, grantsRead, settingsForChat, indicatorText,
   pickerWhere, isRaise, confirmNote, askScopeText, askScopeButtons, answeredText, ruleList, ruleText, ruleKey,
-  decisionLine,
+  decisionLine, effectiveMode, REMOTE_BYPASS_NOTE,
 } from '../js/chat/permfmt.js';
 import { devState } from '../js/chat/toolfmt.js';
 import { roundView } from '../js/chat/sentfmt.js';
@@ -211,4 +211,31 @@ test('restore check: permission changes are listed, broader ones first and flagg
   assert.match(pendingText({ createdAt: '2026-12-01T10:00:00Z', files: 3, keepPermissions: true }), /current permission settings are kept/);
   assert.doesNotMatch(pendingText({ createdAt: '2026-12-01T10:00:00Z', files: 3 }), /permission/);
   assert.match(read('../js/settings/backup.js'), /permissionChanges\(r\)/);
+});
+
+test('a lookup for another computer offers only what Rust accepts: no Allow for this chat', () => {
+  const remote = askScopeButtons('read_file', { kind: 'lookup', folders: ['D:\proj'], canAlways: false, canChat: false, remoteOrigin: 'http://192.168.1.5:11434' });
+  assert.deepEqual(remote.map((b) => b.scope), ['once']);
+  const local = askScopeButtons('read_file', { kind: 'lookup', folders: ['D:\proj'], canAlways: true, canChat: true });
+  assert.deepEqual(local.map((b) => b.scope), ['once', 'chat', 'always']);
+});
+
+test('the permission chip shows the mode replies get: Bypass is Manual for another computer', () => {
+  const modes = [
+    { id: 'manual', label: 'Manual', summary: 'Ask before changes.' },
+    { id: 'auto', label: 'Auto', summary: 'Rules decide.' },
+    { id: 'bypass', label: 'Bypass permissions', summary: 'Skip prompts.' },
+  ];
+  const perm = (id) => ({ permissionModes: modes, chat: { permissionMode: id } });
+  assert.equal(effectiveMode(perm('bypass'), false).id, 'bypass');
+  const remote = effectiveMode(perm('bypass'), true);
+  assert.deepEqual([remote.id, remote.label, remote.configured], ['manual', 'Manual', 'bypass']);
+  assert.match(remote.summary, new RegExp(REMOTE_BYPASS_NOTE));
+  // Other modes are what they say on either computer.
+  assert.equal(effectiveMode(perm('auto'), true).id, 'auto');
+  assert.equal(effectiveMode(null, true), null);
+  // The picker still marks the chat's own setting, and the banner follows the chip.
+  const picker = readFileSync(fileURLToPath(new URL('../js/chat/permpicker.js', import.meta.url)), 'utf8');
+  assert.match(picker, /set\?\.configured/);
+  assert.match(picker, /setHidden\(banner, !isCoding \|\| mode\?\.id !== 'bypass'\)/);
 });

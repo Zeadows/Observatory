@@ -167,6 +167,7 @@ export function browseDialog(settings, tray) {
 /**
  * Starts the permission indicator and the bar. `ctx`: { settings, formEl, headTools, tray,
  * details() → the picked model's details or null, busy() → a reply is being written,
+ * remote() → the picked model is on another computer,
  * onChange() → the chat's permissions changed }. Returns { render(), setChat(id), refresh(),
  * chatSettings() }.
  *
@@ -175,11 +176,12 @@ export function browseDialog(settings, tray) {
  * It then holds the Coding controls (permission chip, compact button, context meter), which sit
  * in the message box's chip row in Chat Only.
  */
-export function startDevBar({ settings, formEl, headTools, tray, details, busy, onChange }) {
+export function startDevBar({ settings, formEl, headTools, tray, details, busy, remote, onChange }) {
   const perms = startPermissions({
     settings,
     headTools,
     busy,
+    remote,
     onChange: () => {
       render();
       onChange?.();
@@ -260,6 +262,7 @@ export function startDevBar({ settings, formEl, headTools, tray, details, busy, 
   }
 
   function render() {
+    perms.render(); // the chip follows the picked model (Bypass is Manual for another computer)
     const s = perms.chatSettings();
     const st = devState(s, details());
     showMode(st.developer);

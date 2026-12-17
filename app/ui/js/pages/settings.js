@@ -457,7 +457,7 @@ export function startSettings(settings, {
   remoteBar.append(resetRemote.el, saveRemote);
   remoteForm.append(remoteBar);
   const remoteAccess = el('div', 'remote-workspace');
-  remoteAccess.append(el('p', 'set-help', 'What this computer’s models may do in Coding chats. Each starts off and covers the Developer folders you have when you allow it. Here Bypass works like Manual, and Auto asks before project checks.'));
+  remoteAccess.append(el('p', 'set-help', 'What this computer’s models may do in Coding chats. Each starts off and covers the Developer folders you have when you allow it. Here Bypass works like Manual, and Auto asks before project checks. After it changes files or runs a command, project trust and saved command approvals end for every project, in your workspace or not, so the next run here asks again.'));
   const accessControls = [
     ['read', 'Read workspace files'], ['write', 'Change workspace files'], ['execute', 'Run commands on this PC'],
   ].map(([cap, label]) => {

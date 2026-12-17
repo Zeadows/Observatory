@@ -528,6 +528,16 @@ pub fn start(
             .warnings
             .push(Fault::data("Ollama approvals could not be cleared", error));
     }
+    // H9: a change or command from another computer that never finished (a crash) may have
+    // written after trust was given again; end that trust now.
+    if status.fatal.is_none()
+        && let Ok(store) = SettingsStore::open(&paths.data)
+        && let Err(error) = crate::permissions::mode::recheck_store_at_launch(&store)
+    {
+        status
+            .warnings
+            .push(Fault::data("Project trust could not be checked", error));
+    }
     status.first_run = status.fatal.is_none() && is_first_run(&paths);
     let services = if status.fatal.is_none() {
         match Services::open(&paths, client, &logger, home, picker, confirmer) {

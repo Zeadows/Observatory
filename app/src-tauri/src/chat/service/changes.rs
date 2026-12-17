@@ -24,6 +24,9 @@ use serde_json::{Value, json};
 /// diff, itself capped by `dev/diff.rs`).
 const RECORD_DIFF_CHARS: usize = 8000;
 
+/// H9: why a change card answered after another computer's change was refused.
+const CHANGED_WHILE_WAITING: &str = "Files may have changed on another computer while this waited, so nothing was changed. Try again for a fresh approval.";
+
 /// What one write call came to.
 pub(super) struct ChangeOutcome {
     pub id: String,
@@ -241,13 +244,28 @@ impl ChatService {
                     .then(|| run.setup.destination().origin.clone()),
                 ..ask::AskScope::default()
             };
+            // H9: the remote change count this card was shown under. A change or command from
+            // another computer while it waits ends the wait, and an answer that arrives first
+            // is refused, as for command and trust cards.
+            let generation = self
+                .settings
+                .get()
+                .ok()
+                .map(|s| crate::permissions::mode::change_generation(&s));
+            let unchanged = || {
+                self.settings
+                    .get()
+                    .ok()
+                    .map(|s| crate::permissions::mode::change_generation(&s))
+                    == generation
+            };
             let still_allowed = || {
                 let mut fresh =
                     self.decide(run, name, args, true, 0, usize::MAX, plan.overwrite, &[]);
                 if let Some(correction) = correction {
                     correction.keep_scope(&mut fresh);
                 }
-                fresh.decision != Decision::Deny
+                unchanged() && fresh.decision != Decision::Deny
             };
             match self.ask_lookup(
                 &run.chat_id,
@@ -260,6 +278,25 @@ impl ChatService {
                 sink,
                 &still_allowed,
             ) {
+                Ok(_) if !unchanged() => {
+                    answer = Some("revoked");
+                    let text = CHANGED_WHILE_WAITING.to_owned();
+                    change["applied"] = Value::Bool(false);
+                    return finish(
+                        Verdict {
+                            decision: Decision::Deny,
+                            reason: text.clone(),
+                            ..verdict
+                        },
+                        answer,
+                        false,
+                        JsonValue::from(plan.path.as_str()),
+                        first_line(&text),
+                        text,
+                        Some(change),
+                        sink,
+                    );
+                }
                 Ok(given) => {
                     answer = Some(given.id());
                     if given == Answer::Task {
@@ -334,11 +371,14 @@ impl ChatService {
         }
         // Made now, in the folders the engine allowed, after its checkpoint.
         let folders = self.change_folders(run, &verdict.scope);
-        // S2: code written by another computer must not run here under trust given before.
-        // Trust ends before the change is made; if that cannot be saved, nothing is changed.
-        if run.setup.destination().remote
+        // S2/H9: code written by another computer must not run here under trust given
+        // before. Trust and saved command approvals for every project end before the
+        // change is made (if that cannot be saved, nothing is changed) and again after it.
+        let remote = run.setup.destination().remote;
+        let mut change_id = 0;
+        if remote
             && let Err(error) = self.settings.update(|s| {
-                crate::permissions::mode::forget_trust_after_remote_change(s, &folders);
+                change_id = crate::permissions::mode::begin_remote_change(s, &folders);
             })
         {
             let text =
@@ -369,6 +409,12 @@ impl ChatService {
                 cancel: Some(cancel),
             },
         );
+        // A failed save leaves the change recorded as in progress: launch ends trust again.
+        if remote {
+            let _ = self.settings.update(|s| {
+                crate::permissions::mode::end_remote_change(s, change_id, &folders);
+            });
+        }
         change["task"] = Value::from(run.assistant_id.as_str());
         change["steps"] = json!(applied.steps);
         change["applied"] = Value::Bool(!applied.steps.is_empty());

@@ -426,6 +426,10 @@ pub const RAISE_UNSIGNED: &str = "Allowing an unsigned Ollama lets Observatory s
 pub const RAISE_EDITS: &str = "Asking less before file changes gives the model more access, so it needs your confirmation: use Edit approval in Settings › Developer.";
 pub const RAISE_ASK: &str = "Turning off “Ask before each lookup” gives the model more access, so it needs your confirmation: use the switch in Settings › Developer.";
 
+/// H9: why a command approval was not saved after a change from another computer.
+const CHANGED_MEANWHILE: &str =
+    "Files may have changed on another computer meanwhile, so this was not saved. Try again.";
+
 /// Replaces the project command allow-list. New or edited rules need native confirmation.
 /// Check the expected list again under the store lock after confirmation to avoid stale edits.
 pub fn set_command_rules(
@@ -442,6 +446,9 @@ pub fn set_command_rules(
         .cloned()
         .collect();
     let store = svc.settings_store();
+    // H9: the remote change count when this was asked. What the dialog says about changes
+    // from another computer holds for that count only, so a change meanwhile refuses the save.
+    let generation = mode::change_generation(&store.get().map_err(store_error)?);
     let save = || {
         let mut saved = Ok(());
         let settings = store
@@ -452,6 +459,12 @@ pub fn set_command_rules(
                             "Command approvals changed. Reopen Settings and try again.".into()
                         );
                     }
+                    if !added.is_empty() && mode::change_generation(s) != generation {
+                        return Err(CHANGED_MEANWHILE.into());
+                    }
+                    if !added.is_empty() && mode::remote_step_running(s) {
+                        return Err(mode::REMOTE_STEP_RUNNING.into());
+                    }
                     let workspace = svc.permissions().state_for(None, Some(s)).workspace;
                     for rule in &added {
                         commands::resolve_rule(rule, &workspace)?;
@@ -460,11 +473,9 @@ pub fn set_command_rules(
                         commands::RULES,
                         observatory_chats::JsonValue::from(json!(next)),
                     );
+                    mode::tag_rules(s, &added);
                     for rule in &added {
-                        crate::permissions::mode::clear_approval_change(
-                            s,
-                            std::path::Path::new(&rule.project),
-                        );
+                        mode::clear_approval_change(s, std::path::Path::new(&rule.project));
                     }
                     Ok::<_, String>(())
                 })();
@@ -479,8 +490,14 @@ pub fn set_command_rules(
             let settings = store.get().map_err(store_error)?;
             let workspace = svc.permissions().state_for(None, Some(&settings)).workspace;
             commands::resolve_rule(rule, &workspace)?;
-            svc.permissions()
-                .raise(&RaiseAction::CommandRule(rule.clone()), save)
+            if mode::change_generation(&settings) != generation {
+                return Err(CHANGED_MEANWHILE.into());
+            }
+            let changed = mode::remote_change(&settings, std::path::Path::new(&rule.project));
+            svc.permissions().raise(
+                &RaiseAction::CommandRule(rule.clone(), changed.is_some()),
+                save,
+            )
         }
         _ => Err("Change one command approval at a time.".into()),
     }
