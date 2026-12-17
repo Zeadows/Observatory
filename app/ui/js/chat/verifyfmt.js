@@ -108,7 +108,11 @@ function settledTests(msg, lookups) {
   const evidence = msg?.agent?.testEvidence;
   const hostTests = Array.isArray(evidence?.ids) ? new Set(evidence.ids) : null;
   // The host's `open` lists every unresolved failure in any folder: its steps are left to it.
-  if (hostTests && evidence.allFolders === true) return (step) => hostTests.has(step.id);
+  // A test that never launched is not a run the host judged (older replies still listed such
+  // steps), so it stays shown as not run.
+  if (hostTests && evidence.allFolders === true) {
+    return (step) => hostTests.has(step.id) && Boolean(step.command?.launched);
+  }
   const passedLater = laterPasses(lookups);
   // Older evidence listed only the changed projects' failures, so a failure elsewhere is shown
   // here unless the host named that check or the same runner later passed in the same folder.
@@ -146,7 +150,12 @@ export function unverifiedText(msg) {
   lookups.forEach((step, index) => {
     const command = step?.command;
     if (!command || !(scheduled.has(step.id) || isCheckCommand(command))) return;
-    if (settled(step, index)) return;
+    const key = `${commandLine(command)}\n${folderKey(command.cwd)}`;
+    // A later attempt the host judged replaces an earlier one that did not run.
+    if (settled(step, index)) {
+      checks.delete(key);
+      return;
+    }
     const cwd = folderKey(command.cwd);
     const state = outcome(step);
     const { program, args } = words(command);
@@ -154,7 +163,7 @@ export function unverifiedText(msg) {
     if (!state && program === 'cargo' && args[0] !== 'check') {
       for (const [key, c] of checks) if (c.compileOnly && c.cwd === cwd) checks.delete(key);
     }
-    checks.set(`${commandLine(command)}\n${cwd}`, {
+    checks.set(key, {
       name: checkName(command), state, cwd, compileOnly: program === 'cargo' && args[0] === 'check',
     });
   });

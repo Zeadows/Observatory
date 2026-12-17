@@ -4,21 +4,29 @@
 //! covered (filters, files and options) and the revision of the files it saw. An applied edit, or
 //! any command that may change files, starts a new revision, so earlier passes stop counting.
 //!
-//! A pass needs affirmative evidence: exit code 0 and a summary in the output that shows tests
-//! ran. Exit 0 with no recognisable counts is reported as such, never as verified, and a run whose
-//! output shows that no tests ran is not a pass either.
+//! A pass needs affirmative evidence: exit code 0 and a complete summary in the runner's own
+//! format that counts at least one passing test and no failures. Counts are never assumed: a
+//! summary with a count missing, output in another runner's format, or exit 0 with no
+//! recognisable counts is reported as such, never as verified. A run whose tests were all
+//! skipped passed nothing, and a reported failure counts even when a wrapper exited with 0.
 //!
 //! A failure stays open, in any folder, until a later passing run of the same runner in the same
 //! folder covers at least as much, whatever ran in between. Naming files narrows a run that named
-//! none, so it never clears that one. Tests filtered out of the selection are judged by the
-//! selection itself; ignored or skipped tests only when the failing tests cannot be among them;
-//! a cut-short run never clears. Tests the project ignores by design (`#[ignore]`, pytest skip and
-//! xfail, node and jest skip and todo, Go SKIP) do not stop a full run from verifying, unless more
-//! were skipped than in an earlier full pass of the same check (cosmetic options such as `-q` or
-//! `--offline` do not make another check). Plain `go test` lists no skips, so after a failure it
-//! verifies only partly. A run in a parent folder clears a failure only when it provably tested
-//! that folder too (`cargo test --workspace` at the workspace root). Every test command the user
-//! asked for needs a pass of that check or a wider one, in a changed project when there is one.
+//! none, so it never clears that one. A failed test the rerun names as skipped is never cleared.
+//! A rerun that left tests out of its selection clears only a failure that left out the same, or
+//! one whose failing tests it names as passed. Ignored or skipped tests clear only when the
+//! failing tests cannot be among them; equal counts do not when the names show other tests
+//! skipped. A cut-short run never clears. Tests the project ignores by design (`#[ignore]`,
+//! pytest skip and xfail, node and jest skip and todo, Go SKIP) do not stop a full run from
+//! verifying, unless more were skipped than in an earlier full pass of the same check (cosmetic
+//! options such as `-q` or `--offline` do not make another check). Plain `go test` lists no
+//! tests, only packages, so it verifies only partly; a rerun that skipped tests without naming
+//! them (`cargo test -q`, pytest without -v, node --test) clears a failure only partly. A run in a parent folder clears a
+//! failure only when it provably tested that folder too (`cargo test --workspace` at the root of
+//! a workspace whose `members` list that package). Every test command the user asked for needs
+//! its latest run since the last change, of that check or a wider one, to pass, in a changed
+//! project when there is one. npm's `pretest` and `posttest` hooks count as commands that may
+//! change files.
 //! The reply's status line and the chat's warning both come from this record.
 
 use super::agent::{Suite, command_form, is_check};
@@ -404,6 +412,29 @@ struct Names {
     ignored: BTreeSet<String>,
 }
 
+/// Why a failure counts as fixed only partly: the rerun passed, but its output could not show
+/// that the failing tests ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Doubt {
+    /// Plain `go test` lists no skipped tests.
+    GoSkips,
+    /// Cargo's output did not name its tests or test binaries (`cargo test -q`), so the rerun's
+    /// ignored tests and binaries could only be matched by count and position.
+    CargoNames,
+    /// The runner didn't name its skipped tests (pytest without -v, node --test), so a skipped
+    /// test could be the one that failed.
+    SkipNames,
+}
+
+/// Whether a later run clears a failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Clearance {
+    No,
+    Yes,
+    /// It passed, but whether the failing tests ran cannot be told.
+    Unsure(Doubt),
+}
+
 impl Run {
     /// The same tests in the same folder, whatever the cosmetic options (`Coverage::same_tests`).
     fn same_check(&self, other: &Run) -> bool {
@@ -412,76 +443,170 @@ impl Run {
             && self.coverage.same_tests(&other.coverage)
     }
 
-    /// This pass clears `failure` without showing whether the failing tests were skipped
-    /// instead: plain `go test` after tests failed, unless it names them as passed.
-    fn hides_skips_of(&self, failure: &Run) -> bool {
-        let failing = &failure.names.failed;
-        self.skips_hidden
-            && !failure.no_results
-            && (failing.is_empty() || !failing.is_subset(&self.names.passed))
+    /// Every ignored test, by name, when the output named each one the summary counted.
+    fn listed_ignored(&self) -> Option<&BTreeSet<String>> {
+        self.ignored
+            .filter(|count| self.names.ignored.len() as u64 == *count)
+            .map(|_| &self.names.ignored)
     }
 
-    /// This run passed, was not cut short, tested at least what `failure` tested, and did not
-    /// skip tests that could be the ones that failed. `earlier` holds the runs before `failure`.
-    fn clears(&self, failure: &Run, earlier: &[Run]) -> bool {
-        self.outcome == Outcome::Passed
+    /// This run names one of `failing` as ignored or skipped. A cargo name without its binary's
+    /// `Running` line matches the same test in any binary.
+    fn skips_any(&self, failing: &BTreeSet<String>) -> bool {
+        let bare = |name: &str| {
+            name.rsplit_once(' ')
+                .map_or(name, |(_, test)| test)
+                .to_owned()
+        };
+        failing.iter().any(|failed| {
+            self.names.ignored.iter().any(|ignored| {
+                ignored == failed
+                    || self.suite == Suite::Cargo
+                        && (!failed.contains(' ') || !ignored.contains(' '))
+                        && bare(failed) == bare(ignored)
+            })
+        })
+    }
+
+    /// Whether this run clears `failure`: it passed, was not cut short, tested at least what
+    /// `failure` tested, and the failing tests cannot be among those it skipped or left out.
+    /// `earlier` holds the runs before `failure`.
+    fn clears(&self, failure: &Run, earlier: &[Run]) -> Clearance {
+        if !(self.outcome == Outcome::Passed
             && !self.cut
             && self.suite == failure.suite
             && self.coverage.covers(&failure.coverage)
-            && self.tested_folder(&failure.cwd)
-            && self.skips_allowed(failure, earlier)
+            && self.tested_folder(&failure.cwd))
+        {
+            return Clearance::No;
+        }
+        let failing = &failure.names.failed;
+        // A failed test named as skipped now is not fixed, whatever the counts say.
+        if self.skips_any(failing) {
+            return Clearance::No;
+        }
+        let named_passed = !failing.is_empty() && failing.is_subset(&self.names.passed);
+        // Tests left out of the selection may be the failing ones, unless the failure left out
+        // the same (a narrowed rerun of the same check) or ran no tests at all.
+        if self.filtered
+            && !named_passed
+            && !(failure.no_results && !failure.cut)
+            && !(failure.filtered && self.coverage.same_tests(&failure.coverage))
+        {
+            return Clearance::No;
+        }
+        let cleared = self.skips_allowed(failure, earlier, named_passed);
+        // Plain `go test` cannot show that the failing tests were not skipped instead.
+        let unseen = self.skips_hidden
+            && !failure.no_results
+            && (failing.is_empty() || !failing.is_subset(&self.names.passed));
+        if cleared == Clearance::Yes && unseen {
+            Clearance::Unsure(Doubt::GoSkips)
+        } else {
+            cleared
+        }
     }
 
     /// A pass with ignored tests clears a failure only when the failing tests cannot be among
-    /// them: no more ignored than the failure showed, or than a complete pass of this same check
-    /// on the same files as the failure (before it), the failure ran no tests (a build error),
-    /// or the output names the failing tests as passed or lists every ignored test and none of
-    /// them failed. A pass on other files is no baseline: a test ignored then and run since says
-    /// nothing about the failing one.
-    fn skips_allowed(&self, failure: &Run, earlier: &[Run]) -> bool {
+    /// them: the output names the failing tests as passed, or names every ignored test and none
+    /// of them failed; the failure ran no tests (a build error); or no more were ignored than
+    /// the failure showed, or than a complete pass of this same check on the same files as the
+    /// failure (before it), and no other tests by name. A pass on other files is no baseline: a
+    /// test ignored then and run since says nothing about the failing one. Cargo output that
+    /// names no tests (`-q`) is matched by counts and binaries only, so it clears with doubt.
+    fn skips_allowed(&self, failure: &Run, earlier: &[Run], named_passed: bool) -> Clearance {
         let failing = &failure.names.failed;
-        let named_passed = !failing.is_empty() && failing.is_subset(&self.names.passed);
         let Some(ignored) = self.ignored else {
-            return named_passed;
+            return if named_passed {
+                Clearance::Yes
+            } else {
+                Clearance::No
+            };
         };
-        let at_most = |run: &Run| run.ignored.is_some_and(|seen| ignored <= seen);
-        ignored == 0
-            || at_most(failure)
-            || earlier.iter().any(|run| {
+        if named_passed
+            || ignored == 0
+            || failure.outcome == Outcome::Failed && failure.no_results && !failure.cut
+            || !failing.is_empty()
+                && self
+                    .listed_ignored()
+                    .is_some_and(|listed| failing.is_disjoint(listed))
+        {
+            return Clearance::Yes;
+        }
+        // The same tests ignored as before, by name when both runs name them all.
+        let same_names = |base: &Run| match (self.listed_ignored(), base.listed_ignored()) {
+            (Some(now), Some(before)) => Some(now.is_subset(before)),
+            _ => None,
+        };
+        let bound = |base: &Run| {
+            base.ignored.is_some_and(|seen| ignored <= seen) && same_names(base) != Some(false)
+        };
+        let baseline = std::iter::once(failure)
+            .chain(earlier.iter().filter(|run| {
                 run.same_check(self)
                     && run.revision == failure.revision
                     && run.outcome == Outcome::Passed
                     && !run.cut
                     && !run.filtered
-                    && at_most(run)
-            })
-            || failure.outcome == Outcome::Failed && failure.no_results && !failure.cut
-            || named_passed
-            || !failing.is_empty()
-                && self.names.ignored.len() as u64 == ignored
-                && failing.is_disjoint(&self.names.ignored)
-            || self.same_binaries_ignoring_no_more(failure)
+            }))
+            .find(|run| bound(run));
+        let by_count = baseline.map(|base| {
+            if same_names(base) == Some(true) {
+                Clearance::Yes
+            } else if self.suite == Suite::Cargo {
+                Clearance::Unsure(Doubt::CargoNames)
+            } else {
+                Clearance::Unsure(Doubt::SkipNames)
+            }
+        });
+        match (by_count, self.same_binaries(failure)) {
+            (Some(Clearance::Yes), _) | (_, Some(true)) => Clearance::Yes,
+            (Some(doubt @ Clearance::Unsure(_)), _) => doubt,
+            (_, Some(false)) => Clearance::Unsure(Doubt::CargoNames),
+            _ => Clearance::No,
+        }
     }
 
     /// Cargo stops at the first failing test binary, so a failure can show fewer ignored tests
     /// than a full pass. The failing tests were in the binaries the failure ran; when each of those
-    /// ran again here, in the same order, with the same number of tests and no more ignored, none
-    /// of the failing tests can be among this run's ignored ones. Binaries are matched by their
-    /// `Running` lines when both runs print them, otherwise by position (`cargo test -q`).
-    fn same_binaries_ignoring_no_more(&self, failure: &Run) -> bool {
+    /// ran again here with the same number of tests and no more ignored, none of the failing
+    /// tests can be among this run's ignored ones. Some(true) when every binary is matched by
+    /// its `Running` line; Some(false) when they could only be matched by position (`cargo test
+    /// -q` prints no `Running` lines), which cannot tell a replaced binary from the old one.
+    fn same_binaries(&self, failure: &Run) -> Option<bool> {
         let (Some(failed), Some(again)) = (&failure.binaries, &self.binaries) else {
-            return false;
+            return None;
         };
-        failure.suite == Suite::Cargo
+        if !(failure.suite == Suite::Cargo
             && failure.outcome == Outcome::Failed
             && !failure.cut
-            && failed.iter().any(|binary| binary.failed)
-            && again.len() >= failed.len()
+            && failed.iter().any(|binary| binary.failed))
+        {
+            return None;
+        }
+        let same = |before: &Binary, now: &Binary| {
+            before.total == now.total && now.ignored <= before.ignored
+        };
+        let named = failed
+            .iter()
+            .chain(again)
+            .all(|binary| binary.label.is_some());
+        if named {
+            return failed
+                .iter()
+                .all(|before| {
+                    again
+                        .iter()
+                        .any(|now| now.label == before.label && same(before, now))
+                })
+                .then_some(true);
+        }
+        (again.len() >= failed.len()
             && failed.iter().zip(again).all(|(before, now)| {
-                before.total == now.total
-                    && now.ignored <= before.ignored
+                same(before, now)
                     && (before.label.is_none() || now.label.is_none() || before.label == now.label)
-            })
+            }))
+        .then_some(false)
     }
 
     /// This run tested `folder`: it ran there, or it is a whole workspace run above it.
@@ -490,8 +615,11 @@ impl Run {
     }
 
     /// A full `cargo test --workspace` at a workspace root also tests a member folder below it.
-    /// Other runners in a parent folder may skip a subfolder (`npm test` in a monorepo, pytest
-    /// `testpaths`), so only the same folder clears their failures.
+    /// The root's `[workspace]` must list the member's package in `members` and not in
+    /// `exclude`, and no folder in between may start a workspace of its own. A manifest this
+    /// cannot read leaves it unproven. Other runners in a parent folder may skip a subfolder
+    /// (`npm test` in a monorepo, pytest `testpaths`), so only the same folder clears their
+    /// failures.
     fn covers_member(&self, member: &Path) -> bool {
         if !(self.suite == Suite::Cargo
             && self.coverage.full
@@ -501,30 +629,187 @@ impl Run {
             return false;
         }
         let manifest = |dir: &Path| std::fs::read_to_string(dir.join("Cargo.toml")).ok();
-        let declares_workspace = |text: &str| text.lines().any(|line| line.trim() == "[workspace]");
-        // The root must declare a workspace that excludes nothing.
-        let Some(root) = manifest(&self.cwd) else {
+        let Some(Ok(Some(root))) = manifest(&self.cwd).map(|text| workspace_table(&text)) else {
             return false;
         };
-        if !declares_workspace(&root)
-            || root
-                .lines()
-                .any(|line| line.trim_start().starts_with("exclude"))
-        {
-            return false;
-        }
-        // No folder between the member and the root may start a workspace of its own.
+        // The package the member folder belongs to: the nearest folder with a Cargo.toml.
+        let mut package = None;
         let mut dir = member;
         while policy::key(dir) != policy::key(&self.cwd) {
-            if manifest(dir).is_some_and(|text| declares_workspace(&text)) {
-                return false;
+            if let Some(text) = manifest(dir) {
+                if !matches!(workspace_table(&text), Ok(None)) {
+                    return false;
+                }
+                package.get_or_insert(dir);
             }
             match dir.parent() {
                 Some(parent) => dir = parent,
                 None => return false,
             }
         }
-        true
+        let Some(package) = package else {
+            // A folder of the root package itself, when the root is a package.
+            return root.package;
+        };
+        let Ok(relative) = package.strip_prefix(&self.cwd) else {
+            return false;
+        };
+        let relative: Vec<String> = relative
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let pattern = |text: &String| -> Vec<String> {
+            text.trim_start_matches("./")
+                .trim_end_matches('/')
+                .split(['/', '\\'])
+                .map(str::to_owned)
+                .collect()
+        };
+        let windows = cfg!(windows);
+        root.members
+            .iter()
+            .any(|member| glob_path(&pattern(member), &relative, windows))
+            && !root.exclude.iter().any(|excluded| {
+                let excluded = pattern(excluded);
+                excluded.len() <= relative.len()
+                    && excluded
+                        .iter()
+                        .zip(&relative)
+                        .all(|(a, b)| same_part(a, b, windows))
+            })
+    }
+}
+
+/// The `members` and `exclude` of a Cargo.toml's `[workspace]` table.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Workspace {
+    members: Vec<String>,
+    exclude: Vec<String>,
+    /// The manifest is a package too, not only a workspace.
+    package: bool,
+}
+
+/// Reads a Cargo.toml's `[workspace]` table: Ok(None) when there is none, Err when it is written
+/// in a way this does not read (dotted keys, inline tables, an unclosed array). Comments,
+/// spacing and arrays over several lines are fine.
+fn workspace_table(text: &str) -> Result<Option<Workspace>, ()> {
+    let mut found = None;
+    let mut package = false;
+    let mut table = String::new();
+    let mut lines = text.lines().map(strip_toml_comment);
+    while let Some(line) = lines.next() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            let header = line.trim_start_matches('[').trim_end_matches(']').trim();
+            table = header.to_owned();
+            package |= header == "package";
+            if header == "workspace" && !line.starts_with("[[") {
+                found.get_or_insert_with(Workspace::default);
+            }
+            continue;
+        }
+        let ours = table.is_empty() || table == "workspace";
+        let Some((key, value)) = line.split_once('=') else {
+            if ours {
+                return Err(());
+            }
+            continue;
+        };
+        let key = key.trim().trim_matches('"');
+        if table.is_empty() && (key == "workspace" || key.starts_with("workspace.")) {
+            return Err(());
+        }
+        let mut value = value.trim().to_owned();
+        if value.starts_with('[') {
+            while !value.ends_with(']') {
+                value.push_str(lines.next().ok_or(())?.trim());
+            }
+        }
+        if table != "workspace" || !matches!(key, "members" | "exclude") {
+            continue;
+        }
+        let items = toml_strings(&value).ok_or(())?;
+        let workspace = found.get_or_insert_with(Workspace::default);
+        if key == "members" {
+            workspace.members = items;
+        } else {
+            workspace.exclude = items;
+        }
+    }
+    Ok(found.map(|workspace| Workspace {
+        package,
+        ..workspace
+    }))
+}
+
+/// A TOML line without its `#` comment (a `#` inside a string stays).
+fn strip_toml_comment(line: &str) -> String {
+    let mut quote = None;
+    for (i, c) in line.char_indices() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), _) if c == q => quote = None,
+            (None, '#') => return line[..i].to_owned(),
+            _ => {}
+        }
+    }
+    line.to_owned()
+}
+
+/// `["a", 'b/*']` as its strings; None for anything else.
+fn toml_strings(value: &str) -> Option<Vec<String>> {
+    let inner = value.strip_prefix('[')?.strip_suffix(']')?;
+    inner
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(|item| {
+            let quoted = item
+                .strip_prefix('"')
+                .and_then(|rest| rest.strip_suffix('"'))
+                .or_else(|| {
+                    item.strip_prefix('\'')
+                        .and_then(|rest| rest.strip_suffix('\''))
+                })?;
+            (!quoted.contains(['"', '\\', '[', '{'])).then(|| quoted.to_owned())
+        })
+        .collect()
+}
+
+/// A workspace member pattern against a folder, part by part: `*` and `?` within one part.
+/// Other glob syntax matches nothing, so the member stays unproven.
+fn glob_path(pattern: &[String], path: &[String], windows: bool) -> bool {
+    pattern.len() == path.len()
+        && pattern.iter().zip(path).all(|(pattern, part)| {
+            !pattern.contains(['[', '{', ']', '}'])
+                && pattern != "**"
+                && glob_part(pattern.as_bytes(), part.as_bytes(), windows)
+        })
+}
+
+fn glob_part(pattern: &[u8], text: &[u8], windows: bool) -> bool {
+    match (pattern.first(), text.first()) {
+        (None, None) => true,
+        (Some(b'*'), _) => {
+            glob_part(&pattern[1..], text, windows)
+                || !text.is_empty() && glob_part(pattern, &text[1..], windows)
+        }
+        (Some(b'?'), Some(_)) => glob_part(&pattern[1..], &text[1..], windows),
+        (Some(a), Some(b)) if a == b || windows && a.eq_ignore_ascii_case(b) => {
+            glob_part(&pattern[1..], &text[1..], windows)
+        }
+        _ => false,
+    }
+}
+
+fn same_part(a: &str, b: &str, windows: bool) -> bool {
+    if windows {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
     }
 }
 
@@ -534,10 +819,11 @@ pub(super) struct Verdict {
     pub(super) status: TestStatus,
     /// Open failures in any folder: (check name, did not finish).
     failed: Vec<(String, bool)>,
-    /// Checks whose latest run showed that no tests ran.
-    empty: Vec<String>,
-    /// Checks whose latest run exited with 0 but showed no test results.
-    unconfirmed: Vec<String>,
+    /// Checks whose latest run showed that no tests passed: (check name, every test skipped).
+    empty: Vec<(String, bool)>,
+    /// Checks whose latest run exited with 0 but showed no test results: (check name, output
+    /// cut short).
+    unconfirmed: Vec<(String, bool)>,
     /// Test commands the user asked for that have no complete pass since the last change.
     missing: Vec<String>,
     /// Tests ran, but a command that may change files ran after them.
@@ -546,8 +832,9 @@ pub(super) struct Verdict {
     pub(super) ignored: u64,
     /// A full pass skipped this many more tests than an earlier full pass of the same check.
     more_skipped: u64,
-    /// A failure was cleared only by plain `go test`, which does not list skipped tests.
-    skips_hidden: bool,
+    /// A pass could not show whether the failing or skipped tests ran (plain `go test`,
+    /// `cargo test -q`).
+    doubt: Option<Doubt>,
 }
 
 impl Verdict {
@@ -561,7 +848,7 @@ impl Verdict {
             stale: false,
             ignored: 0,
             more_skipped: 0,
-            skips_hidden: false,
+            doubt: None,
         }
     }
 
@@ -602,9 +889,20 @@ impl Verdict {
                     list(self.missing.clone()).0
                 )
             }
-            TestStatus::Partial if self.skips_hidden => {
+            TestStatus::Partial if self.doubt == Some(Doubt::GoSkips) => {
                 "Partially verified: go test doesn't list skipped tests; run go test -v ./... to \
                  confirm."
+                    .into()
+            }
+            TestStatus::Partial if self.doubt == Some(Doubt::CargoNames) => {
+                "Partially verified: cargo test didn't name its tests, so the earlier failure \
+                 isn't confirmed fixed; run cargo test without -q to confirm."
+                    .into()
+            }
+            TestStatus::Partial if self.doubt == Some(Doubt::SkipNames) => {
+                "Partially verified: the test run didn't name its skipped tests, so the earlier \
+                 failure isn't confirmed fixed; run the tests with names shown (for example \
+                 pytest -v) to confirm."
                     .into()
             }
             TestStatus::Partial if self.more_skipped > 0 => {
@@ -623,18 +921,25 @@ impl Verdict {
                     .into()
             }
             TestStatus::NotVerified if !self.empty.is_empty() => {
-                let items = self
-                    .empty
-                    .iter()
-                    .map(|name| format!("{name} found no tests"));
+                let items = self.empty.iter().map(|(name, skipped)| {
+                    if *skipped {
+                        format!("{name} skipped every test")
+                    } else {
+                        format!("{name} found no tests")
+                    }
+                });
                 format!("Not verified: {}.", list(items.collect()).0)
             }
             TestStatus::NotVerified if !self.unconfirmed.is_empty() => {
-                let (names, many) = list(self.unconfirmed.clone());
+                let names = self.unconfirmed.iter().map(|(name, _)| name.clone());
+                let (names, many) = list(names.collect());
                 let whose = if many { "their" } else { "its" };
-                format!(
-                    "Not verified: {names} succeeded, but {whose} output did not show any test results."
-                )
+                let why = if self.unconfirmed.iter().all(|(_, cut)| *cut) {
+                    "was cut short before the test counts"
+                } else {
+                    "did not show any test results"
+                };
+                format!("Not verified: {names} succeeded, but {whose} output {why}.")
             }
             TestStatus::NotVerified if self.stale => {
                 "Not verified: a command that may have changed files ran after the tests.".into()
@@ -689,11 +994,23 @@ impl Evidence {
                 continue;
             };
             if command_form(&command).is_some() {
-                if let Some(id) = step.get("id").and_then(JsonValue::as_str) {
-                    evidence.ids.push(id.to_owned());
+                // npm runs `pretest` before the tests and `posttest` after them.
+                let (before, after) = test_hooks_may_change(&command);
+                if before {
+                    evidence.revision += 1;
+                    evidence.command_changed = true;
                 }
+                // Only a run on record is left to this record: the chat view keeps showing a
+                // refused test, or one this record could not read.
                 if let Some(run) = record(&command, evidence.revision, evidence.runs.len()) {
+                    if let Some(id) = step.get("id").and_then(JsonValue::as_str) {
+                        evidence.ids.push(id.to_owned());
+                    }
                     evidence.runs.push(run);
+                }
+                if after {
+                    evidence.revision += 1;
+                    evidence.command_changed = true;
                 }
             } else if may_change_files(&command) {
                 evidence.revision += 1;
@@ -749,21 +1066,33 @@ impl Evidence {
             .filter(|(i, run)| {
                 !self.runs[i + 1..]
                     .iter()
-                    .any(|later| later.clears(run, &self.runs[..*i]))
+                    .any(|later| later.clears(run, &self.runs[..*i]) != Clearance::No)
             })
             .map(|(_, run)| run)
             .collect()
     }
 
-    /// A failure cleared only by passes that could not show a skipped failing test.
-    fn cleared_unseen(&self) -> bool {
-        self.failures().any(|(i, run)| {
-            let clearing: Vec<_> = self.runs[i + 1..]
-                .iter()
-                .filter(|later| later.clears(run, &self.runs[..i]))
-                .collect();
-            !clearing.is_empty() && clearing.iter().all(|later| later.hides_skips_of(run))
-        })
+    /// Why a failure counts as fixed only partly: every pass that cleared it could not show
+    /// whether the failing tests ran.
+    fn doubt(&self) -> Option<Doubt> {
+        self.failures()
+            .filter_map(|(i, run)| {
+                let mut doubts = self.runs[i + 1..]
+                    .iter()
+                    .map(|later| later.clears(run, &self.runs[..i]))
+                    .filter(|clearance| *clearance != Clearance::No);
+                let first = doubts.next()?;
+                std::iter::once(first)
+                    .chain(doubts)
+                    .map(|clearance| match clearance {
+                        Clearance::Unsure(doubt) => Some(doubt),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()?
+                    .into_iter()
+                    .min()
+            })
+            .min()
     }
 
     fn failures(&self) -> impl Iterator<Item = (usize, &Run)> {
@@ -795,25 +1124,30 @@ impl Evidence {
             .copied()
             .filter(|run| run.outcome == Outcome::Passed && Self::complete(run, root))
             .collect();
+        // Plain `go test` reports packages, not tests: a package of skipped tests reads as `ok`.
         let verifying: Vec<&Run> = complete
             .iter()
             .copied()
-            .filter(|run| self.more_skipped(run) == 0)
+            .filter(|run| self.more_skipped(run) == 0 && !run.skips_hidden)
             .collect();
         // One clean variant is not enough: any full pass since the last change that skipped
         // more than before keeps the check partial until a rerun of it skips no more.
         let verified = !verifying.is_empty() && verifying.len() == complete.len();
         let passed = current.iter().any(|run| run.outcome == Outcome::Passed);
-        let latest = |outcome| {
+        let latest = |outcome, flag: fn(&Run) -> bool| {
             current
                 .iter()
                 .filter(|run| run.outcome == outcome)
-                .map(|run| run.name.clone())
+                .map(|run| (run.name.clone(), flag(run)))
                 .collect()
         };
         Verdict {
-            empty: latest(Outcome::NoTests),
-            unconfirmed: latest(Outcome::Unconfirmed),
+            empty: latest(Outcome::NoTests, |run| run.ignored.is_some_and(|n| n > 0)),
+            unconfirmed: latest(Outcome::Unconfirmed, |run| run.cut),
+            doubt: complete
+                .iter()
+                .any(|run| run.skips_hidden)
+                .then_some(Doubt::GoSkips),
             stale: self.command_changed
                 && self.within(root).any(|run| run.revision < self.revision),
             ignored: verifying.iter().filter_map(|run| run.ignored).sum(),
@@ -870,6 +1204,7 @@ impl Evidence {
             merged.stale |= verdict.stale;
             merged.ignored += verdict.ignored;
             merged.more_skipped = merged.more_skipped.max(verdict.more_skipped);
+            merged.doubt = merged.doubt.or(verdict.doubt);
         }
         let mut skipped = false;
         let changed: Vec<&PathBuf> = roots.iter().flatten().collect();
@@ -890,9 +1225,11 @@ impl Evidence {
         if status == TestStatus::Verified && (skipped || !merged.missing.is_empty()) {
             status = TestStatus::Partial;
         }
-        if status == TestStatus::Verified && self.cleared_unseen() {
+        if status == TestStatus::Verified
+            && let Some(doubt) = self.doubt()
+        {
             status = TestStatus::Partial;
-            merged.skips_hidden = true;
+            merged.doubt = Some(doubt);
         }
         if status != TestStatus::Verified {
             merged.ignored = 0;
@@ -924,6 +1261,8 @@ impl Evidence {
 
     /// A pass of the requested check, or a wider one, since the last change, in the folder it
     /// names, else in a changed project (`changed`); any folder only when neither is known.
+    /// Runs count in order: the latest run of each such check decides, so a later run that
+    /// found no tests or failed undoes an earlier pass of that check.
     /// None when there is no such pass; `Skipped` when every such pass left tests out of a full
     /// run or skipped some the summary did not count, or the latest pass of one such check
     /// skipped more than before, so the request is only partly met.
@@ -936,20 +1275,22 @@ impl Evidence {
             Some(cwd) => vec![Path::new(cwd).canonicalize().ok()?],
             None => changed.iter().map(|root| (*root).clone()).collect(),
         };
-        let mut passes: Vec<&Run> = Vec::new();
+        let mut latest: Vec<&Run> = Vec::new();
         for run in self.runs.iter().filter(|run| {
             run.revision == self.revision
-                && run.outcome == Outcome::Passed
-                && !run.cut
                 && run.suite == suite
                 && run.coverage.covers(&wanted)
                 && (folders.is_empty() || folders.iter().any(|folder| run.tested_folder(folder)))
         }) {
-            // The latest pass of each check decides: an earlier clean one does not hide a later
-            // one that skipped more.
-            passes.retain(|seen| !seen.same_check(run));
-            passes.push(run);
+            // The latest run of each check decides: an earlier clean pass hides neither a later
+            // one that skipped more nor a later run that passed nothing.
+            latest.retain(|seen| !seen.same_check(run));
+            latest.push(run);
         }
+        let passes: Vec<&Run> = latest
+            .into_iter()
+            .filter(|run| run.outcome == Outcome::Passed && !run.cut)
+            .collect();
         let more = passes.iter().map(|run| self.more_skipped(run)).max()?;
         if more == 0
             && passes
@@ -1054,27 +1395,30 @@ fn record(command: &Value, revision: usize, index: usize) -> Option<Run> {
     }
     let (suite, full) = command_form(command)?;
     let args = words(command)?;
-    let cwd = Path::new(command["cwd"].as_str()?).canonicalize().ok()?;
+    // A folder removed since keeps its recorded path, so its failure stays reported.
+    let recorded = PathBuf::from(command["cwd"].as_str()?);
+    let cwd = recorded.canonicalize().unwrap_or(recorded);
     let exited = command["status"]
         .as_str()
         .is_none_or(|status| status == "exited");
     let cut = truncated(command);
-    let summary = Summary::of(command);
+    let summary = Summary::of(command, suite);
     let outcome = match command["exitCode"].as_i64() {
-        // Cut output may hold only the last, empty doc-test summaries, or hide the counts:
-        // judge by exit code alone. A cut run is never complete, so it cannot verify or clear.
-        Some(0) if exited && cut => Outcome::Passed,
-        Some(0) if exited => match summary.ran {
-            Some(0) => Outcome::NoTests,
-            Some(_) => Outcome::Passed,
-            None => Outcome::Unconfirmed,
-        },
+        // A reported failure counts even when a wrapper script exited with 0.
+        Some(0) if exited && summary.failed > 0 => Outcome::Failed,
+        // Cut output may hide the counts: it passes only on tests it shows passing, and a cut
+        // run is never complete, so it cannot verify or clear.
+        Some(0) if exited && cut && summary.passed > 0 => Outcome::Passed,
+        Some(0) if exited && (cut || !summary.recognised) => Outcome::Unconfirmed,
+        // Exit 0 with only skipped tests, or none, passed nothing.
+        Some(0) if exited && summary.passed == 0 => Outcome::NoTests,
+        Some(0) if exited => Outcome::Passed,
         Some(_) if exited => Outcome::Failed,
         _ => Outcome::Unfinished,
     };
     // Cut or unfinished output may not show every skip, and a skip mentioned outside the
     // summary leaves the count unknown.
-    let ignored = (summary.ran.is_some()
+    let ignored = (summary.recognised
         && !cut
         && outcome != Outcome::Unfinished
         && (summary.ignored > 0 || !summary.mentions_skip))
@@ -1089,7 +1433,7 @@ fn record(command: &Value, revision: usize, index: usize) -> Option<Run> {
         // build failed first, unless a binary started (`running N tests`) and then crashed.
         // Go marks packages that did not build. Other runners' output is not that predictable.
         no_results: match suite {
-            Suite::Cargo => summary.ran.is_none_or(|n| n == 0) && !summary.started,
+            Suite::Cargo => summary.passed + summary.failed == 0 && !summary.started,
             Suite::Go => summary.go_build_failed && !summary.go_tests_failed,
             _ => false,
         },
@@ -1125,13 +1469,60 @@ fn check_name(program: &str, args: &[String]) -> String {
     }
 }
 
-/// Output lines without ANSI colour codes.
-fn outputs(command: &Value) -> impl Iterator<Item = String> + '_ {
-    ["stdout", "stderr"]
+/// Output lines without ANSI colour codes, stdout first.
+///
+/// Cargo prints each test binary's `Running …` or `Doc-tests …` line on stderr and the binary's
+/// results on stdout, and the two are stored apart. When stderr has one such line for each
+/// `running N tests` in stdout, each is put back before its binary; otherwise they are left
+/// out, so no result is credited to the wrong binary.
+fn output_lines(command: &Value, suite: Suite) -> Vec<String> {
+    let stream = |key: &str| -> Vec<String> {
+        command[key]
+            .as_str()
+            .map(|text| text.lines().map(strip_ansi).collect())
+            .unwrap_or_default()
+    };
+    let (stdout, stderr) = (stream("stdout"), stream("stderr"));
+    if suite != Suite::Cargo {
+        return stdout.into_iter().chain(stderr).collect();
+    }
+    let starts = |lines: &[String]| {
+        lines
+            .iter()
+            .filter(|l| running_count(l.trim()).is_some())
+            .count()
+    };
+    let labels = |lines: &[String]| lines.iter().filter(|l| cargo_label(l.trim())).count();
+    if labels(&stderr) == 0 || labels(&stdout) > 0 || starts(&stdout) == 0 || starts(&stderr) > 0 {
+        return stdout.into_iter().chain(stderr).collect();
+    }
+    let (label_lines, rest): (Vec<String>, Vec<String>) = stderr
         .into_iter()
-        .filter_map(|key| command[key].as_str())
-        .flat_map(str::lines)
-        .map(strip_ansi)
+        .partition(|line| cargo_label(line.trim()));
+    let mut merged = Vec::new();
+    let mut next = label_lines.iter();
+    let aligned = label_lines.len() == starts(&stdout);
+    for line in stdout {
+        if aligned && running_count(line.trim()).is_some() {
+            merged.extend(next.next().cloned());
+        }
+        merged.push(line);
+    }
+    merged.extend(rest);
+    merged
+}
+
+/// Cargo's `Running <target> (<path>)` or `Doc-tests <crate>` line.
+fn cargo_label(trimmed: &str) -> bool {
+    trimmed.starts_with("Running ") && trimmed.ends_with(')') || trimmed.starts_with("Doc-tests ")
+}
+
+/// Cargo's `running N tests` line.
+fn running_count(trimmed: &str) -> Option<u64> {
+    trimmed
+        .strip_prefix("running ")
+        .and_then(|rest| rest.strip_suffix(" tests").or(rest.strip_suffix(" test")))
+        .and_then(|count| count.parse::<u64>().ok())
 }
 
 /// Removes colour and cursor codes (`ESC [ … letter`) so summaries match when coloured.
@@ -1171,13 +1562,20 @@ fn mentions_skip(line: &str) -> bool {
     })
 }
 
-/// What the runner's own summary lines say.
+/// What the runner's own summary lines say. Each runner's output is read in its own format only:
+/// a package script's output is read as a JavaScript runner's, never as cargo's or Go's.
 #[derive(Debug, Default)]
 struct Summary {
-    /// Tests that ran: Some(0) when the output shows that none did, None when it holds no
-    /// recognisable test results.
-    ran: Option<u64>,
-    /// Tests ignored or skipped inside the selection.
+    /// A complete summary in the runner's format was read.
+    recognised: bool,
+    /// A summary line was malformed or missing a count (`test result: unavailable`), so the
+    /// counts are unknown.
+    broken: bool,
+    /// Tests that passed, from reported pass counts only.
+    passed: u64,
+    /// Tests that failed (or errored, or were cancelled), from reported counts.
+    failed: u64,
+    /// Tests ignored or skipped inside the selection, from reported counts.
     ignored: u64,
     /// Tests left out of the selection.
     filtered: bool,
@@ -1191,6 +1589,19 @@ struct Summary {
     running: Option<u64>,
     /// A cargo test binary started (`running N tests`), so the build succeeded.
     started: bool,
+    /// node --test: `pass` and `fail` counts (TAP `# pass 3`, spec `ℹ pass 3`).
+    node_pass: Option<u64>,
+    node_fail: Option<u64>,
+    /// unittest: `Ran N tests`, then the closing `OK` or `FAILED (…)` line.
+    unittest_ran: Option<u64>,
+    unittest_closed: bool,
+    /// unittest's failures and errors, and its skips and expected failures.
+    unittest_bad: u64,
+    unittest_ignored: u64,
+    /// Go: a package line (`ok`, `FAIL`, `?`) was seen; `ok` packages; `--- PASS` lines.
+    go_packages: bool,
+    go_ok: u64,
+    go_pass_lines: u64,
     /// `go test -v` output: `=== RUN` lines, so passing and skipped tests are listed too.
     go_verbose: bool,
     /// A Go package did not build (`FAIL pkg [build failed]`).
@@ -1199,6 +1610,8 @@ struct Summary {
     go_tests_failed: bool,
     /// Go test names waiting for their package's `ok` or `FAIL` line, which comes after them.
     go_pending: Vec<(GoResult, String)>,
+    /// A line said that no tests ran (`no tests ran`, `collected 0 items`).
+    none_ran: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1209,168 +1622,240 @@ enum GoResult {
 }
 
 impl Summary {
-    fn of(command: &Value) -> Self {
+    fn of(command: &Value, suite: Suite) -> Self {
         let mut summary = Self {
             binaries_counted: true,
             ..Self::default()
         };
-        let mut go_packages = 0;
-        for line in outputs(command) {
+        for line in output_lines(command, suite) {
             let line = line.trim();
             summary.mentions_skip |= mentions_skip(line);
-            summary.name(line);
-            summary.go(line);
-            if summary.line(line) {
-                go_packages += 1;
+            match suite {
+                Suite::Cargo => {
+                    summary.name(line);
+                    summary.cargo(line);
+                }
+                Suite::Go => summary.go(line),
+                Suite::Unittest => summary.unittest(line),
+                Suite::Pytest => {
+                    summary.name(line);
+                    summary.none_ran(line);
+                    summary.counts(line);
+                }
+                Suite::Node | Suite::NodeScript | Suite::Package | Suite::Bun => {
+                    summary.none_ran(line);
+                    if suite != Suite::Bun && summary.node(line) {
+                        continue;
+                    }
+                    summary.counts(line);
+                }
             }
         }
-        if go_packages > 0 {
-            summary.add(0);
-        }
-        summary.binaries_counted &= summary.running.is_none() && !summary.binaries.is_empty();
+        summary.finish(suite);
         summary
     }
 
-    fn add(&mut self, n: u64) {
-        *self.ran.get_or_insert(0) += n;
+    /// Settles the runner's counts once every line is read.
+    fn finish(&mut self, suite: Suite) {
+        match suite {
+            // Set by each complete `test result` line.
+            Suite::Cargo => {}
+            Suite::Go => {
+                self.recognised = self.go_packages;
+                // Plain `go test` reports packages, not tests: an `ok` package is taken as one
+                // pass, and is never verified on its own (it may hold only skips).
+                self.passed = if self.go_verbose {
+                    self.go_pass_lines
+                } else {
+                    self.go_ok
+                };
+                if self.go_tests_failed || self.go_build_failed {
+                    self.failed = self.failed.max(1);
+                }
+            }
+            Suite::Unittest => {
+                if let Some(ran) = self.unittest_ran
+                    && self.unittest_closed
+                {
+                    self.recognised = true;
+                    self.failed += self.unittest_bad;
+                    self.ignored += self.unittest_ignored;
+                    self.passed = ran.saturating_sub(self.unittest_bad + self.unittest_ignored);
+                }
+            }
+            _ => match (self.node_pass, self.node_fail) {
+                (Some(pass), Some(fail)) => {
+                    self.recognised = true;
+                    self.passed += pass;
+                    self.failed += fail;
+                }
+                (None, None) => {}
+                _ => self.broken = true,
+            },
+        }
+        self.recognised = (self.recognised || self.none_ran) && !self.broken;
+        self.binaries_counted &= self.running.is_none() && !self.binaries.is_empty();
     }
 
-    /// Reads one summary line. True for a Go package without tests.
-    fn line(&mut self, trimmed: &str) -> bool {
-        let split = |line: &str| -> Vec<String> {
-            line.split(|c: char| !c.is_ascii_alphanumeric())
-                .filter(|word| !word.is_empty())
-                .map(str::to_ascii_lowercase)
-                .collect()
-        };
-        let number_before = |words: &[String], word: &str| {
-            words
-                .windows(2)
-                .find(|pair| pair[1] == word)
-                .and_then(|pair| pair[0].parse::<u64>().ok())
-        };
+    /// pytest, jest, mocha and the like: a line that says that no tests ran.
+    fn none_ran(&mut self, trimmed: &str) {
         let lower = trimmed.to_ascii_lowercase();
-        if lower.starts_with("no tests ran")
+        self.none_ran |= lower.starts_with("no tests ran")
             || lower.contains("= no tests ran")
             || lower.starts_with("no tests found")
             || lower.starts_with("no test files found")
-            || lower.starts_with("collected 0 items")
-        {
-            self.add(0);
-            return false;
-        }
-        // Cargo prints `Running <target> (<path>)` (not with -q), then `running N tests`, then
-        // one "test result" line per test binary, doc tests included.
-        if trimmed.starts_with("Running ") && trimmed.ends_with(')')
-            || trimmed.starts_with("Doc-tests ")
-        {
+            || lower.starts_with("collected 0 items");
+    }
+
+    /// Cargo prints `Running <target> (<path>)` (not with -q), then `running N tests`, then
+    /// one `test result` line per test binary, doc tests included. Every count must be there:
+    /// a line without one leaves the counts unknown.
+    fn cargo(&mut self, trimmed: &str) {
+        if cargo_label(trimmed) {
             // A binary that started but printed no result (it crashed) leaves the list unknown.
             self.binaries_counted &= self.running.is_none();
             self.label = Some(trimmed.to_owned());
-            return false;
+            return;
         }
-        if let Some(count) = trimmed
-            .strip_prefix("running ")
-            .and_then(|rest| rest.strip_suffix(" tests").or(rest.strip_suffix(" test")))
-            .and_then(|count| count.parse::<u64>().ok())
-        {
+        if let Some(count) = running_count(trimmed) {
             self.binaries_counted &= self.running.is_none();
             self.running = Some(count);
             self.started = true;
-            return false;
+            return;
         }
-        if let Some(rest) = trimmed.strip_prefix("test result:") {
-            let words = split(rest);
-            let ignored = number_before(&words, "ignored").unwrap_or(0);
-            self.add(
-                number_before(&words, "passed").unwrap_or(1)
-                    + number_before(&words, "failed").unwrap_or(1),
-            );
-            self.ignored += ignored;
-            self.filtered |= number_before(&words, "filtered").is_some_and(|n| n > 0);
-            let label = self.label.take();
-            match self.running.take() {
-                Some(total) => self.binaries.push(Binary {
-                    label,
-                    total,
-                    ignored,
-                    failed: words.first().is_some_and(|word| word == "failed"),
-                }),
-                None => self.binaries_counted = false,
-            }
-            return false;
+        let Some(rest) = trimmed.strip_prefix("test result:") else {
+            return;
+        };
+        let words = split_words(rest);
+        let state = words.first().map(String::as_str);
+        let (Some(passed), Some(failed), Some(ignored), Some("ok" | "failed")) = (
+            number_before(&words, "passed"),
+            number_before(&words, "failed"),
+            number_before(&words, "ignored"),
+            state,
+        ) else {
+            self.broken = true;
+            self.binaries_counted = false;
+            self.label = None;
+            self.running = None;
+            return;
+        };
+        self.recognised = true;
+        self.passed += passed;
+        self.failed += failed;
+        self.ignored += ignored;
+        self.filtered |= number_before(&words, "filtered").is_some_and(|n| n > 0);
+        let label = self.label.take();
+        match self.running.take() {
+            Some(total) => self.binaries.push(Binary {
+                label,
+                total,
+                ignored,
+                failed: state == Some("failed"),
+            }),
+            None => self.binaries_counted = false,
         }
-        // node --test: "# tests 4" (TAP) or "ℹ tests 4" (spec), and its skip and todo counts.
-        if let Some(node) = trimmed
+    }
+
+    /// node --test: "# pass 3" (TAP) or "ℹ pass 3" (spec), with fail, cancelled, skipped and
+    /// todo counts. "tests" counts skipped ones too, so only "pass" counts as passing. True when
+    /// the line was one of these.
+    fn node(&mut self, trimmed: &str) -> bool {
+        let Some(node) = trimmed
             .strip_prefix('#')
             .or_else(|| trimmed.strip_prefix('ℹ'))
-        {
-            let mut words = node.split_whitespace();
-            if let (Some(key), Some(Ok(count)), None) = (
-                words.next(),
-                words.next().map(str::parse::<u64>),
-                words.next(),
-            ) {
-                match key {
-                    "tests" => self.add(count),
-                    "skipped" | "todo" => self.ignored += count,
-                    _ => {}
-                }
-                return false;
-            }
-        }
-        // Go: "ok  \texample.com/a\t0.01s" per package that ran, "[no test files]" otherwise.
-        if lower.ends_with("[no test files]") || lower.ends_with("[no tests to run]") {
-            return true;
-        }
-        if (lower.starts_with("ok ") || lower.starts_with("ok\t")) && lower.contains('\t')
-            || lower.starts_with("--- pass")
-        {
-            self.add(1);
+        else {
             return false;
-        }
-        if lower.starts_with("--- skip") {
-            self.ignored += 1;
+        };
+        let mut words = node.split_whitespace();
+        let (Some(key), Some(Ok(count)), None) = (
+            words.next(),
+            words.next().map(str::parse::<u64>),
+            words.next(),
+        ) else {
             return false;
+        };
+        match key {
+            "pass" => *self.node_pass.get_or_insert(0) += count,
+            "fail" => *self.node_fail.get_or_insert(0) += count,
+            "cancelled" => self.failed += count,
+            "skipped" | "todo" => self.ignored += count,
+            _ => {}
         }
-        let words = split(trimmed);
-        // unittest and bun: "Ran 3 tests in 0.01s"; unittest then "OK (skipped=1)".
+        true
+    }
+
+    /// unittest: "Ran 3 tests in 0.01s", then "OK", "OK (skipped=1, expected failures=1)" or
+    /// "FAILED (failures=1, errors=1)". Skips, expected failures and unexpected successes are
+    /// ignored by design; failures and errors failed; the rest passed.
+    fn unittest(&mut self, trimmed: &str) {
+        let words = split_words(trimmed);
         if words.first().is_some_and(|word| word == "ran")
             && let Some(count) = words.get(1).and_then(|word| word.parse::<u64>().ok())
             && words.get(2).is_some_and(|word| word.starts_with("test"))
         {
-            self.add(count);
-            return false;
+            *self.unittest_ran.get_or_insert(0) += count;
+            self.unittest_closed = false;
+            return;
         }
-        // "OK (skipped=1, expected failures=1, unexpected successes=1)": tests marked
-        // `@expectedFailure` count as ignored by design, so they are shown and compared too.
-        if trimmed.starts_with("OK (") || trimmed.starts_with("FAILED (") {
-            for key in [
-                &["skipped"][..],
-                &["expected", "failures"],
-                &["unexpected", "successes"],
-            ] {
-                if let Some(count) = words
-                    .windows(key.len() + 1)
-                    .find(|run| run[..key.len()].iter().zip(key).all(|(a, b)| a == b))
-                    .and_then(|run| run[key.len()].parse::<u64>().ok())
-                {
-                    self.ignored += count;
+        if !(trimmed == "OK" || trimmed.starts_with("OK (") || trimmed.starts_with("FAILED ("))
+            || self.unittest_ran.is_none()
+        {
+            return;
+        }
+        self.unittest_closed = true;
+        let inside = trimmed
+            .split_once('(')
+            .and_then(|(_, rest)| rest.strip_suffix(')'))
+            .unwrap_or_default();
+        for pair in inside.split(',') {
+            let Some((key, value)) = pair.split_once('=') else {
+                continue;
+            };
+            let Ok(count) = value.trim().parse::<u64>() else {
+                self.broken = true;
+                continue;
+            };
+            match key.trim() {
+                "failures" | "errors" => self.unittest_bad += count,
+                "skipped" | "expected failures" | "unexpected successes" => {
+                    self.unittest_ignored += count;
                 }
+                _ => {}
             }
-            return false;
+        }
+    }
+
+    /// pytest, jest, vitest, mocha, bun, AVA and Jasmine count lines (`count_line`).
+    fn counts(&mut self, trimmed: &str) {
+        // jest `Test Suites: 1 failed, 1 passed, 2 total`, vitest `Test Files  1 failed | 1
+        // passed (2)` and `Errors  1 error`: a test file that failed to run is a failure even
+        // when every test that did run passed (and the script swallowed the exit code).
+        for prefix in ["Test Suites:", "Test Files ", "Errors "] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                if let Some(counts) = count_line(rest.trim_start()) {
+                    self.recognised = true;
+                    for (count, kind) in counts {
+                        if kind == Count::Failed {
+                            self.failed += count;
+                        }
+                    }
+                }
+                return;
+            }
         }
         if let Some(counts) = count_line(trimmed) {
+            self.recognised = true;
             for (count, kind) in counts {
                 match kind {
-                    Count::Ran => self.add(count),
+                    Count::Passed => self.passed += count,
+                    Count::Failed => self.failed += count,
                     Count::Ignored => self.ignored += count,
                     Count::Filtered => self.filtered |= count > 0,
                     Count::Other => {}
                 }
             }
         }
-        false
     }
 
     /// Go: `=== RUN TestX`, `--- PASS: TestX (0.00s)` (FAIL, SKIP), then the package line
@@ -1389,12 +1874,21 @@ impl Summary {
         ] {
             if let Some(rest) = line.strip_prefix(prefix) {
                 let name = rest.split(" (").next().unwrap_or(rest).trim();
-                if matches!(result, GoResult::Failed) {
-                    self.go_tests_failed = true;
+                match result {
+                    GoResult::Passed => self.go_pass_lines += 1,
+                    GoResult::Failed => self.go_tests_failed = true,
+                    GoResult::Skipped => self.ignored += 1,
                 }
                 self.go_pending.push((result, name.to_owned()));
                 return;
             }
+        }
+        let lower = line.to_ascii_lowercase();
+        // "?   \texample.com/a\t[no test files]", "ok  \texample.com/a\t0.01s [no tests to run]".
+        if lower.ends_with("[no test files]") || lower.ends_with("[no tests to run]") {
+            self.go_packages = true;
+            self.go_pending.clear();
+            return;
         }
         let mut words = line.split_whitespace();
         let (Some(head), Some(package)) = (words.next(), words.next()) else {
@@ -1403,12 +1897,13 @@ impl Summary {
         if !(head == "ok" || head == "FAIL") || !line.contains('\t') {
             return;
         }
-        if head == "FAIL" {
-            if line.ends_with("[build failed]") || line.ends_with("[setup failed]") {
-                self.go_build_failed = true;
-            } else {
-                self.go_tests_failed = true;
-            }
+        self.go_packages = true;
+        if head == "ok" {
+            self.go_ok += 1;
+        } else if line.ends_with("[build failed]") || line.ends_with("[setup failed]") {
+            self.go_build_failed = true;
+        } else {
+            self.go_tests_failed = true;
         }
         for (result, name) in std::mem::take(&mut self.go_pending) {
             let set = match result {
@@ -1471,9 +1966,26 @@ impl Summary {
     }
 }
 
+/// Lowercase words of letters and digits.
+fn split_words(line: &str) -> Vec<String> {
+    line.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+/// The number right before `word`.
+fn number_before(words: &[String], word: &str) -> Option<u64> {
+    words
+        .windows(2)
+        .find(|pair| pair[1] == word)
+        .and_then(|pair| pair[0].parse::<u64>().ok())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Count {
-    Ran,
+    Passed,
+    Failed,
     Ignored,
     Filtered,
     Other,
@@ -1502,7 +2014,7 @@ fn count_line(line: &str) -> Option<Vec<(u64, Count)>> {
         text = head;
     }
     let mut counts = Vec::new();
-    let (mut specs, mut pending_specs) = (None, 0);
+    let (mut specs, mut pending_specs, mut failed_specs) = (None, 0, 0);
     for piece in text.split([',', '|']) {
         let mut words = piece.split_whitespace();
         let count = words.next()?.parse::<u64>().ok()?;
@@ -1513,7 +2025,13 @@ fn count_line(line: &str) -> Option<Vec<(u64, Count)>> {
             .or_else(|| label.strip_prefix("test "))
             .unwrap_or(&label);
         let kind = match word {
-            "passed" | "passing" | "pass" | "failed" | "failing" | "fail" | "xpassed" => Count::Ran,
+            "passed" | "passing" | "pass" | "xpassed" => Count::Passed,
+            "failed" | "failing" | "fail" | "errors" | "error" => Count::Failed,
+            // Jasmine's failures are among its specs.
+            "failures" | "failure" => {
+                failed_specs += count;
+                Count::Failed
+            }
             // pytest's xfail marks a test the project expects to fail: ignored by design.
             "skipped" | "skip" | "pending" | "todo" | "ignored" | "xfailed" => Count::Ignored,
             "deselected" => Count::Filtered,
@@ -1525,15 +2043,19 @@ fn count_line(line: &str) -> Option<Vec<(u64, Count)>> {
                 pending_specs += count;
                 Count::Ignored
             }
-            "total" | "warnings" | "warning" | "errors" | "error" | "rerun" | "failures"
-            | "failure" | "known failures" | "known failure" => Count::Other,
+            "total" | "warnings" | "warning" | "rerun" | "known failures" | "known failure" => {
+                Count::Other
+            }
             _ => return None,
         };
         counts.push((count, kind));
     }
-    // Jasmine's spec count includes pending specs.
+    // Jasmine's spec count includes pending and failed specs.
     if let Some(specs) = specs {
-        counts.push((specs.saturating_sub(pending_specs), Count::Ran));
+        counts.push((
+            specs.saturating_sub(pending_specs + failed_specs),
+            Count::Passed,
+        ));
     }
     counts
         .iter()
@@ -1632,17 +2154,53 @@ fn script_may_change(command: &Value, script: &str, depth: usize) -> bool {
     let Some(scripts) = package_scripts(command).filter(|_| depth <= 2) else {
         return true;
     };
-    let body_may_change = |body: &Value| {
-        body.as_str().is_none_or(|body| {
-            read_only_script(body, &command["cwd"]).is_none_or(|body| may_change(&body, depth + 1))
-        })
-    };
     let hooks = [format!("pre{script}"), format!("post{script}")];
-    body_may_change(&scripts[script])
+    body_may_change(command, &scripts[script], depth)
         || hooks
             .iter()
             .filter_map(|hook| scripts.get(hook))
-            .any(body_may_change)
+            .any(|body| body_may_change(command, body, depth))
+}
+
+/// A script body that is not one known read-only command.
+fn body_may_change(command: &Value, body: &Value, depth: usize) -> bool {
+    body.as_str().is_none_or(|body| {
+        read_only_script(body, &command["cwd"]).is_none_or(|body| may_change(&body, depth + 1))
+    })
+}
+
+/// Whether the `pre` and `post` hooks of a package test script (`npm test` runs `pretest`, the
+/// tests, then `posttest`) may change files. The test script itself is judged as a test run.
+/// Without a package.json there are no hooks; one that cannot be read leaves both unknown.
+fn test_hooks_may_change(command: &Value) -> (bool, bool) {
+    if command["launched"] != true
+        || command_form(command).map(|(suite, _)| suite) != Some(Suite::Package)
+    {
+        return (false, false);
+    }
+    let args = words(command).unwrap_or_default();
+    let script = match args.as_slice() {
+        [run, script, ..] if run == "run" => script,
+        [script, ..] => script,
+        [] => return (false, false),
+    };
+    let Some(cwd) = command["cwd"].as_str() else {
+        return (true, true);
+    };
+    if std::fs::metadata(Path::new(cwd).join("package.json"))
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return (false, false);
+    }
+    let Some(scripts) = package_scripts(command) else {
+        return (true, true);
+    };
+    let hook = |name: String| {
+        scripts
+            .get(&name)
+            .is_some_and(|body| body_may_change(command, body, 0))
+    };
+    (hook(format!("pre{script}")), hook(format!("post{script}")))
 }
 
 /// The scripts in the package.json of the command's folder, when it can be read.

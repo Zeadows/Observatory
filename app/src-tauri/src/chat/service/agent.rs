@@ -425,7 +425,8 @@ mod tests {
                         "launched": true, "exitCode": 0, "stdout": "test result: ok.",
                         "truncated": true}
         }));
-        assert_eq!(test_status(&[cut], &projects), TestStatus::Partial);
+        // Cut output with no pass counts left in it shows no passing test at all.
+        assert_eq!(test_status(&[cut], &projects), TestStatus::NotVerified);
         // A path such as `./pytest` may be a script the model wrote: not a test run at all.
         let script = test_step("./pytest", &[], 0, &root.0, "1 passed");
         assert!(!attempted_test(std::slice::from_ref(&script)));

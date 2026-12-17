@@ -143,7 +143,7 @@ apart from one rule: `Run::binaries` (cargo `running N tests` … `test result` 
 `Running` line when printed; unknown when cut or a binary printed no result) lets a pass clear a
 cargo failure when every binary the failure ran ran again in the same order (same `Running` line
 when both print one) with the same test count and no more ignored (`same_binaries_ignoring_no_more`),
-so a quiet `cargo test -q` fix-and-rerun ends Verified. Cargo test names carry their `Running` line,
+so a quiet `cargo test -q` fix-and-rerun cleared the failure (Partial since F1–F2 below). Cargo test names carry their `Running` line,
 so a same-named test in another crate no longer counts as the failing one.
 False-Verified fixes (same branch): `same_check` compares `Coverage::same_tests`, which ignores
 cosmetic/environment options (`check_words`: cargo `-q`/`-v`/`--offline`/`--locked`/`--frozen`/
@@ -159,6 +159,29 @@ test with its package from the `ok`/`FAIL` line after it. Plain output sets `Run
 a failure cleared only by such passes (`cleared_unseen`) caps Verified at Partial with the
 `go test -v` note. A requested check with no `cwd` must pass in a changed project; turn.rs gives
 it the chat's single workspace folder when nothing changed, else any folder counts.
+
+**Final review F1–F2 (2026-12-17, branch `t3/fix-test-evidence-f1-f2`, not merged yet).**
+Fix-list row 4 of `docs/review/ASTRA_FINAL_REVIEW_2026-12-17.md`; this supersedes the notes just
+above where they differ. `Summary::of(command, suite)` reads each runner's own format only
+(cargo `test result` lines needing `passed`, `failed` and `ignored`; node `pass` and `fail`, not
+`tests`; unittest `Ran N` plus its closing `OK`/`FAILED (…)`; Go package lines, `--- PASS` counts
+under `-v`; `count_line` for pytest and package/bun/node scripts). `record` passes a run only on a
+positive pass count with no failure count; a failure count with exit 0 is Failed; cut output
+passes only on passes it shows, else Unconfirmed ("cut short" note); all-skipped is NoTests
+("skipped every test"). `Run::clears` returns `Clearance` (No, Yes, Unsure(`Doubt`)): a failing
+name the rerun lists as ignored always blocks; a filtered rerun clears only a failure filtered the
+same way, a build error, or one whose failing tests it names as passed; count bounds need the
+ignored names to match when both runs list them all; cargo clearance by counts without names, or
+binaries matched only by position, is `Doubt::CargoNames` (Partial). `same_binaries` matches by
+`Running` line when every binary has one. `output_lines` puts cargo's stderr `Running`/`Doc-tests`
+lines back before their stdout binaries when the counts match, else drops them. Plain `go test`
+never verifies on its own (`Doubt::GoSkips`). `covers_member` reads `[workspace] members/exclude`
+(`workspace_table`, comments and multi-line arrays; dotted keys, inline tables and other glob
+syntax are unproven). `Evidence::new` claims step ids only for recorded runs, keeps a removed
+folder's raw path, and bumps the revision for npm `pretest`/`posttest` hooks that may change files
+(`test_hooks_may_change`). `satisfied` takes the latest run of each check in order before keeping
+passes. JS: `settledTests` leaves unlaunched steps visible even when an older host listed them,
+and a judged later run of the same check replaces an earlier refused one.
 
 **Usage truth and data inventory (2026-12-17, branch `t3/usage-truth-data-inventory`, since merged).**
 Steps 7–8 of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md` (M1–M3):
