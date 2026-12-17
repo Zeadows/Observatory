@@ -1613,3 +1613,97 @@ fn a_summary_saved_on_this_pc_needs_a_choice_before_it_goes_to_another_computer(
         "{body}"
     );
 }
+
+/// F10 (final review 2026-12-17): "Get a reply on another computer" for an unanswered local
+/// question with a file asks about history, then about the file. Cancelling the file question
+/// puts the history choice back (the page sends `undo`), so an ordinary Send afterwards asks
+/// again and the file is not sent. Without the undo it would go through history.
+#[test]
+fn cancelling_the_files_question_puts_the_history_choice_back() {
+    let local = server(SECRET);
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let file = text_upload(&svc, "plan.txt", "FILE-SECRET-4411");
+    let (id, _) = send_files(&svc, None, "ORPHAN question", "qwen3:8b", &[file]);
+    svc.store
+        .update(&id, |c| {
+            c.messages_mut().pop(); // the reply was never saved
+            true
+        })
+        .unwrap();
+    let question = svc.store.get(&id).unwrap().unwrap().messages()[0]
+        .id()
+        .to_owned();
+    let (_, model) = use_remote(&svc, &remote);
+    let shown = address(&svc, &model);
+
+    // Without the undo, the choice saved for the first question stays: that is the problem.
+    let control = |undo: bool| {
+        let error = svc.regenerate(&id, &model, Box::new(|_| {})).unwrap_err();
+        assert_eq!(through(&error), question);
+        svc.choose_history(&id, &model, "include", &question)
+            .unwrap();
+        let error = svc.regenerate(&id, &model, Box::new(|_| {})).unwrap_err();
+        assert_eq!(files_for(&error), question, "then the files question");
+        // Cancel on the files question.
+        if undo {
+            let undone = svc
+                .choose_history_for(&id, &model, "undo", &question, shown.as_deref())
+                .unwrap();
+            assert_eq!(undone["undone"], true);
+        }
+    };
+    control(false);
+    assert!(
+        svc.store
+            .get(&id)
+            .unwrap()
+            .unwrap()
+            .get(switch::KEY)
+            .is_some(),
+        "Include is still saved"
+    );
+    svc.store
+        .update(&id, |c| {
+            c.remove(switch::KEY);
+            true
+        })
+        .unwrap();
+
+    control(true);
+    assert!(
+        svc.store
+            .get(&id)
+            .unwrap()
+            .unwrap()
+            .get(switch::KEY)
+            .is_none(),
+        "nothing is left saved"
+    );
+    let error = send(&svc, Some(&id), "Hello there", &model).unwrap_err();
+    assert_eq!(through(&error), question, "an ordinary Send asks again");
+    assert!(chats(&remote).is_empty(), "nothing was sent, file or text");
+
+    // Undo is once only, for the latest choice and the same connection.
+    svc.choose_history(&id, &model, "fresh", &question).unwrap();
+    svc.choose_history(&id, &model, "include", &question)
+        .unwrap();
+    assert!(
+        svc.choose_history_for(&id, &model, "undo", &question, Some("0000000000000000"))
+            .unwrap_err()
+            .contains("changed while you were choosing")
+    );
+    svc.choose_history_for(&id, &model, "undo", &question, shown.as_deref())
+        .unwrap();
+    let again = svc
+        .choose_history_for(&id, &model, "undo", &question, shown.as_deref())
+        .unwrap();
+    assert_eq!(again["undone"], false);
+    send(&svc, Some(&id), "Hello there", &model).unwrap();
+    let text = chats(&remote)[0]["messages"].to_string();
+    assert!(
+        !text.contains("ORPHAN") && !text.contains("FILE-SECRET"),
+        "Start fresh came back: {text}"
+    );
+}

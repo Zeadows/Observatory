@@ -225,6 +225,11 @@ fn saved(chat: &Chat, destination: &Destination) -> Option<(Choice, String, Vec<
     Some((choice, through, summaries))
 }
 
+/// F10: the `choice` that puts back the previous one.
+const UNDO: &str = "undo";
+/// The choice key holding the choice it replaced.
+const PREVIOUS: &str = "previous";
+
 /// The choice key listing the summaries a choice was made with.
 const SUMMARIES_CHOSEN: &str = "summaries";
 
@@ -603,6 +608,9 @@ impl ChatService {
         if !is_valid_message_id(through) {
             return Err("Invalid message id".to_owned());
         }
+        if choice == UNDO {
+            return self.undo_history_choice(chat_id, model, through, address);
+        }
         let choice = Choice::parse(choice)?;
         let settings = self.settings.get().map_err(store_error)?;
         let destination =
@@ -642,12 +650,18 @@ impl ChatService {
                     .filter(|a| at.is_some_and(|at| a.last <= at))
                     .map(|a| a.summary.id.as_str())
                     .collect();
+                // F10: the choice it replaces, so a request you then cancel can put it back.
+                let mut previous = all.get(origin.as_str()).cloned().unwrap_or(Value::Null);
+                if let Some(entry) = previous.as_object_mut() {
+                    entry.remove(PREVIOUS);
+                }
                 all[origin.as_str()] = json!({
                     "choice": choice.id(),
                     "through": through,
                     "address": destination.address_id,
                     "at": now_iso(),
                     SUMMARIES_CHOSEN: summaries,
+                    PREVIOUS: previous,
                 });
                 chat.set(KEY, JsonValue::from(all));
                 true
@@ -658,5 +672,70 @@ impl ChatService {
             return Err(problem);
         }
         Ok(json!({ "choice": choice.id(), "origin": origin }))
+    }
+
+    /// F10: puts back the choice that the one for `through` replaced (none, if there was none),
+    /// when the request it was made for was cancelled before anything was sent. Only the latest
+    /// choice can be undone, once, and only for the same connection.
+    fn undo_history_choice(
+        &self,
+        chat_id: &str,
+        model: &str,
+        through: &str,
+        address: Option<&str>,
+    ) -> Result<Value, String> {
+        let settings = self.settings.get().map_err(store_error)?;
+        let destination =
+            remote_ollama::Destination::from_id(&self.settings, &settings, &self.client, model)?;
+        if !destination.remote {
+            return Err("This model runs on this PC, so there is nothing to choose.".into());
+        }
+        same_connection(&destination, address)?;
+        let origin = destination.origin.clone();
+        let mut undone = false;
+        let mut problem = None;
+        self.store
+            .update(chat_id, |chat| {
+                if let Some(reason) = chat.read_only_reason() {
+                    problem = Some(reason);
+                    return false;
+                }
+                let Some(mut all) = chat
+                    .get(KEY)
+                    .map(JsonValue::to_serde_json)
+                    .filter(Value::is_object)
+                else {
+                    return false;
+                };
+                let Some(entry) = all.get(origin.as_str()).and_then(Value::as_object) else {
+                    return false;
+                };
+                if entry.get("through").and_then(Value::as_str) != Some(through)
+                    || entry.get("address").and_then(Value::as_str) != address
+                    || !entry.contains_key(PREVIOUS)
+                {
+                    return false;
+                }
+                let previous = entry[PREVIOUS].clone();
+                let map = all.as_object_mut().expect("checked above");
+                if previous.is_object() {
+                    map.insert(origin.clone(), previous);
+                } else {
+                    map.remove(origin.as_str());
+                }
+                if map.is_empty() {
+                    chat.remove(KEY);
+                } else {
+                    chat.set(KEY, JsonValue::from(all));
+                }
+                undone = true;
+                true
+            })
+            .map_err(store_error)?
+            .ok_or_else(|| NOT_FOUND.to_owned())?;
+        if let Some(problem) = problem {
+            return Err(problem);
+        }
+        Ok(json!({ "choice": UNDO, "origin": origin, "undone": undone }))
     }
 }

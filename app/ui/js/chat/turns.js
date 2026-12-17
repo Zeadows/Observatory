@@ -10,7 +10,7 @@ import { errorText, historyChoiceAsk, resendFilesAsk, selectedModelBlocker } fro
 import { newTurn, applyEvent, isLive, measuredFirstToken, liveMessage, unsavedMessage } from './stream.js';
 import { attachmentIds } from './attachfmt.js';
 import { toast, filesDialog } from './dialog.js';
-import { chooseHistory } from './historychoice.js';
+import { chooseHistory, undoHistory } from './historychoice.js';
 import { announce } from '../announce.js';
 import { createTurnAnnouncements } from '../announcefmt.js';
 import { versionOf, versionName } from './versionfmt.js';
@@ -221,6 +221,8 @@ export function startTurns(ctx) {
     let asked = false;
     let askedFiles = false;
     let resend = {};
+    // F10: a history choice saved for this request, put back if it then sends nothing.
+    let chosen = null;
     for (;;) {
       try {
         await call((ev) => onEvent(ctl, ev), resend);
@@ -233,7 +235,10 @@ export function startTurns(ctx) {
         if (ask && !asked && open && history?.chatId) {
           asked = true;
           const result = await chooseHistory(api, history, ask);
-          if (result === 'saved') continue;
+          if (result === 'saved') {
+            chosen = ask;
+            continue;
+          }
           // Saving failed: that one message replaces "Nothing was sent".
           if (result) shown = result;
         } else if (files && !askedFiles && open && history?.files) {
@@ -244,17 +249,18 @@ export function startTurns(ctx) {
             continue;
           }
         }
-        refused(view, ctl, shown, undo);
+        const kept = chosen && !ctl.turn.chatId ? await undoHistory(api, history, chosen) : '';
+        refused(view, ctl, shown, undo, kept);
         return;
       }
     }
   }
 
-  function refused(view, ctl, err, undo) {
+  function refused(view, ctl, err, undo, kept = '') {
     if (ctl.ended) return;
     // Cancel on the history or files question: nothing was saved or sent, and the words come back.
     const ask = historyChoiceAsk(err) ?? resendFilesAsk(err);
-    const text = ask ? `Nothing was sent to ${ask.host}.` : errorText(err);
+    const text = [ask ? `Nothing was sent to ${ask.host}.` : errorText(err), kept].filter(Boolean).join(' ');
     if (ctl.turn.chatId) {
       // Refused after it started (should not happen): keep what was written.
       ctl.turn.error = text;
@@ -304,12 +310,19 @@ export function startTurns(ctx) {
     // approval is not sent.
     // The undo puts back both the profile and the mode as they were.
     const before = ctx.devBar.snapshot();
-    const restore = () => ctx.devBar.restore(before, chatId).catch((err) => {
-      toast(`The permission mode could not be put back: ${errorText(err)}`, { kind: 'error' });
-    });
+    // F10: a history choice saved by the check goes back with the mode.
+    let chosen = null;
+    const restore = () => {
+      if (chosen) undoHistory(api, { chatId, model }, chosen);
+      return ctx.devBar.restore(before, chatId).catch((err) => {
+        toast(`The permission mode could not be put back: ${errorText(err)}`, { kind: 'error' });
+      });
+    };
     let changed = false;
     try {
-      if (!(await planReaches(chatId, model, msg.id))) return;
+      const reach = await planReaches(chatId, model, msg.id);
+      if (!reach) return;
+      chosen = reach.chosen;
       try {
         await ctx.devBar.setMode(mode, chatId);
       } catch (err) {
@@ -324,6 +337,7 @@ export function startTurns(ctx) {
       changed = false; // a refusal from here on puts the mode back (onRefused)
     } catch (err) {
       toast(errorText(err), { kind: 'error' });
+      if (!changed && chosen) undoHistory(api, { chatId, model }, chosen);
     } finally {
       if (changed) restore();
       approvals.delete(view);
@@ -339,20 +353,25 @@ export function startTurns(ctx) {
    */
   async function planReaches(chatId, model, planId) {
     let asked = false;
+    let chosen = null;
     for (;;) {
       try {
         await api.send({ chatId, content: APPROVE_TEXT, model, approvesPlan: planId, checkOnly: true }, () => {});
-        return true;
+        return { chosen };
       } catch (err) {
         const ask = historyChoiceAsk(err);
         if (ask && !asked) {
           asked = true;
           const result = await chooseHistory(api, { chatId, model }, ask);
-          if (result === 'saved') continue;
+          if (result === 'saved') {
+            chosen = ask;
+            continue;
+          }
           toast(result ?? `Nothing was sent to ${ask.host}. The permission mode was not changed.`, { timeout: 7000 });
           return false;
         }
-        toast(errorText(err), { kind: 'error', timeout: 9000 });
+        const kept = chosen ? await undoHistory(api, { chatId, model }, chosen) : '';
+        toast([errorText(err), kept].filter(Boolean).join(' '), { kind: 'error', timeout: 9000 });
         return false;
       }
     }

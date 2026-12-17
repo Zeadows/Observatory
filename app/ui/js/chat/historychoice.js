@@ -21,3 +21,17 @@ export async function chooseHistory(api, { chatId, model }, ask) {
     return `Your choice was not saved, so nothing was sent. ${errorText(err)}`;
   }
 }
+
+/**
+ * F10: puts back the choice that `chooseHistory` replaced for `ask`, when the request it was
+ * for then ended before anything was sent (for example Cancel on the files question). Resolves
+ * the words to add to "Nothing was sent": what is kept now.
+ */
+export async function undoHistory(api, { chatId, model }, ask) {
+  try {
+    await api.historyChoice(chatId, model, 'undo', ask.through, ask.address ?? null);
+    return 'Your history choice was not kept.';
+  } catch (err) {
+    return `Your history choice is still saved: ${errorText(err)}`;
+  }
+}
