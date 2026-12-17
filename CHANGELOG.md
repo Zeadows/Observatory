@@ -69,6 +69,43 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   won't clean it up, and says why. Each delete re-checks the folders right before it happens.
 - The Undo cleanup dialog no longer names other folders for records it is keeping because
   they are still being written.
+- Coding's test status now needs real evidence. A test command that exits successfully but
+  shows no test results says so ("succeeded, but its output did not show any test results")
+  instead of Verified. A failing test in any folder stays reported until a full rerun of the
+  same check in that folder passes; a rerun that skipped tests or was cut short, a default run
+  after a failing named test file, and Node discovery after `node run-tests.mjs` no longer
+  clear it. Every test command you ask for needs its own pass. `npm run lint` and similar
+  scripts count as possibly changing files unless the script in package.json is a known
+  read-only command. A reply no longer shows a warning next to "Verified": it has one final
+  label, and older saved replies match passes by runner and folder.
+- Follow-up to the test status fix. A rerun that names a few files (`pytest tests/test_a.py`)
+  no longer clears a failure of the whole suite (`pytest`); only the same or a wider run does.
+  A narrowed rerun of the same check (`cargo test parser`, `pytest -k one`) now clears its own
+  failure, and a rerun with ignored tests clears one when the failing tests cannot be among
+  them. A test command you ask for counts as done when that same command, or a wider one,
+  passes. `npm run lint` counts as possibly changing files when its `prelint` or `postlint`
+  hook might. Test counts are read only from the runner's summary lines (now also Jasmine and
+  AVA, and with colour codes), so a log line like "2 passed validation" no longer counts.
+  Older saved replies compare folders the way Windows does and accept `cargo test --workspace`
+  above a member folder.
+- Tests a project skips on purpose no longer stop a reply from reading Verified. A full test run
+  whose only gap is ignored or skipped tests (`#[ignore]`, pytest skip and xfail, Node and Jest
+  skip and todo, Go SKIP) now ends "Verified (1 ignored)", so this project's own `cargo test`
+  can verify. It is "Partially verified" instead when more tests were skipped than in an earlier
+  full run ("2 more tests were skipped than before"). Failures still need a rerun in which the
+  failing tests could not have been skipped, and filtered or cut-short runs still do not count.
+  A quiet `cargo test -q` that failed and then passed on a rerun now clears the failure when each
+  test binary that ran before ran again with the same tests and no more ignored.
+- Closed ways a test that was turned off could still read Verified. Plain `go test ./...` does
+  not list skipped tests, so after a failure it now ends "Partially verified: go test doesn't
+  list skipped tests; run go test -v ./... to confirm"; `go test -v ./...` counts as a full run
+  and lists each test. A cargo test binary that crashed after it started is no longer taken for
+  a build error. unittest's expected failures and unexpected successes count as ignored. Reruns
+  that only add `-q`, `--offline`, `--locked`, `--color`, reporters and similar options are the
+  same check, so they cannot reset the "more skipped than before" count, and one clean variant
+  no longer hides a run that skipped more. Only a pass on the same files as the failure counts
+  as its skip baseline. A test command you ask for now has to pass in the changed project, or in
+  the chat's folder.
 - Monitor: Fit now zooms in on steady lines too, so memory and VRAM show their small changes
   instead of looking the same. The status reads "Live" while readings arrive (the exact age is
   in its tooltip) instead of flicking between 0 and 1 s; it still says when readings go stale.

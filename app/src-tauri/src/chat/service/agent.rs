@@ -112,9 +112,10 @@ fn flat_pytest(folders: &[String]) -> bool {
     })
 }
 
-/// An explicit command in the current user's message, using a supported test runner.
-/// Keep it as an executable and separate arguments. The normal command checks still apply.
-pub(super) fn requested_test(text: &str) -> Option<Value> {
+/// Every explicit command in the current user's message that uses a supported test runner, in
+/// order and without repeats. Each is kept as an executable and separate arguments. The normal
+/// command checks still apply. The final status needs a pass of each.
+pub(super) fn requested_tests(text: &str) -> Vec<Value> {
     let quoted = text.split('`').skip(1).step_by(2).flat_map(str::lines);
     let lines = text.lines().map(|line| {
         let line = line.trim().trim_start_matches("$ ");
@@ -130,7 +131,7 @@ pub(super) fn requested_test(text: &str) -> Option<Value> {
     quoted
         .map(|line| (line, true))
         .chain(lines.map(|line| (line, false)))
-        .find_map(|(line, quoted)| {
+        .filter_map(|(line, quoted)| {
             if line.contains(['&', '|', ';', '<', '>', '`', '$', '"', '\'', '#']) {
                 return None;
             }
@@ -140,6 +141,12 @@ pub(super) fn requested_test(text: &str) -> Option<Value> {
             let (_, full) = test_form(program, &args)?;
             (quoted || full).then(|| json!({"program": program, "args": args}))
         })
+        .fold(Vec::new(), |mut found, command| {
+            if !found.contains(&command) {
+                found.push(command);
+            }
+            found
+        })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,7 +154,10 @@ pub(super) enum Suite {
     Cargo,
     Pytest,
     Unittest,
+    /// `node --test`: Node's own discovery.
     Node,
+    /// `node run-tests.mjs`: a project's own script, which may test more or less than discovery.
+    NodeScript,
     /// `npm`, `pnpm` or `yarn` running the package's test script.
     Package,
     /// Bun's own test runner: a pass of it says nothing about the npm test script.
@@ -213,12 +223,17 @@ fn test_form(program: &str, args: &[&str]) -> Option<(Suite, bool)> {
             Suite::Unittest,
             matches!(rest, [] | ["discover"] | ["discover", "-s", "tests"]),
         ),
-        ("node", ["--test" | "run-tests.mjs", rest @ ..]) => (Suite::Node, rest.is_empty()),
+        ("node", ["--test", rest @ ..]) => (Suite::Node, rest.is_empty()),
+        ("node", ["run-tests.mjs", rest @ ..]) => (Suite::NodeScript, rest.is_empty()),
         ("npm" | "pnpm" | "yarn", ["test", rest @ ..] | ["run", "test", rest @ ..]) => {
             (Suite::Package, rest.is_empty())
         }
         ("bun", ["test", rest @ ..] | ["run", "test", rest @ ..]) => (Suite::Bun, rest.is_empty()),
-        ("go", ["test", rest @ ..]) => (Suite::Go, matches!(rest, ["./..."])),
+        // `-v` only lists each test, so its SKIP lines show what plain output hides.
+        ("go", ["test", rest @ ..]) => (
+            Suite::Go,
+            matches!(rest, ["./..."] | ["-v", "./..."] | ["./...", "-v"]),
+        ),
         _ => return None,
     })
 }
@@ -280,7 +295,7 @@ pub(super) fn test_status(
     steps: &[JsonValue],
     projects: &std::collections::BTreeSet<String>,
 ) -> TestStatus {
-    Evidence::new(steps).verdict(projects, None).status
+    Evidence::new(steps).verdict(projects, &[]).status
 }
 
 pub(super) fn attempted_test(steps: &[JsonValue]) -> bool {
@@ -360,7 +375,7 @@ mod tests {
             ),
             ("Run node run-tests.mjs.", "node", &["run-tests.mjs"]),
         ] {
-            let requested = requested_test(prompt).unwrap();
+            let requested = requested_tests(prompt).remove(0);
             assert_eq!(
                 test_command(cwd, Some(&requested)),
                 Some(json!({
@@ -368,8 +383,8 @@ mod tests {
                 }))
             );
         }
-        assert!(requested_test("Run `cargo build --offline`.").is_none());
-        assert!(requested_test("Run `cargo test && npm install`.").is_none());
+        assert!(requested_tests("Run `cargo build --offline`.").is_empty());
+        assert!(requested_tests("Run `cargo test && npm install`.").is_empty());
     }
 
     #[test]
@@ -423,7 +438,7 @@ mod tests {
         let other = TempDir::in_workspace();
         let requested = json!({"program": "python", "args": ["-m", "pytest"], "cwd": root.0});
         let step = |program: &str, args: &[&str], exit_code, cwd: &Path| {
-            test_step(program, args, exit_code, cwd, "")
+            test_step(program, args, exit_code, cwd, "3 passed in 0.01s")
         };
         for (program, args) in [
             ("pytest", &["test_unit.py"][..]),

@@ -65,6 +65,55 @@ bench unit tests (`python -I -m unittest discover -s bench -t bench -p "test_*.p
 no models); `scripts/check.ps1` does not run them yet. Released notes in `docs/releases/` were left
 as they were: each describes its own version.
 
+**Test evidence (2026-12-17, branch `t3/prevent-false-verification`, not merged).** H3 points
+1–5 and fix-list row 4 of `docs/review/ASTRA_REREVIEW_2026-12-17.md`. `chat/service/evidence.rs`:
+exit 0 needs a recognised count (`tests_ran`; otherwise `Unconfirmed`, NotVerified with its own
+line); failures are open across all folders (named "… in <folder>" outside the changed
+projects; saved evidence carries `allFolders: true`); clearing needs a complete, unskipped,
+uncut pass whose coverage includes the failure (named files must be rerun); `node run-tests.mjs`
+is its own suite (`Suite::NodeScript`); `verdict` takes every requested command
+(`agent::requested_tests`) and needs a complete pass of each in a changed project (any folder
+with none). Package scripts are read-only only when their package.json body is a single
+read-only command. The host still schedules only the first requested command; `turn.rs`
+change is two lines. JS: `verifyfmt.js` `finalStatus` gives the one label `view.js` shows, and
+older evidence (no `allFolders`) matches by runner and folder.
+Follow-up after review (same branch): `Coverage::names_more_files` needs the failed run to name
+files itself (`names_files`); `Run` keeps `cut`, `filtered` and `ignored` (summary count, None
+when unknown) apart, and `skips_allowed` decides when a pass with ignored tests clears a failure
+(count no higher than the failure's or an earlier same-check run's, a cargo build error, or test
+names from `Summary::name`). `satisfied` accepts the requested check or a wider one in any
+folder after the last change (in the request's `cwd` when it has one); a pass with skips meets
+it only partly. npm `pre`/`post` hooks are read with the script. `count_line` reads only whole
+summary lines, after `strip_ansi`. JS: `folderKey` and `wholeWorkspace` in `verifyfmt.js` (no
+Cargo.toml check there, unlike Rust).
+Ignored by design (same branch): `Evidence::complete` accepts a full, uncut, unfiltered pass
+whose skips the summary counted (`ignored: Some(n)`: cargo `#[ignore]`, pytest skipped and
+xfailed, node skip/todo, jest/vitest skipped/todo, mocha pending, Go `--- SKIP`); it verifies
+unless `more_skipped` finds an earlier passing full run of the same check (any revision, failed
+runs are no baseline) with fewer, which gives Partial "N more tests were skipped than before".
+`Verdict::ignored` is saved as `testEvidence.ignored` (Verified only); `finalStatus` shows
+"Verified (N ignored)". A requested check is met the same way. Clearing a failure is unchanged
+apart from one rule: `Run::binaries` (cargo `running N tests` … `test result` per binary, with its
+`Running` line when printed; unknown when cut or a binary printed no result) lets a pass clear a
+cargo failure when every binary the failure ran ran again in the same order (same `Running` line
+when both print one) with the same test count and no more ignored (`same_binaries_ignoring_no_more`),
+so a quiet `cargo test -q` fix-and-rerun ends Verified. Cargo test names carry their `Running` line,
+so a same-named test in another crate no longer counts as the failing one.
+False-Verified fixes (same branch): `same_check` compares `Coverage::same_tests`, which ignores
+cosmetic/environment options (`check_words`: cargo `-q`/`-v`/`--offline`/`--locked`/`--frozen`/
+`--color`/`--no-fail-fast`/`--nocapture`, pytest `-q`/`-v`/`-s`/`-r…`/`--tb`, node and package
+reporters, Go `-v`; `--all` reads as `--workspace`). `root_verdict` verifies only when no full
+pass since the last change skipped more than its baseline; `satisfied` judges the latest pass of
+each check. `skips_allowed` takes as baseline only passing, uncut, unfiltered runs of the same
+check in the failure's revision before it. Cargo `no_results` needs no `running N tests` line
+(`Summary::started`); Go `no_results` means only `[build failed]`/`[setup failed]` packages.
+unittest `expected failures` and `unexpected successes` count as ignored. Go: `go test -v ./...`
+is full (`agent::test_form`); `Summary::go` reads `=== RUN` and `--- PASS/FAIL/SKIP`, naming each
+test with its package from the `ok`/`FAIL` line after it. Plain output sets `Run::skips_hidden`;
+a failure cleared only by such passes (`cleared_unseen`) caps Verified at Partial with the
+`go test -v` note. A requested check with no `cwd` must pass in a changed project; turn.rs gives
+it the chat's single workspace folder when nothing changed, else any folder counts.
+
 **Usage truth and data inventory (2026-12-17, branch `t3/usage-truth-data-inventory`, not merged).**
 Steps 7–8 of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md` (M1–M3):
 - M1: each saved reply gets `usage` (`chat/service/round_usage.rs`): requests, prompt/output

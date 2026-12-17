@@ -10,7 +10,7 @@ import { newTurn, applyEvent, liveMessage, liveStatusText } from '../js/chat/str
 import { askKind, askTitle, askWhere, askNotes, pausedText } from '../js/chat/askfmt.js';
 import { askState } from '../js/chat/askstate.js';
 import { askAnnouncement } from '../js/announcefmt.js';
-import { answerWithSeparateCheckLine, unverifiedText, pendingCheckText, isCheckCommand } from '../js/chat/verifyfmt.js';
+import { answerWithSeparateCheckLine, unverifiedText, pendingCheckText, isCheckCommand, finalStatus } from '../js/chat/verifyfmt.js';
 import { agentStopText } from '../js/chat/sentfmt.js';
 
 test('a full context has its own stop text', () => {
@@ -102,6 +102,87 @@ test('older replies: python and bun test forms match the host’s runners', () =
   assert.equal(older([testStep('a', 'npm', ['test'], 1), testStep('b', 'bun', ['test'], 0)]), 'Not verified: npm test failed');
   assert.equal(older([testStep('a', 'bun', ['test'], 1), testStep('b', 'npm', ['test'], 0)]), 'Not verified: bun test failed');
   assert.equal(older([testStep('a', 'bun', ['test'], 1), testStep('b', 'bun', ['test'], 0)]), '');
+});
+
+// H3 re-review: failures elsewhere stay visible, older replies match by runner and folder, and a
+// reply has one final status.
+const inFolder = (id, program, args, exitCode, cwd) => ({ id, command: { program, args, cwd, launched: true, exitCode } });
+
+test('older evidence: a failure in another folder stays visible', () => {
+  // Edit A, cargo fails in B, cargo passes in A: evidence saved before it covered every folder.
+  const lookups = [inFolder('x', 'cargo', ['test'], 101, 'C:/b'), inFolder('y', 'cargo', ['test'], 0, 'C:/a')];
+  const older = { ids: ['x', 'y'], open: [] };
+  assert.equal(unverifiedText({ agent: { testStatus: 'verified', testEvidence: older }, lookups }), 'Not verified: cargo test failed');
+  // A later pass in that same folder still settles it.
+  const fixed = [...lookups, inFolder('z', 'cargo', ['test', '--quiet'], 0, 'C:/b/')];
+  assert.equal(unverifiedText({ agent: { testStatus: 'verified', testEvidence: { ids: ['x', 'y', 'z'], open: [] } }, lookups: fixed }), '');
+  // Newer evidence lists every open failure itself, so its steps are left to it.
+  const newer = { ids: ['x', 'y'], open: [{ check: 'cargo test in b', state: 'failed' }], allFolders: true };
+  assert.equal(unverifiedText({ agent: { testStatus: 'testsFailed', testEvidence: newer }, lookups }), 'Not verified: cargo test in b failed');
+  assert.equal(unverifiedText({ agent: { testStatus: 'verified', testEvidence: { ...newer, open: [] } }, lookups }), '');
+});
+
+test('older replies: a pass in another folder or of the project script does not settle a failure', () => {
+  const older = (lookups) => unverifiedText({ agent: { testStatus: 'verified' }, lookups });
+  assert.equal(older([inFolder('a', 'cargo', ['test'], 101, 'C:/a'), inFolder('b', 'cargo', ['test'], 0, 'C:/b')]),
+    'Not verified: cargo test failed');
+  assert.equal(older([inFolder('a', 'cargo', ['test'], 101, 'C:/a'), inFolder('b', 'cargo', ['test'], 0, 'C:/a')]), '');
+  assert.equal(older([inFolder('a', 'node', ['run-tests.mjs'], 1, 'C:/a'), inFolder('b', 'node', ['--test'], 0, 'C:/a')]),
+    'Not verified: node run-tests.mjs failed');
+  assert.equal(older([inFolder('a', 'node', ['--test'], 1, 'C:/a'), inFolder('b', 'node', ['run-tests.mjs'], 0, 'C:/a')]),
+    'Not verified: node --test failed');
+  assert.equal(older([inFolder('a', 'node', ['run-tests.mjs'], 1, 'C:/a'), inFolder('b', 'node', ['run-tests.mjs'], 0, 'C:/a')]), '');
+});
+
+test('older replies: folders compare as the host compares them', () => {
+  const older = (lookups) => unverifiedText({ agent: { testStatus: 'verified' }, lookups });
+  // Windows paths without case, either separator, with or without a trailing slash.
+  assert.equal(older([inFolder('a', 'cargo', ['test'], 101, 'C:\\Work\\App'), inFolder('b', 'cargo', ['test'], 0, 'c:/work/app/')]), '');
+  // Linux paths keep their case.
+  assert.equal(older([inFolder('a', 'cargo', ['test'], 101, '/work/App'), inFolder('b', 'cargo', ['test'], 0, '/work/app')]),
+    'Not verified: cargo test failed');
+  // `cargo test --workspace` above a member covers it; a plain or filtered run there does not.
+  const member = inFolder('a', 'cargo', ['test'], 101, 'C:\\work\\crates\\api');
+  assert.equal(older([member, inFolder('b', 'cargo', ['test', '--workspace'], 0, 'C:/Work')]), '');
+  assert.equal(older([member, inFolder('b', 'cargo', ['test'], 0, 'C:/work')]), 'Not verified: cargo test failed');
+  assert.equal(older([member, inFolder('b', 'cargo', ['test', '--workspace', 'parser'], 0, 'C:/work')]), 'Not verified: cargo test failed');
+  assert.equal(older([member, inFolder('b', 'cargo', ['test', '--workspace'], 0, 'C:/work/crates/ap')]), 'Not verified: cargo test failed');
+  // Another runner's workspace-wide pass is not cargo's.
+  assert.equal(older([inFolder('a', 'pytest', [], 1, 'C:/work/py'), inFolder('b', 'cargo', ['test', '--workspace'], 0, 'C:/work')]),
+    'Not verified: pytest failed');
+});
+
+test('a reply with a warning never also reads Verified', () => {
+  const clippy = [inFolder('c', 'cargo', ['clippy'], 1, 'C:/a')];
+  const evidence = { ids: [], open: [], allFolders: true };
+  for (const stop of ['verified', 'partial']) {
+    const msg = { agent: { stop, testStatus: stop, testEvidence: evidence }, lookups: clippy };
+    assert.deepEqual(finalStatus(msg, agentStopText(stop)), { warning: 'Not verified: cargo clippy failed', label: 'Not verified' });
+  }
+  // The host's own line and its label agree already.
+  const statusLine = 'Partially verified: the tests that ran passed, but the full suite did not run.';
+  assert.deepEqual(finalStatus({ agent: { stop: 'partial', statusLine } }, 'Partially verified'),
+    { warning: statusLine, label: 'Partially verified' });
+  const quiet = 'Not verified: npm test succeeded, but its output did not show any test results.';
+  assert.deepEqual(finalStatus({ agent: { stop: 'notVerified', statusLine: quiet } }, 'Not verified'),
+    { warning: quiet, label: 'Not verified' });
+  assert.deepEqual(finalStatus({ agent: { stop: 'verified', testEvidence: evidence }, lookups: [] }, 'Verified'),
+    { warning: '', label: 'Verified' });
+  // Tests ignored by design are counted in the label, never with a warning.
+  const ignored = { ...evidence, ignored: 1 };
+  assert.deepEqual(finalStatus({ agent: { stop: 'verified', testEvidence: ignored }, lookups: [] }, 'Verified'),
+    { warning: '', label: 'Verified (1 ignored)' });
+  assert.deepEqual(finalStatus({ agent: { stop: 'verified', testEvidence: ignored }, lookups: clippy }, 'Verified'),
+    { warning: 'Not verified: cargo clippy failed', label: 'Not verified' });
+  const skipped = 'Partially verified: the tests passed, but 2 more tests were skipped than before.';
+  assert.deepEqual(finalStatus({ agent: { stop: 'partial', statusLine: skipped, testEvidence: ignored } }, 'Partially verified'),
+    { warning: skipped, label: 'Partially verified' });
+  assert.deepEqual(finalStatus({ agent: { stop: 'completed' }, lookups: clippy }, 'Run complete'),
+    { warning: 'Not verified: cargo clippy failed', label: 'Run ended' });
+  assert.deepEqual(finalStatus({ agent: { stop: 'outOfSteps' }, lookups: clippy }, 'Out of steps'),
+    { warning: 'Not verified: cargo clippy failed', label: 'Out of steps' });
+  // The view uses this one status, not a second guess.
+  assert.match(read('js/chat/view.js'), /finalStatus\(msg, end\)/);
 });
 
 test('text and steps alternate in the order they happened, grouped where no text came between', () => {
