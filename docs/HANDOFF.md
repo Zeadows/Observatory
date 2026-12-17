@@ -25,6 +25,15 @@ IDs (F1…F22) used below.
   evidence ("Verified (N ignored)"), cleanup anchored to checked stores with multi-folder Undo
   listed, and Delivery states in "What was sent" and Usage. The §5 documentation and in-app text
   corrections are merged too (README, ARCHITECTURE, ROADMAP, VISION, CHANGELOG).
+- **Final review (`ASTRA_FINAL_REVIEW_2026-12-17.md`, NO-GO at 25bb44f), rows 1 and 5:** branch
+  `t3/fix-remote-consent-safety` fixes F3 (removing a folder gives the connection a new scope
+  id, and each request to another computer checks every folder/capability pair the reply started
+  with: `Setup::remote_grants`, `remote_request_allowed`), F7 (`switch::plan_visible` refuses a
+  plan covered by a summary), summary provenance (a history choice records the summaries it
+  covered; an uncovered summary needs a choice before a remote send), F10 (a choice keeps the one
+  it replaced; `chat_history_choice` with `undo` puts it back when the attempt sends nothing) and
+  F12 (`permpicker.restore` puts the mode back before the profile and never widens). Not yet
+  merged or checked in the real window. Rows 2–4 and 6–8 are other branches.
 - **Before a 0.6.0 release (fix-list row 7 and §8):** set the version; the Linux publishing path
   still removes a supplied signature and signs again (`scripts/publish-release.ps1`); 42 review
   PNGs are still tracked; the calibration details in `docs/bench/2026-12-12-calibration.md`

@@ -15,7 +15,9 @@ link-safety tests have not run on Linux.
   Coding permissions. Each Ollama address starts with none, and I allow reading files, changing
   files and running commands for it separately in Settings › Model. Turning the connection off
   forgets its approval and workspace access, and removing a workspace folder removes that
-  folder's access too. With another computer, Auto asks before each project check, Bypass works
+  folder's access too. A reply already running there stops before its next request if any
+  folder or permission it started with is no longer allowed, even if I add the folder back
+  first, so what it read from that folder isn't sent. With another computer, Auto asks before each project check, Bypass works
   like Manual (the permission chip says so), and a lookup offers only "Allow once". It gets the
   diff review at the end of a Coding reply only if it may read every folder it changed.
 - **The machine stays the one I approved.** A plain-HTTP host name is tied to the machine
@@ -31,6 +33,10 @@ link-safety tests have not run on Linux.
   computer's. Edit, Retry, Regenerate, Side Chat's "Can see main chat" and "Summarise older
   messages…" follow the same choice, and "Start fresh" never sends an earlier question again.
   "What was sent" shows how many messages were left out. Moving back to this PC needs no choice.
+  A summary I save counts as written on this PC: before it goes to another computer in place of
+  that computer's own messages, I'm asked the same question, and a choice made before the
+  summary was saved doesn't cover it. If I cancel a later question in the same attempt (the
+  files question, say) and nothing is sent, the history choice I just made is put back.
 - **Files are named before they are resent.** Sending a question's files to a computer they
   weren't for asks first and names them (Edit can leave them out). Once I choose to send them
   there, Retry and Regenerate there don't ask again. A file name with a comma no longer shows
@@ -48,7 +54,12 @@ link-safety tests have not run on Linux.
 - "Summarise older messages…" works with a model on another computer again, names the computer
   it will use, and sends nothing if that changes.
 - Approve plan first checks that the receiving computer can see the plan and only then changes
-  the permission mode. If the approval isn't sent, the chat's profile and mode go back.
+  the permission mode. A plan covered by a saved summary can't be approved until I undo the
+  summary, on this PC too, because the model would get only the summary. If the approval isn't
+  sent, the chat's profile and mode go back (the mode first, so a chat that was Chat Only gets
+  its earlier mode when it returns to Coding), and so does a history choice made for it.
+  Putting a mode back never asks to widen it: an earlier mode that needs confirming stays at
+  the narrower one.
 
 ### Trust and approvals after another computer's change
 
