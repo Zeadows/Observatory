@@ -122,6 +122,28 @@ test('older evidence: a failure in another folder stays visible', () => {
   assert.equal(unverifiedText({ agent: { testStatus: 'verified', testEvidence: { ...newer, open: [] } }, lookups }), '');
 });
 
+// Final review F2: a refused test is never hidden by the host's evidence, even when an older
+// host listed its step; a later run the host judged replaces it.
+test('a refused test stays shown as not run unless a later run of it was judged', () => {
+  const refused = { id: 'd', command: { program: 'npm', args: ['test'], cwd: 'C:/a', launched: false } };
+  const pass = inFolder('p', 'cargo', ['test'], 0, 'C:/a');
+  const evidence = (ids) => ({ ids, open: [], allFolders: true });
+  // Newer hosts leave the refused step out; older ones listed it among their ids.
+  for (const ids of [['p'], ['d', 'p']]) {
+    assert.equal(unverifiedText({ agent: { testStatus: 'verified', testEvidence: evidence(ids) }, lookups: [refused, pass] }),
+      'Not verified: npm test didn’t run', ids.join());
+    assert.equal(finalStatus({ agent: { stop: 'verified', testEvidence: evidence(ids) }, lookups: [refused, pass] }, 'Verified').label,
+      'Not verified');
+  }
+  const retried = inFolder('r', 'npm', ['test'], 0, 'C:/a');
+  assert.equal(unverifiedText({ agent: { testStatus: 'verified', testEvidence: evidence(['p', 'r']) }, lookups: [refused, pass, retried] }), '');
+  // A failed retry is the host's to report.
+  const failed = inFolder('r', 'npm', ['test'], 1, 'C:/a');
+  const open = { ids: ['p', 'r'], open: [{ check: 'npm test', state: 'failed' }], allFolders: true };
+  assert.equal(unverifiedText({ agent: { testStatus: 'testsFailed', testEvidence: open }, lookups: [refused, pass, failed] }),
+    'Not verified: npm test failed');
+});
+
 test('older replies: a pass in another folder or of the project script does not settle a failure', () => {
   const older = (lookups) => unverifiedText({ agent: { testStatus: 'verified' }, lookups });
   assert.equal(older([inFolder('a', 'cargo', ['test'], 101, 'C:/a'), inFolder('b', 'cargo', ['test'], 0, 'C:/b')]),

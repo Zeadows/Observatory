@@ -73,17 +73,26 @@ link-safety tests have not run on Linux.
 
 ### Test status in Coding replies
 
-- A reply reads "Verified" only when the runner's summary shows tests that passed after the last
-  change. A command that exits successfully without showing test results says so instead.
+- A reply reads "Verified" only when the runner's own summary, read in that runner's format,
+  counts at least one passing test and no failures after the last change. A run whose tests
+  were all skipped, a summary with a count missing, and a command that exits successfully
+  without test results each say so instead. A reported failure counts as a failure even when a
+  wrapper script exited successfully. Output cut short passes only on the passes it still shows,
+  and never counts as the full suite.
 - A failing test in any folder stays reported until a rerun of the same check, or a wider one, in
-  that folder passes. A rerun that was cut short, filtered more narrowly, or could have skipped
-  the failing tests doesn't clear it; a narrowed rerun of the same check clears only its own
-  failure. Each test command I ask for needs its own pass in the changed project (or the chat's
-  folder). A pass followed by a command that may have changed files no longer counts.
+  that folder passes. A rerun that was cut short, filtered more narrowly, left tests out of its
+  selection, or could have skipped the failing tests doesn't clear it, and a failing test the
+  rerun names as skipped is never cleared. A narrowed rerun of the same check clears only its own
+  failure. A workspace run clears a member's failure only when the workspace's `members` list
+  that package. A failure in a folder removed since stays reported, and a test I wasn't allowed
+  to run stays shown as not run. Each test command I ask for needs its latest run since the last
+  change to pass, in the changed project (or the chat's folder). A pass followed by a command
+  that may have changed files no longer counts; npm's `pretest` and `posttest` hooks count too.
 - Tests a project skips on purpose (`#[ignore]`, pytest skip and xfail, Node and Jest skip and
-  todo, Go SKIP, unittest expected failures) end "Verified (N ignored)". It is "Partially
-  verified" when more tests were skipped than in an earlier full run of the same check, and
-  after a plain `go test ./...` clears a failure (it doesn't list skipped tests).
+  todo, Go SKIP, unittest expected failures) end "Verified (N ignored)" when other tests passed.
+  It is "Partially verified" when more tests were skipped than in an earlier full run of the
+  same check, after a plain `go test ./...` (it lists packages, not tests; `go test -v ./...`
+  can verify), and when `cargo test -q` clears a failure (it doesn't name its tests).
 - Read-only checks (`cargo fmt --check`, `cargo clippy`, `tsc --noEmit`, `git status`, package
   scripts that are a known read-only command with no hooks that might write) keep a pass current.
 - Counts are read only from summary lines (also Jasmine and AVA, with colour codes). Verified
