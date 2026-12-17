@@ -322,17 +322,20 @@ pub async fn chat_regenerate(
 
 /// Review step 1: your choice for a chat's earlier messages when its model is on another
 /// computer: `include` sends them, `fresh` leaves out everything up to `through`. `address`
-/// is the connection the question was about; if it changed, nothing is saved.
+/// is the connection the question was about; if it changed, nothing is saved. `undo` puts back
+/// the choice the last one replaced; `saved` reads what is saved for the connection in use now
+/// and `forget` deletes it ("Ask next time"); those two take no `through`.
 #[tauri::command]
 pub async fn chat_history_choice(
     state: State<'_, ChatState>,
     chat_id: String,
     model: String,
     choice: String,
-    through: String,
+    through: Option<String>,
     address: Option<String>,
 ) -> Result<Value, String> {
     off_main(state.service(), "chat_history_choice", TASK, move |s| {
+        let through = through.unwrap_or_default();
         s.choose_history_for(&chat_id, &model, &choice, &through, address.as_deref())
     })
     .await

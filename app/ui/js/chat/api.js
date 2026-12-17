@@ -45,7 +45,10 @@ export function chatApi(tauri) {
     /**
      * Review step 1: what this chat sends to the computer behind `model` ('include' its
      * earlier messages, or 'fresh': only new ones). `through` and `address` (the connection)
-     * come from the refusal; if the connection changed since, nothing is saved.
+     * come from the refusal; if the connection changed since, nothing is saved. 'undo' puts
+     * back the choice the last one replaced. 'saved' → { saved: null | { choice, through,
+     * throughAt, at, origin, address } } for the connection in use now; 'forget' (with that
+     * `address`) deletes it → { forgotten }. Those two take no `through` (pass null).
      */
     historyChoice: (chatId, model, choice, through, address = null) =>
       invoke('chat_history_choice', { chatId, model, choice, through, address }),

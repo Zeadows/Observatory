@@ -19,6 +19,8 @@
 //   'error'    as 'send', but the reply ends with an error
 //   'stop'     as 'mid', then press Stop (the partial reply is kept as stopped)
 //   'reject'   as 'send', but chat_send refuses (the question goes back into the box)
+//   'historysaved'  with a model on another computer: this chat has "Include history" saved,
+//              so the line above the message box offers "Ask next time"
 //   'edit'     with 'open': open the editor on the last question
 //   'search'   type "rust" into the chat search
 //   'steps'    a Coding reply with text between its steps, waiting for an edit ('stepscmd': for
@@ -751,6 +753,7 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
   const READ_ONLY = 'This chat was saved by a newer version of Observatory (format 2; this version reads format 1), so it is open read-only and nothing in it is changed.';
   const readOnlyId = () => (has('readonly') ? sorted()[0]?.id ?? null : null);
   const running = new Map(); // chat id → { cancel() }
+  const historyForgotten = new Set(); // chats whose saved history choice was forgotten (historysaved)
 
   // S8b: the update state the mock reports (flags 'updavail', 'updready').
   const RELEASE = { version: '0.6.0', notes: 'What’s new in 0.6.0\n\n- Updates: Observatory can check GitHub for a new version and asks before installing it.\n- Setup: “Install Ollama for me” downloads Ollama’s installer and checks its signature first.\n- Fixes: the context meter no longer flickers on long replies.', date: '2026-12-09T10:00:00Z' };
@@ -1549,7 +1552,21 @@ A formula KaTeX cannot read is shown as its source, muted: $\notacommand{x}$.
         return chatReply(c);
       }
       // Review step 1: the preview's chats never move between computers; the choice is accepted.
-      case 'chat_history_choice': return { choice: a.choice, origin: settings.remoteOllama?.address ?? null };
+      // `saved` shows nothing unless the preview flag `historysaved` is on; `forget` then clears it.
+      case 'chat_history_choice': {
+        const origin = settings.remoteOllama?.address ?? 'http://192.168.1.20:11434';
+        if (a.choice === 'saved') {
+          return { saved: has('historysaved') && !historyForgotten.has(a.chatId)
+            ? { choice: 'include', through: 'preview', throughAt: new Date().toISOString(), at: new Date().toISOString(), origin, address: 'preview' }
+            : null };
+        }
+        if (a.choice === 'forget') {
+          const forgotten = has('historysaved') && !historyForgotten.has(a.chatId);
+          historyForgotten.add(a.chatId);
+          return { choice: 'forget', origin, forgotten };
+        }
+        return { choice: a.choice, origin };
+      }
       case 'chat_send': case 'chat_edit': case 'chat_regenerate': {
         if (has('reject')) return reject('No such model: qwen3:8b. Pick another model or install it with "ollama pull qwen3:8b".');
         let c = a.chatId ? store.get(a.chatId) : null;

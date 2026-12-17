@@ -7,7 +7,8 @@
 //! nothing is sent until a choice for this chat and that computer is saved on the chat
 //! (`historyChoices`): send the history too, or start fresh, which leaves out every message
 //! up to the switch. A choice lasts while that address stays connected: turning the
-//! connection off forgets it, like the address's approval and workspace grants. Side Chat's
+//! connection off forgets it, like the address's approval and workspace grants, and "Ask next
+//! time" (`forget`) forgets it for one chat and connection. Side Chat's
 //! copy of the chat and "Summarise older messages…" obey the same choice. Earlier tool results, file contents and folder paths live in those
 //! messages, so this is checked where the request is built, not only in the page. Moving back
 //! to this PC needs no choice.
@@ -227,6 +228,11 @@ fn saved(chat: &Chat, destination: &Destination) -> Option<(Choice, String, Vec<
 
 /// F10: the `choice` that puts back the previous one.
 const UNDO: &str = "undo";
+/// The `choice` that reads what is saved for the connection in use now, changing nothing.
+const SAVED: &str = "saved";
+/// The `choice` that deletes the chat's saved choice (and its undo backup) for the connection in
+/// use now, so the next request to that computer asks again. It only ever removes consent.
+const FORGET: &str = "forget";
 /// The choice key holding the choice it replaced.
 const PREVIOUS: &str = "previous";
 
@@ -605,6 +611,12 @@ impl ChatService {
         address: Option<&str>,
     ) -> Result<Value, String> {
         check_chat_id(chat_id)?;
+        // These two name no message: they are about whatever is saved for the connection.
+        match choice {
+            SAVED => return self.saved_history_choice(chat_id, model),
+            FORGET => return self.forget_history_choice(chat_id, model, address),
+            _ => {}
+        }
         if !is_valid_message_id(through) {
             return Err("Invalid message id".to_owned());
         }
@@ -737,5 +749,109 @@ impl ChatService {
             return Err(problem);
         }
         Ok(json!({ "choice": UNDO, "origin": origin, "undone": undone }))
+    }
+    /// What this chat has saved for the computer behind `model`, for the control that shows
+    /// it: `{ saved: null }` when nothing is saved for the connection in use now (or the model
+    /// runs on this PC, or the chat is read-only), else `{ saved: { choice, through,
+    /// throughAt, at, origin, address } }`. `throughAt` is when the last message the choice
+    /// covers was written; `address` is the connection, which `forget` must name.
+    fn saved_history_choice(&self, chat_id: &str, model: &str) -> Result<Value, String> {
+        let settings = self.settings.get().map_err(store_error)?;
+        let destination =
+            remote_ollama::Destination::from_id(&self.settings, &settings, &self.client, model)?;
+        let chat = self
+            .store
+            .get(chat_id)
+            .map_err(store_error)?
+            .ok_or_else(|| NOT_FOUND.to_owned())?;
+        let found = (destination.remote && chat.read_only_reason().is_none())
+            .then(|| saved(&chat, &destination))
+            .flatten();
+        let Some((choice, through, _)) = found else {
+            return Ok(json!({ "saved": null }));
+        };
+        let text = |value: Option<&JsonValue>| value.and_then(JsonValue::as_str).map(str::to_owned);
+        let through_at = text(
+            chat.messages()
+                .iter()
+                .find(|m| m.id() == through)
+                .and_then(|m| m.get("createdAt")),
+        );
+        let at = text(
+            chat.get(KEY)
+                .and_then(JsonValue::as_object)
+                .and_then(|all| all.get(destination.origin.as_str()))
+                .and_then(JsonValue::as_object)
+                .and_then(|entry| entry.get("at")),
+        );
+        Ok(json!({ "saved": {
+            "choice": choice.id(),
+            "through": through,
+            "throughAt": through_at,
+            "at": at,
+            "origin": destination.origin,
+            "address": destination.address_id,
+        } }))
+    }
+
+    /// "Ask next time": deletes this chat's saved choice for the computer behind `model`,
+    /// with the choice it replaced (the undo backup), so the next request there asks again.
+    /// Only the entry for the connection in use now goes; other chats and connections keep
+    /// theirs. `address` is the connection the control showed: if it changed, nothing is
+    /// removed (the new connection has nothing saved anyway). Answers `{ choice: "forget",
+    /// origin, forgotten }`, `forgotten: false` when nothing was saved.
+    fn forget_history_choice(
+        &self,
+        chat_id: &str,
+        model: &str,
+        address: Option<&str>,
+    ) -> Result<Value, String> {
+        let settings = self.settings.get().map_err(store_error)?;
+        let destination =
+            remote_ollama::Destination::from_id(&self.settings, &settings, &self.client, model)?;
+        if !destination.remote {
+            return Err("This model runs on this PC, so there is nothing to choose.".into());
+        }
+        same_connection(&destination, address)?;
+        let origin = destination.origin.clone();
+        let mut forgotten = false;
+        let mut problem = None;
+        self.store
+            .update(chat_id, |chat| {
+                if let Some(reason) = chat.read_only_reason() {
+                    problem = Some(reason);
+                    return false;
+                }
+                let Some(mut all) = chat
+                    .get(KEY)
+                    .map(JsonValue::to_serde_json)
+                    .filter(Value::is_object)
+                else {
+                    return false;
+                };
+                let map = all.as_object_mut().expect("checked above");
+                let ours = map
+                    .get(origin.as_str())
+                    .and_then(|entry| entry.get("address"))
+                    .and_then(Value::as_str)
+                    == address;
+                if !ours {
+                    return false;
+                }
+                map.remove(origin.as_str());
+                if map.is_empty() {
+                    chat.remove(KEY);
+                } else {
+                    chat.set(KEY, JsonValue::from(all));
+                }
+                forgotten = true;
+                true
+            })
+            .map_err(store_error)?
+            .ok_or_else(|| NOT_FOUND.to_owned())?;
+        if let Some(problem) = problem {
+            return Err(problem);
+        }
+        Ok(json!({ "choice": FORGET, "origin": origin, "forgotten": forgotten }))
     }
 }
