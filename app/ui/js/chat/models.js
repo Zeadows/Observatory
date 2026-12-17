@@ -3,7 +3,7 @@
 // names and order), the "can't reach Ollama" / "no models" banner, the model's details and the
 // effort picker.
 
-import { modelTitle, modelDisplayName, chooseModel, errorText, ollamaStatus, selectedModelBlocker, remoteCodingNotice } from './chatfmt.js';
+import { modelTitle, modelDisplayName, modelsFromReply, chooseModel, errorText, ollamaStatus, selectedModelBlocker, remoteCodingNotice } from './chatfmt.js';
 import { openPopover } from '../popover.js';
 import { fitDot } from '../fitdot.js';
 import { FIT_LABEL } from './fit.js';
@@ -383,14 +383,7 @@ export function startModelPicker(ctx) {
     modelsLoading = true;
     renderBanner();
     try {
-      const result = await api.models();
-      state.models = {
-        reachable: Boolean(result?.reachable),
-        version: result?.version ?? null,
-        models: Array.isArray(result?.models) ? result.models : [],
-        error: result?.error ?? null,
-        remoteError: result?.remote_error ?? null,
-      };
+      state.models = modelsFromReply(await api.models());
     } catch (err) {
       state.models = { reachable: false, version: null, models: [], error: errorText(err) };
     }

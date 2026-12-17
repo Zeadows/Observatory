@@ -10,7 +10,7 @@ import { toast, confirmDialog } from './dialog.js';
 import { modelDisplayName, errorText, historyChoiceAsk } from './chatfmt.js';
 import { chooseHistory } from './historychoice.js';
 import {
-  rangeChoices, defaultRange, rangeProblem, rangeText, newChatDraft, MAX_SUMMARY_CHARS,
+  rangeChoices, defaultRange, rangeProblem, rangeText, newChatDraft, MAX_SUMMARY_CHARS, summaryDestination,
 } from './compactfmt.js';
 import { el, setText, setHidden } from '../dom.js';
 
@@ -87,8 +87,11 @@ export function startCompaction(ctx) {
       toast('Wait until the reply is finished, then summarise.', { kind: 'error' });
       return;
     }
-    if (!state.models.reachable || !state.selectedModel) {
-      toast(ctx.sendBlocker() ?? 'Pick a model first.', { kind: 'error' });
+    // H8: the dialog names the computer the model list has for this model right now. A model
+    // on another computer that can't be reached is never shown as this PC.
+    const target = summaryDestination(state.models, state.selectedModel);
+    if (!target) {
+      toast(ctx.sendBlocker() ?? 'Choose an available model before summarising.', { kind: 'error' });
       return;
     }
     const messages = view.chat.messages.filter((m) => !m.pending);
@@ -117,8 +120,7 @@ export function startCompaction(ctx) {
     fields.append(from.wrap, to.wrap);
     const range = el('p', 'sent-sub num');
     range.setAttribute('role', 'status');
-    const source = state.models.models.find((item) => item.name === model);
-    const who = el('p', 'sent-sub', 'The selected messages will be sent to ' + (source?.machine ?? 'Ollama on this computer') + '.');
+    const who = el('p', 'sent-sub', 'The selected messages will be sent to ' + target.label + '.');
     const status = el('p', 'sent-sub compact-status');
     status.setAttribute('role', 'status');
     status.hidden = true;
@@ -188,7 +190,8 @@ export function startCompaction(ctx) {
       setText(status, 'The model is writing the summary… This can take a while for long chats.');
       sync();
       try {
-        written = await api.summarise({ chatId, firstId: messages[first].id, lastId: messages[last].id, model });
+        // Rust refuses if the model now resolves to a different computer than the one named.
+        written = await api.summarise({ chatId, firstId: messages[first].id, lastId: messages[last].id, model, destination: target.destination });
         if (!dlg.open) return;
         ta.value = written.text ?? '';
         setHidden(textWrap, false);

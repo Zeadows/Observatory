@@ -2,12 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startTurns } from '../js/chat/turns.js';
 
-function setup() {
+// toast() looks for its host; there is none here, so it shows nothing.
+globalThis.document ??= { querySelector: () => null };
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const APPROVE = 'I approve the plan in the preceding reply. Carry it out and report what you verified.';
+
+function setup({ send = () => {}, state: perm = undefined, setMode = null } = {}) {
   const msg = { id: 'plan', agent: { planReady: true } };
   const view = {
     chat: { id: 'first' }, rows: [{ msg }],
     setBusy(value) { this.busy = value; },
     append(message) { this.rows.push({ msg: message }); },
+    truncate(i) { this.rows.length = i; },
+    dropLive() {},
     startLive() { return {}; },
   };
   let saveMode;
@@ -16,8 +23,21 @@ function setup() {
   const state = { current: view, selectedModel: 'model', models: { reachable: true, models: [{ name: 'model' }, { name: 'another model' }] } };
   const ctx = {
     dom: { inputEl: { value: 'An unsent draft' } }, state, turns: new Map(), waiting: new Map(),
-    devBar: { setMode(mode, chat) { calls.push(['mode', mode, chat]); return modeSaved; } },
-    api: { send(request) { calls.push(['send', request]); } },
+    devBar: {
+      setMode(mode, chat) {
+        calls.push(['mode', mode, chat]);
+        if (setMode) return setMode(mode);
+        return mode === 'accept-edits' || mode === 'manual' ? modeSaved : Promise.resolve();
+      },
+      state: () => perm,
+      // As permpicker.js: the chat's profile and mode, and putting them back.
+      snapshot: () => ({
+        profile: perm?.chat?.profile ?? 'chatOnly',
+        mode: perm?.chat?.permissionModeOverridden ? perm.chat.permissionMode : 'default',
+      }),
+      restore(before, chat) { calls.push(['restore', before, chat]); return Promise.resolve(); },
+    },
+    api: { send(request) { calls.push(['send', request]); return send(request); } },
     renderComposer() {}, renderStage() {}, scrollToBottom() {}, markList() {},
     shown: () => false,
   };
@@ -31,19 +51,77 @@ test('plan approval claims the chat before saving permissions and continues afte
   assert.equal(view.busy, true);
   turns.send();
   assert.equal(ctx.dom.inputEl.value, 'An unsent draft');
-  assert.deepEqual(calls, [['mode', 'accept-edits', 'first']]);
+  await tick();
+  // M7: Rust checks the recipient can see the plan before the mode changes.
+  assert.deepEqual(calls.map((c) => c[0]), ['send', 'mode']);
+  assert.deepEqual(calls[0][1], { chatId: 'first', content: APPROVE, model: 'model', approvesPlan: 'plan', checkOnly: true });
+  assert.deepEqual(calls[1], ['mode', 'accept-edits', 'first']);
 
   ctx.state.current = { chat: { id: 'second' } };
   ctx.state.selectedModel = 'another model';
   saveMode();
   await pending;
   assert.equal(turns.approvingPlan(view), false);
-  assert.equal(calls.length, 2);
-  assert.equal(calls[1][0], 'send');
-  assert.deepEqual(calls[1][1], {
-    chatId: 'first', model: 'model', attachments: [],
-    content: 'I approve the plan in the preceding reply. Carry it out and report what you verified.',
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2][0], 'send');
+  assert.deepEqual(calls[2][1], {
+    chatId: 'first', model: 'model', attachments: [], approvesPlan: 'plan', content: APPROVE,
   });
+});
+
+test('plan approval leaves the mode alone when the recipient could not see the plan', async () => {
+  const { msg, view, calls, turns } = setup({
+    send: (request) => {
+      if (request.checkOnly) throw new Error('You chose to start fresh on http://192.168.1.20:11434, so it can’t see this plan.');
+    },
+  });
+  await turns.approvePlan(view, msg, 'accept-edits');
+  assert.deepEqual(calls.map((c) => c[0]), ['send']);
+  assert.equal(turns.approvingPlan(), false);
+  assert.equal(view.busy, false);
+});
+
+test('plan approval puts the mode back when the approval itself is refused', async () => {
+  const { msg, view, calls, saveMode, turns } = setup({
+    state: { chat: { profile: 'coding', permissionMode: 'plan', permissionModeOverridden: true } },
+    send: (request) => {
+      if (!request.checkOnly) throw new Error('The chat changed. Send again.');
+    },
+  });
+  const pending = turns.approvePlan(view, msg, 'accept-edits');
+  await tick();
+  saveMode();
+  await pending;
+  await tick();
+  assert.deepEqual(calls.map((c) => c.slice(0, 2).map(String)), [
+    ['send', '[object Object]'], ['mode', 'accept-edits'], ['send', '[object Object]'], ['restore', '[object Object]'],
+  ]);
+  assert.deepEqual(calls.at(-1), ['restore', { profile: 'coding', mode: 'plan' }, 'first']);
+  assert.equal(view.rows.length, 1, 'the optimistic message is gone');
+});
+
+test('plan approval puts the profile back too when the mode was only half changed', async () => {
+  // A Chat Only chat: the profile became Coding, then saving the mode failed.
+  const { msg, view, calls, turns } = setup({
+    state: { chat: { profile: 'chatOnly', permissionMode: 'default', permissionModeOverridden: false } },
+    setMode: () => Promise.reject(Object.assign(new Error('Could not save the mode.'), { partial: true })),
+  });
+  await turns.approvePlan(view, msg, 'accept-edits');
+  await tick();
+  assert.deepEqual(calls.map((c) => c[0]), ['send', 'mode', 'restore']);
+  assert.deepEqual(calls.at(-1), ['restore', { profile: 'chatOnly', mode: 'default' }, 'first']);
+  assert.equal(view.busy, false);
+  assert.equal(view.rows.length, 1, 'nothing was sent');
+});
+
+test('plan approval changes nothing back when nothing was changed', async () => {
+  const { msg, view, calls, turns } = setup({
+    state: { chat: { profile: 'coding', permissionMode: 'plan', permissionModeOverridden: true } },
+    setMode: () => Promise.reject(new Error('Could not save the mode.')),
+  });
+  await turns.approvePlan(view, msg, 'manual');
+  await tick();
+  assert.deepEqual(calls.map((c) => c[0]), ['send', 'mode']);
 });
 
 test('plan approval refuses a read-only chat before changing permissions', async () => {

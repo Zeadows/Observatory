@@ -115,3 +115,16 @@ export function newChatDraft(text) {
 
 /** The longest summary the core saves (context.rs MAX_SUMMARY_CHARS). */
 export const MAX_SUMMARY_CHARS = 20000;
+
+/**
+ * H8: where a summary with `model` goes, from the model list as it is now. Only an exact
+ * match counts. A model the list doesn't have (another computer that can't be reached now)
+ * gets no destination, never this PC's. `destination` is what Rust checks before sending.
+ */
+export function summaryDestination(catalog, model) {
+  const source = catalog?.reachable && model ? catalog.models?.find((m) => m.name === model) : null;
+  if (!source) return null;
+  if (source.remote) return { label: source.machine, destination: source.machine };
+  if (String(model).startsWith('@remote:')) return null;
+  return { label: 'Ollama on this computer', destination: 'local' };
+}

@@ -75,12 +75,13 @@ impl Address {
         id
     }
 
+    /// A plain-HTTP host name that could point to another machine later. `localhost` is not
+    /// one: every client resolves it to this PC's loopback address (`client_builder`).
     fn http_hostname(&self) -> bool {
         self.url.scheme() == "http"
-            && self
-                .url
-                .host_str()
-                .is_some_and(|host| host.trim_matches(['[', ']']).parse::<IpAddr>().is_err())
+            && self.url.host_str().is_some_and(|host| {
+                host != "localhost" && host.trim_matches(['[', ']']).parse::<IpAddr>().is_err()
+            })
     }
 
     fn client_builder() -> reqwest::ClientBuilder {
@@ -229,7 +230,7 @@ impl Pin {
         };
         let Some(approved) = *approved else {
             return Err(refused(
-                "I could not confirm which computer answers at this address, so nothing was sent. Turn Ollama on another computer off and on again in Settings › Model.",
+                "I could not confirm which computer answers at this address, so nothing was sent. Save the address again in Settings › Model to confirm it.",
             ));
         };
         match lookup(host) {
@@ -349,7 +350,7 @@ impl Config {
     }
 
     fn destination(&self, store: &SettingsStore) -> Result<Destination, String> {
-        let approval = Approval::read(store, self.address.origin());
+        let approval = Approval::current(store, &self.address);
         if !self.address.private && approval.is_none() {
             return Err("Confirm this Ollama address in Settings before using it.".into());
         }
@@ -486,6 +487,38 @@ impl Approval {
         (record.origin == origin).then_some(record)
     }
 
+    /// [`Self::read`], giving a record from an older version the ids history relies on (H7):
+    /// a missing `address_id` or `connection_id` is created and saved once, and a home-network
+    /// address saved before records existed gets an empty one. If that can't be saved, the
+    /// record is used without ids, so earlier messages count as another machine's and no
+    /// history choice can be kept.
+    fn current(store: &SettingsStore, address: &Address) -> Option<Self> {
+        let complete = |a: &Self| a.address_id.is_some() && a.connection_id.is_some();
+        match Self::read(store, address.origin()) {
+            Some(approval) if complete(&approval) => return Some(approval),
+            None if !address.private => return None,
+            _ => {}
+        }
+        let _guard = SAVE_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let mut approval = match Self::read(store, address.origin()) {
+            Some(approval) if complete(&approval) => return Some(approval),
+            Some(approval) => approval,
+            None if address.private => Self::new(address, None),
+            None => return None,
+        };
+        let before = (approval.address_id.clone(), approval.connection_id.clone());
+        approval
+            .address_id
+            .get_or_insert_with(observatory_chats::new_message_id);
+        approval
+            .connection_id
+            .get_or_insert_with(observatory_chats::new_message_id);
+        if approval.write(store).is_err() {
+            (approval.address_id, approval.connection_id) = before;
+        }
+        Some(approval)
+    }
+
     fn write(&self, store: &SettingsStore) -> Result<(), String> {
         let bytes = serde_json::to_vec(self).map_err(|err| err.to_string())?;
         write_atomic(&Self::file(store), &bytes).map_err(|err| err.to_string())
@@ -526,9 +559,12 @@ pub fn save(
         .unwrap_or(false);
     let address = Address::parse(input)?;
     let before = store.get().map_err(|err| err.to_string())?;
+    // An approval for a plain-HTTP name that never recorded its machine can't be used, so
+    // saving the same address again confirms it afresh and records the machine.
     let already_confirmed = Config::read(&before).is_some_and(|config| {
         config.address.origin() == address.origin()
-            && Approval::read(store, address.origin()).is_some()
+            && Approval::read(store, address.origin())
+                .is_some_and(|approval| !address.http_hostname() || approval.peer_ip.is_some())
     });
     let approval = if already_confirmed {
         None
@@ -699,6 +735,25 @@ impl Destination {
             connection_id: None,
             address_id: None,
         }
+    }
+
+    /// H11: whether this destination is still the one Settings says, checked before each
+    /// attempt of a request that has no workspace access (Side Chat, summaries): the same
+    /// address and the same connection (turning it off, replacing it or confirming it again
+    /// ends it), and for this PC, that local models are still on.
+    pub fn still_current(&self, store: &SettingsStore, settings: &Settings) -> bool {
+        let config = Config::read(settings);
+        if !self.remote {
+            return config.is_none_or(|config| config.includes_local());
+        }
+        let Some(config) = config else {
+            return false;
+        };
+        if config.address.origin() != self.origin || self.address_id.is_none() {
+            return false;
+        }
+        Approval::read(store, &self.origin)
+            .is_some_and(|approval| approval.address_id == self.address_id)
     }
 
     pub fn take_peer(&self) -> (Option<IpAddr>, Option<IpAddr>) {
@@ -1358,6 +1413,149 @@ mod tests {
         save(&store, &Value::Null, |_| unreachable!()).unwrap();
         save(&store, &json!({"address": origin}), |_| unreachable!()).unwrap();
         assert_ne!(address_id(), first, "off and on again: a new one");
+    }
+
+    /// Plain-HTTP `localhost` is this PC's loopback: saved with no dialog and no recorded
+    /// machine, it reaches the server on every request, also after off and on again.
+    #[test]
+    fn plain_http_localhost_is_saved_and_answers_from_save_to_request() {
+        use observatory_ollama::{FinishReason, StreamConfig};
+        let fake = FakeOllama::start(|_, stream| {
+            crate::test_support::stream_lines(
+                stream,
+                &[json!({"message": {"role": "assistant", "content": "hi"}})],
+            )
+        });
+        let area = TempDir::new();
+        let store = SettingsStore::open(&area.0).unwrap();
+        let local = OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap();
+        let origin = format!("http://localhost:{}", fake.addr.port());
+        let id = Address::parse(&origin).unwrap().model_id("test");
+        assert!(!Address::parse(&origin).unwrap().http_hostname());
+        for round in 0..2 {
+            save(&store, &json!({"address": origin}), |_| {
+                unreachable!("a home-network address needs no dialog")
+            })
+            .unwrap();
+            let settings = store.get().unwrap();
+            let destination = Destination::from_id(&store, &settings, &local, &id).unwrap();
+            let outcome = destination.client().stream_chat(
+                &json!({"model": "test", "messages": [{"role": "user", "content": "hello"}]}),
+                &CancelToken::new(),
+                &StreamConfig::default(),
+                |_| {},
+            );
+            assert_eq!(
+                outcome.reason,
+                FinishReason::Completed,
+                "round {round}: {:?}",
+                outcome.error
+            );
+            let bodies: Vec<_> = fake
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(path, _)| path == "/api/chat")
+                .map(|(_, body)| body.clone())
+                .collect();
+            assert_eq!(bodies.len(), round + 1);
+            assert_eq!(bodies[round]["messages"][0]["content"], "hello");
+            save(&store, &Value::Null, |_| unreachable!()).unwrap();
+        }
+    }
+
+    /// H7 migration: a record saved before connections had ids gets them once, and keeps them.
+    /// A home-network address saved before records existed gets an empty record.
+    #[test]
+    fn older_approval_records_get_connection_ids_once() {
+        let area = TempDir::new();
+        let store = SettingsStore::open(&area.0).unwrap();
+        let local = OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap();
+        let origin = "http://192.168.1.20:11434";
+        let id = Address::parse(origin).unwrap().model_id("test");
+        store
+            .update(|s| s.set(KEY, json!({"address": origin})))
+            .unwrap();
+        let ids = || {
+            let settings = store.get().unwrap();
+            let d = Destination::from_id(&store, &settings, &local, &id).unwrap();
+            (d.address_id.clone(), d.connection_id.clone())
+        };
+        // No record at all (an older home-network save).
+        assert!(!Approval::file(&store).exists());
+        let first = ids();
+        assert!(first.0.is_some() && first.1.is_some());
+        assert!(Approval::file(&store).exists());
+        assert_eq!(ids(), first, "created once");
+        // A record without ids (an older version wrote it).
+        std::fs::write(
+            Approval::file(&store),
+            json!({"origin": origin, "peer_ip": null, "workspace": {"read": ["C:/x"]}}).to_string(),
+        )
+        .unwrap();
+        let migrated = ids();
+        assert!(migrated.0.is_some() && migrated.0 != first.0);
+        assert_eq!(ids(), migrated, "saved, so it lasts");
+        let record = Approval::read(&store, origin).unwrap();
+        assert_eq!(record.address_id, migrated.0);
+        assert!(record.workspace.0.contains_key("read"), "grants are kept");
+    }
+
+    /// Saving the same plain-HTTP name again confirms it afresh when its record never stored
+    /// the machine, so the machine can be recorded. A record with a machine is kept.
+    #[test]
+    fn saving_a_pinless_http_name_again_confirms_it_afresh() {
+        let area = TempDir::new();
+        let store = SettingsStore::open(&area.0).unwrap();
+        let origin = "http://ollama-box.invalid:11434";
+        store
+            .update(|s| s.set(KEY, json!({"address": origin})))
+            .unwrap();
+        let address = Address::parse(origin).unwrap();
+        Approval::new(&address, None).write(&store).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let error = save(&store, &json!({"address": origin}), |_| {
+            asked.set(asked.get() + 1);
+            Confirmation::Declined
+        })
+        .unwrap_err();
+        assert_eq!(asked.get(), 1, "{error}");
+        Approval::new(&address, Some("192.168.1.30".parse().unwrap()))
+            .write(&store)
+            .unwrap();
+        save(&store, &json!({"address": origin}), |_| unreachable!()).unwrap();
+    }
+
+    /// H11: a destination stops being current when the connection is turned off, replaced or
+    /// turned on again, and this PC's when only the other computer is in use.
+    #[test]
+    fn a_destination_is_current_only_while_its_connection_lasts() {
+        let area = TempDir::new();
+        let store = SettingsStore::open(&area.0).unwrap();
+        let local = OllamaClient::new("127.0.0.1:9".parse().unwrap()).unwrap();
+        let origin = "http://192.168.1.20:11434";
+        let id = Address::parse(origin).unwrap().model_id("test");
+        save(&store, &json!({"address": origin}), |_| unreachable!()).unwrap();
+        let settings = store.get().unwrap();
+        let remote = Destination::from_id(&store, &settings, &local, &id).unwrap();
+        let here = Destination::from_id(&store, &settings, &local, "test").unwrap();
+        assert!(remote.still_current(&store, &store.get().unwrap()));
+        assert!(here.still_current(&store, &store.get().unwrap()));
+        save(&store, &Value::Null, |_| unreachable!()).unwrap();
+        assert!(!remote.still_current(&store, &store.get().unwrap()));
+        save(&store, &json!({"address": origin}), |_| unreachable!()).unwrap();
+        assert!(
+            !remote.still_current(&store, &store.get().unwrap()),
+            "a new connection"
+        );
+        save(
+            &store,
+            &json!({"address": origin, "only": true}),
+            |_| unreachable!(),
+        )
+        .unwrap();
+        assert!(!here.still_current(&store, &store.get().unwrap()));
     }
 
     #[test]

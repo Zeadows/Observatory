@@ -92,6 +92,10 @@ export function startPermissions({ settings, headTools, busy, remote = () => fal
     refresh();
   }
 
+  /**
+   * Sets the chat's permission mode (a Coding mode switches the profile to Coding first). If
+   * the profile changed but the mode could not be saved, the error has `partial: true`.
+   */
   async function setMode(id, target = chatId) {
     let result = perm;
     if (id === 'chat-only') {
@@ -100,9 +104,31 @@ export function startPermissions({ settings, headTools, busy, remote = () => fal
       if (chatProfile(result).id !== 'coding') {
         result = await api.permissionSetProfile(target, 'coding', 'chat');
         if (target === chatId) adopt(result);
+        try {
+          result = await api.permissionSetMode(target, id);
+        } catch (err) {
+          throw Object.assign(new Error(errorText(err)), { partial: true });
+        }
+      } else {
+        result = await api.permissionSetMode(target, id);
       }
-      result = await api.permissionSetMode(target, id);
     }
+    if (target === chatId) adopt(result);
+    return result;
+  }
+
+  /** The chat's profile and permission mode now, for `restore` (Approve plan's undo). */
+  function snapshot() {
+    return {
+      profile: chatProfile(perm).id,
+      mode: perm?.chat?.permissionModeOverridden ? perm.chat.permissionMode : 'default',
+    };
+  }
+
+  /** Puts back a profile and mode from `snapshot`. */
+  async function restore(before, target = chatId) {
+    if (before.profile === 'coding') return setMode(before.mode, target);
+    const result = await api.permissionSetProfile(target, before.profile, 'chat');
     if (target === chatId) adopt(result);
     return result;
   }
@@ -172,6 +198,8 @@ export function startPermissions({ settings, headTools, busy, remote = () => fal
     chip,
     setChat,
     setMode,
+    snapshot,
+    restore,
     refresh,
     render,
     adopt,

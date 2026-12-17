@@ -4,6 +4,7 @@
 use super::*;
 use crate::test_support::{FakeOllama, TempDir, json_reply, show_reply, stream_lines};
 use observatory_ollama::RetryPolicy;
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
@@ -86,8 +87,23 @@ fn send(
 
 /// The message id the refusal asks about.
 fn through(error: &str) -> String {
-    let (_, tail) = error.rsplit_once("(historyChoice ").expect(error);
-    tail.trim_end_matches(')').to_owned()
+    mark(error, "(historyChoice ").0
+}
+
+/// A refusal's mark: the message id and the connection id after it.
+fn mark(error: &str, start: &str) -> (String, Option<String>) {
+    let (_, tail) = error.rsplit_once(start).expect(error);
+    let mut words = tail.trim_end_matches(')').split(' ');
+    let id = words.next().unwrap_or_default().to_owned();
+    (id, words.next().map(str::to_owned))
+}
+
+/// The connection id of the other computer behind `model` now.
+fn address(svc: &ChatService, model: &str) -> Option<String> {
+    let settings = svc.settings.get().unwrap();
+    crate::remote_ollama::Destination::from_id(&svc.settings, &settings, &svc.client, model)
+        .unwrap()
+        .address_id
 }
 
 fn chats(fake: &FakeOllama) -> Vec<Value> {
@@ -209,24 +225,32 @@ fn moving_between_two_other_computers_asks_again() {
     assert!(local.chat_bodies().is_empty());
 }
 
+/// H6: Regenerate on another computer sends the question again, so it goes through the
+/// history choice like any earlier message, and "Start fresh" never replays it.
 #[test]
-fn regenerating_a_reply_from_this_pc_on_another_computer_resends_only_the_question() {
+fn regenerating_on_another_computer_asks_and_start_fresh_never_replays_the_question() {
     let local = server(SECRET);
     let remote = server("remote answer");
     let dir = TempDir::new();
     let svc = service(&local, &dir);
     let (id, _) = send(&svc, None, "First", "qwen3:8b").unwrap();
-    send(&svc, Some(&id), "Second", "qwen3:8b").unwrap();
+    send(&svc, Some(&id), "Second LOCAL-QUESTION", "qwen3:8b").unwrap();
     let (_, model) = use_remote(&svc, &remote);
-    // The question before the replaced reply is fine; the reply before it is not.
-    let error = svc.regenerate(&id, &model, Box::new(|_| {})).unwrap_err();
-    let first_reply = svc.store.get(&id).unwrap().unwrap().messages()[1]
+    let second = svc.store.get(&id).unwrap().unwrap().messages()[2]
         .id()
         .to_owned();
-    assert_eq!(through(&error), first_reply);
+    // The question being answered again belongs to this PC: asked about first.
+    let error = svc.regenerate(&id, &model, Box::new(|_| {})).unwrap_err();
+    assert_eq!(through(&error), second);
     assert!(chats(&remote).is_empty());
-    svc.choose_history(&id, &model, "fresh", &first_reply)
-        .unwrap();
+    // Start fresh leaves that question out too, so there is nothing to answer.
+    svc.choose_history(&id, &model, "fresh", &second).unwrap();
+    let error = svc.regenerate(&id, &model, Box::new(|_| {})).unwrap_err();
+    assert!(error.contains("start fresh"), "{error}");
+    assert!(chats(&remote).is_empty(), "nothing replayed");
+    assert_eq!(svc.store.get(&id).unwrap().unwrap().messages().len(), 4);
+    // Include: sent as chosen.
+    svc.choose_history(&id, &model, "include", &second).unwrap();
     let (tx, rx) = mpsc::channel();
     svc.regenerate(
         &id,
@@ -238,8 +262,11 @@ fn regenerating_a_reply_from_this_pc_on_another_computer_resends_only_the_questi
     .unwrap();
     let reply = until_saved(&rx);
     let text = chats(&remote)[0]["messages"].to_string();
-    assert!(text.contains("Second") && !text.contains("4217"), "{text}");
-    assert_eq!(reply["request"]["historyChoice"]["withheld"], 2);
+    assert!(
+        text.contains("LOCAL-QUESTION") && text.contains("4217"),
+        "{text}"
+    );
+    assert_eq!(reply["request"]["historyChoice"]["choice"], "include");
 }
 
 #[test]
@@ -474,4 +501,867 @@ fn withhold_drops_a_summary_that_reaches_back_before_the_switch() {
         assert!(m.content.is_empty());
     }
     assert_eq!(history[4].content, "message 4");
+}
+
+/// A server whose first chat waits until `gate` is released (a local answer still streaming).
+fn held_server(reply: &'static str, gate: Arc<(Mutex<bool>, std::sync::Condvar)>) -> FakeOllama {
+    FakeOllama::start(move |req, s| match req.path.as_str() {
+        "/api/tags" => json_reply(s, 200, &json!({"models": [{"name": "qwen3:8b"}]})),
+        "/api/show" => json_reply(s, 200, &show_reply(false)),
+        "/api/chat" => {
+            let (open, wake) = &*gate;
+            let mut open = open.lock().unwrap();
+            while !*open {
+                open = wake.wait(open).unwrap();
+            }
+            drop(open);
+            stream_lines(
+                s,
+                &[json!({"message": {"role": "assistant", "content": reply}})],
+            );
+        }
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    })
+}
+
+/// A text file saved as an upload, ready to attach.
+fn text_upload(svc: &ChatService, name: &str, text: &str) -> String {
+    svc.uploads()
+        .save(observatory_chats::NewUpload {
+            name: name.to_owned(),
+            bytes: text.as_bytes().to_vec(),
+            format: Some(observatory_chats::Format::Text),
+            text: text.to_owned(),
+            ..observatory_chats::NewUpload::default()
+        })
+        .unwrap()
+        .id()
+        .to_owned()
+}
+
+fn send_files(
+    svc: &Arc<ChatService>,
+    chat: Option<&str>,
+    text: &str,
+    model: &str,
+    files: &[String],
+) -> (String, Value) {
+    let (tx, rx) = mpsc::channel();
+    let start = svc
+        .send_with_files(
+            chat,
+            text,
+            model,
+            files,
+            Box::new(move |v| {
+                let _ = tx.send(v);
+            }),
+        )
+        .unwrap();
+    let id = start["chat"]["id"].as_str().unwrap().to_owned();
+    (id, until_saved(&rx))
+}
+
+/// The files mark's message id.
+fn files_for(error: &str) -> String {
+    mark(error, "(resendFiles ").0
+}
+
+/// H5: a question saved for this PC whose answer is still being written belongs to this PC,
+/// so a remote Side Chat with "Can see main chat" leaves it out.
+#[test]
+fn a_remote_side_chat_leaves_out_a_local_question_whose_answer_is_still_streaming() {
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let local = held_server(SECRET, Arc::clone(&gate));
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (tx, rx) = mpsc::channel();
+    let start = svc
+        .send(
+            None,
+            "LOCAL-ONLY question about C:/work/secret.txt",
+            "qwen3:8b",
+            Box::new(move |v| {
+                let _ = tx.send(v);
+            }),
+        )
+        .unwrap();
+    let id = start["chat"]["id"].as_str().unwrap().to_owned();
+    let question = svc.store.get(&id).unwrap().unwrap().messages()[0].clone();
+    assert_eq!(question.role(), "user");
+    assert!(
+        question.get(switch::RECIPIENT).is_some(),
+        "saved with its recipient"
+    );
+
+    let (_, model) = use_remote(&svc, &remote);
+    svc.settings
+        .update(|s| s.set("model", model.clone()))
+        .unwrap();
+    let side = side(&svc, &dir);
+    let start = side_ask(&side, &id);
+    let text = chats(&remote).last().unwrap()["messages"].to_string();
+    assert!(
+        !text.contains("LOCAL-ONLY") && !text.contains("secret"),
+        "{text}"
+    );
+    assert_eq!(start["sawMainChat"]["leftOut"], 1, "{start}");
+    assert_eq!(start["sawMainChat"]["choose"], question.id());
+
+    // Let the local answer finish.
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    until_saved(&rx);
+}
+
+/// H5: after an interrupted turn (the question saved, its reply never saved), an ordinary
+/// Send to another computer asks first, and "Start fresh" keeps the question and its
+/// expanded file out. A question saved before recipients were recorded counts as unknown.
+#[test]
+fn an_unanswered_question_and_its_file_stay_off_another_computer_after_a_reopen() {
+    let local = server(SECRET);
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let file = text_upload(&svc, "plan.txt", "FILE-SECRET-9931");
+    let (id, _) = send_files(&svc, None, "ORPHAN question", "qwen3:8b", &[file]);
+    // The reply was never saved (the app closed, or its save failed).
+    for legacy in [false, true] {
+        svc.store
+            .update(&id, |c| {
+                if c.messages().last().is_some_and(|m| m.role() == "assistant") {
+                    c.messages_mut().pop();
+                }
+                if legacy {
+                    c.messages_mut()[0].remove(switch::RECIPIENT);
+                }
+                c.remove(switch::KEY);
+                true
+            })
+            .unwrap();
+        let (_, model) = use_remote(&svc, &remote);
+        let before = chats(&remote).len();
+        let error = send(&svc, Some(&id), "Hello there", &model).unwrap_err();
+        let orphan = svc.store.get(&id).unwrap().unwrap().messages()[0]
+            .id()
+            .to_owned();
+        assert_eq!(through(&error), orphan, "legacy: {legacy}");
+        assert_eq!(chats(&remote).len(), before, "nothing was sent");
+        svc.choose_history(&id, &model, "fresh", &orphan).unwrap();
+        send(&svc, Some(&id), "Hello there", &model).unwrap();
+        let text = chats(&remote)[before]["messages"].to_string();
+        assert!(text.contains("Hello there"));
+        assert!(
+            !text.contains("ORPHAN") && !text.contains("FILE-SECRET"),
+            "legacy {legacy}: {text}"
+        );
+        // Back to a single unanswered question for the next round.
+        svc.store
+            .update(&id, |c| {
+                c.messages_mut().truncate(1);
+                true
+            })
+            .unwrap();
+    }
+}
+
+/// H6: editing a question whose files were for this PC, on another computer, needs a choice
+/// that names those files. Leaving them out sends only the new text; keeping them is explicit.
+#[test]
+fn editing_on_another_computer_names_the_files_before_sending_them_again() {
+    let local = server(SECRET);
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let file = text_upload(&svc, "notes.txt", "FILE-SECRET-5150");
+    let (id, _) = send_files(&svc, None, "Read this", "qwen3:8b", &[file]);
+    let question = svc.store.get(&id).unwrap().unwrap().messages()[0]
+        .id()
+        .to_owned();
+    let (_, model) = use_remote(&svc, &remote);
+    let edit = |resend: switch::Resend| {
+        let (tx, rx) = mpsc::channel();
+        svc.edit_resending(
+            &id,
+            &question,
+            "Read this again",
+            &model,
+            &resend,
+            Box::new(move |v| {
+                let _ = tx.send(v);
+            }),
+        )
+        .map(|_| until_saved(&rx))
+    };
+    let error = edit(switch::Resend::default()).unwrap_err();
+    assert!(error.contains("notes.txt"), "{error}");
+    assert_eq!(files_for(&error), question);
+    assert!(chats(&remote).is_empty(), "nothing was sent");
+    // An answer for another message does not count.
+    let error = edit(switch::Resend {
+        message_id: Some("0123456789abcdef".into()),
+        keep: true,
+        address: address(&svc, &model),
+    })
+    .unwrap_err();
+    assert!(error.contains("resendFiles"), "{error}");
+    assert!(chats(&remote).is_empty());
+
+    edit(switch::Resend {
+        message_id: Some(question.clone()),
+        keep: false,
+        address: address(&svc, &model),
+    })
+    .unwrap();
+    let text = chats(&remote)[0]["messages"].to_string();
+    assert!(
+        text.contains("Read this again") && !text.contains("FILE-SECRET"),
+        "{text}"
+    );
+    let chat = svc.store.get(&id).unwrap().unwrap();
+    assert!(chat.messages()[0].attachments().is_empty());
+
+    // Keeping them is an explicit answer for that message (a second chat, same steps).
+    let file = text_upload(&svc, "notes.txt", "FILE-SECRET-6262");
+    let (second, _) = send_files(&svc, None, "Read that", "qwen3:8b", &[file]);
+    let question = svc.store.get(&second).unwrap().unwrap().messages()[0]
+        .id()
+        .to_owned();
+    let (tx, rx) = mpsc::channel();
+    svc.edit_resending(
+        &second,
+        &question,
+        "Read that again",
+        &model,
+        &switch::Resend {
+            message_id: Some(question.clone()),
+            keep: true,
+            address: address(&svc, &model),
+        },
+        Box::new(move |v| {
+            let _ = tx.send(v);
+        }),
+    )
+    .unwrap();
+    until_saved(&rx);
+    let text = chats(&remote).last().unwrap()["messages"].to_string();
+    assert!(text.contains("FILE-SECRET-6262"), "{text}");
+}
+
+/// H6: Regenerate on another computer, with the question's file: after the history choice,
+/// the file needs its own answer, and the question can't go without it (edit instead).
+#[test]
+fn regenerating_on_another_computer_names_the_files_too() {
+    let local = server(SECRET);
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let file = text_upload(&svc, "notes.txt", "FILE-SECRET-7781");
+    let (id, _) = send_files(&svc, None, "Read this", "qwen3:8b", &[file]);
+    let question = svc.store.get(&id).unwrap().unwrap().messages()[0]
+        .id()
+        .to_owned();
+    let (_, model) = use_remote(&svc, &remote);
+    let error = svc.regenerate(&id, &model, Box::new(|_| {})).unwrap_err();
+    assert_eq!(through(&error), question, "a single exchange still asks");
+    svc.choose_history(&id, &model, "include", &question)
+        .unwrap();
+    let error = svc.regenerate(&id, &model, Box::new(|_| {})).unwrap_err();
+    assert_eq!(files_for(&error), question);
+    let leave_out = switch::Resend {
+        message_id: Some(question.clone()),
+        keep: false,
+        address: address(&svc, &model),
+    };
+    let error = svc
+        .regenerate_resending(&id, &model, &leave_out, Box::new(|_| {}))
+        .unwrap_err();
+    assert!(error.contains("edit it instead"), "{error}");
+    assert!(chats(&remote).is_empty(), "nothing was sent");
+    assert_eq!(svc.store.get(&id).unwrap().unwrap().messages().len(), 2);
+
+    let (tx, rx) = mpsc::channel();
+    svc.regenerate_resending(
+        &id,
+        &model,
+        &switch::Resend {
+            message_id: Some(question),
+            keep: true,
+            address: address(&svc, &model),
+        },
+        Box::new(move |v| {
+            let _ = tx.send(v);
+        }),
+    )
+    .unwrap();
+    until_saved(&rx);
+    assert!(
+        chats(&remote)[0]["messages"]
+            .to_string()
+            .contains("FILE-SECRET-7781")
+    );
+}
+
+/// H7: a chat that only ever used another computer counts as another machine's after the
+/// connection is turned off and on again (the same address may now be another computer).
+#[test]
+fn a_reconnected_address_counts_as_another_machine_for_a_remote_only_chat() {
+    let local = server("unused");
+    let remote = server("REMOTE-A private result");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (_, model) = use_remote(&svc, &remote);
+    let (id, reply) = send(&svc, None, "On the first connection", &model).unwrap();
+    assert!(
+        reply["request"]["destinationAddress"].is_string(),
+        "{reply}"
+    );
+    send(&svc, Some(&id), "Same connection: no choice", &model).unwrap();
+
+    crate::remote_ollama::save(&svc.settings, &Value::Null, |_| unreachable!()).unwrap();
+    let (_, model) = use_remote(&svc, &remote);
+    let before = chats(&remote).len();
+    let error = send(&svc, Some(&id), "After reconnecting", &model).unwrap_err();
+    assert!(error.contains("historyChoice"), "{error}");
+    assert_eq!(chats(&remote).len(), before, "nothing was sent");
+    svc.choose_history(&id, &model, "fresh", &through(&error))
+        .unwrap();
+    send(&svc, Some(&id), "After reconnecting", &model).unwrap();
+    let text = chats(&remote)[before]["messages"].to_string();
+    assert!(
+        !text.contains("REMOTE-A") && !text.contains("first connection"),
+        "{text}"
+    );
+    assert!(local.chat_bodies().is_empty());
+}
+
+/// H8: a summary is bound to the computer the dialog named. If the model now resolves
+/// elsewhere (the dialog said this PC), nothing is sent to either machine.
+#[test]
+fn a_summary_named_for_this_pc_is_never_sent_to_another_computer() {
+    let local = server("local summary");
+    let remote = server("A short summary.");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (_, model) = use_remote(&svc, &remote);
+    let (id, _) = send(&svc, None, "Something to summarise", &model).unwrap();
+    let chat = svc.store.get(&id).unwrap().unwrap();
+    let (first, last) = (
+        chat.messages()[0].id().to_owned(),
+        chat.messages()[1].id().to_owned(),
+    );
+    let before = chats(&remote).len();
+    let error = svc
+        .summarise_to(&id, &first, &last, &model, "local")
+        .unwrap_err();
+    assert!(error.contains("changed"), "{error}");
+    let error = svc
+        .summarise_to(&id, &first, &last, &model, "http://192.168.9.9:11434")
+        .unwrap_err();
+    assert!(error.contains("changed"), "{error}");
+    assert_eq!(chats(&remote).len(), before);
+    assert!(local.chat_bodies().is_empty());
+    let origin = format!("http://{}", remote.addr);
+    let written = svc
+        .summarise_to(&id, &first, &last, &model, &origin)
+        .unwrap();
+    assert_eq!(written["destination"], origin);
+}
+
+type Action = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
+/// A server that answers a chat "busy" (so a retry follows after a wait) when `armed` holds
+/// an action, which it runs first. Every other chat gets `reply`.
+fn busy_when_armed(reply: &'static str, armed: Action) -> FakeOllama {
+    FakeOllama::start(move |req, s| match req.path.as_str() {
+        "/api/tags" => json_reply(s, 200, &json!({"models": [{"name": "qwen3:8b"}]})),
+        "/api/show" => json_reply(s, 200, &show_reply(false)),
+        "/api/chat" => {
+            let action = armed.lock().unwrap().take();
+            if let Some(action) = action {
+                action();
+                json_reply(s, 503, &json!({"error": "server busy"}));
+            } else {
+                stream_lines(
+                    s,
+                    &[json!({"message": {"role": "assistant", "content": reply}})],
+                );
+            }
+        }
+        _ => json_reply(s, 404, &json!({"error": "not found"})),
+    })
+}
+
+/// [`service`] that retries a busy answer (up to three attempts).
+fn retrying(local: &FakeOllama, dir: &TempDir) -> Arc<ChatService> {
+    let svc = service(local, dir);
+    let mut config = svc.config.clone();
+    config.retry.max_attempts = 3;
+    Arc::new(ChatService::new(
+        ChatStore::open(&dir.0).unwrap(),
+        Arc::clone(&svc.settings),
+        svc.client.clone(),
+        config,
+    ))
+}
+
+/// The action that turns "Ollama on another computer" off.
+fn turn_off(svc: &ChatService) -> Box<dyn FnOnce() + Send> {
+    let settings = Arc::clone(&svc.settings);
+    Box::new(move || {
+        crate::remote_ollama::save(&settings, &Value::Null, |_| unreachable!()).unwrap();
+    })
+}
+
+/// H11: turning the connection off while a Side Chat request waits to retry stops the next
+/// attempt. With nothing changed, the retry is sent and answered.
+#[test]
+fn turning_the_connection_off_during_a_side_chat_retry_stops_the_next_attempt() {
+    let local = server("unused");
+    let armed = Action::default();
+    let remote = busy_when_armed("remote answer", Arc::clone(&armed));
+    let dir = TempDir::new();
+    let svc = retrying(&local, &dir);
+    let (_, model) = use_remote(&svc, &remote);
+    svc.settings
+        .update(|s| s.set("model", model.clone()))
+        .unwrap();
+    let side = side(&svc, &dir);
+
+    // Control: busy once, nothing changed: the retry goes and is answered.
+    *armed.lock().unwrap() = Some(Box::new(|| {}));
+    let done = side_done(&side, None);
+    assert_eq!(done["content"], "remote answer", "{done}");
+    assert_eq!(chats(&remote).len(), 2);
+
+    *armed.lock().unwrap() = Some(turn_off(&svc));
+    let done = side_done(&side, None);
+    assert_eq!(chats(&remote).len(), 3, "only the first attempt reached it");
+    assert!(
+        done["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("changed"),
+        "{done}"
+    );
+}
+
+/// H11: the same for "Summarise older messages…".
+#[test]
+fn turning_the_connection_off_during_a_summary_retry_stops_the_next_attempt() {
+    let local = server("unused");
+    let armed = Action::default();
+    let remote = busy_when_armed("A short summary.", Arc::clone(&armed));
+    let dir = TempDir::new();
+    let svc = retrying(&local, &dir);
+    let (origin, model) = use_remote(&svc, &remote);
+    let (id, _) = send(&svc, None, "Hello", &model).unwrap();
+    let chat = svc.store.get(&id).unwrap().unwrap();
+    let (first, last) = (
+        chat.messages()[0].id().to_owned(),
+        chat.messages()[1].id().to_owned(),
+    );
+    *armed.lock().unwrap() = Some(turn_off(&svc));
+    let before = chats(&remote).len();
+    let error = svc
+        .summarise_to(&id, &first, &last, &model, &origin)
+        .unwrap_err();
+    assert!(error.contains("changed"), "{error}");
+    assert_eq!(chats(&remote).len(), before + 1, "no second attempt");
+}
+
+/// One side question without the main chat: the `done` message.
+fn side_done(side: &Arc<crate::side_chat::service::SideChatService>, main: Option<&str>) -> Value {
+    let (tx, rx) = mpsc::channel();
+    let shown = side.destination().unwrap();
+    let shown: Value = serde_json::to_value(&shown).unwrap();
+    let shown = serde_json::from_value(shown["destination"].clone()).unwrap();
+    let question = json!([{ "role": "user", "content": "Side question" }]);
+    side.send(
+        &question,
+        main,
+        &shown,
+        Box::new(move |v| {
+            let _ = tx.send(v);
+        }),
+    )
+    .unwrap();
+    loop {
+        let event = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        if event["type"] == "done" {
+            return event["message"].clone();
+        }
+    }
+}
+
+/// M7: Approve plan is bound to the plan reply. Rust checks it the same way with `check_only`
+/// (the page does this before changing the mode): asked about first, refused after "Start
+/// fresh" (the recipient could not see the plan), allowed after Include. Nothing is sent or
+/// saved by a check, and nothing reaches the other computer on a refusal.
+#[test]
+fn approving_a_plan_needs_a_recipient_that_can_see_it() {
+    let local = server("PLAN: 1. edit main.rs 2. run tests");
+    let remote = server("Done.");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (id, _) = send(&svc, None, "Plan the change", "qwen3:8b").unwrap();
+    let plan = svc.store.get(&id).unwrap().unwrap().messages()[1]
+        .id()
+        .to_owned();
+    svc.store
+        .update(&id, |c| {
+            c.messages_mut()[1].set("agent", JsonValue::from(json!({"planReady": true})));
+            true
+        })
+        .unwrap();
+    let (_, model) = use_remote(&svc, &remote);
+    let approve = |check_only: bool| {
+        let (tx, rx) = mpsc::channel();
+        svc.send_message(
+            Some(&id),
+            "I approve the plan in the preceding reply.",
+            &model,
+            &[],
+            SendOptions {
+                approves_plan: Some(&plan),
+                check_only,
+                ..SendOptions::default()
+            },
+            Box::new(move |v| {
+                let _ = tx.send(v);
+            }),
+        )
+        .map(|start| (start, rx))
+    };
+    let error = approve(true).unwrap_err();
+    assert_eq!(through(&error), plan);
+    svc.choose_history(&id, &model, "fresh", &plan).unwrap();
+    let error = approve(true).unwrap_err();
+    assert!(error.contains("can't see this plan"), "{error}");
+    let error = approve(false).unwrap_err();
+    assert!(error.contains("can't see this plan"), "{error}");
+    assert!(chats(&remote).is_empty());
+    assert_eq!(svc.store.get(&id).unwrap().unwrap().messages().len(), 2);
+
+    svc.choose_history(&id, &model, "include", &plan).unwrap();
+    let (checked, _) = approve(true).unwrap();
+    assert_eq!(checked["checked"], true);
+    assert!(chats(&remote).is_empty(), "a check sends nothing");
+    assert_eq!(svc.store.get(&id).unwrap().unwrap().messages().len(), 2);
+    let (_, rx) = approve(false).unwrap();
+    until_saved(&rx);
+    assert!(
+        chats(&remote)[0]["messages"]
+            .to_string()
+            .contains("PLAN: 1.")
+    );
+
+    // A plan that is no longer the last reply is refused.
+    let error = approve(true).unwrap_err();
+    assert!(error.contains("no longer the latest"), "{error}");
+}
+
+/// H7: Side Chat's destination names the connection, so the panel's remembered sharing and
+/// side messages change with it, and a send checked against the old one is refused.
+#[test]
+fn side_chat_destination_changes_when_the_connection_is_turned_off_and_on() {
+    let local = server("unused");
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (_, model) = use_remote(&svc, &remote);
+    svc.settings
+        .update(|s| s.set("model", model.clone()))
+        .unwrap();
+    let side = side(&svc, &dir);
+    let first: Value = serde_json::to_value(side.destination().unwrap()).unwrap();
+    assert!(first["destination"]["connection"].is_string(), "{first}");
+    crate::remote_ollama::save(&svc.settings, &Value::Null, |_| unreachable!()).unwrap();
+    use_remote(&svc, &remote);
+    let second: Value = serde_json::to_value(side.destination().unwrap()).unwrap();
+    assert_eq!(
+        first["destination"]["origin"],
+        second["destination"]["origin"]
+    );
+    assert_ne!(
+        first["destination"]["connection"],
+        second["destination"]["connection"]
+    );
+    let old = serde_json::from_value(first["destination"].clone()).unwrap();
+    let error = side
+        .send(
+            &json!([{ "role": "user", "content": "Hi" }]),
+            None,
+            &old,
+            Box::new(|_| {}),
+        )
+        .unwrap_err();
+    assert!(error.contains("destination changed"), "{error}");
+    assert!(chats(&remote).is_empty());
+}
+
+/// H11: a reply to another computer rechecks the chat's history choice before each attempt,
+/// so choosing "Start fresh" (Side Chat can ask during a reply) stops a retry that would
+/// still carry the included history.
+#[test]
+fn changing_the_history_choice_during_a_retry_stops_the_next_attempt() {
+    let local = server(SECRET);
+    let armed = Action::default();
+    let remote = busy_when_armed("remote answer", Arc::clone(&armed));
+    let dir = TempDir::new();
+    let svc = retrying(&local, &dir);
+    let (id, _) = send(&svc, None, "Read my secret file", "qwen3:8b").unwrap();
+    let (_, model) = use_remote(&svc, &remote);
+    let error = send(&svc, Some(&id), "Hello", &model).unwrap_err();
+    let local_reply = through(&error);
+    svc.choose_history(&id, &model, "include", &local_reply)
+        .unwrap();
+    let (svc2, id2, model2, reply2) = (
+        Arc::clone(&svc),
+        id.clone(),
+        model.clone(),
+        local_reply.clone(),
+    );
+    *armed.lock().unwrap() = Some(Box::new(move || {
+        svc2.choose_history(&id2, &model2, "fresh", &reply2)
+            .unwrap();
+    }));
+    let before = chats(&remote).len();
+    let (_, reply) = send(&svc, Some(&id), "Hello", &model).unwrap();
+    assert_eq!(chats(&remote).len(), before + 1, "no second attempt");
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("changed"),
+        "{reply}"
+    );
+}
+
+/// Review follow-up: a history choice is for the connection the question named. If the
+/// connection is turned off and on while the question is open, the answer is refused and
+/// nothing is saved; the next send asks about the new connection.
+#[test]
+fn a_history_choice_made_while_the_connection_changed_is_not_saved() {
+    let local = server(SECRET);
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (id, _) = send(&svc, None, "Read my secret file", "qwen3:8b").unwrap();
+    let (_, model) = use_remote(&svc, &remote);
+    let error = send(&svc, Some(&id), "Hello there", &model).unwrap_err();
+    let (asked_through, shown) = mark(&error, "(historyChoice ");
+    assert!(shown.is_some(), "the mark names the connection: {error}");
+    assert_eq!(shown, address(&svc, &model));
+
+    // The dialog is open; the connection is turned off and on again.
+    crate::remote_ollama::save(&svc.settings, &Value::Null, |_| unreachable!()).unwrap();
+    let (_, model) = use_remote(&svc, &remote);
+    assert_ne!(address(&svc, &model), shown);
+    let refused = svc
+        .choose_history_for(&id, &model, "include", &asked_through, shown.as_deref())
+        .unwrap_err();
+    assert!(
+        refused.contains("changed while you were choosing"),
+        "{refused}"
+    );
+    assert_eq!(svc.store.get(&id).unwrap().unwrap().get(switch::KEY), None);
+    // No connection named at all is refused too.
+    assert!(
+        svc.choose_history_for(&id, &model, "include", &asked_through, None)
+            .is_err()
+    );
+    assert!(chats(&remote).is_empty(), "nothing was sent");
+
+    // Asked again: that answer names the new connection and is saved.
+    let error = send(&svc, Some(&id), "Hello there", &model).unwrap_err();
+    let (again, now) = mark(&error, "(historyChoice ");
+    svc.choose_history_for(&id, &model, "fresh", &again, now.as_deref())
+        .unwrap();
+    send(&svc, Some(&id), "Hello there", &model).unwrap();
+}
+
+/// Review follow-up: the answer about a question's files is for the connection the question
+/// named. After a reconnect it is refused and nothing is sent.
+#[test]
+fn a_files_answer_made_while_the_connection_changed_sends_nothing() {
+    let local = server(SECRET);
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let file = text_upload(&svc, "notes.txt", "FILE-SECRET-8080");
+    let (id, _) = send_files(&svc, None, "Read this", "qwen3:8b", &[file]);
+    let question = svc.store.get(&id).unwrap().unwrap().messages()[0]
+        .id()
+        .to_owned();
+    let (_, model) = use_remote(&svc, &remote);
+    svc.choose_history(&id, &model, "include", &question)
+        .unwrap();
+    let error = svc.regenerate(&id, &model, Box::new(|_| {})).unwrap_err();
+    let (asked, shown) = mark(&error, "(resendFiles ");
+    assert_eq!(asked, question);
+    assert_eq!(shown, address(&svc, &model));
+
+    crate::remote_ollama::save(&svc.settings, &Value::Null, |_| unreachable!()).unwrap();
+    let (_, model) = use_remote(&svc, &remote);
+    svc.choose_history(&id, &model, "include", &question)
+        .unwrap();
+    let stale = switch::Resend {
+        message_id: Some(question.clone()),
+        keep: true,
+        address: shown,
+    };
+    let refused = svc
+        .regenerate_resending(&id, &model, &stale, Box::new(|_| {}))
+        .unwrap_err();
+    assert!(
+        refused.contains("changed while you were choosing"),
+        "{refused}"
+    );
+    assert!(chats(&remote).is_empty(), "nothing was sent");
+    assert_eq!(svc.store.get(&id).unwrap().unwrap().messages().len(), 2);
+}
+
+/// Review follow-up (H6): once you chose to send a question's files to a computer, Retry and
+/// Regenerate there send them without asking again. A new connection asks again.
+#[test]
+fn files_you_chose_to_send_to_a_computer_are_not_asked_about_again_there() {
+    let local = server(SECRET);
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let file = text_upload(&svc, "notes.txt", "FILE-SECRET-9191");
+    let (id, _) = send_files(&svc, None, "Read this", "qwen3:8b", &[file]);
+    let question = svc.store.get(&id).unwrap().unwrap().messages()[0]
+        .id()
+        .to_owned();
+    let (_, model) = use_remote(&svc, &remote);
+    svc.choose_history(&id, &model, "include", &question)
+        .unwrap();
+    let regenerate = |resend: &switch::Resend| {
+        let (tx, rx) = mpsc::channel();
+        svc.regenerate_resending(
+            &id,
+            &model,
+            resend,
+            Box::new(move |v| {
+                let _ = tx.send(v);
+            }),
+        )
+        .map(|_| until_saved(&rx))
+    };
+    assert!(
+        regenerate(&switch::Resend::default()).is_err(),
+        "asked the first time"
+    );
+    regenerate(&switch::Resend {
+        message_id: Some(question.clone()),
+        keep: true,
+        address: address(&svc, &model),
+    })
+    .unwrap();
+    // The next Retry to the same computer and connection doesn't ask.
+    regenerate(&switch::Resend::default()).unwrap();
+    assert_eq!(chats(&remote).len(), 2);
+    assert!(
+        chats(&remote)[1]["messages"]
+            .to_string()
+            .contains("FILE-SECRET-9191")
+    );
+
+    // A new connection at the same address asks again.
+    crate::remote_ollama::save(&svc.settings, &Value::Null, |_| unreachable!()).unwrap();
+    let (_, model) = use_remote(&svc, &remote);
+    svc.choose_history(&id, &model, "include", &question)
+        .unwrap();
+    let error = svc
+        .regenerate_resending(&id, &model, &switch::Resend::default(), Box::new(|_| {}))
+        .unwrap_err();
+    assert_eq!(files_for(&error), question);
+    assert_eq!(chats(&remote).len(), 2);
+}
+
+/// Review follow-up: when the connection's record can't be saved (it has no lasting id),
+/// a question for that computer is refused before anything is saved, and its files are not
+/// marked sent.
+#[test]
+fn a_connection_without_a_record_saves_no_question() {
+    use observatory_chats::fault::{self, Fault};
+    let local = server(SECRET);
+    let remote = server("remote answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let (origin, model) = use_remote(&svc, &remote);
+    let (id, _) = send(&svc, None, "First question", &model).unwrap();
+    let before = svc.store.get(&id).unwrap().unwrap().messages().len();
+    // A record from an older version, with no ids, that can't be updated now.
+    let record = svc
+        .settings
+        .file()
+        .with_file_name("remote-ollama-approval.json");
+    std::fs::write(
+        &record,
+        json!({"origin": origin, "peer_ip": null}).to_string(),
+    )
+    .unwrap();
+    let _fault = fault::inject(&record, Fault::CrashBeforeRename);
+    assert_eq!(address(&svc, &model), None);
+
+    let file = text_upload(&svc, "notes.txt", "FILE-SECRET-4040");
+    let attached = [file.clone()];
+    let error = svc
+        .send_with_files(Some(&id), "Read this", &model, &attached, Box::new(|_| {}))
+        .unwrap_err();
+    assert!(
+        error.contains("could not record this connection"),
+        "{error}"
+    );
+    assert_eq!(
+        svc.store.get(&id).unwrap().unwrap().messages().len(),
+        before
+    );
+    let error = svc
+        .send_with_files(None, "A new chat", &model, &[], Box::new(|_| {}))
+        .unwrap_err();
+    assert!(error.contains("could not record"), "{error}");
+    assert_eq!(svc.list(None).unwrap().len(), 1, "no chat was created");
+    assert!(svc.regenerate(&id, &model, Box::new(|_| {})).is_err());
+    assert_eq!(chats(&remote).len(), 1, "nothing more was sent");
+
+    // Once the record can be saved, the same file can still be sent (in a new chat: the new
+    // connection id makes the first chat's messages another connection's).
+    drop(_fault);
+    let (_, saved) = send_files(&svc, None, "Read this", &model, &attached);
+    assert_eq!(saved["role"], "assistant");
+}
+
+/// Review follow-up (M7): Approve plan's check for a chat that doesn't exist yet creates
+/// nothing.
+#[test]
+fn a_check_without_a_chat_creates_no_chat() {
+    let local = server("local answer");
+    let dir = TempDir::new();
+    let svc = service(&local, &dir);
+    let check = |plan: Option<&str>| {
+        svc.send_message(
+            None,
+            "Approved. Carry out the plan.",
+            "qwen3:8b",
+            &[],
+            SendOptions {
+                approves_plan: plan,
+                check_only: true,
+                ..SendOptions::default()
+            },
+            Box::new(|_| {}),
+        )
+    };
+    assert_eq!(check(None).unwrap(), json!({ "checked": true }));
+    assert_eq!(
+        check(Some("0123456789abcdef")).unwrap_err(),
+        switch::PLAN_GONE
+    );
+    assert!(svc.list(None).unwrap().is_empty(), "no chat was created");
+    assert!(local.chat_bodies().is_empty());
 }

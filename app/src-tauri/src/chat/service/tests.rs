@@ -1260,6 +1260,7 @@ fn models_lists_local_models_only() {
                 name: "llama3:8b".to_owned(),
                 display_name: None,
                 machine: Some("This computer".to_owned()),
+                remote: false,
                 size_bytes: None,
                 family: None,
                 parameter_size: None,
@@ -1269,6 +1270,7 @@ fn models_lists_local_models_only() {
                 name: "qwen3:8b".to_owned(),
                 display_name: None,
                 machine: Some("This computer".to_owned()),
+                remote: false,
                 size_bytes: Some(5_200_000_000),
                 family: Some("qwen3".to_owned()),
                 parameter_size: Some("8.2B".to_owned()),
@@ -1595,4 +1597,54 @@ fn real_ollama_lists_models() {
         StreamConfig::default(),
     );
     eprintln!("{}", serde_json::to_string_pretty(&svc.models()).unwrap());
+}
+
+/// H8: the model list as the page gets it, with a model on the other computer. The page's
+/// summary test reads the same file, so a field the page relies on can't go missing.
+#[test]
+fn the_model_list_tells_the_page_which_models_are_remote() {
+    let summary =
+        |name: &str, size, family: Option<&str>, params: Option<&str>, quant: Option<&str>| {
+            observatory_ollama::ModelSummary {
+                name: name.to_owned(),
+                digest: None,
+                size,
+                modified_at: None,
+                family: family.map(str::to_owned),
+                parameter_size: params.map(str::to_owned),
+                quantization: quant.map(str::to_owned),
+            }
+        };
+    let listed = [
+        crate::remote_ollama::ListedModel {
+            info: summary(
+                "qwen3:8b",
+                Some(5_200_000_000),
+                Some("qwen3"),
+                Some("8.2B"),
+                Some("Q4_K_M"),
+            ),
+            id: "qwen3:8b".to_owned(),
+            machine: "This computer".to_owned(),
+            remote: false,
+        },
+        crate::remote_ollama::ListedModel {
+            info: summary("qwen3:14b", None, None, None, None),
+            id: "@remote:0123456789abcdef:qwen3:14b".to_owned(),
+            machine: "http://192.168.1.20:11434".to_owned(),
+            remote: true,
+        },
+    ];
+    let reply = ModelsReply {
+        reachable: true,
+        version: Some("0.12.3".to_owned()),
+        models: listed.into_iter().map(ModelInfo::listed).collect(),
+        remote_error: None,
+        error: None,
+    };
+    let page: Value = serde_json::from_str(include_str!(
+        "../../../../ui/tests/fixtures/chat-models-remote.json"
+    ))
+    .unwrap();
+    assert_eq!(serde_json::to_value(&reply).unwrap(), page);
 }

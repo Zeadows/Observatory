@@ -465,6 +465,7 @@ svg.icon.icon-lg { width: 26px; height: 26px; }
   padding: var(--s5); display: grid; gap: var(--s3); }
 .dialog-box h2 { margin: 0; font: 600 var(--t-lg) var(--font-display); }
 .dialog-message { margin: 0; color: var(--text-2); }
+.dialog-files { margin: 0; padding-left: 1.25em; max-height: 10em; overflow-y: auto; overflow-wrap: anywhere; }
 .dialog-field { display: grid; gap: var(--s1); font-size: var(--t-sm); color: var(--text-2); }
 .dialog-field input { font: inherit; font-size: var(--t-md); color: var(--text); background: var(--surface); border: 1px solid var(--border-field);
   border-radius: var(--r-sm); padding: 7px 10px; outline: none; }

@@ -24,7 +24,8 @@ export function sideHistoryAsk(reply) {
   const origin = reply.destination ?? '';
   let host = 'the other computer';
   try { if (origin) host = new URL(origin).host; } catch { /* keep the plain name */ }
-  return { chatId: reply.mainChatId, model: reply.sideModel, ask: { through, origin, host } };
+  const address = typeof reply.sawMainChat.chooseAddress === 'string' ? reply.sawMainChat.chooseAddress : null;
+  return { chatId: reply.mainChatId, model: reply.sideModel, ask: { through, origin, host, address } };
 }
 
 /** The small line under a finished side reply. */
@@ -66,4 +67,15 @@ export function applySideEvent(reply, ev) {
     default:
       return false;
   }
+}
+
+/**
+ * H7: the machine a Side Chat destination is, for remembered sharing and for which side
+ * messages go: this PC, or another computer's address and connection. A connection turned
+ * off and on again is a different machine.
+ */
+export function sideMachineKey(target) {
+  if (!target) return null;
+  if (!target.remote) return 'local';
+  return `remote:${target.origin}#${target.connection ?? ''}`;
 }

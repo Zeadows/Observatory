@@ -1472,9 +1472,14 @@ fn include_history(svc: &Arc<ChatService>, chat: &str, model: &str) {
             Box::new(|_| {}),
         )
         .unwrap_err();
-    let through = refused.rsplit_once("(historyChoice ").expect(&refused).1;
-    svc.choose_history(chat, model, "include", through.trim_end_matches(')'))
-        .unwrap();
+    // The mark is `(historyChoice <message id> <connection id>)`.
+    let mark = refused.rsplit_once("(historyChoice ").expect(&refused).1;
+    let through = mark
+        .trim_end_matches(')')
+        .split(' ')
+        .next()
+        .unwrap_or_default();
+    svc.choose_history(chat, model, "include", through).unwrap();
 }
 
 #[test]

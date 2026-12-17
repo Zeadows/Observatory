@@ -46,6 +46,8 @@ pub const GAME_ACTIVE: &str = "Game mode is active. Try Side Chat again when it 
 const BUSY: &str = "A side reply is already being written. Stop it or wait for it to finish.";
 const DESTINATION_CHANGED: &str =
     "The Side Chat destination changed. Check the new destination and send again.";
+/// H11: the connection or the main chat's history choice changed before a retry.
+const CHANGED_BEFORE_RETRY: &str = "The Side Chat destination or what it may see of the main chat changed, so nothing more was sent. Send again to use the current settings.";
 pub const INTRO_ALONE: &str =
     "This is a side chat for quick questions. Keep answers short and to the point.";
 pub const INTRO_WITH_MAIN: &str = "This is a side chat for quick questions. The messages before the line \"--- side chat starts ---\" are a read-only copy of the user's main conversation, given as background. Answer the side questions after it.";
@@ -60,6 +62,11 @@ pub struct SideDestination {
     model: String,
     origin: String,
     remote: bool,
+    /// H7: the connection to another computer (its `address_id`). Turning the connection off
+    /// and on, or replacing the address, changes it, so the panel keys its remembered sharing
+    /// and messages by it, not by the address alone.
+    #[serde(default)]
+    connection: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -183,6 +190,23 @@ fn main_chat_copy(chat: &observatory_chats::Chat, skip: usize) -> Vec<HistoryMes
     out
 }
 
+/// The ids of the messages [`main_chat_copy`] keeps, in the same order.
+fn main_chat_ids(chat: &observatory_chats::Chat, skip: usize) -> Vec<String> {
+    chat.messages()
+        .iter()
+        .skip(skip)
+        .filter(|m| m.role() == "user" || m.role() == "assistant" && !m.content().is_empty())
+        .map(|m| m.id().to_owned())
+        .collect()
+}
+
+/// H11: what one side request copied from the main chat, so each attempt can check that it
+/// may still go (the history choice can change during a retry's wait).
+struct MainCopy {
+    chat_id: String,
+    ids: Vec<String>,
+}
+
 /// LOCAL's trim: the newest messages of `all` that fit in about half the model's memory, minus
 /// what the side chat itself uses. Stops at the first (from the newest) that does not fit.
 /// A side question that Ollama refused because it did not fit (nothing was cut).
@@ -275,6 +299,7 @@ impl SideChatService {
             model,
             origin: destination.origin.clone(),
             remote: destination.remote,
+            connection: destination.address_id.clone(),
         };
         Ok((settings, shown, destination))
     }
@@ -329,6 +354,7 @@ impl SideChatService {
             .context_limits(&wire_details, &setup.options)
             .effective;
         let mut background = Vec::new();
+        let mut copied = None;
         let mut main_total = 0;
         let mut left_out = 0;
         let mut choose = None;
@@ -352,14 +378,25 @@ impl SideChatService {
             choose = ask;
             let side_chars = side.iter().map(|m| js_len(&m.content)).sum();
             background = fit_background(all, limit, side_chars);
+            let ids = main_chat_ids(&main, skip);
+            copied = Some(MainCopy {
+                chat_id: id.to_owned(),
+                ids: ids[ids.len() - background.len()..].to_vec(),
+            });
         }
         let saw_main = main_chat_id.map(|_| {
-            json!({
+            let mut saw = json!({
                 "included": background.len(),
                 "total": main_total,
                 "leftOut": left_out,
                 "choose": choose,
-            })
+            });
+            // The connection a choice would be for, so a choice made after it changed is
+            // refused (see `switch::choose_history_for`).
+            if choose.is_some() {
+                saw["chooseAddress"] = json!(setup.destination().address_id);
+            }
+            saw
         });
         let intro = if background.is_empty() {
             INTRO_ALONE
@@ -421,7 +458,9 @@ impl SideChatService {
         let service = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("side-chat-turn".to_owned())
-            .spawn(move || service.run(&request, setup, limit, &cancel, saw_main, sink));
+            .spawn(move || {
+                service.run(&request, setup, copied, limit, &cancel, saw_main, sink);
+            });
         if let Err(e) = spawned {
             *relock(&self.running) = None;
             return Err(format!("Could not start the reply: {e}"));
@@ -433,10 +472,33 @@ impl SideChatService {
         self.game.get().is_some_and(|game| game.status().active())
     }
 
+    /// H11: checked before each attempt, after any retry's wait: the destination is still the
+    /// connection Settings names, and every main-chat message in the copy may still go to it.
+    fn still_allowed(&self, setup: &Setup, copied: Option<&MainCopy>) -> bool {
+        let Ok(settings) = self.settings.get() else {
+            return false;
+        };
+        let destination = setup.destination();
+        if !destination.still_current(&self.settings, &settings) {
+            return false;
+        }
+        let Some(copied) = copied.filter(|c| !c.ids.is_empty()) else {
+            return true;
+        };
+        let Ok(Some(main)) = self.chats.get(&copied.chat_id) else {
+            return false;
+        };
+        let (skip, _) = crate::chat::service::switch::left_out(&main, main.messages(), destination);
+        let allowed = main_chat_ids(&main, skip);
+        copied.ids.iter().all(|id| allowed.contains(id))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
         request: &Value,
         setup: Setup,
+        copied: Option<MainCopy>,
         limit: u64,
         cancel: &CancelToken,
         saw_main: Option<Value>,
@@ -455,17 +517,27 @@ impl SideChatService {
                 retries: Vec::new(),
             }
         } else {
-            setup
-                .destination()
-                .client()
-                .stream_chat(request, cancel, &self.config, &mut |event| {
+            setup.destination().client().stream_chat_attempts(
+                cancel,
+                &self.config,
+                || {
+                    if !self.still_allowed(&setup, copied.as_ref()) {
+                        return Err(OllamaError::new(
+                            ErrorKind::RequestRefused,
+                            CHANGED_BEFORE_RETRY,
+                        ));
+                    }
+                    Ok(serde_json::to_vec(request).expect("JSON values always serialise"))
+                },
+                &mut |event| {
                     match &event {
                         ChatEvent::TextDelta { text } => content.push_str(text),
                         ChatEvent::ReasoningDelta { text } => thinking.push_str(text),
                         _ => {}
                     }
                     sink(serde_json::to_value(&event).unwrap_or(Value::Null));
-                })
+                },
+            )
         };
         drop(inference);
         let model = setup.details.name.clone();

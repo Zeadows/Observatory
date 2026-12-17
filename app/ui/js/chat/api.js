@@ -31,18 +31,23 @@ export function chatApi(tauri) {
      * `attachments`: upload ids (2d-2); the message may then be empty.
      * `continuedFrom`: for a new chat started from a summary, the chat it continues.
      */
-    send: ({ chatId, content, model, attachments = [], continuedFrom = null }, onEvent) =>
-      invoke('chat_send', { chatId, content, model, attachments, continuedFrom, onEvent: channel(onEvent) }),
-    edit: ({ chatId, messageId, content, model }, onEvent) =>
-      invoke('chat_edit', { chatId, messageId, content, model, onEvent: channel(onEvent) }),
-    regenerate: ({ chatId, model }, onEvent) =>
-      invoke('chat_regenerate', { chatId, model, onEvent: channel(onEvent) }),
+    send: ({ chatId, content, model, attachments = [], continuedFrom = null, approvesPlan = null, checkOnly = false }, onEvent) =>
+      invoke('chat_send', { chatId, content, model, attachments, continuedFrom, approvesPlan, checkOnly, onEvent: channel(onEvent) }),
+    /**
+     * `resendFiles` + `keepFiles`: your answer for that message's files (H6), else omit.
+     * `resendAddress`: the connection the question was about (from its mark).
+     */
+    edit: ({ chatId, messageId, content, model, resendFiles = null, keepFiles = null, resendAddress = null }, onEvent) =>
+      invoke('chat_edit', { chatId, messageId, content, model, resendFiles, keepFiles, resendAddress, onEvent: channel(onEvent) }),
+    regenerate: ({ chatId, model, resendFiles = null, keepFiles = null, resendAddress = null }, onEvent) =>
+      invoke('chat_regenerate', { chatId, model, resendFiles, keepFiles, resendAddress, onEvent: channel(onEvent) }),
     /**
      * Review step 1: what this chat sends to the computer behind `model` ('include' its
-     * earlier messages, or 'fresh': only new ones). `through` comes from the refusal.
+     * earlier messages, or 'fresh': only new ones). `through` and `address` (the connection)
+     * come from the refusal; if the connection changed since, nothing is saved.
      */
-    historyChoice: (chatId, model, choice, through) =>
-      invoke('chat_history_choice', { chatId, model, choice, through }),
+    historyChoice: (chatId, model, choice, through, address = null) =>
+      invoke('chat_history_choice', { chatId, model, choice, through, address }),
     /** bool: whether a reply was running. */
     stop: (chatId) => invoke('chat_stop', { chatId }),
     /** Opens an http(s) link in the default browser; the core checks it strictly first. */
@@ -106,7 +111,8 @@ export function chatApi(tauri) {
     estimate: ({ chatId, model, draft = '', attachments = [] }) =>
       invoke('chat_estimate', { chatId, model, draft, attachments }),
     /** Writes a summary of whole turns firstId..lastId for review; nothing is saved. chat_stop cancels. */
-    summarise: ({ chatId, firstId, lastId, model }) => invoke('chat_summarise', { chatId, firstId, lastId, model }),
+    /** `destination`: 'local' or the other computer's address the dialog named (H8). */
+    summarise: ({ chatId, firstId, lastId, model, destination }) => invoke('chat_summarise', { chatId, firstId, lastId, model, destination }),
     compactNow: (chatId, model) => invoke('chat_compact_now', { chatId, model }),
     /** Saves a reviewed summary: { summaries (stored), active }. The messages are not changed. */
     summarySave: ({ chatId, firstId, lastId, text, model }) =>

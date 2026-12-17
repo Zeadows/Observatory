@@ -203,6 +203,7 @@ impl ChatService {
     /// Writes a summary of messages `first_id..=last_id` (whole turns) with `model`, through
     /// the same provider, and returns it for review. Nothing is saved. The chat counts as busy
     /// while it runs, so `stop` cancels it.
+    #[cfg(test)]
     pub fn summarise(
         &self,
         chat_id: &str,
@@ -210,9 +211,35 @@ impl ChatService {
         last_id: &str,
         model: &str,
     ) -> Result<Value, String> {
+        let shown = remote_ollama_shown(self, model);
+        self.summarise_to(chat_id, first_id, last_id, model, &shown)
+    }
+
+    /// [`Self::summarise`] bound to the computer the dialog named (H8): `shown` is
+    /// `"local"` for this PC or the other computer's address. If the model now resolves
+    /// anywhere else, nothing is sent.
+    pub fn summarise_to(
+        &self,
+        chat_id: &str,
+        first_id: &str,
+        last_id: &str,
+        model: &str,
+        shown: &str,
+    ) -> Result<Value, String> {
         check_chat_id(chat_id)?;
         let guard = self.claim(chat_id)?;
         let (setup, limits) = self.resolve_model_cancellable(model, &guard.cancel)?;
+        let resolved = if setup.destination().remote {
+            setup.destination().origin.as_str()
+        } else {
+            "local"
+        };
+        if resolved != shown {
+            return Err(
+                "The computer for this model changed, so nothing was sent. Close this, check the model, and try again."
+                    .to_owned(),
+            );
+        }
         let chat = self
             .store
             .get(chat_id)
@@ -237,6 +264,22 @@ impl ChatService {
         if self.game.status().active() {
             return Err("Game mode is active. Try summarising again when it ends.".into());
         }
+        // H11: before each attempt (a retry comes after a wait), the connection must still be
+        // the one resolved here and the range must still be allowed by the history choice.
+        let allowed = || {
+            let Ok(settings) = self.settings.get() else {
+                return false;
+            };
+            if !setup.destination().still_current(&self.settings, &settings) {
+                return false;
+            }
+            let Ok(Some(now)) = self.store.get(chat_id) else {
+                return false;
+            };
+            let at = now.messages().iter().position(|m| m.id() == first_id);
+            let (left_out, _) = super::switch::left_out(&now, now.messages(), setup.destination());
+            at.is_some_and(|at| at >= left_out)
+        };
         let mut reply = self.write_summary(
             &setup,
             &guard.cancel,
@@ -244,12 +287,14 @@ impl ChatService {
             (first, last),
             limits.effective,
             false,
+            &allowed,
         )?;
         reply["firstId"] = json!(first_id);
         reply["lastId"] = json!(last_id);
         Ok(reply)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn write_summary(
         &self,
         setup: &Setup,
@@ -258,6 +303,7 @@ impl ChatService {
         (first, last): (usize, usize),
         effective: u64,
         compact: bool,
+        allowed: &dyn Fn() -> bool,
     ) -> Result<Value, String> {
         let transcript = context::transcript(chat.messages(), history, first, last);
         let attachment_chars = chat.messages()[first..=last]
@@ -298,11 +344,19 @@ impl ChatService {
             ),
         );
         let mut text = String::new();
-        let outcome = setup.destination().client().stream_chat(
-            &request,
+        let outcome = setup.destination().client().stream_chat_attempts(
             cancel,
             &self.config,
-            &mut |event| {
+            || {
+                if !allowed() {
+                    return Err(observatory_ollama::OllamaError::new(
+                        observatory_ollama::ErrorKind::RequestRefused,
+                        "The Ollama connection or this chat's history choice changed, so nothing more was sent.",
+                    ));
+                }
+                Ok(serde_json::to_vec(&request).expect("JSON values always serialise"))
+            },
+            |event| {
                 if let ChatEvent::TextDelta { text: t } = event {
                     text.push_str(&t);
                 }
@@ -426,6 +480,12 @@ impl ChatService {
                 "Compact now and automatic compaction require Ollama on this computer.".into(),
             );
         }
+        // Local only (checked above): each attempt still needs local models turned on.
+        let allowed = || {
+            self.settings
+                .get()
+                .is_ok_and(|settings| setup.destination().still_current(&self.settings, &settings))
+        };
         let usage = self.write_summary(
             setup,
             cancel,
@@ -433,6 +493,7 @@ impl ChatService {
             (first, last),
             limits.effective,
             true,
+            &allowed,
         )?;
         if cancel.is_cancelled() {
             return Err("The summary was stopped.".into());
@@ -701,5 +762,15 @@ fn add_draft(
             parts.insert("attachments".into(), json!(attached + file_chars as u64));
             parts.insert("images".into(), json!(images));
         }
+    }
+}
+
+/// The computer the summary dialog would name for `model` (tests: what the page passes).
+#[cfg(test)]
+fn remote_ollama_shown(svc: &ChatService, model: &str) -> String {
+    let settings = svc.settings.get().unwrap();
+    match crate::remote_ollama::Destination::from_id(&svc.settings, &settings, &svc.client, model) {
+        Ok(d) if d.remote => d.origin,
+        _ => "local".to_owned(),
     }
 }

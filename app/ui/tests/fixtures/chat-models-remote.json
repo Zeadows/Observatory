@@ -1,0 +1,26 @@
+{
+  "reachable": true,
+  "version": "0.12.3",
+  "models": [
+    {
+      "name": "qwen3:8b",
+      "machine": "This computer",
+      "remote": false,
+      "size_bytes": 5200000000,
+      "family": "qwen3",
+      "parameter_size": "8.2B",
+      "quantization": "Q4_K_M"
+    },
+    {
+      "name": "@remote:0123456789abcdef:qwen3:14b",
+      "display_name": "qwen3:14b",
+      "machine": "http://192.168.1.20:11434",
+      "remote": true,
+      "size_bytes": null,
+      "family": null,
+      "parameter_size": null,
+      "quantization": null
+    }
+  ],
+  "error": null
+}
