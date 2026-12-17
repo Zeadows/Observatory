@@ -83,10 +83,10 @@ export function niceStep(span, count = 4) {
 
 /**
  * The vertical range. `fit: false` → the honest fixed 0–100 %. `fit: true` → the data's own
- * range, padded, at least `minSpan` wide, snapped to clean steps and kept inside 0–100.
+ * range, padded, at least `minSpan` points wide (small, so a steady line's wiggles show), snapped to clean steps and kept inside 0–100.
  * Returns { lo, hi, ticks } where ticks are the labelled guide values.
  */
-export function yDomain(entries, { fit, minSpan = 2 }) {
+export function yDomain(entries, { fit, minSpan = 0.5 }) {
   const fixed = { lo: 0, hi: 100, ticks: [0, 50, 100] };
   if (!fit) return fixed;
   let lo = Infinity;

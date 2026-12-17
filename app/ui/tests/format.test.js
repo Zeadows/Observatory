@@ -32,7 +32,8 @@ test('memory percent rejects impossible readings', () => {
 
 test('freshness: none, fresh, stale at 3 s', () => {
   assert.equal(freshness({ age_ms: null }).state, 'none');
-  assert.equal(freshness({ age_ms: 400 }).text, 'Updated 0.4 s ago');
+  assert.equal(freshness({ age_ms: 400 }).text, 'Live', 'no ticking age while fresh');
+  assert.equal(freshness({ age_ms: 400 }).age, 'Newest reading 0.4 s ago');
   assert.equal(freshness({ age_ms: 2999 }).state, 'fresh');
   assert.equal(freshness({ age_ms: 3000 }).state, 'stale');
 });

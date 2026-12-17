@@ -70,7 +70,12 @@ test('fixed scale is 0–100; fit hugs the data inside 0–100', () => {
 
   const flat = yDomain([e(0.2, 0.2)], { fit: true });
   assert.equal(flat.lo, 0, 'never below 0');
-  assert.ok(flat.hi >= 1 && flat.hi <= 5, JSON.stringify(flat));
+  assert.ok(flat.hi >= 0.4 && flat.hi <= 2, JSON.stringify(flat));
+
+  // A steady line (memory, VRAM) still zooms in visibly: its small wiggles fill the chart.
+  const steady = yDomain([e(47.3, 47.45)], { fit: true });
+  assert.ok(steady.hi - steady.lo <= 1, JSON.stringify(steady));
+  assert.ok(steady.lo <= 47.3 && steady.hi >= 47.45, JSON.stringify(steady));
 
   const top = yDomain([e(97, 99.5)], { fit: true });
   assert.equal(top.hi, 100, 'never above 100');

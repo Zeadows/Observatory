@@ -5,6 +5,9 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
 
 ## Unreleased
 
+- Monitor: Fit now zooms in on steady lines too, so memory and VRAM show their small changes
+  instead of looking the same. The status reads "Live" while readings arrive (the exact age is
+  in its tooltip) instead of flicking between 0 and 1 s; it still says when readings go stale.
 - The README now says plainly what each mode can read, change and run, on this PC and on
   another computer, what is sent, the defaults, how to reset them, what Undo can't reverse,
   every time Observatory reaches beyond this PC, and where each kind of data is kept and how to

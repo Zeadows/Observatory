@@ -57,7 +57,7 @@ const statuses = new Map(); // page id → { state, text, title? }
 
 /**
  * Sets the topbar status for `pageId` ({ state, text, title } or null). Writes only changes.
- * The status is not a live region (the Monitor's "Updated 0.3 s ago" changes every second);
+ * The status is not a live region (the Monitor's stale age changes every second);
  * screen readers hear it only when its state changes, say fresh → stale (S6b, review 05 S4).
  */
 export function setStatus(pageId, status) {
