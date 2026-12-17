@@ -131,3 +131,100 @@ test('plan approval refuses a read-only chat before changing permissions', async
   assert.equal(turns.approvingPlan(), false);
   assert.deepEqual(calls, []);
 });
+
+// ---- F12 (final review 2026-12-17): the real picker against a store shaped like Rust's ----
+
+import { startPermissions } from '../js/chat/permpicker.js';
+
+/** Just enough of the DOM for the permission chip. */
+function chipDocument() {
+  class Element {
+    children = [];
+    dataset = {};
+    classList = { add() {}, remove() {}, toggle() {} };
+    attributes = {};
+    textContent = '';
+    hidden = false;
+    setAttribute(key, value) { this.attributes[key] = value; }
+    addEventListener() {}
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    closest() { return null; }
+  }
+  return { createElement: () => new Element(), createElementNS: () => new Element(), querySelector: () => null, Element };
+}
+
+/**
+ * As Rust stores it: a chat's profile and its mode override are separate, lowering the profile
+ * keeps the override, and a mode that widens what the chat may do needs a confirmation.
+ */
+function rustPermissions({ profile, override = null, defaultMode = 'manual' }) {
+  const store = { profile, override, asked: [] };
+  const state = () => ({
+    defaultPermissionMode: defaultMode,
+    chat: {
+      id: 'first',
+      profile: store.profile,
+      permissionMode: store.override ?? defaultMode,
+      permissionModeOverridden: store.override !== null,
+    },
+  });
+  const api = {
+    permissions: async () => state(),
+    async permissionSetProfile(chat, id) { store.profile = id; return state(); },
+    async permissionSetMode(chat, id) {
+      const to = id === 'default' ? defaultMode : id;
+      if (['accept-edits', 'auto', 'bypass'].includes(to) && to !== state().chat.permissionMode) store.asked.push(to);
+      store.override = id === 'default' ? null : id;
+      return state();
+    },
+  };
+  return { store, api };
+}
+
+test('a refused approval puts back the mode and profile of a Chat Only chat in the real picker', async (t) => {
+  const dom = chipDocument();
+  const before = globalThis.document;
+  globalThis.document = dom;
+  t.after(() => { globalThis.document = before; });
+  const { store, api } = rustPermissions({ profile: 'chatOnly' });
+  const perms = startPermissions({ settings: { api, adopt() {}, onChange() {} }, headTools: dom.createElement(), busy: () => false });
+  perms.setChat('first');
+  await tick();
+
+  const { msg, view, ctx, turns } = setup({
+    send: (request) => {
+      // The real send is refused while choosing a model, after both writes were saved.
+      if (!request.checkOnly) throw new Error('Choose a model again.');
+    },
+  });
+  ctx.loadModels = () => {};
+  Object.assign(ctx.devBar, { setMode: perms.setMode, snapshot: perms.snapshot, restore: perms.restore });
+  await turns.approvePlan(view, msg, 'accept-edits');
+  for (let i = 0; i < 5; i++) await tick();
+
+  assert.equal(store.profile, 'chatOnly');
+  assert.equal(store.override, null, 'no Accept edits left behind for the next switch to Coding');
+  assert.equal(view.rows.length, 1, 'nothing was sent');
+  // Switching back to Coding later finds the earlier mode.
+  await perms.setMode('default');
+  assert.equal(store.override, null);
+});
+
+test('putting a mode back never asks to widen it', async (t) => {
+  const dom = chipDocument();
+  const before = globalThis.document;
+  globalThis.document = dom;
+  t.after(() => { globalThis.document = before; });
+  // A Coding chat in Auto approves with Manual; going back to Auto would need a confirmation.
+  const { store, api } = rustPermissions({ profile: 'coding', override: 'auto' });
+  const perms = startPermissions({ settings: { api, adopt() {}, onChange() {} }, headTools: dom.createElement(), busy: () => false });
+  perms.setChat('first');
+  await tick();
+  const snap = perms.snapshot();
+  await perms.setMode('manual');
+  await perms.restore(snap);
+  assert.deepEqual(store.asked, []);
+  assert.equal(store.override, 'manual', 'the narrower mode stays');
+  assert.equal(store.profile, 'coding');
+});
