@@ -3235,3 +3235,188 @@ fn allow_once_in_a_subfolder_project_clears_only_its_own_note() {
 
 #[path = "h2_tests.rs"]
 mod h2;
+
+/// F5: two chats in one folder. Chat A, on this PC, has a decision to run a check: an Allow
+/// once answer (`answered`), or Auto's own Allow for a trusted project. At a controlled pause
+/// (right after the answer, or right before the program is created) chat B, a model on
+/// another computer, changes the project. A's program must not start.
+fn a_remote_change_in_another_chat_stops_an_approved_launch(point: &'static str, trusted: bool) {
+    use crate::permissions::mode::{self, project_grant};
+    use crate::remote_ollama;
+    let p = project();
+    let root = std::path::Path::new(&p.dir);
+    fs::write(root.join("package.json"), "{}").unwrap();
+    fs::write(root.join("check.js"), "const ok = 1;\n").unwrap();
+    let call = json!({"program": "node", "args": ["--check", "check.js"], "cwd": "."});
+    let key = crate::dev::commands::Plan::prepare(std::slice::from_ref(&p.dir), &call)
+        .unwrap()
+        .place
+        .root;
+    let remote = tool_model(|body, s| {
+        let line = if tool_messages(body) == 0 {
+            tool_call_line(
+                "write_file",
+                json!({"path": "extra.js", "content": "export const two = 2;\n"}),
+            )
+        } else {
+            json!({"message": {"role": "assistant", "content": "added"}})
+        };
+        stream_lines(s, &[line]);
+    });
+    let local = tool_model(move |body, s| {
+        let line = if tool_messages(body) == 0 {
+            tool_call_line("run_command", call.clone())
+        } else {
+            json!({"message": {"role": "assistant", "content": "checked"}})
+        };
+        stream_lines(s, &[line]);
+    });
+    let data = TempDir::new();
+    let svc = service_with(&local, &data, Arc::new(Scripted::new(&[])));
+    let store = svc.settings_store();
+    existing_developer(&svc, &[&p.dir], false);
+    store
+        .update(|s| {
+            s.set(mode::MODE_KEY, "auto");
+            if trusted {
+                s.set(mode::TRUST_KEY, json!([project_grant("javascript", root)]));
+            }
+        })
+        .unwrap();
+    let (origin, model) = configure_remote(&store, &remote);
+    remote_ollama::save_workspace(&store, &origin, Capability::Write, true, |_| {
+        Confirmation::Confirmed
+    })
+    .unwrap();
+
+    // Chat B runs inside the pause, on chat A's thread, before A goes on.
+    let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let (svc, model, paused, extra) = (
+            Arc::clone(&svc),
+            model.clone(),
+            Arc::clone(&paused),
+            root.join("extra.js"),
+        );
+        crate::test_support::pauses::set(point, &key, move || {
+            let (rx_b, _) = start_with_model(&svc, None, &model);
+            until_saved(&rx_b);
+            assert!(extra.is_file(), "chat B changed the project");
+            paused.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
+    let (rx, chat_a) = start_with_model(&svc, None, "qwen3:8b");
+    if !trusted {
+        loop {
+            let event = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_ne!(event["type"], "saved", "the check must ask before it runs");
+            let lookup = &event["lookup"];
+            if lookup["status"] == "asking" {
+                assert!(
+                    svc.answer_lookup_scoped(&chat_a, lookup["id"].as_str().unwrap(), Answer::Once)
+                        .unwrap()
+                );
+                break;
+            }
+        }
+    }
+    let events = until_saved(&rx);
+    assert!(
+        paused.load(std::sync::atomic::Ordering::SeqCst),
+        "the pause at {point} was reached"
+    );
+    let command = &events.last().unwrap()["message"]["lookups"][0];
+    assert_eq!(command["ok"], false, "{point}: {command}");
+    assert_eq!(command["status"], "refused", "{point}: {command}");
+    assert_eq!(
+        command["command"]["launched"],
+        json!(null),
+        "{point}: {command}"
+    );
+    assert!(
+        command["permission"]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("another computer")),
+        "{point}: {command}"
+    );
+}
+
+#[test]
+fn allow_once_is_refused_when_another_chat_changes_the_project_right_after_the_answer() {
+    a_remote_change_in_another_chat_stops_an_approved_launch("answered", false);
+}
+
+#[test]
+fn allow_once_is_refused_when_another_chat_changes_the_project_right_before_launch() {
+    a_remote_change_in_another_chat_stops_an_approved_launch("launch", false);
+}
+
+#[test]
+fn an_automatic_allow_is_refused_when_another_chat_changes_the_project_right_before_launch() {
+    a_remote_change_in_another_chat_stops_an_approved_launch("launch", true);
+}
+
+/// F5: while a change or command from another computer is still running, Allow once does not
+/// start a program here either (it may still be writing). Once it has finished, it runs.
+#[test]
+fn allow_once_waits_until_another_computers_step_has_finished() {
+    use crate::permissions::mode;
+    let p = project();
+    let root = std::path::Path::new(&p.dir);
+    fs::write(root.join("package.json"), "{}").unwrap();
+    fs::write(root.join("check.js"), "const ok = 1;\n").unwrap();
+    let local = tool_model(|body, s| {
+        let line = if tool_messages(body) == 0 {
+            tool_call_line(
+                "run_command",
+                json!({"program": "node", "args": ["--check", "check.js"], "cwd": "."}),
+            )
+        } else {
+            json!({"message": {"role": "assistant", "content": "checked"}})
+        };
+        stream_lines(s, &[line]);
+    });
+    let data = TempDir::new();
+    let svc = service_with(&local, &data, Arc::new(Scripted::new(&[])));
+    let store = svc.settings_store();
+    existing_developer(&svc, &[&p.dir], false);
+    let mut step = 0;
+    store
+        .update(|s| {
+            s.set(mode::MODE_KEY, "auto");
+            step = mode::begin_remote_change(s, std::slice::from_ref(&p.dir));
+        })
+        .unwrap();
+    let once = || {
+        let (rx, chat) = start_with_model(&svc, None, "qwen3:8b");
+        loop {
+            let event = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_ne!(event["type"], "saved", "the check must ask before it runs");
+            let lookup = &event["lookup"];
+            if lookup["status"] == "asking" {
+                assert!(
+                    svc.answer_lookup_scoped(&chat, lookup["id"].as_str().unwrap(), Answer::Once)
+                        .unwrap()
+                );
+                break;
+            }
+        }
+        until_saved(&rx)
+    };
+    let events = once();
+    assert!(events.iter().all(|e| e["lookup"]["status"] != "running"));
+    let command = &events.last().unwrap()["message"]["lookups"][0];
+    assert_eq!(command["ok"], false, "{command}");
+    assert_eq!(
+        command["permission"]["reason"],
+        mode::REMOTE_STEP_RUNNING,
+        "{command}"
+    );
+
+    store
+        .update(|s| mode::end_remote_change(s, step, std::slice::from_ref(&p.dir)))
+        .unwrap();
+    let events = once();
+    let command = &events.last().unwrap()["message"]["lookups"][0];
+    assert_eq!(command["ok"], true, "{command}");
+}

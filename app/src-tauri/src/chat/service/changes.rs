@@ -376,10 +376,15 @@ impl ChatService {
         // change is made (if that cannot be saved, nothing is changed) and again after it.
         let remote = run.setup.destination().remote;
         let mut change_id = 0;
+        // F5: under the launch lock, so a program approved here either starts first or sees
+        // this change and refuses.
         if remote
-            && let Err(error) = self.settings.update(|s| {
-                change_id = crate::permissions::mode::begin_remote_change(s, &folders);
-            })
+            && let Err(error) = {
+                let _held = crate::permissions::mode::launch_lock();
+                self.settings.update(|s| {
+                    change_id = crate::permissions::mode::begin_remote_change(s, &folders);
+                })
+            }
         {
             let text =
                 format!("Refused: could not save project trust ({error}), so nothing was changed.");
@@ -411,6 +416,7 @@ impl ChatService {
         );
         // A failed save leaves the change recorded as in progress: launch ends trust again.
         if remote {
+            let _held = crate::permissions::mode::launch_lock();
             let _ = self.settings.update(|s| {
                 crate::permissions::mode::end_remote_change(s, change_id, &folders);
             });

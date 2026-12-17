@@ -128,6 +128,8 @@ impl ChatService {
                 verdict.reason =
                     "The bench only launches supported tests inside the task copy.".into();
             }
+            // F5: the remote change count the Allow once answer was given under.
+            let mut answered_at = None;
             if verdict.decision == Decision::Ask {
                 let trust = (verdict.rule == "trustProject")
                     .then(|| plan.project_check())
@@ -245,6 +247,20 @@ impl ChatService {
                     }
                     Ok(ask::Answer::Once) => {
                         answer = Some("once");
+                        answered_at = generation;
+                        // F5: a step from another computer still running may be writing to
+                        // these files; a one-off local run waits until it has finished.
+                        if !destination.remote
+                            && self
+                                .settings
+                                .get()
+                                .map_or(true, |s| crate::permissions::mode::remote_step_running(&s))
+                        {
+                            answer = Some("revoked");
+                            verdict.decision = Decision::Deny;
+                            verdict.reason = crate::permissions::mode::REMOTE_STEP_RUNNING.into();
+                            break 'result ("refused", format!("Refused: {}", verdict.reason));
+                        }
                         // You saw the "may have changed" note and chose to run it.
                         use crate::permissions::mode::{self, RemoteChange};
                         if let Some((RemoteChange::Allowed | RemoteChange::Changed, folder)) = &note
@@ -274,7 +290,23 @@ impl ChatService {
                     }
                 }
             }
+            #[cfg(test)]
+            crate::test_support::pauses::hit("answered", &plan.place.root);
+            // F5: the decision is bound to the change count it was made under, through to the
+            // program's start. An Allow once answer counts only while that count is unchanged.
+            let decided_at = self
+                .settings
+                .get()
+                .ok()
+                .map(|s| crate::permissions::mode::change_generation(&s));
             verdict = decide(Some(&plan)).0;
+            if answer == Some("once") && decided_at != answered_at {
+                answer = Some("revoked");
+                verdict.decision = Decision::Deny;
+                verdict.reason = CHANGED_WHILE_WAITING.into();
+                break 'result ("refused", format!("Refused: {}", verdict.reason));
+            }
+            let mut approved_at = decided_at;
             if verdict.decision == Decision::Ask && answer == Some("once") {
                 verdict.decision = Decision::Allow;
                 verdict.reason = "You chose Allow once.".into();
@@ -291,32 +323,80 @@ impl ChatService {
             // saved command approvals for every project end before it starts (nothing
             // runs if that cannot be saved) and again once it has finished, in case trust was
             // given while it ran.
+            // F5: explicit Bypass and restricted read-only Git are the documented exceptions
+            // to the check at launch.
+            let checked_launch = !matches!(verdict.rule, "safeGit" | "bypass");
             let remote_run = destination.remote && verdict.rule != "safeGit";
             let changed = [plan.place.root.to_string_lossy().into_owned()];
             let mut run_id = 0;
-            if remote_run
-                && let Err(error) = self.settings.update(|s| {
+            if remote_run {
+                let _held = crate::permissions::mode::launch_lock();
+                let mut stale = false;
+                if let Err(error) = self.settings.update(|s| {
+                    if checked_launch
+                        && Some(crate::permissions::mode::change_generation(s)) != approved_at
+                    {
+                        stale = true;
+                        return;
+                    }
                     run_id = crate::permissions::mode::begin_remote_change(s, &changed);
-                })
-            {
-                verdict.decision = Decision::Deny;
-                verdict.reason = format!("Could not save project trust: {error}");
-                break 'result ("refused", format!("Refused: {}", verdict.reason));
+                }) {
+                    verdict.decision = Decision::Deny;
+                    verdict.reason = format!("Could not save project trust: {error}");
+                    break 'result ("refused", format!("Refused: {}", verdict.reason));
+                }
+                if stale {
+                    verdict.decision = Decision::Deny;
+                    verdict.reason = crate::permissions::mode::CHANGED_BEFORE_START.into();
+                    break 'result ("refused", format!("Refused: {}", verdict.reason));
+                }
+                // Its own start is the change this run is checked against.
+                approved_at = Some(run_id);
             }
             lookup.insert("status", "running");
             lookup.insert("command", JsonValue::from(command.clone()));
             lookup.insert("summary", format!("Running {}", plan.program));
             sink(json!({ "type": "lookup", "lookup": record_json(&lookup) }));
+            let refused_at_launch = std::cell::RefCell::new(None);
+            let still_approved = || -> Result<(), String> {
+                let checked = self
+                    .settings
+                    .get()
+                    .map_err(|e| format!("Could not check the approval before starting: {e}"))
+                    .and_then(|s| {
+                        crate::permissions::mode::launch_still_approved(
+                            &s,
+                            approved_at,
+                            !destination.remote,
+                        )
+                        .map_err(str::to_owned)
+                    });
+                if let Err(reason) = &checked {
+                    *refused_at_launch.borrow_mut() = Some(reason.clone());
+                }
+                checked
+            };
             let output = if verdict.rule == "safeGit" {
                 commands::run_readonly_git(&plan, limits, cancel)
+            } else if checked_launch {
+                commands::run_checked(&plan, limits, cancel, &still_approved)
             } else {
                 commands::run(&plan, limits, cancel)
             };
             // A failed save leaves the run recorded as in progress: launch ends trust again.
             if remote_run {
+                let _held = crate::permissions::mode::launch_lock();
                 let _ = self.settings.update(|s| {
                     crate::permissions::mode::end_remote_change(s, run_id, &changed);
                 });
+            }
+            if let Some(reason) = refused_at_launch.into_inner() {
+                if answer == Some("once") {
+                    answer = Some("revoked");
+                }
+                verdict.decision = Decision::Deny;
+                verdict.reason = reason;
+                break 'result ("refused", format!("Refused: {}", verdict.reason));
             }
             launched = output.launched;
             command = output.details;

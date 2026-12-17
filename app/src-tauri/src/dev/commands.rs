@@ -5,7 +5,7 @@ mod safety;
 #[cfg(test)]
 mod tests;
 
-pub use process::{run, run_readonly_git};
+pub use process::{run, run_checked, run_readonly_git};
 
 use super::policy::{self, Allowed};
 use crate::win_fs::Opened;
