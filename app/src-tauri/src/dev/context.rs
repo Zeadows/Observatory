@@ -150,10 +150,16 @@ impl Cache {
         if !is_vector_file_name(name) {
             return Err("That isn't a search vector file.".to_owned());
         }
+        use crate::dev::checkpoints::{StoreDir, inspect_store_dir};
         let _io = self.embedding_io.lock().unwrap_or_else(|e| e.into_inner());
-        if !crate::dev::checkpoints::check_store_dir(&self.embedding_dir, "search vectors")? {
+        let store = || match inspect_store_dir(&self.embedding_dir, "search vectors")? {
+            StoreDir::Missing => Ok(None),
+            StoreDir::Ordinary(real) => Ok(Some(real)),
+            StoreDir::Linked(_, problem) => Err(problem),
+        };
+        let Some(real_store) = store()? else {
             return Ok(None);
-        }
+        };
         let path = self.embedding_dir.join(name);
         let bytes = match std::fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_file() && !crate::win_fs::is_link(&meta) => meta.len(),
@@ -161,6 +167,17 @@ impl Cache {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(format!("Could not delete the search vectors: {e}")),
         };
+        // Review 2026-12-17: checked again immediately before the delete, so a link swapped
+        // in since is caught: the same ordinary folder, and the file really in it.
+        let moved = || {
+            "The search vectors folder changed while it was being cleaned up, so nothing was deleted."
+                .to_owned()
+        };
+        if store()?.as_ref() != Some(&real_store)
+            || !std::fs::canonicalize(&path).is_ok_and(|p| p.parent() == Some(real_store.as_path()))
+        {
+            return Err(moved());
+        }
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(Some(bytes)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),

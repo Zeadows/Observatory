@@ -636,7 +636,30 @@ fn unmeasured_counts_are_tracked_separately_and_never_read_as_free() {
     let mut request = JsonObject::new();
     request.insert("delivery", "notSent");
     refused.set("request", JsonValue::Object(request));
-    // No counts and no delivery saved (older, or never answered): unknown.
+    // Saved before `delivery`: `requestAttempted: false` also means nothing was sent.
+    let mut old_refused = reply(
+        "qwen3:8b",
+        "2026-03-01T11:30:00.000Z",
+        None,
+        false,
+        Some("x"),
+    );
+    let mut request = JsonObject::new();
+    request.insert("requestAttempted", false);
+    old_refused.set("request", JsonValue::Object(request));
+    // Tried, but Ollama never answered: no counts to add, and said apart.
+    let mut unanswered = reply(
+        "qwen3:8b",
+        "2026-03-01T11:45:00.000Z",
+        None,
+        false,
+        Some("x"),
+    );
+    let mut request = JsonObject::new();
+    request.insert("requestAttempted", true);
+    request.insert("delivery", "unconfirmed");
+    unanswered.set("request", JsonValue::Object(request));
+    // No counts and no delivery saved (older): unknown.
     let unknown = reply("qwen3:8b", "2026-03-01T12:00:00.000Z", None, true, None);
     one_chat(
         &dir,
@@ -645,6 +668,10 @@ fn unmeasured_counts_are_tracked_separately_and_never_read_as_free() {
             partial,
             Message::user("q", Vec::new()),
             refused,
+            Message::user("q", Vec::new()),
+            old_refused,
+            Message::user("q", Vec::new()),
+            unanswered,
             Message::user("q", Vec::new()),
             unknown,
         ],
@@ -657,6 +684,8 @@ fn unmeasured_counts_are_tracked_separately_and_never_read_as_free() {
         (1, 1, 2)
     );
     assert_eq!(q.unmeasured_replies, 1);
+    assert_eq!(q.unanswered_replies, 1);
+    assert_eq!(r.totals.unanswered_replies, 1);
     assert_eq!((q.elapsed_ms, q.elapsed_replies), (6000, 1));
     assert_eq!(r.totals.time_unmeasured, 2);
 }

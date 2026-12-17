@@ -474,6 +474,52 @@ fn a_reply_that_changed_two_folders_is_listed_under_both_and_its_deletion_names_
     assert_eq!(inv["checkpoints"]["replies"], 0);
 }
 
+/// Review 2026-12-17: a record kept because it is still being written never puts its other
+/// folders in the dialog ("0 replies also changed files in: B").
+#[test]
+fn a_record_kept_while_writing_adds_no_other_folders_to_the_dialog() {
+    let f = Fixture::new();
+    let done = f.change(ROOT_A, b"old");
+    let writing = begin_writing(&f.checkpoints, ROOT_A);
+    let s = Step {
+        step: 0,
+        tool: "edit_file".into(),
+        kind: StepKind::Modify,
+        path: format!("{ROOT_B}/b.txt"),
+        to: None,
+        root: ROOT_B.into(),
+        dir: false,
+        before_hash: Some(hash(b"old second")),
+        after_hash: Some(hash(b"new")),
+        before: None,
+        writing: false,
+        at: String::new(),
+        undone: false,
+    };
+    f.checkpoints
+        .begin_step(CHAT, &writing, s, Some(b"old second"))
+        .unwrap();
+    // Its reply is still running, between writes.
+    f.turns.start_for_test(CHAT, &[]);
+    let asked = Arc::new(Scripted::new(&[true]));
+    let result = f.recovery(asked.clone()).clean_checkpoints(ROOT_A).unwrap();
+    let prompt = asked.seen.lock().unwrap()[0].clone();
+    assert_eq!(prompt.title, "Delete Undo records for this folder?");
+    assert!(
+        !prompt.message.contains("also changed files in"),
+        "{}",
+        prompt.message
+    );
+    assert!(!prompt.message.contains(ROOT_B), "{}", prompt.message);
+    assert_eq!(result["otherFolders"], json!([]));
+    assert_eq!(
+        (result["replies"].as_u64(), result["keptWriting"].as_u64()),
+        (Some(1), Some(1))
+    );
+    assert!(f.checkpoints.task(&done).unwrap().is_none());
+    assert!(f.checkpoints.task(&writing).unwrap().is_some());
+}
+
 /// Review M6: a record that gained a folder while the dialog was open is kept.
 #[test]
 fn a_record_that_reached_another_folder_during_the_dialog_is_kept() {
@@ -509,14 +555,17 @@ fn a_record_that_reached_another_folder_during_the_dialog_is_kept() {
     assert!(f.checkpoints.task(&task).unwrap().is_some());
 }
 
-/// Review H10: when the store itself leads somewhere else, nothing there is listed or deleted.
+/// Review H10: when the store itself leads somewhere else, Settings lists and deletes nothing
+/// there. Review 2026-12-17: a linked store never blocks normal work, so a change is still
+/// saved through it, and pruning there removes only the store's own file names.
 #[test]
-fn a_linked_checkpoints_folder_is_refused_and_nothing_behind_it_is_deleted() {
+fn a_linked_checkpoints_folder_keeps_undo_working_but_is_never_cleaned_up() {
     let f = Fixture::new();
     let elsewhere = f.tmp.0.join("elsewhere");
     let victim = elsewhere.join("0123456789abcdef");
     fs::create_dir_all(&victim).unwrap();
     fs::write(victim.join("keep.txt"), b"unrelated").unwrap();
+    fs::write(victim.join("1.before"), b"old copy").unwrap();
     if !crate::test_support::junction_or_skip(
         f.checkpoints.root(),
         &elsewhere,
@@ -528,13 +577,15 @@ fn a_linked_checkpoints_folder_is_refused_and_nothing_behind_it_is_deleted() {
     let c = &inv["checkpoints"];
     assert_eq!(c["unreadable"], true);
     assert!(c["replies"].is_null() && c["bytes"].is_null(), "{c}");
-    assert!(c["problem"].as_str().unwrap().contains("is a link"), "{c}");
+    let problem = c["problem"].as_str().unwrap();
+    assert!(problem.contains("is a link"), "{c}");
+    assert!(problem.contains("Undo still works"), "{c}");
     let asked = Arc::new(Scripted::new(&[true]));
     let err = f.recovery(asked.clone()).clean_checkpoints("").unwrap_err();
     assert!(err.contains("won’t list or delete anything"), "{err}");
     assert!(asked.seen.lock().unwrap().is_empty(), "no dialog");
-    assert!(victim.join("keep.txt").exists());
-    // A new change isn't saved through it either (pruning would delete there).
+    assert!(victim.join("keep.txt").exists() && victim.join("1.before").exists());
+    // A new change is saved through it, so the edit goes ahead with Undo.
     let s = Step {
         step: 0,
         tool: "edit_file".into(),
@@ -550,13 +601,22 @@ fn a_linked_checkpoints_folder_is_refused_and_nothing_behind_it_is_deleted() {
         at: String::new(),
         undone: false,
     };
-    assert!(
-        f.checkpoints
-            .begin_step(CHAT, &new_message_id(), s, None)
-            .is_err()
-    );
+    let task = new_message_id();
+    f.checkpoints
+        .begin_step(CHAT, &task, s.clone(), None)
+        .unwrap();
+    assert!(f.checkpoints.task(&task).unwrap().is_some());
+    assert!(elsewhere.join(&task).join("task.json").exists());
     assert!(victim.join("keep.txt").exists());
-    // Start-up warns about it.
+    // Pruning through the link (room for two replies) removes only the store's own names:
+    // the stray folder keeps its other file, so the reply after it goes too.
+    let small =
+        crate::dev::checkpoints::CheckpointStore::new(f.checkpoints.root()).with_limits(1 << 20, 2);
+    small.begin_step(CHAT, &new_message_id(), s, None).unwrap();
+    assert!(!victim.join("1.before").exists(), "the oldest was pruned");
+    assert!(victim.join("keep.txt").exists(), "never recursive");
+    assert!(f.checkpoints.task(&task).unwrap().is_none());
+    // Start-up still warns about it.
     let paths = crate::paths::AppPaths::under(&f.tmp.0);
     let warnings = crate::lifecycle::startup::check_folders(&paths).unwrap();
     assert!(

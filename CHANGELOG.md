@@ -16,6 +16,14 @@ full detail of each stage is in `docs/HANDOFF.md` and `docs/review/2026-12-09/le
   tokens written and time are each marked "not measured" when Ollama sent no count, so totals
   say they are incomplete instead of counting those as zero; Ollama's time and the whole
   reply's time are shown separately.
+- A reply sent while Ollama was off now counts as not sent, and older records that say a
+  request was never tried no longer mark Usage incomplete. Replies Ollama never answered are
+  named in a plain note instead of an "Incomplete" warning.
+- An Undo records folder you linked elsewhere no longer blocks edits: copies are still saved
+  there and only Observatory's own oldest files are removed to make room. Settings › Data still
+  won't clean it up, and says why. Each delete re-checks the folders right before it happens.
+- The Undo cleanup dialog no longer names other folders for records it is keeping because
+  they are still being written.
 - Monitor: Fit now zooms in on steady lines too, so memory and VRAM show their small changes
   instead of looking the same. The status reads "Live" while readings arrive (the exact age is
   in its tooltip) instead of flicking between 0 and 1 s; it still says when readings go stale.

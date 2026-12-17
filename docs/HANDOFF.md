@@ -119,6 +119,33 @@ Fix-list rows 5–6 of `docs/review/ASTRA_REREVIEW_2026-12-17.md` (H10, M6, §3 
 - Small compile-only touch in `side_chat/service.rs` (two new `TurnOutcome` fields).
 - Not done: identity of a same-name task folder replaced during the dialog is not compared
   (roots/writing are); no Linux run of the link tests (junction helper makes a symlink there).
+- Follow-up fixes (same branch, reviewer findings):
+  - Delivery: a connection refused / nothing listening (`ErrorKind::NotRunning`) or a policy
+    refusal (`RequestRefused`) no longer sets `TurnOutcome.attempted`, so it is `notSent`
+    (`open_stream` in `crates/observatory-ollama/src/chat.rs`). Usage treats `delivery:
+    "notSent"` and older `requestAttempted: false` as not sent; `unconfirmed` replies with no
+    counts go to the new `unanswered_replies` (plain "got no answer" note, not "Incomplete");
+    only records with neither field stay `unmeasured_replies`.
+  - Linked Undo store (owner decision): `inspect_store_dir` returns `Missing` / `Ordinary(real)`
+    / `Linked(real, why)`. Saving and pruning (`read_summaries(true)`) work through a linked
+    store; Settings listing and cleanup (`summaries()`, `remove_tasks`) still refuse it with a
+    message that says Undo keeps working. Startup warning unchanged. Vectors still refuse a
+    linked folder everywhere (`check_store_dir`).
+  - Deletes re-check right before each removal: `CheckpointStore::still_anchored` (the store at
+    the same real path and still ordinary or still the same link; the task folder an ordinary
+    folder whose canonical parent is that store) before every file and the final `remove_dir`;
+    `remove_vector_file` re-inspects the folder and the file's canonical parent before deleting.
+    Not done: handle-anchored deletion (open the folder once, delete relative to that handle).
+    Std has no portable API for it, so a swap in the tiny gap between a check and its delete
+    is still possible. The exposure is limited to files with the store's own names
+    (`task.json`, `task.json.tmp`, `<n>.before`, `<n>.after`, or a vector file name) in a single
+    folder, never recursive and never through a link inside.
+  - The cleanup dialog's other-folders list (and `otherFolders`) counts only records it will
+    delete, not ones kept because they are still writing.
+  - New tests: unconfirmed vs not-sent in the Ollama crate; old `requestAttempted` and
+    `unconfirmed` shapes in usage_tests; `unansweredText` in data.test.js; edit through a linked
+    store + narrow pruning + refused cleanup; swapped store/task folder after listing;
+    `writable_folders` for Chat Only, read-only and Coding; kept-writing record in two folders.
 
 **Remote workspace grants (2026-12-17, branch `t3/bind-workspace-grants-origin`, not merged).**
 Fixes H2/H4/M4 of `docs/review/ASTRA_FULL_REVIEW_2026-12-17.md`: an Ollama address on another

@@ -11,7 +11,7 @@
 // the folders now). Built once; each refresh only rewrites text.
 
 import { formatBytes, formatInt } from './prefs.js';
-import { durationText, folderText, measuredText, modelRows, repliesSourceText, sinceText, parentFolder, cellText, isIncomplete } from './datafmt.js';
+import { durationText, folderText, measuredText, modelRows, repliesSourceText, sinceText, parentFolder, cellText, isIncomplete, unansweredText } from './datafmt.js';
 import { pathButtons } from './paths.js';
 import { chatIcon } from '../chat/view.js';
 import { errorText } from '../chat/chatfmt.js';
@@ -200,9 +200,11 @@ export function startUsageTab(panel, api, settings) {
 
     const r = u.replies;
     setText(tkSource, repliesSourceText(r));
-    showNote(tkNote, r.complete === false
+    // A reply Ollama never answered is not a gap in the totals: a plain note, not a warning.
+    const gap = r.complete === false
       ? (r.problem ?? 'Some chat files could not be read, so these totals are incomplete.')
-      : isIncomplete(r.totals) ? 'Some requests came back without Ollama’s counts (often a stopped reply). Those are marked “not measured”, so the totals are incomplete, not zero.' : '', 'warn');
+      : isIncomplete(r.totals) ? 'Some requests came back without Ollama’s counts (often a stopped reply). Those are marked “not measured”, so the totals are incomplete, not zero.' : '';
+    showNote(tkNote, gap || unansweredText(r.totals), gap ? 'warn' : 'info');
     if (!r.models.length) {
       tkBody.replaceChildren(el('p', 'set-help', r.complete === false
         ? 'No totals to show, because the chat files could not be read.'

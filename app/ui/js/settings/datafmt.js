@@ -60,6 +60,15 @@ const plural = (n, one, many) => `${formatInt(n)} ${n === 1 ? one : many}`;
  */
 const unmeasuredReplies = (m) => m.unmeasured_replies ?? Math.max(0, (m.replies ?? 0) - (m.counted ?? 0));
 
+/**
+ * Replies tried but never answered by Ollama: no counts came back, so there is nothing to add.
+ * Not a gap in the totals, so it has its own wording (review 2026-12-17).
+ */
+export function unansweredText(m) {
+  const n = m?.unanswered_replies ?? 0;
+  return n ? `${plural(n, 'reply', 'replies')} got no answer from Ollama, so ${n === 1 ? 'it has' : 'they have'} no counts to add.` : '';
+}
+
 /** Whether some of these totals were not measured (so they are incomplete, not zero). */
 export function isIncomplete(m) {
   return !!(m && (m.input_unmeasured || m.output_unmeasured || m.time_unmeasured || unmeasuredReplies(m)));
@@ -111,6 +120,7 @@ export function modelRows(m) {
   if (m.legacy) rows.push(['Older replies', `${plural(m.legacy, 'reply', 'replies')} saved before every request was recorded: only the last request counts, so totals may be low`]);
   const unknown = unmeasuredReplies(m);
   if (unknown) rows.push(['Not counted', `${plural(unknown, 'reply', 'replies')} without Ollama's counts`]);
+  if (m.unanswered_replies) rows.push(['No answer', unansweredText(m)]);
   return rows;
 }
 
@@ -130,7 +140,9 @@ export function repliesSourceText(r) {
   const unmeasured = isIncomplete(r.totals)
     ? ' Some requests came back without counts (often a stopped reply), so those totals are incomplete, not zero.'
     : '';
-  return r.complete === false || unmeasured ? `Incomplete. ${read}${tail}${unmeasured}` : `${read}${tail}`;
+  const unanswered = unansweredText(r.totals);
+  const extra = unanswered ? ` ${unanswered}` : '';
+  return r.complete === false || unmeasured ? `Incomplete. ${read}${tail}${unmeasured}${extra}` : `${read}${tail}${extra}`;
 }
 
 /** "Since 14:02" for the side chat's in-memory counts. */

@@ -379,7 +379,7 @@ pub const MAX_TIMEOUT_RETRIES: u32 = 1;
 #[serde(rename_all = "camelCase")]
 pub enum Delivery {
     /// Nothing left this computer: refused before sending (connection or access changed,
-    /// a game running) or stopped before connecting.
+    /// a game running), nothing listening (Ollama off), or stopped before connecting.
     #[default]
     NotSent,
     /// A connection was tried but Ollama never answered, so the request may or may not have
@@ -407,7 +407,8 @@ pub struct TurnOutcome {
     /// accepts a body while it is still connecting, so this is not proof of delivery: see
     /// `answered_attempts`.
     pub sent_attempts: Vec<u32>,
-    /// Whether a model request was attempted, including connection failures.
+    /// Whether a model request may have reached Ollama: any failure except one where nothing
+    /// could have arrived (refused before sending, nothing listening, stopped first).
     pub attempted: bool,
     /// One-based attempts that Ollama answered (any status line): those it received.
     pub answered_attempts: Vec<u32>,
@@ -616,7 +617,17 @@ impl OllamaClient {
             cancel,
             config.first_byte_timeout,
         );
-        if !matches!(&connection, Err(err) if err.kind == ErrorKind::Cancelled) {
+        // Stopped first, refused by the caller's policy, or nothing listening (the
+        // connection was refused, or the name could not be found): nothing could have
+        // arrived, so it was not sent. Any other failure may have reached Ollama.
+        let nothing_arrived = matches!(
+            &connection,
+            Err(err) if matches!(
+                err.kind,
+                ErrorKind::Cancelled | ErrorKind::RequestRefused | ErrorKind::NotRunning
+            )
+        );
+        if !nothing_arrived {
             *attempted = true;
         }
         let mut conn = connection?;

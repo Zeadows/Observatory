@@ -120,9 +120,12 @@ pub struct ModelUsage {
     pub input_unmeasured: u64,
     pub output_unmeasured: u64,
     pub time_unmeasured: u64,
-    /// Replies with no counts at all that may still have reached Ollama (saved before
-    /// delivery was recorded, or never answered). A reply refused before sending isn't one.
+    /// Replies with no counts at all whose fate is unknown (saved before delivery was
+    /// recorded). A reply refused before sending, or one Ollama never answered, isn't one.
     pub unmeasured_replies: u64,
+    /// Replies with no counts that were tried but got no answer from Ollama (it timed out or
+    /// the connection dropped first), so there are no counts to add.
+    pub unanswered_replies: u64,
     /// Whole replies from Send to the end (tools included), over `elapsed_replies` of them;
     /// replies saved before this was recorded aren't in it.
     pub elapsed_ms: u64,
@@ -159,6 +162,7 @@ impl ModelUsage {
         self.output_unmeasured += other.output_unmeasured;
         self.time_unmeasured += other.time_unmeasured;
         self.unmeasured_replies += other.unmeasured_replies;
+        self.unanswered_replies += other.unanswered_replies;
         self.elapsed_ms += other.elapsed_ms;
         self.elapsed_replies += other.elapsed_replies;
         self.speed_tokens += other.speed_tokens;
@@ -213,15 +217,19 @@ impl ModelUsage {
         }
         let usage = m.get(USAGE_KEY).and_then(JsonValue::as_object);
         let Some(counts) = usage.or(m.stats()) else {
-            // No counts: unknown unless the record shows nothing was sent (or never had a
-            // request at all, as a reply refused before sending).
-            let delivery = m
-                .get("request")
-                .and_then(JsonValue::as_object)
+            // No counts: nothing to add when nothing was sent (`requestAttempted: false` in
+            // records saved before `delivery`) or Ollama never answered; unknown otherwise.
+            let request = m.get("request").and_then(JsonValue::as_object);
+            let delivery = request
                 .and_then(|r| r.get("delivery"))
                 .and_then(JsonValue::as_str);
-            if delivery != Some("notSent") {
-                self.unmeasured_replies += 1;
+            let attempted = request
+                .and_then(|r| r.get("requestAttempted"))
+                .and_then(JsonValue::as_bool);
+            match (delivery, attempted) {
+                (Some("notSent"), _) | (None, Some(false)) => {}
+                (Some("unconfirmed"), _) => self.unanswered_replies += 1,
+                _ => self.unmeasured_replies += 1,
             }
             return;
         };

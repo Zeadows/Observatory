@@ -296,7 +296,13 @@ impl Recovery {
             replies_text(shown.len()),
             size_text(bytes)
         );
-        let others: Vec<&String> = roots.iter().skip(1).collect();
+        // Only the records offered for deletion: one kept because it is still being written
+        // never adds a folder (review 2026-12-17).
+        let others: Vec<&String> = roots
+            .iter()
+            .skip(1)
+            .filter(|r| shown.iter().any(|t| t.roots.contains(r)))
+            .collect();
         if !others.is_empty() {
             let shared = shown.iter().filter(|t| t.roots.len() > 1).count();
             let list: Vec<String> = others.iter().map(|f| shown_folder(f)).collect();

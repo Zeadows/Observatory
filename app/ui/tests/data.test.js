@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  durationText, folderText, measuredText, modelRows, repliesSourceText, isIncomplete, cellText,
+  durationText, folderText, measuredText, modelRows, repliesSourceText, isIncomplete, cellText, unansweredText,
 } from '../js/settings/datafmt.js';
 
 test('long durations read as seconds, minutes or hours', () => {
@@ -106,4 +106,19 @@ test('counts Ollama did not send are "not measured", never zero, and totals say 
   assert.match(Object.fromEntries(modelRows({ ...full, summaries: 1 }))['Summaries'], /times leave them out$/);
   // Older replies without a whole-reply time are named.
   assert.match(Object.fromEntries(modelRows({ ...full, replies: 3 }))['Reply time, Send to end'], /2 older replies not included$/);
+});
+
+test('replies Ollama never answered are said plainly, not as incomplete totals', () => {
+  const m = {
+    replies: 3, counted: 1, prompt_tokens: 10, output_tokens: 5, eval_ms: 100, total_ms: 200,
+    input_unmeasured: 0, output_unmeasured: 0, time_unmeasured: 0, unmeasured_replies: 0, unanswered_replies: 2,
+  };
+  assert.ok(!isIncomplete(m));
+  assert.equal(unansweredText(m), '2 replies got no answer from Ollama, so they have no counts to add.');
+  assert.equal(unansweredText({ ...m, unanswered_replies: 1 }), '1 reply got no answer from Ollama, so it has no counts to add.');
+  assert.equal(unansweredText({ ...m, unanswered_replies: 0 }), '');
+  const source = repliesSourceText({ complete: true, chat_files: 1, folder: 'f', totals: m });
+  assert.doesNotMatch(source, /Incomplete/);
+  assert.match(source, /2 replies got no answer from Ollama/);
+  assert.ok(modelRows(m).some(([k, v]) => k === 'No answer' && /no answer/.test(v)));
 });
